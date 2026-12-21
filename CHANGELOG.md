@@ -25,6 +25,7 @@ notes of its GitHub release.
 
 ### Changed
 
+- Voice input: while recording, the send button transcribes and sends; the microphone transcribes into the box only. The recording strip has no Stop button any more, only Cancel.
 - The board and the task list put To do before Backlog, as Linear's lists do: what's planned comes first.
 - The GitHub token needs write access to pull requests (Pull requests: Read and write).
 - Comments by agents and bots on a Linear ticket stay in Agent Hub; only yours go to Linear, unless you asked for one to be posted for you. Moving a local ticket to Linear sends the same.

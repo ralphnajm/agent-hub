@@ -2,8 +2,8 @@
 # and Open Settings goes to the key's row, which saves it to its own file (headless runs have no keyring).
 # env: AR_TEST_VOICE=Never heard.
 click Voice input
-text Stop recording
-click Stop recording
+text Transcribe and send
+click Transcribe
 within 10 text Open Settings
 shot hint
 noitem Never heard.

@@ -432,11 +432,12 @@ impl ChatView {
                     .child(
                         // One button in one place: while the agent works and the box is empty
                         // it stops the agent; with a message written it sends (or queues) it.
-                        // To stop instead, clear the box.
+                        // To stop instead, clear the box. While recording, it transcribes and sends.
                         {
                             let busy = self.transcript(cx).busy && self.thread(cx).has_session();
+                            let recording = self.is_recording();
                             let can_send = self.can_send(cx);
-                            let stop = (busy && !can_send).then(|| {
+                            let stop = (busy && !can_send && !recording).then(|| {
                                 Button::new("stop")
                                     .icon(icon(IconName::Square, IconSize::Md))
                                     .primary()
@@ -444,11 +445,20 @@ impl ChatView {
                                     .tooltip("Stop")
                                     .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
                             });
-                            let send = (!busy || can_send).then(|| {
-                                Button::new("send")
+                            let send = (!busy || can_send || recording).then(|| {
+                                let button = Button::new("send")
                                     .icon(icon(IconName::ArrowUp, IconSize::Lg))
                                     .primary()
-                                    .rounded_full()
+                                    .rounded_full();
+                                if recording {
+                                    return button
+                                        .accessibility_label("Transcribe and send")
+                                        .tooltip("Transcribe and send")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.stop_recording(true, window, cx);
+                                        }));
+                                }
+                                button
                                     .tooltip(if busy && !self.thread(cx).steers() {
                                         "Send after this turn"
                                     } else {

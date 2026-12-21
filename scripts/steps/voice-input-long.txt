@@ -7,7 +7,7 @@
 within 10 text Voice input
 shot idle
 click Voice input
-text Stop recording
+text Transcribe and send
 shot recording
 click Cancel recording
-notext Stop recording
+notext Transcribe and send

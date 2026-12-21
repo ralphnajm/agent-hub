@@ -97,10 +97,10 @@ impl ChatView {
     pub(crate) fn voice_press(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
         match &mut self.voice.state {
             State::Idle => self.start_recording(Some(source), window, cx),
-            State::Recording { held: None, .. } => self.stop_recording(window, cx),
+            State::Recording { held: None, .. } => self.stop_recording(false, window, cx),
             State::Recording { held: Some(held), .. } if held.source == Source::Key && source == Source::Key => {
                 if held.last.elapsed() > REPEAT_GAP {
-                    self.stop_recording(window, cx);
+                    self.stop_recording(false, window, cx);
                 } else {
                     // The keys repeating while they're held.
                     held.last = Instant::now();
@@ -123,7 +123,7 @@ impl ChatView {
         }
         *held = None;
         if press.since.elapsed() >= HOLD {
-            self.stop_recording(window, cx);
+            self.stop_recording(false, window, cx);
         }
     }
 
@@ -131,7 +131,7 @@ impl ChatView {
     fn voice_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.voice.state {
             State::Idle => self.start_recording(None, window, cx),
-            State::Recording { .. } => self.stop_recording(window, cx),
+            State::Recording { .. } => self.stop_recording(false, window, cx),
             State::Transcribing { .. } => {}
         }
     }
@@ -223,8 +223,8 @@ impl ChatView {
         window.push_notification(note.id::<VoiceProblem>(), cx);
     }
 
-    /// Stops recording, and transcribes it into the message box.
-    fn stop_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Stops recording and transcribes it into the message box; with `send`, sends the message too.
+    pub(super) fn stop_recording(&mut self, send: bool, window: &mut Window, cx: &mut Context<Self>) {
         let State::Recording { capture, .. } = std::mem::take(&mut self.voice.state) else { return };
         let task = cx.spawn_in(window, async move |this, cx| {
             let audio = cx.background_spawn(async move { capture.stop() }).await;
@@ -251,7 +251,12 @@ impl ChatView {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.voice.state = State::Idle;
                 match result {
-                    Ok(text) => this.insert_dictation(&text, window, cx),
+                    Ok(text) => {
+                        this.insert_dictation(&text, window, cx);
+                        if send {
+                            this.submit(window, cx);
+                        }
+                    }
                     Err(problem) => this.report(problem, window, cx),
                 }
                 cx.notify();
@@ -293,8 +298,8 @@ impl ChatView {
             ),
             State::Recording { held, .. } => base
                 .icon(icon(IconName::Mic, IconSize::Md).text_color(theme.primary))
-                .accessibility_label("Recording")
-                .tooltip(if held.is_some() { "Let go to transcribe" } else { "Stop and transcribe" }),
+                .accessibility_label("Transcribe")
+                .tooltip(if held.is_some() { "Let go to transcribe" } else { "Transcribe" }),
             State::Transcribing { .. } => {
                 base.loading(true).accessibility_label("Transcribing").tooltip("Transcribing")
             }
@@ -338,7 +343,8 @@ impl ChatView {
     }
 
     /// The strip attached to the top of the message box while recording: the
-    /// microphone's levels as they move, the time, Stop and Cancel.
+    /// microphone's levels as they move, the time and Cancel. The send button
+    /// transcribes and sends; the microphone transcribes only.
     pub(super) fn render_voice_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let State::Recording { started, levels, .. } = &self.voice.state else { return None };
         let theme = cx.theme().clone();
@@ -376,16 +382,6 @@ impl ChatView {
                         .text(Text::Xs, cx)
                         .text_color(theme.muted_foreground)
                         .child(SharedString::from(elapsed_label(started.elapsed()))),
-                )
-                .child(
-                    Button::new("voice-stop")
-                        .icon(icon(IconName::Square, IconSize::Sm))
-                        .primary()
-                        .small()
-                        .rounded_full()
-                        .accessibility_label("Stop recording")
-                        .tooltip("Stop and transcribe")
-                        .on_click(cx.listener(|this, _, window, cx| this.stop_recording(window, cx))),
                 )
                 .child(
                     Button::new("voice-cancel")

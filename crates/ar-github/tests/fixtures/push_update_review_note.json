@@ -1,0 +1,9 @@
+{
+  "data": {
+    "updatePullRequestReview": {
+      "pullRequestReview": {
+        "id": "PRR_mine"
+      }
+    }
+  }
+}

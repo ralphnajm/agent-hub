@@ -1,0 +1,14 @@
+{
+  "data": {
+    "updatePullRequest": null
+  },
+  "errors": [
+    {
+      "type": "FORBIDDEN",
+      "path": [
+        "updatePullRequest"
+      ],
+      "message": "Title can't be blank"
+    }
+  ]
+}

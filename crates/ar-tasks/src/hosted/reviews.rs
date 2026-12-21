@@ -56,6 +56,8 @@ pub struct PulledRound {
     pub at: i64,
     pub verdict: Verdict,
     pub body: String,
+    /// When its text was last rewritten on GitHub.
+    pub edited: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +79,8 @@ pub struct PulledReviewComment {
     pub by: Option<String>,
     pub at: i64,
     pub body: String,
+    /// When it was last rewritten on GitHub.
+    pub edited: Option<i64>,
     pub round: Option<String>,
 }
 
@@ -212,7 +216,7 @@ fn store_review(
     let status = if fresh.open { ReviewStatus::Open } else { ReviewStatus::Closed };
     let mut stored = CodeReview {
         id,
-        title: fresh.title.clone(),
+        title: local.title.clone().unwrap_or_else(|| fresh.title.clone()),
         repo: Some(pulled.repo.clone()),
         on,
         requester: kept.and_then(|r| r.requester.clone()),
@@ -347,7 +351,7 @@ fn review_request(
     local: &Local,
 ) -> ReviewRequest {
     let mut request = kept.map_or_else(ReviewRequest::default, |old| old.request.clone());
-    request.summary.clone_from(&fresh.body);
+    request.summary.clone_from(local.summary.as_ref().unwrap_or(&fresh.body));
     request.pin = None;
     request.hosted = Some(HostedReview {
         number: fresh.number,
@@ -388,12 +392,70 @@ struct Local {
     /// Threads (by their id on GitHub) whose resolved state here stays what it is.
     resolved: BTreeMap<String, bool>,
     pending: BTreeMap<String, i64>,
+    /// The title and summary written here, not on GitHub yet.
+    title: Option<String>,
+    summary: Option<String>,
+    /// Comments (by their id on GitHub) rewritten here, or (none) deleted, not on GitHub yet.
+    bodies: BTreeMap<String, Option<String>>,
+    /// When it was read, which is when what was rewritten here was.
+    now: i64,
 }
 
 impl Local {
+    /// What comment `remote` was rewritten to here (none: deleted) and isn't yet on GitHub.
+    fn rewritten(&self, remote: &RemoteId) -> Option<&Option<String>> {
+        self.bodies.get(remote.id.as_deref()?)
+    }
+
+    /// What comment `remote` says here: its text, when it was rewritten, and whether it's deleted;
+    /// `pulled` and `edited` when GitHub's is the latest.
+    fn said(&self, remote: &RemoteId, pulled: String, edited: Option<i64>) -> (String, Option<i64>, bool) {
+        match self.rewritten(remote) {
+            Some(Some(text)) => (text.clone(), Some(self.now), false),
+            Some(None) => (String::new(), None, true),
+            None => (pulled, edited, false),
+        }
+    }
+
+    /// What review `id`'s `field` (its title or summary) says here when GitHub's `pulled` text
+    /// doesn't have it yet: as Linear's fields do, GitHub still has what the edit started from
+    /// (or already has what it sends), so the edit stands; anything else is a change over there.
+    fn kept_text(tx: &mut Tx<'_>, id: ReviewId, field: &str, pulled: &str) -> Result<Option<String>, Refused> {
+        let field = github_edits::text_field(id, field);
+        let edits = tx.unsent_field_edits(github_edits::GITHUB, &field).map_err(invalid)?;
+        let (Some(first), Some(last)) = (edits.first(), edits.last()) else { return Ok(None) };
+        let pulled = serde_json::json!(pulled);
+        if pulled == first.payload["was"] || pulled == first.value {
+            return Ok(last.value.as_str().map(str::to_owned));
+        }
+        tx.reconcile_remote_field(&field, &pulled)?;
+        Ok(None)
+    }
+
     fn read(tx: &mut Tx<'_>, kept: Option<&CodeReview>, fresh: &PulledReview) -> Result<Self, Refused> {
-        let mut local = Self::default();
+        let mut local = Self { now: tx.now(), ..Self::default() };
         let Some(kept) = kept else { return Ok(local) };
+        local.title = Self::kept_text(tx, kept.id, "title", &fresh.title)?;
+        local.summary = Self::kept_text(tx, kept.id, "summary", &fresh.body)?;
+        let clean = |text: &str| github_edits::split_marker(text).0;
+        let comments = fresh
+            .comments
+            .iter()
+            .chain(fresh.threads.iter().flat_map(|thread| &thread.comments))
+            .map(|comment| (comment.remote.id.as_deref(), clean(&comment.body)))
+            .chain(fresh.rounds.iter().map(|round| (round.remote.id.as_deref(), clean(&round.body))));
+        for (node, pulled) in comments {
+            let Some(node) = node else { continue };
+            let field = github_edits::body_field(kept.id, node);
+            let edits = tx.unsent_field_edits(github_edits::GITHUB, &field).map_err(invalid)?;
+            let (Some(first), Some(last)) = (edits.first(), edits.last()) else { continue };
+            let pulled = serde_json::json!(pulled);
+            if pulled == first.payload["was"] || pulled == first.value || first.value.is_null() {
+                local.bodies.insert(node.to_owned(), last.value.as_str().map(str::to_owned));
+            } else {
+                tx.reconcile_remote_field(&field, &pulled)?;
+            }
+        }
         for row in github_edits::Outgoing::of(&tx.read(), kept.id).map_err(invalid)?.rows {
             if let (Some(nonce), Some(at)) = (row.payload["nonce"].as_str(), row.payload["at"].as_i64()) {
                 local.pending.insert(nonce.to_owned(), at);
@@ -515,6 +577,10 @@ fn conversation(request: &mut ReviewRequest, fresh: &PulledReview, people: &Peop
     );
     for thread in &fresh.threads {
         let Some(first) = thread.comments.first() else { continue };
+        // Deleted here, and not yet there: its thread goes with it, as it does there.
+        if thread.comments.iter().all(|c| matches!(local.rewritten(&c.remote), Some(None))) {
+            continue;
+        }
         let id = ids.get(thread.id.as_str()).or_else(|| reused.get(&thread.id)).copied().unwrap_or_else(|| {
             next += 1;
             next
@@ -530,13 +596,16 @@ fn conversation(request: &mut ReviewRequest, fresh: &PulledReview, people: &Peop
             comments: thread
                 .comments
                 .iter()
-                .map(|c| ThreadComment {
-                    by: actor(people, c.by.as_ref()),
-                    at: c.at,
-                    text: clean(&c.body),
-                    remote: Some(c.remote.clone()),
-                    edited: None,
-                    deleted: false,
+                .map(|c| {
+                    let (text, edited, deleted) = local.said(&c.remote, clean(&c.body), c.edited);
+                    ThreadComment {
+                        by: actor(people, c.by.as_ref()),
+                        at: c.at,
+                        text,
+                        remote: Some(c.remote.clone()),
+                        edited,
+                        deleted,
+                    }
                 })
                 .chain(unsent.remove(&thread.id).unwrap_or_default())
                 .collect(),
@@ -560,28 +629,27 @@ fn conversation(request: &mut ReviewRequest, fresh: &PulledReview, people: &Peop
         let mut comments = round.remote.id.as_deref().and_then(|id| comments_by_round.remove(id)).unwrap_or_default();
         comments.sort_by_key(|(at, _)| *at);
         let comments: Vec<_> = comments.into_iter().map(|(_, comment)| comment).collect();
+        let (note, edited, _) = local.said(&round.remote, clean(&round.body), round.edited);
         timeline.push(ReviewEvent {
             at: round.at,
             by: actor(people, round.by.as_ref()),
             what: ReviewChange::Submitted {
                 verdict: round.verdict.clone(),
-                comment: Some(clean(&round.body)).filter(|s| !s.is_empty()),
+                comment: Some(note).filter(|s| !s.is_empty()),
                 threads: comments.iter().filter(|c| c.index == 0).map(|c| c.thread).collect(),
                 round: Some(comments),
                 remote: Some(round.remote.clone()),
-                edited: None,
+                edited,
             },
         });
     }
-    timeline.extend(fresh.comments.iter().map(|comment| ReviewEvent {
-        at: comment.at,
-        by: actor(people, comment.by.as_ref()),
-        what: ReviewChange::Comment {
-            text: clean(&comment.body),
-            remote: Some(comment.remote.clone()),
-            edited: None,
-            deleted: false,
-        },
+    timeline.extend(fresh.comments.iter().map(|comment| {
+        let (text, edited, deleted) = local.said(&comment.remote, clean(&comment.body), comment.edited);
+        ReviewEvent {
+            at: comment.at,
+            by: actor(people, comment.by.as_ref()),
+            what: ReviewChange::Comment { text, remote: Some(comment.remote.clone()), edited, deleted },
+        }
     }));
     if let Some(merged) = &fresh.merged {
         timeline.push(ReviewEvent {

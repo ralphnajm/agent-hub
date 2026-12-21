@@ -9,8 +9,8 @@ use ar_data::Effect;
 use ar_data::sync::{Context, Outcome, SyncError};
 use ar_http::Request;
 use ar_tasks::hosted::github_edits::{
-    CommentPush, GithubEditAction, Land, ReplyPush, ReviewPush, StatePush, Target, linked, merge_method, split_marker,
-    thread_remote, with_marker,
+    CommentEditPush, CommentKind, CommentPush, EditPush, GithubEditAction, Land, ReplyPush, ReviewPush, StatePush,
+    Target, linked, merge_method, split_marker, thread_remote, with_marker,
 };
 use ar_tasks::{CodeReview, RemoteId};
 use serde::de::DeserializeOwned;
@@ -50,6 +50,18 @@ const RESOLVE: &str = "mutation Resolve($input: ResolveReviewThreadInput!) {
   resolveReviewThread(input: $input) { thread { id isResolved } } }";
 const UNRESOLVE: &str = "mutation Unresolve($input: UnresolveReviewThreadInput!) {
   unresolveReviewThread(input: $input) { thread { id isResolved } } }";
+const UPDATE_PULL: &str = "mutation UpdatePull($input: UpdatePullRequestInput!) {
+  updatePullRequest(input: $input) { pullRequest { id } } }";
+const UPDATE_ISSUE_COMMENT: &str = "mutation UpdateIssueComment($input: UpdateIssueCommentInput!) {
+  updateIssueComment(input: $input) { issueComment { id } } }";
+const DELETE_ISSUE_COMMENT: &str = "mutation DeleteIssueComment($input: DeleteIssueCommentInput!) {
+  deleteIssueComment(input: $input) { clientMutationId } }";
+const UPDATE_REVIEW_COMMENT: &str = "mutation UpdateReviewComment($input: UpdatePullRequestReviewCommentInput!) {
+  updatePullRequestReviewComment(input: $input) { pullRequestReviewComment { id } } }";
+const DELETE_REVIEW_COMMENT: &str = "mutation RemoveReviewComment($input: DeletePullRequestReviewCommentInput!) {
+  deletePullRequestReviewComment(input: $input) { pullRequestReview { id } } }";
+const UPDATE_REVIEW: &str = "mutation RewriteReviewNote($input: UpdatePullRequestReviewInput!) {
+  updatePullRequestReview(input: $input) { pullRequestReview { id } } }";
 const CLOSE: &str = "mutation Close($input: ClosePullRequestInput!) {
   closePullRequest(input: $input) { pullRequest { id state } } }";
 const MERGE: &str = "mutation Merge($input: MergePullRequestInput!) {
@@ -362,6 +374,51 @@ impl Sender<'_> {
         Ok(outcome)
     }
 
+    /// The pull request's title or description, set to what it says here.
+    fn edit(&self, push: &EditPush) -> Result<Outcome, Stop> {
+        self.review(&push.target)?;
+        let field = match push.field.as_str() {
+            "title" => "title",
+            "summary" => "body",
+            _ => return Err(rejected("Unrecognized GitHub change")),
+        };
+        let input = json!({"pullRequestId": push.target.pr, field: push.text});
+        self.graphql("UpdatePull", UPDATE_PULL, &json!({"input": input}))?;
+        self.ack(&GithubEditAction::Rewritten { review: push.target.review })?;
+        Ok(Outcome::Done)
+    }
+
+    /// A comment's text set to what it says here, or (`delete`) the comment gone; a comment that
+    /// is already gone there is as good as deleted.
+    fn rewrite_comment(&self, push: &CommentEditPush, delete: bool) -> Result<Outcome, Stop> {
+        self.review(&push.target)?;
+        let (name, query, input) = match (push.kind, delete) {
+            (CommentKind::Issue, false) => {
+                ("UpdateIssueComment", UPDATE_ISSUE_COMMENT, json!({"id": push.id, "body": push.body}))
+            }
+            (CommentKind::Issue, true) => ("DeleteIssueComment", DELETE_ISSUE_COMMENT, json!({"id": push.id})),
+            (CommentKind::Review, false) => (
+                "UpdateReviewComment",
+                UPDATE_REVIEW_COMMENT,
+                json!({"pullRequestReviewCommentId": push.id, "body": push.body}),
+            ),
+            (CommentKind::Review, true) => ("RemoveReviewComment", DELETE_REVIEW_COMMENT, json!({"id": push.id})),
+            // A submitted review can't be deleted: its note is emptied.
+            (CommentKind::Round, _) => {
+                ("RewriteReviewNote", UPDATE_REVIEW, json!({"pullRequestReviewId": push.id, "body": push.body}))
+            }
+        };
+        let outcome = match self.graphql(name, query, &json!({"input": input})) {
+            Ok(_) => Outcome::Done,
+            Err(Stop::Done(Outcome::Rejected { message })) if delete && message.contains("Could not resolve") => {
+                Outcome::AlreadyApplied
+            }
+            Err(stop) => return Err(stop),
+        };
+        self.ack(&GithubEditAction::Rewritten { review: push.target.review })?;
+        Ok(outcome)
+    }
+
     fn close(&self, land: &Land) -> Result<Outcome, Stop> {
         self.review(&land.target)?;
         let state = self.pull_state(&land.target)?;
@@ -444,6 +501,9 @@ impl GithubConnector {
             "pr.review" => payload(effect).and_then(|push| sender.review_push(&push)),
             "pr.thread.reply" => payload(effect).and_then(|push| sender.reply(&push)),
             "pr.thread.resolve" | "pr.thread.unresolve" => payload(effect).and_then(|push| sender.state(effect, &push)),
+            "pr.edit" => payload(effect).and_then(|push| sender.edit(&push)),
+            "pr.comment.edit" => payload(effect).and_then(|push| sender.rewrite_comment(&push, false)),
+            "pr.comment.delete" => payload(effect).and_then(|push| sender.rewrite_comment(&push, true)),
             "pr.close" => payload(effect).and_then(|land| sender.close(&land)),
             "pr.merge" => payload(effect).and_then(|land| sender.merge(&land)),
             _ => Err(rejected("Unrecognized GitHub change")),

@@ -11,7 +11,7 @@ use ar_data::{Actor, Hub};
 use ar_tasks::connection::{ConnectionAction, HostedRepo, PullRequests};
 use ar_tasks::hosted::PulledPerson;
 use ar_tasks::hosted::github_edits::{GithubEditAction, with_marker};
-use ar_tasks::hosted::reviews::{PulledReview, PulledReviewComment, PulledReviews, PulledThread};
+use ar_tasks::hosted::reviews::{PulledReview, PulledReviewComment, PulledReviews, PulledRound, PulledThread};
 use ar_tasks::model::{ReviewAnswer, ReviewChange, Verdict};
 use ar_tasks::review::ReviewChecks;
 use ar_tasks::{Account, CodeReview, Host, HostedAction, Op, RemoteId, ReviewId, Role, TaskAction};
@@ -77,6 +77,7 @@ fn comment(id: &str, by: &str, at: i64, body: &str) -> PulledReviewComment {
         by: Some(by.into()),
         at,
         body: body.into(),
+        edited: None,
         round: None,
     }
 }
@@ -493,4 +494,99 @@ fn a_refusal_of_the_token_needs_sign_in_and_is_not_a_failure_of_the_change() {
     let left = world.unsent();
     assert_eq!(left.len(), 1);
     assert!(!left[0].failed, "it waits for a token that works");
+}
+
+impl World {
+    /// Pulls the pull request again with `edit` made to what GitHub has.
+    fn pull_with(&self, edit: impl FnOnce(&mut PulledReview)) {
+        let mut review = pulled();
+        review.updated = 9;
+        edit(&mut review);
+        let page = PulledReviews {
+            repo: PathBuf::from("/demo"),
+            scope: "fixture/demo".into(),
+            selection: PullRequests::InvolvingMe,
+            viewer: viewer(),
+            people: Vec::new(),
+            reviews: vec![review],
+            missing: Vec::new(),
+            asked_at: 10,
+        };
+        self.hub.apply(&connector_actor(), &HostedAction::StoreReviews(Box::new(page))).unwrap();
+    }
+}
+
+#[test]
+fn a_new_title_and_description_are_sent_as_one_update_each_and_a_refusal_shows_githubs_reason() {
+    let world = world(&[("UpdatePull", &["push_update_pull.json"], 200)]);
+    let op =
+        Op::EditReview { id: world.review, title: Some("A clearer title".into()), summary: Some("The why".into()) };
+    world.say(Role::Operator, op);
+    assert_eq!(world.drained().len(), 0);
+    assert_eq!(mutations(&world.ops()), ["UpdatePull", "UpdatePull"]);
+    let asked = world.asked();
+    assert!(asked.contains("A clearer title") && asked.contains("The why") && asked.contains("PR_demo_17"));
+    drop(world);
+
+    let refused = world(&[("UpdatePull", &["push_edit_refused.json", "push_update_pull.json"], 200)]);
+    refused.say(Role::Operator, Op::EditReview { id: refused.review, title: Some("Fine".into()), summary: None });
+    let left = refused.drained();
+    assert_eq!((left.len(), left[0].failed), (1, true));
+    assert_eq!(left[0].error.as_deref(), Some("Title can't be blank"));
+    // What was written stays here, and retrying sends it.
+    assert_eq!(refused.review().title, "Fine");
+    refused.hub.apply(&Actor::Operator, &GithubEditAction::Retry { id: left[0].effect.id.clone() }).unwrap();
+    assert_eq!(refused.drained().len(), 0);
+    assert_eq!(mutations(&refused.ops()), ["UpdatePull", "UpdatePull"]);
+}
+
+#[test]
+fn the_operators_comments_are_rewritten_and_deleted_on_github_by_their_kind() {
+    let mut world = World::new();
+    world.pull_with(|review| {
+        review.comments.push(comment("IC_mine", "583231", 11, "Looks good"));
+        review.threads[0].comments.push(comment("PRRC_mine", "583231", 12, "Because of the docs"));
+        review.rounds.push(PulledRound {
+            remote: RemoteId { id: Some("PRR_mine".into()), url: None },
+            by: Some("583231".into()),
+            at: 13,
+            verdict: Verdict::ChangesRequested,
+            body: "Needs work".into(),
+            edited: None,
+        });
+    });
+    world.start(
+        &[
+            ("UpdateIssueComment", &["push_update_issue_comment.json"], 200),
+            ("UpdateReviewComment", &["push_update_review_comment.json"], 200),
+            ("RewriteReviewNote", &["push_update_review_note.json"], 200),
+            ("RemoveReviewComment", &["push_delete_review_comment_gone.json"], 200),
+        ],
+        None,
+    );
+    let id = world.review;
+    let edit = |comment: &str, text: Option<&str>| Op::EditReviewComment {
+        id,
+        comment: comment.parse().unwrap(),
+        text: text.map(str::to_owned),
+    };
+    world.say(Role::Operator, edit("c11", Some("Looks great")));
+    world.say(Role::Operator, edit("t1.1", Some("Because of the readme")));
+    world.say(Role::Operator, edit("a13", Some("Needs a little work")));
+    // Deleting a comment GitHub no longer has is as good as deleted.
+    world.say(Role::Operator, edit("t1.1", None));
+    assert_eq!(world.drained().len(), 0);
+    let ops = world.ops();
+    assert_eq!(
+        mutations(&ops),
+        ["UpdateIssueComment", "UpdateReviewComment", "RewriteReviewNote", "RemoveReviewComment"]
+    );
+    let asked = world.asked();
+    for text in ["Looks great", "Because of the readme", "Needs a little work", "PRR_mine"] {
+        assert!(asked.contains(text), "{text}");
+    }
+    // The note of a submitted review is emptied, not deleted: a deleted note is an edit.
+    world.say(Role::Operator, edit("a13", None));
+    assert_eq!(world.drained().len(), 0);
+    assert_eq!(world.ops().last().map(String::as_str), Some("RewriteReviewNote"));
 }

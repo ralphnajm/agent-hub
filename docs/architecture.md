@@ -398,6 +398,23 @@ review, as it does every ticket.
   the review as a whole that were such comments (started by `review_comment`, or by an Overview
   comment sent as an answer without a verdict that carried nothing else) comments, one for each
   thing said in them.
+- **Editing.** As on a pull request, the title and summary are rewritten (`Op::EditReview`, the
+  `review_update` tool, a field on the review screen) by the review's author (its `created_by`
+  or requesting thread, so the bot that opened it), the operator and the app; the timeline
+  records `ReviewChange::Edited`, with no diff. `request_review` never touches the summary. A
+  posted comment, a thread's reply or an answer's note is rewritten or deleted
+  (`Op::EditReviewComment`, `review_comment` with `comment`, the pencil and bin on the card) only
+  by whoever wrote it. Comments carry no id: `ar_tasks::review_edit::CommentRef` names one by
+  where it is (`t3.1`, thread 3's second comment; `c<unix second>` a conversation comment;
+  `a<unix second>` an answer's note), which `review_get` prints. Comments are only appended and
+  a deleted one stays as a tombstone (`deleted`, no text), so the names never move; deleting a
+  thread's only comment removes the thread, as on GitHub. An edited one has `edited`.
+  On a pull request from GitHub the operator's edits go out through `hosted::github_edits`
+  (`pr.edit` for the title and summary, `pr.comment.edit` and `pr.comment.delete`, as field
+  edits: a pull keeps what was written here until it's sent, and a change over there wins
+  otherwise); a bot's or agent's go only as `for_operator`, and the title and summary of a
+  teammate's pull request are the operator's alone. A comment still on its way to GitHub can't be
+  rewritten until it's there, and one that never goes (a bot's) is rewritten here alone.
 - **Threads.** Comments on code are `CommentThread`s, numbered per review from 1, on a line or a
   range of lines of a file, or on a file, each with the lines it was written on. A round's
   general comments are threads on the whole review. Its summary appears on the timeline.

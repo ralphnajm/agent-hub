@@ -35,6 +35,7 @@ fn comment(id: &str, by: &str, at: i64, body: &str) -> PulledReviewComment {
         by: Some(by.into()),
         at,
         body: body.into(),
+        edited: None,
         round: None,
     }
 }
@@ -340,6 +341,7 @@ fn a_round_sent_before_its_answer_came_back_keeps_the_numbers_of_its_threads() {
         at: 25,
         verdict: Verdict::ChangesRequested,
         body: github_edits::with_marker("Needs a test", &push.nonce),
+        edited: None,
     });
     let mut thread = PulledThread {
         id: "PRRT_9".into(),
@@ -428,4 +430,156 @@ fn rows_from_before_the_flag_still_read() {
     // `Op::ForOperator` wraps ops and nothing stored changed shape: no migration is needed.
     let change: ReviewChange = serde_json::from_value(json!({"event": "comment", "text": "Old"})).unwrap();
     assert!(matches!(change, ReviewChange::Comment { remote: None, .. }));
+}
+
+/// The review with the operator's own comments on GitHub: a conversation comment and a reply.
+fn with_my_comments() -> (Hub, ReviewId) {
+    let (hub, id) = world();
+    let mut pull = pulled();
+    pull.updated = 20;
+    pull.threads[0].comments.push(comment("PRRC_2", "ada", 12, "Because of the docs"));
+    pull.comments.push(comment("IC_1", "ada", 11, "Looks good"));
+    store(&hub, pull, 21);
+    (hub, id)
+}
+
+fn edit_comment(id: ReviewId, comment: &str, text: Option<&str>) -> Op {
+    Op::EditReviewComment { id, comment: comment.parse().unwrap(), text: text.map(str::to_owned) }
+}
+
+#[test]
+fn the_operators_title_and_summary_go_to_github_and_a_pull_keeps_them_until_they_are_sent() {
+    let (hub, id) = world();
+    let op = Op::EditReview { id, title: Some("A better change".into()), summary: Some("What it does".into()) };
+    // Only the operator rewrites a pull request: it's a teammate's, and the edit goes there as theirs.
+    assert!(say(&hub, bot(), op.clone()).is_err());
+    assert!(say(&hub, bot(), Op::ForOperator(Box::new(op.clone()))).is_err());
+    assert!(unsent(&hub).is_empty());
+    say(&hub, Role::Operator, op).unwrap();
+    let rows = unsent(&hub);
+    assert_eq!(rows.iter().map(|(kind, _)| kind.as_str()).collect::<Vec<_>>(), ["pr.edit", "pr.edit"]);
+    assert_eq!(
+        (rows[0].1["field"].as_str(), rows[0].1["text"].as_str(), rows[0].1["was"].as_str()),
+        (Some("title"), Some("A better change"), Some("A change"))
+    );
+    assert_eq!((rows[1].1["field"].as_str(), rows[1].1["text"].as_str()), (Some("summary"), Some("What it does")));
+    assert_eq!(rows[0].1["target"]["pr"], "PR_1");
+
+    // A pull that still has the old ones doesn't take them back.
+    let mut pull = pulled();
+    pull.updated = 30;
+    store(&hub, pull.clone(), 31);
+    let mine = review(&hub, id);
+    assert_eq!((mine.title.as_str(), mine.request.summary.as_str()), ("A better change", "What it does"));
+    // Nor does one that has them already, and what it asks leaves the effect to be sent.
+    pull.title = "A better change".into();
+    pull.body = "What it does".into();
+    pull.updated = 32;
+    store(&hub, pull.clone(), 33);
+    assert_eq!(review(&hub, id).title, "A better change");
+    // A change over there, to something else, wins.
+    pull.title = "Renamed on GitHub".into();
+    pull.updated = 34;
+    store(&hub, pull, 35);
+    let mine = review(&hub, id);
+    assert_eq!((mine.title.as_str(), mine.request.summary.as_str()), ("Renamed on GitHub", "What it does"));
+}
+
+#[test]
+fn rewriting_or_deleting_the_operators_own_comments_goes_to_github() {
+    let (hub, id) = with_my_comments();
+    // A teammate's comment isn't theirs to rewrite.
+    assert!(say(&hub, Role::Operator, edit_comment(id, "t1.0", Some("Mine now"))).is_err());
+    assert!(say(&hub, Role::Operator, edit_comment(id, "c999", None)).is_err());
+    assert!(unsent(&hub).is_empty());
+
+    say(&hub, Role::Operator, edit_comment(id, "t1.1", Some("Because of the readme"))).unwrap();
+    say(&hub, Role::Operator, edit_comment(id, "c11", Some("Looks great"))).unwrap();
+    let rows = unsent(&hub);
+    assert_eq!(rows.iter().map(|(kind, _)| kind.as_str()).collect::<Vec<_>>(), ["pr.comment.edit", "pr.comment.edit"]);
+    assert_eq!(rows[0].1["kind"], "review");
+    assert_eq!((rows[0].1["id"].as_str(), rows[0].1["body"].as_str()), (Some("PRRC_2"), Some("Because of the readme")));
+    assert_eq!(rows[0].1["was"], "Because of the docs");
+    assert_eq!((rows[1].1["kind"].as_str(), rows[1].1["id"].as_str()), (Some("issue"), Some("IC_1")));
+    let mine = review(&hub, id);
+    assert_eq!(mine.request.threads[0].comments[1].text, "Because of the readme");
+    assert!(mine.request.threads[0].comments[1].edited.is_some());
+
+    // A pull before they're sent keeps what was written here, and says it was edited.
+    let mut pull = pulled();
+    pull.updated = 40;
+    pull.threads[0].comments.push(comment("PRRC_2", "ada", 12, "Because of the docs"));
+    pull.comments.push(comment("IC_1", "ada", 11, "Looks good"));
+    store(&hub, pull, 41);
+    let mine = review(&hub, id);
+    assert_eq!(mine.request.threads[0].comments[1].text, "Because of the readme");
+    assert!(mine.request.threads[0].comments[1].edited.is_some());
+    assert!(mine.request.timeline.iter().any(
+        |event| matches!(&event.what, ReviewChange::Comment { text, edited: Some(_), .. } if text == "Looks great")
+    ));
+
+    // Deleting goes as a delete, and a pull that still has the comment doesn't bring it back.
+    say(&hub, Role::Operator, edit_comment(id, "c11", None)).unwrap();
+    assert_eq!(unsent(&hub).last().unwrap().0, "pr.comment.delete");
+    let mut pull = pulled();
+    pull.updated = 50;
+    pull.threads[0].comments.push(comment("PRRC_2", "ada", 12, "Because of the docs"));
+    pull.comments.push(comment("IC_1", "ada", 11, "Looks good"));
+    store(&hub, pull, 51);
+    assert!(
+        review(&hub, id)
+            .request
+            .timeline
+            .iter()
+            .any(|event| matches!(&event.what, ReviewChange::Comment { deleted: true, .. }))
+    );
+}
+
+#[test]
+fn a_comment_edited_on_github_updates_here_and_one_still_being_sent_waits() {
+    let (hub, id) = with_my_comments();
+    let mut pull = pulled();
+    pull.updated = 40;
+    let mut said = comment("PRRC_2", "ada", 12, "Because of the docs, really");
+    said.edited = Some(38);
+    pull.threads[0].comments.push(said);
+    pull.comments.push(comment("IC_1", "ada", 11, "Looks good"));
+    store(&hub, pull, 41);
+    let comment = &review(&hub, id).request.threads[0].comments[1];
+    assert_eq!((comment.text.as_str(), comment.edited), ("Because of the docs, really", Some(38)));
+
+    // Words that haven't reached GitHub can't be rewritten there yet.
+    say(&hub, Role::Operator, comment_op(id, None, "On its way")).unwrap();
+    let mine = review(&hub, id);
+    let (index, _) = mine
+        .request
+        .timeline
+        .iter()
+        .enumerate()
+        .find(|(_, event)| matches!(&event.what, ReviewChange::Comment { text, .. } if text == "On its way"))
+        .unwrap();
+    let on_its_way = mine.request.event_ref(index).unwrap().to_string();
+    assert!(say(&hub, Role::Operator, edit_comment(id, &on_its_way, Some("Changed my mind"))).is_err());
+    assert_eq!(
+        review(&hub, id)
+            .request
+            .timeline
+            .iter()
+            .filter(|event| matches!(&event.what, ReviewChange::Comment { text, .. } if text == "On its way"))
+            .count(),
+        1
+    );
+    // A bot's own comment never went there, so it's rewritten here alone.
+    say(&hub, bot(), comment_op(id, None, "Bot note")).unwrap();
+    let before = unsent(&hub).len();
+    let mine = review(&hub, id);
+    let bots = mine
+        .request
+        .timeline
+        .iter()
+        .position(|event| matches!(&event.what, ReviewChange::Comment { text, .. } if text == "Bot note"))
+        .unwrap();
+    let reference = mine.request.event_ref(bots).unwrap().to_string();
+    say(&hub, bot(), edit_comment(id, &reference, Some("Bot note, again"))).unwrap();
+    assert_eq!(unsent(&hub).len(), before);
 }

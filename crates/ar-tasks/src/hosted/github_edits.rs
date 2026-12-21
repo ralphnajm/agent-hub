@@ -31,6 +31,11 @@ pub const RESOLVE: &str = "pr.thread.resolve";
 pub const UNRESOLVE: &str = "pr.thread.unresolve";
 pub const MERGE: &str = "pr.merge";
 pub const CLOSE: &str = "pr.close";
+/// A new title or description for the pull request.
+pub const EDIT: &str = "pr.edit";
+/// A rewritten comment, or an answer's note.
+pub const COMMENT_EDIT: &str = "pr.comment.edit";
+pub const COMMENT_DELETE: &str = "pr.comment.delete";
 
 const MARKER: &str = "<!-- agent-hub:";
 
@@ -127,6 +132,42 @@ pub struct StatePush {
     pub was: bool,
 }
 
+/// The pull request's title or description rewritten: one change a field, so a pull can retire each.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditPush {
+    pub target: Target,
+    /// `title` or `summary`.
+    pub field: String,
+    pub text: String,
+    /// What it said here before.
+    pub was: String,
+}
+
+/// Which kind of comment on GitHub a push rewrites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommentKind {
+    /// A comment on the pull request's conversation.
+    Issue,
+    /// A comment in a thread on a file.
+    Review,
+    /// The note of a submitted review: it can be rewritten, not deleted.
+    Round,
+}
+
+/// A comment rewritten or deleted (the effect's kind says which).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentEditPush {
+    pub target: Target,
+    pub kind: CommentKind,
+    /// Its node id on GitHub.
+    pub id: String,
+    /// What it says now; empty when deleted.
+    pub body: String,
+    /// What it said here before.
+    pub was: String,
+}
+
 /// A merge or a close.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Land {
@@ -140,6 +181,16 @@ pub struct Land {
 /// that the operator asked to have posted. The rest stay here.
 pub fn sent_to_host(actor: &crate::Actor, for_operator: bool) -> bool {
     for_operator || matches!(actor, crate::Actor::Operator)
+}
+
+/// The field a pull request's title (`title`) or description (`summary`) is kept in.
+pub(super) fn text_field(review: ReviewId, field: &str) -> RemoteField {
+    RemoteField::new::<CodeReview>(review.key(), field)
+}
+
+/// The field the text of comment `node` on GitHub is kept in.
+pub(super) fn body_field(review: ReviewId, node: &str) -> RemoteField {
+    RemoteField::new::<CodeReview>(review.key(), format!("comment.{node}.body"))
 }
 
 pub(super) fn state_field(review: ReviewId, thread: u64) -> RemoteField {
@@ -257,6 +308,17 @@ pub(crate) fn queue(
     actor: &crate::Actor,
 ) -> Result<(), Refused> {
     let for_operator = matches!(op, Op::ForOperator(_));
+    match op.unwrapped() {
+        Op::EditReview { id, .. } => {
+            let (Some(old), Some(new)) = (before.review(*id), after.review(*id)) else { return Ok(()) };
+            return queue_edit(tx, old, new, sent_to_host(actor, for_operator));
+        }
+        Op::EditReviewComment { id, comment, .. } => {
+            let (Some(old), Some(new)) = (before.review(*id), after.review(*id)) else { return Ok(()) };
+            return queue_comment_edit(tx, old, new, *comment, sent_to_host(actor, for_operator));
+        }
+        _ => {}
+    }
     let (Op::ReviewComment { id, .. } | Op::Answer { id, .. }) = op.unwrapped() else { return Ok(()) };
     let (Some(old), Some(new)) = (before.review(*id), after.review(*id)) else { return Ok(()) };
     if !new.on_github() {
@@ -339,6 +401,120 @@ pub(crate) fn queue(
     for (thread, resolved, was) in new_added.flips {
         queue_state(tx, &target, thread, resolved, was)?;
     }
+    Ok(())
+}
+
+/// Queues the new title and description of a pull request from GitHub, each as the field edit it is.
+fn queue_edit(tx: &mut Tx<'_>, old: &CodeReview, new: &CodeReview, sent: bool) -> Result<(), Refused> {
+    if !new.on_github() || !sent {
+        return Ok(());
+    }
+    let changes = [("title", &old.title, &new.title), ("summary", &old.request.summary, &new.request.summary)];
+    if changes.iter().all(|(_, was, text)| was == text) {
+        return Ok(());
+    }
+    require_connection(&tx.read(), new)?;
+    let target = target(new)?;
+    for (field, was, text) in changes {
+        if was == text {
+            continue;
+        }
+        let key = text_field(new.id, field);
+        let edits = tx.unsent_field_edits(GITHUB, &key).map_err(invalid)?;
+        let was = edits.last().and_then(|last| last.value.as_str().map(str::to_owned)).unwrap_or_else(|| was.clone());
+        let push = EditPush { target: target.clone(), field: field.into(), text: text.clone(), was };
+        tx.sync_field_effect(GITHUB, EDIT, json!(push), key, json!(text));
+    }
+    Ok(())
+}
+
+/// Queues the rewrite or deletion of one comment that's on GitHub. One that was never sent
+/// stays here (a bot's, say), and one still being sent can't be rewritten until it's there.
+fn queue_comment_edit(
+    tx: &mut Tx<'_>,
+    old: &CodeReview,
+    new: &CodeReview,
+    comment: crate::review_edit::CommentRef,
+    sent: bool,
+) -> Result<(), Refused> {
+    use crate::review_edit::CommentRef;
+    if !new.on_github() {
+        return Ok(());
+    }
+    // What the comment was, and what it says now: none for a comment deleted or a thread gone.
+    let (kind, remote, was, now) = match comment {
+        CommentRef::Thread { thread, index } => {
+            let Some(was) = old.request.thread(thread).and_then(|thread| thread.comments.get(index)) else {
+                return Ok(());
+            };
+            let now = new.request.thread(thread).and_then(|thread| thread.comments.get(index));
+            (
+                CommentKind::Review,
+                was.remote.clone(),
+                was.text.clone(),
+                now.filter(|c| !c.deleted).map(|c| c.text.clone()),
+            )
+        }
+        CommentRef::Overview { .. } | CommentRef::Answer { .. } => {
+            let event = |review: &CodeReview| {
+                let request = &review.request;
+                (0..request.timeline.len())
+                    .find(|&i| request.event_ref(i) == Some(comment))
+                    .map(|i| request.timeline[i].what.clone())
+            };
+            match (event(old), event(new)) {
+                (Some(ReviewChange::Comment { text, remote, .. }), Some(now)) => {
+                    let now = match now {
+                        ReviewChange::Comment { text, deleted: false, .. } => Some(text),
+                        _ => None,
+                    };
+                    (CommentKind::Issue, remote, text, now)
+                }
+                (
+                    Some(ReviewChange::Submitted { comment: was, remote, .. }),
+                    Some(ReviewChange::Submitted { comment: now, .. }),
+                ) => (CommentKind::Round, remote, was.unwrap_or_default(), Some(now.unwrap_or_default())),
+                _ => return Ok(()),
+            }
+        }
+    };
+    if now.as_deref() == Some(was.as_str()) {
+        return Ok(());
+    }
+    let Some(node) = remote.and_then(|remote| remote.id) else {
+        // Not on GitHub: either on its way there, or it never goes.
+        let waiting = Outgoing::of(&tx.read(), new.id).map_err(invalid)?;
+        let sending = match comment {
+            CommentRef::Thread { thread, index } => old
+                .request
+                .thread(thread)
+                .and_then(|thread| thread.comments.get(index))
+                .and_then(|said| waiting.in_thread(thread, Some(said.at), &said.text)),
+            CommentRef::Overview { at, .. } => waiting.comment(at, &was),
+            CommentRef::Answer { at, .. } => waiting.round(at),
+        };
+        if sending.is_some() {
+            return Err(Refused::NotAllowed(
+                "That comment is still being sent to GitHub: try again in a moment".into(),
+            ));
+        }
+        return Ok(());
+    };
+    if !sent {
+        return Err(Refused::NotAllowed(
+            "That comment is on GitHub: set for_operator to change it there, or leave it to the operator".into(),
+        ));
+    }
+    require_connection(&tx.read(), new)?;
+    let key = body_field(new.id, &node);
+    let edits = tx.unsent_field_edits(GITHUB, &key).map_err(invalid)?;
+    let was = edits.last().and_then(|last| last.value.as_str().map(str::to_owned)).unwrap_or(was);
+    // A submitted review can't be deleted: its note is emptied.
+    let deleting = now.is_none() && kind != CommentKind::Round;
+    let body = now.unwrap_or_default();
+    let value = if deleting { Value::Null } else { json!(body) };
+    let push = CommentEditPush { target: target(new)?, kind, id: node, body, was };
+    tx.sync_field_effect(GITHUB, if deleting { COMMENT_DELETE } else { COMMENT_EDIT }, json!(push), key, value);
     Ok(())
 }
 
@@ -533,6 +709,10 @@ pub enum GithubEditAction {
     Landed {
         review: ReviewId,
     },
+    /// A title, a description or a comment was rewritten or deleted on GitHub; the next pull reads it back.
+    Rewritten {
+        review: ReviewId,
+    },
 }
 
 impl Action for GithubEditAction {
@@ -563,7 +743,7 @@ impl Action for GithubEditAction {
             Self::ReplySent { push, .. } => Some(push.target.review),
             Self::ReviewSent { push, .. } => Some(push.target.review),
             Self::StateSent { push, .. } => Some(push.target.review),
-            Self::Landed { review } => Some(*review),
+            Self::Landed { review } | Self::Rewritten { review } => Some(*review),
             _ => None,
         };
         if let Some(review) = sent {
@@ -617,7 +797,7 @@ impl Action for GithubEditAction {
                 changed
             }),
             Self::StateSent { id, push } => tx.supersede_field_edits(&state_field(push.target.review, push.thread), id),
-            Self::Landed { .. } => Ok(()),
+            Self::Landed { .. } | Self::Rewritten { .. } => Ok(()),
         }
     }
 }
@@ -702,6 +882,9 @@ pub fn describe(kind: &str, payload: &Value) -> String {
         REPLY => format!("reply on{number}"),
         RESOLVE => format!("resolve a thread on{number}"),
         UNRESOLVE => format!("reopen a thread on{number}"),
+        EDIT => format!("edit{number}"),
+        COMMENT_EDIT => format!("edit a comment on{number}"),
+        COMMENT_DELETE => format!("delete a comment on{number}"),
         other => other.to_owned(),
     }
 }

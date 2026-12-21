@@ -137,6 +137,7 @@ struct Round {
     state: String,
     submitted_at: Option<String>,
     created_at: String,
+    last_edited_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -168,6 +169,7 @@ struct Comment {
     body: String,
     author: Option<Person>,
     created_at: String,
+    last_edited_at: Option<String>,
     state: Option<String>,
     pull_request_review: Option<Id>,
 }
@@ -334,6 +336,7 @@ impl Round {
             at: seconds(self.submitted_at.as_deref().unwrap_or(&self.created_at)),
             verdict,
             body: self.body,
+            edited: self.last_edited_at.as_deref().map(seconds),
         })
     }
 }
@@ -345,6 +348,7 @@ impl Comment {
             by: self.author.map(|person| people.add(person)),
             at: seconds(&self.created_at),
             body: self.body,
+            edited: self.last_edited_at.as_deref().map(seconds),
             round: self.pull_request_review.map(|round| round.id),
         }
     }

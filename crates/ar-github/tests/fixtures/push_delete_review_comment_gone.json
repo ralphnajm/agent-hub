@@ -1,0 +1,12 @@
+{
+  "data": null,
+  "errors": [
+    {
+      "type": "NOT_FOUND",
+      "path": [
+        "deletePullRequestReviewComment"
+      ],
+      "message": "Could not resolve to a node with the global id of 'PRRC_mine'"
+    }
+  ]
+}

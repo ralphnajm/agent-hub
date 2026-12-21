@@ -11,17 +11,17 @@ query PullRequest($owner: String!, $repo: String!, $number: Int!) {
       reviewRequests(first: 25) { nodes { requestedReviewer { __typename ... on User { ...Person } } } }
       latestOpinionatedReviews(first: 100) { nodes { state } }
       reviews(first: 50, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) {
-        nodes { id url body author { ...Person } submittedAt createdAt state }
+        nodes { id url body author { ...Person } submittedAt createdAt lastEditedAt state }
       }
       reviewThreads(first: 50) {
         nodes {
           id path line startLine originalLine originalStartLine diffSide startDiffSide isResolved isOutdated
           comments(first: 25) {
-            nodes { id url body author { ...Person } createdAt state pullRequestReview { id } }
+            nodes { id url body author { ...Person } createdAt lastEditedAt state pullRequestReview { id } }
           }
         }
       }
-      comments(first: 50) { nodes { id url body author { ...Person } createdAt } }
+      comments(first: 50) { nodes { id url body author { ...Person } createdAt lastEditedAt } }
     }
   }
 }

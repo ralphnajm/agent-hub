@@ -23,6 +23,7 @@ use ar_tasks::model::{
 };
 use ar_tasks::plan::{PlanState, PlanVersion};
 use ar_tasks::query::{AssigneeFilter, Filter};
+use ar_tasks::review_edit::CommentRef;
 use ar_tasks::{
     Actor, AgentChange, AgentSpec, Applied, Assignee, CodeReview, Edit, FileStore, Host, NewHost, NewReview, NewTask,
     Op, Party, Priority, Project, ProjectId, ReviewId, ReviewOn, ReviewRef, Role, Status, Task, TaskId, Tasks,
@@ -87,6 +88,7 @@ const AGENT_TOOLS: &[&str] = &[
     "review_list",
     "review_get",
     "review_comment",
+    "review_update",
     "review_answer",
     "review_add_reviewer",
     "thread_list",
@@ -123,6 +125,7 @@ const WORKER_TOOLS: &[&str] = &[
     "review_list",
     "review_get",
     "review_comment",
+    "review_update",
     "review_answer",
     "review_add_reviewer",
     "thread_list",
@@ -159,6 +162,7 @@ const BOT_TOOLS: &[&str] = &[
     "review_list",
     "review_get",
     "review_comment",
+    "review_update",
     "review_answer",
     "review_add_reviewer",
     "automation_create",
@@ -240,6 +244,21 @@ pub enum Call {
         path: Option<String>,
         lines: Option<LineRange>,
         /// Posted to the review's host as the operator, at their request.
+        for_operator: bool,
+    },
+    /// Rewrite a review's title or summary.
+    ReviewUpdate {
+        review: ReviewRef,
+        title: Option<String>,
+        summary: Option<String>,
+        /// Posted to the review's host as the operator, at their request.
+        for_operator: bool,
+    },
+    /// Rewrite one of the caller's comments on a review (`text`), or delete it.
+    ReviewEditComment {
+        review: ReviewRef,
+        comment: CommentRef,
+        text: Option<String>,
         for_operator: bool,
     },
     /// Answer a review: a bot's own answer, or the user's as an agent heard it.
@@ -672,6 +691,28 @@ fn answer(
             let done = review_comment(base, role, id, thread, text, resolve, path, lines, for_operator);
             keep_review_texts(base, id, texts, done.is_ok());
             done
+        }
+        Call::ReviewUpdate { review, title, summary, for_operator } => {
+            let id = review_named(base.tasks(), review)?.id;
+            let mut summary = summary;
+            let texts = review_uploads(base, role, folder, id, summary.iter_mut().collect())?;
+            let host = host_note(base.tasks(), id, role, for_operator);
+            let op = Op::EditReview { id, title, summary };
+            let done = base.apply(role, if for_operator { Op::ForOperator(Box::new(op)) } else { op }).map(|_| ());
+            keep_review_texts(base, id, texts, done.is_ok());
+            done?;
+            Ok(format!("Edited review {id}{host}"))
+        }
+        Call::ReviewEditComment { review, comment, mut text, for_operator } => {
+            let id = review_named(base.tasks(), review)?.id;
+            let texts = review_uploads(base, role, folder, id, text.iter_mut().collect())?;
+            let host = host_note(base.tasks(), id, role, for_operator);
+            let deleted = text.is_none();
+            let op = Op::EditReviewComment { id, comment, text };
+            let done = base.apply(role, if for_operator { Op::ForOperator(Box::new(op)) } else { op }).map(|_| ());
+            keep_review_texts(base, id, texts, done.is_ok());
+            done?;
+            Ok(format!("{} comment {comment} of review {id}{host}", if deleted { "Deleted" } else { "Edited" }))
         }
         Call::ReviewAddReviewer { review, party, note } => {
             let id = review_named(base.tasks(), review)?.id;
@@ -1278,6 +1319,32 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             pending_for_operator: args.flag("pending_for_operator").unwrap_or(false),
         }),
         "review_get" => Call::ReviewGet(args.review("id")?),
+        "review_update" => Call::ReviewUpdate {
+            review: args.review("review")?,
+            title: args.text("title").map(str::to_owned),
+            summary: args.text("summary").map(str::to_owned),
+            for_operator: args.flag("for_operator").unwrap_or(false),
+        },
+        "review_comment" if arguments.get("comment").is_some() => {
+            let comment = args.text("comment").context("comment is a comment id such as t3.1")?;
+            let delete = args.flag("delete").unwrap_or(false);
+            let text = args.text("text").map(str::to_owned);
+            if arguments.get("thread").is_some()
+                || arguments.get("path").is_some()
+                || arguments.get("resolve").is_some()
+            {
+                bail!("comment names a comment to edit or delete: leave out thread, path and resolve");
+            }
+            if delete == text.is_some() {
+                bail!("Give text to rewrite the comment, or delete: true to delete it");
+            }
+            Call::ReviewEditComment {
+                review: args.review("review")?,
+                comment: comment.parse().map_err(|error: String| anyhow::anyhow!(error))?,
+                text,
+                for_operator: args.flag("for_operator").unwrap_or(false),
+            }
+        }
         "review_comment" => Call::ReviewComment {
             review: args.review("review")?,
             thread: arguments.get("thread").and_then(Value::as_u64),
@@ -1818,26 +1885,38 @@ fn full_review(review: &CodeReview) -> String {
             let _ = write!(text, "\n- Thread {} · {} [{}]", thread.id, thread.place(), thread_state(thread));
             // Across both sides of the diff, neither version of the file has all its lines.
             text.push_str(&thread.excerpt_block("    "));
-            for comment in &thread.comments {
-                let _ =
-                    write!(text, "\n    {}: {}", actor_name(&comment.by), comment.text.trim().replace('\n', "\n    "));
+            for (index, comment) in thread.comments.iter().enumerate() {
+                let id = CommentRef::Thread { thread: thread.id, index };
+                let body =
+                    if comment.deleted { "(deleted)".to_owned() } else { comment.text.trim().replace('\n', "\n    ") };
+                let edited = if comment.edited.is_some() && !comment.deleted { " (edited)" } else { "" };
+                let _ = write!(text, "\n    [{id}] {}{edited}: {body}", actor_name(&comment.by));
             }
         }
     }
     text.push_str("\n\nHistory:");
-    for event in &request.timeline {
+    for (index, event) in request.timeline.iter().enumerate() {
         let who = actor_name(&event.by);
+        let id = request.event_ref(index).map_or_else(String::new, |id| format!("[{id}] "));
         let what = match &event.what {
             ReviewChange::Requested { .. } => "asked for it".to_owned(),
             ReviewChange::Updated { .. } => "updated the work and asked again".to_owned(),
-            ReviewChange::Submitted { verdict, comment, .. } => {
-                let said = comment.as_deref().map_or_default(|comment| format!(": {comment}"));
+            ReviewChange::Submitted { verdict, comment, edited, .. } => {
+                let edited = if edited.is_some() { " (note edited)" } else { "" };
+                let said = comment.as_deref().map_or_default(|comment| format!("{edited}: {comment}"));
                 // An agent doesn't review: it wrote down what the user said in its conversation.
                 let recorded = if matches!(event.by, Actor::Agent { .. }) { " for the user, in chat" } else { "" };
                 format!("answered{recorded}, {}{said}", verdict.label())
             }
             ReviewChange::Commented { thread } => format!("started thread {thread}"),
-            ReviewChange::Comment { text, .. } => format!("commented: {}", text.trim().replace('\n', "\n    ")),
+            ReviewChange::Comment { deleted: true, .. } => "commented: (deleted)".to_owned(),
+            ReviewChange::Comment { text, edited, .. } => {
+                let edited = if edited.is_some() { " (edited)" } else { "" };
+                format!("commented{edited}: {}", text.trim().replace('\n', "\n    "))
+            }
+            ReviewChange::Edited { title: true, summary: true } => "edited the title and summary".to_owned(),
+            ReviewChange::Edited { title: true, .. } => "edited the title".to_owned(),
+            ReviewChange::Edited { .. } => "edited the summary".to_owned(),
             ReviewChange::Resolved { thread } => format!("resolved thread {thread}"),
             ReviewChange::Reopened { thread } => format!("reopened thread {thread}"),
             ReviewChange::Merged { commit, subject } => {
@@ -1849,7 +1928,7 @@ fn full_review(review: &CodeReview) -> String {
             }
             ReviewChange::Cancelled => "cancelled it".to_owned(),
         };
-        let _ = write!(text, "\n- {who} {what}");
+        let _ = write!(text, "\n- {id}{who} {what}");
         if let Some(version) = event.version() {
             let _ = write!(
                 text,
@@ -2300,7 +2379,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
             "type": "object",
             "properties": {
                 "title": id("What to review, in a few words."),
-                "summary": id("What you did and why, what to look at first, and anything you're unsure of (markdown). For an update, summarize the round in a few lines without repeating each thread."),
+                "summary": id("What you did and why, what to look at first, and anything you're unsure of (markdown). For an update, summarize the round in a few lines without repeating each thread: it's posted as a comment and never replaces the review's summary (use review_update for that)."),
                 "target": id("The branch to merge into, such as main. Required for a new review. Updates keep the original target."),
                 "repo": id("The folder of a repo Agent Hub knows, to review a branch of it: give it with branch. No ticket, worktree or checkout is needed, and your own folder doesn't matter. Updates keep it."),
                 "branch": id("The head branch to review, compared with target in repo. The review reads this branch, never what a folder has checked out. Updates keep it."),
@@ -2358,6 +2437,8 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
             "type": "object",
             "properties": {
                 "review": id("The review's id, such as CR-12 (a task id it had before reviews had their own, such as t12, names it too)."),
+                "comment": id("To edit or delete a comment you wrote instead of posting one: its id, as review_get lists it (t3.1 for the second comment in thread 3, c1766300000 for a conversation comment, a1766300000 for an answer's note). Give text to rewrite it, or delete: true. Only its writer may; an edited comment shows as edited, and deleting a thread's only comment removes the thread, otherwise it shows as deleted in place."),
+                "delete": { "type": "boolean", "description": "With comment: delete it." },
                 "thread": { "type": "integer", "minimum": 1, "description": "The thread's number, as the review's answer and review_get give it. Leave out to comment on the review's conversation, or, with a path, to start a thread on a file." },
                 "text": id("What to say (markdown)."),
                 "resolve": { "type": "boolean", "description": "With a thread, true resolves it. Omit text when you made the change as asked. A reply alone opens a resolved thread again." },
@@ -2367,6 +2448,20 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                 "side": side_property("The side of the diff that line is on: RIGHT (the default) for an added or unchanged line, numbered in the file as it is, or LEFT for a removed line, numbered as it was."),
                 "start_line": { "type": "integer", "minimum": 1, "description": "For a range of lines: its first line, numbered on start_side." },
                 "start_side": side_property("The side start_line is on, when it isn't side's: a range from a removed line (LEFT) to an added line (RIGHT) covers the lines between them as a unified diff shows them."),
+            },
+            "required": ["review"],
+        },
+    }));
+    tools.push(json!({
+        "name": "review_update",
+        "description": "Rewrites a review's title or summary (its description), as editing a pull request does; the history records that it was edited, without a diff. Use it to correct a summary that no longer describes the work. Only the review's author (the agent or bot that opened it) and the operator may. request_review never changes the summary: an update's few lines are a comment of their own, so rewrite the summary here when the design changed. On a pull request from GitHub, the title and summary go there as the operator's: set for_operator only when the operator asked you to, and without it the edit is refused. No effect on where a review from GitHub stands otherwise. ".to_owned() + &embeds("its summary"),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "review": id("The review's id, such as CR-12 (a task id it had before reviews had their own, such as t12, names it too)."),
+                "title": id("The new title, in a few words. Leave out to keep it."),
+                "summary": id("The new summary (markdown), replacing the old one whole. Leave out to keep it."),
+                "for_operator": { "type": "boolean", "description": "Send the edit to the pull request on GitHub as the operator. Only when the operator asked for it; required for a review from GitHub." },
             },
             "required": ["review"],
         },
@@ -2639,8 +2734,8 @@ mod tests {
             "Link: https://example.com",
             "Note: Remember the redirect",
             "Output of cargo test:\npassed",
-            "- Thread 1 · login.rs:2-4 [open]\n    the operator: Cover the redirect",
-            "- the operator answered, changes requested: Please add coverage",
+            "- Thread 1 · login.rs:2-4 [open]\n    [t1.0] the operator: Cover the redirect",
+            "the operator answered, changes requested: Please add coverage",
         ] {
             assert!(detail.contains(expected), "{detail}");
         }
@@ -2718,8 +2813,8 @@ mod tests {
         );
         let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
         for expected in [
-            "- Thread 1 · login.rs:2-4 [open]\n    the operator: Cover the redirect\n    the agent of thread session: I covered the fallback instead because the redirect already has a test.\n    the agent of thread session: Do you want a separate test for logout?",
-            "- Thread 2 · login.rs:9 [open]\n    the agent of thread session: Should this move?",
+            "- Thread 1 · login.rs:2-4 [open]\n    [t1.0] the operator: Cover the redirect\n    [t1.1] the agent of thread session: I covered the fallback instead because the redirect already has a test.\n    [t1.2] the agent of thread session: Do you want a separate test for logout?",
+            "- Thread 2 · login.rs:9 [open]\n    [t2.0] the agent of thread session: Should this move?",
             "- the agent of thread session resolved thread 1",
             "- the agent of thread session reopened thread 1",
         ] {
@@ -2730,6 +2825,60 @@ mod tests {
         let refused = call(&mut base, &agent, &caller, "review_comment", missing).unwrap_err();
         assert!(refused.contains("has no thread 9"), "{refused}");
         assert!(parse("review_comment", &json!({"thread": 1})).is_err());
+    }
+
+    #[test]
+    fn an_agent_rewrites_its_review_and_its_own_comments_and_the_tools_say_so() {
+        let (_dir, mut base, caller, review) = base_with_review();
+        let agent = Role::Agent { thread: caller.clone() };
+        changes_requested(&mut base, review);
+
+        let update = json!({"review": review, "title": "Login redirect", "summary": "The new design"});
+        assert_eq!(
+            call(&mut base, &agent, &caller, "review_update", update).unwrap(),
+            format!("Edited review {review}")
+        );
+        let edited = base.tasks().review(review).unwrap().clone();
+        assert_eq!((edited.title.as_str(), edited.request.summary.as_str()), ("Login redirect", "The new design"));
+        let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
+        assert!(detail.contains("edited the title and summary") && detail.contains("The new design"), "{detail}");
+        assert!(call(&mut base, &agent, &caller, "review_update", json!({"review": review})).is_err());
+
+        let reply = json!({"review": review, "thread": 1, "text": "First"});
+        call(&mut base, &agent, &caller, "review_comment", reply).unwrap();
+        let edit = json!({"review": review, "comment": "t1.1", "text": "Second"});
+        assert_eq!(
+            call(&mut base, &agent, &caller, "review_comment", edit).unwrap(),
+            format!("Edited comment t1.1 of review {review}")
+        );
+        let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
+        assert!(detail.contains("[t1.1] the agent of thread session (edited): Second"), "{detail}");
+        // The operator's comment isn't the agent's to touch.
+        let theirs = json!({"review": review, "comment": "t1.0", "delete": true});
+        assert!(call(&mut base, &agent, &caller, "review_comment", theirs).is_err());
+        let delete = json!({"review": review, "comment": "t1.1", "delete": true});
+        assert_eq!(
+            call(&mut base, &agent, &caller, "review_comment", delete).unwrap(),
+            format!("Deleted comment t1.1 of review {review}")
+        );
+        let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
+        assert!(detail.contains("[t1.1] the agent of thread session: (deleted)"), "{detail}");
+
+        // A call says either the new text or a delete, and not what a new comment says.
+        for bad in [
+            json!({"review": review, "comment": "t1.1"}),
+            json!({"review": review, "comment": "t1.1", "text": "x", "delete": true}),
+            json!({"review": review, "comment": "t1.1", "text": "x", "thread": 1}),
+            json!({"review": review, "comment": "nope", "text": "x"}),
+        ] {
+            assert!(parse("review_comment", &bad).is_err(), "{bad}");
+        }
+        let tools = definitions(ToolRole::Agent);
+        let update = tools.iter().find(|tool| tool["name"] == "review_update").unwrap();
+        let description = update["description"].as_str().unwrap();
+        assert!(description.contains("for_operator") && description.contains("request_review"), "{description}");
+        let comment = tools.iter().find(|tool| tool["name"] == "review_comment").unwrap();
+        assert!(comment["inputSchema"]["properties"]["comment"].is_object());
     }
 
     #[test]
@@ -2776,9 +2925,9 @@ mod tests {
         base.apply(&Role::Operator, Op::Answer { id: review, answer }).unwrap();
         let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
         let expected = "- Thread 2 · login.rs:L2–R3 [open]\n    ```diff\n    -if a {}\n    -if b {}\n    +if a || b {}\n    \
-                        ```\n    the operator: One check?";
+                        ```\n    [t2.0] the operator: One check?";
         assert!(detail.contains(expected), "{detail}");
-        assert!(detail.contains("- Thread 1 · login.rs:L45–R894 [open]\n    the agent"), "{detail}");
+        assert!(detail.contains("- Thread 1 · login.rs:L45–R894 [open]\n    [t1.0] the agent"), "{detail}");
     }
 
     #[test]
@@ -2793,10 +2942,7 @@ mod tests {
         let request = &base.tasks().review(review).unwrap().request;
         assert_eq!(request.threads, Vec::new(), "no thread to resolve");
         let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
-        assert!(
-            detail.contains("- the agent of thread session commented: Kept the old table: it's shared"),
-            "{detail}"
-        );
+        assert!(detail.contains("the agent of thread session commented: Kept the old table: it's shared"), "{detail}");
         assert!(call(&mut base, &agent, &caller, "review_comment", json!({"review": review})).is_err());
     }
 
@@ -2916,7 +3062,7 @@ mod tests {
         assert_eq!(base.tasks().review(review).unwrap().state(), ReviewState::Approved);
         let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
         let line =
-            "- the agent of thread session answered for the user, in chat, approved: \"Ok you can commit to main\"";
+            "the agent of thread session answered for the user, in chat, approved: \"Ok you can commit to main\"";
         assert!(detail.contains(line), "{detail}");
 
         // Closing says why.

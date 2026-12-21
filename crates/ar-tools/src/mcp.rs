@@ -134,6 +134,7 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "review_list" => shown("Listed the reviews", None),
         "review_get" => shown("Read a review", None),
         "review_comment" => shown("Commented on a review", None),
+        "review_update" => shown("Edited a review", None),
         "review_answer" => shown("Answered a review", None),
         "review_add_reviewer" => shown("Added a reviewer", None),
         "usage_status" => shown("Checked the agents' usage", None),

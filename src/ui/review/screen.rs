@@ -1377,7 +1377,9 @@ impl ReviewScreen {
     }
 
     fn press_answer(&mut self, _: &crate::ui::AnswerReview, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composer.is_some() {
+        if self.editing.is_some() {
+            self.save_editing(window, cx);
+        } else if self.composer.is_some() {
             self.keep_comment(window, cx);
         } else if self.reply.is_some() {
             self.send_reply(window, cx);
@@ -3659,8 +3661,15 @@ fn comment_editor(key: &str, input: &Entity<TextareaState>, view: &WeakEntity<Re
 }
 
 /// "edited", by the time of a comment that was rewritten.
-fn edited_tag(cx: &App) -> gpui::Div {
-    div().flex_none().text(Text::Xs, cx).text_color(cx.theme().muted_foreground).child("· edited")
+fn edited_tag(cx: &App) -> impl IntoElement + use<> {
+    div()
+        .id("edited")
+        .role(gpui::Role::Label)
+        .aria_label("Edited")
+        .flex_none()
+        .text(Text::Xs, cx)
+        .text_color(cx.theme().muted_foreground)
+        .child("· edited")
 }
 
 fn pending_tag(cx: &App) -> impl IntoElement + use<> {

@@ -290,8 +290,7 @@ pub fn reach(server: &McpServer) -> Option<(Reach, ar_tools::gateway::Ask)> {
 const POOL_IDLE: Duration = Duration::from_mins(10);
 
 /// The app's own connections to the user's servers, for the scripts of its bots
-/// (`agent-hub call <server>.<tool>`): the pool and what it was made from.
-/// The pool and the fingerprint of what it was made from.
+/// (`agent-hub call <server>.<tool>`): the pool and the fingerprint of what it was made from.
 type Pooled = Option<(u64, std::sync::Arc<ar_tools::gateway::Pool>)>;
 
 static POOL: LazyLock<Mutex<Pooled>> = LazyLock::new(Mutex::default);

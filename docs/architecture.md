@@ -138,7 +138,7 @@ when it's gone.
 
 ### Software updates
 
-The updates connector checks on startup and every four hours. It reads CLI versions and install
+The updates connector checks on startup and every hour. It reads CLI versions and install
 methods from the executables Agent Hub would launch, including settings overrides. Agent Hub checks
 GitHub releases on its configured channel and offers releases that carry a verified AppImage.
 Claude Code uses Anthropic's version marker on its configured update channel, and Codex uses the npm

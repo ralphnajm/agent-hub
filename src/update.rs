@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::config;
 
 const CONNECTOR: &str = "updates";
-const REFRESH: Duration = Duration::from_hours(4);
+const REFRESH: Duration = Duration::from_hours(1);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 const INSTALL_TIMEOUT: Duration = Duration::from_mins(5);
 

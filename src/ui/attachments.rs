@@ -254,6 +254,146 @@ pub fn file_icon(path: &Path) -> IconName {
 /// file as its chip), found from `dir`, the ticket's folder. `files` are the
 /// ticket's, for their sizes.
 pub fn task_text(id: &str, text: &str, dir: &Path, files: &[TaskFile], cx: &App) -> AnyElement {
+    let mut parts = v_flex().gap_2().min_w_0();
+    for (number, part) in sections_of(text).into_iter().enumerate() {
+        let part_id = format!("{id}-{number}");
+        parts = match part {
+            Part::Text(text) => parts.child(plain_task_text(&part_id, &text, dir, files, cx)),
+            Part::Section { title, body } => parts.child(CollapsedSection {
+                id: SharedString::from(part_id),
+                title,
+                body,
+                dir: dir.to_path_buf(),
+                files: files.to_vec(),
+            }),
+        };
+    }
+    parts.into_any_element()
+}
+
+/// A Linear collapsible section: a row with a chevron and the title, closed
+/// until clicked, then its body as the ticket's text.
+#[derive(IntoElement)]
+struct CollapsedSection {
+    id: SharedString,
+    title: String,
+    body: String,
+    dir: PathBuf,
+    files: Vec<TaskFile>,
+}
+
+impl gpui::RenderOnce for CollapsedSection {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let open = window.use_keyed_state(SharedString::from(format!("{}-open", self.id)), cx, |_, _| false);
+        let shown = *open.read(cx);
+        let theme = cx.theme();
+        v_flex()
+            .gap_1()
+            .min_w_0()
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("{}-toggle", self.id)))
+                    .gap_1()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_color(theme.foreground)
+                    .aria_label(SharedString::from(self.title.clone()))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        open.update(cx, |open, cx| {
+                            *open = !*open;
+                            cx.notify();
+                        });
+                    })
+                    .child(
+                        icon(if shown { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm)
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(div().min_w_0().truncate().child(SharedString::from(self.title.clone()))),
+            )
+            .when(shown, |section| {
+                section.child(div().pl_4().min_w_0().child(task_text(
+                    &format!("{}-body", self.id),
+                    &self.body,
+                    &self.dir,
+                    &self.files,
+                    cx,
+                )))
+            })
+    }
+}
+
+/// A part of a ticket's text, outside or inside a collapsible section.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    Text(String),
+    Section { title: String, body: String },
+}
+
+/// `text` split at Linear's collapsible sections: `+++ Title`, the body and
+/// a closing `+++` line (or `>>> Title` … `>>>`, as Linear's MCP writes
+/// them). An unclosed one runs to the end. Lines in a code block are left
+/// alone. The text is only read, never changed.
+pub(crate) fn sections_of(text: &str) -> Vec<Part> {
+    let mut parts = Vec::new();
+    let mut plain = String::new();
+    let mut open: Option<(String, &str, String)> = None;
+    let mut fence: Option<(char, usize)> = None;
+    for line in text.split_inclusive('\n') {
+        let bare = line.trim_end();
+        let trimmed = bare.trim_start();
+        let ticks = trimmed.chars().take_while(|c| matches!(c, '`' | '~')).count();
+        if ticks >= 3 {
+            let mark = trimmed.chars().next().unwrap_or('`');
+            match fence {
+                None => fence = Some((mark, ticks)),
+                Some((open_mark, open_ticks))
+                    if open_mark == mark && ticks >= open_ticks && trimmed[ticks..].trim().is_empty() =>
+                {
+                    fence = None;
+                }
+                Some(_) => {}
+            }
+        } else if fence.is_none() {
+            if let Some((_, closer, _)) = open.as_ref() {
+                if bare == *closer {
+                    if let Some((title, _, body)) = open.take() {
+                        parts.push(Part::Section { title, body });
+                    }
+                    continue;
+                }
+            } else {
+                for marker in ["+++", ">>>"] {
+                    let title = bare.strip_prefix(marker).filter(|rest| rest.starts_with(' ')).map(str::trim);
+                    if let Some(title) = title.filter(|title| !title.is_empty()) {
+                        if !plain.is_empty() {
+                            parts.push(Part::Text(std::mem::take(&mut plain)));
+                        }
+                        open = Some((title.to_owned(), marker, String::new()));
+                        break;
+                    }
+                }
+                if open.is_some() {
+                    continue;
+                }
+            }
+        }
+        match open.as_mut() {
+            Some((_, _, body)) => body.push_str(line),
+            None => plain.push_str(line),
+        }
+    }
+    if let Some((title, _, body)) = open {
+        parts.push(Part::Section { title, body });
+    }
+    if !plain.is_empty() {
+        parts.push(Part::Text(plain));
+    }
+    parts
+}
+
+/// Markdown with its embedded files, without sections.
+fn plain_task_text(id: &str, text: &str, dir: &Path, files: &[TaskFile], cx: &App) -> AnyElement {
     let gallery = ticket_images(dir, files);
     let mut blocks = v_flex().gap_2().min_w_0();
     for (number, block) in blocks_of(text, false).into_iter().enumerate() {
@@ -463,6 +603,47 @@ pub fn open_file_token(id: &str, window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn section(title: &str, body: &str) -> Part {
+        Part::Section { title: title.into(), body: body.into() }
+    }
+
+    #[test]
+    fn a_closed_section_is_cut_out_of_the_text() {
+        let text = "Intro\n+++ Agent notes\nsome **notes**\n\nmore\n+++\nAfter\n";
+        assert_eq!(
+            sections_of(text),
+            [
+                Part::Text("Intro\n".into()),
+                section("Agent notes", "some **notes**\n\nmore\n"),
+                Part::Text("After\n".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unclosed_section_runs_to_the_end() {
+        assert_eq!(sections_of("+++ Notes\nbody\nmore"), [section("Notes", "body\nmore")]);
+    }
+
+    #[test]
+    fn markers_in_a_code_block_are_left_alone() {
+        let text = "```\n+++ Not a section\n+++\n```\n";
+        assert_eq!(sections_of(text), [Part::Text(text.into())]);
+        let inside = "+++ Notes\n```\n+++\n```\nend\n+++\n";
+        assert_eq!(sections_of(inside), [section("Notes", "```\n+++\n```\nend\n")]);
+    }
+
+    #[test]
+    fn the_mcp_form_is_a_section_too() {
+        assert_eq!(
+            sections_of("a\n>>> Notes\nbody\n>>>\nb"),
+            [Part::Text("a\n".into()), section("Notes", "body\n"), Part::Text("b".into())]
+        );
+        // A quote is not one, and a lone marker opens nothing.
+        let quote = "> quoted\n+++\n>>>\n";
+        assert_eq!(sections_of(quote), [Part::Text(quote.into())]);
+    }
 
     #[test]
     fn a_text_shows_its_files_where_they_are() {

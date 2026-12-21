@@ -26,6 +26,8 @@ notes of its GitHub release.
 
 ### Changed
 
+- Rebasing a review's branch onto a newer target without changing the work no longer asks reviewers to review again: when the agent calls `request_review` and the changes are the same (only the base moved), the review moves to the new head, approvals and pending requests stay, nobody is notified, the timeline shows nothing for it (what the author said still shows as a comment). A rebase that resolved conflicts or came with new commits asks again, as before.
+
 - A new bot's starting instructions are also sent as the operator's first message in its thread, so it starts on them.
 - `review_answer` tells bots to give their own agent its instructions with `thread_send`, never in the review's comments.
 - Voice input: while recording, the send button transcribes and sends; the microphone transcribes into the box only. The recording strip has no Stop button any more, only Cancel.

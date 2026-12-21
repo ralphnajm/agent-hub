@@ -81,6 +81,11 @@ impl Fixture {
 
     /// The agent asks for a review of its worktree's work, as `request_review` does.
     fn ask(&self, target: Option<&str>) -> ReviewId {
+        self.ask_rebased(target, false)
+    }
+
+    /// The same, the app having found the work rebased with the same changes (`rebase_only`).
+    fn ask_rebased(&self, target: Option<&str>, rebase_only: bool) -> ReviewId {
         let pin = Some(PinAsk {
             folder: self.worktree.clone(),
             target: target.map(str::to_owned),
@@ -89,7 +94,7 @@ impl Fixture {
             ask: 0,
         });
         let request = ReviewRequest { summary: "Fixed line 3".into(), ..ReviewRequest::default() };
-        let new = NewReview { title: "Fix it".into(), request, pin, ..NewReview::default() };
+        let new = NewReview { title: "Fix it".into(), request, pin, rebase_only, ..NewReview::default() };
         let role = Role::Agent { thread: self.worker.clone() };
         let op = Op::RequestReview { review: new, texts: Texts::new() };
         apply(&self.hub, &role, op).review.unwrap()
@@ -248,6 +253,40 @@ fn the_review_follows_its_branch_threads_and_all_and_an_update_says_what_changed
     assert_eq!(version.merge_base, git(&fixture.main, &["merge-base", "main", "work"]));
     assert!(request.threads[0].outdated);
     assert_eq!(fixture.git_of(id).threads, []);
+}
+
+#[test]
+fn a_clean_rebase_keeps_an_approval_and_pins_the_new_head_quietly() {
+    let fixture = Fixture::new();
+    let id = fixture.ask(None);
+    fixture.connector_pins();
+    let answer = crate::model::ReviewAnswer {
+        verdict: Verdict::Approved,
+        comment: None,
+        line_comments: Vec::new(),
+        replies: Vec::new(),
+    };
+    apply(&fixture.hub, &Role::Operator, Op::Answer { id, answer });
+    let old = fixture.review(id).request.snapshot.unwrap();
+
+    // main moves on and the work is rebased onto it, unchanged.
+    commit(&fixture.main, "b.txt", "b\n", "Elsewhere");
+    git(&fixture.worktree, &["rebase", "-q", "main"]);
+    let now = pinned::rebased_only(&fixture.worktree, "work", "main", (&old.base, &old.head))
+        .expect("the same changes on a newer base");
+    fixture.ask_rebased(None, true);
+    fixture.connector_pins();
+
+    let review = fixture.review(id);
+    assert_eq!(review.state(), crate::model::ReviewState::Approved);
+    assert_eq!(review.request.snapshot.as_ref().unwrap().head, now.head, "it shows the new head");
+    let events: Vec<_> = review.request.timeline.iter().map(|event| &event.what).collect();
+    assert!(!events.iter().any(|what| matches!(what, ReviewChange::Updated { .. })));
+    assert_eq!(events.len(), 3, "asked for it, the answer, and only the author's note");
+    assert!(matches!(events[2], ReviewChange::Comment { .. }));
+    // The pin fills no other request's event.
+    let Some(ReviewChange::Requested { version: first }) = events.first().copied().cloned() else { panic!() };
+    assert_eq!(first.unwrap().head, old.head);
 }
 
 #[test]

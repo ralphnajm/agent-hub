@@ -354,6 +354,11 @@ pub struct NewReview {
     pub request: ReviewRequest,
     /// The comparison recorded for this request, supplied by the app.
     pub version: Option<crate::model::ReviewVersion>,
+    /// Set by the app when a request for an existing review finds its branch
+    /// holding the same changes as the work reviewed, only on a newer base (a
+    /// plain rebase). The review moves to the new head silently: no event,
+    /// nobody is asked again.
+    pub rebase_only: bool,
 }
 
 /// What happened to a review in an op, for what follows on threads (what's

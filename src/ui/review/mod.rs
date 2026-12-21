@@ -247,6 +247,17 @@ impl WorkspaceView {
             }
         }
         let named = head.map(|head| head.branch);
+        // A plain rebase (the same changes on a newer base) moves the review silently.
+        if let (Some(review), Some(target)) = (current, target)
+            && review.remote.is_none()
+            && review.request.merged.is_none()
+            && !review.request.unpinned()
+            && let Some(snapshot) = &review.request.snapshot
+            && let Some(branch) = named.clone().or_else(|| state.as_ref().and_then(|state| state.info.branch.clone()))
+        {
+            new.rebase_only =
+                ar_repo::pinned::rebased_only(&folder, &branch, target, (&snapshot.base, &snapshot.head)).is_some();
+        }
         new.pin = Some(PinAsk {
             folder: folder.clone(),
             target: target.map(str::to_owned),
@@ -254,6 +265,7 @@ impl WorkspaceView {
             threads: 0,
             ask: 0,
         });
+        let quiet = new.rebase_only;
         let op = Op::RequestReview { review: new, texts: Texts::new() };
         let applied = match self.apply_task(role, op, cx) {
             Ok(applied) => applied,
@@ -279,6 +291,13 @@ impl WorkspaceView {
         let pinning = format!(
             "Agent Hub is pinning the diff{branch} at its last commit now; if it can't, you'll hear why in a message."
         );
+        if quiet && !applied.review_opened {
+            return Ok(format!(
+                "Review {id}{on} moved to the rebased head silently: the changes are the same, so nobody is asked again \
+                 and its answers stay. {pinning} If it was approved, merge it once it's pinned; otherwise {}",
+                "End your turn: the answer comes as your next message."
+            ));
+        }
         if !applied.review_opened {
             return Ok(format!("Review {id}{on} is updated and waits for its reviewer again. {wait} {pinning}"));
         }

@@ -142,6 +142,35 @@ pub fn pin_branch(root: &Path, branch: &str, target: &str) -> Result<Pinned, Pin
     Ok(compare(&repo, branch, Some(target))?)
 }
 
+/// Where local branch `branch` of the repository at `root` stands against
+/// `target` now: the commits [`pin_branch`] would record, without reading
+/// the files.
+pub fn tips(root: &Path, branch: &str, target: &str) -> Result<Version> {
+    let repo = Repo::discover(root)?;
+    let base_branch = repo.review_base_branch(Some(target))?;
+    let (target_tip, head) = repo.review_tips(branch, &base_branch)?;
+    Ok(Version { base: repo.merge_base(&target_tip, &head)?, target_tip, head })
+}
+
+/// The three commits of a comparison.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    pub target_tip: String,
+    pub base: String,
+    pub head: String,
+}
+
+/// Whether branch `branch` of the repository at `root` holds, on its current
+/// base, the same changes as `old` (a base and a head): a plain rebase. The
+/// current comparison with `target` when it is, else none.
+pub fn rebased_only(root: &Path, branch: &str, target: &str, old: (&str, &str)) -> Option<Version> {
+    let now = tips(root, branch, target).ok()?;
+    if now.head == old.1 || now.base == old.0 {
+        return None;
+    }
+    Repo::discover(root).ok()?.same_change(old, (&now.base, &now.head)).then_some(now)
+}
+
 /// A legacy review starts following the thread's current branch. Only commits enter the comparison.
 pub fn legacy(info: &WorkspaceInfo) -> Result<Option<Pinned>> {
     let (Some(root), Some(branch)) = (&info.root, &info.branch) else { return Ok(None) };
@@ -441,6 +470,18 @@ impl Repo {
             .is_ok_and(|status| status.success())
     }
 
+    /// Whether the changes from `new.0` to `new.1` (a base and a head) are the
+    /// same as those from `old.0` to `old.1`, only on another base: the
+    /// patches' ids match, so line numbers and context don't count. False
+    /// for no changes at all, and whenever git can't tell.
+    pub fn same_change(&self, old: (&str, &str), new: (&str, &str)) -> bool {
+        let ids = |(base, head): (&str, &str)| {
+            self.patch_ids(&["diff", "--no-color", "--no-ext-diff", "--unified=0", "--no-renames", base, head])
+        };
+        let (old, new) = (ids(old), ids(new));
+        !old.is_empty() && old == new
+    }
+
     /// The patch ids of what `git <args>` prints (one diff, or a log with
     /// patches), each with its commit (zeros for a plain diff): what a change
     /// is, whatever lines it's on.
@@ -497,6 +538,44 @@ mod tests {
         git(root, &["checkout", "-q", "-b", "work"]);
         let head = commit(root, "a.txt", "one\ntwo\nthree\n", "Add three");
         (dir, start, head)
+    }
+
+    #[test]
+    fn a_plain_rebase_is_the_same_change_and_an_edit_is_not() {
+        let (dir, start, head) = repo();
+        let root = dir.path();
+        git(root, &["checkout", "-q", "main"]);
+        commit(root, "b.txt", "other\n", "Move main on");
+        git(root, &["checkout", "-q", "work"]);
+        git(root, &["rebase", "-q", "main"]);
+        let now = rebased_only(root, "work", "main", (&start, &head)).expect("a plain rebase");
+        assert_eq!(now.head, git(root, &["rev-parse", "work"]));
+        assert_ne!(now.base, start);
+        // Nothing moved: not a rebase.
+        assert!(rebased_only(root, "work", "main", (&now.base, &now.head)).is_none());
+        // Another line added on top: a real change.
+        commit(root, "a.txt", "one\ntwo\nthree\nfour\n", "More");
+        assert!(rebased_only(root, "work", "main", (&start, &head)).is_none());
+    }
+
+    #[test]
+    fn a_rebase_that_resolved_a_conflict_is_not_the_same_change() {
+        let (dir, start, head) = repo();
+        let root = dir.path();
+        git(root, &["checkout", "-q", "main"]);
+        commit(root, "a.txt", "one\ntwo\nthree!\n", "Conflicting");
+        git(root, &["checkout", "-q", "work"]);
+        git(root, &["reset", "-q", "--hard", "main"]);
+        commit(root, "a.txt", "one\ntwo\nthree!\nfour\n", "Resolved differently");
+        assert!(rebased_only(root, "work", "main", (&start, &head)).is_none());
+    }
+
+    #[test]
+    fn no_changes_are_never_the_same() {
+        let (dir, start, _) = repo();
+        let root = dir.path();
+        let repo = Repo::discover(root).unwrap();
+        assert!(!repo.same_change((&start, &start), (&start, &start)));
     }
 
     #[test]

@@ -1426,7 +1426,11 @@ impl Run<'_> {
             {
                 self.tasks.reviews.get_mut(&id).expect("the review was found").repo = Some(repo);
             }
-            self.update_review(id, request, new.version, pin.as_ref(), thread, texts);
+            if new.rebase_only {
+                self.rebase_review(id, request, pin.as_ref(), texts);
+            } else {
+                self.update_review(id, request, new.version, pin.as_ref(), thread, texts);
+            }
             return Ok(());
         }
         let reviewer = self.first_reviewer(ticket, thread.as_ref(), thread_meta)?;
@@ -1572,6 +1576,46 @@ impl Run<'_> {
         self.awaits_review(id);
     }
 
+    /// Review `id`'s branch was rebased onto a newer target with the same
+    /// changes: it moves to the new head (the git connector pins it, and the
+    /// threads follow) as GitHub keeps a pull request's reviews through a
+    /// force-push. Its answer, who it waits on, its threads and its ticket stay
+    /// as they are, and nobody hears of it; the timeline notes it, with what
+    /// its author said as a comment after it.
+    fn rebase_review(
+        &mut self,
+        id: ReviewId,
+        update: ReviewRequest,
+        pin: Option<&crate::review_git::PinAsk>,
+        texts: &Texts,
+    ) {
+        let (at, by) = (self.now, self.actor.clone());
+        let review = self.tasks.reviews.get_mut(&id).expect("the review was found");
+        review.updated = at;
+        let request = &mut review.request;
+        if let Some(pin) = pin {
+            let ask = request.pin.as_ref().map_or(0, |pin| pin.ask) + 1;
+            request.pin =
+                Some(PinState { ask, target: pin.target.clone(), branch: pin.branch.clone(), ..PinState::default() });
+        }
+        if let Some(snapshot) = update.snapshot {
+            let changed = review_threads::changed_paths(request.changed_files(), &snapshot.files);
+            for thread in &mut request.threads {
+                review_threads::follow(thread, &snapshot.files, texts, &changed);
+            }
+            request.snapshot = Some(snapshot);
+        }
+        let summary = update.summary.trim();
+        if !summary.is_empty() {
+            request.timeline.push(ReviewEvent {
+                at,
+                by,
+                what: ReviewChange::Comment { remote: None, text: summary.to_owned(), edited: None, deleted: false },
+            });
+        }
+        self.applied.review = Some(id);
+    }
+
     /// What review `id` shows was pinned, after its request: the threads
     /// follow the work to it, and the update it was asked with says which
     /// files changed since what it showed before. A review merged by then
@@ -1612,8 +1656,10 @@ impl Run<'_> {
                 asked.get_or_insert(version);
             }
             Some(ReviewChange::Updated { changed: said, version: asked }) => {
+                // A quiet rebase's pin finds the last request already filled: it leaves it be.
+                let first = asked.is_none();
                 asked.get_or_insert(version);
-                if said.is_empty() {
+                if first && said.is_empty() {
                     *said = changed.unwrap_or_default();
                 }
             }

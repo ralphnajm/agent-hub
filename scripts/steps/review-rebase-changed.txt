@@ -1,0 +1,27 @@
+# A rebase that changed something is a real update: the reviewer is asked to
+# review again, as before.
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"A small change"}' "Review CR-1 is open for the operator on AH-1"
+entity review id=r1 on.ticket=t1
+sh cd "$REPO" && git checkout -q main && printf 'Elsewhere\n' > elsewhere.txt && git add elsewhere.txt && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Elsewhere on main"
+sh cd "$REPO" && git -c user.name=Demo -c user.email=demo@example.com rebase -q main work
+sh printf '\nAnd one more line.\n' >> "$REPO/README.md" && scripts/commit-work.sh "$REPO" "One more line"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Rebased and added a line."}' "is updated"
+sql SELECT count(*) FROM entities, json_each(json_extract(body, '$.request.timeline')) WHERE entities.kind = 'review' AND entities.id = 'r1' AND json_extract(value, '$.event') = 'updated' => 1
+sql SELECT count(*) FROM entities, json_each(json_extract(body, '$.request.timeline')) WHERE entities.kind = 'review' AND entities.id = 'r1' AND json_extract(value, '$.event') = 'rebased' => 0
+click 26 105
+text Search tasks
+click List
+click AH-1 Check the demo
+text Open review
+click 700 131
+text Approve
+settled
+click 102 61                  # Overview
+textmatch Claude Code asked you to review again · [0-9a-f]{7}

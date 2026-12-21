@@ -954,3 +954,50 @@ fn a_cancelled_review_is_not_rewritten() {
     let op = Op::EditReview { id, title: Some("Late".into()), summary: None };
     assert!(matches!(tasks.apply(&Role::Operator, op, 102), Err(Refused::Invalid(_))));
 }
+
+/// A review of the branch at `h1`, answered `verdict` (none: still waiting), then asked again at `h2`.
+fn asked_again(verdict: Option<Verdict>, rebase_only: bool) -> (Tasks, ReviewId, Op) {
+    let mut tasks = Tasks::default();
+    ticket(&mut tasks);
+    let id = ask(&mut tasks, "Fixed", Some(snapshot("h1", &[("a.rs", "a1")])), &[], 3);
+    if let Some(verdict) = verdict {
+        tasks.apply(&Role::Operator, Op::Answer { id, answer: answer(verdict, None, vec![]) }, 4).unwrap();
+    }
+    let new = NewReview { rebase_only, ..request("Rebased onto main", Some(snapshot("h2", &[("a.rs", "a1")]))) };
+    (tasks, id, Op::RequestReview { review: new, texts: Texts::new() })
+}
+
+#[test]
+fn a_clean_rebase_moves_the_review_without_asking_anybody_again() {
+    // Approved by an agent's ticket on a branch: the approval stays.
+    for verdict in [Some(Verdict::Approved), Some(Verdict::ChangesRequested), None] {
+        let (mut tasks, id, op) = asked_again(verdict.clone(), true);
+        let before = the(&tasks, id).clone();
+        let ticket = before.ticket().map(|ticket| tasks.get(ticket).unwrap().status);
+        let applied = tasks.apply(&worker(), op, 5).unwrap();
+        let after = the(&tasks, id);
+        assert_eq!(applied.review, Some(id));
+        assert!(applied.reviews.is_empty(), "nobody hears of it");
+        assert_eq!(after.status, before.status);
+        assert_eq!(after.request.answer, before.request.answer);
+        assert_eq!(after.request.waiting_on, before.request.waiting_on);
+        assert_eq!(after.ticket().map(|ticket| tasks.get(ticket).unwrap().status), ticket);
+        let kinds: Vec<_> = events(&tasks, id)[before.request.timeline.len()..].to_vec();
+        assert!(matches!(kinds[0], ReviewChange::Comment { text, .. } if text == "Rebased onto main"));
+        assert_eq!(kinds.len(), 1, "no event but the author's note");
+        assert!(!events(&tasks, id).iter().any(|event| matches!(event, ReviewChange::Updated { .. })));
+        assert_eq!(after.request.snapshot.as_ref().unwrap().head, "h2", "it shows the new head");
+        assert_eq!(after.request.pin, before.request.pin, "no connector to pin it here");
+    }
+}
+
+#[test]
+fn a_rebase_that_changed_something_asks_again_as_before() {
+    let (mut tasks, id, op) = asked_again(Some(Verdict::Approved), false);
+    let applied = tasks.apply(&worker(), op, 5).unwrap();
+    assert_eq!(applied.reviews.len(), 1);
+    assert!(matches!(applied.reviews[0].2, crate::review::ReviewNews::Updated));
+    assert_eq!(the(&tasks, id).request.answer, None, "the approval is void");
+    assert_eq!(the(&tasks, id).status, ReviewStatus::Open);
+    assert!(events(&tasks, id).iter().any(|event| matches!(event, ReviewChange::Updated { .. })));
+}

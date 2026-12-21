@@ -163,6 +163,8 @@ pub(super) fn store(tx: &mut Tx<'_>, pulled: &PulledReviews) -> Result<(), Refus
                 what: ReviewChange::Comment {
                     text: "This pull request is no longer available on GitHub.".into(),
                     remote: None,
+                    edited: None,
+                    deleted: false,
                 },
             });
             tx.put(&old);
@@ -473,7 +475,7 @@ fn conversation(request: &mut ReviewRequest, fresh: &PulledReview, people: &Peop
     for comment in &fresh.comments {
         if nonce_of(&comment.body).is_some()
             && let Some(position) = request.timeline.iter().position(|event| {
-                matches!(&event.what, ReviewChange::Comment { text, remote: None } if *text == clean(&comment.body))
+                matches!(&event.what, ReviewChange::Comment { text, remote: None, .. } if *text == clean(&comment.body))
             })
         {
             request.timeline.remove(position);
@@ -533,6 +535,8 @@ fn conversation(request: &mut ReviewRequest, fresh: &PulledReview, people: &Peop
                     at: c.at,
                     text: clean(&c.body),
                     remote: Some(c.remote.clone()),
+                    edited: None,
+                    deleted: false,
                 })
                 .chain(unsent.remove(&thread.id).unwrap_or_default())
                 .collect(),
@@ -565,13 +569,19 @@ fn conversation(request: &mut ReviewRequest, fresh: &PulledReview, people: &Peop
                 threads: comments.iter().filter(|c| c.index == 0).map(|c| c.thread).collect(),
                 round: Some(comments),
                 remote: Some(round.remote.clone()),
+                edited: None,
             },
         });
     }
     timeline.extend(fresh.comments.iter().map(|comment| ReviewEvent {
         at: comment.at,
         by: actor(people, comment.by.as_ref()),
-        what: ReviewChange::Comment { text: clean(&comment.body), remote: Some(comment.remote.clone()) },
+        what: ReviewChange::Comment {
+            text: clean(&comment.body),
+            remote: Some(comment.remote.clone()),
+            edited: None,
+            deleted: false,
+        },
     }));
     if let Some(merged) = &fresh.merged {
         timeline.push(ReviewEvent {

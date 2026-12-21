@@ -231,14 +231,12 @@ fn merge(chain: &[ReviewTask], ticket_open: bool) -> ReviewTask {
         // What a later round said is a comment of its own, as an update's is.
         let summary = asked.summary.trim();
         if round > 0 && !summary.is_empty() {
-            let what = ReviewChange::Comment { remote: None, text: summary.to_owned() };
+            let what = ReviewChange::Comment { remote: None, text: summary.to_owned(), edited: None, deleted: false };
             request.timeline.push(ReviewEvent { at: task.created, by: task.created_by.clone(), what });
         }
         let reviewer = task.assignee.actor().unwrap_or(Actor::Operator);
         if let Some(answer) = &asked.answer {
-            let said = |text: &str| {
-                vec![ThreadComment { remote: None, by: reviewer.clone(), at: task.updated, text: text.to_owned() }]
-            };
+            let said = |text: &str| vec![ThreadComment::new(reviewer.clone(), task.updated, text.to_owned())];
             let mut threads = Vec::new();
             let comment = answer.comment.as_deref().map(str::trim).filter(|comment| !comment.is_empty());
             let closing = comment.filter(|_| answer.verdict.ends()).map(str::to_owned);
@@ -285,6 +283,7 @@ fn merge(chain: &[ReviewTask], ticket_open: bool) -> ReviewTask {
                 comment: closing,
                 threads,
                 round: None,
+                edited: None,
             };
             request.timeline.push(ReviewEvent { at: task.updated, by: reviewer, what });
         } else if task.status == Status::Cancelled && round + 1 == chain.len() {
@@ -696,9 +695,10 @@ mod tests {
             comment: None,
             threads,
             round: None,
+            edited: None,
         };
         let updated = ReviewChange::Updated { version: None, changed: vec![] };
-        let said = |text: &str| ReviewChange::Comment { remote: None, text: text.into() };
+        let said = |text: &str| ReviewChange::Comment { remote: None, text: text.into(), edited: None, deleted: false };
         let timeline: Vec<(i64, ReviewChange)> =
             request.timeline.iter().map(|event| (event.at, event.what.clone())).collect();
         assert_eq!(
@@ -752,7 +752,8 @@ mod tests {
                 verdict: Verdict::Approved,
                 comment: Some("Good".into()),
                 threads: vec![],
-                round: None
+                round: None,
+                edited: None
             }
         );
     }

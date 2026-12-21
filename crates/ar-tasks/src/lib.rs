@@ -50,6 +50,7 @@ pub mod query;
 pub mod remote;
 pub mod review;
 pub mod review_delivery;
+pub mod review_edit;
 pub mod review_git;
 pub mod review_threads;
 pub mod reviews;

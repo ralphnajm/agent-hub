@@ -576,7 +576,7 @@ impl Action for GithubEditAction {
             Self::Close { review } => land(tx, *review, CLOSE),
             Self::CommentSent { push, remote } => edit(tx, push.target.review, |review| {
                 for event in &mut review.request.timeline {
-                    if let ReviewChange::Comment { text, remote: saved @ None } = &mut event.what
+                    if let ReviewChange::Comment { text, remote: saved @ None, .. } = &mut event.what
                         && event.at == push.at
                         && *text == push.body
                     {

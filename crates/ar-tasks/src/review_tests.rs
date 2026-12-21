@@ -198,10 +198,11 @@ fn requesting_changes_keeps_the_review_open_and_the_next_request_updates_it() {
                 verdict: Verdict::ChangesRequested,
                 comment: Some("Nearly".into()),
                 threads: vec![1],
-                round: Some(vec![crate::model::SubmittedComment { thread: 1, index: 0 }])
+                round: Some(vec![crate::model::SubmittedComment { thread: 1, index: 0 }]),
+                edited: None
             },
             &ReviewChange::Updated { version: None, changed: vec![] },
-            &ReviewChange::Comment { remote: None, text: "Explained it".into() },
+            &ReviewChange::Comment { remote: None, text: "Explained it".into(), edited: None, deleted: false },
         ]
     );
     // What it first said stays its summary.
@@ -374,7 +375,7 @@ fn threads_take_replies_and_are_resolved_by_either_side_and_reopened_by_a_reply(
         [
             &ReviewChange::Resolved { thread: 1 },
             &ReviewChange::Reopened { thread: 1 },
-            &ReviewChange::Comment { remote: None, text: "Should I split this?".into() },
+            &ReviewChange::Comment { remote: None, text: "Should I split this?".into(), edited: None, deleted: false },
             &ReviewChange::Commented { thread: 2 },
         ]
     );
@@ -542,7 +543,8 @@ fn an_agent_records_the_answer_the_user_gave_in_its_conversation() {
             verdict: Verdict::Approved,
             comment: Some("\"Ok you can commit to main\"".into()),
             threads: vec![],
-            round: Some(vec![])
+            round: Some(vec![]),
+            edited: None
         }
     );
 
@@ -750,7 +752,10 @@ fn a_comment_on_the_conversation_is_posted_at_once_and_is_no_thread_to_resolve()
     assert_eq!(request.threads, Vec::new(), "not a thread");
     let posted = request.timeline.last().unwrap();
     assert_eq!((posted.at, &posted.by), (4, &Actor::Operator));
-    assert_eq!(posted.what, ReviewChange::Comment { remote: None, text: "Looks close, one question".into() });
+    assert_eq!(
+        posted.what,
+        ReviewChange::Comment { remote: None, text: "Looks close, one question".into(), edited: None, deleted: false }
+    );
     assert_eq!(request.last_activity(), Some(4));
     // It changes nothing about where the review stands.
     assert_eq!(state(&tasks, id), ReviewState::WaitingOnReviewer);
@@ -759,14 +764,20 @@ fn a_comment_on_the_conversation_is_posted_at_once_and_is_no_thread_to_resolve()
     assert!(tasks.apply(&Role::Operator, say(id, Some(1), None, Some(true)), 5).is_err());
     // An answer is said with another comment, from either side.
     tasks.apply(&worker(), say(id, None, Some("Ask away"), None), 5).unwrap();
-    assert_eq!(events(&tasks, id).last(), Some(&&ReviewChange::Comment { remote: None, text: "Ask away".into() }));
+    assert_eq!(
+        events(&tasks, id).last(),
+        Some(&&ReviewChange::Comment { remote: None, text: "Ask away".into(), edited: None, deleted: false })
+    );
     assert_eq!(review(&tasks, id).threads, Vec::new());
     // Nothing to say is refused.
     assert!(tasks.apply(&worker(), say(id, None, Some("  "), None), 6).is_err());
     // It's still said once the review is over, as on a merged pull request.
     tasks.apply(&Role::Operator, Op::Answer { id, answer: answer(Verdict::Approved, None, Vec::new()) }, 6).unwrap();
     tasks.apply(&worker(), say(id, None, Some("Thanks"), None), 7).unwrap();
-    assert_eq!(events(&tasks, id).last(), Some(&&ReviewChange::Comment { remote: None, text: "Thanks".into() }));
+    assert_eq!(
+        events(&tasks, id).last(),
+        Some(&&ReviewChange::Comment { remote: None, text: "Thanks".into(), edited: None, deleted: false })
+    );
 }
 
 #[test]
@@ -791,4 +802,155 @@ fn the_review_inbox_sorts_reviews_by_who_they_wait_on() {
     let inbox = tasks.review_inbox();
     assert_eq!(inbox.done.iter().map(|review| review.id).collect::<Vec<_>>(), [waiting]);
     assert_eq!(inbox.all().count(), 1);
+}
+
+/// A new thread on `a.rs` that says `text`.
+fn say_on_file(id: ReviewId, text: &str) -> Op {
+    Op::ReviewComment {
+        id,
+        thread: None,
+        text: Some(text.into()),
+        resolve: None,
+        path: Some("a.rs".into()),
+        lines: None,
+        code: None,
+    }
+}
+
+fn edit_text(id: ReviewId, comment: &str, text: Option<&str>) -> Op {
+    Op::EditReviewComment { id, comment: comment.parse().unwrap(), text: text.map(str::to_owned) }
+}
+
+#[test]
+fn an_author_rewrites_a_reviews_title_and_summary_and_the_timeline_says_so() {
+    let mut tasks = Tasks::default();
+    ticket(&mut tasks);
+    let id = ask(&mut tasks, "Old design", None, &[], 3);
+    let op = Op::EditReview { id, title: Some("  New title ".into()), summary: Some("New design".into()) };
+    tasks.apply(&worker(), op, 4).unwrap();
+    assert_eq!((the(&tasks, id).title.as_str(), review(&tasks, id).summary.as_str()), ("New title", "New design"));
+    assert_eq!(events(&tasks, id).last(), Some(&&ReviewChange::Edited { title: true, summary: true }));
+    // The same words again change nothing and say nothing.
+    let count = events(&tasks, id).len();
+    let again = Op::EditReview { id, title: Some("New title".into()), summary: Some("New design".into()) };
+    tasks.apply(&Role::Operator, again, 5).unwrap();
+    assert_eq!(events(&tasks, id).len(), count);
+    // Asking again leaves the summary alone: its note is a comment.
+    ask(&mut tasks, "Fixed it", None, &[], 6);
+    assert_eq!(review(&tasks, id).summary, "New design");
+
+    let empty = Op::EditReview { id, title: Some("  ".into()), summary: None };
+    assert!(matches!(tasks.apply(&Role::Operator, empty, 7), Err(Refused::Invalid(_))));
+    let stranger = Role::Agent { thread: thread("someone-else") };
+    let op = Op::EditReview { id, title: Some("Mine".into()), summary: None };
+    assert!(matches!(tasks.apply(&stranger, op, 7), Err(Refused::NotAllowed(_))));
+    let bot = Role::Bot { id: "hubie".into() };
+    let op = Op::EditReview { id, title: Some("Mine".into()), summary: None };
+    assert!(matches!(tasks.apply(&bot, op, 7), Err(Refused::NotAllowed(_))));
+    assert_eq!(the(&tasks, id).title, "New title");
+}
+
+#[test]
+fn a_bot_rewrites_the_review_it_opened() {
+    let mut tasks = Tasks::default();
+    let bot = Role::Bot { id: "hubie".into() };
+    let work = ticket(&mut tasks);
+    let id = ask_work_as(&mut tasks, &bot, work, "Draft", None, 3);
+    let op = Op::EditReview { id, title: None, summary: Some("Final".into()) };
+    tasks.apply(&bot, op, 4).unwrap();
+    assert_eq!(review(&tasks, id).summary, "Final");
+    assert_eq!(events(&tasks, id).last(), Some(&&ReviewChange::Edited { title: false, summary: true }));
+}
+
+#[test]
+fn only_its_writer_edits_or_deletes_a_comment() {
+    let mut tasks = Tasks::default();
+    ticket(&mut tasks);
+    let id = ask(&mut tasks, "Fixed", None, &[], 3);
+    tasks.apply(&Role::Operator, say_on_file(id, "Why?"), 100).unwrap();
+    tasks.apply(&worker(), say(id, Some(1), Some("Because"), None), 101).unwrap();
+    tasks.apply(&Role::Operator, say(id, None, Some("Overall fine"), None), 102).unwrap();
+
+    // The operator rewrites their own comments, and an agent can't rewrite theirs.
+    tasks.apply(&Role::Operator, edit_text(id, "t1.0", Some("Why this?")), 110).unwrap();
+    tasks.apply(&Role::Operator, edit_text(id, "c102", Some("Fine overall")), 111).unwrap();
+    let thread = review(&tasks, id).thread(1).unwrap();
+    assert_eq!((thread.comments[0].text.as_str(), thread.comments[0].edited), ("Why this?", Some(110)));
+    assert_eq!(thread.comments[1].edited, None);
+    assert!(matches!(
+        events(&tasks, id).last().unwrap(),
+        ReviewChange::Comment { text, edited: Some(111), .. } if text == "Fine overall"
+    ));
+    assert!(matches!(
+        tasks.apply(&Role::Operator, edit_text(id, "t1.1", Some("Hm")), 112),
+        Err(Refused::NotAllowed(_))
+    ));
+    assert!(matches!(tasks.apply(&worker(), edit_text(id, "c102", None), 112), Err(Refused::NotAllowed(_))));
+    assert!(matches!(tasks.apply(&worker(), edit_text(id, "t1.0", None), 112), Err(Refused::NotAllowed(_))));
+    assert!(matches!(tasks.apply(&Role::Operator, edit_text(id, "t1.0", Some(" ")), 112), Err(Refused::Invalid(_))));
+    assert!(matches!(tasks.apply(&Role::Operator, edit_text(id, "t9.0", None), 112), Err(Refused::Invalid(_))));
+    // An agent edits its own reply.
+    tasks.apply(&worker(), edit_text(id, "t1.1", Some("Because of X")), 113).unwrap();
+    assert_eq!(review(&tasks, id).thread(1).unwrap().comments[1].text, "Because of X");
+}
+
+#[test]
+fn deleting_leaves_a_tombstone_unless_it_was_a_threads_only_comment() {
+    let mut tasks = Tasks::default();
+    ticket(&mut tasks);
+    let id = ask(&mut tasks, "Fixed", None, &[], 3);
+    let on_file = |text| say_on_file(id, text);
+    tasks.apply(&Role::Operator, on_file("Alone"), 100).unwrap();
+    tasks.apply(&Role::Operator, on_file("Answered"), 101).unwrap();
+    tasks.apply(&worker(), say(id, Some(2), Some("Reply"), None), 102).unwrap();
+    tasks.apply(&Role::Operator, say(id, None, Some("Overview"), None), 103).unwrap();
+
+    // A thread's lone comment takes the thread with it, and what refers to it.
+    tasks.apply(&Role::Operator, edit_text(id, "t1.0", None), 110).unwrap();
+    assert!(review(&tasks, id).thread(1).is_none());
+    assert!(!events(&tasks, id).contains(&&ReviewChange::Commented { thread: 1 }));
+    // With a reply, the first comment shows "deleted" in place.
+    tasks.apply(&Role::Operator, edit_text(id, "t2.0", None), 111).unwrap();
+    let thread = review(&tasks, id).thread(2).unwrap();
+    assert!(thread.comments[0].deleted && thread.comments[0].text.is_empty());
+    assert_eq!(thread.comments[1].text, "Reply");
+    assert!(matches!(tasks.apply(&Role::Operator, edit_text(id, "t2.0", None), 112), Err(Refused::Invalid(_))));
+    // The reply keeps its address.
+    tasks.apply(&worker(), edit_text(id, "t2.1", Some("Reply, again")), 113).unwrap();
+    // An overview comment is kept as a tombstone, so the ones after it keep theirs.
+    tasks.apply(&Role::Operator, say(id, None, Some("Second"), None), 103).unwrap();
+    tasks.apply(&Role::Operator, edit_text(id, "c103", None), 114).unwrap();
+    assert!(matches!(
+        events(&tasks, id).iter().filter(|what| matches!(what, ReviewChange::Comment { .. })).next().unwrap(),
+        ReviewChange::Comment { deleted: true, text, .. } if text.is_empty()
+    ));
+    tasks.apply(&Role::Operator, edit_text(id, "c103.1", Some("Second, edited")), 115).unwrap();
+}
+
+#[test]
+fn an_answers_note_can_be_rewritten_and_cleared() {
+    let mut tasks = Tasks::default();
+    ticket(&mut tasks);
+    let id = ask(&mut tasks, "Fixed", None, &[], 3);
+    let changes = answer(Verdict::ChangesRequested, Some("Not yet"), vec![]);
+    tasks.apply(&Role::Operator, Op::Answer { id, answer: changes }, 100).unwrap();
+    tasks.apply(&Role::Operator, edit_text(id, "a100", Some("Almost")), 101).unwrap();
+    assert!(matches!(
+        events(&tasks, id).last().unwrap(),
+        ReviewChange::Submitted { comment: Some(note), edited: Some(101), .. } if note == "Almost"
+    ));
+    tasks.apply(&Role::Operator, edit_text(id, "a100", None), 102).unwrap();
+    assert!(matches!(events(&tasks, id).last().unwrap(), ReviewChange::Submitted { comment: None, .. }));
+}
+
+#[test]
+fn a_cancelled_review_is_not_rewritten() {
+    let mut tasks = Tasks::default();
+    let work = ticket(&mut tasks);
+    let id = ask(&mut tasks, "Fixed", None, &[], 3);
+    tasks.apply(&Role::Operator, say(id, None, Some("Hello"), None), 100).unwrap();
+    tasks.apply(&Role::Operator, Op::SetStatus { id: work, status: Status::Cancelled, comment: None }, 101).unwrap();
+    assert!(matches!(tasks.apply(&Role::Operator, edit_text(id, "c100", Some("Bye")), 102), Err(Refused::Invalid(_))));
+    let op = Op::EditReview { id, title: Some("Late".into()), summary: None };
+    assert!(matches!(tasks.apply(&Role::Operator, op, 102), Err(Refused::Invalid(_))));
 }

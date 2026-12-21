@@ -133,7 +133,7 @@ mod tests {
             code: None,
             comments: said
                 .iter()
-                .map(|(at, by, text)| ThreadComment { remote: None, by: by.clone(), at: *at, text: (*text).to_owned() })
+                .map(|(at, by, text)| ThreadComment::new(by.clone(), *at, (*text).to_owned()))
                 .collect(),
             resolved,
             outdated: false,

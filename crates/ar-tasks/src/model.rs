@@ -1052,6 +1052,19 @@ pub struct ThreadComment {
     /// Its identity on its item's host, once it's there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteId>,
+    /// When its text was last rewritten (unix seconds), if it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited: Option<i64>,
+    /// Taken back: it keeps its place in the thread, with no text, as on GitHub.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+}
+
+impl ThreadComment {
+    /// `text`, said by `by` at `at`.
+    pub fn new(by: Actor, at: i64, text: String) -> Self {
+        Self { by, at, text, remote: None, edited: None, deleted: false }
+    }
 }
 
 /// Something that happened to a review.
@@ -1118,6 +1131,9 @@ pub enum ReviewChange {
         /// The round's identity on the review's host (a pull request review), once it's there.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         remote: Option<RemoteId>,
+        /// When the comment on the whole was last rewritten.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edited: Option<i64>,
     },
     /// A thread on a file was started outside a reviewer's answer.
     Commented {
@@ -1130,6 +1146,19 @@ pub enum ReviewChange {
         /// Its identity on the review's host, once it's there.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         remote: Option<RemoteId>,
+        /// When its text was last rewritten.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edited: Option<i64>,
+        /// Taken back; kept only so the references to later comments stay.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        deleted: bool,
+    },
+    /// Its author rewrote its title or its summary (what it said isn't kept).
+    Edited {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        title: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        summary: bool,
     },
     Resolved {
         thread: u64,

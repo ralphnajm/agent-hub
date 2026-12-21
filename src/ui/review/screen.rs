@@ -3676,7 +3676,7 @@ mod tests {
 
     #[test]
     fn a_thread_card_says_its_replies_or_that_it_is_settled() {
-        let reply = ar_tasks::model::ThreadComment { remote: None, by: Actor::Operator, at: 2, text: "Done".into() };
+        let reply = ar_tasks::model::ThreadComment::new(Actor::Operator, 2, "Done".into());
         let mut thread = thread(Some(3), false);
         thread.comments.push(reply.clone());
         assert_eq!(thread_status(&thread), "");

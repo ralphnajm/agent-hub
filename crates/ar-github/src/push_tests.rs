@@ -259,7 +259,7 @@ fn a_comment_is_sent_with_its_marker_and_the_ids_come_back_and_the_token_never_d
         .timeline
         .iter()
         .find_map(|event| match &event.what {
-            ReviewChange::Comment { text, remote } if text == "Looks good" => remote.clone(),
+            ReviewChange::Comment { text, remote, .. } if text == "Looks good" => remote.clone(),
             _ => None,
         })
         .expect("its id is stored");
@@ -280,7 +280,7 @@ fn a_comment_that_went_out_before_its_answer_was_written_is_found_by_its_marker_
     assert_eq!(world.drained().len(), 0);
     assert_eq!(mutations(&world.ops()), ["FindComment"], "found, not sent again");
     let id = world.review().request.timeline.iter().find_map(|event| match &event.what {
-        ReviewChange::Comment { text, remote } if text == "Looks good" => remote.clone()?.id,
+        ReviewChange::Comment { text, remote, .. } if text == "Looks good" => remote.clone()?.id,
         _ => None,
     });
     assert_eq!(id.as_deref(), Some("IC_sent"));

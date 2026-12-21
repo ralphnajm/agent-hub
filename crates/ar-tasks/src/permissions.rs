@@ -59,8 +59,13 @@ impl Role {
 /// `op` as `role` may apply it (an agent's new task gets its repo and
 /// parent filled in), or why it may not.
 pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
+    admit_for(tasks, role, op, false)
+}
+
+/// [`admit`], where `for_operator` says `op` was wrapped in [`Op::ForOperator`].
+fn admit_for(tasks: &Tasks, role: &Role, op: Op, for_operator: bool) -> Result<Op, Refused> {
     if let Op::ForOperator(inner) = op {
-        return Ok(Op::ForOperator(Box::new(admit(tasks, role, *inner)?)));
+        return Ok(Op::ForOperator(Box::new(admit_for(tasks, role, *inner, true)?)));
     }
     admit_hosted(tasks, &op)?;
     if let Op::Delete { id, .. } | Op::Restore { id, .. } = op {
@@ -76,10 +81,15 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
     if let Some(id) = op.review() {
         let review = tasks.review(id).ok_or(Refused::NoReview(ReviewRef::Id(id)))?;
         // A pull request on GitHub is commented on and answered here; the rest of it is read-only.
-        let answered_here = review.on_github() && matches!(op, Op::ReviewComment { .. } | Op::Answer { .. });
+        let answered_here = review.on_github()
+            && matches!(
+                op,
+                Op::ReviewComment { .. } | Op::Answer { .. } | Op::EditReview { .. } | Op::EditReviewComment { .. }
+            );
         if review.remote.is_some() && !answered_here {
             return Err(Refused::NotAllowed(format!("{} is a read-only hosted review", review.key())));
         }
+        admit_review_edit(review, role, &op, for_operator)?;
     }
     for id in referenced(&op) {
         tasks.get(id).ok_or(Refused::NotFound(id))?;
@@ -111,6 +121,48 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
         }
         Role::Bot { .. } => Ok(op),
         Role::Agent { thread } => admit_agent(tasks, thread, op),
+    }
+}
+
+/// Who may rewrite a review: its title and summary are its author's, the operator's and the
+/// app's; a comment is only ever its writer's. A pull request's title and summary go to GitHub as
+/// the operator's, so a bot or agent edits them only for the operator: a pull would take back
+/// what stayed here.
+fn admit_review_edit(
+    review: &crate::review::CodeReview,
+    role: &Role,
+    op: &Op,
+    for_operator: bool,
+) -> Result<(), Refused> {
+    let actor = role.actor();
+    match op {
+        Op::EditReview { .. } => {
+            let author = review.created_by == actor
+                || matches!(&actor, Actor::Agent { thread } if review.requester.as_ref() == Some(thread));
+            if !(matches!(role, Role::Operator | Role::App) || author) {
+                return Err(Refused::NotAllowed(format!(
+                    "Only the author of {} (or the operator) rewrites its title and summary",
+                    review.key()
+                )));
+            }
+            if review.on_github() && !(for_operator || matches!(role, Role::Operator | Role::App)) {
+                return Err(Refused::NotAllowed(format!(
+                    "{} is a pull request on GitHub: its title and summary go there as the operator's, so set \
+                     for_operator, or leave it to the operator",
+                    review.key()
+                )));
+            }
+            Ok(())
+        }
+        Op::EditReviewComment { comment, .. } => {
+            let wrote =
+                crate::review_edit::wrote(&review.request, *comment, &actor, for_operator && review.on_github());
+            if review.request.comment_author(*comment).is_some() && !wrote {
+                return Err(Refused::NotAllowed(format!("Only whoever wrote {comment} edits or deletes it")));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -272,6 +324,8 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
         | Op::Edit { .. }
         | Op::Assign { .. }
         | Op::ReviewComment { .. }
+        | Op::EditReview { .. }
+        | Op::EditReviewComment { .. }
         | Op::AddReviewer { .. }
         | Op::ReviewMerged { .. }
         | Op::Continue { .. }

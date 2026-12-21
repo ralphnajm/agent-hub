@@ -314,7 +314,20 @@ pub enum Op {
         lines: Option<LineRange>,
         code: Option<String>,
     },
-    /// `op`, a [`Self::ReviewComment`] or [`Self::Answer`], that a bot or agent posts to the
+    /// Rewrites review `id`'s title or summary (what is left out stays). Its author, the operator
+    /// and the app may; the timeline says it was edited, with no diff.
+    EditReview {
+        id: ReviewId,
+        title: Option<String>,
+        summary: Option<String>,
+    },
+    /// Rewrites `comment` of review `id` to `text`, or deletes it (`None`). Only whoever wrote it may.
+    EditReviewComment {
+        id: ReviewId,
+        comment: crate::review_edit::CommentRef,
+        text: Option<String>,
+    },
+    /// `op`, a [`Self::ReviewComment`], [`Self::EditReview`], [`Self::EditReviewComment`] or [`Self::Answer`], that a bot or agent posts to the
     /// review's host as the operator, at their request. It is `op` itself for the operator and
     /// for a review with no host.
     ForOperator(Box<Op>),
@@ -371,6 +384,8 @@ impl Op {
             Self::Create(_)
             | Self::RequestReview { .. }
             | Self::ReviewComment { .. }
+            | Self::EditReview { .. }
+            | Self::EditReviewComment { .. }
             | Self::AddReviewer { .. }
             | Self::PinReview { .. }
             | Self::ReviewPinned { .. }
@@ -411,6 +426,8 @@ impl Op {
         match self {
             Self::ForOperator(op) => op.review(),
             Self::ReviewComment { id, .. }
+            | Self::EditReview { id, .. }
+            | Self::EditReviewComment { id, .. }
             | Self::AddReviewer { id, .. }
             | Self::PinReview { id, .. }
             | Self::ReviewPinned { id, .. }
@@ -890,8 +907,13 @@ impl Run<'_> {
     ) -> Result<(), Refused> {
         match op {
             Op::ForOperator(inner) => match *inner {
-                inner @ (Op::ReviewComment { .. } | Op::Answer { .. }) => self.op(inner, default_agent, thread_meta),
-                _ => Err(Refused::Invalid("Only review comments and answers can be posted for the operator".into())),
+                inner @ (Op::ReviewComment { .. }
+                | Op::Answer { .. }
+                | Op::EditReview { .. }
+                | Op::EditReviewComment { .. }) => self.op(inner, default_agent, thread_meta),
+                _ => Err(Refused::Invalid(
+                    "Only review comments, edits and answers can be posted for the operator".into(),
+                )),
             },
             Op::Create(new) => self.create(new),
             Op::RequestReview { review, texts } => self.request_review(review, &texts, &thread_meta),
@@ -921,6 +943,8 @@ impl Run<'_> {
             Op::ReviewComment { id, thread, text, resolve, path, lines, code } => {
                 self.review_comment(id, thread, text, resolve, ReviewAnchor { path, lines, code })
             }
+            Op::EditReview { id, title, summary } => self.edit_review(id, title, summary),
+            Op::EditReviewComment { id, comment, text } => self.edit_review_comment(id, comment, text),
             Op::Delete { id, with_subtasks } => {
                 self.delete(id, with_subtasks);
                 Ok(())
@@ -1540,7 +1564,7 @@ impl Run<'_> {
             request.timeline.push(ReviewEvent {
                 at,
                 by,
-                what: ReviewChange::Comment { remote: None, text: summary.to_owned() },
+                what: ReviewChange::Comment { remote: None, text: summary.to_owned(), edited: None, deleted: false },
             });
         }
         self.tell(id, ReviewNews::Updated);
@@ -1629,8 +1653,14 @@ impl Run<'_> {
             });
             // Found on the base branch by the app, nobody asked for it here.
             if by != Actor::App {
-                let what =
-                    ReviewChange::Submitted { remote: None, verdict, comment: None, threads: Vec::new(), round: None };
+                let what = ReviewChange::Submitted {
+                    remote: None,
+                    verdict,
+                    comment: None,
+                    threads: Vec::new(),
+                    round: None,
+                    edited: None,
+                };
                 request.timeline.push(ReviewEvent { at, by: by.clone(), what });
             }
         }
@@ -1704,7 +1734,7 @@ impl Run<'_> {
             let number = request.next_thread();
             // Naming no thread, it names a file: on neither, it went on the conversation.
             let path = path.unwrap_or_default();
-            let said = ThreadComment { remote: None, by: by.clone(), at, text };
+            let said = ThreadComment::new(by.clone(), at, text);
             request.threads.push(CommentThread::start(number, path, lines, code, said));
             request.timeline.push(ReviewEvent { at, by, what: ReviewChange::Commented { thread: number } });
             self.tell(id, ReviewNews::Said { thread: number, new: true });
@@ -1719,7 +1749,7 @@ impl Run<'_> {
             return Err(Refused::Invalid(format!("Review {id} has no thread {number}: review_get lists its threads")));
         };
         let replied = text.is_some();
-        let resolved = thread.reply(text.map(|text| ThreadComment { remote: None, by: by.clone(), at, text }), resolve);
+        let resolved = thread.reply(text.map(|text| ThreadComment::new(by.clone(), at, text)), resolve);
         if let Some(resolved) = resolved {
             request.timeline.push(reply_state(number, resolved, at, by));
         }
@@ -1728,6 +1758,54 @@ impl Run<'_> {
         }
         if let Some(resolved) = resolved {
             self.tell(id, ReviewNews::Resolved { thread: number, resolved });
+        }
+        Ok(())
+    }
+
+    /// Rewrites review `id`'s title and summary.
+    fn edit_review(&mut self, id: ReviewId, title: Option<String>, summary: Option<String>) -> Result<(), Refused> {
+        let (at, by) = (self.now, self.actor.clone());
+        let title = title.map(|title| non_empty(&title, "A review needs a title")).transpose()?;
+        let summary = summary.map(|summary| summary.trim().to_owned());
+        if title.is_none() && summary.is_none() {
+            return Err(Refused::Invalid("Say the new title or summary".into()));
+        }
+        let review = self.review_mut(id)?;
+        if review.status == ReviewStatus::Cancelled {
+            return Err(Refused::Invalid(format!("Review {id} is cancelled")));
+        }
+        let new_title = title.filter(|title| *title != review.title);
+        let new_summary = summary.filter(|summary| *summary != review.request.summary);
+        if new_title.is_none() && new_summary.is_none() {
+            return Ok(());
+        }
+        let (title_edited, summary_edited) = (new_title.is_some(), new_summary.is_some());
+        if let Some(title) = new_title {
+            review.title = title;
+        }
+        if let Some(summary) = new_summary {
+            review.request.summary = summary;
+        }
+        review.updated = at;
+        review.request.timeline.push(ReviewEvent {
+            at,
+            by,
+            what: ReviewChange::Edited { title: title_edited, summary: summary_edited },
+        });
+        Ok(())
+    }
+
+    /// Rewrites or deletes one comment of review `id`.
+    fn edit_review_comment(
+        &mut self,
+        id: ReviewId,
+        comment: crate::review_edit::CommentRef,
+        text: Option<String>,
+    ) -> Result<(), Refused> {
+        let at = self.now;
+        let review = self.review_mut(id)?;
+        if crate::review_edit::rewrite(review, comment, text.as_deref(), at)? != crate::review_edit::Rewrote::Nothing {
+            review.updated = at;
         }
         Ok(())
     }
@@ -1741,7 +1819,11 @@ impl Run<'_> {
         if review.status == ReviewStatus::Cancelled {
             return Err(Refused::Invalid(format!("Review {id} is cancelled")));
         }
-        review.request.timeline.push(ReviewEvent { at, by, what: ReviewChange::Comment { remote: None, text } });
+        review.request.timeline.push(ReviewEvent {
+            at,
+            by,
+            what: ReviewChange::Comment { remote: None, text, edited: None, deleted: false },
+        });
         self.tell(id, ReviewNews::Commented);
         Ok(())
     }
@@ -2168,7 +2250,7 @@ impl Run<'_> {
         for comment in line_comments {
             let number = request.next_thread();
             let lines = comment.lines();
-            let said = ThreadComment { remote: None, by: by.clone(), at, text: comment.text };
+            let said = ThreadComment::new(by.clone(), at, comment.text);
             request.threads.push(CommentThread::start(number, comment.path, lines, comment.code, said));
             started.push(number);
             round.push(SubmittedComment { thread: number, index: 0 });
@@ -2177,7 +2259,7 @@ impl Run<'_> {
         for reply in replies {
             let thread = request.threads.iter_mut().find(|thread| thread.id == reply.thread).expect("checked above");
             round.push(SubmittedComment { thread: reply.thread, index: thread.comments.len() });
-            let said = ThreadComment { remote: None, by: by.clone(), at, text: reply.text };
+            let said = ThreadComment::new(by.clone(), at, reply.text);
             if let Some(resolved) = thread.reply(Some(said), reply.resolve.then_some(true)) {
                 thread_events.push(reply_state(reply.thread, resolved, at, by.clone()));
             }
@@ -2190,6 +2272,7 @@ impl Run<'_> {
             comment: comment.clone(),
             threads: started,
             round: Some(round),
+            edited: None,
         };
         request.timeline.push(ReviewEvent { at, by, what });
         request.timeline.extend(thread_events);

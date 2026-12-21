@@ -23,6 +23,8 @@ text unit, failed
 disabled Approve
 text Merge anyway
 shot blocked
+# review_get tells an agent the same.
+sh python3 scripts/mcp-call.py "review the demo" review_get '{"id":"CR-1"}' "Merge gate: stopped by check unit failed"
 click unit, failed
 text Check log
 file **/check-*.log broken

@@ -683,7 +683,10 @@ impl WorkspaceView {
             _ => None,
         };
         let call = match task_tools::carry_out(&mut Base { view: self, cx }, &role, &caller, &folder, call) {
-            Ok(Ok(answer)) => return Ok(self.go_on_with_task(develop, answer, cx)),
+            Ok(Ok(answer)) => {
+                let answer = self.with_checks(tool, &arguments, answer);
+                return Ok(self.go_on_with_task(develop, answer, cx));
+            }
             Ok(Err(err)) => return Err(err),
             Err(call) => *call,
         };
@@ -696,6 +699,21 @@ impl WorkspaceView {
             Call::Pause { id, reason, until } => self.pause_task(&caller, id, reason, until, cx),
             Call::Resume { id } => self.resume_task(&caller, id, cx),
             _ => Err("The app couldn't carry out this call".into()),
+        }
+    }
+
+    /// `review_get`'s answer with the review's checks and what the merge gate stops it on.
+    fn with_checks(&self, tool: &str, arguments: &serde_json::Value, answer: String) -> String {
+        if tool != "review_get" {
+            return answer;
+        }
+        let name = arguments.get("id").and_then(serde_json::Value::as_str).and_then(|id| id.parse().ok());
+        let tasks = self.tasks.tasks();
+        let review = name.and_then(|name: ar_tasks::ReviewRef| tasks.review_named(name));
+        let book = self.tasks.hub().read(ar_tasks::review_checks::book).ok();
+        match review.zip(book).and_then(|(review, book)| ar_tasks::review_checks::describe(review, &book, now())) {
+            Some(checks) => format!("{answer}\n\n{checks}"),
+            None => answer,
         }
     }
 

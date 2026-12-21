@@ -15,6 +15,8 @@
 //!   Only the operator lets a review through anyway
 //!   (`Op::OverrideGate`), which the review's timeline records.
 
+use std::fmt::Write as _;
+
 use serde::{Deserialize, Serialize};
 
 use ar_data::{Action, Entity, Error, Reader, Refused, Tx};
@@ -291,6 +293,31 @@ pub fn evaluate<R: std::borrow::Borrow<CheckRun>>(
     reasons
 }
 
+/// What `review_get` says of a review's checks: each run of its current head, and what the merge
+/// gate stops it on; none when the repo's checks file asks nothing of it.
+pub fn describe(review: &CodeReview, book: &Book, now: i64) -> Option<String> {
+    let head = &review.request.snapshot.as_ref()?.head;
+    let checks = book.of(review.id).filter(|checks| checks.gated())?;
+    let runs = book.runs_of(review.id, head);
+    let mut text = String::from("Checks (the repo's checks file):");
+    if runs.is_empty() {
+        text.push_str(if checks.head == *head { "\n- none apply" } else { "\n- not read for this head yet" });
+    }
+    for run in &runs {
+        let required = if run.required { "" } else { ", optional" };
+        let why = run.reason.as_deref().map_or_else(String::new, |reason| format!(": {reason}"));
+        let state = run.state.label().to_lowercase();
+        let _ = write!(text, "\n- {} ({}{required}): {state}{why}", run.name, run.source.label());
+    }
+    let reasons = gate(review, Some(checks), &runs, Some(now));
+    if reasons.is_empty() {
+        text.push_str("\nMerge gate: nothing stops it");
+    } else {
+        let _ = write!(text, "\nMerge gate: stopped by {}", reasons.join("; "));
+    }
+    Some(text)
+}
+
 /// The refusal for `reasons` (never empty), for an agent or a tooltip.
 pub fn refusal(id: ReviewId, reasons: &[String]) -> String {
     format!(
@@ -508,6 +535,36 @@ mod tests {
         checks.errors = vec!["checks[0].name: can't be empty".into()];
         let reasons = evaluate(&checks, "h1", &Vec::<CheckRun>::new(), 100);
         assert!(reasons[0].contains("is invalid: checks[0].name"));
+    }
+
+    #[test]
+    fn review_get_lists_the_runs_and_what_stops_the_gate() {
+        use crate::model::{ReviewRequest, ReviewSnapshot};
+        let snapshot = ReviewSnapshot {
+            base: "b".into(),
+            head: "h1".into(),
+            branch: Some("work".into()),
+            base_branch: Some("main".into()),
+            files: Vec::new(),
+            commits: Vec::new(),
+            at: 0,
+        };
+        let request = ReviewRequest { snapshot: Some(snapshot), ..ReviewRequest::default() };
+        let mut review: CodeReview = serde_json::from_value(serde_json::json!({
+            "id": "r1", "title": "Work", "on": {"type": "ticket", "ticket": "t1"},
+            "created_by": {"type": "app"}, "created": 1, "updated": 1,
+        }))
+        .unwrap();
+        review.request = request;
+        let book = Book {
+            checks: vec![read(FILE, 0, Some(100))],
+            runs: vec![run("tests", CheckState::Failed), run("docs", CheckState::Skipped)],
+        };
+        let text = describe(&review, &book, 100).unwrap();
+        assert!(text.contains("- tests (local): failed"), "{text}");
+        assert!(text.contains("- docs (local): skipped"), "{text}");
+        assert!(text.contains("Merge gate: stopped by check tests failed"), "{text}");
+        assert_eq!(describe(&review, &Book::default(), 100), None);
     }
 
     #[test]

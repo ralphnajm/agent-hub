@@ -509,8 +509,8 @@ impl Render for RepoSettingsView {
             .gap_8()
             .text(Text::Sm, cx)
             .child(self.worktrees_section(cx))
-            .child(self.checks_section(cx))
             .children(self.github_section(cx))
+            .child(self.checks_section(cx))
             .children(setup.unwrap_or_default());
         if embedded {
             return sections.into_any_element();

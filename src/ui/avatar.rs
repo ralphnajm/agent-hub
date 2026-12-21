@@ -52,9 +52,24 @@ pub fn ask_operator(repo: &Path, refresh: bool, cx: &mut App) {
 /// A person's face at `size`: their picture, or their initials on a color of
 /// the theme's (a person icon when there's no profile).
 pub fn avatar(profile: Option<&Profile>, size: IconSize, cx: &App) -> AnyElement {
+    face(profile.map(|profile| &profile.avatar), size, cx)
+}
+
+/// The face of a commit's author: their picture or initials once resolved,
+/// else their initials from the name git has. Only a commit with no author
+/// name at all shows the person icon.
+pub fn commit_face(profile: Option<&Profile>, name: &str, email: &str, size: IconSize, cx: &App) -> AnyElement {
+    match profile {
+        Some(profile) => avatar(Some(profile), size, cx),
+        None if name.trim().is_empty() => avatar(None, size, cx),
+        None => face(Some(&ar_profiles::initials(name, Some(email).filter(|email| !email.is_empty()))), size, cx),
+    }
+}
+
+fn face(avatar: Option<&Avatar>, size: IconSize, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let diameter = size.px();
-    let (text, color_index) = match profile.map(|profile| &profile.avatar) {
+    let (text, color_index) = match avatar {
         Some(Avatar::Image(path)) => {
             return img(path.clone()).size(diameter).rounded_full().flex_none().into_any_element();
         }

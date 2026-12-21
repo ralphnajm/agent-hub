@@ -21,7 +21,7 @@ click 700 131
 # make the page long, and scrolled until the thread is above what's shown.
 sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Is this line needed?","path":"README.md","line":3}' "Said in thread 1 of review CR-1"
 text Claude Code commented on README.md:3
-click 700 497
+click Thread on README.md:3: Is this line needed?
 text Resolve
 sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"First thought."}' "Commented on review CR-1"
 sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Second thought."}' "Commented on review CR-1"

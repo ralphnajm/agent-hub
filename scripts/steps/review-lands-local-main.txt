@@ -30,7 +30,7 @@ text Copy main
 text Copy work
 notext behind origin/main
 shot header
-click Copy main               # the main chip
+click last Copy main          # the main chip (the sidebar's)
 clipboard main
 text Copied
 click Merge

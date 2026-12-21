@@ -1724,14 +1724,22 @@ pub(super) fn section_heading(title: String, cx: &App) -> impl IntoElement + use
 
 /// A section's heading in the properties sidebar: small, muted and medium
 /// weight, one row high, starting where the rows' marks do.
-fn property_heading(title: &'static str, cx: &App) -> impl IntoElement + use<> {
-    h_flex().h_8().px_2().font_weight(FontWeight::MEDIUM).text_color(cx.theme().muted_foreground).child(title)
+pub(super) fn property_heading(title: &'static str, cx: &App) -> impl IntoElement + use<> {
+    h_flex()
+        .id(SharedString::from(format!("property-heading-{title}")))
+        .role(gpui::Role::Heading)
+        .aria_label(title)
+        .h_8()
+        .px_2()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(cx.theme().muted_foreground)
+        .child(title)
 }
 
 /// A row of the properties sidebar, and of the task lists that share its
 /// shape: one height and inset, its mark in the slot every row has, so its
 /// label starts at the edge every other label does.
-fn property_row(mark: impl IntoElement, cx: &App) -> gpui::Div {
+pub(super) fn property_row(mark: impl IntoElement, cx: &App) -> gpui::Div {
     h_flex().h_8().px_2().gap_2().rounded(cx.theme().radius).child(mark_slot(mark))
 }
 

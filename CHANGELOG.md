@@ -28,6 +28,7 @@ notes of its GitHub release.
 
 ### Changed
 
+- A review's Overview puts its properties in a column beside the conversation, as a ticket's page does: Status, Author, Reviewers (with Add reviewer), the Ticket it's linked to (with its title and status, a Linear ticket included), Branches and when it was opened. A button in the title bar hides and shows the column; beside a chat it sits under the conversation. The Close button is gone from the review's top bar (a pull request is closed on GitHub, an agent's review with `review_answer`).
 - Rebasing a review's branch onto a newer target without changing the work no longer asks reviewers to review again: when the agent calls `request_review` and the changes are the same (only the base moved), the review moves to the new head, approvals and pending requests stay, nobody is notified, the timeline shows nothing for it (what the author said still shows as a comment). A rebase that resolved conflicts or came with new commits asks again, as before.
 - Planning always runs on Claude Code with Opus: a plan's mistakes carry through the whole build. The Planner setting (Settings → Agents), the Planner chip on a ticket, and `planner` and `planner_model` on `task_create` and `task_update` are gone; an old settings file or ticket that names a planner still loads and the choice is ignored.
 - A new bot's starting instructions are also sent as the operator's first message in its thread, so it starts on them.
@@ -44,6 +45,7 @@ notes of its GitHub release.
 ### Fixed
 
 - A GitHub pull request now links to its ticket the way Linear's own integration does: a key or Linear issue link in the description counts after the branch and title, and a pull request that was synced Unlinked is matched again on every sync (one already on a ticket never moves).
+- Commits in a review's timeline show their author's face, as on GitHub: a pull request's commit authors are looked up like a local branch's (their GitHub picture), and with no picture the circle shows their initials, never the blank person icon.
 - GitHub pull requests sync again with a `gh` token that has no `read:user` or `user:email` scope: the query no longer asks for people's email, which GitHub refused for the whole sync.
 - Images in a review's summary and comments show inline on the review, as on tickets, and open in the lightbox with the review's other images. An agent's or bot's `review_comment`, `review_answer` and `request_review` keep the local files their texts link, as `task_comment` does (a missing file refuses the call), and comments that already link an image by its path show it too.
 - A local review compares with the target's newest tip, so it shows only its branch's changes even when your local copy of the target is behind its remote.

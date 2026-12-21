@@ -295,3 +295,12 @@ fn initials_use_git_name_and_stable_email_color_for_non_github_remotes() {
     assert!(fake.calls.gh.lock().unwrap().is_empty());
     assert!(fake.calls.avatars.lock().unwrap().is_empty());
 }
+
+#[test]
+fn initials_of_a_commit_author_without_a_profile_match_the_resolved_ones() {
+    // What the Overview shows for a commit nothing resolved yet: the same circle the connector would give.
+    let direct = initials("Éva von Berg", Some("a@Example.test"));
+    assert_eq!(direct, initials("Éva von Berg", Some("a@example.test")));
+    let Avatar::Initials { text, .. } = direct else { panic!("expected initials") };
+    assert_eq!(text, "ÉB");
+}

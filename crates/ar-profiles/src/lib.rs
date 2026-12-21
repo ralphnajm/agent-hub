@@ -350,7 +350,8 @@ fn profile(name: Option<&str>, email: Option<&str>, github_login: Option<String>
     Profile { name: name.to_owned(), email, github_login, github_status: GithubStatus::default(), avatar }
 }
 
-fn initials(name: &str, email: Option<&str>) -> Avatar {
+/// The initials of `name` on a color kept by `email` (else the name), for someone without a picture.
+pub fn initials(name: &str, email: Option<&str>) -> Avatar {
     let mut words = name.split_whitespace();
     let first = words.next().and_then(|word| word.chars().next()).unwrap_or('?');
     let last = words.next_back().and_then(|word| word.chars().next());

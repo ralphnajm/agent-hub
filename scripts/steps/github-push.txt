@@ -19,7 +19,7 @@ key Return
 text Approve
 text Add a comment…
 # The Overview comment goes to GitHub, once, with the hidden marker.
-click 850 750
+click Add a comment…
 type Looks good so far.
 click Comment
 text You commented: Looks good so far.

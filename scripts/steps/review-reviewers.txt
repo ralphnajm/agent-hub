@@ -41,10 +41,10 @@ text Watcher asked you to review
 text Add reviewer
 shot reviewers
 # Add reviewer offers who isn't one yet: here the other bot.
-click 350 370                 # Add reviewer
+click Add reviewer
 text Helper
 shot add-reviewer
-click 325 403                 # Helper
+click 1067 425                # Helper
 within 10 entity review id=r1 reviewers.2.party.id=helper reviewers.2.added_by.type=operator
 text Reviewer Helper, added by You
 text You asked Helper to review

@@ -534,6 +534,8 @@ pub enum Pane {
     SectionSidebar,
     ChatPanel,
     TaskProperties,
+    /// A review's properties, beside its Overview.
+    ReviewProperties,
     DiffColumns,
     /// A bot's Upcoming, beside its thread.
     BotUpcoming,

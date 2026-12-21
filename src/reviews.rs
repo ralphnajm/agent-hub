@@ -97,6 +97,8 @@ pub struct Reviews {
     aliases: HashMap<TaskId, ReviewId>,
     /// What shows of each review's ticket: its key on its host if it's hosted, else `AH-N`.
     ticket_keys: HashMap<TaskId, String>,
+    /// Each review ticket's title and status, for the Overview's Ticket section.
+    ticket_facts: HashMap<TaskId, (String, ar_tasks::model::Status)>,
     /// Each repo's marks, by its key ([`repo_key`]), as the data layer has them.
     marks: HashMap<String, Marks>,
     /// Operator drafts, loaded from the data layer and saved by review actions.
@@ -140,6 +142,7 @@ impl Reviews {
             reviews: BTreeMap::new(),
             aliases: HashMap::new(),
             ticket_keys: HashMap::new(),
+            ticket_facts: HashMap::new(),
             marks: by_repo(marks.read(cx).get()),
             drafts: by_review(&drafts),
             _marks: marks,
@@ -173,6 +176,15 @@ impl Reviews {
             .collect();
         self.ticket_keys =
             self.reviews.values().filter_map(CodeReview::ticket).map(|ticket| (ticket, tasks.key_of(ticket))).collect();
+        self.ticket_facts = self
+            .reviews
+            .values()
+            .filter_map(CodeReview::ticket)
+            .filter_map(|ticket| {
+                let task = tasks.get_including_deleted(ticket)?;
+                Some((ticket, (task.title.clone(), task.status)))
+            })
+            .collect();
         let closed: Vec<_> =
             self.drafts.keys().filter(|id| !self.reviews.get(id).is_some_and(CodeReview::is_open)).copied().collect();
         for id in closed {
@@ -185,6 +197,11 @@ impl Reviews {
     /// What shows of ticket `id`, a review's: its key on its host if it's hosted, else `AH-N`.
     pub fn ticket_key(&self, id: TaskId) -> String {
         self.ticket_keys.get(&id).cloned().unwrap_or_else(|| id.to_string())
+    }
+
+    /// The title and status of ticket `id`, a review's, when it's known.
+    pub fn ticket_facts(&self, id: TaskId) -> Option<&(String, ar_tasks::model::Status)> {
+        self.ticket_facts.get(&id)
     }
 
     pub fn get(&self, id: ReviewId) -> Option<&CodeReview> {

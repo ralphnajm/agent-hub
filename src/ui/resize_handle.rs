@@ -172,7 +172,7 @@ impl Split {
             cx.default_global::<Preview>().0 = None;
             if let Some(collapse) = collapse.filter(|_| width < self.min) {
                 collapse(view, cx);
-            } else if width < self.min && self.pane == Pane::TaskProperties {
+            } else if width < self.min && matches!(self.pane, Pane::TaskProperties | Pane::ReviewProperties) {
                 hide_pane(self.pane);
             } else {
                 self.save(Some(width.clamp(self.min, self.max)));

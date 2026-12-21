@@ -10,6 +10,7 @@ use ar_http::{Http, Request, Response};
 use ar_tasks::hosted::linear_edits::{
     CommentCreate, CommentEdit, IssueCreate, IssueEdit, IssueField, LinearEditAction, connection_on,
 };
+use ar_tasks::hosted::linear_relations::{RelationEdit, SubscriberEdit};
 use ar_tasks::{RemoteId, Task, TaskId};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -32,6 +33,21 @@ const ISSUE_CREATE: &str = "mutation IssueCreate($input: IssueCreateInput!) {
 const ARCHIVE: &str = "mutation IssueArchive($id: String!) { issueArchive(id: $id) { success } }";
 const UNARCHIVE: &str = "mutation IssueUnarchive($id: String!) { issueUnarchive(id: $id) { success } }";
 const FIND_ISSUE: &str = "query FindIssue($id: String!) { issue(id: $id) { id identifier url team { id } state { id name type color } createdAt updatedAt } }";
+const RELATION_CREATE: &str = "mutation IssueRelationCreate($input: IssueRelationCreateInput!) {
+  issueRelationCreate(input: $input) { success }
+}";
+const RELATION_DELETE: &str = "mutation IssueRelationDelete($id: String!) { issueRelationDelete(id: $id) { success } }";
+const SUBSCRIBE: &str = "mutation IssueSubscribe($id: String!, $userId: String) {
+  issueSubscribe(id: $id, userId: $userId) { success }
+}";
+const UNSUBSCRIBE: &str = "mutation IssueUnsubscribe($id: String!, $userId: String) {
+  issueUnsubscribe(id: $id, userId: $userId) { success }
+}";
+/// The relations that block an issue, with their ids: what a delete needs, and what tells a
+/// duplicate create it already went through.
+pub(crate) const RELATIONS: &str = "query IssueRelations($id: String!) {
+  issue(id: $id) { inverseRelations(first: 50) { nodes { id type issue { id } } } }
+}";
 const COMMENT: &str = "query FindComment($id: String!) { comment(id: $id) { id url issue { id } } }";
 
 enum Edit {
@@ -39,6 +55,8 @@ enum Edit {
     New(IssueCreate),
     Create(CommentCreate),
     Comment(CommentEdit),
+    Relation(RelationEdit),
+    Subscriber(SubscriberEdit),
 }
 
 impl Edit {
@@ -51,6 +69,8 @@ impl Edit {
             "issue.create" => payload(effect).map(Self::New),
             "comment.create" => payload(effect).map(Self::Create),
             "comment.update" => payload(effect).map(Self::Comment),
+            "relation.create" | "relation.delete" => payload(effect).map(Self::Relation),
+            "issue.subscribe" | "issue.unsubscribe" => payload(effect).map(Self::Subscriber),
             _ => None,
         }
     }
@@ -61,6 +81,8 @@ impl Edit {
             Self::New(edit) => (edit.task, &edit.id),
             Self::Create(edit) => (edit.task, &edit.issue),
             Self::Comment(edit) => (edit.task, &edit.issue),
+            Self::Relation(edit) => (edit.task, &edit.issue),
+            Self::Subscriber(edit) => (edit.task, &edit.issue),
         }
     }
 }
@@ -119,6 +141,16 @@ fn allow_send(ctx: &Context<'_>, edit: &Edit) -> Result<bool, SyncError> {
         if (task.deleted && !archiving) || task.remote.as_ref().and_then(|remote| remote.id.as_deref()) != Some(issue) {
             return Ok(false);
         }
+        if let Edit::Relation(edit) = edit {
+            // The blocker must still be the issue it was when the edit was queued.
+            let blocker = read.get::<Task>(&edit.blocker.key())?;
+            let same = blocker.is_some_and(|blocker| {
+                blocker.remote.as_ref().and_then(|remote| remote.id.as_deref()) == Some(edit.blocker_issue.as_str())
+            });
+            if !same {
+                return Ok(false);
+            }
+        }
         connection_on(read, &task)
     })?)
 }
@@ -162,6 +194,25 @@ pub(super) fn send(
         Edit::Comment(edit) => {
             ("CommentUpdate", UPDATE, json!({"id": edit.comment, "input": {"body": edit.value}}), "commentUpdate")
         }
+        Edit::Relation(edit) if edit.value => (
+            "IssueRelationCreate",
+            RELATION_CREATE,
+            json!({"input": {
+                "id": edit.remote_id(effect), "issueId": edit.blocker_issue,
+                "relatedIssueId": edit.issue, "type": "blocks",
+            }}),
+            "issueRelationCreate",
+        ),
+        Edit::Relation(edit) => {
+            // A delete names the relation, which only Linear knows: look it up first.
+            return delete_relation(http, pacer, key, ctx, effect, edit);
+        }
+        Edit::Subscriber(edit) => (
+            if edit.value { "IssueSubscribe" } else { "IssueUnsubscribe" },
+            if edit.value { SUBSCRIBE } else { UNSUBSCRIBE },
+            json!({"id": edit.issue, "userId": edit.account}),
+            if edit.value { "issueSubscribe" } else { "issueUnsubscribe" },
+        ),
     };
     let response = send_http(http, pacer, &request(operation, query, &variables, key), key)?;
     let data = match response.json() {
@@ -181,6 +232,10 @@ pub(super) fn send(
             // our UUID even if the provider did not name the duplicate error.
             return verify_create(http, pacer, key, ctx, effect, create, outcome);
         }
+        if let (Edit::Relation(relation), Outcome::Rejected { .. }) = (&edit, &outcome) {
+            // A duplicate: the relation is there already, from a send whose answer was lost.
+            return verify_relation(http, pacer, key, ctx, effect, relation, outcome);
+        }
         return Ok(outcome);
     }
     let action = match edit {
@@ -192,6 +247,8 @@ pub(super) fn send(
         }
         Edit::Issue(edit) => LinearEditAction::IssueSent { id: effect.id.clone(), edit },
         Edit::Comment(edit) => LinearEditAction::CommentSent { id: effect.id.clone(), edit },
+        Edit::Relation(edit) => LinearEditAction::RelationSent { id: effect.id.clone(), edit },
+        Edit::Subscriber(edit) => LinearEditAction::SubscriberSent { id: effect.id.clone(), edit },
         Edit::Create(create) => {
             let id = create.remote_id(effect).to_string();
             let remote = identity(id, &result["comment"]);
@@ -248,6 +305,79 @@ fn verify_issue(
             retry => Ok(retry),
         }
     }
+}
+
+/// The id of the relation by which `blocker` blocks the issue, when there is one.
+fn find_relation(
+    http: &Http,
+    pacer: &Pacer,
+    key: &str,
+    edit: &RelationEdit,
+) -> Result<Result<Option<String>, Outcome>, SyncError> {
+    let answer = send_http(http, pacer, &request("IssueRelations", RELATIONS, &json!({"id": edit.issue}), key), key)?;
+    if !answer.ok() {
+        return Ok(Err(failure(&answer, key)?));
+    }
+    Ok(Ok(relation_id(&answer.json().unwrap_or_default(), &edit.blocker_issue)))
+}
+
+/// The id of the relation by which `blocker` blocks the issue an `IssueRelations` answer is about.
+fn relation_id(data: &Value, blocker: &str) -> Option<String> {
+    let nodes = data["data"]["issue"]["inverseRelations"]["nodes"].as_array()?;
+    let found = nodes.iter().find(|node| node["type"] == "blocks" && node["issue"]["id"] == blocker)?;
+    found["id"].as_str().map(str::to_owned)
+}
+
+/// A create Linear refused may be one it already has.
+fn verify_relation(
+    http: &Http,
+    pacer: &Pacer,
+    key: &str,
+    ctx: &Context<'_>,
+    effect: &Effect,
+    edit: &RelationEdit,
+    rejected: Outcome,
+) -> Result<Outcome, SyncError> {
+    match find_relation(http, pacer, key, edit)? {
+        Ok(Some(_)) => {
+            ctx.apply_effect(effect, &LinearEditAction::RelationSent { id: effect.id.clone(), edit: edit.clone() })?;
+            Ok(Outcome::AlreadyApplied)
+        }
+        Ok(None) | Err(Outcome::Rejected { .. }) => Ok(rejected),
+        Err(retry) => Ok(retry),
+    }
+}
+
+fn delete_relation(
+    http: &Http,
+    pacer: &Pacer,
+    key: &str,
+    ctx: &Context<'_>,
+    effect: &Effect,
+    edit: &RelationEdit,
+) -> Result<Outcome, SyncError> {
+    let sent = || LinearEditAction::RelationSent { id: effect.id.clone(), edit: edit.clone() };
+    let id = match find_relation(http, pacer, key, edit)? {
+        Ok(Some(id)) => id,
+        Ok(None) => {
+            // Already gone there.
+            ctx.apply_effect(effect, &sent())?;
+            return Ok(Outcome::AlreadyApplied);
+        }
+        Err(outcome) => return Ok(outcome),
+    };
+    let request = request("IssueRelationDelete", RELATION_DELETE, &json!({"id": id}), key);
+    let response = send_http(http, pacer, &request, key)?;
+    let data = match response.json() {
+        Ok(data) => data,
+        Err(error) if response.ok() => return Err(SyncError::Failed(error.to_string())),
+        Err(_) => Value::Null,
+    };
+    if !response.ok() || data["data"]["issueRelationDelete"]["success"] != true {
+        return failure(&response, key);
+    }
+    ctx.apply_effect(effect, &sent())?;
+    Ok(Outcome::Done)
 }
 
 fn identity(id: String, comment: &Value) -> RemoteId {
@@ -309,6 +439,34 @@ mod tests {
     #[test]
     fn a_duplicate_create_is_a_refusal_the_verify_lookup_settles() {
         let response = Response::new(400, include_str!("../tests/fixtures/issue_create_duplicate.json"));
+        assert!(matches!(failure(&response, "key"), Ok(Outcome::Rejected { .. })));
+    }
+
+    fn fixture(text: &str) -> Value {
+        serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn a_relation_is_found_by_its_blocker_and_a_missing_one_is_none() {
+        let relations = fixture(include_str!("../tests/fixtures/issue_relations.json"));
+        assert_eq!(relation_id(&relations, "iss-2").as_deref(), Some("rel-1"));
+        // A relation of another kind, or by another issue, isn't it.
+        assert_eq!(relation_id(&relations, "iss-9"), None);
+        assert_eq!(relation_id(&relations, "iss-3"), None);
+        assert_eq!(relation_id(&Value::Null, "iss-2"), None);
+    }
+
+    #[test]
+    fn the_answers_to_relation_and_subscription_mutations_are_successes_and_a_duplicate_is_a_refusal() {
+        for (file, name) in [
+            (include_str!("../tests/fixtures/issue_relation_create.json"), "issueRelationCreate"),
+            (include_str!("../tests/fixtures/issue_relation_delete.json"), "issueRelationDelete"),
+            (include_str!("../tests/fixtures/issue_subscribe.json"), "issueSubscribe"),
+            (include_str!("../tests/fixtures/issue_unsubscribe.json"), "issueUnsubscribe"),
+        ] {
+            assert_eq!(fixture(file)["data"][name]["success"], true, "{name}");
+        }
+        let response = Response::new(400, include_str!("../tests/fixtures/issue_relation_create_duplicate.json"));
         assert!(matches!(failure(&response, "key"), Ok(Outcome::Rejected { .. })));
     }
 

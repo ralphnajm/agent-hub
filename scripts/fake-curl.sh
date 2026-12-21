@@ -79,6 +79,7 @@ linear() {
     fi
     case "$op" in
         IssueUpdate | CommentCreate | CommentUpdate | FindComment | IssueCreate | FindIssue | IssueArchive | IssueUnarchive \
+            | IssueRelationCreate | IssueRelations | IssueRelationDelete | IssueSubscribe | IssueUnsubscribe \
             | ProjectCreate | FindProject | ProjectEdit | ProjectDelete | ProjectUnarchive | ProjectUpdatePost | FindProjectUpdate \
             | ProjectUpdateEdit | ProjectUpdateArchive | ProjectUpdateUnarchive)
             local mode
@@ -103,13 +104,14 @@ linear() {
             else answer ar-linear issue_comments.json 200; fi
             ;;
         IssuesById)
+            # With the relations and subscribers the mutations made.
             if [ "$stage" = updated ]; then
                 answer ar-linear issues_updated.json 200
             elif [ -f "$XDG_STATE_HOME/linear-title-sent" ]; then
                 answer ar-linear issues_title_edited.json 200
             else
                 answer ar-linear issues_by_id.json 200
-            fi
+            fi | python3 "$root/scripts/fake-linear-relations.py" "$XDG_STATE_HOME"
             ;;
         Comments) if [ "$stage" = updated ]; then answer ar-linear comments.json 200; else answer ar-linear comments_empty.json 200; fi ;;
         Issues)

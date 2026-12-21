@@ -1,0 +1,65 @@
+# A Linear ticket is a ticket like any other: a blocker that is another Linear ticket goes to
+# Linear as a relation, one that is a local ticket stays here, a teammate with a Linear account
+# who watches it is subscribed there, and a local subtask can sit under it. A pull afterwards
+# keeps all of them.
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+settled
+click Enable Linear
+type lin_api_good
+key Return
+within 15 entity connection id=linear viewer.login=ada on=true
+text Done
+click Sync Workgenius
+within 30 entity task remote.key=WW-4 deleted=true
+click Done
+click Tasks
+click New task
+text Task title
+type Made here
+key ctrl+Return
+notext Task title
+entity task "title=Made here" status=to_do
+click 97 19                  # the breadcrumb, back to the board
+shot board
+click All tickets
+click WW-1 Sync the board
+settled
+shot page
+# A local ticket blocks it: that stays here, and nothing is sent.
+click 1095 480                # Blocked by…
+type Made here
+key Return
+key Escape
+sql SELECT json_extract(body, '$.blocked_by') FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.key') = 'WW-1' => ["t1"]
+sql SELECT count(*) FROM outbox WHERE kind LIKE 'relation.%' => 0
+# WW-3 blocks it too: both are in Linear, so that goes there as a relation (the chip moved down a row).
+click 1095 512                # Blocked by…
+type Read comments
+shot picker
+key Return
+key Escape
+within 30 sql SELECT state FROM outbox WHERE kind = 'relation.create' => done
+sh grep -q IssueRelationCreate "$XDG/state/linear-mutations.jsonl"
+sql SELECT json_extract(body, '$.blocked_by') FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.key') = 'WW-1' => ["t1","h2"]
+# Grace has an account in Linear: watching is sending it as a subscriber.
+click 1115 392                # Add watchers…
+type Grace
+key Return
+key Escape
+within 30 sql SELECT state FROM outbox WHERE kind = 'issue.subscribe' => done
+sh grep -q IssueSubscribe "$XDG/state/linear-mutations.jsonl"
+# A local subtask under it stays here, with it as its parent.
+click Add subtask
+type A step of its own
+key Return
+entity task "title=A step of its own" parent=h1
+sql SELECT count(*) FROM outbox WHERE kind = 'issue.create' => 0
+# After a sync, Linear's answer brings the relation and the subscriber back and the local blocker stays.
+within 40 sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.key') = 'WW-1' AND json_extract(body, '$.blocked_by') = '["t1","h2"]' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.key') = 'WW-1' AND json_extract(body, '$.watchers') LIKE '%person%' => 1
+shot synced
+sh ! grep -aq lin_api_good "$HUB"*

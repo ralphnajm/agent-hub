@@ -169,45 +169,17 @@ fn admit_review_edit(
     }
 }
 
-/// What a ticket on a host can't have done to it here yet: relations and subscribers aren't sent
-/// to Linear, and a ticket made here that isn't there can't sit under a hosted parent. Pull
-/// requests are changed on GitHub.
+/// What a ticket on a host other than Linear can't have done to it here: a pull request is
+/// changed on GitHub. A Linear ticket is a ticket like any other (its relations and watchers
+/// sync, and a local subtask can sit under it), so nothing of it is refused.
 fn admit_hosted(tasks: &Tasks, op: &Op) -> Result<(), Refused> {
-    let hosted = |id: TaskId| tasks.get_including_deleted(id).filter(|task| task.remote.is_some());
-    let refused = |task: &crate::model::Task, what: &str| {
-        Err(Refused::NotAllowed(format!(
-            "{what} {} isn't sent to its host yet: make this change in Linear",
-            task.key()
-        )))
-    };
-    match op {
-        Op::Create(new) if new.host.is_none() => match new.parent.and_then(hosted) {
-            Some(parent) => Err(Refused::NotAllowed(format!(
-                "A local ticket can't be a subtask of {}: create it in Linear too, with host and team",
-                parent.key()
-            ))),
-            None => Ok(()),
-        },
-        Op::Block { id, .. } | Op::Unblock { id, .. } => match hosted(*id) {
-            Some(task) => refused(task, "Blocking"),
-            None => Ok(()),
-        },
-        Op::SetWatcher { id, party: crate::model::Party::Person { .. }, .. } => match hosted(*id) {
-            Some(task) => refused(task, "Watching by a person on"),
-            None => Ok(()),
-        },
-        other => {
-            let task = other.task().and_then(hosted).filter(|task| {
-                task.remote.as_ref().is_some_and(|remote| remote.host != crate::Host::Linear)
-                    && !matches!(other, Op::Attach { .. } | Op::Detach { .. } | Op::SetIdle { .. })
-            });
-            match task {
-                Some(task) => {
-                    Err(Refused::NotAllowed(format!("This change to {} must be made on its host", task.key())))
-                }
-                None => Ok(()),
-            }
-        }
+    let task = op.task().and_then(|id| tasks.get_including_deleted(id)).filter(|task| {
+        task.remote.as_ref().is_some_and(|remote| remote.host != crate::Host::Linear)
+            && !matches!(op, Op::Attach { .. } | Op::Detach { .. } | Op::SetIdle { .. })
+    });
+    match task {
+        Some(task) => Err(Refused::NotAllowed(format!("This change to {} must be made on its host", task.key()))),
+        None => Ok(()),
     }
 }
 
@@ -247,8 +219,6 @@ fn agents_task(tasks: &Tasks, thread: &ThreadRef, mut new: NewTask) -> NewTask {
     new.repo.get_or_insert_with(|| thread.repo.clone());
     if new.parent.is_none() {
         match tasks.executed_by(thread) {
-            // A local ticket can't sit under a hosted one: it files work for the operator to triage.
-            Some(own) if own.remote.is_some() && new.host.is_none() => new.ready = false,
             Some(own) => new.parent = Some(own.id),
             // Without a task of its own, it files work for the operator to triage.
             None => new.ready = false,

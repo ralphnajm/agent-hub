@@ -48,6 +48,8 @@ impl Field {
         let remote = task.remote.as_ref()?;
         match self {
             Self::Agent | Self::Repo | Self::Project => None,
+            // A Linear ticket's relations and watchers sync with Linear, or stay here where it can't hold them.
+            Self::BlockedBy | Self::Blocking | Self::Watchers if remote.host == ar_tasks::Host::Linear => None,
             Self::BlockedBy | Self::Blocking | Self::Watchers => {
                 Some(format!("Make this change on {}", remote.host.label()).into())
             }

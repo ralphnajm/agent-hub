@@ -883,7 +883,7 @@ fn a_comment_without_the_flag_reads_as_local_and_the_flag_is_written_only_when_s
 }
 
 #[test]
-fn hosted_edits_refuse_disconnected_teams_and_what_linear_isnt_sent() {
+fn hosted_edits_refuse_disconnected_teams() {
     use crate::tasks::{AgentChange, Edit, Op};
     use crate::{AgentSpec, Role, TaskAction};
     let hub = hub();
@@ -897,10 +897,8 @@ fn hosted_edits_refuse_disconnected_teams_and_what_linear_isnt_sent() {
     assert!(run(Op::Assign { id, assignee: None, agent: AgentChange::Set(Some(claude)) }).is_ok());
     enable_team(&hub);
     assert!(run(rename).is_ok());
-    // What isn't sent to Linear yet (a blocking relation) is refused; a bot is handed the ticket here.
+    // A bot is handed the ticket here.
     crate::participants::store_bot(&hub, "hubie", "Hubie");
-    let other = task_of(&hub, "i-1").id;
-    assert!(run(Op::Block { id, by: other }).is_err());
     assert!(
         run(Op::Assign { id, assignee: Some(Assignee::Bot { id: "hubie".into() }), agent: AgentChange::Keep }).is_ok()
     );
@@ -909,3 +907,4 @@ fn hosted_edits_refuse_disconnected_teams_and_what_linear_isnt_sent() {
 mod create;
 mod github_push;
 mod projects;
+mod relations;

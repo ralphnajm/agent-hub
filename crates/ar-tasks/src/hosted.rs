@@ -14,6 +14,7 @@
 pub mod github_edits;
 pub mod linear_edits;
 pub mod linear_projects;
+pub mod linear_relations;
 mod projects;
 pub use projects::{open_project_ids, project_by_remote};
 pub mod reviews;
@@ -655,10 +656,17 @@ fn store_ticket(
     if host == Host::Linear {
         IssueBaseline::store(tx, id, ticket)?;
     }
-    // The people who watch there; the bots that watch here stay.
-    task.watchers.retain(|party| !matches!(party, Party::Person { .. }));
-    task.watchers.extend(subscribers);
-    task.blocked_by = blocked_by;
+    if host == Host::Linear {
+        // What Linear can't hold stays (a relation with a local ticket, a bot, a person without an
+        // account there), and what waits to be sent is the ticket's own word.
+        task.watchers = linear_relations::merged_watchers(&tx.read(), id, &task.watchers, subscribers)?;
+        task.blocked_by = linear_relations::merged_blockers(&tx.read(), conn, id, &task.blocked_by, blocked_by)?;
+    } else {
+        // The people who watch there; the bots that watch here stay.
+        task.watchers.retain(|party| !matches!(party, Party::Person { .. }));
+        task.watchers.extend(subscribers);
+        task.blocked_by = blocked_by;
+    }
     for key in &ticket.previous_keys {
         if *key != ticket.key && !task.aliases.contains(key) {
             task.aliases.push(key.clone());

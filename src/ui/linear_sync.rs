@@ -137,6 +137,8 @@ pub(super) fn change_label(read: &Reader<'_>, effect: &Effect) -> Result<String,
         "issue.create" => "New issue",
         "comment.create" => "New comment",
         "comment.update" => "Comment edit",
+        "relation.create" | "relation.delete" => "Blocked by",
+        "issue.subscribe" | "issue.unsubscribe" => "Watcher",
         _ => "Edit",
     };
     let key = serde_json::from_value(effect.payload["task"].clone())
@@ -169,7 +171,12 @@ fn override_message(read: &Reader<'_>, note: &OverrideNote) -> Result<String, ar
     } else {
         (target.entity_id.split_once('.').map_or("", |(task, _)| task), "comment")
     };
-    let field = if field == "state" { "status" } else { field };
+    let field = match field {
+        "state" => "status",
+        field if field.starts_with("blocked_by:") => "blockers",
+        field if field.starts_with("watcher:") => "watchers",
+        field => field,
+    };
     let key = serde_json::from_value::<TaskId>(ticket.into())
         .ok()
         .map_or_else(|| Ok("a ticket".into()), |id| ticket_key(read, id))?;

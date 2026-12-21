@@ -735,7 +735,9 @@ pub fn bot_prompt(
          send it back (decision reject, with a note saying what to change: the planner writes the next \
          version, and the ticket blocks on you again). A comment of yours on the ticket while it waits on you \
          reaches the planner too. When it's approved, move the ticket to in_development to build it. A \
-         version someone else proposes on your ticket waits on you too.",
+         version someone else proposes on your ticket waits on you too. A Linear (WW-…) ticket is an Agent Hub \
+         ticket synced with Linear: give it a repo, move it to planning or in_development, and its plan, worktree \
+         and review are its own. Never make an Agent Hub ticket to stand for a Linear one.",
     );
     text.push_str(
         "\n\nWhen the user asks you to stop or pause work, do it with the tools, not messages: a message reaches a \

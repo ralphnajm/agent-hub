@@ -542,6 +542,11 @@ fn every_query_stays_under_a_quarter_of_linears_complexity_cap() {
         queries::projects_by_id(&ids, key),
         queries::project_updates(&ids, Some("c"), key),
         queries::changed_project_updates(&teams, "2026-09-15T00:00:00Z", Some("c"), key),
+        // The lookup a relation's delete (or a duplicate create) makes.
+        Request::post_json(
+            API,
+            &serde_json::json!({"operationName": "IssueRelations", "query": push::RELATIONS, "variables": {"id": "i"}}),
+        ),
     ];
     for request in asked {
         let body: Value = serde_json::from_str(request.body.as_deref().unwrap()).unwrap();

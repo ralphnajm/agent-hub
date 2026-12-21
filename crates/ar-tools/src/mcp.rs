@@ -165,7 +165,7 @@ const PROTOCOL_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", 
 
 const REPO_GUIDANCE: &str = "\
 ## Working in a repo
-Follow the repo's AGENTS.md or CLAUDE.md first.
+Follow the repo's AGENTS.md or CLAUDE.md first. A Linear (WW-…) ticket is an Agent Hub ticket synced with Linear: work it directly, and never make a mirror ticket for it.
 Never edit files on the base branch in the main checkout. Use your own branch and your own worktree when you have one.
 If a chat starts in the main checkout, create a branch or worktree before your first edit.
 Your work is done when it merges into the repo's main branch, unless the task or user names another base.

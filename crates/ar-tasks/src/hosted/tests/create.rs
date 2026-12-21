@@ -15,7 +15,7 @@ fn team() -> Team {
 }
 
 /// Linear connected as Ada, the operator, with team WW on and its states and people read.
-fn connected() -> Hub {
+pub(super) fn connected() -> Hub {
     let hub = hub();
     let verified = ConnectionAction::Verified {
         host: LINEAR,
@@ -177,11 +177,20 @@ fn creating_on_linear_is_refused_with_what_to_do_about_it() {
     let mut child = linear_task("Child");
     child.parent = Some(local);
     assert!(why(&hub, child).contains("parent must be in Linear too"));
-    // A local ticket can't be a subtask of a Linear one either.
+    assert_eq!(hub.read(|read| read.all::<Task>()).unwrap().len(), 1, "nothing was made by a refusal");
+}
+
+#[test]
+fn a_local_ticket_can_be_a_subtask_of_a_linear_one_and_stays_here() {
+    let hub = connected();
     let (hosted, _) = make(&hub, linear_task("Hosted"));
+    let before = kinds(&hub);
     let under = NewTask { title: "Local child".into(), parent: Some(hosted), ..NewTask::default() };
-    assert!(why(&hub, under).contains("create it in Linear too"));
-    assert_eq!(hub.read(|read| read.all::<Task>()).unwrap().len(), 2, "nothing was made by a refusal");
+    let (child, applied) = make(&hub, under);
+    assert_eq!(task(&hub, child).parent, Some(hosted));
+    assert!(task(&hub, child).remote.is_none());
+    assert!(applied.effects.is_empty(), "{:?}", applied.effects);
+    assert_eq!(kinds(&hub), before);
 }
 
 #[test]
@@ -281,7 +290,7 @@ fn a_bot_assigned_to_a_hosted_ticket_is_its_delegate_and_linear_hears_only_of_th
     assert_eq!(delegated.delegate, Some(Party::Bot { id: "hubie".into() }));
     assert_eq!(delegated.assignee, Assignee::operator());
     // Linear is told the operator is assigned (one field), and nothing about the bot.
-    assert_eq!(applied.effects.len(), 1);
+    assert_eq!(applied.effects.len(), 1, "{:?}", applied.effects);
     assert_eq!(
         (applied.effects[0].payload["field"].as_str(), applied.effects[0].payload["value"].as_str()),
         (Some("assignee"), Some("u-ada"))
@@ -378,8 +387,8 @@ fn what_isnt_sent_to_linear_is_refused_and_working_on_a_ticket_is_allowed() {
     let hub = connected();
     store(&hub, page(vec![ticket("i-1", "WW-1", "s-todo"), ticket("i-2", "WW-2", "s-todo")]));
     let (one, two) = (task_of(&hub, "i-1").id, task_of(&hub, "i-2").id);
-    assert!(run(&hub, Op::Block { id: one, by: two }).is_err());
-    assert!(run(&hub, Op::SetWatcher { id: one, party: Party::Person { id: "x".into() }, watch: true }).is_err());
+    assert!(run(&hub, Op::Block { id: one, by: two }).is_ok());
+    assert!(run(&hub, Op::SetWatcher { id: one, party: Party::Person { id: "x".into() }, watch: true }).is_ok());
     assert!(run(&hub, Op::Complete { id: one, outcome: "Done".into() }).is_ok());
 }
 

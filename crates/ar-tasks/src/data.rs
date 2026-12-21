@@ -474,6 +474,7 @@ fn write(
             } else {
                 crate::hosted::linear_edits::queue_create(tx, task)?;
             }
+            crate::hosted::linear_relations::queue(tx, previous, task, tasks)?;
             tx.put(task);
             if let Some(thread) = &task.threads.executing
                 && task.is_open()

@@ -309,6 +309,8 @@ action also queues the effect, so the two commit together.
 | --- | --- | --- |
 | `linear` | `issue.update` (one field each: title, description, state, assignee, priority, labels, project, parent) | `Op::Edit`, `Op::SetStatus`, `Op::Assign`, … on a ticket with a Linear `remote`, through `Tx::sync_field_effect` |
 | `linear` | `issue.create` | Creating in Linear, or moving a local ticket there |
+| `linear` | `relation.create`, `relation.delete` (`issueRelationCreate` with a client id, type `blocks`; a delete looks the relation up first) | `Op::Block` and `Op::Unblock` (and a new ticket's `blocked_by`) between two Linear tickets. One field each, `blocked_by:<blocker>`, through `Tx::sync_field_effect`; a blocker that is a local ticket queues nothing |
+| `linear` | `issue.subscribe`, `issue.unsubscribe` (`issueSubscribe` / `issueUnsubscribe` with the person's Linear user) | `Op::SetWatcher` of a person who has a Linear account. One field each, `watcher:<person>`; a bot, or a person without an account, queues nothing |
 | `linear` | `comment.create`, `comment.update` | `Op::Comment` by the operator, and `Op::CommentForOperator` by a bot or agent (`Change::Comment.for_operator`); a bot's or agent's plain comment queues nothing. An edit follows the comment's own `remote` |
 | `linear` | `project.create`, `project.update` (one field each), `document.create`, `document.update` | Project and document ops |
 | `linear` | `project_update.post`, `project_update.edit`, `project_update.delete` (`projectUpdateCreate`, `projectUpdateUpdate`, `projectUpdateDelete`) | `ProjectUpdateAction`, on a hosted project's update (AH-247; local for now) |
@@ -416,12 +418,12 @@ whichever is current. We don't merge text.
 | Workflow state | `status`, through the team's `StateMap` | Below |
 | Assignee | `assignee`: the person whose `accounts.linear.id` matches | Section 5 |
 | Delegate (Linear's agent field) | Not synced | Our `delegate` is local (section 5) |
-| Subscribers | `watchers` | People only |
+| Subscribers | `watchers` | People with a Linear account; a person without one and a bot stay local, and a pull keeps them. A person watching here is sent as `issueSubscribe` (the issue's assignee and the operator's own new tickets are subscribed by Linear already) |
 | Creator | `created_by` | A new `Actor::Person { id }`; today's actors are all ours |
 | Priority | `priority`: 1 urgent, 2 high, 3 normal, 4 low, 0 (none) normal | Never pushed unless edited here, so "none" survives a round trip |
 | Labels | `labels: Vec<LabelId>` on the ticket; a `label` entity (name, colour, `remote`) | New. Local tickets get labels too |
 | Parent, sub-issues | `parent` | Both must be in the store |
-| Relations: blocks / blocked by | `blocked_by` | "Related" and "duplicate" aren't mapped |
+| Relations: blocks / blocked by | `blocked_by` | Between two Linear tickets of the connection; one with a local ticket stays local (Linear can't hold it) and a pull keeps it. "Related" and "duplicate" aren't mapped |
 | Comment | A history entry, `Change::Comment`, with its `RemoteId` | Threaded replies in Linear arrive flat, in time order, quoting nothing |
 | Project | `Project` (section 4), and the ticket's `project` | |
 | ProjectUpdate | `ProjectUpdate` (section 4) | `body` ↔ `body` (Markdown), `health` (`onTrack`/`atRisk`/`offTrack`) ↔ `health` (`on_track`/`at_risk`/`off_track`), `user` ↔ `author`, `createdAt` ↔ `created`, `editedAt` ↔ `edited`; gets a `remote`. Synced in AH-247 |
@@ -623,6 +625,11 @@ set, else the assignee if it's the operator, else the operator. That's `Task::go
 the first reviewer (`Run::first_reviewer`), and the executing thread's participant
 ([`participants.rs`](../crates/ar-tasks/src/participants.rs)). Finished work on a teammate's
 Linear ticket must not wait on a teammate who doesn't run this app.
+
+A Linear ticket is worked directly, like any ticket: it takes a repo, an agent, planning,
+in_development and review, and its plan, worktree and review are its own. Nothing needs an Agent
+Hub ticket to stand for it. A local ticket can be its subtask (the subtask stays here, and the
+parent link with it), and a blocked-by relation with a local ticket stays here too.
 
 A local ticket doesn't need `delegate`: its assignee can be a bot directly. The pickers show one
 "Assignee" control; on a hosted ticket it lists teammates (sent) and, under a divider, bots
@@ -863,8 +870,14 @@ detail is.
 - **Depends on.** 5.
 - **Size.** M.
 - **Built.** A bot on a Linear ticket is its `delegate` and Linear sees the operator as the
-  assignee (`Task::works_for`); the delegate is never pushed. Still refused on a Linear ticket:
-  blocked-by relations, a person as a watcher, and a local subtask under a Linear parent.
+  assignee (`Task::works_for`); the delegate is never pushed. A Linear ticket behaves like a
+  local one in everything else (AH-335): its blocked-by relations to other Linear tickets and its
+  person watchers with a Linear account are sent (`relation.*`, `issue.subscribe` and
+  `issue.unsubscribe`, one field edit each) and pulled, with what Linear can't hold kept here (a
+  relation with a local ticket, a bot or a person without an account as a watcher: a pull merges
+  instead of replacing, and an edit still waiting in the outbox wins over Linear's word); and a
+  local ticket can be a subtask of a Linear one (it stays here, Linear doesn't see it). Only a
+  ticket on a host other than Linear is refused (a pull request is changed on GitHub).
 
 ### 7. Labels
 

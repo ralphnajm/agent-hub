@@ -1060,3 +1060,21 @@ fn a_stalled_agent_is_marked_for_the_operator_only_off_a_bots_tasks() {
     task.idle = true;
     assert!(!task.idle_for_operator());
 }
+
+#[test]
+fn an_agents_task_under_its_own_linear_ticket_gets_it_as_parent_and_is_ready() {
+    let mut hosted: crate::model::Task = serde_json::from_value(serde_json::json!({
+        "id": "h1", "title": "Hosted", "created_by": {"type": "operator"}, "created": 1, "updated": 1,
+        "status": "in_development",
+        "remote": {"host": "linear", "connection": "work", "id": "i-1", "key": "WW-9"},
+    }))
+    .unwrap();
+    hosted.threads.executing = Some(thread("worker"));
+    let mut tasks = Tasks::new([hosted], 1);
+    let applied = tasks
+        .apply(&Role::Agent { thread: thread("worker") }, Op::Create(NewTask { ready: true, ..new("Subtask") }), 10)
+        .unwrap();
+    let made = tasks.get(applied.created.unwrap()).unwrap();
+    assert_eq!(made.parent, Some(TaskId::hosted(1)));
+    assert_eq!(made.status, Status::ToDo);
+}

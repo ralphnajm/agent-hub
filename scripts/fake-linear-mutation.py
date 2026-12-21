@@ -74,6 +74,40 @@ elif operation == "IssueArchive":
     fixture("issue_archive.json")
 elif operation == "IssueUnarchive":
     fixture("issue_unarchive.json")
+elif operation == "IssueRelationCreate":
+    fields = variables["input"]
+    assert uuid.UUID(fields["id"]).version == 4
+    assert fields["type"] == "blocks"
+    marker = state / f"linear-relation-{fields['id']}"
+    if marker.exists():
+        fixture("issue_relation_create_duplicate.json", 400)
+    else:
+        marker.write_text(json.dumps(fields))
+        if mode == "lose-ack":
+            print("curl: (28) The fixture lost the acknowledgement", file=sys.stderr)
+            sys.exit(28)
+        fixture("issue_relation_create.json")
+elif operation == "IssueRelations":
+    # What blocks the issue: the relations created before (blockers by their issue id).
+    nodes = []
+    for marker in sorted(state.glob("linear-relation-*")):
+        fields = json.loads(marker.read_text())
+        if fields["relatedIssueId"] == variables["id"]:
+            nodes.append({"id": marker.name.removeprefix("linear-relation-"), "type": "blocks", "issue": {"id": fields["issueId"]}})
+    reply({"data": {"issue": {"inverseRelations": {"nodes": nodes}}}})
+elif operation == "IssueRelationDelete":
+    (state / f"linear-relation-{variables['id']}").unlink(missing_ok=True)
+    fixture("issue_relation_delete.json")
+elif operation == "IssueSubscribe":
+    (state / f"linear-unsubscribed-{variables['id']}-{variables['userId']}").unlink(missing_ok=True)
+    (state / f"linear-subscriber-{variables['id']}-{variables['userId']}").write_text(
+        json.dumps({"issue": variables["id"], "user": variables["userId"]})
+    )
+    fixture("issue_subscribe.json")
+elif operation == "IssueUnsubscribe":
+    (state / f"linear-subscriber-{variables['id']}-{variables['userId']}").unlink(missing_ok=True)
+    (state / f"linear-unsubscribed-{variables['id']}-{variables['userId']}").touch()
+    fixture("issue_unsubscribe.json")
 elif operation == "FindComment":
     marker = state / f"linear-comment-{uuid.UUID(variables['id'])}"
     reply({"data": {"comment": json.loads(marker.read_text())}})

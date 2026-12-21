@@ -450,7 +450,11 @@ impl WorkspaceView {
 
     /// Opens the box for a subtask's title under the subtasks.
     fn open_subtask(&mut self, host: PageHost, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page(host).selected.and_then(|id| self.tasks.tasks().get(id)).is_some_and(|task| task.remote.is_some())
+        if self
+            .page(host)
+            .selected
+            .and_then(|id| self.tasks.tasks().get(id))
+            .is_some_and(|task| !subtasks_allowed(task))
         {
             return;
         }
@@ -765,10 +769,7 @@ impl WorkspaceView {
                                             .label("Add subtask")
                                             .ghost()
                                             .small()
-                                            .disabled(task.remote.is_some())
-                                            .when(task.remote.is_some(), |button| {
-                                                button.tooltip("Create a subtask in Linear")
-                                            })
+                                            .disabled(!subtasks_allowed(&task))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.open_subtask(host, window, cx);
                                             })),
@@ -1711,6 +1712,12 @@ impl WorkspaceView {
             .detach();
         }
     }
+}
+
+/// Whether a subtask can be added here: on any ticket but one hosted elsewhere than Linear (a local
+/// subtask of a Linear ticket stays here, under it).
+fn subtasks_allowed(task: &Task) -> bool {
+    task.remote.as_ref().is_none_or(|remote| remote.host == ar_tasks::Host::Linear)
 }
 
 pub(super) fn section_heading(title: String, cx: &App) -> impl IntoElement + use<> {

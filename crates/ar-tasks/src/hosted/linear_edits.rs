@@ -15,6 +15,7 @@ use crate::people::Person;
 use crate::remote::{Host, Remote, RemoteId};
 
 use super::PulledTicket;
+use super::linear_relations::{self, RelationEdit, SubscriberEdit};
 
 pub(super) fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Refused> {
     serde_json::from_value(value).map_err(|error| Refused::Invalid(error.to_string()))
@@ -356,7 +357,7 @@ pub fn connection_on(read: &Reader<'_>, task: &Task) -> Result<bool, Error> {
     Ok(linked(read, task)?.is_some())
 }
 
-fn require_connection(read: &Reader<'_>, task: &Task) -> Result<Connection, Refused> {
+pub(super) fn require_connection(read: &Reader<'_>, task: &Task) -> Result<Connection, Refused> {
     linked(read, task).map_err(invalid)?.ok_or_else(|| {
         Refused::NotAllowed("Enable this ticket’s Linear team in Settings → Integrations to edit it".into())
     })
@@ -718,6 +719,16 @@ pub enum LinearEditAction {
         id: String,
         edit: CommentEdit,
     },
+    /// Linear has the relation (made or removed): the connector's answer to `relation.*`.
+    RelationSent {
+        id: String,
+        edit: RelationEdit,
+    },
+    /// Linear has the subscriber (added or removed): the connector's answer to `issue.(un)subscribe`.
+    SubscriberSent {
+        id: String,
+        edit: SubscriberEdit,
+    },
     /// Linear made the ticket: the connector's answer to `issue.create`.
     IssueCreated {
         create: IssueCreate,
@@ -744,6 +755,8 @@ impl Action for LinearEditAction {
             Self::IssueSent { .. }
             | Self::CommentCreated { .. }
             | Self::CommentSent { .. }
+            | Self::RelationSent { .. }
+            | Self::SubscriberSent { .. }
             | Self::IssueCreated { .. } => "linear.sent",
             Self::KeepLocal { .. } => "linear.keep_local",
             Self::MoveToLinear { .. } => "linear.move",
@@ -753,7 +766,12 @@ impl Action for LinearEditAction {
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
         let is_ack = matches!(
             self,
-            Self::IssueSent { .. } | Self::CommentCreated { .. } | Self::CommentSent { .. } | Self::IssueCreated { .. }
+            Self::IssueSent { .. }
+                | Self::CommentCreated { .. }
+                | Self::CommentSent { .. }
+                | Self::RelationSent { .. }
+                | Self::SubscriberSent { .. }
+                | Self::IssueCreated { .. }
         );
         let allowed = if is_ack {
             matches!(tx.actor(), Actor::Connector { name } if name == LINEAR)
@@ -770,6 +788,8 @@ impl Action for LinearEditAction {
             Self::IssueSent { id, edit } => issue_sent(tx, id, edit),
             Self::CommentCreated { create, remote } => comment_created(tx, create, remote),
             Self::CommentSent { id, edit } => tx.supersede_field_edits(&comment_target(&edit.entry), id),
+            Self::RelationSent { id, edit } => tx.supersede_field_edits(&edit.target(), id),
+            Self::SubscriberSent { id, edit } => tx.supersede_field_edits(&edit.target(), id),
             Self::IssueCreated { create, issue } => issue_created(tx, create, issue),
             Self::KeepLocal { id } => keep_local(tx, id),
             Self::MoveToLinear { task, team } => move_to_linear(tx, *task, team),
@@ -894,6 +914,12 @@ fn keep_local(tx: &mut Tx<'_>, id: &str) -> Result<(), Refused> {
     for row in rows {
         tx.discard_unsent(LINEAR, &row.effect.id)?;
     }
+    // What it blocked was sent to Linear as relations, which can't name it now.
+    for row in tx.read().unsent(LINEAR).map_err(invalid)? {
+        if linear_relations::blocks(&row, create.task) && !row.running {
+            tx.discard_unsent(LINEAR, &row.effect.id)?;
+        }
+    }
     let mut task = ticket(&tx.read(), create.task)?;
     task.remote = None;
     task.remote_state = None;
@@ -934,6 +960,7 @@ fn move_to_linear(tx: &mut Tx<'_>, id: TaskId, team: &str) -> Result<(), Refused
     task.updated = tx.now();
     tx.put(&task);
     queue_create(tx, &task)?;
+    linear_relations::queue_moved(tx, &task)?;
     // What was said here comes with it, in order.
     let rows: Vec<HistoryEntry> =
         tx.read().filter("json_extract(body, '$.task') = ?2", &[&task.id.key()]).map_err(invalid)?;
@@ -974,6 +1001,12 @@ pub(super) fn rebase_next(tx: &mut Tx<'_>, target: &RemoteField, id: &str, paylo
     Ok(true)
 }
 
+/// What both membership edits name.
+#[derive(Deserialize)]
+struct RelationOrSubscriber {
+    task: TaskId,
+}
+
 fn discard(tx: &mut Tx<'_>, id: &str) -> Result<(), Refused> {
     let unsent = tx
         .read()
@@ -989,6 +1022,24 @@ fn discard(tx: &mut Tx<'_>, id: &str) -> Result<(), Refused> {
                 if edit.field.local(&task) == edit.local {
                     let before = task.clone();
                     edit.field.restore(&mut task, edit.previous)?;
+                    task.updated = tx.now();
+                    tx.put(&task);
+                    let mut history = super::changes(Host::Linear, &before, &task);
+                    for entry in &mut history {
+                        entry.actor = crate::Actor::Operator;
+                        entry.at = tx.now();
+                    }
+                    append_history(tx, task.id, &history)?;
+                }
+            }
+        }
+        kind @ ("relation.create" | "relation.delete" | "issue.subscribe" | "issue.unsubscribe") => {
+            let target = linear_relations::target_of(kind, &payload)?;
+            if !rebase_next(tx, &target, id, &payload)? {
+                let mut task = ticket(&tx.read(), decode::<RelationOrSubscriber>(payload.clone())?.task)?;
+                let before = task.clone();
+                linear_relations::restore(&mut task, kind, &payload)?;
+                if task != before {
                     task.updated = tx.now();
                     tx.put(&task);
                     let mut history = super::changes(Host::Linear, &before, &task);

@@ -44,7 +44,7 @@ text WW-1 Sync the board
 shot board
 click WW-1 Sync the board
 enabled Delete task
-disabled Add subtask
+enabled Add subtask
 shot ticket
 # While it's on screen it follows Linear: WW-1 moves to QA there, and a comment comes in.
 sh printf updated > "$XDG/state/linear-stage"

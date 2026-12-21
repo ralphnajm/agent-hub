@@ -100,6 +100,9 @@ fn admit_for(tasks: &Tasks, role: &Role, op: Op, for_operator: bool) -> Result<O
     if matches!(op, Op::StartPlanning { .. }) && *role != Role::App && *role != Role::Operator {
         return Err(Refused::NotAllowed("Only Agent Hub starts a ticket's planner".into()));
     }
+    if matches!(op, Op::OverrideGate { .. }) && *role != Role::Operator {
+        return Err(Refused::NotAllowed("Only the operator lets a review through the merge gate anyway".into()));
+    }
     match role {
         Role::Operator | Role::App => Ok(op),
         _ if matches!(op, Op::SetIdle { .. }) => {
@@ -268,7 +271,11 @@ fn agents_review(tasks: &Tasks, thread: &ThreadRef, mut new: NewReview) -> NewRe
 
 fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused> {
     match op {
-        Op::Delete { .. } | Op::Restore { .. } | Op::SetIdle { .. } | Op::WorkMerged { .. } => {
+        Op::Delete { .. }
+        | Op::Restore { .. }
+        | Op::SetIdle { .. }
+        | Op::WorkMerged { .. }
+        | Op::OverrideGate { .. } => {
             unreachable!("admit checked it")
         }
         Op::Create(new) => Ok(Op::Create(agents_task(tasks, thread, new))),

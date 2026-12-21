@@ -49,6 +49,7 @@ pub mod projects;
 pub mod query;
 pub mod remote;
 pub mod review;
+pub mod review_checks;
 pub mod review_delivery;
 pub mod review_edit;
 pub mod review_git;

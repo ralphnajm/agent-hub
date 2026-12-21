@@ -3,6 +3,7 @@
 
 mod agents;
 mod bot_keys;
+mod checks;
 mod clock;
 mod config;
 mod connectors;

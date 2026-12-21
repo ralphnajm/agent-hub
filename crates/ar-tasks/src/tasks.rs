@@ -288,6 +288,14 @@ pub enum Op {
         commit: String,
         subject: String,
     },
+    /// The operator lets review `id` through the merge gate at its head `head`
+    /// anyway: `reasons` is what stopped it (the app fills it in), `note` the operator's why.
+    OverrideGate {
+        id: ReviewId,
+        note: String,
+        head: String,
+        reasons: Vec<String>,
+    },
     /// The app verified that a ticket's work was squash-merged without a review.
     WorkMerged {
         id: TaskId,
@@ -392,6 +400,7 @@ impl Op {
             | Self::ReviewPinFailed { .. }
             | Self::ReviewRequester { .. }
             | Self::ReviewMerged { .. }
+            | Self::OverrideGate { .. }
             | Self::Answer { .. } => None,
             Self::WorkMerged { id, .. }
             | Self::Delete { id, .. }
@@ -434,6 +443,7 @@ impl Op {
             | Self::ReviewPinFailed { id, .. }
             | Self::ReviewRequester { id, .. }
             | Self::ReviewMerged { id, .. }
+            | Self::OverrideGate { id, .. }
             | Self::Answer { id, .. } => Some(*id),
             _ => None,
         }
@@ -875,6 +885,15 @@ impl Tasks {
         self.apply_with_threads(role, op, now, AgentKind::Claude, |_| Ok(None))
     }
 
+    /// Notes on review `id`'s timeline that its work was merged though the
+    /// merge gate wasn't satisfied (`reasons`), as the app found it.
+    pub(crate) fn record_gate_breach(&mut self, id: ReviewId, reasons: Vec<String>, at: i64) {
+        if let Some(review) = self.reviews.get_mut(&id) {
+            let what = ReviewChange::MergedWithoutGate { reasons };
+            review.request.timeline.push(ReviewEvent { at, by: Actor::App, what });
+        }
+    }
+
     pub(crate) fn apply_with_threads(
         &mut self,
         role: &Role,
@@ -939,6 +958,7 @@ impl Run<'_> {
                 Ok(())
             }
             Op::ReviewMerged { id, commit, subject } => self.review_merged(id, &commit, &subject),
+            Op::OverrideGate { id, note, head, reasons } => self.override_gate(id, note, head, reasons),
             Op::WorkMerged { id, outcome } => self.work_merged(id, &outcome),
             Op::ReviewComment { id, thread, text, resolve, path, lines, code } => {
                 self.review_comment(id, thread, text, resolve, ReviewAnchor { path, lines, code })
@@ -1717,6 +1737,21 @@ impl Run<'_> {
         if let Some(ticket) = ticket.filter(|ticket| self.tasks.get(*ticket).is_some_and(Task::is_open)) {
             self.finish_merged_ticket(ticket, Cause::Reviewed { review: id }, None);
         }
+        Ok(())
+    }
+
+    fn override_gate(&mut self, id: ReviewId, note: String, head: String, reasons: Vec<String>) -> Result<(), Refused> {
+        let (at, by) = (self.now, self.actor.clone());
+        let review = self.open_review(id)?;
+        if head.is_empty() || review.snapshot.as_ref().is_none_or(|snapshot| snapshot.head != head) {
+            return Err(Refused::Invalid(format!("Review {id} has a newer head: look at its checks again")));
+        }
+        if reasons.is_empty() {
+            return Err(Refused::Invalid(format!("Nothing stops review {id} at the merge gate")));
+        }
+        review.gate_override = Some(head);
+        let what = ReviewChange::GateOverridden { reasons, note: note.trim().to_owned() };
+        review.timeline.push(ReviewEvent { at, by, what });
         Ok(())
     }
 

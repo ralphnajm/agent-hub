@@ -3,6 +3,7 @@
 
 pub mod align;
 pub mod changes;
+pub mod checks;
 pub mod diff;
 pub mod files;
 pub mod fuzzy;

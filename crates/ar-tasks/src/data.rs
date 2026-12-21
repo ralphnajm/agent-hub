@@ -268,6 +268,7 @@ impl Action for TaskAction {
             Op::ReviewPinFailed { .. } => "task.review_pin_failed",
             Op::ReviewRequester { .. } => "task.review_requester",
             Op::ReviewMerged { .. } => "task.review_merged",
+            Op::OverrideGate { .. } => "task.override_gate",
             Op::WorkMerged { .. } => "task.work_merged",
             Op::ReviewComment { .. } => "task.review_comment",
             Op::EditReview { .. } => "task.edit_review",
@@ -370,6 +371,36 @@ fn applied_as(
     {
         return Ok(Err(refused));
     }
+    // The merge gate: approving or merging waits for the checks, the fetch and the rebase.
+    let mut gate_breach = None;
+    match op.unwrapped() {
+        Op::Answer { id, answer } if answer.verdict.merges() => {
+            if let Some(review) = tasks.review(*id) {
+                let reasons = crate::review_checks::reasons(&tx.read(), review, Some(tx.now())).map_err(invalid)?;
+                if !reasons.is_empty() {
+                    return Ok(Err(Refused::Invalid(crate::review_checks::refusal(*id, &reasons))));
+                }
+            }
+        }
+        Op::OverrideGate { id, note, .. } => {
+            let Some(review) = tasks.review(*id) else { return Ok(Err(Refused::NoReview(crate::ReviewRef::Id(*id)))) };
+            let head = review.request.snapshot.as_ref().map(|snapshot| snapshot.head.clone()).unwrap_or_default();
+            let mut open = review.clone();
+            open.request.gate_override = None;
+            let reasons = crate::review_checks::reasons(&tx.read(), &open, Some(tx.now())).map_err(invalid)?;
+            op = Op::OverrideGate { id: *id, note: note.clone(), head, reasons };
+        }
+        Op::ReviewMerged { id, .. } => {
+            // Merged by hand, or approved without the gate's say: the merge stands, and the timeline says so.
+            if let Some(review) = tasks.review(*id)
+                && !review.request.answer.as_ref().is_some_and(|answer| answer.verdict.merges())
+            {
+                let reasons = crate::review_checks::reasons(&tx.read(), review, None).map_err(invalid)?;
+                gate_breach = Some((*id, reasons)).filter(|(_, reasons)| !reasons.is_empty());
+            }
+        }
+        _ => {}
+    }
     let applied = tasks.apply_with_threads(role, op.clone(), tx.now(), default_agent, |thread| {
         Ok(tx
             .read()
@@ -383,6 +414,9 @@ fn applied_as(
         Ok(applied) => applied,
         Err(refused) => return Ok(Err(refused)),
     };
+    if let Some((id, reasons)) = gate_breach {
+        tasks.record_gate_breach(id, reasons, tx.now());
+    }
     write(tx, role, &before, &mut tasks, &applied)?;
     // What the review shows is the git connector's to pin, once it's recorded.
     if let (Op::RequestReview { review: crate::NewReview { pin: Some(pin), .. }, .. }, Some(review)) =

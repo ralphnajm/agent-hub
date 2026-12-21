@@ -450,6 +450,14 @@ pub fn event_line(
         }
         ReviewChange::Edited { title: true, summary: false } => (IconName::Pencil, format!("{who} edited the title")),
         ReviewChange::Edited { .. } => (IconName::Pencil, format!("{who} edited the description")),
+        ReviewChange::GateOverridden { reasons, note } => {
+            let why = if note.is_empty() { String::new() } else { format!(" ({note})") };
+            let stopped = reasons.join("; ");
+            (IconName::TriangleAlert, format!("{who} let it through the merge gate anyway{why}: it stopped on {stopped}"))
+        }
+        ReviewChange::MergedWithoutGate { reasons } => {
+            (IconName::TriangleAlert, format!("Merged with the merge gate unsatisfied: {}", reasons.join("; ")))
+        }
         ReviewChange::Cancelled => (IconName::CircleX, format!("{who} cancelled the review")),
     }
 }

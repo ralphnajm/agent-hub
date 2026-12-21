@@ -1,0 +1,499 @@
+//! A review's checks and the merge gate, in the data layer.
+//!
+//! - **The repo's checks** (`ar_repo::checks`, `.agent-hub/checks.json` on the
+//!   review's base branch): what the `checks` connector (`src/checks.rs`)
+//!   read of it for a review's pinned head is a [`RepoChecks`], with
+//!   whether the base was fetched just now and how far behind it the head is.
+//! - **Runs** ([`CheckRun`], one per check per head commit): queued, running
+//!   and finished as the connector carries them out, each tied to the head it
+//!   ran on, so a new head needs new runs ([`ChecksAction`]). A run has a
+//!   [`CheckSource`]: the local ones are the connector's; a hosted review's
+//!   status checks come from its host into the same list.
+//! - **The merge gate** ([`reasons`]): approving or merging a review is
+//!   refused, with the reasons, unless the base was fetched now, the head has
+//!   the base's newest commits and every required check passed on that head.
+//!   Only the operator lets a review through anyway
+//!   (`Op::OverrideGate`), which the review's timeline records.
+
+use serde::{Deserialize, Serialize};
+
+use ar_data::{Action, Entity, Error, Reader, Refused, Tx};
+use ar_repo::checks::{self, ChecksFile};
+use ar_store::git_data::CONNECTOR as GIT;
+
+use crate::review::{CodeReview, ReviewId};
+
+/// The connector's name.
+pub const CONNECTOR: &str = "checks";
+/// What the views follow.
+pub const KINDS: &[&str] = &[RepoChecks::KIND, CheckRun::KIND];
+/// How long ago the base may have been fetched for the gate (seconds).
+pub const FRESH_SECS: i64 = 120;
+
+/// Where a check comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckSource {
+    /// Run by Agent Hub from the repo's checks file.
+    Local,
+    /// A pull request's status check on GitHub.
+    Github,
+}
+
+impl CheckSource {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Github => "GitHub",
+        }
+    }
+}
+
+/// Where a check stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckState {
+    Queued,
+    Running,
+    Passed,
+    Failed,
+    /// Its path filters match nothing the review changes.
+    Skipped,
+    /// It ran past its time and was stopped.
+    TimedOut,
+    /// Stopped (by the operator, or the app quitting) before it finished.
+    Cancelled,
+}
+
+impl CheckState {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Queued => "Queued",
+            Self::Running => "Running",
+            Self::Passed => "Passed",
+            Self::Failed => "Failed",
+            Self::Skipped => "Skipped",
+            Self::TimedOut => "Timed out",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+
+    /// Whether it's waiting or running.
+    pub const fn is_live(self) -> bool {
+        matches!(self, Self::Queued | Self::Running)
+    }
+
+    /// Whether it doesn't stop a merge: it passed, or doesn't apply.
+    pub const fn is_clear(self) -> bool {
+        matches!(self, Self::Passed | Self::Skipped)
+    }
+}
+
+/// One check of a review's head.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckRun {
+    pub review: ReviewId,
+    /// The head commit it's about: it counts for that head alone.
+    pub head: String,
+    pub name: String,
+    pub source: CheckSource,
+    pub state: CheckState,
+    /// Whether a merge waits for it.
+    pub required: bool,
+    /// Counts how often it was asked to run again; a result of an earlier attempt is dropped.
+    #[serde(default)]
+    pub attempt: u32,
+    /// The command it runs, for the review to show.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// Why it was skipped, or couldn't run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Its log's id (`ar_store::processes::log_file`), while it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+    /// Where it's shown on its host, for a hosted one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl Entity for CheckRun {
+    const KIND: &'static str = "check_run";
+    fn id(&self) -> String {
+        run_id(self.review, &self.head, &self.name)
+    }
+}
+
+/// The id of the run of check `name` on `head` of review `review`.
+pub fn run_id(review: ReviewId, head: &str, name: &str) -> String {
+    format!("{}:{head}:{name}", review.key())
+}
+
+/// What the connector read of a review's repo checks for its pinned head.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoChecks {
+    pub review: ReviewId,
+    /// The head commit this was read for.
+    pub head: String,
+    /// The base branch the work merges into, as a person names it.
+    pub base: String,
+    /// The checks file on the base branch; none when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<ChecksFile>,
+    /// What's wrong with the file, when it's there and invalid.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
+    /// When the base was last fetched (Unix seconds): when it was read, for a repo with no remote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<i64>,
+    /// Why the fetch failed, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_error: Option<String>,
+    /// How many commits of the base's newest tip the head lacks.
+    #[serde(default)]
+    pub behind: usize,
+    /// When it was read (Unix seconds).
+    pub at: i64,
+}
+
+impl Entity for RepoChecks {
+    const KIND: &'static str = "repo_checks";
+    fn id(&self) -> String {
+        self.review.key()
+    }
+}
+
+impl RepoChecks {
+    /// Whether the repo's file asks for anything of the review.
+    pub fn gated(&self) -> bool {
+        self.file.is_some() || !self.errors.is_empty()
+    }
+}
+
+/// What the views read of checks: by review.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Book {
+    pub checks: Vec<RepoChecks>,
+    pub runs: Vec<CheckRun>,
+}
+
+impl Book {
+    pub fn of(&self, review: ReviewId) -> Option<&RepoChecks> {
+        self.checks.iter().find(|checks| checks.review == review)
+    }
+
+    /// The runs of `review`'s head `head`, in the file's order, then hosted ones.
+    pub fn runs_of(&self, review: ReviewId, head: &str) -> Vec<&CheckRun> {
+        let mut runs: Vec<&CheckRun> =
+            self.runs.iter().filter(|run| run.review == review && run.head == head).collect();
+        let order = |run: &CheckRun| {
+            self.of(review)
+                .and_then(|checks| checks.file.as_ref())
+                .and_then(|file| file.checks.iter().position(|check| check.name == run.name))
+                .unwrap_or(usize::MAX)
+        };
+        runs.sort_by_key(|run| (run.source != CheckSource::Local, order(run), run.name.clone()));
+        runs
+    }
+}
+
+/// Reads [`Book`].
+pub fn book(read: &Reader<'_>) -> Result<Book, Error> {
+    Ok(Book { checks: read.all::<RepoChecks>()?, runs: read.all::<CheckRun>()? })
+}
+
+/// Why `review` can't be approved or merged yet, as the gate says: nothing when it can,
+/// when no checks file asks for anything, or when the operator let its head through.
+///
+/// With `now` none, how long ago the base was fetched isn't judged (a merge
+/// already made can't be asked to fetch first).
+pub fn reasons(read: &Reader<'_>, review: &CodeReview, now: Option<i64>) -> Result<Vec<String>, Error> {
+    let Some(snapshot) = review.request.snapshot.as_ref() else { return Ok(Vec::new()) };
+    let Some(checks) = read.get::<RepoChecks>(&review.id.key())? else { return Ok(Vec::new()) };
+    let key = review.id.key();
+    let runs = read.filter::<CheckRun>(
+        "json_extract(body, '$.review') = ?2 AND json_extract(body, '$.head') = ?3",
+        &[&key, &snapshot.head],
+    )?;
+    Ok(gate(review, Some(&checks), &runs, now))
+}
+
+/// [`reasons`] for what was read already.
+pub fn gate<R: std::borrow::Borrow<CheckRun>>(
+    review: &CodeReview,
+    checks: Option<&RepoChecks>,
+    runs: &[R],
+    now: Option<i64>,
+) -> Vec<String> {
+    let request = &review.request;
+    let Some(snapshot) = request.snapshot.as_ref() else { return Vec::new() };
+    // Hosted pull requests merge on their host; a review with no branch of its own has nothing to merge.
+    if review.remote.is_some() || request.hosted.is_some() || request.merges().is_none() {
+        return Vec::new();
+    }
+    if request.gate_override.as_deref() == Some(snapshot.head.as_str()) {
+        return Vec::new();
+    }
+    let Some(checks) = checks.filter(|checks| checks.gated()) else { return Vec::new() };
+    let now = now.or(checks.fetched_at).unwrap_or_default();
+    evaluate(checks, &snapshot.head, runs, now)
+}
+
+/// The gate's reasons for `head`, given what was read.
+pub fn evaluate<R: std::borrow::Borrow<CheckRun>>(checks: &RepoChecks, head: &str, runs: &[R], now: i64) -> Vec<String> {
+    let mut reasons = Vec::new();
+    if !checks.errors.is_empty() {
+        reasons.push(format!("{} on {} is invalid: {}", checks::FILE, checks.base, checks.errors.join("; ")));
+        return reasons;
+    }
+    let Some(file) = &checks.file else { return reasons };
+    if checks.head != head {
+        reasons.push("its checks haven't been read for the current head yet: try again in a moment".into());
+        return reasons;
+    }
+    if file.gate.fetch_base {
+        match (&checks.fetch_error, checks.fetched_at) {
+            (Some(error), _) => reasons.push(format!("{} couldn't be fetched ({error})", checks.base)),
+            (None, Some(at)) if now - at <= FRESH_SECS => {}
+            _ => reasons.push(format!("{} wasn't fetched in the last {} minutes", checks.base, FRESH_SECS / 60)),
+        }
+    }
+    if file.gate.require_rebased && checks.behind > 0 {
+        let commits = if checks.behind == 1 { "1 commit" } else { &format!("{} commits", checks.behind) };
+        reasons.push(format!("the branch is behind {} by {commits}: rebase it, then ask for the review again", checks.base));
+    }
+    for check in file.required() {
+        let run = runs.iter().map(std::borrow::Borrow::borrow).find(|run| run.source == CheckSource::Local && run.name == check.name);
+        match run.map(|run| run.state) {
+            Some(state) if state.is_clear() => {}
+            Some(CheckState::Queued | CheckState::Running) => reasons.push(format!("waiting for check {}", check.name)),
+            Some(state) => reasons.push(format!("check {} {}", check.name, state.label().to_lowercase())),
+            None => reasons.push(format!("check {} hasn't run on this head", check.name)),
+        }
+    }
+    reasons
+}
+
+/// The refusal for `reasons` (never empty), for an agent or a tooltip.
+pub fn refusal(id: ReviewId, reasons: &[String]) -> String {
+    format!(
+        "The merge gate refuses review {id}: {}. Fix that and ask again; only the operator can merge anyway.",
+        reasons.join("; ")
+    )
+}
+
+/// The changes to a review's checks.
+#[derive(Debug, Clone)]
+pub enum ChecksAction {
+    /// What the connector read of a review's checks for a head, and the runs
+    /// to have: a run that's there already stays as it is; those of other
+    /// heads go.
+    Planned { checks: Box<RepoChecks>, runs: Vec<CheckRun> },
+    /// How a run is going (dropped for an attempt asked again since).
+    Progress(Box<CheckRun>),
+    /// Asks for a review's checks on its current head to run again: all of
+    /// them, or one by name.
+    Rerun { review: ReviewId, name: Option<String> },
+    /// A review that isn't followed any more: its checks and runs go.
+    Forget { review: ReviewId },
+}
+
+impl Action for ChecksAction {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Planned { .. } => "review_checks.planned",
+            Self::Progress(_) => "review_checks.progress",
+            Self::Rerun { .. } => "review_checks.rerun",
+            Self::Forget { .. } => "review_checks.forget",
+        }
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        let connector = matches!(tx.actor(), ar_data::Actor::Connector { name } if name == CONNECTOR || name == GIT);
+        let operator = matches!(tx.actor(), ar_data::Actor::App | ar_data::Actor::Operator);
+        let invalid = |err: Error| Refused::Invalid(err.to_string());
+        match self {
+            Self::Planned { checks, runs } => {
+                if !connector {
+                    return Err(only_connector());
+                }
+                for old in tx.read().filter::<CheckRun>(REVIEW, &[&review_key(checks.review)]).map_err(invalid)? {
+                    if old.head != checks.head && old.source == CheckSource::Local {
+                        tx.delete::<CheckRun>(&old.id());
+                    }
+                }
+                tx.put(checks.as_ref());
+                for run in runs {
+                    if tx.read().get::<CheckRun>(&run.id()).map_err(invalid)?.is_none() {
+                        tx.put(run);
+                    }
+                }
+            }
+            Self::Progress(run) => {
+                if !connector {
+                    return Err(only_connector());
+                }
+                let kept = tx.read().get::<CheckRun>(&run.id()).map_err(invalid)?;
+                if kept.is_some_and(|kept| kept.attempt <= run.attempt) {
+                    tx.put(run.as_ref());
+                }
+            }
+            Self::Rerun { review, name } => {
+                if !operator {
+                    return Err(Refused::NotAllowed("Only the app or the operator runs checks again".into()));
+                }
+                for mut run in tx.read().filter::<CheckRun>(REVIEW, &[&review_key(*review)]).map_err(invalid)? {
+                    let wanted = name.as_ref().is_none_or(|name| *name == run.name);
+                    let current = tx
+                        .read()
+                        .get::<RepoChecks>(&review.key())
+                        .map_err(invalid)?
+                        .is_some_and(|checks| checks.head == run.head);
+                    if wanted && current && run.source == CheckSource::Local && !run.state.is_live() {
+                        run.attempt += 1;
+                        run.state = CheckState::Queued;
+                        run.started = None;
+                        run.ended = None;
+                        run.exit_code = None;
+                        run.reason = None;
+                        tx.put(&run);
+                    }
+                }
+            }
+            Self::Forget { review } => {
+                if !connector {
+                    return Err(only_connector());
+                }
+                for old in tx.read().filter::<CheckRun>(REVIEW, &[&review_key(*review)]).map_err(invalid)? {
+                    if old.source == CheckSource::Local {
+                        tx.delete::<CheckRun>(&old.id());
+                    }
+                }
+                tx.delete::<RepoChecks>(&review.key());
+            }
+        }
+        Ok(())
+    }
+}
+
+const REVIEW: &str = "json_extract(body, '$.review') = ?2";
+
+fn review_key(id: ReviewId) -> String {
+    id.key()
+}
+
+fn only_connector() -> Refused {
+    Refused::NotAllowed("Only the checks connector says how checks went".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ar_repo::checks::parse;
+
+    fn id() -> ReviewId {
+        ReviewId(1)
+    }
+
+    fn read(file: &str, behind: usize, fetched: Option<i64>) -> RepoChecks {
+        RepoChecks {
+            review: id(),
+            head: "h1".into(),
+            base: "main".into(),
+            file: Some(parse(file).unwrap()),
+            errors: Vec::new(),
+            fetched_at: fetched,
+            fetch_error: None,
+            behind,
+            at: 0,
+        }
+    }
+
+    fn run(name: &str, state: CheckState) -> CheckRun {
+        CheckRun {
+            review: id(),
+            head: "h1".into(),
+            name: name.into(),
+            source: CheckSource::Local,
+            state,
+            required: true,
+            attempt: 0,
+            command: String::new(),
+            started: None,
+            ended: None,
+            exit_code: None,
+            reason: None,
+            log: None,
+            url: None,
+        }
+    }
+
+    const FILE: &str = r#"{"version": 1, "checks": [
+        {"name": "tests", "command": "t"},
+        {"name": "lint", "command": "l", "required": false},
+        {"name": "docs", "command": "d", "paths": ["docs/**"]}
+    ]}"#;
+
+    #[test]
+    fn it_lets_a_green_fetched_rebased_head_through() {
+        let checks = read(FILE, 0, Some(100));
+        let runs = [run("tests", CheckState::Passed), run("lint", CheckState::Failed), run("docs", CheckState::Skipped)];
+        assert_eq!(evaluate(&checks, "h1", &runs, 130), Vec::<String>::new());
+    }
+
+    #[test]
+    fn it_says_each_thing_that_stops_a_merge() {
+        let checks = read(FILE, 2, Some(100));
+        let runs = [run("tests", CheckState::Failed), run("docs", CheckState::Running)];
+        let reasons = evaluate(&checks, "h1", &runs, 1000);
+        assert_eq!(reasons.len(), 4, "{reasons:?}");
+        assert!(reasons[0].contains("main wasn't fetched in the last 2 minutes"));
+        assert!(reasons[1].contains("behind main by 2 commits"));
+        assert!(reasons[2].contains("check tests failed"));
+        assert!(reasons[3].contains("waiting for check docs"));
+        // A required check with no run at all.
+        let reasons = evaluate(&read(FILE, 0, Some(100)), "h1", &Vec::<CheckRun>::new(), 100);
+        assert!(reasons.iter().any(|reason| reason.contains("check tests hasn't run on this head")));
+    }
+
+    #[test]
+    fn a_gate_option_turned_off_doesnt_stop_it() {
+        let file = r#"{"version": 1, "gate": {"fetch_base": false, "require_rebased": false},
+                       "checks": [{"name": "tests", "command": "t"}]}"#;
+        let checks = read(file, 5, None);
+        assert_eq!(evaluate(&checks, "h1", &[run("tests", CheckState::Passed)], 100), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_fetch_error_and_a_read_for_another_head_stop_it() {
+        let mut checks = read(FILE, 0, Some(100));
+        checks.fetch_error = Some("no route to host".into());
+        let reasons = evaluate(&checks, "h1", &Vec::<CheckRun>::new(), 100);
+        assert!(reasons[0].contains("couldn't be fetched (no route to host)"));
+        let reasons = evaluate(&checks, "h2", &Vec::<CheckRun>::new(), 100);
+        assert_eq!(reasons.len(), 1);
+        assert!(reasons[0].contains("current head"));
+    }
+
+    #[test]
+    fn an_invalid_file_stops_it_whatever_else() {
+        let mut checks = read(FILE, 0, Some(100));
+        checks.file = None;
+        checks.errors = vec!["checks[0].name: can't be empty".into()];
+        let reasons = evaluate(&checks, "h1", &Vec::<CheckRun>::new(), 100);
+        assert!(reasons[0].contains("is invalid: checks[0].name"));
+    }
+
+    #[test]
+    fn a_result_of_an_earlier_head_or_attempt_is_not_the_runs_state() {
+        let mut stale = run("tests", CheckState::Passed);
+        stale.head = "h0".into();
+        assert_ne!(stale.id(), run("tests", CheckState::Passed).id());
+    }
+}

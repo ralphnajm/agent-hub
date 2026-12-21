@@ -307,6 +307,10 @@ pub fn app_connectors() -> Vec<Box<dyn Connector>> {
         Box::new(crate::mcp_probe::ProbeConnector::default()),
         Box::new(crate::mcp_probe::SignInConnector),
         Box::new(crate::processes::ProcessConnector::new(crate::data::database().clone())),
+        Box::new(crate::checks::ChecksConnector::new(
+            crate::data::database().clone(),
+            ar_store::settings::cache_dir().join("check-runs"),
+        )),
         Box::new(ar_profiles::data::ProfileConnector::new(profiles)),
     ]
 }

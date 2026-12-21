@@ -425,6 +425,7 @@ name = "ar-repo"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "globset",
  "notify 8.2.0",
  "serde",
  "serde_json",

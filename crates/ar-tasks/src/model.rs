@@ -674,6 +674,10 @@ pub struct ReviewRequest {
     /// The answer that ended it: approved, or a choice.
     #[serde(default)]
     pub answer: Option<ReviewAnswer>,
+    /// The head commit the operator let through the merge gate anyway
+    /// (`ar_tasks::gate`): it holds for that head alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_override: Option<String>,
 }
 
 impl ReviewRequest {
@@ -1176,6 +1180,16 @@ pub enum ReviewChange {
     Merged {
         commit: String,
         subject: String,
+    },
+    /// The operator let it through the merge gate at its head anyway (`reasons` are what stopped it).
+    GateOverridden {
+        reasons: Vec<String>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        note: String,
+    },
+    /// Its work was found merged on the base branch while the gate (`reasons`) wasn't satisfied.
+    MergedWithoutGate {
+        reasons: Vec<String>,
     },
     Cancelled,
 }

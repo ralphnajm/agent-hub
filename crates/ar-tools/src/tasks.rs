@@ -1925,6 +1925,13 @@ fn full_review(review: &CodeReview) -> String {
                 let said = note.as_deref().map_or_default(|note| format!(": {note}"));
                 format!("asked {} to review it too{said}", party_name(party))
             }
+            ReviewChange::GateOverridden { reasons, note } => {
+                let said = if note.is_empty() { String::new() } else { format!(" ({note})") };
+                format!("let it through the merge gate anyway{said}; it stopped on: {}", reasons.join("; "))
+            }
+            ReviewChange::MergedWithoutGate { reasons } => {
+                format!("found it merged with the merge gate unsatisfied: {}", reasons.join("; "))
+            }
             ReviewChange::Cancelled => "cancelled it".to_owned(),
         };
         let _ = write!(text, "\n- {id}{who} {what}");

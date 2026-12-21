@@ -13,6 +13,7 @@ pub mod keys;
 pub mod mcp;
 pub mod processes;
 mod projects;
+pub mod repo_checks;
 pub mod settings;
 pub mod tasks;
 pub mod threads;

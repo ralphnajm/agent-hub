@@ -1,0 +1,242 @@
+//! The Checks section of a review's Overview, as a pull request's: each
+//! check of the repo's checks file with its state, how long it took and
+//! its log (opened by clicking its row), and what the merge gate waits on
+//! (`ar_tasks::review_checks`). It reads local data only.
+
+use gpui::{
+    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+
+use super::ReviewScreen;
+use crate::ui::icons::{IconName, icon};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_tasks::review_checks::{self, CheckRun, CheckState, ChecksAction};
+
+/// The most lines of a log a row shows.
+const LOG_LINES: usize = 60;
+
+impl ReviewScreen {
+    /// What stops review `self.id` at the merge gate now; nothing when nothing does.
+    pub(super) fn gate_reasons(&self, cx: &App) -> Vec<String> {
+        let Some(review) = self.reviews.read(cx).get(self.id) else { return Vec::new() };
+        let Some(snapshot) = review.request.snapshot.as_ref() else { return Vec::new() };
+        let book = self.checks.read(cx).get();
+        let runs = book.runs_of(self.id, &snapshot.head);
+        review_checks::gate(review, book.of(self.id), &runs, Some(crate::clock::now()))
+    }
+
+    /// The section, when the repo has checks for this review.
+    pub(super) fn render_checks(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let reviews = self.reviews.read(cx);
+        let review = reviews.get(self.id)?;
+        let head = review.request.snapshot.as_ref()?.head.clone();
+        let open = self.open(cx);
+        let book = self.checks.read(cx).get();
+        let checks = book.of(self.id).filter(|checks| checks.gated())?;
+        let theme = cx.theme().clone();
+        let runs: Vec<CheckRun> = book.runs_of(self.id, &head).into_iter().cloned().collect();
+        let reasons = self.gate_reasons(cx);
+        let current = checks.head == head;
+        let required: Vec<&CheckRun> = runs.iter().filter(|run| run.required).collect();
+        let passed = required.iter().filter(|run| run.state.is_clear()).count();
+        let summary = if !checks.errors.is_empty() {
+            "The checks file is invalid".to_owned()
+        } else if !current {
+            format!("Reading the checks for {}…", head.get(..8).unwrap_or(&head))
+        } else if runs.iter().any(|run| run.state.is_live()) {
+            format!("Running · {passed} of {} required passed", required.len())
+        } else if required.is_empty() {
+            "No required checks".to_owned()
+        } else {
+            format!("{passed} of {} required checks passed", required.len())
+        };
+        let busy = runs.iter().any(|run| run.state.is_live());
+        let id = self.id;
+        let rerun_all = (open && current && !runs.is_empty()).then(|| {
+            Button::new("checks-rerun-all")
+                .icon(icon(IconName::RotateCw, IconSize::Sm))
+                .label("Run again")
+                .ghost()
+                .small()
+                .disabled(busy)
+                .on_click(move |_, _, cx| {
+                    crate::data::apply(ar_data::Actor::Operator, ChecksAction::Rerun { review: id, name: None }, cx);
+                })
+        });
+        let mut card = v_flex().id("review-checks").role(gpui::Role::Group).aria_label("Checks").gap_2().child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(icon(IconName::ListChecks, IconSize::Sm).text_color(theme.muted_foreground))
+                .child(
+                    div()
+                        .flex_1()
+                        .text(Text::Xs, cx)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(format!("Checks · {summary}"))),
+                )
+                .children(rerun_all),
+        );
+        for error in &checks.errors {
+            card = card.child(
+                h_flex()
+                    .gap_1p5()
+                    .text_color(theme.danger)
+                    .child(icon(IconName::CircleX, IconSize::Sm))
+                    .child(SharedString::from(error.clone())),
+            );
+        }
+        let mut rows = v_flex().rounded(theme.radius).border_1().border_color(theme.border).overflow_hidden();
+        for (n, run) in runs.iter().enumerate() {
+            rows = rows.child(self.render_check_row(n, run, open && current, cx));
+        }
+        if !runs.is_empty() {
+            card = card.child(rows);
+        }
+        let gate = if reasons.is_empty() {
+            (IconName::CircleCheck, theme.success, "Ready to merge".to_owned())
+        } else {
+            (IconName::TriangleAlert, theme.warning, format!("Can't merge yet: {}", reasons.join("; ")))
+        };
+        let (gate_icon, gate_color, gate_text) = gate;
+        card = card.child(
+            h_flex()
+                .id("review-gate")
+                .role(gpui::Role::Status)
+                .aria_label(SharedString::from(gate_text.clone()))
+                .gap_1p5()
+                .items_start()
+                .text_color(gate_color)
+                .child(icon(gate_icon, IconSize::Sm).flex_none())
+                .child(div().flex_1().min_w_0().child(SharedString::from(gate_text))),
+        );
+        Some(card.into_any_element())
+    }
+
+    fn render_check_row(&self, n: usize, run: &CheckRun, can_run: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (state_icon, color) = match run.state {
+            CheckState::Queued => (IconName::Clock, theme.muted_foreground),
+            CheckState::Running => (IconName::LoaderCircle, theme.warning),
+            CheckState::Passed => (IconName::CircleCheck, theme.success),
+            CheckState::Failed | CheckState::TimedOut => (IconName::CircleX, theme.danger),
+            CheckState::Skipped => (IconName::CircleSlash, theme.muted_foreground),
+            CheckState::Cancelled => (IconName::Ban, theme.muted_foreground),
+        };
+        let key = run.name.clone();
+        let opened = self.checks_open.contains(&key);
+        let detail = match (&run.reason, run.started.zip(run.ended)) {
+            (Some(reason), _) => reason.clone(),
+            (None, Some((start, end))) => duration(end - start),
+            _ => String::new(),
+        };
+        let label = format!("{}, {}", run.name, run.state.label().to_lowercase());
+        let (id, name) = (self.id, run.name.clone());
+        let again = (can_run && !run.state.is_live() && run.source == review_checks::CheckSource::Local).then(|| {
+            Button::new(SharedString::from(format!("check-rerun-{n}")))
+                .icon(icon(IconName::RotateCw, IconSize::Sm))
+                .ghost()
+                .small()
+                .tooltip("Run again")
+                .accessibility_label(format!("Run {} again", run.name))
+                .on_click(move |_, _, cx| {
+                    let again = ChecksAction::Rerun { review: id, name: Some(name.clone()) };
+                    crate::data::apply(ar_data::Actor::Operator, again, cx);
+                })
+        });
+        let log = opened.then(|| Self::render_check_log(run, cx));
+        let toggle = key.clone();
+        v_flex()
+            .id(SharedString::from(format!("check-{n}")))
+            .when(n > 0, |this| this.border_t_1().border_color(theme.border))
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("check-row-{n}")))
+                    .role(gpui::Role::Button)
+                    .aria_label(SharedString::from(label))
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .items_center()
+                    .cursor_pointer()
+                    .hover(|this| this.bg(theme.muted))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.checks_open.remove(&toggle) {
+                            this.checks_open.insert(toggle.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(icon(state_icon, IconSize::Md).text_color(color).flex_none())
+                    .child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(run.name.clone())))
+                    .child(
+                        div()
+                            .text(Text::Xs, cx)
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(run.source.label())),
+                    )
+                    .when(!run.required, |this| {
+                        this.child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child("optional"))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text(Text::Xs, cx)
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(detail)),
+                    )
+                    .children(again),
+            )
+            .children(log)
+            .into_any_element()
+    }
+
+    /// The end of a check's log, as the process wrote it.
+    fn render_check_log(run: &CheckRun, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let lines = run
+            .log
+            .as_deref()
+            .and_then(|log| ar_pty::log::tail(&ar_store::processes::log_file(log), LOG_LINES).ok())
+            .map_or_default(|read| read.lines);
+        let text = if lines.is_empty() {
+            if run.command.is_empty() { "No output.".to_owned() } else { format!("$ {}\n(no output yet)", run.command) }
+        } else {
+            lines.join("\n")
+        };
+        div()
+            .id("check-log")
+            .role(gpui::Role::Log)
+            .aria_label("Check log")
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .px_3()
+            .py_2()
+            .bg(theme.muted)
+            .font_family(theme.mono_font_family.clone())
+            .text(Text::Xs, cx)
+            .child(SharedString::from(text))
+            .into_any_element()
+    }
+}
+
+/// `12s`, `1m 4s`.
+fn duration(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    if seconds < 60 { format!("{seconds}s") } else { format!("{}m {}s", seconds / 60, seconds % 60) }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn durations_read_as_seconds_then_minutes() {
+        assert_eq!(super::duration(7), "7s");
+        assert_eq!(super::duration(64), "1m 4s");
+        assert_eq!(super::duration(-3), "0s");
+    }
+}

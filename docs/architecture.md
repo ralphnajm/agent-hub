@@ -576,6 +576,85 @@ target has an empty compare. `2026_12_09_reviews_merge_into_local_branches` turn
 remote-tracking base (`origin/main`, the default before) into the local branch it merges into.
 
 
+### Repo checks
+
+A repo can say what a review's work must pass before it merges, as a repo on GitHub does with
+its workflows and branch protection. The checks file is `.agent-hub/checks.json`, committed in
+the repo ([`ar_repo::checks`](../crates/ar-repo/src/checks.rs), which holds the types, the
+validation, the path filters and the JSON Schema that `repo_checks_get` answers with):
+
+```json
+{
+  "version": 1,
+  "gate": { "fetch_base": true, "require_rebased": true },
+  "checks": [
+    { "name": "rust tests", "command": "cargo test --workspace",
+      "paths": ["crates/**", "src/**", "Cargo.*"], "timeout_minutes": 30 },
+    { "name": "docs", "command": "make docs-check", "paths": ["docs/**", "!docs/drafts/**"],
+      "dir": ".", "env": { "LANG": "C" }, "required": false }
+  ]
+}
+```
+
+A check's `name` is unique (at most 60 characters) and its `command` runs through the shell
+(`sh -c`, as a process does) and passes on exit 0. `paths` are globs (`**` crosses folders, `*`
+and `?` don't cross a `/`, a leading `!` excludes): with none the check always runs, with some it
+runs only when the review changes a file that one matches and without a match it is *skipped*,
+as a workflow's path filters skip it. `dir` is relative to the repo's top (no `..`, nothing
+absolute), `env` is a map of strings (the file is committed: no secrets), `timeout_minutes` is
+1 to 240 (default 15) and `required` (default true) is whether a merge waits for it. `gate`
+(both default true) is whether a merge waits for the base to have been fetched just now and for
+the branch to be rebased on it. Unknown fields and other versions are errors, and every problem
+in a file is reported with its place (`checks[2].dir: …`).
+
+**The file is read from the base branch's newest tip, never from the branch under review**, so a
+branch can't weaken its own gate: a change to the file is enforced once it lands (a repo's first
+checks file therefore needs one ungated merge). A repo with no file at its base has no gate at
+all; an invalid one stops every merge, with its problems as the reason, until it's fixed.
+
+**Runs** (`ar_tasks::review_checks`): the `checks` connector (`src/checks.rs`) follows each local
+review the git connector follows that has a branch of its own and a pinned head. For each it
+reads the file at the target's tip, fetches the base's remote (`git fetch <remote> <branch>`, the
+app's only fetch) when the file asks and the last fetch is over a minute old (without a remote
+the base is as fresh as it gets), counts the commits of the base's newest tip the head lacks, and
+records a `repo_checks` entity (the file or its problems, `fetched_at`, `fetch_error`, `behind`)
+and a `check_run` per check **for that head**: `queued`, or `skipped` when its paths match none
+of the review's changed files. A run's id is `<review>:<head>:<name>`, so a new head (the author
+asked again) has runs of its own and those of the old head go; a run's result is never read for
+another head. The queued runs run **one at a time per repository**: the head's files are
+exported into a plain copy (`git read-tree` and `checkout-index` with a temporary index, no
+`.git`, removed with the review's last live run) and the command runs in it as a process
+(`ar_pty::run`, the output in `processes/check-<review>-<head>-<n>.log`, kept and pruned like a
+process's log) with `CI=true`, `AGENT_HUB_CHECK=<name>` and the check's `env`. A run is
+recorded as running before it starts, so one that ends at once isn't recorded over; one past its
+timeout is stopped and recorded `timed_out`; one that a signal ended is `cancelled`; a run a
+previous run of the app left running is queued again. *Run again* (`ChecksAction::Rerun`, the
+app or the operator) queues a finished run again with the attempt counted, and a result of an
+earlier attempt is dropped. A run has a `source`: `local`, or `github` for the status checks of
+a pull request, whose connector writes into the same list.
+
+**The merge gate** ([`ar_tasks::review_checks::gate`](../crates/ar-tasks/src/review_checks.rs)):
+one pure function, used by the data layer's task action for every route that approves or merges
+(the Merge and Approve buttons, `review_answer` with `approve` or `merge`, an agent recording the
+operator's approval): `Op::Answer` with a merging verdict is refused with
+`The merge gate refuses review CR-n: <reasons>…` unless the checks were read for the review's
+current head, the base was fetched in the last two minutes (and without error), the head is not
+behind the base's tip, and each required check passed (or was skipped) on that head. A check still
+queued or running is "waiting for check x". A hosted pull request merges on its host and isn't
+gated here. **Merge anyway** is the operator's alone (`Op::OverrideGate`, refused in code to
+anyone else): it records the reasons on the timeline (`ReviewChange::GateOverridden`) and lets
+that head through, and a new head needs a new override. The app can't stop an agent merging with
+git by hand, so a merge found on the base branch (an agent's `merged` report or the app seeing
+it) of a review that was never approved through the gate stands but is recorded as
+`ReviewChange::MergedWithoutGate` with the reasons.
+
+The review screen's Overview shows a Checks section (each run's state, source, time and a log
+opened by clicking its row, Run again, and the gate's reasons or "Ready to merge"); the repo's
+Settings has the gate switches, each check with its Required switch, and a form to add one,
+editing the file in the repo's checkout; `repo_checks_get` and `repo_checks_set` read and write
+it for agents in the checkout they work in (so it lands on their branch). Runs and their copies
+of the work live in the app's data and cache, never in the repository.
+
 ## Sessions and message delivery
 
 1. [`WorkspaceView`](../src/ui/workspace.rs) owns the running threads and subscribes
@@ -857,6 +936,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `set_steps` | Replaces the thread's displayed progress checklist with the supplied steps (not a ticket's Plan: see `task_plan`). |
 | `task_get`, `task_list` | Read tasks, of every repo, as everyone in a Linear workspace sees all its issues; `task_get` lists a task's files by their paths. |
 | `settings_get`, `settings_set` | Read the settings the Settings page lists (`settings_get`: every one with its id, tab, label, description, kind, value, default and what it allows, or one by `id`, or those a `search` of words finds) and change one (`settings_set`, as the caller's actor through `Store::set_as`, validated by the setting's kind exactly as the page does, with an error that says what the setting allows). A key (`Kind::Secret`) has no value in any answer and `settings_set` refuses it before looking at the value; buttons, versions and the agent switches are listed but not settable. Every role. |
+| `repo_checks_get`, `repo_checks_set` | Read and write the repo's checks file (`.agent-hub/checks.json`, see [Repo checks](#repo-checks)) in the checkout the caller works in, so a change lands on the caller's own branch and is committed with its work. `repo_checks_get` answers the path, whether it exists, the parsed file, its problems and the JSON Schema; `repo_checks_set` takes `gate` and the whole `checks` list, validates them against the schema and writes nothing unless the file is valid, listing every problem with its place. The descriptions hold the format, an example and how to convert a repo's GitHub workflows (one check per job, `on.pull_request.paths` as `paths`); `.github` is never edited. Every role. |
 | `integration_list`, `integration_get`, `integration_update` | Read the connections of Linear and GitHub (whether on, account, `authorized_by`, status, last sync, error, Linear's teams with each team's status map in both directions, GitHub's pull request scope and each repo's `repo_sync`), built from named fields so no key or token can be in an answer; and do what the Manage dialog does: `set_team`, `set_state_in`, `set_state_out`, `set_pull_requests`, `set_repo`, `sync_now`, `disconnect`. The actions go through `Hub::apply` as the caller's actor (`ConnectionAction` accepts agents and bots for these, never `TokenSaved` or `Refresh`), so the Settings page and dialog update live; `sync_now` and `disconnect` go through `crate::integrations` (the keyring and the GitHub CLI's use are the app's). A service that isn't on is the user's to enable: the error says to enter the key in Settings › Integrations. Every role. A change made through either pair of tools (`src/ui/app_tools.rs`) shows as a toast naming who ("Hubie changed the Linear status map") and goes in the log with the thread and the setting's id or the action, never a value. |
 | `project_update_post`, `project_update_edit`, `project_update_list`, `project_update_delete` | Post, change, list (newest first) or delete a project's written updates, each with a health (`on_track`, `at_risk`, `off_track`); the latest update's health is the project's, which `project_list` and `project_get` show (`project_get` with the update). Any role may edit or delete any update. See [Projects](#projects). |
 | `project_list`, `project_get`, `project_create`, `project_update` | List projects (a line each, with their ticket counts and health), read one with its tickets and latest update, make one, or change one's fields or archive it. A project is named by its name or id (`P-3`); `task_create`, `task_update` and `task_list` take it as `project` (`null` on update takes the ticket out of it). See [Projects](#projects). |
@@ -1456,6 +1536,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/state/agent-hub/ui-state.json` | Where the user left the app (each repo's open thread and file viewer, the open task and bot, the sidebar, pane widths, filters, scroll positions, the window's position, unsent task drafts), as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 9 |
 | `~/.cache/agent-hub/agents/<agent>-<cli version>.json` | What each agent offered, as Agent Hub kept it before the data layer; no longer read or written (`hub.db` keeps it now) | 1 |
 | `~/.local/state/agent-hub/agents.json` | Supervisor's running-process record | Unversioned |
+| `~/.cache/agent-hub/check-runs/<review>-<head>/` | The files of a review's head a check runs in (a plain copy, no `.git`), made for its first run and removed with its last live one; all removed at the app's start | Not versioned |
 | `~/.local/share/agent-hub/processes/<id>.log` | A process's raw terminal output, appended as it comes (a restart adds a line saying so); removed 7 days after it was last written | Unversioned |
 | `~/.local/state/agent-hub/app.lock` | Held by the running app, with its process ID, so a second launch hands over to it | Unversioned |
 | `~/.local/state/agent-hub/logs/` | Rolling application logs | Unversioned |

@@ -1,0 +1,33 @@
+# A repo's Settings tab in Repos lists its checks, the file `.agent-hub/checks.json` in the repo's
+# checkout: the two gate switches, each check with its Required switch, and a form to add one.
+# Edits write the same file (what agents read and write with repo_checks_get and repo_checks_set).
+# setup: mkdir -p "$REPO/.agent-hub" && printf '%s\n' '{"version":1,"checks":[{"name":"unit","command":"make test","paths":["src/**"]}]}' > "$REPO/.agent-hub/checks.json"
+window
+click Repos
+rclick 124 96
+click Settings
+text Remove unit
+settled
+shot before
+# A gate switch writes the file.
+click 932 317
+within 10 file $REPO/.agent-hub/checks.json "fetch_base": false
+file $REPO/.agent-hub/checks.json "require_rebased": true
+# A check is added from the form: name, command and paths.
+click 470 455
+type lint
+click 629 455
+type make lint
+click 797 455
+type docs/**, *.md
+click Add
+within 10 file $REPO/.agent-hub/checks.json "name": "lint"
+file $REPO/.agent-hub/checks.json "docs/**"
+file $REPO/.agent-hub/checks.json "*.md"
+text Remove lint
+shot added
+# Required off, and a check removed.
+click 898 406
+within 10 file $REPO/.agent-hub/checks.json "required": false
+click Remove unit
+within 10 sh ! grep -q unit "$REPO/.agent-hub/checks.json"

@@ -790,8 +790,18 @@ mod tests {
     #[test]
     fn only_the_git_connector_reads_git_for_reviews() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut sources: Vec<PathBuf> =
-            std::fs::read_dir(root.join("src/ui/review")).unwrap().map(|entry| entry.unwrap().path()).collect();
+        let mut sources: Vec<PathBuf> = Vec::new();
+        let mut folders = vec![root.join("src/ui/review")];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    sources.push(path);
+                }
+            }
+        }
         sources.extend(
             [
                 "src/reviews.rs",

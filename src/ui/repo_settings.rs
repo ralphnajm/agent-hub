@@ -9,10 +9,11 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui::{AppContext as _, Entity};
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::input::{Input, InputState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
@@ -25,6 +26,7 @@ use ar_agents::{DetectedAgent, Source};
 use ar_data::Actor;
 use ar_data::Entity as _;
 use ar_data::catalog::{Asked, CatalogAction, RepoSetup, repo_id};
+use ar_repo::checks::{self, Check, ChecksFile};
 use ar_store::worktree_sweep::{self, SweepAction, SweepRequest, WorktreeSummary};
 use ar_tasks::connection::{Connection, RepoSync, repo_sync_off};
 use ar_tasks::{ConnectionAction, Host};
@@ -54,6 +56,17 @@ pub struct RepoSettingsView {
     on_github: Option<bool>,
     /// Drawn inside another page, which scrolls it.
     embedded: bool,
+    /// The repo's checks file as its main checkout has it: none without one, or what's wrong with it.
+    checks: Result<Option<ChecksFile>, Vec<String>>,
+    /// The fields of the check being added, made with the first draw.
+    add: Option<AddCheck>,
+}
+
+/// The fields of a new check.
+struct AddCheck {
+    name: Entity<InputState>,
+    command: Entity<InputState>,
+    paths: Entity<InputState>,
 }
 
 impl RepoSettingsView {
@@ -82,8 +95,19 @@ impl RepoSettingsView {
             });
         })
         .detach();
-        let mut this =
-            Self { repo, agent, worktrees, config: None, setup: None, pulls, on_github: None, embedded: false };
+        let checks = checks::read(&repo);
+        let mut this = Self {
+            repo,
+            agent,
+            worktrees,
+            config: None,
+            setup: None,
+            pulls,
+            on_github: None,
+            embedded: false,
+            checks,
+            add: None,
+        };
         this.reload(cx);
         this
     }
@@ -104,6 +128,7 @@ impl RepoSettingsView {
 
     /// Has the agent's connector read the setup again, in the background.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.checks = checks::read(&self.repo);
         let Some(agent) = self.agent.as_ref().map(|agent| agent.kind) else { return };
         let repo = self.repo.clone();
         data::apply(Actor::App, CatalogAction::Ask { agent, repo: repo.clone(), asked: Asked::Setup }, cx);
@@ -140,6 +165,179 @@ impl RepoSettingsView {
 }
 
 impl RepoSettingsView {
+    /// Writes `change` of the checks file into the repo's checkout, and reads it again.
+    fn change_checks(&mut self, change: impl FnOnce(&mut ChecksFile), cx: &mut Context<Self>) {
+        let mut file = match &self.checks {
+            Ok(file) => file.clone().unwrap_or_default(),
+            Err(_) => return,
+        };
+        change(&mut file);
+        if let Err(err) = checks::write(&self.repo, &file) {
+            tracing::warn!("Couldn't write the checks file: {err:#}");
+        }
+        self.checks = checks::read(&self.repo);
+        cx.notify();
+    }
+
+    fn add_check(&mut self, cx: &mut Context<Self>) {
+        let Some(add) = &self.add else { return };
+        let (name, command, paths) = (
+            add.name.read(cx).value().trim().to_owned(),
+            add.command.read(cx).value().trim().to_owned(),
+            add.paths.read(cx).value().to_string(),
+        );
+        if name.is_empty() || command.is_empty() {
+            return;
+        }
+        let paths: Vec<String> =
+            paths.split(',').map(str::trim).filter(|path| !path.is_empty()).map(str::to_owned).collect();
+        let check = Check {
+            name,
+            command,
+            paths,
+            dir: None,
+            env: std::collections::BTreeMap::new(),
+            timeout_minutes: None,
+            required: true,
+        };
+        let problems = ChecksFile { checks: vec![check.clone()], ..ChecksFile::default() }.problems();
+        if !problems.is_empty() {
+            tracing::info!("Not a check: {}", problems.join("; "));
+            return;
+        }
+        self.change_checks(|file| file.checks.push(check), cx);
+    }
+
+    /// The repo's checks: what a review runs, and the gate before it merges. They're edited in
+    /// `.agent-hub/checks.json` in the repo's checkout, which agents read and write too.
+    fn checks_section(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        match &self.checks {
+            Err(problems) => {
+                for problem in problems {
+                    rows.push(
+                        row(cx)
+                            .id("checks-invalid")
+                            .role(gpui::Role::Alert)
+                            .child(icon(IconName::CircleX, IconSize::Sm).text_color(theme.danger))
+                            .child(div().text_color(theme.danger).child(SharedString::from(problem.clone())))
+                            .into_any_element(),
+                    );
+                }
+                rows.push(
+                    row(cx)
+                        .child(muted(format!("Fix {} to edit the checks here", checks::FILE), cx))
+                        .into_any_element(),
+                );
+            }
+            Ok(file) => {
+                let file_ref = file.clone().unwrap_or_default();
+                for (key, label, on) in [
+                    ("fetch", "Fetch the base branch before a merge", file_ref.gate.fetch_base),
+                    ("rebase", "Require the branch to be rebased on the base", file_ref.gate.require_rebased),
+                ] {
+                    rows.push(
+                        row(cx)
+                            .child(name(label))
+                            .child(div().flex_1().min_w_0())
+                            .child(Switch::new(SharedString::from(format!("checks-gate-{key}"))).checked(on).on_click(
+                                cx.listener(move |this, on: &bool, _, cx| {
+                                    let on = *on;
+                                    this.change_checks(
+                                        |file| {
+                                            if key == "fetch" {
+                                                file.gate.fetch_base = on;
+                                            } else {
+                                                file.gate.require_rebased = on;
+                                            }
+                                        },
+                                        cx,
+                                    );
+                                }),
+                            ))
+                            .into_any_element(),
+                    );
+                }
+                for (n, check) in file_ref.checks.iter().enumerate() {
+                    let required = check.required;
+                    let paths = if check.paths.is_empty() { "always".to_owned() } else { check.paths.join(", ") };
+                    rows.push(
+                        row(cx)
+                            .id(SharedString::from(format!("check-setting-{n}")))
+                            .child(name(&check.name))
+                            .child(div().flex_1().min_w_0().child(mono(format!("{} · {paths}", check.command), cx)))
+                            .child(
+                                Switch::new(SharedString::from(format!("check-required-{n}")))
+                                    .checked(required)
+                                    .tooltip("A merge waits for it to pass")
+                                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                                        let on = *on;
+                                        this.change_checks(
+                                            |file| {
+                                                if let Some(check) = file.checks.get_mut(n) {
+                                                    check.required = on;
+                                                }
+                                            },
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("check-remove-{n}")))
+                                    .icon(icon(IconName::Trash, IconSize::Sm))
+                                    .ghost()
+                                    .small()
+                                    .tooltip("Remove the check")
+                                    .accessibility_label(format!("Remove {}", check.name))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.change_checks(
+                                            |file| {
+                                                if n < file.checks.len() {
+                                                    file.checks.remove(n);
+                                                }
+                                            },
+                                            cx,
+                                        );
+                                    })),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                if let Some(add) = &self.add {
+                    rows.push(
+                        row(cx)
+                            .child(div().w(px(140.)).child(Input::new(&add.name)))
+                            .child(div().flex_1().min_w_0().child(Input::new(&add.command)))
+                            .child(div().flex_1().min_w_0().child(Input::new(&add.paths)))
+                            .child(
+                                Button::new("check-add")
+                                    .icon(icon(IconName::Plus, IconSize::Sm))
+                                    .label("Add")
+                                    .small()
+                                    .outline()
+                                    .on_click(cx.listener(|this, _, _, cx| this.add_check(cx))),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                if file.is_none() {
+                    rows.insert(
+                        0,
+                        row(cx)
+                            .child(muted(format!("No checks yet: {} is made with the first one", checks::FILE), cx))
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+        v_flex()
+            .gap_2()
+            .child(div().text(Text::Base, cx).font_weight(FontWeight::SEMIBOLD).child("Checks"))
+            .child(list(false, rows.into_iter(), cx))
+            .into_any_element()
+    }
+
     /// The worktrees the agents made in the repo, with their disk use as last
     /// swept, and Clean up now, which sweeps it again.
     fn worktrees_section(&self, cx: &App) -> AnyElement {
@@ -287,7 +485,15 @@ impl RepoSettingsView {
 }
 
 impl Render for RepoSettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.add.is_none() {
+            self.add = Some(AddCheck {
+                name: cx.new(|cx| InputState::new(window, cx).placeholder("Name, such as tests")),
+                command: cx.new(|cx| InputState::new(window, cx).placeholder("Command, such as make test")),
+                paths: cx
+                    .new(|cx| InputState::new(window, cx).placeholder("Only for changes to (globs, comma-separated)")),
+            });
+        }
         let theme = cx.theme();
         // The setup shows once read; a repo with no agent has none.
         let setup = match (&self.agent, &self.config) {
@@ -303,6 +509,7 @@ impl Render for RepoSettingsView {
             .gap_8()
             .text(Text::Sm, cx)
             .child(self.worktrees_section(cx))
+            .child(self.checks_section(cx))
             .children(self.github_section(cx))
             .children(setup.unwrap_or_default());
         if embedded {

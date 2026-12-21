@@ -1,0 +1,37 @@
+# With the repo's rebase gate on (the default), a review whose base moved on can't be approved or
+# merged: Approve is disabled and says the branch is behind, the agent's review_answer is refused
+# with the reason, and Merge anyway is offered. Once the author rebases and asks again, the
+# new head's checks run and the review is ready to merge.
+# setup: cd "$REPO" && mkdir -p .agent-hub && printf '%s\n' '{"version":1,"checks":[{"name":"unit","command":"echo unit ok"}]}' > .agent-hub/checks.json && git add -A && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Add the checks" && printf '\nMore about the demo.\n' >> README.md && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"Says more."}' "Review CR-1 is open for the operator on AH-1"
+entity review id=r1 request.snapshot.base_branch=main request.snapshot.branch=work
+click 26 105
+text Search tasks
+click List
+click AH-1 Check the demo
+text Open review
+click 700 131                 # Review row
+within 60 text Ready to merge
+sh cd "$REPO" && git checkout -q main && printf 'Elsewhere\n' > elsewhere.txt && git add elsewhere.txt && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Elsewhere on main"
+within 60 textmatch Can't merge yet.*behind main by 1 commit.*
+disabled Approve
+text Merge anyway
+shot behind
+sh python3 scripts/mcp-call.py "review the demo" review_answer '{"review":"CR-1","verdict":"approve","note":"The user said to merge it."}' > "$XDG/gate.txt" 2>&1; grep -q "failed: The merge gate refuses review CR-1: the branch is behind main by 1 commit" "$XDG/gate.txt" || { cat "$XDG/gate.txt"; false; }
+entity review id=r1 status=open
+# The author rebases and asks for the review again: a new head, so its checks run again.
+sh cd "$REPO" && git -c user.name=Demo -c user.email=demo@example.com rebase -q main work
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more."}' "is updated"
+within 60 textmatch Ready to merge
+sql SELECT count(*) FROM entities WHERE kind = 'check_run' => 1
+sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'check_run' => passed
+shot ready
+click Merge
+within 30 entity task id=t1 status=done
+entity review id=r1 status=closed

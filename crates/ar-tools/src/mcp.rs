@@ -22,7 +22,7 @@ use crate::keys::Key;
 use crate::projects;
 use crate::tasks::{self as task_tools, ToolRole};
 use crate::usage;
-use crate::{integrations, settings};
+use crate::{integrations, repo_checks, settings};
 use ar_agents::mcp::{Server as SessionServer, Transport};
 use ar_agents::{PlanStep, StepStatus};
 use ar_repo::files::{self, WorkspaceInfo};
@@ -41,6 +41,7 @@ pub fn tool_names(role: ToolRole) -> Vec<&'static str> {
         .chain(projects::NAMES)
         .chain(settings::NAMES)
         .chain(integrations::NAMES)
+        .chain(repo_checks::NAMES)
         .copied()
         .collect()
 }
@@ -65,6 +66,8 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
     match tool {
         // `set_plan` is what it was called, in the history of earlier threads.
         "set_steps" | "set_plan" => Some(Described::Hidden),
+        "repo_checks_get" => shown("Read the repo's checks", None),
+        "repo_checks_set" => shown("Changed the repo's checks", Some(ar_repo::checks::FILE.to_owned())),
         "settings_get" => shown("Read the settings", None),
         "settings_set" => shown("Changed a setting", None),
         "integration_list" => shown("Read the integrations", None),
@@ -418,6 +421,7 @@ pub fn definitions(role: ToolRole) -> Value {
         list.extend(projects::definitions());
         list.extend(settings::definitions());
         list.extend(integrations::definitions());
+        list.extend(repo_checks::definitions());
     }
     tools
 }
@@ -511,6 +515,7 @@ impl<H: Host> Server<H> {
                     || documents::NAMES.contains(&tool)
                     || projects::NAMES.contains(&tool)
                     || settings::NAMES.contains(&tool)
+                    || repo_checks::NAMES.contains(&tool)
                     || integrations::NAMES.contains(&tool) =>
             {
                 self.host.task(tool, arguments.clone())

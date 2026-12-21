@@ -246,7 +246,12 @@ pub fn gate<R: std::borrow::Borrow<CheckRun>>(
 }
 
 /// The gate's reasons for `head`, given what was read.
-pub fn evaluate<R: std::borrow::Borrow<CheckRun>>(checks: &RepoChecks, head: &str, runs: &[R], now: i64) -> Vec<String> {
+pub fn evaluate<R: std::borrow::Borrow<CheckRun>>(
+    checks: &RepoChecks,
+    head: &str,
+    runs: &[R],
+    now: i64,
+) -> Vec<String> {
     let mut reasons = Vec::new();
     if !checks.errors.is_empty() {
         reasons.push(format!("{} on {} is invalid: {}", checks::FILE, checks.base, checks.errors.join("; ")));
@@ -266,10 +271,16 @@ pub fn evaluate<R: std::borrow::Borrow<CheckRun>>(checks: &RepoChecks, head: &st
     }
     if file.gate.require_rebased && checks.behind > 0 {
         let commits = if checks.behind == 1 { "1 commit" } else { &format!("{} commits", checks.behind) };
-        reasons.push(format!("the branch is behind {} by {commits}: rebase it, then ask for the review again", checks.base));
+        reasons.push(format!(
+            "the branch is behind {} by {commits}: rebase it, then ask for the review again",
+            checks.base
+        ));
     }
     for check in file.required() {
-        let run = runs.iter().map(std::borrow::Borrow::borrow).find(|run| run.source == CheckSource::Local && run.name == check.name);
+        let run = runs
+            .iter()
+            .map(std::borrow::Borrow::borrow)
+            .find(|run| run.source == CheckSource::Local && run.name == check.name);
         match run.map(|run| run.state) {
             Some(state) if state.is_clear() => {}
             Some(CheckState::Queued | CheckState::Running) => reasons.push(format!("waiting for check {}", check.name)),
@@ -392,6 +403,14 @@ fn only_connector() -> Refused {
     Refused::NotAllowed("Only the checks connector says how checks went".into())
 }
 
+/// The time the data layer's tests use as now (so a fetch just made is fresh).
+#[cfg(test)]
+pub(crate) fn tests_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,7 +462,8 @@ mod tests {
     #[test]
     fn it_lets_a_green_fetched_rebased_head_through() {
         let checks = read(FILE, 0, Some(100));
-        let runs = [run("tests", CheckState::Passed), run("lint", CheckState::Failed), run("docs", CheckState::Skipped)];
+        let runs =
+            [run("tests", CheckState::Passed), run("lint", CheckState::Failed), run("docs", CheckState::Skipped)];
         assert_eq!(evaluate(&checks, "h1", &runs, 130), Vec::<String>::new());
     }
 

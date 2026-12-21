@@ -942,3 +942,172 @@ fn a_merged_review_isnt_told_its_branch_is_behind() {
     assert_eq!(read_and_tell(&fixture, id), Vec::<String>::new());
     assert_eq!(fixture.git_of(id).behind_target, None);
 }
+
+mod gate {
+    use ar_data::Error;
+    use ar_repo::checks::parse;
+
+    use super::*;
+    use crate::model::ReviewAnswer;
+    use crate::review_checks::{CheckRun, CheckSource, CheckState, ChecksAction, RepoChecks};
+
+    fn checks_file(gate: &str) -> ar_repo::checks::ChecksFile {
+        parse(&format!(r#"{{"version": 1, "gate": {gate}, "checks": [{{"name": "tests", "command": "t"}}]}}"#)).unwrap()
+    }
+
+    /// What the checks connector records of `review`'s head: the file, how far behind, and the run.
+    fn record(f: &Fixture, review: ReviewId, gate: &str, behind: usize, state: Option<CheckState>) {
+        let head = f.review(review).request.snapshot.unwrap().head;
+        let checks = RepoChecks {
+            review,
+            head: head.clone(),
+            base: "main".into(),
+            file: Some(checks_file(gate)),
+            errors: Vec::new(),
+            fetched_at: Some(crate::review_checks::tests_now()),
+            fetch_error: None,
+            behind,
+            at: 0,
+        };
+        let runs = state
+            .map(|state| CheckRun {
+                review,
+                head,
+                name: "tests".into(),
+                source: CheckSource::Local,
+                state,
+                required: true,
+                attempt: 0,
+                command: "t".into(),
+                started: None,
+                ended: None,
+                exit_code: None,
+                reason: None,
+                log: None,
+                url: None,
+            })
+            .into_iter()
+            .collect();
+        let action = ChecksAction::Planned { checks: Box::new(checks), runs };
+        f.hub.apply(&DataActor::Connector { name: crate::review_checks::CONNECTOR.into() }, &action).unwrap();
+    }
+
+    fn operator_answers(f: &Fixture, review: ReviewId, verdict: Verdict) -> Result<(), Error> {
+        let answer = ReviewAnswer { verdict, comment: None, line_comments: Vec::new(), replies: Vec::new() };
+        let action = TaskAction::new(Role::Operator, Op::Answer { id: review, answer });
+        f.hub.apply(&DataActor::Operator, &action).map(|_| ())
+    }
+
+    fn override_gate(f: &Fixture, role: &Role, review: ReviewId) -> Result<(), Error> {
+        let op = Op::OverrideGate { id: review, note: "Flaky".into(), head: String::new(), reasons: Vec::new() };
+        let action = TaskAction::new(role.clone(), op);
+        f.hub.apply(&data::actor(role), &action).map(|_| ())
+    }
+
+    fn asked() -> (Fixture, ReviewId) {
+        let f = Fixture::new();
+        let review = f.ask(Some("main"));
+        f.connector_pins();
+        (f, review)
+    }
+
+    #[test]
+    fn a_review_with_no_checks_file_has_no_gate() {
+        let (f, review) = asked();
+        operator_answers(&f, review, Verdict::Approved).unwrap();
+    }
+
+    #[test]
+    fn approving_waits_for_the_required_checks_on_the_current_head() {
+        let (f, review) = asked();
+        record(&f, review, "{}", 0, Some(CheckState::Running));
+        let refused = operator_answers(&f, review, Verdict::Approved).unwrap_err().to_string();
+        assert!(refused.contains("merge gate refuses") && refused.contains("waiting for check tests"), "{refused}");
+        let refused = operator_answers(&f, review, Verdict::Merge).unwrap_err().to_string();
+        assert!(refused.contains("waiting for check tests"), "{refused}");
+        assert!(f.review(review).is_open());
+        // The same checks, passed.
+        record(&f, review, "{}", 0, Some(CheckState::Running));
+        let passed =
+            CheckRun { state: CheckState::Passed, ..f.hub.read(crate::review_checks::book).unwrap().runs.remove(0) };
+        f.hub
+            .apply(
+                &DataActor::Connector { name: crate::review_checks::CONNECTOR.into() },
+                &ChecksAction::Progress(Box::new(passed)),
+            )
+            .unwrap();
+        operator_answers(&f, review, Verdict::Approved).unwrap();
+    }
+
+    #[test]
+    fn a_branch_behind_its_base_is_refused_until_the_option_is_off() {
+        let (f, review) = asked();
+        record(&f, review, "{}", 2, Some(CheckState::Passed));
+        let refused = operator_answers(&f, review, Verdict::Approved).unwrap_err().to_string();
+        assert!(refused.contains("behind main by 2 commits"), "{refused}");
+        record(&f, review, r#"{"require_rebased": false}"#, 2, Some(CheckState::Passed));
+        operator_answers(&f, review, Verdict::Approved).unwrap();
+    }
+
+    #[test]
+    fn only_the_operator_lets_a_review_through_and_the_timeline_says_so() {
+        let (f, review) = asked();
+        record(&f, review, "{}", 0, Some(CheckState::Failed));
+        assert!(operator_answers(&f, review, Verdict::Merge).is_err());
+        for role in [Role::App, Role::Agent { thread: f.worker.clone() }] {
+            assert!(override_gate(&f, &role, review).is_err(), "{role:?}");
+        }
+        override_gate(&f, &Role::Operator, review).unwrap();
+        let events = f.review(review).request.timeline;
+        let overridden = events.iter().find_map(|event| match &event.what {
+            ReviewChange::GateOverridden { reasons, note } => Some((reasons.clone(), note.clone())),
+            _ => None,
+        });
+        let (reasons, note) = overridden.expect("the override is on the timeline");
+        assert_eq!((reasons.as_slice(), note.as_str()), (&["check tests failed".to_owned()][..], "Flaky"));
+        operator_answers(&f, review, Verdict::Merge).unwrap();
+    }
+
+    #[test]
+    fn nothing_to_override_is_refused_and_a_new_head_needs_a_new_override() {
+        let (f, review) = asked();
+        record(&f, review, "{}", 0, Some(CheckState::Passed));
+        assert!(override_gate(&f, &Role::Operator, review).is_err());
+        let (f, review) = asked();
+        record(&f, review, "{}", 0, Some(CheckState::Failed));
+        override_gate(&f, &Role::Operator, review).unwrap();
+        // The override is of that head: another head isn't covered.
+        let mut changed = f.review(review);
+        changed.request.snapshot.as_mut().unwrap().head = "other".into();
+        let read = f.hub.read(|read| crate::review_checks::reasons(read, &changed, None)).unwrap();
+        assert_eq!(read.len(), 1, "{read:?}");
+    }
+
+    #[test]
+    fn a_merge_found_without_the_gate_stands_and_is_recorded() {
+        let (f, review) = asked();
+        record(&f, review, "{}", 0, Some(CheckState::Failed));
+        let op = Op::ReviewMerged { id: review, commit: "abc1234".into(), subject: "Merged by hand".into() };
+        let action = TaskAction::new(Role::App, op);
+        f.hub.apply(&DataActor::App, &action).unwrap();
+        let request = f.review(review).request;
+        assert!(request.merged.is_some());
+        assert!(request.timeline.iter().any(|event| matches!(
+            &event.what,
+            ReviewChange::MergedWithoutGate { reasons } if reasons == &["check tests failed".to_owned()]
+        )));
+    }
+
+    #[test]
+    fn an_approved_review_merged_after_the_gate_let_it_through_isnt_a_breach() {
+        let (f, review) = asked();
+        record(&f, review, "{}", 0, Some(CheckState::Passed));
+        operator_answers(&f, review, Verdict::Approved).unwrap();
+        // The base moved meanwhile: the gate is judged when approving.
+        record(&f, review, "{}", 1, Some(CheckState::Passed));
+        let op = Op::ReviewMerged { id: review, commit: "abc1234".into(), subject: "Merged".into() };
+        f.hub.apply(&DataActor::App, &TaskAction::new(Role::App, op)).unwrap();
+        let request = f.review(review).request;
+        assert!(!request.timeline.iter().any(|event| matches!(event.what, ReviewChange::MergedWithoutGate { .. })));
+    }
+}

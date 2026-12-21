@@ -501,4 +501,75 @@ mod tests {
             assert!(check.get(field).is_some(), "{field}");
         }
     }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    #[test]
+    fn the_file_is_read_from_a_revision_and_a_head_is_exported_without_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.txt"), "a\n").unwrap();
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-qm", "Start"]);
+        let repo = Repo::discover(root).unwrap();
+        assert_eq!(at_rev(&repo, "main"), Ok(None));
+        let written = file(r#"{"version": 1, "checks": [{"name": "t", "command": "true"}]}"#).unwrap();
+        write(root, &written).unwrap();
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-qm", "Add checks"]);
+        assert_eq!(at_rev(&repo, "main"), Ok(Some(written)));
+        // An invalid file on a revision says why.
+        std::fs::write(root.join(FILE), "{").unwrap();
+        git(root, &["commit", "-qam", "Break it"]);
+        assert!(at_rev(&repo, "main").is_err());
+        // The first commit's files, without .git or the later file.
+        let first = repo.resolve("main~2").unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let dest = out.path().join("copy");
+        repo.export_tree(&first, &dest).unwrap();
+        assert_eq!(std::fs::read_to_string(dest.join("src/a.txt")).unwrap(), "a\n");
+        assert!(!dest.join(".git").exists() && !dest.join(FILE).exists());
+        // The repository's own index is untouched.
+        assert!(!repo.has_uncommitted_changes().unwrap());
+    }
+
+    #[test]
+    fn the_base_is_fetched_from_its_remote_and_without_one_there_is_nothing_to_fetch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (origin, clone) = (dir.path().join("origin"), dir.path().join("clone"));
+        std::fs::create_dir_all(&origin).unwrap();
+        git(&origin, &["init", "-q", "-b", "main"]);
+        std::fs::write(origin.join("a"), "1").unwrap();
+        git(&origin, &["add", "-A"]);
+        git(&origin, &["commit", "-qm", "One"]);
+        let status =
+            std::process::Command::new("git").arg("clone").arg("-q").arg(&origin).arg(&clone).status().unwrap();
+        assert!(status.success());
+        let repo = Repo::discover(&clone).unwrap();
+        assert_eq!(repo.remote_of("main").as_deref(), Some("origin"));
+        std::fs::write(origin.join("a"), "2").unwrap();
+        git(&origin, &["commit", "-qam", "Two"]);
+        let before = repo.resolve("refs/remotes/origin/main").unwrap();
+        repo.fetch_branch("origin", "main").unwrap();
+        assert_ne!(repo.resolve("refs/remotes/origin/main").unwrap(), before);
+        assert!(repo.fetch_branch("origin", "nope").is_err());
+        assert!(repo.fetch_branch("elsewhere", "main").is_err());
+        // No remote at all.
+        let alone = dir.path().join("alone");
+        std::fs::create_dir_all(&alone).unwrap();
+        git(&alone, &["init", "-q", "-b", "main"]);
+        assert_eq!(Repo::discover(&alone).unwrap().remote_of("main"), None);
+    }
 }

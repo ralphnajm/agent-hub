@@ -39,6 +39,8 @@ pub enum ReviewEvent {
     AddReviewer { id: ReviewId, party: Party },
     /// Rewrote its title or summary.
     EditReview { id: ReviewId, title: Option<String>, summary: Option<String> },
+    /// Lets the review through the merge gate at its head anyway.
+    OverrideGate { id: ReviewId },
     /// Rewrote one of the operator's posted comments, or (without text) deleted it.
     EditComment { id: ReviewId, comment: ar_tasks::review_edit::CommentRef, text: Option<String> },
 }
@@ -334,6 +336,13 @@ impl Reviews {
         let comment = Some(draft.summary.trim().to_owned()).filter(|c| !c.is_empty());
         let answer = ReviewAnswer { verdict, comment, line_comments: draft.comments, replies: draft.replies };
         cx.emit(ReviewEvent::Answer { id, answer });
+    }
+
+    /// Merges review `id` though the merge gate stops it: the gate is let through
+    /// at its head (the timeline records it), then the answer is sent.
+    pub fn answer_anyway(&self, id: ReviewId, cx: &mut Context<Self>) {
+        cx.emit(ReviewEvent::OverrideGate { id });
+        self.answer(id, Verdict::Merge, cx);
     }
 
     pub fn submitted(&mut self, id: ReviewId, cx: &mut Context<Self>) {

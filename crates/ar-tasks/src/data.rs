@@ -384,7 +384,7 @@ fn applied_as(
         }
         Op::OverrideGate { id, note, .. } => {
             let Some(review) = tasks.review(*id) else { return Ok(Err(Refused::NoReview(crate::ReviewRef::Id(*id)))) };
-            let head = review.request.snapshot.as_ref().map(|snapshot| snapshot.head.clone()).unwrap_or_default();
+            let head = review.request.snapshot.as_ref().map_or_default(|snapshot| snapshot.head.clone());
             let mut open = review.clone();
             open.request.gate_override = None;
             let reasons = crate::review_checks::reasons(&tx.read(), &open, Some(tx.now())).map_err(invalid)?;

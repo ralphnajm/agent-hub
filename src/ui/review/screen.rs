@@ -13,6 +13,8 @@
 //! Its reviewers, whom it waits on, head the Overview, where the operator can
 //! add another.
 
+mod checks;
+
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -453,7 +455,10 @@ pub fn event_line(
         ReviewChange::GateOverridden { reasons, note } => {
             let why = if note.is_empty() { String::new() } else { format!(" ({note})") };
             let stopped = reasons.join("; ");
-            (IconName::TriangleAlert, format!("{who} let it through the merge gate anyway{why}: it stopped on {stopped}"))
+            (
+                IconName::TriangleAlert,
+                format!("{who} let it through the merge gate anyway{why}: it stopped on {stopped}"),
+            )
         }
         ReviewChange::MergedWithoutGate { reasons } => {
             (IconName::TriangleAlert, format!("Merged with the merge gate unsatisfied: {}", reasons.join("; ")))
@@ -541,6 +546,10 @@ pub struct ReviewScreen {
     waiting: Option<String>,
     /// The diffs asked of the git connector, as they stand.
     content: Entity<Live<Vec<ContentRequest>>>,
+    /// What the checks connector read of the repo's checks, and how each ran.
+    checks: Entity<Live<ar_tasks::review_checks::Book>>,
+    /// The checks whose logs are open, by name.
+    checks_open: HashSet<String>,
     /// Has the git connector follow its branches while it's shown.
     on_screen: Option<crate::connectors::OnScreen>,
     /// Where the work lands, read with the branches; none without them.
@@ -603,7 +612,7 @@ impl ReviewScreen {
             input
         });
         let content = Live::new(&[ContentRequest::KIND], ar_store::git_content::all_requests, cx);
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.observe(&reviews, |this, _, cx| {
                 if Some(this.seen_now(cx)) != this.seen {
                     this.load(cx);
@@ -653,6 +662,8 @@ impl ReviewScreen {
                 }
             }),
         ];
+        let checks_book = Live::new(ar_tasks::review_checks::KINDS, ar_tasks::review_checks::book, cx);
+        subscriptions.push(cx.observe(&checks_book, |_, _, cx| cx.notify()));
         let mut this = Self {
             id,
             thread,
@@ -668,6 +679,8 @@ impl ReviewScreen {
             seen: None,
             waiting: None,
             content,
+            checks: checks_book,
+            checks_open: HashSet::new(),
             on_screen: Some(crate::connectors::OnScreen::new(id)),
             lands: None,
             copy: CopyFeedback::new(cx),
@@ -1366,6 +1379,15 @@ impl ReviewScreen {
         self.reviews.update(cx, |reviews, cx| reviews.answer(id, verdict, cx));
     }
 
+    /// Merges though the merge gate stops it: the operator's call, recorded on the timeline.
+    fn answer_anyway(&self, cx: &mut Context<Self>) {
+        if !self.open(cx) || self.composer.is_some() || self.reply.is_some() || self.conflicts().is_some() {
+            return;
+        }
+        let id = self.id;
+        self.reviews.update(cx, |reviews, cx| reviews.answer_anyway(id, cx));
+    }
+
     /// Posts the comment written on the Overview at once, as one in the conversation.
     fn keep_overall(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.overall.read(cx).value().trim().to_owned();
@@ -1654,6 +1676,9 @@ impl ReviewScreen {
         let busy = self.composer.is_some() || self.reply.is_some();
         let pinning = self.pinning(cx).map(SharedString::from);
         let merge_blocked = pinning.clone().or_else(|| self.conflicts().map(|(reason, _)| SharedString::from(reason)));
+        // What the repo's checks, the fetch and the rebase still ask for before it merges.
+        let gate = self.gate_reasons(cx);
+        let gate_tip = SharedString::from(format!("The merge gate: {}", gate.join("; ")));
         let task = reviews.get(self.id).cloned();
         let github = task.as_ref().is_some_and(CodeReview::on_github);
         let outgoing = reviews.outgoing(self.id);
@@ -1739,15 +1764,28 @@ impl ReviewScreen {
             })
             .when(open, |this| {
                 this.when(pending == 0 && merges && !github, |this| {
+                    if gate.is_empty() || merge_blocked.is_some() {
+                        return this.child(
+                            Button::new("review-merge")
+                                .icon(icon(IconName::GitMerge, IconSize::Sm))
+                                .label("Merge")
+                                .outline()
+                                .small()
+                                .disabled(busy || merge_blocked.is_some())
+                                .tooltip(merge_blocked.unwrap_or_else(|| "Merge without review".into()))
+                                .on_click(cx.listener(|this, _, _, cx| this.answer(Verdict::Merge, cx))),
+                        );
+                    }
+                    // Stopped at the gate: the operator can merge anyway, which the timeline records.
                     this.child(
-                        Button::new("review-merge")
-                            .icon(icon(IconName::GitMerge, IconSize::Sm))
-                            .label("Merge")
+                        Button::new("review-merge-anyway")
+                            .icon(icon(IconName::TriangleAlert, IconSize::Sm))
+                            .label("Merge anyway")
                             .outline()
                             .small()
-                            .disabled(busy || merge_blocked.is_some())
-                            .tooltip(merge_blocked.unwrap_or_else(|| "Merge without review".into()))
-                            .on_click(cx.listener(|this, _, _, cx| this.answer(Verdict::Merge, cx))),
+                            .disabled(busy)
+                            .tooltip(gate_tip.clone())
+                            .on_click(cx.listener(|this, _, _, cx| this.answer_anyway(cx))),
                     )
                 })
                 .child(
@@ -1758,8 +1796,12 @@ impl ReviewScreen {
                         .small()
                         // The longer label's width, so the bar doesn't shift as it changes.
                         .min_w(px(ANSWER_WIDTH))
-                        .disabled(busy || (pending == 0 && pinning.is_some()))
-                        .tooltip(pinning.clone().filter(|_| pending == 0).unwrap_or_else(|| "Ctrl+Enter".into()))
+                        .disabled(busy || (pending == 0 && (pinning.is_some() || !gate.is_empty())))
+                        .tooltip(if pending == 0 && !gate.is_empty() {
+                            gate_tip.clone()
+                        } else {
+                            pinning.clone().filter(|_| pending == 0).unwrap_or_else(|| "Ctrl+Enter".into())
+                        })
                         .on_click(cx.listener(|this, _, _, cx| this.answer_round(cx))),
                 )
             })
@@ -2445,6 +2487,7 @@ impl ReviewScreen {
     /// what happened to it in order, with the threads where they started.
     fn render_overview(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let checks = self.render_checks(cx);
         let reviews = self.reviews.read(cx);
         let (Some(task), Some(request)) = (reviews.get(self.id), reviews.request(self.id)) else {
             return empty_state(IconName::Eye, "No review", "The review isn't there anymore.", None, cx)
@@ -2576,6 +2619,9 @@ impl ReviewScreen {
             body = body.child(keep.anchor("notes", section("Notes", cx).child(v_flex().gap_2().children(items))));
         }
         body = body.child(keep.anchor("reviewers", self.render_reviewers(task, cx)));
+        if let Some(checks) = checks {
+            body = body.child(keep.anchor("checks", checks));
+        }
         let moments = self.render_stream(task, now, cx);
         let comment_box = self.takes_comments(cx).then(|| keep.anchor("comment-box", self.render_comment_box(cx)));
         if !moments.is_empty() || comment_box.is_some() {

@@ -78,33 +78,32 @@ fn wanted(tasks: &ar_tasks::Tasks) -> Vec<&CodeReview> {
         .collect()
 }
 
+/// Fetches `branch` of its remote, as the time it was and what went wrong; the base is as fresh as it gets
+/// with no remote to fetch it from.
+fn fetch_now(repo: &Repo, branch: &str, started: i64) -> (Option<i64>, Option<String>) {
+    let Some(remote) = repo.remote_of(branch) else { return (Some(started), None) };
+    match repo.fetch_branch(&remote, branch) {
+        Ok(()) => (Some(started), None),
+        Err(err) => {
+            tracing::info!("Couldn't fetch {branch}: {err:#}");
+            (Some(started), Some(format!("{err:#}")))
+        }
+    }
+}
+
 impl ChecksConnector {
     /// What to record of `review`'s checks, and the runs to add.
-    fn read(
-        &self,
-        review: &CodeReview,
-        kept: Option<&RepoChecks>,
-        started: i64,
-    ) -> Option<(RepoChecks, Vec<CheckRun>)> {
+    fn read(review: &CodeReview, kept: Option<&RepoChecks>, started: i64) -> Option<(RepoChecks, Vec<CheckRun>)> {
         let snapshot = review.request.snapshot.as_ref()?;
         let base_branch = snapshot.base_branch.clone()?;
         let repo = Repo::discover(review.repo.as_deref()?).ok()?;
         let (mut tip, _) = repo.review_target(&base_branch).ok()?;
         let mut file = checks::at_rev(&repo, &tip);
-        let (mut fetched_at, mut fetch_error) = kept.map_or((None, None), |kept| (kept.fetched_at, kept.fetch_error.clone()));
+        let (mut fetched_at, mut fetch_error) =
+            kept.map_or((None, None), |kept| (kept.fetched_at, kept.fetch_error.clone()));
         let wants_fetch = file.as_ref().ok().and_then(Option::as_ref).is_some_and(|file| file.gate.fetch_base);
         if wants_fetch && fetched_at.is_none_or(|at| started - at >= FETCH_EVERY) {
-            match repo.remote_of(&base_branch) {
-                Some(remote) => match repo.fetch_branch(&remote, &base_branch) {
-                    Ok(()) => (fetched_at, fetch_error) = (Some(started), None),
-                    Err(err) => {
-                        tracing::info!(review = %review.id, "Couldn't fetch {base_branch}: {err:#}");
-                        (fetched_at, fetch_error) = (Some(started), Some(format!("{err:#}")));
-                    }
-                },
-                // Nothing to fetch it from: it's as fresh as it gets.
-                None => (fetched_at, fetch_error) = (Some(started), None),
-            }
+            (fetched_at, fetch_error) = fetch_now(&repo, &base_branch, started);
             if let Ok((fresh, _)) = repo.review_target(&base_branch) {
                 if fresh != tip {
                     file = checks::at_rev(&repo, &fresh);
@@ -144,7 +143,8 @@ impl ChecksConnector {
         let log = log_id(&review.id.key(), &run.head, n);
         let dir = self.work.join(format!("{}-{}", review.id.key(), run.head.get(..8).unwrap_or(&run.head)));
         let fail = |reason: String| {
-            let failed = CheckRun { state: CheckState::Failed, ended: Some(now()), reason: Some(reason), ..run.clone() };
+            let failed =
+                CheckRun { state: CheckState::Failed, ended: Some(now()), reason: Some(reason), ..run.clone() };
             if let Err(err) = ctx.apply(&ChecksAction::Progress(Box::new(failed))) {
                 tracing::error!("Couldn't record a check that couldn't start: {err}");
             }
@@ -167,7 +167,8 @@ impl ChecksConnector {
         }
         let log_file = processes::log_file(&log);
         let _ = std::fs::remove_file(&log_file);
-        let mut env: Vec<(String, String)> = vec![("CI".into(), "true".into()), ("AGENT_HUB_CHECK".into(), check.name.clone())];
+        let mut env: Vec<(String, String)> =
+            vec![("CI".into(), "true".into()), ("AGENT_HUB_CHECK".into(), check.name.clone())];
         env.extend(check.env.iter().map(|(key, value)| (key.clone(), value.clone())));
         let spec = ar_pty::Spec {
             id: log.clone(),
@@ -215,7 +216,8 @@ impl ChecksConnector {
             if let Some(id) = &sink_run.log {
                 sink_started.lock().unwrap_or_else(PoisonError::into_inner).remove(id);
             }
-            if let Err(err) = hub.apply(&Actor::Connector { name: CONNECTOR.into() }, &ChecksAction::Progress(Box::new(finished)))
+            if let Err(err) =
+                hub.apply(&Actor::Connector { name: CONNECTOR.into() }, &ChecksAction::Progress(Box::new(finished)))
             {
                 tracing::error!("Couldn't record how a check went: {err}");
             }
@@ -284,7 +286,7 @@ impl Connector for ChecksConnector {
             triggers: vec![
                 Trigger::Change(ReviewGit::KIND),
                 Trigger::Change(CheckRun::KIND),
-                Trigger::Change(<ar_tasks::review_git::ReviewGitRequest as ar_data::Entity>::KIND),
+                Trigger::Change(<review_git::ReviewGitRequest as ar_data::Entity>::KIND),
             ],
             ..Schedule::default()
         }
@@ -304,8 +306,9 @@ impl Connector for ChecksConnector {
                 return Ok(actions);
             }
             let kept = book.of(review.id);
-            let Some((fresh, runs)) = self.read(review, kept, started) else { continue };
-            let changed = kept.is_none_or(|kept| RepoChecks { at: 0, ..kept.clone() } != RepoChecks { at: 0, ..fresh.clone() });
+            let Some((fresh, runs)) = Self::read(review, kept, started) else { continue };
+            let changed =
+                kept.is_none_or(|kept| RepoChecks { at: 0, ..kept.clone() } != RepoChecks { at: 0, ..fresh.clone() });
             let new_runs = runs.iter().any(|run| !book.runs.iter().any(|old| old.id() == run.id()));
             if changed || new_runs {
                 actions.push(Box::new(ChecksAction::Planned { checks: Box::new(fresh), runs }));
@@ -321,14 +324,17 @@ impl Connector for ChecksConnector {
         let mut busy: HashMap<PathBuf, ()> = HashMap::new();
         for run in book.runs.iter().filter(|run| run.source == CheckSource::Local) {
             let review = tasks.review(run.review);
-            let current = review.and_then(|review| review.request.snapshot.as_ref()).is_some_and(|snapshot| snapshot.head == run.head);
+            let current = review
+                .and_then(|review| review.request.snapshot.as_ref())
+                .is_some_and(|snapshot| snapshot.head == run.head);
             if run.state == CheckState::Running
                 && let Some(log) = &run.log
             {
                 if !current && ar_pty::run::running(log).is_some() {
                     ar_pty::run::stop(log, GRACE);
                 } else if !self.started().contains(log) && ar_pty::run::running(log).is_none() {
-                    let again = CheckRun { state: CheckState::Queued, attempt: run.attempt + 1, started: None, ..run.clone() };
+                    let again =
+                        CheckRun { state: CheckState::Queued, attempt: run.attempt + 1, started: None, ..run.clone() };
                     actions.push(Box::new(ChecksAction::Progress(Box::new(again))));
                 } else if let Some(root) = review.and_then(|review| review.repo.clone()) {
                     busy.insert(root, ());
@@ -338,7 +344,10 @@ impl Connector for ChecksConnector {
         // One at a time per repository: the next queued run of each that isn't busy.
         for review in &reviews {
             let Some(root) = review.repo.clone() else { continue };
-            let Some(checks) = book.of(review.id).filter(|checks| Some(&checks.head) == review.request.snapshot.as_ref().map(|s| &s.head)) else {
+            let Some(checks) = book
+                .of(review.id)
+                .filter(|checks| Some(&checks.head) == review.request.snapshot.as_ref().map(|s| &s.head))
+            else {
                 continue;
             };
             let Some(file) = &checks.file else { continue };
@@ -350,7 +359,9 @@ impl Connector for ChecksConnector {
                 .into_iter()
                 .find(|run| run.source == CheckSource::Local && run.state == CheckState::Queued);
             let Some(run) = next else { continue };
-            let Some((n, check)) = file.checks.iter().enumerate().find(|(_, check)| check.name == run.name) else { continue };
+            let Some((n, check)) = file.checks.iter().enumerate().find(|(_, check)| check.name == run.name) else {
+                continue;
+            };
             self.start(review, check, n, run, ctx);
             busy.insert(root, ());
         }

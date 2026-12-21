@@ -558,6 +558,13 @@ impl WorkspaceView {
                     window.push_notification(Notification::error(err.to_string()), cx);
                 }
             }
+            ReviewEvent::OverrideGate { id } => {
+                let op = Op::OverrideGate { id: *id, note: String::new(), head: String::new(), reasons: Vec::new() };
+                if let Err(err) = self.apply_task(&Role::Operator, op, cx) {
+                    use gpui_component::{WindowExt as _, notification::Notification};
+                    window.push_notification(Notification::error(err.to_string()), cx);
+                }
+            }
             ReviewEvent::AddReviewer { id, party } => {
                 let add = Op::AddReviewer { id: *id, party: party.clone(), note: None };
                 if let Err(err) = self.apply_task(&Role::Operator, add, cx) {

@@ -643,6 +643,14 @@ impl WorkspaceView {
         if tool.starts_with("process_") {
             return Self::process_tool(thread, &folder, &role, tool, arguments, cx);
         }
+        // The repo's checks file, in the checkout the caller works in.
+        if ar_tools::repo_checks::NAMES.contains(&tool) {
+            return if tool == "repo_checks_get" {
+                ar_tools::repo_checks::get(&folder)
+            } else {
+                ar_tools::repo_checks::set(&folder, arguments)
+            };
+        }
         // Settings and integrations are the app's own, open to every agent.
         if ar_tools::settings::NAMES.contains(&tool) || ar_tools::integrations::NAMES.contains(&tool) {
             return self.app_tool(&caller, tool, arguments, cx);

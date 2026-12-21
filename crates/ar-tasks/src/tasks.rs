@@ -958,7 +958,7 @@ impl Run<'_> {
                 Ok(())
             }
             Op::ReviewMerged { id, commit, subject } => self.review_merged(id, &commit, &subject),
-            Op::OverrideGate { id, note, head, reasons } => self.override_gate(id, note, head, reasons),
+            Op::OverrideGate { id, note, head, reasons } => self.override_gate(id, &note, head, reasons),
             Op::WorkMerged { id, outcome } => self.work_merged(id, &outcome),
             Op::ReviewComment { id, thread, text, resolve, path, lines, code } => {
                 self.review_comment(id, thread, text, resolve, ReviewAnchor { path, lines, code })
@@ -1740,7 +1740,7 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn override_gate(&mut self, id: ReviewId, note: String, head: String, reasons: Vec<String>) -> Result<(), Refused> {
+    fn override_gate(&mut self, id: ReviewId, note: &str, head: String, reasons: Vec<String>) -> Result<(), Refused> {
         let (at, by) = (self.now, self.actor.clone());
         let review = self.open_review(id)?;
         if head.is_empty() || review.snapshot.as_ref().is_none_or(|snapshot| snapshot.head != head) {

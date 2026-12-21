@@ -77,11 +77,13 @@ pub struct General {
     pub default_repo: Option<PathBuf>,
     /// Whether another thread finishing, failing or asking shows a desktop notification.
     pub desktop_notifications: bool,
+    /// Whether a newer Claude Code or Codex installs itself in the background.
+    pub auto_update_agents: bool,
 }
 
 impl Default for General {
     fn default() -> Self {
-        Self { on_start: OnStart::default(), default_repo: None, desktop_notifications: true }
+        Self { on_start: OnStart::default(), default_repo: None, desktop_notifications: true, auto_update_agents: true }
     }
 }
 

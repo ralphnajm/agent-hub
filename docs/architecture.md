@@ -148,7 +148,16 @@ version still needs it. The status bar and Updates dialog observe the local offe
 
 An Update click rechecks the installation before running its local updater. Native Claude Code
 runs `claude update`, and npm Codex uses the Node and npm beside its launcher. Agent sessions are
-left running. The AppImage updater stages the new image and its checksum beside the current one,
+left running.
+
+After a check, the connector starts that same update (`install_with`, behind the click's `install`)
+in the background for each Claude Code or Codex offer whose install method can be updated, unless
+the user turned off Settings → General → "Update Claude Code and Codex automatically" (`general.auto_update_agents`,
+on by default). A tool has one background update at a time, and the shared lock keeps it from
+running beside a click or a check. Running sessions stay as they are; new ones start the new
+version. A success removes the offer and a failure leaves it for a click, each with a toast
+(`update::finished`); the next check that finds the offer starts the next attempt. Agent Hub's own
+update and installs the app can't update stay offers. The AppImage updater stages the new image and its checksum beside the current one,
 keeps the previous file and atomically replaces the launch path. The app quits through its normal
 shutdown so the new image can launch with the same arguments. Installable GitHub releases contain
 only the Linux x86-64 AppImage.

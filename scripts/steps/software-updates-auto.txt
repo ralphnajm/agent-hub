@@ -1,0 +1,15 @@
+# Claude Code and Codex update themselves when a check finds a newer version,
+# with no click. Agent Hub's own update stays an offer. A failed update keeps
+# its offer for a click.
+# setup: bash "$ROOT/scripts/seed-updates.sh" auto
+file $XDG/state/updates/claude-started
+sh touch "$XDG/state/updates/allow-claude"
+text Claude Code updated to 2.1.90
+text Could not update Codex. The fake npm registry is unavailable
+sql SELECT count(*) FROM entities WHERE kind = 'software_update' AND id = 'claude' => 0
+sql SELECT count(*) FROM entities WHERE kind = 'software_update' AND id = 'codex' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'software_update' AND id = 'agent_hub' => 1
+click Software updates
+text 0.110.0 → 0.111.0
+enabled Update Codex
+notext Update Claude Code

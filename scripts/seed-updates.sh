@@ -76,7 +76,12 @@ data["agent_defaults"]["codex"] = {"path": os.path.join(node_prefix, "bin", "cod
 file.write_text(json.dumps(data))
 
 updates = pathlib.Path(updates)
-offers = mode == "available"
+offers = mode in ("available", "auto")
+# The click steps need the offers to stay; "auto" leaves the setting on.
+if mode != "auto":
+    data = json.loads(file.read_text())
+    data.setdefault("general", {})["auto_update_agents"] = False
+    file.write_text(json.dumps(data))
 (updates / "claude-stable").write_text("2.1.90" if offers else "2.1.88")
 (updates / "claude-latest").write_text("9.0.0")
 (updates / "codex").write_text(json.dumps({"version": "0.111.0" if offers else "0.110.0"}))

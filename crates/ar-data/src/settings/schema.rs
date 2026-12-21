@@ -375,6 +375,9 @@ fn build() -> Vec<Def> {
         Def::new("general.desktop_notifications", General, "Desktop notifications", Kind::Toggle)
             .describe("When a thread or task needs your input")
             .group("Startup and notifications"),
+        Def::new("general.auto_update_agents", General, "Update Claude Code and Codex automatically", Kind::Toggle)
+            .describe("Installs a newer version in the background; running threads keep the old one")
+            .group("Software updates"),
         Def::new(
             "appearance.theme",
             Appearance,

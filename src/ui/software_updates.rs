@@ -15,6 +15,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt
 use crate::data::{self, Live};
 use crate::ui::assets::{agent_icon, app_mark};
 use crate::ui::icons::{IconName, icon};
+use crate::ui::notifications::toast;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::update::{self, Installed, Product, Update};
 
@@ -27,6 +28,21 @@ impl SoftwareUpdates {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let offers = Live::new(&[Update::KIND, ar_data::settings::KIND], update::available, cx);
         cx.observe(&offers, |_, _, cx| cx.notify()).detach();
+        // Updates the connector ran in the background, including any that finished before this view existed.
+        let finished = update::finished();
+        cx.spawn(async move |_, cx| {
+            while let Ok(done) = finished.recv().await {
+                let (kind, message) = match done.result {
+                    Ok(Installed::Updated) => {
+                        (NotificationType::Success, format!("{} updated to {}", done.product.name(), done.latest))
+                    }
+                    Ok(_) => continue,
+                    Err(err) => (NotificationType::Error, format!("Could not update {}. {err}", done.product.name())),
+                };
+                cx.update(|cx| toast(outcome(kind, message), cx));
+            }
+        })
+        .detach();
         Self { offers, busy: None }
     }
 
@@ -88,16 +104,7 @@ impl SoftwareUpdates {
                         }
                         Err(err) => (NotificationType::Error, format!("Could not update {}. {err:#}", product.name())),
                     };
-                    let message = SharedString::from(message);
-                    let notification = Notification::new().with_type(kind).content(move |_, _, cx| {
-                        div()
-                            .id("software-update-outcome")
-                            .role(if matches!(kind, NotificationType::Error) { Role::Alert } else { Role::Status })
-                            .aria_label(message.clone())
-                            .text(Text::Sm, cx)
-                            .child(message.clone())
-                            .into_any_element()
-                    });
+                    let notification = outcome(kind, message);
                     window.push_notification(notification, cx);
                 });
                 if restart {
@@ -107,6 +114,20 @@ impl SoftwareUpdates {
             })
             .detach();
     }
+}
+
+/// A toast saying how an update went, announced to assistive technology.
+fn outcome(kind: NotificationType, message: String) -> Notification {
+    let message = SharedString::from(message);
+    Notification::new().with_type(kind).content(move |_, _, cx| {
+        div()
+            .id("software-update-outcome")
+            .role(if matches!(kind, NotificationType::Error) { Role::Alert } else { Role::Status })
+            .aria_label(message.clone())
+            .text(Text::Sm, cx)
+            .child(message.clone())
+            .into_any_element()
+    })
 }
 
 struct UpdateDialog {

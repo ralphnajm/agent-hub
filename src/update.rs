@@ -1,9 +1,10 @@
 //! Release checks read the installed software and its feeds off the UI thread.
 //! The last available updates live in the Hub, so they also show offline.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -162,7 +163,15 @@ impl Action for Record {
     }
 }
 
-pub struct UpdatesConnector;
+pub struct UpdatesConnector {
+    hub: Arc<Hub>,
+}
+
+impl UpdatesConnector {
+    pub fn new(hub: Arc<Hub>) -> Self {
+        Self { hub }
+    }
+}
 
 impl Connector for UpdatesConnector {
     fn name(&self) -> &str {
@@ -209,7 +218,13 @@ impl Connector for UpdatesConnector {
                 Err(err) => failure = Some(format!("Could not read {}'s installed version: {err:#}", product.name())),
             }
         }
+        let offers: Vec<Update> = checked.iter().filter_map(|(_, offer)| offer.clone()).collect();
         ctx.apply(&Record(checked))?;
+        let background = background_offers(&settings, offers);
+        if !background.is_empty() {
+            let hub = self.hub.clone();
+            std::thread::spawn(move || run_background(&background, &hub, &System, &report));
+        }
         failure.map_or_else(|| Ok(Vec::new()), |message| Err(SyncError::Failed(message)))
     }
 
@@ -407,54 +422,151 @@ pub enum Installed {
     AlreadyCurrent,
 }
 
+/// What the updater does outside the app: finding an installation and
+/// running its updater. Tests replace it.
+trait Backend {
+    fn find(&self, product: Product, settings: &Settings) -> Result<Option<Installation>>;
+    fn update(&self, method: &Method, offer: &Update) -> Result<()>;
+}
+
+struct System;
+
+impl Backend for System {
+    fn find(&self, product: Product, settings: &Settings) -> Result<Option<Installation>> {
+        Installation::find(product, settings, || false)
+    }
+
+    fn update(&self, method: &Method, offer: &Update) -> Result<()> {
+        let mut command = match method {
+            Method::AppImage => {
+                let asset = offer.asset.as_ref().context("The release has no AppImage")?;
+                let mut shell = Command::new("sh");
+                shell
+                    .arg("-c")
+                    .arg(include_str!("../scripts/update.sh"))
+                    .arg("update.sh")
+                    .arg(&asset.url)
+                    .arg(&asset.sha256)
+                    .arg(std::process::id().to_string())
+                    .args(std::env::args_os().skip(1))
+                    .stdin(Stdio::null());
+                checked_output(shell.output().context("Could not run the AppImage updater")?)?;
+                return Ok(());
+            }
+            Method::Claude(path) => {
+                let mut claude = Command::new(path);
+                claude.arg("update");
+                claude
+            }
+            Method::Codex { bin, prefix } => {
+                let mut npm = Command::new(bin.join("npm"));
+                npm.args(["install", "-g", "@openai/codex@latest"]).env("npm_config_prefix", prefix);
+                with_node_path(&mut npm, bin)?;
+                npm
+            }
+            Method::Manual => bail!("Update it the way you installed it"),
+        };
+        command.current_dir(std::env::home_dir().context("Could not find the home directory")?);
+        checked_output(supervisor::run_command(&mut command, INSTALL_TIMEOUT, || false)?)?;
+        Ok(())
+    }
+}
+
 /// Explicit local operation requested by the operator. Revalidate the CLI and
 /// feed just before running an updater, since either can change outside the app.
 pub fn install(offer: &Update, hub: &Hub) -> Result<Installed> {
+    install_with(offer, hub, &System)
+}
+
+/// The one path an update takes, whether the operator clicked it or the
+/// updates connector started it.
+fn install_with(offer: &Update, hub: &Hub, backend: &dyn Backend) -> Result<Installed> {
     let _lock = UPDATING.lock().unwrap_or_else(PoisonError::into_inner);
     let settings = hub.read(settings::read)?;
-    let current = Installation::find(offer.product, &settings, || false)?.context("The installation is gone")?;
+    let current = backend.find(offer.product, &settings)?.context("The installation is gone")?;
     ensure!(current.feed == offer.feed, "The release channel changed");
     if !offer.latest.cmp_precedence(&current.version).is_gt() {
         hub.apply(&Actor::Operator, &Record(vec![(offer.product, None)]))?;
         return Ok(Installed::AlreadyCurrent);
     }
-
-    let mut command = match current.method {
-        Method::AppImage => {
-            let asset = offer.asset.as_ref().context("The release has no AppImage")?;
-            let mut shell = Command::new("sh");
-            shell
-                .arg("-c")
-                .arg(include_str!("../scripts/update.sh"))
-                .arg("update.sh")
-                .arg(&asset.url)
-                .arg(&asset.sha256)
-                .arg(std::process::id().to_string())
-                .args(std::env::args_os().skip(1))
-                .stdin(Stdio::null());
-            checked_output(shell.output().context("Could not run the AppImage updater")?)?;
-            return Ok(Installed::Restart);
-        }
-        Method::Claude(path) => {
-            let mut claude = Command::new(path);
-            claude.arg("update");
-            claude
-        }
-        Method::Codex { bin, prefix } => {
-            let mut npm = Command::new(bin.join("npm"));
-            npm.args(["install", "-g", "@openai/codex@latest"]).env("npm_config_prefix", prefix);
-            with_node_path(&mut npm, &bin)?;
-            npm
-        }
-        Method::Manual => bail!("Update it the way you installed it"),
-    };
-    command.current_dir(std::env::home_dir().context("Could not find the home directory")?);
-    checked_output(supervisor::run_command(&mut command, INSTALL_TIMEOUT, || false)?)?;
-    let installed = Installation::find(offer.product, &settings, || false)?.context("The installation is gone")?;
+    backend.update(&current.method, offer)?;
+    if matches!(current.method, Method::AppImage) {
+        return Ok(Installed::Restart);
+    }
+    let installed = backend.find(offer.product, &settings)?.context("The installation is gone")?;
     let remaining = installed.offer(Release { version: offer.latest.clone(), asset: offer.asset.clone() });
     hub.apply(&Actor::Operator, &Record(vec![(offer.product, remaining)]))?;
     ensure!(installed.version.cmp_precedence(&current.version).is_gt(), "The installed version did not change");
     Ok(Installed::Updated)
+}
+
+/// A background update that ran, for the UI to say so.
+#[derive(Clone, Debug)]
+pub struct Finished {
+    pub product: Product,
+    pub latest: Version,
+    pub result: Result<Installed, String>,
+}
+
+static FINISHED: LazyLock<(async_channel::Sender<Finished>, async_channel::Receiver<Finished>)> =
+    LazyLock::new(async_channel::unbounded);
+
+/// The background updates that finished, from the first one on.
+pub fn finished() -> async_channel::Receiver<Finished> {
+    FINISHED.1.clone()
+}
+
+fn report(finished: Finished) {
+    let _ = FINISHED.0.try_send(finished);
+}
+
+/// The tools being updated in the background, so a tool has one update at a time.
+static BACKGROUND: Mutex<BTreeSet<Product>> = Mutex::new(BTreeSet::new());
+
+struct Claim(Product);
+
+impl Claim {
+    fn new(product: Product) -> Option<Self> {
+        let added = BACKGROUND.lock().unwrap_or_else(PoisonError::into_inner).insert(product);
+        added.then(|| Self(product))
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        BACKGROUND.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.0);
+    }
+}
+
+/// The offers to install without a click: Claude Code and Codex, where the
+/// installation can be updated here and the user left that on. Agent Hub's
+/// own update restarts the app, so it stays manual.
+fn background_offers(settings: &Settings, offers: Vec<Update>) -> Vec<Update> {
+    if !settings.general.auto_update_agents {
+        return Vec::new();
+    }
+    offers.into_iter().filter(|offer| offer.product.agent().is_some() && offer.automatic).collect()
+}
+
+/// Updates each offer in turn, telling `report` how each went. An offer
+/// stays when its update fails; the next check finds it again.
+fn run_background(offers: &[Update], hub: &Hub, backend: &dyn Backend, report: &dyn Fn(Finished)) {
+    for offer in offers {
+        let Some(_claim) = Claim::new(offer.product) else { continue };
+        let result = install_with(offer, hub, backend);
+        match &result {
+            Ok(installed) => tracing::info!(product = offer.product.key(), ?installed, "Updated in the background"),
+            Err(err) => tracing::warn!(product = offer.product.key(), "Background update failed: {err:#}"),
+        }
+        // Finding it current already needs no word.
+        if !matches!(result, Ok(Installed::AlreadyCurrent)) {
+            report(Finished {
+                product: offer.product,
+                latest: offer.latest.clone(),
+                result: result.map_err(|err| format!("{err:#}")),
+            });
+        }
+    }
 }
 
 fn checked_output(output: Output) -> Result<Output> {
@@ -504,6 +616,119 @@ mod tests {
             format!("{}/releases/download/v2.0.0-alpha.10/AgentHub-2.0.0-alpha.10-x86_64.AppImage", config::REPOSITORY)
         );
         assert_eq!(asset.sha256, "ab".repeat(32));
+    }
+
+    /// An updater that installs nothing: `claude update` bumps a version in memory.
+    struct Fake {
+        installed: Mutex<Version>,
+        runs: Mutex<u32>,
+        fails: bool,
+    }
+
+    impl Fake {
+        fn new(installed: &str, fails: bool) -> Self {
+            Self { installed: Mutex::new(installed.parse().unwrap()), runs: Mutex::new(0), fails }
+        }
+    }
+
+    impl Backend for Fake {
+        fn find(&self, product: Product, _: &Settings) -> Result<Option<Installation>> {
+            Ok(Some(Installation {
+                product,
+                version: self.installed.lock().unwrap().clone(),
+                feed: Feed::ClaudeLatest,
+                method: Method::Claude(PathBuf::from("claude")),
+            }))
+        }
+
+        fn update(&self, _: &Method, offer: &Update) -> Result<()> {
+            *self.runs.lock().unwrap() += 1;
+            ensure!(!self.fails, "The network is down");
+            *self.installed.lock().unwrap() = offer.latest.clone();
+            Ok(())
+        }
+    }
+
+    fn offer(product: Product, automatic: bool) -> Update {
+        Update {
+            product,
+            installed: "2.1.88".parse().unwrap(),
+            latest: "2.1.90".parse().unwrap(),
+            automatic,
+            feed: Feed::ClaudeLatest,
+            asset: None,
+        }
+    }
+
+    fn offered(hub: &Hub, offers: &[Update]) {
+        hub.apply(&Actor::Operator, &Record(offers.iter().map(|offer| (offer.product, Some(offer.clone()))).collect()))
+            .unwrap();
+    }
+
+    fn all<T: Entity>(read: &Reader<'_>) -> Result<Vec<T>, Error> {
+        read.all::<T>()
+    }
+
+    fn stored(hub: &Hub) -> Vec<Product> {
+        hub.read(all::<Update>).unwrap().into_iter().map(|offer| offer.product).collect()
+    }
+
+    #[test]
+    fn an_offer_starts_one_background_update() {
+        let settings = Settings::default();
+        let offers = vec![
+            offer(Product::AgentHub, true),
+            offer(Product::Codex, false), // Installed some way we can't update.
+            offer(Product::Claude, true),
+        ];
+        let chosen = background_offers(&settings, offers);
+        assert_eq!(chosen.iter().map(|offer| offer.product).collect::<Vec<_>>(), [Product::Claude]);
+
+        let hub = Hub::in_memory().unwrap();
+        offered(&hub, &chosen);
+        let fake = Fake::new("2.1.88", false);
+        let finished = Mutex::new(Vec::new());
+        run_background(&chosen, &hub, &fake, &|done| finished.lock().unwrap().push(done));
+        assert_eq!(*fake.runs.lock().unwrap(), 1);
+        assert_eq!(stored(&hub), []);
+        let finished = finished.into_inner().unwrap();
+        assert_eq!(finished.len(), 1);
+        assert_eq!((finished[0].product, finished[0].latest.to_string()), (Product::Claude, "2.1.90".into()));
+        assert!(matches!(finished[0].result, Ok(Installed::Updated)));
+    }
+
+    #[test]
+    fn a_tool_updates_one_at_a_time() {
+        let first = Claim::new(Product::AgentHub).unwrap();
+        assert!(Claim::new(Product::AgentHub).is_none());
+        let hub = Hub::in_memory().unwrap();
+        let fake = Fake::new("2.1.88", false);
+        run_background(&[offer(Product::AgentHub, true)], &hub, &fake, &|_| panic!("it was already updating"));
+        assert_eq!(*fake.runs.lock().unwrap(), 0);
+        drop(first);
+        assert!(Claim::new(Product::AgentHub).is_some());
+    }
+
+    #[test]
+    fn a_failed_background_update_keeps_the_offer() {
+        let hub = Hub::in_memory().unwrap();
+        let codex = offer(Product::Codex, true);
+        offered(&hub, std::slice::from_ref(&codex));
+        let fake = Fake::new("2.1.88", true);
+        let finished = Mutex::new(Vec::new());
+        run_background(&[codex], &hub, &fake, &|done| finished.lock().unwrap().push(done));
+        assert_eq!(stored(&hub), [Product::Codex]);
+        let finished = finished.into_inner().unwrap();
+        assert_eq!(finished[0].result.as_ref().unwrap_err(), "The network is down");
+        assert_eq!(*fake.runs.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn with_the_setting_off_an_offer_stays_an_offer() {
+        let mut settings = Settings::default();
+        assert!(settings.general.auto_update_agents);
+        settings.general.auto_update_agents = false;
+        assert_eq!(background_offers(&settings, vec![offer(Product::Claude, true)]), []);
     }
 
     #[cfg(unix)]

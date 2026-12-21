@@ -43,6 +43,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- A GitHub pull request now links to its ticket the way Linear's own integration does: a key or Linear issue link in the description counts after the branch and title, and a pull request that was synced Unlinked is matched again on every sync (one already on a ticket never moves).
 - GitHub pull requests sync again with a `gh` token that has no `read:user` or `user:email` scope: the query no longer asks for people's email, which GitHub refused for the whole sync.
 - Images in a review's summary and comments show inline on the review, as on tickets, and open in the lightbox with the review's other images. An agent's or bot's `review_comment`, `review_answer` and `request_review` keep the local files their texts link, as `task_comment` does (a missing file refuses the call), and comments that already link an image by its path show it too.
 - A local review compares with the target's newest tip, so it shows only its branch's changes even when your local copy of the target is behind its remote.

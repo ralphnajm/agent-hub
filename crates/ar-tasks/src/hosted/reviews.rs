@@ -215,7 +215,12 @@ fn store_review(
     }
     let tasks = crate::data::load(&tx.read()).map_err(invalid)?;
     let (mut on, local) = match &found {
-        Some(found) => (found.on.clone(), None),
+        // The first link wins; only a review still Unlinked is matched again.
+        Some(found) if found.on != ReviewOn::Unlinked => (found.on.clone(), None),
+        Some(_) => match matching_ticket(&tx.read(), &tasks, &pulled.repo, fresh)? {
+            Some((ticket, _)) => (ReviewOn::Ticket { ticket }, None),
+            None => (ReviewOn::Unlinked, None),
+        },
         None => match matching_ticket(&tx.read(), &tasks, &pulled.repo, fresh)? {
             Some((ticket, local)) => (ReviewOn::Ticket { ticket }, local),
             None => (ReviewOn::Unlinked, None),
@@ -353,7 +358,7 @@ fn matching_ticket<'a>(
             return Ok(Some((task.id, tasks.open_review_of(task.id).filter(local))));
         }
     }
-    for text in [&fresh.branch, &fresh.title] {
+    for text in [&fresh.branch, &fresh.title, &fresh.body] {
         let keys = ticket_keys(text);
         if let Some(task) = tasks.all().find(|task| {
             std::iter::once(task.key())
@@ -366,8 +371,21 @@ fn matching_ticket<'a>(
     Ok(None)
 }
 
-/// Keys can be embedded in names like `ada/ww-9514-update-invoice`.
+/// Keys can be embedded in names like `ada/ww-9514-update-invoice`. A Linear issue URL
+/// (`linear.app/<org>/issue/WW-9585/<slug>`) counts as its key alone, not its slug.
 fn ticket_keys(text: &str) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    for token in text.split_whitespace() {
+        let (plain, url) = token.split_once("linear.app/").unwrap_or((token, ""));
+        if let Some((_, rest)) = url.split_once("/issue/") {
+            keys.extend(plain_keys(rest.split('/').next().unwrap_or_default()));
+        }
+        keys.extend(plain_keys(plain));
+    }
+    keys
+}
+
+fn plain_keys(text: &str) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
     for word in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
         let mut parts = word.split('-').peekable();
@@ -1016,5 +1034,124 @@ mod tests {
         store(&page);
         assert_eq!(got().state(), crate::model::ReviewState::Merged);
         assert_eq!(hub.read(|read| read.get::<crate::Task>(&branch.key())).unwrap().unwrap().status, Status::Done);
+    }
+
+    fn pulled(number: u64, branch: &str, title: &str, body: &str) -> PulledReview {
+        PulledReview {
+            id: format!("node{number}"),
+            number,
+            url: format!("https://github.com/o/demo/pull/{number}"),
+            title: title.into(),
+            body: body.into(),
+            author: Some("ada".into()),
+            reviewers: Vec::new(),
+            branch: branch.into(),
+            head: "head".into(),
+            base_branch: "main".into(),
+            base: "base".into(),
+            created: 1,
+            updated: 2,
+            open: true,
+            draft: false,
+            changes_requested: false,
+            involves_viewer: true,
+            checks: ReviewChecks::Passing,
+            check_runs: Vec::new(),
+            checks_unreported: false,
+            checks_truncated: false,
+            merged: None,
+            rounds: Vec::new(),
+            threads: Vec::new(),
+            comments: Vec::new(),
+        }
+    }
+
+    fn linked(hub: &Hub, remote: &str) -> Option<TaskId> {
+        hub.read(|read| Ok(by_remote(read, remote)?.unwrap().ticket())).unwrap()
+    }
+
+    fn key_of(hub: &Hub, id: TaskId) -> String {
+        hub.read(|read| Ok(read.get::<crate::Task>(&id.key())?.unwrap().key())).unwrap()
+    }
+
+    #[test]
+    fn description_and_url_keys_link_and_unlinked_reviews_match_again() {
+        let hub = Hub::in_memory().unwrap();
+        let viewer = PulledPerson {
+            id: "ada".into(),
+            name: "Ada".into(),
+            login: Some("ada".into()),
+            email: None,
+            avatar: None,
+            url: None,
+        };
+        let repo = PathBuf::from("/demo");
+        hub.apply(
+            &connector(),
+            &ConnectionAction::Verified {
+                host: HOST,
+                viewer: Account { id: viewer.id.clone(), login: viewer.login.clone(), url: None },
+                teams: Vec::new(),
+                repos: vec![HostedRepo { name: "o/demo".into(), path: repo.clone(), reachable: true }],
+                from_cli: false,
+            },
+        )
+        .unwrap();
+        let store = |reviews: Vec<PulledReview>| {
+            let page = PulledReviews {
+                repo: repo.clone(),
+                scope: "o/demo".into(),
+                selection: PullRequests::InvolvingMe,
+                viewer: viewer.clone(),
+                people: Vec::new(),
+                reviews,
+                missing: Vec::new(),
+                asked_at: 3,
+            };
+            hub.apply(&connector(), &crate::HostedAction::StoreReviews(Box::new(page))).unwrap();
+        };
+        let described = task(&hub, "Described");
+        let url = task(&hub, "By URL");
+        let late = task(&hub, "Late");
+        let branchy = task(&hub, "By branch");
+        let (described_key, url_key) = (key_of(&hub, described), key_of(&hub, url));
+
+        // A key in the description links, after the branch and title found nothing.
+        store(vec![pulled(1, "work", "A change", &format!("Part of {described_key}."))]);
+        assert_eq!(linked(&hub, "node1"), Some(described));
+
+        // A Linear issue URL counts as its key, not its slug.
+        let text = format!("See https://linear.app/org/issue/{url_key}/fix-thing-{}-now", 1);
+        store(vec![pulled(2, "other", "A change", &text)]);
+        assert_eq!(linked(&hub, "node2"), Some(url));
+
+        // The branch is read before the title and the description.
+        let branch = format!("ada/{}-x", key_of(&hub, branchy).to_lowercase());
+        store(vec![pulled(3, &branch, "A change", &url_key)]);
+        assert_eq!(linked(&hub, "node3"), Some(branchy));
+
+        // A ticket that already has an open review isn't linked a second time.
+        store(vec![pulled(6, "again", "A change", &described_key)]);
+        assert_eq!(linked(&hub, "node6"), None);
+
+        // A look-alike that names no ticket stays Unlinked.
+        store(vec![pulled(4, "work", "ISO-9001 audit", "Follows ISO-9001 and v2-3")]);
+        assert_eq!(linked(&hub, "node4"), None);
+
+        // Once its ticket exists, the next pull links it.
+        let late_key = key_of(&hub, late);
+        store(vec![pulled(5, "late", "A change", "Nothing yet")]);
+        assert_eq!(linked(&hub, "node5"), None);
+        let mut again = pulled(5, "late", "A change", &format!("Fixes {late_key}"));
+        again.updated = 3;
+        store(vec![again]);
+        assert_eq!(linked(&hub, "node5"), Some(late));
+
+        // A review already on a ticket stays there when its text names another.
+        let mut moved = pulled(1, "work", "A change", &format!("Part of {url_key}"));
+        moved.updated = 3;
+        store(vec![moved]);
+        assert_eq!(linked(&hub, "node1"), Some(described));
+        assert_eq!(linked(&hub, "node4"), None);
     }
 }

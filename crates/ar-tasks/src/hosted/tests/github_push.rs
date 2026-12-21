@@ -454,7 +454,7 @@ fn the_operators_title_and_summary_go_to_github_and_a_pull_keeps_them_until_they
     // Only the operator rewrites a pull request: it's a teammate's, and the edit goes there as theirs.
     assert!(say(&hub, bot(), op.clone()).is_err());
     assert!(say(&hub, bot(), Op::ForOperator(Box::new(op.clone()))).is_err());
-    assert!(unsent(&hub).is_empty());
+    assert_eq!(unsent(&hub).len(), 0);
     say(&hub, Role::Operator, op).unwrap();
     let rows = unsent(&hub);
     assert_eq!(rows.iter().map(|(kind, _)| kind.as_str()).collect::<Vec<_>>(), ["pr.edit", "pr.edit"]);
@@ -491,7 +491,7 @@ fn rewriting_or_deleting_the_operators_own_comments_goes_to_github() {
     // A teammate's comment isn't theirs to rewrite.
     assert!(say(&hub, Role::Operator, edit_comment(id, "t1.0", Some("Mine now"))).is_err());
     assert!(say(&hub, Role::Operator, edit_comment(id, "c999", None)).is_err());
-    assert!(unsent(&hub).is_empty());
+    assert_eq!(unsent(&hub).len(), 0);
 
     say(&hub, Role::Operator, edit_comment(id, "t1.1", Some("Because of the readme"))).unwrap();
     say(&hub, Role::Operator, edit_comment(id, "c11", Some("Looks great"))).unwrap();

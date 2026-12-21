@@ -921,7 +921,7 @@ fn deleting_leaves_a_tombstone_unless_it_was_a_threads_only_comment() {
     tasks.apply(&Role::Operator, say(id, None, Some("Second"), None), 103).unwrap();
     tasks.apply(&Role::Operator, edit_text(id, "c103", None), 114).unwrap();
     assert!(matches!(
-        events(&tasks, id).iter().filter(|what| matches!(what, ReviewChange::Comment { .. })).next().unwrap(),
+        events(&tasks, id).iter().find(|what| matches!(what, ReviewChange::Comment { .. })).unwrap(),
         ReviewChange::Comment { deleted: true, text, .. } if text.is_empty()
     ));
     tasks.apply(&Role::Operator, edit_text(id, "c103.1", Some("Second, edited")), 115).unwrap();

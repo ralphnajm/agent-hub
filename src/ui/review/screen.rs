@@ -288,6 +288,7 @@ type Seen = (Option<ReviewSnapshot>, Option<ReviewGit>, bool);
 
 /// A comment not sent yet, a thread or the comment box, under a line or a file's header.
 #[derive(Clone)]
+#[expect(clippy::large_enum_variant, reason = "built for a frame and dropped, one at a time")]
 enum Note {
     Written { index: usize, comment: LineComment },
     Thread(ThreadCard),

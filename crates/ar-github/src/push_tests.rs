@@ -518,15 +518,14 @@ impl World {
 
 #[test]
 fn a_new_title_and_description_are_sent_as_one_update_each_and_a_refusal_shows_githubs_reason() {
-    let world = world(&[("UpdatePull", &["push_update_pull.json"], 200)]);
-    let op =
-        Op::EditReview { id: world.review, title: Some("A clearer title".into()), summary: Some("The why".into()) };
-    world.say(Role::Operator, op);
-    assert_eq!(world.drained().len(), 0);
-    assert_eq!(mutations(&world.ops()), ["UpdatePull", "UpdatePull"]);
-    let asked = world.asked();
+    let sent = world(&[("UpdatePull", &["push_update_pull.json"], 200)]);
+    let op = Op::EditReview { id: sent.review, title: Some("A clearer title".into()), summary: Some("The why".into()) };
+    sent.say(Role::Operator, op);
+    assert_eq!(sent.drained().len(), 0);
+    assert_eq!(mutations(&sent.ops()), ["UpdatePull", "UpdatePull"]);
+    let asked = sent.asked();
     assert!(asked.contains("A clearer title") && asked.contains("The why") && asked.contains("PR_demo_17"));
-    drop(world);
+    drop(sent);
 
     let refused = world(&[("UpdatePull", &["push_edit_refused.json", "push_update_pull.json"], 200)]);
     refused.say(Role::Operator, Op::EditReview { id: refused.review, title: Some("Fine".into()), summary: None });

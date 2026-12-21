@@ -944,7 +944,7 @@ impl Run<'_> {
                 self.review_comment(id, thread, text, resolve, ReviewAnchor { path, lines, code })
             }
             Op::EditReview { id, title, summary } => self.edit_review(id, title, summary),
-            Op::EditReviewComment { id, comment, text } => self.edit_review_comment(id, comment, text),
+            Op::EditReviewComment { id, comment, text } => self.edit_review_comment(id, comment, text.as_deref()),
             Op::Delete { id, with_subtasks } => {
                 self.delete(id, with_subtasks);
                 Ok(())
@@ -1800,11 +1800,11 @@ impl Run<'_> {
         &mut self,
         id: ReviewId,
         comment: crate::review_edit::CommentRef,
-        text: Option<String>,
+        text: Option<&str>,
     ) -> Result<(), Refused> {
         let at = self.now;
         let review = self.review_mut(id)?;
-        if crate::review_edit::rewrite(review, comment, text.as_deref(), at)? != crate::review_edit::Rewrote::Nothing {
+        if crate::review_edit::rewrite(review, comment, text, at)? != crate::review_edit::Rewrote::Nothing {
             review.updated = at;
         }
         Ok(())

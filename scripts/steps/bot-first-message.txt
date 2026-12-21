@@ -1,0 +1,12 @@
+# A bot made with starting instructions gets them as the operator's first message too, so it
+# starts on them; they're also in its instructions.md.
+click Add a bot
+text Starting instructions (optional)
+type Scout
+key Tab
+type Watch the nightly build.
+shot form
+click Make bot
+sql SELECT json_extract(body, '$.name') FROM entities WHERE kind = 'bot' => Scout
+within 20 item OK: Watch the nightly build.
+shot first-message

@@ -25,6 +25,8 @@ notes of its GitHub release.
 
 ### Changed
 
+- A new bot's starting instructions are also sent as the operator's first message in its thread, so it starts on them.
+- `review_answer` tells bots to give their own agent its instructions with `thread_send`, never in the review's comments.
 - Voice input: while recording, the send button transcribes and sends; the microphone transcribes into the box only. The recording strip has no Stop button any more, only Cancel.
 - The board and the task list put To do before Backlog, as Linear's lists do: what's planned comes first.
 - The GitHub token needs write access to pull requests (Pull requests: Read and write).

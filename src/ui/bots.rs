@@ -363,10 +363,19 @@ impl WorkspaceView {
             Ok(bot) => {
                 let id = bot.id.clone();
                 self.bots = self.bot_store.list();
+                let made_from_chat = from_chat.is_some();
                 if let Some(chat) = from_chat {
                     self.chat_became_bot(&bot, &chat, agent, &new.instructions, cx);
                 }
                 self.open_bot(&id, window, cx);
+                // A new bot's starting instructions are also the operator's first message, so it starts on them.
+                let first = new.instructions.trim();
+                if !made_from_chat && !first.is_empty() {
+                    let runner = self.bot_runner(&bot, cx);
+                    runner.update(cx, |runner, cx| {
+                        runner.send_user(first.to_owned(), Vec::new(), Vec::new(), cx);
+                    });
+                }
             }
             Err(err) => {
                 toast(Notification::error(format!("Couldn't make the bot: {err}")), cx);

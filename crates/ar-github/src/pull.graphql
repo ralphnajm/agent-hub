@@ -29,5 +29,5 @@ query PullRequest($owner: String!, $repo: String!, $number: Int!) {
 fragment Person on Actor {
   login url avatarUrl
   ... on Node { id }
-  ... on User { name email }
+  ... on User { name }
 }

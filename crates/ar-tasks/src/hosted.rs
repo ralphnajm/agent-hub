@@ -16,7 +16,7 @@ pub mod linear_edits;
 pub mod linear_projects;
 pub mod linear_relations;
 mod projects;
-pub use projects::{open_project_ids, project_by_remote};
+pub use projects::{open_milestone_ids, open_project_ids, project_by_remote};
 pub mod reviews;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,6 +30,7 @@ use crate::connection::{Connection, ProjectStatusDef, WorkflowState, connection}
 use crate::data::{HistoryEntry, append_history, invalid};
 use crate::history::{Change, Entry, Field};
 use crate::keys::next_hosted_task;
+use crate::milestones;
 use crate::model::{Actor, Assignee, Party, Priority, RemoteState, Status, Task, TaskId, TaskThreads};
 use crate::people::Person;
 use crate::remote::{Account, Host, Remote, RemoteId};
@@ -85,12 +86,37 @@ pub struct PulledTicket {
     pub previous_keys: Vec<String>,
     /// The project it's in (its remote id).
     pub project: Option<String>,
+    /// The milestone of that project it's in (its remote id).
+    pub milestone: Option<String>,
+    /// Its estimate, a whole number.
+    pub estimate: Option<u32>,
     /// Unix seconds.
     pub created: i64,
     pub updated: i64,
     /// Archived or trashed there.
     pub archived: bool,
 }
+
+/// A project's milestone, as a pull saw it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PulledMilestone {
+    pub id: String,
+    /// The project's remote id.
+    pub project: String,
+    pub name: String,
+    pub description: String,
+    /// `2027-01-15`.
+    pub target: Option<String>,
+    pub sort_order: f64,
+    /// Unix seconds.
+    pub created: i64,
+    pub updated: i64,
+    /// Archived there.
+    pub archived: bool,
+}
+
+// The sort order is a number from JSON, never NaN.
+impl Eq for PulledMilestone {}
 
 /// A project's status, as a pull saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,10 +191,13 @@ pub struct Pulled {
     pub comments: Vec<PulledComment>,
     pub projects: Vec<PulledProject>,
     pub project_updates: Vec<PulledProjectUpdate>,
+    pub milestones: Vec<PulledMilestone>,
     /// The workspace's project statuses, when the page read them.
     pub project_statuses: Vec<ProjectStatusDef>,
     /// Remote ids of projects the host no longer returns: archived here, never deleted.
     pub missing_projects: Vec<String>,
+    /// Remote ids of milestones the host no longer returns: archived here, never deleted.
+    pub missing_milestones: Vec<String>,
     /// Remote ids of issues the host no longer returns: archived here, never deleted.
     pub missing: Vec<String>,
     /// When the read that found it started (Unix seconds): refresh requests asked before it are answered.
@@ -189,8 +218,10 @@ impl Pulled {
             comments: Vec::new(),
             projects: Vec::new(),
             project_updates: Vec::new(),
+            milestones: Vec::new(),
             project_statuses: Vec::new(),
             missing_projects: Vec::new(),
+            missing_milestones: Vec::new(),
             missing: Vec::new(),
             asked_at: None,
             asked: Vec::new(),
@@ -354,6 +385,7 @@ fn store(tx: &mut Tx<'_>, host: Host, pulled: &Pulled) -> Result<(), Refused> {
     }
     store_comments(tx, host, &conn, &people, &ids, pulled)?;
     projects::store_updates(tx, host, &people, &projects, pulled)?;
+    projects::store_milestones(tx, host, &conn, &projects, pulled)?;
     for id in &pulled.missing {
         archive(tx, host, id)?;
     }
@@ -617,6 +649,15 @@ fn store_ticket(
         Some(last) if existing.is_some() && host == Host::Linear => last != ticket.project,
         _ => true,
     };
+    // The milestone, if it's one stored here (one that comes later is set when it does).
+    let milestone = match &ticket.milestone {
+        Some(remote) => milestones::by_remote(&tx.read(), host, remote).map_err(invalid)?,
+        None => None,
+    };
+    let milestone_changed = match IssueBaseline::milestone_of(&tx.read(), id)? {
+        Some(last) if existing.is_some() && host == Host::Linear => last != ticket.milestone,
+        _ => true,
+    };
 
     let mut task = existing.clone().unwrap_or_else(|| new_task(id, creator, ticket));
     let mut accepts = |field| {
@@ -650,8 +691,22 @@ fn store_ticket(
     if project_changed && accepts(IssueField::Project)? {
         task.project = project;
     }
+    if milestone_changed && accepts(IssueField::Milestone)? {
+        task.milestone = milestone.map(|milestone| milestone.id);
+    }
+    if accepts(IssueField::Estimate)? {
+        task.estimate = ticket.estimate;
+    }
     if accepts(IssueField::Archived)? {
         task.deleted = ticket.archived;
+    }
+    // A milestone belongs to the ticket's project.
+    if let Some(kept) = task.milestone
+        && milestones::milestone(&tx.read(), kept)
+            .map_err(invalid)?
+            .is_none_or(|found| Some(found.project) != task.project)
+    {
+        task.milestone = None;
     }
     if host == Host::Linear {
         IssueBaseline::store(tx, id, ticket)?;
@@ -707,6 +762,8 @@ fn new_task(id: TaskId, created_by: Actor, ticket: &PulledTicket) -> Task {
         purpose: String::new(),
         repo: None,
         project: None,
+        milestone: None,
+        estimate: None,
         assignee: Assignee::Unassigned,
         delegate: None,
         agent: None,
@@ -752,6 +809,8 @@ fn changes(host: Host, old: &Task, new: &Task) -> Vec<Entry> {
     set(Field::Assignee, json!(old.assignee), json!(new.assignee));
     set(Field::Parent, json!(old.parent), json!(new.parent));
     set(Field::Project, json!(old.project), json!(new.project));
+    set(Field::Milestone, json!(old.milestone), json!(new.milestone));
+    set(Field::Estimate, json!(old.estimate), json!(new.estimate));
     set(Field::BlockedBy, json!(old.blocked_by), json!(new.blocked_by));
     if old.status != new.status {
         entries.push(host_entry(host, at, Change::Status { from: old.status, to: new.status, cause: None }));

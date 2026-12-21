@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::connection::{ProjectStatusDef, Team};
+use crate::estimates::EstimateScale;
 use crate::hosted::linear_projects::{ProjectCreate, ProjectField, ProjectFieldEdit, UpdatePost};
 use crate::model::Party;
 use crate::project_updates::{self, Health, ProjectUpdateAction, ProjectUpdateId};
@@ -28,7 +29,7 @@ fn statuses() -> Vec<ProjectStatusDef> {
     ]
 }
 
-fn pulled_project(id: &str, name: &str) -> PulledProject {
+pub(super) fn pulled_project(id: &str, name: &str) -> PulledProject {
     PulledProject {
         id: id.into(),
         name: name.into(),
@@ -60,12 +61,17 @@ fn pulled_update(id: &str, project: &str, body: &str) -> PulledProjectUpdate {
     }
 }
 
-fn connected() -> Hub {
+pub(super) fn connected() -> Hub {
     let hub = hub();
     let verified = ConnectionAction::Verified {
         host: LINEAR,
         viewer: Account { id: "u-ada".into(), login: Some("ada".into()), url: None },
-        teams: vec![Team { id: "team-ww".into(), key: "WW".into(), name: "Workgenius".into() }],
+        teams: vec![Team {
+            id: "team-ww".into(),
+            key: "WW".into(),
+            name: "Workgenius".into(),
+            estimates: EstimateScale::default(),
+        }],
         repos: Vec::new(),
         from_cli: false,
     };
@@ -76,21 +82,21 @@ fn connected() -> Hub {
     hub
 }
 
-fn with_projects(projects: Vec<PulledProject>) -> Pulled {
+pub(super) fn with_projects(projects: Vec<PulledProject>) -> Pulled {
     let mut pulled = page(Vec::new());
     pulled.projects = projects;
     pulled
 }
 
-fn project_of(hub: &Hub, remote: &str) -> Project {
+pub(super) fn project_of(hub: &Hub, remote: &str) -> Project {
     hub.read(|read| project_by_remote(read, LINEAR, remote)).unwrap().unwrap()
 }
 
-fn project(hub: &Hub, id: ProjectId) -> Project {
+pub(super) fn project(hub: &Hub, id: ProjectId) -> Project {
     hub.read(|read| projects::project(read, id)).unwrap().unwrap()
 }
 
-fn act(hub: &Hub, op: projects::Op) -> Result<ProjectId, Error> {
+pub(super) fn act(hub: &Hub, op: projects::Op) -> Result<ProjectId, Error> {
     let action = ProjectAction::new(Role::Operator, op);
     hub.apply(&DataActor::Operator, &action)?;
     Ok(action.take().unwrap())
@@ -102,15 +108,15 @@ fn act_update(hub: &Hub, op: project_updates::Op) -> Result<ProjectUpdateId, Err
     Ok(action.take().unwrap())
 }
 
-fn kinds(hub: &Hub) -> Vec<String> {
+pub(super) fn kinds(hub: &Hub) -> Vec<String> {
     hub.pending_effects("linear").unwrap().into_iter().map(|effect| effect.kind).collect()
 }
 
-fn effects(hub: &Hub, kind: &str) -> Vec<Value> {
+pub(super) fn effects(hub: &Hub, kind: &str) -> Vec<Value> {
     hub.pending_effects("linear").unwrap().into_iter().filter(|e| e.kind == kind).map(|e| e.payload).collect()
 }
 
-fn linear_project(hub: &Hub, name: &str) -> (ProjectId, String) {
+pub(super) fn linear_project(hub: &Hub, name: &str) -> (ProjectId, String) {
     let new = NewProject {
         name: name.into(),
         host: Some(Box::new(NewHost { host: Some(LINEAR), team: "WW".into(), ..NewHost::default() })),
@@ -121,14 +127,14 @@ fn linear_project(hub: &Hub, name: &str) -> (ProjectId, String) {
     (id, remote)
 }
 
-fn make_ticket(hub: &Hub, remote: &str) -> TaskId {
+pub(super) fn make_ticket(hub: &Hub, remote: &str) -> TaskId {
     let mut pulled = page(vec![ticket(remote, "WW-1", "s-todo")]);
     pulled.projects = Vec::new();
     store(hub, pulled);
     task_of(hub, remote).id
 }
 
-fn put_in(hub: &Hub, id: TaskId, project: Option<ProjectId>) {
+pub(super) fn put_in(hub: &Hub, id: TaskId, project: Option<ProjectId>) {
     let edit = Edit { project: Some(project), ..Edit::default() };
     hub.apply(&DataActor::Operator, &TaskAction::new(Role::Operator, TaskOp::Edit { id, edit })).unwrap();
 }
@@ -214,7 +220,7 @@ fn a_tickets_project_comes_with_the_ticket_and_a_local_one_survives_a_pull_that_
     assert_eq!(task(&hub, id).project, None);
 }
 
-fn task(hub: &Hub, id: TaskId) -> Task {
+pub(super) fn task(hub: &Hub, id: TaskId) -> Task {
     hub.read(|read| read.get::<Task>(&id.key())).unwrap().unwrap()
 }
 

@@ -19,13 +19,16 @@ pub const COMMENTS_PER_PAGE: u32 = 100;
 pub const PROJECTS_PER_PAGE: u32 = 25;
 /// Project updates to a page.
 pub const PROJECT_UPDATES_PER_PAGE: u32 = 50;
+/// Project milestones to a page.
+pub const PROJECT_MILESTONES_PER_PAGE: u32 = 50;
+/// Milestone ids one request lists for the archive pass (a project has few).
+pub const MILESTONE_IDS_PER_REQUEST: u32 = 250;
 /// The ids one request names.
 pub const IDS_PER_REQUEST: usize = 25;
 /// How many pages of users or states a reference read follows.
 pub const REFERENCE_PAGES: usize = 10;
 
-pub const WORKSPACE: &str =
-    "query Workspace { viewer { id name displayName email url } teams(first: 250) { nodes { id key name } } }";
+pub const WORKSPACE: &str = "query Workspace { viewer { id name displayName email url } teams(first: 250) { nodes { id key name issueEstimationType issueEstimationExtended issueEstimationAllowZero } } }";
 
 /// The viewer, and the workspace's users (deactivated too, they may still have issues).
 pub const REFERENCE: &str = "query Reference($after: String) {
@@ -46,10 +49,10 @@ pub const STATES: &str = "query States($after: String) {
 }";
 
 const ISSUE_FIELDS: &str = "fragment IssueFields on Issue {
-  id identifier url title description priority createdAt updatedAt archivedAt trashed
+  id identifier url title description priority estimate createdAt updatedAt archivedAt trashed
   team { id }
   state { id name type color }
-  assignee { id } creator { id } parent { id } project { id }
+  assignee { id } creator { id } parent { id } project { id } projectMilestone { id }
   subscribers(first: 20) { nodes { id } }
   inverseRelations(first: 20) { nodes { type issue { id } } }
   previousIdentifiers
@@ -122,6 +125,17 @@ fn project_updates_query(operation: &str) -> String {
         "query {operation}($filter: ProjectUpdateFilter, $after: String) {{
   projectUpdates(first: {PROJECT_UPDATES_PER_PAGE}, after: $after, filter: $filter, includeArchived: true) {{
     nodes {{ id url body health createdAt updatedAt editedAt archivedAt user {{ id }} project {{ id }} }}
+    pageInfo {{ hasNextPage endCursor }}
+  }}
+}}"
+    )
+}
+
+fn project_milestones_query(operation: &str) -> String {
+    format!(
+        "query {operation}($filter: ProjectMilestoneFilter, $after: String) {{
+  projectMilestones(first: {PROJECT_MILESTONES_PER_PAGE}, after: $after, filter: $filter, includeArchived: true) {{
+    nodes {{ id name description targetDate sortOrder createdAt updatedAt archivedAt project {{ id }} }}
     pageInfo {{ hasNextPage endCursor }}
   }}
 }}"
@@ -242,4 +256,43 @@ pub fn changed_project_updates(teams: &[String], since: &str, after: Option<&str
         &json!({ "filter": filter, "after": after }),
         key,
     )
+}
+
+/// The milestones of `teams`' projects, a page at a time: every one, as the first read.
+pub fn import_milestones(teams: &[String], after: Option<&str>, key: &str) -> Request {
+    let filter = json!({ "project": { "accessibleTeams": { "some": { "id": { "in": teams } } } } });
+    request(
+        "ProjectMilestones",
+        &project_milestones_query("ProjectMilestones"),
+        &json!({ "filter": filter, "after": after }),
+        key,
+    )
+}
+
+/// The milestones of `teams`' projects changed after `since`, a page at a time.
+pub fn changed_project_milestones(teams: &[String], since: &str, after: Option<&str>, key: &str) -> Request {
+    let filter = json!({
+        "project": { "accessibleTeams": { "some": { "id": { "in": teams } } } },
+        "updatedAt": { "gt": since },
+    });
+    request(
+        "ChangedProjectMilestones",
+        &project_milestones_query("ChangedProjectMilestones"),
+        &json!({ "filter": filter, "after": after }),
+        key,
+    )
+}
+
+/// The ids of the milestones of the projects `projects` (their ids), to tell which are gone.
+pub fn milestone_ids(projects: &[String], key: &str) -> Request {
+    let filter = json!({ "project": { "id": { "in": projects } } });
+    let query = format!(
+        "query MilestoneIds($filter: ProjectMilestoneFilter) {{
+  projectMilestones(first: {MILESTONE_IDS_PER_REQUEST}, filter: $filter, includeArchived: true) {{
+    nodes {{ id project {{ id }} }}
+    pageInfo {{ hasNextPage }}
+  }}
+}}"
+    );
+    request("MilestoneIds", &query, &json!({ "filter": filter }), key)
 }

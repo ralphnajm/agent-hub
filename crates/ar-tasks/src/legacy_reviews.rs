@@ -508,6 +508,8 @@ fn on(
         id,
         title: row.title.clone(),
         purpose: String::new(),
+        milestone: None,
+        estimate: None,
         repo: row.repo.clone(),
         assignee: Assignee::operator(),
         delegate: None,

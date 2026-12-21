@@ -1666,6 +1666,8 @@ a project that doesn't exist or is archived unless the ticket is already in it. 
 project through `Filter.project` and the index `tasks_by_project`. Projects are local for now: a hosted
 project (integrations) adds a `remote`, nothing here queues an effect.
 
+A project has milestones ([`ar_tasks::milestones`](../crates/ar-tasks/src/milestones.rs)): a `project_milestone` entity (`m3`, shown `M-3`, numbered by its own counter) with its project, name, description, target date and sort order, changed through `MilestoneAction`s (create, rename, remove; refused on a Linear project, whose milestones come from the pull). A ticket has `milestone: Option<MilestoneId>`, which must be in the ticket's own project (`Edit` refuses a ticket with no project or another project's milestone, and changing the project clears one that doesn't belong), and `estimate: Option<u32>`, checked against the team's scale (`ar_tasks::estimates`) for a Linear ticket. Both are history fields and, on a Linear ticket, `issue.update` effects.
+
 A project has updates ([`ar_tasks::project_updates`](../crates/ar-tasks/src/project_updates.rs)), as in
 Linear: a `project_update` entity (`pu3`, shown as `PU-3`, numbered by one `project_update_counter`) with
 its project, author (`Party`), Markdown body, health, `created` and `edited` (unset until it first

@@ -15,8 +15,8 @@ click AH-1 Review the docs                 # its card opens its page
 text Leave a comment…
 mark
 key a
-changed 1015 269 110 25
-click 1061 283                # You
+changed 1015 301 110 25
+click 1061 315                # You
 entity task "title=Review the docs" assignee.type=person assignee.id=operator
 key g
 text Choose agent…

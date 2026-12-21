@@ -23,7 +23,10 @@ use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::AgentKind;
-use ar_tasks::{AgentChange, AgentSpec, Assignee, Edit, Op, Party, Priority, ProjectId, Status, Task, TaskId};
+use ar_tasks::{
+    AgentChange, AgentSpec, Assignee, Edit, EstimateScale, MilestoneId, Op, Party, Priority, ProjectId, Status, Task,
+    TaskId,
+};
 
 /// A property a chip shows and its picker sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +38,10 @@ pub enum Field {
     Repo,
     /// The project it's part of.
     Project,
+    /// The milestone of its project it's in (on a ticket's page only).
+    Milestone,
+    /// How big it is, on its team's scale (on a ticket's page only).
+    Estimate,
     BlockedBy,
     Blocking,
     /// The people and bots who watch a task (on its page only).
@@ -50,11 +57,19 @@ impl Field {
             Self::Agent | Self::Repo | Self::Project => None,
             // A Linear ticket's relations and watchers sync with Linear, or stay here where it can't hold them.
             Self::BlockedBy | Self::Blocking | Self::Watchers if remote.host == ar_tasks::Host::Linear => None,
+            Self::Estimate => {
+                let scale = view.estimate_scale_of(task, cx);
+                if scale.is_used() {
+                    view.hosted_edit_reason(task, cx)
+                } else {
+                    Some(format!("{} doesn't use estimates", view.linear_team_key(remote.scope.as_deref()?, cx)).into())
+                }
+            }
             Self::BlockedBy | Self::Blocking | Self::Watchers => {
                 Some(format!("Make this change on {}", remote.host.label()).into())
             }
             Self::Host => Some("Move to Linear… is in the ticket's menu".into()),
-            Self::Status | Self::Priority | Self::Assignee => view.hosted_edit_reason(task, cx),
+            Self::Status | Self::Priority | Self::Assignee | Self::Milestone => view.hosted_edit_reason(task, cx),
         }
     }
 
@@ -67,6 +82,8 @@ impl Field {
             Self::Agent => "Choose agent…",
             Self::Repo => "Move to repo…",
             Self::Project => "Add to project…",
+            Self::Milestone => "Set milestone…",
+            Self::Estimate => "Set estimate…",
             Self::BlockedBy => "Blocked by…",
             Self::Blocking => "Blocking…",
             Self::Watchers => "Change watchers…",
@@ -122,6 +139,10 @@ pub struct Props {
     pub repo: Option<PathBuf>,
     /// The project it's part of.
     pub in_project: Option<ProjectId>,
+    /// Its project's milestone it's in (set on its page only).
+    pub milestone: Option<MilestoneId>,
+    /// How big it is (set on its page only).
+    pub estimate: Option<u32>,
     pub blocked_by: Vec<TaskId>,
     pub parent: Option<TaskId>,
     /// A Linear team's id when it's made in Linear; none is local. Not remembered after a create.
@@ -138,6 +159,8 @@ impl Default for Props {
             strongest: false,
             repo: None,
             in_project: None,
+            milestone: None,
+            estimate: None,
             blocked_by: Vec::new(),
             parent: None,
             linear_team: None,
@@ -162,6 +185,8 @@ enum Pick {
     Effort(Option<String>),
     Repo(Option<PathBuf>),
     Project(Option<ProjectId>),
+    Milestone(Option<MilestoneId>),
+    Estimate(Option<u32>),
     BlockedBy(TaskId),
     Blocking(TaskId),
     /// Starts or stops `party` watching.
@@ -260,6 +285,8 @@ impl WorkspaceView {
                     strongest: task.strongest,
                     repo: task.repo.clone(),
                     in_project: task.project,
+                    milestone: task.milestone,
+                    estimate: task.estimate,
                     blocked_by: task.blocked_by.clone(),
                     parent: task.parent,
                     linear_team: None,
@@ -521,6 +548,22 @@ impl WorkspaceView {
                     }),
             )
             .collect(),
+            Field::Milestone => std::iter::once(Choice::new(
+                "No milestone",
+                Mark::Icon(IconName::CircleDashed, theme.muted_foreground),
+                props.milestone.is_none(),
+                Pick::Milestone(None),
+            ))
+            .chain(props.in_project.into_iter().flat_map(|project| self.tasks.milestones(project)).map(|milestone| {
+                Choice::new(
+                    milestone.name.clone(),
+                    Mark::Icon(IconName::Milestone, theme.muted_foreground),
+                    props.milestone == Some(milestone.id),
+                    Pick::Milestone(Some(milestone.id)),
+                )
+            }))
+            .collect(),
+            Field::Estimate => self.estimate_choices(picker.target, &props, &query, cx),
             Field::Host => self.host_choices(&props, cx),
             Field::BlockedBy | Field::Blocking => self.relation_choices(picker, &props, cx),
             Field::Watchers => match picker.target {
@@ -582,6 +625,69 @@ impl WorkspaceView {
                 Party::Person { .. } if linear => choice.group("Teammates"),
                 Party::Person { .. } => choice,
             });
+        }
+        choices
+    }
+
+    /// The scale `task`'s estimate is chosen from: its Linear team's, or any whole number
+    /// (offered as [`EstimateScale::plain`]) for a ticket that isn't in Linear.
+    pub(super) fn estimate_scale_of(&self, task: &Task, cx: &App) -> EstimateScale {
+        let Some(remote) = task.remote.as_ref().filter(|remote| remote.host == ar_tasks::Host::Linear) else {
+            return EstimateScale::plain();
+        };
+        self.linear_connection
+            .read(cx)
+            .get()
+            .as_ref()
+            .and_then(|conn| conn.teams.iter().find(|team| Some(&team.id) == remote.scope.as_ref()))
+            .map_or_else(EstimateScale::default, |team| team.estimates)
+    }
+
+    /// No estimate, then the scale's values (`S · 2` on a t-shirt scale); a ticket that isn't in
+    /// Linear also takes a whole number typed into the search.
+    fn estimate_choices(&self, target: Target, props: &Props, query: &str, cx: &App) -> Vec<Choice> {
+        let Target::Task(id) = target else { return Vec::new() };
+        let Some(task) = self.tasks.tasks().get(id) else { return Vec::new() };
+        let scale = self.estimate_scale_of(task, cx);
+        let muted = cx.theme().muted_foreground;
+        let mut choices = vec![Choice::new(
+            "No estimate",
+            Mark::Icon(IconName::CircleDashed, muted),
+            props.estimate.is_none(),
+            Pick::Estimate(None),
+        )];
+        let values = scale.values();
+        choices.extend(values.iter().map(|(value, label)| {
+            let shown = if *label == value.to_string() { label.clone() } else { format!("{label} · {value}") };
+            Choice::new(
+                shown,
+                Mark::Icon(IconName::Gauge, muted),
+                props.estimate == Some(*value),
+                Pick::Estimate(Some(*value)),
+            )
+        }));
+        if task.remote.is_none()
+            && let Ok(typed) = query.parse::<u32>()
+            && !values.iter().any(|(value, _)| *value == typed)
+        {
+            choices.push(Choice::new(
+                format!("Set to {typed}"),
+                Mark::Icon(IconName::Gauge, muted),
+                props.estimate == Some(typed),
+                Pick::Estimate(Some(typed)),
+            ));
+        }
+        // A value the ticket has that the scale doesn't offer (changed since) stays visible.
+        if let Some(have) = props.estimate
+            && !values.iter().any(|(value, _)| *value == have)
+            && !choices.iter().any(|choice| choice.pick == Pick::Estimate(Some(have)))
+        {
+            choices.push(Choice::new(
+                have.to_string(),
+                Mark::Icon(IconName::Gauge, muted),
+                true,
+                Pick::Estimate(Some(have)),
+            ));
         }
         choices
     }
@@ -853,6 +959,12 @@ impl WorkspaceView {
                     }
                     Pick::Project(project) if project != props.in_project => {
                         Some(Op::Edit { id, edit: Edit { project: Some(project), ..Edit::default() } })
+                    }
+                    Pick::Milestone(milestone) if milestone != props.milestone => {
+                        Some(Op::Edit { id, edit: Edit { milestone: Some(milestone), ..Edit::default() } })
+                    }
+                    Pick::Estimate(estimate) if estimate != props.estimate => {
+                        Some(Op::Edit { id, edit: Edit { estimate: Some(estimate), ..Edit::default() } })
                     }
                     Pick::BlockedBy(by) if props.blocked_by.contains(&by) => Some(Op::Unblock { id, by }),
                     Pick::BlockedBy(by) => Some(Op::Block { id, by }),
@@ -1148,6 +1260,8 @@ mod tests {
             strongest: true,
             repo: Some("/work/demo".into()),
             in_project: Some(ProjectId(2)),
+            milestone: None,
+            estimate: None,
             blocked_by: vec![TaskId(3)],
             parent: Some(TaskId(1)),
             linear_team: Some("team-ww".into()),

@@ -17,7 +17,7 @@ use ar_tasks::people::{self, Person};
 use ar_tasks::project_updates::{self, Health, ProjectUpdate, ProjectUpdateAction, ProjectUpdateId};
 use ar_tasks::projects::{self, Project, ProjectAction, ProjectId};
 use ar_tasks::reviews::ReviewAction;
-use ar_tasks::{Applied, Op, ReviewId, Role, TaskId, Tasks};
+use ar_tasks::{Applied, Op, ProjectMilestone, ReviewId, Role, TaskId, Tasks};
 
 /// Every task as last committed, and the people they can be for, with the
 /// change log's position it was read at.
@@ -30,6 +30,8 @@ pub struct Snapshot {
     pub projects: Vec<Project>,
     /// Every project update, newest first.
     pub updates: Vec<ProjectUpdate>,
+    /// The milestones not removed, in their projects' order.
+    pub milestones: Vec<ProjectMilestone>,
 }
 
 /// Reads [`Snapshot`]: the tasks and people, and the last commit that changed them.
@@ -40,7 +42,16 @@ pub fn snapshot(read: &Reader<'_>) -> Result<Snapshot, Error> {
         people: people::all(read)?,
         projects: projects::list(read, true)?,
         updates: project_updates::all(read)?,
+        milestones: milestones(read)?,
     })
+}
+
+/// Every milestone not removed, grouped by project, each project's in its order.
+fn milestones(read: &Reader<'_>) -> Result<Vec<ProjectMilestone>, Error> {
+    let mut found = read.filter::<ProjectMilestone>("json_extract(body, '$.archived') IS NOT 1", &[])?;
+    ar_tasks::milestones::sort(&mut found);
+    found.sort_by_key(|milestone| milestone.project);
+    Ok(found)
 }
 
 /// Why a change to the tasks wasn't made.
@@ -195,12 +206,14 @@ impl TaskBook {
         let committed = self.hub.apply(&ar_data::Actor::App, &action)?;
         let settled = action.take().ok_or_else(|| TaskError::Data("the claim wasn't settled".into()))?;
         if let Ok((_, tasks)) = &settled.result {
-            let (people, projects, updates) = (
+            let (people, projects, updates, milestones) = (
                 std::mem::take(&mut self.snapshot.people),
                 std::mem::take(&mut self.snapshot.projects),
                 std::mem::take(&mut self.snapshot.updates),
+                std::mem::take(&mut self.snapshot.milestones),
             );
-            self.snapshot = Snapshot { seq: committed.changes.seq, tasks: tasks.clone(), people, projects, updates };
+            self.snapshot =
+                Snapshot { seq: committed.changes.seq, tasks: tasks.clone(), people, projects, updates, milestones };
             self.reindex();
         }
         Ok(settled)
@@ -208,12 +221,13 @@ impl TaskBook {
 
     fn done(&mut self, seq: i64, done: Option<(Applied, Tasks)>) -> Result<Applied, TaskError> {
         let (applied, tasks) = done.ok_or_else(|| TaskError::Data("the change wasn't made".into()))?;
-        let (people, projects, updates) = (
+        let (people, projects, updates, milestones) = (
             std::mem::take(&mut self.snapshot.people),
             std::mem::take(&mut self.snapshot.projects),
             std::mem::take(&mut self.snapshot.updates),
+            std::mem::take(&mut self.snapshot.milestones),
         );
-        self.snapshot = Snapshot { seq, tasks, people, projects, updates };
+        self.snapshot = Snapshot { seq, tasks, people, projects, updates, milestones };
         self.reindex();
         Ok(applied)
     }
@@ -236,6 +250,16 @@ impl TaskBook {
         let id = action.take().ok_or_else(|| TaskError::Data("the change wasn't made".into()))?;
         self.snapshot = self.hub.read(snapshot)?;
         Ok(id)
+    }
+
+    /// The milestones of project `id`, in order.
+    pub fn milestones(&self, id: ProjectId) -> impl Iterator<Item = &ProjectMilestone> {
+        self.snapshot.milestones.iter().filter(move |milestone| milestone.project == id)
+    }
+
+    /// Milestone `id`, if it's not removed.
+    pub fn milestone(&self, id: ar_tasks::MilestoneId) -> Option<&ProjectMilestone> {
+        self.snapshot.milestones.iter().find(|milestone| milestone.id == id)
     }
 
     /// The updates on project `id`, newest first.

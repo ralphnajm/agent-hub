@@ -122,6 +122,12 @@ pub struct Task {
     /// The project it's part of, one at most ([`crate::projects`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<crate::projects::ProjectId>,
+    /// The milestone of its project it belongs to ([`crate::milestones`]); only with a project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<crate::milestones::MilestoneId>,
+    /// How big it is: a whole number on its team's scale ([`crate::estimates`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<u32>,
     #[serde(default)]
     pub assignee: Assignee,
     /// On a hosted ticket, the local party it's handed to (a bot): never synced, so the host

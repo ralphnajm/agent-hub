@@ -95,6 +95,11 @@ linear() {
         Projects) if grep -q cursor-p1 <<< "$config"; then answer ar-linear projects_page2.json 200; else answer ar-linear projects_page1.json 200; fi ;;
         ChangedProjects) if [ "$stage" = updated ]; then answer ar-linear projects_updated.json 200; else answer ar-linear projects_empty.json 200; fi ;;
         ProjectsById) answer ar-linear projects_by_id.json 200 ;;
+        # The milestones of Website relaunch (proj-1): Document editor and Review flow. Its changes
+        # are none until Linear says `updated` (Document editor renamed).
+        ProjectMilestones) answer ar-linear project_milestones.json 200 ;;
+        ChangedProjectMilestones) if [ "$stage" = updated ]; then answer ar-linear project_milestones_updated.json 200; else answer ar-linear project_milestones_empty.json 200; fi ;;
+        MilestoneIds) answer ar-linear milestone_ids.json 200 ;;
         ProjectUpdates) if grep -q proj-1 <<< "$config"; then answer ar-linear project_updates.json 200; else answer ar-linear project_updates_empty.json 200; fi ;;
         ChangedProjectUpdates) if [ "$stage" = updated ]; then answer ar-linear project_updates_updated.json 200; else answer ar-linear project_updates_empty.json 200; fi ;;
         IssueComments)
@@ -105,13 +110,15 @@ linear() {
             ;;
         IssuesById)
             # With the relations and subscribers the mutations made.
+            # What edits sent (an estimate, a project, a milestone) is what Linear says afterwards.
             if [ "$stage" = updated ]; then
                 answer ar-linear issues_updated.json 200
             elif [ -f "$XDG_STATE_HOME/linear-title-sent" ]; then
                 answer ar-linear issues_title_edited.json 200
             else
                 answer ar-linear issues_by_id.json 200
-            fi | python3 "$root/scripts/fake-linear-relations.py" "$XDG_STATE_HOME"
+            fi | python3 "$root/scripts/fake-linear-relations.py" "$XDG_STATE_HOME" |
+                python3 "$here/fake-linear-overlay.py" "$XDG_STATE_HOME/linear-issue-overlay.json"
             ;;
         Comments) if [ "$stage" = updated ]; then answer ar-linear comments.json 200; else answer ar-linear comments_empty.json 200; fi ;;
         Issues)

@@ -25,9 +25,9 @@ use ar_tasks::plan::{PlanState, PlanVersion};
 use ar_tasks::query::{AssigneeFilter, Filter};
 use ar_tasks::review_edit::CommentRef;
 use ar_tasks::{
-    Actor, AgentChange, AgentSpec, Applied, Assignee, CodeReview, Edit, FileStore, Host, NewHost, NewReview, NewTask,
-    Op, Party, Priority, Project, ProjectId, ReviewId, ReviewOn, ReviewRef, Role, Status, Task, TaskId, Tasks,
-    ThreadRef,
+    Actor, AgentChange, AgentSpec, Applied, Assignee, CodeReview, Edit, EstimateScale, FileStore, Host, MilestoneId,
+    NewHost, NewReview, NewTask, Op, Party, Priority, Project, ProjectId, ProjectMilestone, ReviewId, ReviewOn,
+    ReviewRef, Role, Status, Task, TaskId, Tasks, ThreadRef,
 };
 
 /// Who the tool server serves, for which tools it lists.
@@ -203,6 +203,10 @@ pub enum Call {
         new: NewTask,
         /// A project's name or id, looked up when the call is answered.
         project: Option<String>,
+        /// A milestone's name or id within that project, looked up when the call is answered.
+        milestone: Option<String>,
+        /// A number or a size's label (`S`), read on the team's scale when the call is answered.
+        estimate: Option<String>,
     },
     Delete {
         id: TaskId,
@@ -361,6 +365,11 @@ pub enum Change {
     },
     /// Put it in the project a name or id says, or take it out of its project (`None`).
     Project(Option<String>),
+    /// Put it in the milestone a name or id says, of the project it's in then, or take it out
+    /// of its milestone (`None`).
+    Milestone(Option<String>),
+    /// Its estimate, a number or a size's label (`None` clears it).
+    Estimate(Option<String>),
     Parent(Option<TaskId>),
     Block(TaskId),
     Unblock(TaskId),
@@ -393,7 +402,9 @@ impl Change {
             Self::Edit(edit) => Op::Edit { id, edit },
             Self::Status { status, comment } => Op::SetStatus { id, status, comment },
             Self::Assign { assignee, agent } => Op::Assign { id, assignee, agent },
-            Self::Project(_) => bail!("A project is looked up before the change is made"),
+            Self::Project(_) | Self::Milestone(_) | Self::Estimate(_) => {
+                bail!("A project, milestone or estimate is looked up before the change is made")
+            }
             Self::Parent(parent) => Op::SetParent { id, parent },
             Self::Block(by) => Op::Block { id, by },
             Self::Unblock(by) => Op::Unblock { id, by },
@@ -556,7 +567,20 @@ fn answer(
                 }
                 None => None,
             };
-            let mut answer = full_in(tasks, task, project.as_ref(), &base.history(id), &base.files());
+            let (milestone, scale) = base
+                .hub()
+                .read(|read| {
+                    let milestone = match task.milestone {
+                        Some(key) => ar_tasks::milestones::milestone(read, key)?,
+                        None => None,
+                    };
+                    let team = task.remote.as_ref().filter(|remote| remote.host == Host::Linear);
+                    let scale = ar_tasks::connection::estimate_scale(read, team.and_then(|r| r.scope.as_deref()))?;
+                    Ok::<_, ar_data::Error>((milestone, scale))
+                })
+                .map_err(|err| err.to_string())?;
+            let extras = Extras { project: project.as_ref(), milestone: milestone.as_ref(), scale: Some(scale) };
+            let mut answer = full_in(tasks, task, extras, &base.history(id), &base.files());
             answer.push_str(&crate::documents::ticket_links(base.hub(), id)?);
             Ok(answer)
         }
@@ -595,10 +619,26 @@ fn answer(
             }
             Ok(lines(&base.tasks().list(&filter)))
         }
-        Call::Create { mut new, project } => {
+        Call::Create { mut new, project, milestone, estimate } => {
             refuse_inactive(base.hub(), &new.assignee)?;
             if let Some(project) = project {
                 new.project = Some(project_named(base.hub(), &project)?);
+            }
+            if let Some(milestone) = milestone {
+                let Some(project) = new.project else {
+                    return Err("A milestone needs a project: give project too".into());
+                };
+                new.milestone = Some(milestone_named(base.hub(), project, &milestone)?);
+            }
+            if let Some(estimate) = estimate {
+                let team = match &new.host {
+                    Some(target) => base
+                        .hub()
+                        .read(|read| ar_tasks::connection::team_named(read, &target.team))
+                        .map_err(|err| err.to_string())?,
+                    None => None,
+                };
+                new.estimate = Some(estimate_named(base.hub(), team.as_deref(), &estimate)?);
             }
             let store = base.files();
             let upload = upload(&store, &new.purpose, folder, None, role)?;
@@ -842,6 +882,20 @@ fn keep_review_texts(base: &mut impl TaskBase, id: ReviewId, uploads: Vec<ar_tas
     }
 }
 
+/// The milestone of `project` a tool's argument names (its name or id), or why there's none.
+fn milestone_named(hub: &ar_data::Hub, project: ProjectId, text: &str) -> std::result::Result<MilestoneId, String> {
+    hub.read(|read| Ok(ar_tasks::milestones::resolve(read, project, text))).map_err(|err| err.to_string())?
+}
+
+/// The estimate a tool's argument says (a number, or a size's label such as `S`) on the scale
+/// of Linear team `team` (its id), or of a local ticket (`None`).
+fn estimate_named(hub: &ar_data::Hub, team: Option<&str>, text: &str) -> std::result::Result<u32, String> {
+    let scale = hub.read(|read| ar_tasks::connection::estimate_scale(read, team)).map_err(|err| err.to_string())?;
+    scale.parse(text).ok_or_else(|| {
+        format!("{text:?} isn't an estimate: give a whole number or, on a t-shirt scale, a size such as S")
+    })
+}
+
 /// The project a tool's argument names (its name or id), or why there's none.
 fn project_named(hub: &ar_data::Hub, text: &str) -> std::result::Result<ProjectId, String> {
     crate::projects::named(hub, text)
@@ -1002,6 +1056,35 @@ fn apply_change(
             let project = name.map(|name| project_named(base.hub(), &name)).transpose()?;
             Op::Edit { id, edit: Edit { project: Some(project), ..Edit::default() } }
         }
+        (Change::Milestone(name), _) => {
+            let milestone = match name {
+                None => None,
+                Some(name) => {
+                    let project = base
+                        .tasks()
+                        .get(id)
+                        .and_then(|task| task.project)
+                        .ok_or_else(|| format!("A milestone needs a project: put {id} in a project first"))?;
+                    Some(milestone_named(base.hub(), project, &name)?)
+                }
+            };
+            Op::Edit { id, edit: Edit { milestone: Some(milestone), ..Edit::default() } }
+        }
+        (Change::Estimate(text), _) => {
+            let estimate = match text {
+                None => None,
+                Some(text) => {
+                    let team = base
+                        .tasks()
+                        .get(id)
+                        .and_then(|task| task.remote.as_ref())
+                        .filter(|remote| remote.host == Host::Linear)
+                        .and_then(|remote| remote.scope.clone());
+                    Some(estimate_named(base.hub(), team.as_deref(), &text)?)
+                }
+            };
+            Op::Edit { id, edit: Edit { estimate: Some(estimate), ..Edit::default() } }
+        }
         (Change::Edit(mut edit), Some(upload)) => {
             edit.purpose = Some(upload.text.clone());
             base.apply(role, Op::Edit { id, edit })?;
@@ -1159,7 +1242,12 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 host: new_host(&args)?,
                 ..NewTask::default()
             };
-            Call::Create { new, project: args.project() }
+            Call::Create {
+                new,
+                project: args.project(),
+                milestone: args.text("milestone").map(str::to_owned),
+                estimate: args.estimate()?,
+            }
         }
         "task_update" => {
             let mut changes = Vec::new();
@@ -1181,11 +1269,15 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 },
                 strongest: args.flag("strongest"),
                 project: None,
+                milestone: None,
+                estimate: None,
             };
             if edit != Edit::default() {
                 changes.push(Change::Edit(edit));
             }
             changes.extend(args.project_change()?);
+            changes.extend(args.milestone_change()?);
+            changes.extend(args.estimate_change()?);
             if arguments.get("parent").is_some() {
                 changes.push(Change::Parent(args.task("parent")?));
             }
@@ -1538,6 +1630,47 @@ impl Args<'_> {
         })
     }
 
+    /// The `milestone` argument of an update: a name or id within the project it's in then, or
+    /// `null` to take it out of its milestone.
+    fn milestone_change(&self) -> Result<Option<Change>> {
+        Ok(match self.0.get("milestone") {
+            None => None,
+            Some(Value::Null) => Some(Change::Milestone(None)),
+            Some(_) => Some(Change::Milestone(Some(
+                self.text("milestone")
+                    .context(
+                        "milestone is a milestone's name or id within its project, or null to leave its milestone",
+                    )?
+                    .to_owned(),
+            ))),
+        })
+    }
+
+    /// The `estimate` argument of a new ticket: a whole number or a size's label.
+    fn estimate(&self) -> Result<Option<String>> {
+        Ok(self.estimate_change()?.and_then(|change| match change {
+            Change::Estimate(text) => text,
+            _ => None,
+        }))
+    }
+
+    /// The `estimate` argument of an update: a whole number or a size's label (`S`), or `null`
+    /// to clear it.
+    fn estimate_change(&self) -> Result<Option<Change>> {
+        Ok(match self.0.get("estimate") {
+            None => None,
+            Some(Value::Null) => Some(Change::Estimate(None)),
+            Some(Value::Number(number)) => {
+                let whole = number.as_u64().context("estimate is a whole number, or a size such as S")?;
+                Some(Change::Estimate(Some(whole.to_string())))
+            }
+            Some(Value::String(text)) if !text.trim().is_empty() => {
+                Some(Change::Estimate(Some(text.trim().to_owned())))
+            }
+            Some(_) => bail!("estimate is a whole number, or a size such as S, or null to clear it"),
+        })
+    }
+
     fn flag(&self, key: &str) -> Option<bool> {
         self.0.get(key).and_then(Value::as_bool)
     }
@@ -1757,7 +1890,13 @@ pub fn line(task: &Task) -> String {
     } else {
         format!(", waiting on {}", mentions::plain_list(task.waiting_on()))
     };
-    format!("{} [{}{waiting}{priority}{idle}] {} ({assignment})", task.key(), status_name(task.status), task.title)
+    let estimate = task.estimate.map_or_else(String::new, |estimate| format!(", est. {estimate}"));
+    format!(
+        "{} [{}{waiting}{priority}{estimate}{idle}] {} ({assignment})",
+        task.key(),
+        status_name(task.status),
+        task.title
+    )
 }
 
 /// Tasks, a line each.
@@ -1947,11 +2086,21 @@ fn full_review(review: &CodeReview) -> String {
 /// A task in full, with its last `history` entries and every comment; its files, and the
 /// links to them in its text, by their paths in `files`.
 pub fn full(tasks: &Tasks, task: &Task, history: &[Entry], files: &FileStore) -> String {
-    full_in(tasks, task, None, history, files)
+    full_in(tasks, task, Extras::default(), history, files)
 }
 
-/// [`full`], naming the `project` the task is in (its id alone when that isn't given).
-fn full_in(tasks: &Tasks, task: &Task, project: Option<&Project>, history: &[Entry], files: &FileStore) -> String {
+/// What [`full_in`] names of a task besides itself: its project and milestone (their ids alone
+/// when they aren't given) and the scale its estimate is shown on (the number alone without).
+#[derive(Default, Clone, Copy)]
+struct Extras<'a> {
+    project: Option<&'a Project>,
+    milestone: Option<&'a ProjectMilestone>,
+    scale: Option<EstimateScale>,
+}
+
+/// [`full`], naming what `extras` gives.
+fn full_in(tasks: &Tasks, task: &Task, extras: Extras<'_>, history: &[Entry], files: &FileStore) -> String {
+    let Extras { project, milestone, scale } = extras;
     let dir = files.task_dir(task.id);
     let mut text = line(task);
     let repo = task.repo.as_ref().map_or_else(|| "none".to_owned(), |p| p.display().to_string());
@@ -1960,6 +2109,20 @@ fn full_in(tasks: &Tasks, task: &Task, project: Option<&Project>, history: &[Ent
         let _ = match project {
             Some(project) => write!(text, "\nProject: {} ({key})", project.name),
             None => write!(text, "\nProject: {key}"),
+        };
+    }
+    if let Some(key) = task.milestone {
+        let _ = match milestone {
+            Some(milestone) => write!(text, "\nMilestone: {} ({key})", milestone.name),
+            None => write!(text, "\nMilestone: {key}"),
+        };
+    }
+    if let Some(estimate) = task.estimate {
+        let shown = scale.map_or_else(|| estimate.to_string(), |scale| scale.label(estimate));
+        let _ = if shown == estimate.to_string() {
+            write!(text, "\nEstimate: {estimate}")
+        } else {
+            write!(text, "\nEstimate: {shown} ({estimate})")
         };
     }
     let _ = write!(text, "\nCreated by: {}", actor_name(&task.created_by));
@@ -2092,6 +2255,17 @@ fn entry_line(entry: &Entry, dir: &Path) -> Option<String> {
             ),
             None => "took it out of its project".into(),
         },
+        Changed::Set { field: ar_tasks::history::Field::Milestone, to, .. } => match to.as_str() {
+            Some(key) => format!(
+                "put it in milestone {}",
+                key.parse::<MilestoneId>().map_or_else(|_| key.to_owned(), |id| id.to_string())
+            ),
+            None => "took it out of its milestone".into(),
+        },
+        Changed::Set { field: ar_tasks::history::Field::Estimate, to, .. } => match to.as_u64() {
+            Some(estimate) => format!("set the estimate to {estimate}"),
+            None => "cleared the estimate".into(),
+        },
         Changed::Set { field, to, .. } => {
             format!("set {} to {to}", serde_json::to_string(field).ok()?.trim_matches('"'))
         }
@@ -2220,6 +2394,8 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                         ToolRole::Bot => "The repo's folder; none by default.",
                     }),
                     "project": id("The project it's part of, by its name or id (P-3); project_list shows them. A project is not a repo: give a repo's folder as repo."),
+                    "milestone": id("Its milestone, by name or id (M-3), one of the project's: project_get lists them. It needs project."),
+                    "estimate": { "type": ["integer", "string"], "description": "How big it is: a whole number on the team's scale or, where the scale is t-shirt sizes, a size such as S (S is 2: XS 1, S 2, M 3, L 5, XL 8). On a Linear ticket it must be one of the scale of its team; a local ticket takes any whole number." },
                     "review": id("Deprecated: an agent's finished work goes to the task's assignee, waiting in review on them. A party given here (operator or bot:<name>) is added as a watcher instead; none adds nobody."),
                     "host": { "type": "string", "enum": ["local", "linear"], "default": "local", "description": "Where the ticket lives: local (default), or linear to make it a Linear issue, which replaces creating it through the Linear MCP: it appears here at once and gets its key (WW-9514) when Linear answers. It needs Linear connected in Settings → Integrations; its repo, agent and plan stay local. A Linear ticket's parent must be a Linear ticket too, but a local ticket can be a subtask of a Linear one (it stays here). A Linear ticket is worked directly, like any ticket: give it a repo and move it to planning or in_development; its plan, worktree and review are its own. Don't make an Agent Hub ticket to stand for a Linear one. A bot given as assignee is kept here as the delegate, and Linear shows the operator." },
                     "team": id("With host linear: the Linear team's key (WW), name or id; it may be left out when only one team is on."),
@@ -2255,6 +2431,8 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "purpose": id("A new purpose."),
                     "repo": { "type": ["string", "null"], "description": "Move the task to this repo folder, or clear its repo with null." },
                     "project": { "type": ["string", "null"], "description": "Put the task in this project, by its name or id (P-3), or take it out of its project with null. A project is not a repo: give a repo's folder as repo." },
+                    "milestone": { "type": ["string", "null"], "description": "Put the task in this milestone, by name or id (M-3), one of the project it's in (project_get lists them), or take it out of its milestone with null. Changing the project takes it out of a milestone the new project doesn't have." },
+                    "estimate": { "type": ["integer", "string", "null"], "description": "How big it is: a whole number on the team's scale or, where the scale is t-shirt sizes, a size such as S (S is 2: XS 1, S 2, M 3, L 5, XL 8); null clears it. On a Linear ticket it must be one of the scale of its team." },
                     "priority": { "type": "string", "enum": ["urgent", "high", "normal", "low"] },
                     "strongest": strongest("Whether it runs its agent's strongest model, from its next start"),
                     "outcome": id("What the work ended with so far."),
@@ -3145,7 +3323,8 @@ mod tests {
         }))
         .unwrap();
         task.id = TaskId(1);
-        let text = full_in(&Tasks::default(), &task, None, &[], &FileStore::new(PathBuf::from("/nonexistent")));
+        let text =
+            full_in(&Tasks::default(), &task, Extras::default(), &[], &FileStore::new(PathBuf::from("/nonexistent")));
         assert!(text.starts_with("WW-9 ["), "{text}");
         assert!(text.contains("delegated to bot:hubie"), "{text}");
         assert!(text.contains("Host: Linear (WW-9)\nDelegate: bot:hubie"), "{text}");
@@ -3424,6 +3603,116 @@ mod tests {
         assert!(run("task_list", json!({"project": "/work/wg"})).is_err());
         assert_eq!(base.tasks().get(id).unwrap().repo, Some(PathBuf::from("/work/wg")));
         assert!(parse("task_update", &json!({"id": id.to_string(), "project": ""})).is_err());
+    }
+
+    #[test]
+    fn a_ticket_made_for_linear_carries_its_project_milestone_and_estimate() {
+        use ar_tasks::connection::{ConnectionAction, Team};
+        use ar_tasks::hosted::{HostedAction, Pulled, PulledMilestone, PulledProject};
+        let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
+        let connector = ar_data::Actor::Connector { name: "linear".into() };
+        hub.apply(&ar_data::Actor::App, &ConnectionAction::TokenSaved { host: Host::Linear }).unwrap();
+        hub.apply(
+            &ar_data::Actor::Operator,
+            &ConnectionAction::SetTeam { host: Host::Linear, team: "team-ww".into(), on: true },
+        )
+        .unwrap();
+        let team = Team {
+            id: "team-ww".into(),
+            key: "WW".into(),
+            name: "Workgenius".into(),
+            estimates: EstimateScale { kind: ar_tasks::EstimateKind::TShirt, extended: false, allow_zero: false },
+        };
+        let verified = ConnectionAction::Verified {
+            host: Host::Linear,
+            viewer: ar_tasks::Account { id: "u-ada".into(), login: Some("ada".into()), url: None },
+            teams: vec![team],
+            repos: Vec::new(),
+            from_cli: false,
+        };
+        hub.apply(&connector, &verified).unwrap();
+        let mut pulled = Pulled::new(Host::Linear);
+        pulled.projects = vec![PulledProject {
+            id: "pr-1".into(),
+            name: "WG in-house Doc Signature system".into(),
+            description: String::new(),
+            url: None,
+            status: None,
+            lead: None,
+            start: None,
+            target: None,
+            team: Some("team-ww".into()),
+            created: 1_000,
+            updated: 2_000,
+            archived: false,
+        }];
+        let milestone = |id: &str, name: &str| PulledMilestone {
+            id: id.into(),
+            project: "pr-1".into(),
+            name: name.into(),
+            description: String::new(),
+            target: None,
+            sort_order: 1.0,
+            created: 1_000,
+            updated: 2_000,
+            archived: false,
+        };
+        pulled.milestones = vec![milestone("ms-1", "Document editor"), milestone("ms-2", "Review flow")];
+        hub.apply(&connector, &HostedAction::store(pulled)).unwrap();
+
+        let mut base = HubTasks::new(hub.clone()).unwrap();
+        let home = ThreadRef { repo: "/bots/hubie".into(), id: "hubie".into() };
+        let bot = Role::Bot { id: "hubie".into() };
+        let mut run = |tool: &str, args: Value| {
+            carry_out(&mut base, &bot, &home, &home.repo, parse(tool, &args).unwrap()).unwrap()
+        };
+        let linear = json!({"host": "linear", "team": "WW", "project": "WG in-house Doc Signature system"});
+        let mut args = json!({"title": "Sign it", "milestone": "document EDITOR", "estimate": "S"});
+        args.as_object_mut().unwrap().extend(linear.as_object().unwrap().clone());
+        let made = run("task_create", args).unwrap();
+        assert!(made.contains("est. 2"), "{made}");
+        // It has no key until Linear answers: its creation says which ticket it is.
+        let queued = hub.pending_effects("linear").unwrap();
+        let create = queued.iter().find(|effect| effect.kind == "issue.create").expect("its creation is queued");
+        let id: TaskId = serde_json::from_value(create.payload["task"].clone()).unwrap();
+        let got = run("task_get", json!({"id": id.to_string()})).unwrap();
+        assert!(got.contains("Project: WG in-house Doc Signature system (P-1)"), "{got}");
+        assert!(got.contains("Milestone: Document editor (M-1)"), "{got}");
+        assert!(got.contains("Estimate: S (2)"), "{got}");
+        let queued = hub.pending_effects("linear").unwrap();
+        let create = queued.iter().find(|effect| effect.kind == "issue.create").expect("its creation is queued");
+        assert_eq!(
+            (
+                create.payload["project"].as_str(),
+                create.payload["milestone"].as_str(),
+                create.payload["estimate"].as_u64()
+            ),
+            (Some("pr-1"), Some("ms-1"), Some(2))
+        );
+        let listed = run("project_get", json!({"project": "P-1"})).unwrap();
+        assert!(listed.contains("Milestones:\nDocument editor (M-1, 1 open)\nReview flow (M-2, 0 open)"), "{listed}");
+
+        // An update by id or name, a label in any case, and the refusals say what to do.
+        run("task_update", json!({"id": id.to_string(), "milestone": "M-2", "estimate": "xl"})).unwrap();
+        let got = run("task_get", json!({"id": id.to_string()})).unwrap();
+        assert!(got.contains("Milestone: Review flow (M-2)") && got.contains("Estimate: XL (8)"), "{got}");
+        let err = run("task_update", json!({"id": id.to_string(), "estimate": 4})).unwrap_err();
+        assert!(err.contains("WW estimates in t-shirt sizes: XS (1), S (2), M (3), L (5), XL (8)"), "{err}");
+        let err = run("task_update", json!({"id": id.to_string(), "estimate": "huge"})).unwrap_err();
+        assert!(err.contains("isn't an estimate"), "{err}");
+        let err = run("task_update", json!({"id": id.to_string(), "milestone": "Nope"})).unwrap_err();
+        assert!(err.contains("its milestones are Document editor, Review flow"), "{err}");
+        run("task_update", json!({"id": id.to_string(), "milestone": null, "estimate": null})).unwrap();
+        let got = run("task_get", json!({"id": id.to_string()})).unwrap();
+        assert!(!got.contains("Milestone:") && !got.contains("Estimate:"), "{got}");
+        // A milestone needs a project, on a new ticket and on one that has none.
+        let err = run("task_create", json!({"title": "x", "milestone": "Document editor"})).unwrap_err();
+        assert!(err.contains("A milestone needs a project"), "{err}");
+        let plain = run("task_create", json!({"title": "Plain", "estimate": 13})).unwrap();
+        assert!(plain.contains("est. 13"), "a local ticket takes any whole number: {plain}");
+        let plain: TaskId = plain.split_whitespace().nth(1).unwrap().parse().unwrap();
+        let err = run("task_update", json!({"id": plain.to_string(), "milestone": "Document editor"})).unwrap_err();
+        assert!(err.contains(&format!("A milestone needs a project: put {plain} in a project first")), "{err}");
     }
 
     #[test]

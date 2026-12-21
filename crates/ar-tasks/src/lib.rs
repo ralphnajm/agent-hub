@@ -17,6 +17,8 @@
 //! - [`files`]: the files kept with tasks, and how their text embeds them.
 //! - [`projects`]: groups of tickets with a lead, a status and dates.
 //! - [`project_updates`]: a written update on a project with a health, the latest giving the project's.
+//! - [`milestones`]: the steps of a project that its tickets belong to.
+//! - [`estimates`]: the scale a ticket's estimate is chosen from.
 //! - [`data`]: the tasks in the data layer, changed by [`TaskAction`]s.
 //! - [`review_threads`]: a review's comment threads through its updates.
 //! - [`reviews`]: reviewed marks and review drafts in the data layer.
@@ -31,6 +33,7 @@
 pub mod connection;
 pub mod data;
 pub mod documents;
+pub mod estimates;
 pub mod files;
 pub mod history;
 pub mod hosted;
@@ -39,6 +42,7 @@ pub mod keys;
 pub mod legacy;
 pub mod legacy_reviews;
 pub mod mentions;
+pub mod milestones;
 pub mod model;
 pub mod participants;
 pub mod people;
@@ -75,8 +79,10 @@ mod tests;
 
 pub use connection::{Connection, ConnectionAction, LearnPlanning, unmapped_planning};
 pub use data::TaskAction;
+pub use estimates::{EstimateKind, EstimateScale};
 pub use files::FileStore;
 pub use hosted::{HostedAction, Pulled};
+pub use milestones::{MilestoneAction, MilestoneId, ProjectMilestone};
 pub use model::{
     Actor, AgentSpec, Assignee, OPERATOR, Party, Priority, Ran, Status, Task, TaskFile, TaskId, ThreadRef,
 };

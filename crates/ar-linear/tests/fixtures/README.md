@@ -10,3 +10,9 @@ schema (`schema.graphql`: `Project`, `ProjectUpdate`, `ProjectStatus`, `projectC
 was no key to record them with. Replace them with recorded answers (personal data removed) when
 one is at hand; the tests check the shapes the connector reads, so a recorded one that differs
 shows up there.
+
+Milestones and estimates are hand-written the same way (`project_milestones*.json`,
+`milestone_ids.json`, the `estimate` and `projectMilestone` of the issue files and the team's
+`issueEstimation*` fields in `viewer_and_teams.json`), from the schema's `ProjectMilestone`,
+`Issue.estimate`, `Issue.projectMilestone`, `Team.issueEstimationType` and
+`IssueUpdateInput.projectMilestoneId`.

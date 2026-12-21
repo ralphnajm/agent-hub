@@ -118,6 +118,10 @@ pub enum Field {
     Repo,
     /// The project it's part of, by id (`p3`).
     Project,
+    /// The project's milestone it's in, by id (`m3`).
+    Milestone,
+    /// How big it is.
+    Estimate,
     Assignee,
     /// The local party a hosted ticket is handed to: a bot, kept here only.
     Delegate,

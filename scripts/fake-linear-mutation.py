@@ -32,6 +32,14 @@ elif mode == "limited":
 elif operation == "IssueUpdate":
     if variables["input"].get("title") == "Sent from Agent Hub":
         (state / "linear-title-sent").touch()
+    # What the issue is said to be afterwards: its estimate, project and milestone are echoed by
+    # the next read of it (fake-linear-overlay.py), as Linear would.
+    sent = {k: v for k, v in variables["input"].items() if k in ("estimate", "projectMilestoneId", "projectId")}
+    if sent:
+        overlay = state / "linear-issue-overlay.json"
+        kept = json.loads(overlay.read_text()) if overlay.exists() else {}
+        kept.setdefault(variables["id"], {}).update(sent)
+        overlay.write_text(json.dumps(kept))
     fixture("issue_update.json")
 elif operation == "CommentUpdate":
     fixture("comment_update.json")
@@ -59,6 +67,10 @@ elif operation == "IssueCreate":
     node["identifier"] = f"WW-{77 + len(list(state.glob('linear-issue-*')))}"
     node["url"] = f"https://linear.app/example/issue/{node['identifier']}"
     node["team"] = {"id": fields["teamId"]}
+    # Linear answers with what was sent: the estimate and the milestone of its project.
+    node["estimate"] = fields.get("estimate")
+    node["projectMilestone"] = {"id": fields["projectMilestoneId"]} if fields.get("projectMilestoneId") else None
+    node["project"] = {"id": fields["projectId"]} if fields.get("projectId") else None
     if marker.exists():
         fixture("issue_create_duplicate.json", 400)
     else:

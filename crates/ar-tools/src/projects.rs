@@ -4,12 +4,21 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use ar_data::Hub;
+use ar_tasks::milestones::{self, MilestoneAction, MilestoneId};
 use ar_tasks::project_updates::{self, Health, ProjectUpdate, ProjectUpdateAction, ProjectUpdateId};
 use ar_tasks::projects::{self, NewProject, Op, Project, ProjectAction, ProjectEdit, ProjectId, ProjectStatus};
 use ar_tasks::{Host, NewHost, Party, Role, Status, Task};
 use jiff::civil::Date;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
+
+/// A milestone to give another name.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RenameMilestone {
+    /// Its name or id.
+    pub milestone: String,
+    pub name: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[allow(clippy::enum_variant_names, clippy::option_option)]
@@ -49,6 +58,13 @@ pub enum Call {
         #[serde(default, deserialize_with = "present")]
         target: Option<Option<String>>,
         archived: Option<bool>,
+        /// Names of milestones to make (a local project only).
+        #[serde(default)]
+        add_milestones: Vec<String>,
+        rename_milestone: Option<RenameMilestone>,
+        /// Names or ids of milestones to remove (a local project only).
+        #[serde(default)]
+        remove_milestones: Vec<String>,
     },
     ProjectUpdatePost {
         project: String,
@@ -143,8 +159,22 @@ pub fn answer(hub: &Hub, role: &Role, call: Call) -> Result<String, String> {
             };
             (Op::Create(new), true)
         }
-        Call::ProjectUpdate { project, name, description, lead, status, start, target, archived } => {
+        Call::ProjectUpdate {
+            project,
+            name,
+            description,
+            lead,
+            status,
+            start,
+            target,
+            archived,
+            add_milestones,
+            rename_milestone,
+            remove_milestones,
+        } => {
             let id = named(hub, &project)?;
+            let milestone_ops =
+                !add_milestones.is_empty() || rename_milestone.is_some() || !remove_milestones.is_empty();
             let edit = ProjectEdit {
                 name,
                 description,
@@ -153,7 +183,7 @@ pub fn answer(hub: &Hub, role: &Role, call: Call) -> Result<String, String> {
                 start: start.map(|start| start.as_deref().map(date).transpose()).transpose()?,
                 target: target.map(|target| target.as_deref().map(date).transpose()).transpose()?,
             };
-            if edit == ProjectEdit::default() && archived.is_none() {
+            if edit == ProjectEdit::default() && archived.is_none() && !milestone_ops {
                 return Err("Nothing to change: give a field to set".into());
             }
             // Archiving goes after the fields, so a rename and an archive together read in order.
@@ -163,6 +193,17 @@ pub fn answer(hub: &Hub, role: &Role, call: Call) -> Result<String, String> {
             ];
             for op in ops.into_iter().flatten() {
                 apply(hub, role, op)?;
+            }
+            for name in add_milestones {
+                apply_milestone(hub, role, milestones::Op::Create { project: id, name, target: None })?;
+            }
+            if let Some(RenameMilestone { milestone, name }) = rename_milestone {
+                let found = milestone_named(hub, id, &milestone)?;
+                apply_milestone(hub, role, milestones::Op::Rename { id: found, name })?;
+            }
+            for milestone in remove_milestones {
+                let found = milestone_named(hub, id, &milestone)?;
+                apply_milestone(hub, role, milestones::Op::Remove(found))?;
             }
             return get(hub, id);
         }
@@ -175,6 +216,15 @@ fn apply(hub: &Hub, role: &Role, op: Op) -> Result<ProjectId, String> {
     let action = ProjectAction::new(role.clone(), op);
     hub.apply(&ar_tasks::data::actor(role), &action).map_err(|err| err.to_string())?;
     action.take().ok_or_else(|| "The project change wasn't made".to_owned())
+}
+
+fn apply_milestone(hub: &Hub, role: &Role, op: milestones::Op) -> Result<(), String> {
+    let action = MilestoneAction::new(role.clone(), op);
+    hub.apply(&ar_tasks::data::actor(role), &action).map(|_| ()).map_err(|err| err.to_string())
+}
+
+fn milestone_named(hub: &Hub, project: ProjectId, text: &str) -> Result<MilestoneId, String> {
+    hub.read(|read| Ok(milestones::resolve(read, project, text))).map_err(|err| err.to_string())?
 }
 
 fn apply_update(hub: &Hub, role: &Role, op: project_updates::Op) -> Result<ProjectUpdateId, String> {
@@ -325,9 +375,13 @@ fn list(hub: &Hub, include_archived: bool, search: &str) -> Result<String, Strin
 }
 
 fn get(hub: &Hub, id: ProjectId) -> Result<String, String> {
-    let (project, tasks, latest) = hub
+    let (project, tasks, latest, found) = hub
         .read(|read| {
-            Ok((projects::project(read, id)?, projects::tickets(read, id)?, project_updates::latest(read, id)?))
+            let mut found = Vec::new();
+            for milestone in milestones::milestones(read, id)? {
+                found.push((milestones::open_tickets(read, milestone.id)?, milestone));
+            }
+            Ok((projects::project(read, id)?, projects::tickets(read, id)?, project_updates::latest(read, id)?, found))
         })
         .map_err(|err| err.to_string())?;
     let project = project.ok_or_else(|| format!("There's no project {id}"))?;
@@ -348,6 +402,13 @@ fn get(hub: &Hub, id: ProjectId) -> Result<String, String> {
             );
         }
         None => text.push_str("\nHealth: none"),
+    }
+    if !found.is_empty() {
+        text.push_str("\n\nMilestones:");
+        for (open, milestone) in &found {
+            let target = milestone.target.map_or_else(String::new, |date| format!(", target {date}"));
+            let _ = write!(text, "\n{} ({}{target}, {open} open)", milestone.name, milestone.id);
+        }
     }
     if !project.description.trim().is_empty() {
         let _ = write!(text, "\n\n{}", project.description.trim());
@@ -414,7 +475,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         (
             "project_update",
-            "Changes a project's fields, or archives or restores it. Give only what changes; null clears the lead, start or target.",
+            "Changes a project's fields, or archives or restores it, or manages its milestones (project_get lists them; a ticket is put in one with the `milestone` of task_create or task_update). Give only what changes; null clears the lead, start or target.",
             json!({
                 "project": project,
                 "name": text("A new name."),
@@ -424,6 +485,9 @@ pub fn definitions() -> Vec<Value> {
                 "start": nullable(&date("When it starts,")),
                 "target": nullable(&date("When it should be done,")),
                 "archived": {"type": "boolean", "description": "Archive it (true), hiding it from the lists, or restore it (false). Its tickets keep it."},
+                "add_milestones": {"type": "array", "items": {"type": "string"}, "description": "Names of milestones to make in it. A Linear project's milestones are managed in Linear."},
+                "rename_milestone": {"type": "object", "properties": {"milestone": {"type": "string", "description": "Its name or id (M-3)."}, "name": {"type": "string"}}, "required": ["milestone", "name"], "description": "Give a milestone of it another name. A Linear project's are managed in Linear."},
+                "remove_milestones": {"type": "array", "items": {"type": "string"}, "description": "Names or ids of milestones to remove; the tickets in them are left without one. A Linear project's are managed in Linear."},
             }),
             &["project"],
             false,

@@ -9,16 +9,19 @@ use ar_data::{Reader, Refused, Tx};
 use jiff::civil::Date;
 
 use crate::connection::Connection;
-use crate::data::invalid;
+use crate::data::{append_history, invalid};
+use crate::history::{Change, Entry, Field};
+use crate::milestones::{self, ProjectMilestone};
 use crate::model::Party;
 use crate::project_updates::{self, ProjectUpdate};
 use crate::projects::{self, Project, ProjectId, ProjectStatus};
 use crate::remote::{Host, Remote, RemoteId};
 
+use super::linear_edits::{IssueBaseline, IssueField, LINEAR};
 use super::linear_projects::{
     ProjectBaseline, ProjectField, UpdateField, apply_project_field, apply_update_field, archive_unsent, status_of_kind,
 };
-use super::{People, Pulled, PulledProject, PulledProjectUpdate, person_actor};
+use super::{People, Pulled, PulledMilestone, PulledProject, PulledProjectUpdate, person_actor};
 
 /// The projects of a page by their remote ids.
 pub(super) type Stored = BTreeMap<String, ProjectId>;
@@ -42,6 +45,16 @@ pub fn open_project_ids(read: &Reader<'_>, host: Host) -> Result<Vec<String>, ar
         .into_iter()
         .filter_map(|project| project.remote.filter(|remote| remote.remote_updated.is_some())?.id)
         .collect())
+}
+
+/// The remote ids of the milestones, not removed, of the projects that are `projects` (remote ids) of `host`.
+pub fn open_milestone_ids(read: &Reader<'_>, host: Host, projects: &[String]) -> Result<Vec<String>, ar_data::Error> {
+    let mut found = Vec::new();
+    for remote in projects {
+        let Some(project) = project_by_remote(read, host, remote)? else { continue };
+        found.extend(milestones::milestones(read, project.id)?.into_iter().filter_map(|m| m.remote?.id));
+    }
+    Ok(found)
 }
 
 /// The project a remote id names: one of this page, or one stored before.
@@ -250,6 +263,115 @@ fn store_update(
     update.remote = Some(remote);
     if update != existing {
         tx.put(&update);
+    }
+    Ok(())
+}
+
+/// Stores the milestones a page found, each found by its remote id. One whose project isn't
+/// stored is skipped: it comes again with its next change or the archive pass. A milestone
+/// stored for the first time is set on the tickets Linear last said are in it that have none
+/// yet (those imported before it), unless a milestone change of theirs is waiting to be sent.
+pub(super) fn store_milestones(
+    tx: &mut Tx<'_>,
+    host: Host,
+    conn: &Connection,
+    page: &Stored,
+    pulled: &Pulled,
+) -> Result<(), Refused> {
+    if host != Host::Linear {
+        return Ok(());
+    }
+    for found in &pulled.milestones {
+        let Some(project) = find(&tx.read(), host, page, &found.project)? else { continue };
+        store_milestone(tx, host, conn, project, found)?;
+    }
+    for remote in &pulled.missing_milestones {
+        let Some(mut milestone) =
+            milestones::by_remote(&tx.read(), host, remote).map_err(invalid)?.filter(|found| !found.archived)
+        else {
+            continue;
+        };
+        milestone.archived = true;
+        milestone.updated = tx.now();
+        tx.put(&milestone);
+        milestones::clear_from_tickets(tx, milestone.id, &crate::Actor::Host { host }, true)?;
+    }
+    Ok(())
+}
+
+fn store_milestone(
+    tx: &mut Tx<'_>,
+    host: Host,
+    conn: &Connection,
+    project: ProjectId,
+    found: &PulledMilestone,
+) -> Result<(), Refused> {
+    let existing = milestones::by_remote(&tx.read(), host, &found.id).map_err(invalid)?;
+    let had = existing.as_ref().and_then(|milestone| milestone.remote.as_ref()).and_then(|r| r.remote_updated);
+    if had.is_some_and(|had| had > found.updated) {
+        return Ok(());
+    }
+    let id = match &existing {
+        Some(milestone) => milestone.id,
+        None => milestones::new_id(tx)?,
+    };
+    let synced = existing.as_ref().and_then(|milestone| milestone.remote.as_ref()).and_then(|remote| remote.synced);
+    let mut milestone = ProjectMilestone {
+        id,
+        project,
+        name: found.name.clone(),
+        description: found.description.clone(),
+        target: date(found.target.as_ref()),
+        sort_order: found.sort_order,
+        created: found.created,
+        updated: found.updated,
+        archived: found.archived,
+        remote: Some(Remote {
+            host,
+            connection: conn.id.clone(),
+            id: Some(found.id.clone()),
+            key: None,
+            url: None,
+            scope: None,
+            remote_updated: Some(found.updated),
+            synced,
+        }),
+    };
+    if let Some(old) = &existing {
+        milestone.created = old.created;
+    }
+    if existing.as_ref() != Some(&milestone) {
+        if let Some(remote) = milestone.remote.as_mut() {
+            remote.synced = Some(tx.now());
+        }
+        tx.put(&milestone);
+    }
+    if found.archived {
+        if existing.as_ref().is_none_or(|old| !old.archived) {
+            milestones::clear_from_tickets(tx, id, &crate::Actor::Host { host }, true)?;
+        }
+        return Ok(());
+    }
+    if existing.is_none() {
+        backfill(tx, host, &milestone, &found.id)?;
+    }
+    Ok(())
+}
+
+/// Puts a milestone stored just now on the tickets in it that were imported before it.
+fn backfill(tx: &mut Tx<'_>, host: Host, milestone: &ProjectMilestone, remote: &str) -> Result<(), Refused> {
+    for task in IssueBaseline::in_milestone(&tx.read(), remote)? {
+        let Some(mut ticket) = tx.read().get::<crate::Task>(&task.key()).map_err(invalid)? else { continue };
+        let waiting = !tx.unsent_field_edits(LINEAR, &IssueField::Milestone.target(task)).map_err(invalid)?.is_empty();
+        if ticket.milestone.is_some() || ticket.project != Some(milestone.project) || waiting {
+            continue;
+        }
+        ticket.milestone = Some(milestone.id);
+        tx.put(&ticket);
+        let at = tx.now();
+        let change =
+            Change::Set { field: Field::Milestone, from: serde_json::json!(null), to: serde_json::json!(milestone.id) };
+        append_history(tx, task, &[Entry { at, actor: crate::Actor::Host { host }, change }])?;
     }
     Ok(())
 }

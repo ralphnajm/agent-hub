@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::connection::Team;
+use crate::estimates::{EstimateKind, EstimateScale};
 use crate::history::{Change, Field};
 use crate::hosted::linear_edits::{IssueCreate, LinearEditAction};
 use crate::model::{Assignee, Party};
@@ -11,7 +12,12 @@ use crate::{NewHost, NewTask, Op, Role, TaskAction};
 use ar_data::Applied;
 
 fn team() -> Team {
-    Team { id: "team-ww".into(), key: "WW".into(), name: "Workgenius".into() }
+    Team {
+        id: "team-ww".into(),
+        key: "WW".into(),
+        name: "Workgenius".into(),
+        estimates: EstimateScale { kind: EstimateKind::TShirt, extended: false, allow_zero: false },
+    }
 }
 
 /// Linear connected as Ada, the operator, with team WW on and its states and people read.

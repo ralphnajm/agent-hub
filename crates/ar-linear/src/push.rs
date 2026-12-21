@@ -127,6 +127,8 @@ fn input(field: IssueField) -> &'static str {
         IssueField::Assignee => "assigneeId",
         IssueField::Parent => "parentId",
         IssueField::Project => "projectId",
+        IssueField::Milestone => "projectMilestoneId",
+        IssueField::Estimate => "estimate",
         // Archiving is its own mutation, not a field of the update.
         IssueField::Archived => "archived",
     }
@@ -270,10 +272,14 @@ fn create_input(create: &IssueCreate) -> Value {
         ("assigneeId", &create.assignee),
         ("parentId", &create.parent),
         ("projectId", &create.project),
+        ("projectMilestoneId", &create.milestone),
     ] {
         if let Some(value) = value {
             input[name] = json!(value);
         }
+    }
+    if let Some(estimate) = create.estimate {
+        input["estimate"] = json!(estimate);
     }
     input
 }
@@ -481,5 +487,40 @@ mod tests {
             let ticket = crate::wire::issue(node).unwrap();
             assert!(ticket.key.starts_with("WW-"));
         }
+    }
+
+    fn create(project: Option<&str>, milestone: Option<&str>, estimate: Option<u32>) -> IssueCreate {
+        IssueCreate {
+            task: TaskId(1),
+            id: "11111111-1111-4111-8111-111111111111".into(),
+            team: "team-ww".into(),
+            title: "Sign documents".into(),
+            description: "Why".into(),
+            state: None,
+            priority: 3,
+            assignee: None,
+            parent: None,
+            project: project.map(str::to_owned),
+            milestone: milestone.map(str::to_owned),
+            estimate,
+        }
+    }
+
+    #[test]
+    fn a_new_issue_is_sent_with_its_project_milestone_and_estimate() {
+        let input = create_input(&create(Some("proj-1"), Some("ms-1"), Some(2)));
+        assert_eq!(
+            (input["projectId"].as_str(), input["projectMilestoneId"].as_str(), input["estimate"].as_u64()),
+            (Some("proj-1"), Some("ms-1"), Some(2))
+        );
+        // Left out when it has none.
+        let input = create_input(&create(None, None, None));
+        assert!(input.get("projectMilestoneId").is_none() && input.get("estimate").is_none());
+    }
+
+    #[test]
+    fn an_edit_sends_the_milestone_and_the_estimate_as_linear_names_them() {
+        assert_eq!(input(IssueField::Milestone), "projectMilestoneId");
+        assert_eq!(input(IssueField::Estimate), "estimate");
     }
 }

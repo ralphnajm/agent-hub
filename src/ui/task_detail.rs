@@ -1384,13 +1384,13 @@ impl WorkspaceView {
                 None => "took it out of its project".into(),
             };
         }
-        if let Change::Set { field: ar_tasks::history::Field::Project, to, .. } = change {
-            return match to.as_str().and_then(|key| key.parse::<ar_tasks::ProjectId>().ok()) {
+        if let Change::Set { field: ar_tasks::history::Field::Milestone, to, .. } = change {
+            return match to.as_str().and_then(|key| key.parse::<ar_tasks::MilestoneId>().ok()) {
                 Some(id) => {
-                    let name = self.tasks.project(id).map_or_else(|| id.to_string(), |project| project.name.clone());
-                    format!("put it in project {name}")
+                    let name = self.tasks.milestone(id).map_or_else(|| id.to_string(), |found| found.name.clone());
+                    format!("put it in milestone {name}")
                 }
-                None => "took it out of its project".into(),
+                None => "took it out of its milestone".into(),
             };
         }
         describe_with(change, &|kept| self.shown_key(kept))
@@ -1520,6 +1520,29 @@ impl WorkspaceView {
             task.project.is_none(),
             cx,
         );
+        let estimate = chip(
+            self,
+            Field::Estimate,
+            muted_icon(IconName::Gauge),
+            // A t-shirt size is shown as Linear shows it: `S`; the picker has its number too.
+            task.estimate
+                .map_or_else(|| "No estimate".to_owned(), |value| self.estimate_scale_of(task, cx).label(value)),
+            task.estimate.is_none(),
+            cx,
+        );
+        // Its project's milestone, in its own row under the project.
+        let milestone = task.project.map(|_| {
+            chip(
+                self,
+                Field::Milestone,
+                muted_icon(IconName::Milestone),
+                task.milestone
+                    .and_then(|key| self.tasks.milestone(key))
+                    .map_or_else(|| "No milestone".to_owned(), |found| found.name.clone()),
+                task.milestone.is_none(),
+                cx,
+            )
+        });
         let watchers = self.watcher_rows(task, cx);
         let blockers: Vec<Task> =
             task.blocked_by.iter().filter_map(|by| self.tasks.tasks().get(*by).cloned()).collect();
@@ -1564,11 +1587,13 @@ impl WorkspaceView {
                     .child(property_heading("Properties", cx))
                     .child(status)
                     .child(priority)
+                    .child(estimate)
                     .child(assignee)
                     .child(agent)
                     .children(self.ran_line(task, cx))
                     .child(repo)
-                    .child(in_project),
+                    .child(in_project)
+                    .children(milestone),
             )
             .child(v_flex().child(property_heading("Watching", cx)).children(watchers))
             .child(
@@ -1774,6 +1799,13 @@ fn describe_with(change: &Change, shown: &dyn Fn(&str) -> String) -> String {
             (Field::Repo, _) => "removed the repo".into(),
             (Field::Project, Value::String(project)) => format!("put it in project {}", shown_project(project)),
             (Field::Project, _) => "took it out of its project".into(),
+            (Field::Milestone, Value::String(milestone)) => format!(
+                "put it in milestone {}",
+                milestone.parse::<ar_tasks::MilestoneId>().map_or_else(|_| milestone.clone(), |id| id.to_string())
+            ),
+            (Field::Milestone, _) => "took it out of its milestone".into(),
+            (Field::Estimate, Value::Number(estimate)) => format!("set the estimate to {estimate}"),
+            (Field::Estimate, _) => "cleared the estimate".into(),
             (Field::Priority, Value::String(priority)) => format!("set the priority to {priority}"),
             (Field::Priority, _) => "changed the priority".into(),
             (Field::Parent, Value::String(parent)) => format!("made it a subtask of {}", shown(parent)),

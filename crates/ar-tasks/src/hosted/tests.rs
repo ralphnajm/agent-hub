@@ -56,6 +56,8 @@ fn ticket(id: &str, key: &str, state_id: &str) -> PulledTicket {
         blocked_by: Vec::new(),
         previous_keys: Vec::new(),
         project: None,
+        milestone: None,
+        estimate: None,
         created: 1_000,
         updated: 2_000,
         archived: false,
@@ -906,5 +908,6 @@ fn hosted_edits_refuse_disconnected_teams() {
 
 mod create;
 mod github_push;
+mod milestones;
 mod projects;
 mod relations;

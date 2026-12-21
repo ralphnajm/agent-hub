@@ -1,0 +1,28 @@
+# A local project's milestones are made through the tools; a ticket takes one of its project's
+# milestones and any whole-number estimate, and the sidebar shows both. A milestone needs the
+# ticket's project, and changing the project takes it out of the old one's milestone.
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e00000029-1-0 "Milestone tools" "" idle "Plan the launch"
+# env: AR_TEST_THREAD=19e00000029-1-0
+item Plan the launch
+sh python3 scripts/mcp-call.py "Milestone tools" project_create '{"name":"Website"}' 'Made P-1'
+sh python3 scripts/mcp-call.py "Milestone tools" project_create '{"name":"Docs"}' 'Made P-2'
+sh python3 scripts/mcp-call.py "Milestone tools" project_update '{"project":"P-1","add_milestones":["Beta","Launch"]}' 'Beta'
+sql SELECT count(*) FROM entities WHERE kind = 'project_milestone' => 2
+sh python3 scripts/mcp-call.py "Milestone tools" project_get '{"project":"P-1"}' 'Milestones:'
+sh python3 scripts/mcp-call.py "Milestone tools" task_create '{"title":"Pricing page","project":"Website","milestone":"beta","estimate":5}' AH-1
+sql SELECT json_extract(body, '$.estimate') FROM entities WHERE kind = 'task' AND id = 't1' => 5
+sh python3 scripts/mcp-call.py "Milestone tools" task_get '{"id":"AH-1"}' 'Milestone: Beta'
+sh python3 scripts/mcp-call.py "Milestone tools" task_get '{"id":"AH-1"}' 'Estimate: 5'
+sh python3 scripts/mcp-call.py "Milestone tools" task_list '{}' 'est. 5'
+# A milestone of another project, or none at all, is refused.
+sh ! python3 scripts/mcp-call.py "Milestone tools" task_create '{"title":"Loose","milestone":"Beta"}'
+sh python3 scripts/mcp-call.py "Milestone tools" task_update '{"id":"AH-1","project":"Docs"}' AH-1
+sql SELECT json_extract(body, '$.milestone') IS NULL FROM entities WHERE kind = 'task' AND id = 't1' => 1
+sh python3 scripts/mcp-call.py "Milestone tools" task_update '{"id":"AH-1","project":"Website","milestone":"Launch","estimate":null}' AH-1
+sql SELECT json_extract(body, '$.estimate') IS NULL FROM entities WHERE kind = 'task' AND id = 't1' => 1
+# The sidebar shows the milestone.
+click Tasks
+click All tickets
+click AH-1 Pricing page
+text put it in milestone Launch
+shot sidebar

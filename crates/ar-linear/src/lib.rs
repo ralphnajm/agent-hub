@@ -41,10 +41,10 @@ use ar_http::pace::{Paced, Pacer};
 use ar_http::{Http, Request, Response};
 use ar_tasks::connection::{Connection, Team, connection};
 use ar_tasks::hosted::{
-    HostRefreshRequest, HostedAction, Pulled, PulledComment, PulledTicket, open_project_ids, open_remote_ids_in,
-    project_by_remote, requests, task_by_remote,
+    HostRefreshRequest, HostedAction, Pulled, PulledComment, PulledTicket, open_milestone_ids, open_project_ids,
+    open_remote_ids_in, project_by_remote, requests, task_by_remote,
 };
-use ar_tasks::hosted::{PulledProject, PulledProjectUpdate};
+use ar_tasks::hosted::{PulledMilestone, PulledProject, PulledProjectUpdate};
 use ar_tasks::{Account, ConnectionAction, Host, Task, TaskId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -127,7 +127,12 @@ fn parse(response: &Response, key: &str) -> Result<Workspace, Failure> {
         nodes
             .iter()
             .filter_map(|team| {
-                Some(Team { id: text(&team["id"])?, key: text(&team["key"])?, name: text(&team["name"])? })
+                Some(Team {
+                    id: text(&team["id"])?,
+                    key: text(&team["key"])?,
+                    name: text(&team["name"])?,
+                    estimates: wire::estimate_scale(team),
+                })
             })
             .collect()
     });
@@ -236,6 +241,32 @@ pub struct Cursor {
     pub archive_projects_at: i64,
     #[serde(default)]
     pub archive_projects_after: Option<String>,
+    /// The milestones' import going on, a page a pull, once the projects are in.
+    #[serde(default)]
+    pub milestones_import: Option<MilestonesStep>,
+    /// Milestones changed after this (Unix seconds) are pulled; none until every one is read.
+    #[serde(default)]
+    pub milestones_after: Option<i64>,
+    #[serde(default)]
+    pub milestones_page: Option<String>,
+    #[serde(default)]
+    pub milestones_newest: i64,
+    /// Which fields of an issue the tickets stored were read with ([`ISSUE_FIELDS_VERSION`]).
+    #[serde(default)]
+    pub issue_fields: u32,
+}
+
+/// What an issue is read with, counted: when it's more than what the cursor says the stored
+/// tickets were read with, every team is imported again, page by page, once. (1: the estimate
+/// and the project milestone.)
+pub const ISSUE_FIELDS_VERSION: u32 = 1;
+
+/// The import of the milestones: every one of the teams' projects, a page at a time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MilestonesStep {
+    /// When it started (Unix seconds): what changes later is the incremental pull's.
+    pub started: i64,
+    pub after: Option<String>,
 }
 
 /// The import of the projects: a page of them, then all the pages of their updates.
@@ -300,6 +331,10 @@ impl Cursor {
             || self.projects_page.is_some()
             || self.updates_page.is_some()
             || self.archive_projects_after.is_some()
+            || self.milestones_import.is_some()
+            || self.milestones_page.is_some()
+            // The milestones, not read yet (once the projects are).
+            || (!wanted.is_empty() && self.projects_after.is_some() && self.milestones_after.is_none())
             // The projects of the teams, not read yet (also for a cursor from before them).
             || (!wanted.is_empty() && self.projects_after.is_none())
             || wanted.difference(&self.teams).next().is_some()
@@ -322,6 +357,8 @@ pub struct Env<'a> {
     pub stored_project: &'a dyn Fn(&str) -> bool,
     /// The project ids of the open hosted projects.
     pub open_projects: &'a dyn Fn() -> Vec<String>,
+    /// The ids of the milestones stored for the projects with these ids.
+    pub open_milestones: &'a dyn Fn(&[String]) -> Vec<String>,
 }
 
 /// The pull's stop for a request that wasn't sent or got no answer.
@@ -343,6 +380,7 @@ fn stop_unwanted(cursor: &mut Cursor, wanted: &BTreeSet<String>) {
         cursor.comments_page = None;
         cursor.projects_page = None;
         cursor.updates_page = None;
+        cursor.milestones_page = None;
     }
     if let Some(import) = cursor.import.as_mut() {
         let before = import.teams.len();
@@ -363,6 +401,14 @@ fn stop_unwanted(cursor: &mut Cursor, wanted: &BTreeSet<String>) {
 pub fn run(net: &Net<'_>, env: &mut Env<'_>) -> Result<Vec<Box<dyn Action>>, Failure> {
     let mut actions: Vec<Box<dyn Action>> = Vec::new();
     let host = Host::Linear;
+    // Tickets stored before an issue had more fields are read again, from the first page.
+    if env.cursor.issue_fields < ISSUE_FIELDS_VERSION {
+        env.cursor.issue_fields = ISSUE_FIELDS_VERSION;
+        env.cursor.teams.clear();
+        env.cursor.import = None;
+        env.cursor.issues_page = None;
+        env.cursor.comments_page = None;
+    }
     let mut wanted = env.connection.scope.teams.clone();
     let mid_work = env.cursor.busy(&wanted) && env.connection.viewer.is_some();
     // Mid-import the key isn't asked about again at every page.
@@ -406,6 +452,7 @@ pub fn run(net: &Net<'_>, env: &mut Env<'_>) -> Result<Vec<Box<dyn Action>>, Fai
             // A team just chosen has projects of its own to read.
             if !env.cursor.teams.is_empty() {
                 env.cursor.projects_after = None;
+                env.cursor.milestones_after = None;
             }
             env.cursor.import = Some(Import {
                 teams: pending,
@@ -430,6 +477,12 @@ pub fn run(net: &Net<'_>, env: &mut Env<'_>) -> Result<Vec<Box<dyn Action>>, Fai
     }
     if let Some(step) = env.cursor.projects_import.clone() {
         projects_step(net, env, &teams, &mut actions, step)?;
+        return Ok(actions);
+    }
+
+    // Then their milestones, which tickets refer to.
+    if env.cursor.milestones_after.is_none() {
+        milestones_step(net, env, &teams, &mut actions)?;
         return Ok(actions);
     }
 
@@ -501,6 +554,24 @@ pub fn run(net: &Net<'_>, env: &mut Env<'_>) -> Result<Vec<Box<dyn Action>>, Fai
             env.cursor.updates_newest = 0;
         }
     }
+    if let Some(after) = env.cursor.milestones_after {
+        let request = queries::changed_project_milestones(
+            &teams,
+            &wire::iso(after - OVERLAP),
+            env.cursor.milestones_page.as_deref(),
+            key,
+        );
+        let page = wire::project_milestones(&net.call(&request)?);
+        env.cursor.milestones_newest = env.cursor.milestones_newest.max(page.newest.unwrap_or(0));
+        actions.push(Box::new(HostedAction::store(pulled_milestones(page.milestones))));
+        if let Some(next) = page.next {
+            env.cursor.milestones_page = Some(next);
+        } else {
+            env.cursor.milestones_after = Some(after.max(env.cursor.milestones_newest));
+            env.cursor.milestones_page = None;
+            env.cursor.milestones_newest = 0;
+        }
+    }
     if env.now - env.cursor.archive_at >= ARCHIVE_EVERY || env.cursor.archive_after.is_some() {
         archive_pass(net, env, &mut actions)?;
     }
@@ -548,6 +619,33 @@ fn projects_step(
     Ok(())
 }
 
+/// One request of the milestones' import: a page of every milestone of the teams' projects.
+fn milestones_step(
+    net: &Net<'_>,
+    env: &mut Env<'_>,
+    teams: &[String],
+    actions: &mut Vec<Box<dyn Action>>,
+) -> Result<(), Failure> {
+    let mut step = env.cursor.milestones_import.take().unwrap_or(MilestonesStep { started: env.now, after: None });
+    let page =
+        wire::project_milestones(&net.call(&queries::import_milestones(teams, step.after.as_deref(), net.key))?);
+    actions.push(Box::new(HostedAction::store(pulled_milestones(page.milestones))));
+    match page.next {
+        Some(more) => {
+            step.after = Some(more);
+            env.cursor.milestones_import = Some(step);
+        }
+        None => env.cursor.milestones_after = Some(step.started - OVERLAP),
+    }
+    Ok(())
+}
+
+fn pulled_milestones(milestones: Vec<PulledMilestone>) -> Pulled {
+    let mut pulled = Pulled::new(Host::Linear);
+    pulled.milestones = milestones;
+    pulled
+}
+
 fn pulled_projects(projects: Vec<PulledProject>, updates: Vec<PulledProjectUpdate>) -> Pulled {
     let mut pulled = Pulled::new(Host::Linear);
     pulled.projects = projects;
@@ -571,6 +669,14 @@ fn archive_projects_pass(net: &Net<'_>, env: &mut Env<'_>, actions: &mut Vec<Box
         let mut gone = Pulled::new(Host::Linear);
         gone.missing_projects = batch.iter().filter(|id| !returned.contains(id.as_str())).cloned().collect();
         gone.projects = found.projects;
+        // The milestones stored for these projects that Linear no longer lists (when it listed them all).
+        let stored = (env.open_milestones)(&batch);
+        if !stored.is_empty() {
+            let (listed, more) = wire::milestone_ids(&net.call(&queries::milestone_ids(&batch, net.key))?);
+            if !more {
+                gone.missing_milestones = stored.into_iter().filter(|id| !listed.contains(id)).collect();
+            }
+        }
         actions.push(Box::new(HostedAction::store(gone)));
     }
     match batch.last() {
@@ -892,6 +998,8 @@ impl Connector for LinearConnector {
         let open = || ctx.read(|read| open_remote_ids_in(read, host, &linked.scope.teams)).unwrap_or_default();
         let stored_project = |id: &str| ctx.read(|read| project_by_remote(read, host, id)).ok().flatten().is_some();
         let open_projects = || ctx.read(|read| open_project_ids(read, host)).unwrap_or_default();
+        let open_milestones =
+            |projects: &[String]| ctx.read(|read| open_milestone_ids(read, host, projects)).unwrap_or_default();
         let mut env = Env {
             now: jiff::Timestamp::now().as_second(),
             connection: &linked,
@@ -901,6 +1009,7 @@ impl Connector for LinearConnector {
             open: &open,
             stored_project: &stored_project,
             open_projects: &open_projects,
+            open_milestones: &open_milestones,
         };
         let net = Net { http: &self.http, pacer: &self.pacer, key: &key, avatars: self.avatars.as_deref() };
         match run(&net, &mut env) {

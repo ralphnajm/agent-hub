@@ -32,6 +32,7 @@ use serde_json::Value;
 use ar_store::threads::{Participant, ThreadMeta, ThreadState};
 
 use crate::history::{Cause, Change, Entry, Field, PlanEvent};
+use crate::milestones::MilestoneId;
 use crate::model::{
     Actor, AgentSpec, Assignee, CommentThread, LineRange, MergeCommit, Party, PinState, Priority, ReviewAnswer,
     ReviewChange, ReviewEvent, ReviewRequest, ReviewSnapshot, Status, SubmittedComment, Task, TaskFile, TaskId,
@@ -52,6 +53,10 @@ pub struct NewTask {
     pub repo: Option<PathBuf>,
     /// The project it's part of; it must be one in the lists ([`crate::projects`]).
     pub project: Option<ProjectId>,
+    /// Its project's milestone it's in; it needs the project.
+    pub milestone: Option<MilestoneId>,
+    /// How big it is.
+    pub estimate: Option<u32>,
     pub assignee: Assignee,
     pub agent: Option<AgentSpec>,
     /// Runs its agent's strongest model, unless it names a model.
@@ -96,6 +101,10 @@ pub struct Edit {
     pub repo: Option<Option<PathBuf>>,
     /// `Some(None)` takes it out of its project.
     pub project: Option<Option<ProjectId>>,
+    /// `Some(None)` takes it out of its milestone. Changing the project takes it out of a
+    /// milestone the new project doesn't have.
+    pub milestone: Option<Option<MilestoneId>>,
+    pub estimate: Option<Option<u32>>,
     pub priority: Option<Priority>,
     pub outcome: Option<Option<String>>,
     /// Whether it runs its agent's strongest model.
@@ -527,6 +536,8 @@ pub struct Tasks {
     plans: BTreeMap<TaskId, Plan>,
     /// The projects in the lists (not archived), which a ticket may be put in.
     projects: BTreeSet<ProjectId>,
+    /// The milestones not removed, with the project each is in.
+    milestones: BTreeMap<MilestoneId, ProjectId>,
 }
 
 impl Default for Tasks {
@@ -548,6 +559,7 @@ impl Tasks {
             next_review: 1,
             plans: BTreeMap::new(),
             projects: BTreeSet::new(),
+            milestones: BTreeMap::new(),
         }
     }
 
@@ -563,6 +575,31 @@ impl Tasks {
     pub fn with_projects(mut self, projects: impl IntoIterator<Item = ProjectId>) -> Self {
         self.projects = projects.into_iter().collect();
         self
+    }
+
+    /// These tasks with the `milestones` (each with its project) a ticket may be put in.
+    #[must_use]
+    pub fn with_milestones(mut self, milestones: impl IntoIterator<Item = (MilestoneId, ProjectId)>) -> Self {
+        self.milestones = milestones.into_iter().collect();
+        self
+    }
+
+    /// Refuses a milestone a ticket in `project` can't be put in: it needs a project, and the
+    /// milestone must be one of it.
+    pub(crate) fn check_milestone(
+        &self,
+        milestone: MilestoneId,
+        project: Option<ProjectId>,
+        ticket: TaskId,
+    ) -> Result<(), Refused> {
+        let Some(project) = project else {
+            return Err(Refused::Invalid(format!("A milestone needs a project: put {ticket} in a project first")));
+        };
+        match self.milestones.get(&milestone) {
+            None => Err(Refused::Invalid(format!("There's no milestone {milestone}"))),
+            Some(of) if *of == project => Ok(()),
+            Some(of) => Err(Refused::Invalid(format!("Milestone {milestone} is in {of}, not {project}"))),
+        }
     }
 
     /// Refuses a project a ticket can't be put in: none in the lists has the id, unless `kept` says
@@ -1316,6 +1353,9 @@ impl Run<'_> {
         if let Some(project) = new.project {
             self.tasks.check_project(project, None)?;
         }
+        if let Some(milestone) = new.milestone {
+            self.tasks.check_milestone(milestone, new.project, TaskId(self.tasks.next))?;
+        }
         let id = TaskId(self.tasks.next);
         if new.agent.is_some() {
             new.assignee = self.party_for_agent(new.assignee);
@@ -1342,6 +1382,8 @@ impl Run<'_> {
             purpose: new.purpose,
             repo: new.repo,
             project: new.project,
+            milestone: new.milestone,
+            estimate: new.estimate,
             assignee: new.assignee,
             delegate,
             agent: new.agent,
@@ -2007,6 +2049,24 @@ impl Run<'_> {
             }
             let from = std::mem::replace(&mut self.task_mut(id).project, project);
             self.set_if_changed(id, Field::Project, &from, &project);
+            // A milestone the new project doesn't have goes with the old one.
+            if let Some(kept) = self.tasks.tasks[&id].milestone
+                && self.tasks.milestones.get(&kept) != project.as_ref()
+            {
+                self.task_mut(id).milestone = None;
+                self.set(id, Field::Milestone, &Some(kept), &None);
+            }
+        }
+        if let Some(milestone) = edit.milestone {
+            if let Some(milestone) = milestone {
+                self.tasks.check_milestone(milestone, self.tasks.tasks[&id].project, id)?;
+            }
+            let from = std::mem::replace(&mut self.task_mut(id).milestone, milestone);
+            self.set_if_changed(id, Field::Milestone, &from, &milestone);
+        }
+        if let Some(estimate) = edit.estimate {
+            let from = std::mem::replace(&mut self.task_mut(id).estimate, estimate);
+            self.set_if_changed(id, Field::Estimate, &from, &estimate);
         }
         if let Some(priority) = edit.priority {
             let from = std::mem::replace(&mut self.task_mut(id).priority, priority);

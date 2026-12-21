@@ -30,23 +30,29 @@ pub enum IssueField {
     Description,
     State,
     Priority,
+    /// Its estimate, on the team's scale.
+    Estimate,
     Assignee,
     Parent,
     /// The project it's in. Only a project of the same Linear connection is sent.
     Project,
+    /// The milestone of its project it's in. After the project, so a move goes out first.
+    Milestone,
     /// Deleted here, archived there.
     Archived,
 }
 
 impl IssueField {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::Title,
         Self::Description,
         Self::State,
         Self::Priority,
+        Self::Estimate,
         Self::Assignee,
         Self::Parent,
         Self::Project,
+        Self::Milestone,
         Self::Archived,
     ];
 
@@ -56,22 +62,26 @@ impl IssueField {
             Self::Description => "Description",
             Self::State => "Status",
             Self::Priority => "Priority",
+            Self::Estimate => "Estimate",
             Self::Assignee => "Assignee",
             Self::Parent => "Parent",
             Self::Project => "Project",
+            Self::Milestone => "Milestone",
             Self::Archived => "Archive",
         }
     }
 
-    fn target(self, task: TaskId) -> RemoteField {
+    pub(super) fn target(self, task: TaskId) -> RemoteField {
         let field = match self {
             Self::Title => "title",
             Self::Description => "description",
             Self::State => "status",
             Self::Priority => "priority",
+            Self::Estimate => "estimate",
             Self::Assignee => "assignee",
             Self::Parent => "parent",
             Self::Project => "project",
+            Self::Milestone => "milestone",
             Self::Archived => "deleted",
         };
         RemoteField::new::<Task>(task.key(), field)
@@ -83,9 +93,11 @@ impl IssueField {
             Self::Description => json!(task.purpose),
             Self::State => json!(task.status),
             Self::Priority => json!(task.priority),
+            Self::Estimate => json!(task.estimate),
             Self::Assignee => json!(task.assignee),
             Self::Parent => json!(task.parent),
             Self::Project => json!(task.project),
+            Self::Milestone => json!(task.milestone),
             Self::Archived => json!(task.deleted),
         }
     }
@@ -121,9 +133,11 @@ impl IssueField {
                 task.status = previous.status;
             }
             Self::Priority => task.priority = decode(previous)?,
+            Self::Estimate => task.estimate = decode(previous)?,
             Self::Assignee => task.assignee = decode(previous)?,
             Self::Parent => task.parent = decode(previous)?,
             Self::Project => task.project = decode(previous)?,
+            Self::Milestone => task.milestone = decode(previous)?,
             Self::Archived => task.deleted = decode(previous)?,
         }
         Ok(())
@@ -160,7 +174,15 @@ impl IssueField {
                     None => return Ok(None),
                 },
             },
-            Self::Title | Self::Description | Self::Archived => self.local(task),
+            // A milestone of another host's project, or of a local one, isn't sent (it stays here).
+            Self::Milestone => match task.milestone {
+                None => json!(null),
+                Some(milestone) => match remote_milestone_id(read, task, milestone)? {
+                    Some(id) => json!(id),
+                    None => return Ok(None),
+                },
+            },
+            Self::Title | Self::Description | Self::Estimate | Self::Archived => self.local(task),
         }))
     }
 
@@ -191,6 +213,14 @@ impl IssueField {
                     None => json!(null),
                 },
             },
+            Self::Milestone => match baseline {
+                Some(baseline) => json!(baseline.milestone),
+                None => match task.milestone {
+                    Some(milestone) => json!(remote_milestone_id(read, task, milestone)?),
+                    None => json!(null),
+                },
+            },
+            Self::Estimate => json!(baseline.map_or(task.estimate, |baseline| baseline.estimate)),
             Self::Title | Self::Description | Self::Archived => self.local(task),
         })
     }
@@ -201,9 +231,11 @@ impl IssueField {
             Self::Description => json!(ticket.description),
             Self::State => json!(ticket.state.as_ref().map(|state| &state.id)),
             Self::Priority => json!(ticket.priority),
+            Self::Estimate => json!(ticket.estimate),
             Self::Assignee => json!(ticket.assignee),
             Self::Parent => json!(ticket.parent),
             Self::Project => json!(ticket.project),
+            Self::Milestone => json!(ticket.milestone),
             Self::Archived => json!(ticket.archived),
         }
     }
@@ -228,6 +260,11 @@ pub(super) struct IssueBaseline {
     /// The project's id in Linear.
     #[serde(default)]
     project: Option<String>,
+    /// The milestone's id in Linear.
+    #[serde(default)]
+    milestone: Option<String>,
+    #[serde(default)]
+    estimate: Option<u32>,
 }
 
 impl Entity for IssueBaseline {
@@ -245,6 +282,18 @@ impl IssueBaseline {
         Ok(read.get::<Self>(&task.key()).map_err(invalid)?.map(|baseline| baseline.project))
     }
 
+    /// The milestone Linear last said the ticket is in (outer none: no baseline yet).
+    #[allow(clippy::option_option)]
+    pub(super) fn milestone_of(read: &Reader<'_>, task: TaskId) -> Result<Option<Option<String>>, Refused> {
+        Ok(read.get::<Self>(&task.key()).map_err(invalid)?.map(|baseline| baseline.milestone))
+    }
+
+    /// The tickets Linear last said are in milestone `remote`.
+    pub(super) fn in_milestone(read: &Reader<'_>, remote: &str) -> Result<Vec<TaskId>, Refused> {
+        let found = read.filter::<Self>("json_extract(body, '$.milestone') = ?2", &[&remote]).map_err(invalid)?;
+        Ok(found.into_iter().map(|baseline| baseline.task).collect())
+    }
+
     pub(super) fn store(tx: &mut Tx<'_>, task: TaskId, ticket: &PulledTicket) -> Result<(), Refused> {
         let value = Self {
             task,
@@ -252,6 +301,8 @@ impl IssueBaseline {
             assignee: ticket.assignee.clone(),
             parent: ticket.parent.clone(),
             project: ticket.project.clone(),
+            milestone: ticket.milestone.clone(),
+            estimate: ticket.estimate,
         };
         if tx.read().get::<Self>(&task.key()).map_err(invalid)?.as_ref() != Some(&value) {
             tx.put(&value);
@@ -314,6 +365,11 @@ pub struct IssueCreate {
     /// The project's id there, when it's a Linear project of the same connection.
     #[serde(default)]
     pub project: Option<String>,
+    /// The milestone's id there, when it's one of that project.
+    #[serde(default)]
+    pub milestone: Option<String>,
+    #[serde(default)]
+    pub estimate: Option<u32>,
 }
 
 /// Matches a create that reached Linear but whose acknowledgement was interrupted.
@@ -386,6 +442,40 @@ fn remote_parent(read: &Reader<'_>, task: &Task) -> Result<Option<String>, Error
         .and_then(|remote| remote.id))
 }
 
+/// Refuses an estimate that isn't on the scale of the ticket's team (none is always fine).
+fn check_estimate(conn: &Connection, task: &Task) -> Result<(), Refused> {
+    let Some(value) = task.estimate else { return Ok(()) };
+    let team = remote(task)
+        .and_then(|remote| remote.scope.as_deref())
+        .and_then(|id| conn.teams.iter().find(|team| team.id == id));
+    let Some(team) = team else { return Ok(()) };
+    let name = &team.key;
+    if !team.estimates.is_used() {
+        return Err(Refused::Invalid(format!("Team {name} doesn't use estimates")));
+    }
+    if !team.estimates.accepts(value) {
+        return Err(Refused::Invalid(format!(
+            "{name} estimates in {}; {value} isn't one of them",
+            team.estimates.describe()
+        )));
+    }
+    Ok(())
+}
+
+/// The id a ticket's milestone has in Linear, if it's one of a Linear project of the ticket's connection.
+fn remote_milestone_id(
+    read: &Reader<'_>,
+    task: &Task,
+    milestone: crate::milestones::MilestoneId,
+) -> Result<Option<String>, Refused> {
+    let Some(connection) = remote(task).map(|remote| &remote.connection) else { return Ok(None) };
+    Ok(crate::milestones::milestone(read, milestone)
+        .map_err(invalid)?
+        .and_then(|milestone| milestone.remote)
+        .filter(|remote| remote.host == Host::Linear && &remote.connection == connection)
+        .and_then(|remote| remote.id))
+}
+
 fn priority(priority: Priority) -> u8 {
     match priority {
         Priority::Urgent => 1,
@@ -410,6 +500,10 @@ pub(crate) fn queue_issue(tx: &mut Tx<'_>, before: &Task, task: &Task) -> Result
     }
     let conn = require_connection(&tx.read(), task)?;
     let map = remote.scope.as_ref().and_then(|team| conn.states.get(team));
+    let changed: Vec<IssueField> = changed.collect();
+    if changed.contains(&IssueField::Estimate) {
+        check_estimate(&conn, task)?;
+    }
     for field in changed {
         let Some(value) = field.outgoing(&tx.read(), task, map)? else { continue };
         let target = field.target(task.id);
@@ -502,7 +596,13 @@ pub(crate) fn queue_create(tx: &mut Tx<'_>, task: &Task) -> Result<(), Refused> 
             Some(project) => super::linear_projects::remote_project_id(&read, task, project)?,
             None => None,
         },
+        milestone: match task.milestone {
+            Some(milestone) => remote_milestone_id(&read, task, milestone)?,
+            None => None,
+        },
+        estimate: task.estimate,
     };
+    check_estimate(&conn, task)?;
     if task.parent.is_some() && create.parent.is_none() {
         return Err(Refused::Invalid("Its parent must be in Linear too".into()));
     }
@@ -856,6 +956,8 @@ fn issue_sent(tx: &mut Tx<'_>, id: &str, edit: &IssueEdit) -> Result<(), Refused
             IssueField::Assignee => baseline.assignee = decode(edit.value.clone())?,
             IssueField::Parent => baseline.parent = decode(edit.value.clone())?,
             IssueField::Project => baseline.project = decode(edit.value.clone())?,
+            IssueField::Milestone => baseline.milestone = decode(edit.value.clone())?,
+            IssueField::Estimate => baseline.estimate = decode(edit.value.clone())?,
             _ => return Ok(()),
         }
         tx.put(&baseline);
@@ -885,6 +987,8 @@ fn issue_created(tx: &mut Tx<'_>, create: &IssueCreate, issue: &PulledTicket) ->
         assignee: create.assignee.clone(),
         parent: create.parent.clone(),
         project: create.project.clone(),
+        milestone: create.milestone.clone(),
+        estimate: create.estimate,
     });
     Ok(())
 }

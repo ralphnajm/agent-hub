@@ -426,6 +426,8 @@ whichever is current. We don't merge text.
 | Relations: blocks / blocked by | `blocked_by` | Between two Linear tickets of the connection; one with a local ticket stays local (Linear can't hold it) and a pull keeps it. "Related" and "duplicate" aren't mapped |
 | Comment | A history entry, `Change::Comment`, with its `RemoteId` | Threaded replies in Linear arrive flat, in time order, quoting nothing |
 | Project | `Project` (section 4), and the ticket's `project` | |
+| Estimate | `estimate: Option<u32>` on the ticket | Linear's `estimate` (a number) follows the team's scale (`Team.issueEstimationType`, `issueEstimationExtended`, `issueEstimationAllowZero`, kept on the connection's team as `estimates`): exponential, Fibonacci, linear, or t-shirt sizes, which show as Linear does (XS 1, S 2, M 3, L 5, XL 8). A team that doesn't estimate (`notUsed`) refuses an edit ("Team OPS doesn't use estimates"), and so does a value off the scale. Pushed as `issue.update` field `estimate`. Local tickets take any whole number |
+| ProjectMilestone | `ProjectMilestone` (`m3`, shown `M-3`), and the ticket's `milestone` | `name`, `description`, `targetDate` ↔ `target`, `sortOrder`, `archivedAt` ↔ `archived`; gets a `remote`. Pulled with the projects (a page at a time, then the changes by `updatedAt`). A ticket's `projectMilestone` ↔ `milestone`, pushed as `issue.update` field `milestone` (`projectMilestoneId`); it must belong to the ticket's project, and changing the project takes it out of the old one's milestone. Milestones are managed in Linear (creating, renaming or removing one of a Linear project here is refused); local projects' milestones are managed through the tools (`project_update` with `add_milestones`, `rename_milestone`, `remove_milestones`) |
 | ProjectUpdate | `ProjectUpdate` (section 4) | `body` ↔ `body` (Markdown), `health` (`onTrack`/`atRisk`/`offTrack`) ↔ `health` (`on_track`/`at_risk`/`off_track`), `user` ↔ `author`, `createdAt` ↔ `created`, `editedAt` ↔ `edited`; gets a `remote`. Synced in AH-247 |
 | Document | `Document` | Below |
 | Team | `remote.scope`, and a `team` entity (id, key, name, states) kept as reference data | Not a thing in our UI beyond the filter and the create choice |
@@ -460,12 +462,12 @@ new `DocVersion` by the person who made it; saving here makes a version and queu
 
 | Linear | What we do |
 | --- | --- |
-| Cycles, estimates, due dates, milestones, SLAs, customer requests, initiatives | Not stored. The host chip opens the issue in Linear, where they are |
+| Cycles, due dates, SLAs, customer requests, initiatives | Not stored. The host chip opens the issue in Linear, where they are |
 | Triage | Arrives as Backlog; the state's own name shows on hover |
 | Reactions, comment threads' nesting, comment resolution | Dropped; replies arrive as plain comments |
 | Attachments and embedded images | Links in the text keep working (they point at Linear); nothing is copied in |
 | Issue templates, recurring issues, views, favourites | Not stored |
-| Project milestones, roadmap | Not stored |
+| Roadmap | Not stored |
 | "Related" and "duplicate" relations | Not stored |
 | Our side: `agent`, `delegate`, `strongest`, `ran`, plans, attached threads, files, Blocked | Local only; never sent |
 

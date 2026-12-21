@@ -24,6 +24,9 @@ pub struct Team {
     /// What its tickets are numbered after: `WW`.
     pub key: String,
     pub name: String,
+    /// How its tickets are estimated.
+    #[serde(default)]
+    pub estimates: crate::estimates::EstimateScale,
 }
 
 /// One workflow state of a Linear team, as Linear has it.
@@ -364,6 +367,29 @@ pub fn connection(read: &Reader<'_>, host: Host) -> Result<Option<Connection>, E
     read.get(host.key())
 }
 
+/// The estimate scale of Linear team `team` (its id), or of a local ticket (`None`): any whole
+/// number, offered as [`EstimateScale::plain`]. A team not known yet doesn't estimate.
+pub fn estimate_scale(read: &Reader<'_>, team: Option<&str>) -> Result<crate::estimates::EstimateScale, Error> {
+    let Some(team) = team else { return Ok(crate::estimates::EstimateScale::plain()) };
+    let found = connection(read, Host::Linear)?.and_then(|conn| conn.teams.into_iter().find(|known| known.id == team));
+    Ok(found.map_or_else(crate::estimates::EstimateScale::default, |team| team.estimates))
+}
+
+/// The id of the Linear team a word names (its id, key or name, any case), or the only one on
+/// when it's empty.
+pub fn team_named(read: &Reader<'_>, text: &str) -> Result<Option<String>, Error> {
+    let Some(conn) = connection(read, Host::Linear)? else { return Ok(None) };
+    let on: Vec<&Team> = conn.teams.iter().filter(|team| conn.scope.teams.contains(&team.id)).collect();
+    let text = text.trim();
+    Ok(if text.is_empty() {
+        (on.len() == 1).then(|| on[0].id.clone())
+    } else {
+        on.into_iter()
+            .find(|team| team.id == text || team.key.eq_ignore_ascii_case(text) || team.name.eq_ignore_ascii_case(text))
+            .map(|team| team.id.clone())
+    })
+}
+
 /// Every connection.
 pub fn connections(read: &Reader<'_>) -> Result<Vec<Connection>, Error> {
     read.all()
@@ -606,7 +632,12 @@ mod tests {
     }
 
     fn team(key: &str) -> Team {
-        Team { id: format!("id-{key}"), key: key.into(), name: key.into() }
+        Team {
+            id: format!("id-{key}"),
+            key: key.into(),
+            name: key.into(),
+            estimates: crate::estimates::EstimateScale::default(),
+        }
     }
 
     fn verified(host: Host) -> ConnectionAction {

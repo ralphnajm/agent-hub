@@ -528,7 +528,12 @@ mod tests {
         let hub = Hub::in_memory().unwrap();
         let mut linear = Connection::new(Host::Linear);
         linear.viewer = Some(ar_tasks::Account { id: "u1".into(), login: Some("ada".into()), url: None });
-        linear.teams = vec![Team { id: "id-ww".into(), key: "WW".into(), name: "Workgenius".into() }];
+        linear.teams = vec![Team {
+            id: "id-ww".into(),
+            key: "WW".into(),
+            name: "Workgenius".into(),
+            estimates: ar_tasks::EstimateScale::default(),
+        }];
         linear.scope.teams.insert("id-ww".into());
         let map = StateMap::build(vec![
             state("todo", "Todo", "unstarted"),

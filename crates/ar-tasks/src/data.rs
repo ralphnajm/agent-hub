@@ -98,6 +98,7 @@ pub const KINDS: &[&str] = &[
     crate::people::Person::KIND,
     crate::projects::Project::KIND,
     crate::project_updates::ProjectUpdate::KIND,
+    crate::milestones::ProjectMilestone::KIND,
 ];
 
 /// Every task (the deleted ones too, for restoring) and every review, and
@@ -110,7 +111,13 @@ pub fn load(read: &Reader<'_>) -> Result<Tasks, Error> {
         plans.push(Plan::from_record(&record, documents::versions(read, record.document)?));
     }
     let projects = read.all::<crate::projects::Project>()?.into_iter().filter(|project| !project.archived);
+    let milestones = read
+        .all::<crate::milestones::ProjectMilestone>()?
+        .into_iter()
+        .filter(|milestone| !milestone.archived)
+        .map(|milestone| (milestone.id, milestone.project));
     Ok(Tasks::new(read.all::<Task>()?, next)
+        .with_milestones(milestones)
         .with_reviews(read.all::<CodeReview>()?, next_review)
         .with_plans(plans)
         .with_projects(projects.map(|project| project.id)))

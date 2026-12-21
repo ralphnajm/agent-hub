@@ -6,8 +6,10 @@ use std::collections::BTreeMap;
 use ar_tasks::Health;
 use ar_tasks::connection::ProjectStatusDef;
 use ar_tasks::connection::WorkflowState;
+use ar_tasks::estimates::{EstimateKind, EstimateScale};
 use ar_tasks::hosted::{
-    PulledComment, PulledPerson, PulledProject, PulledProjectStatus, PulledProjectUpdate, PulledTeam, PulledTicket,
+    PulledComment, PulledMilestone, PulledPerson, PulledProject, PulledProjectStatus, PulledProjectUpdate, PulledTeam,
+    PulledTicket,
 };
 use serde_json::Value;
 
@@ -138,6 +140,27 @@ fn comment(node: &Value) -> Option<PulledComment> {
     })
 }
 
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn estimate_of(value: f64) -> u32 {
+    value.round().min(f64::from(u32::MAX)) as u32
+}
+
+/// How a team estimates, from its `issueEstimation…` fields (not used when they're missing).
+pub fn estimate_scale(team: &Value) -> EstimateScale {
+    let kind = match team["issueEstimationType"].as_str() {
+        Some("exponential") => EstimateKind::Exponential,
+        Some("fibonacci") => EstimateKind::Fibonacci,
+        Some("linear") => EstimateKind::Linear,
+        Some("tShirt") => EstimateKind::TShirt,
+        _ => EstimateKind::NotUsed,
+    };
+    EstimateScale {
+        kind,
+        extended: team["issueEstimationExtended"].as_bool() == Some(true),
+        allow_zero: team["issueEstimationAllowZero"].as_bool() == Some(true),
+    }
+}
+
 fn ticket(node: &Value) -> Option<PulledTicket> {
     let created = seconds(&node["createdAt"])?;
     Some(PulledTicket {
@@ -159,6 +182,9 @@ fn ticket(node: &Value) -> Option<PulledTicket> {
             .filter_map(|relation| text(&relation["issue"]["id"]))
             .collect(),
         project: text(&node["project"]["id"]),
+        milestone: text(&node["projectMilestone"]["id"]),
+        // Linear keeps it as a float, but a scale's values are whole numbers.
+        estimate: node["estimate"].as_f64().filter(|value| *value >= 0.0).map(estimate_of),
         previous_keys: node["previousIdentifiers"].as_array().into_iter().flatten().filter_map(text).collect(),
         created,
         updated: seconds(&node["updatedAt"]).unwrap_or(created),
@@ -305,4 +331,44 @@ pub fn project_updates(data: &Value) -> ProjectUpdates {
         next: next(&connection["pageInfo"]),
         newest: nodes(connection).filter_map(|node| seconds(&node["updatedAt"])).max(),
     }
+}
+
+/// A milestone as a query answers with it.
+pub fn project_milestone(node: &Value) -> Option<PulledMilestone> {
+    let created = seconds(&node["createdAt"])?;
+    Some(PulledMilestone {
+        id: text(&node["id"])?,
+        project: text(&node["project"]["id"])?,
+        name: text(&node["name"]).unwrap_or_default(),
+        description: text(&node["description"]).unwrap_or_default(),
+        target: text(&node["targetDate"]),
+        sort_order: node["sortOrder"].as_f64().unwrap_or(0.0),
+        created,
+        updated: seconds(&node["updatedAt"]).unwrap_or(created),
+        archived: node["archivedAt"].is_string(),
+    })
+}
+
+/// A page of project milestones, changed since a time.
+#[derive(Debug, Default, PartialEq)]
+pub struct Milestones {
+    pub milestones: Vec<PulledMilestone>,
+    pub next: Option<String>,
+    pub newest: Option<i64>,
+}
+
+pub fn project_milestones(data: &Value) -> Milestones {
+    let connection = &data["projectMilestones"];
+    Milestones {
+        milestones: nodes(connection).filter_map(project_milestone).collect(),
+        next: next(&connection["pageInfo"]),
+        newest: nodes(connection).filter_map(|node| seconds(&node["updatedAt"])).max(),
+    }
+}
+
+/// The ids a milestone-ids read lists, and whether there were more than it listed.
+pub fn milestone_ids(data: &Value) -> (Vec<String>, bool) {
+    let connection = &data["projectMilestones"];
+    let more = connection["pageInfo"]["hasNextPage"].as_bool() == Some(true);
+    (nodes(connection).filter_map(|node| text(&node["id"])).collect(), more)
 }

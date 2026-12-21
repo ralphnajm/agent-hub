@@ -3,7 +3,7 @@ use std::path::Path;
 
 use ar_data::{Actor, Hub};
 use ar_tasks::connection::ConnectionAction;
-use ar_tasks::hosted::{open_project_ids, open_remote_ids, project_by_remote};
+use ar_tasks::hosted::{open_milestone_ids, open_project_ids, open_remote_ids, project_by_remote};
 use ar_tasks::{Assignee, Status};
 
 use super::*;
@@ -179,6 +179,8 @@ fn pull_paced(
     let open = || hub.read(|read| open_remote_ids(read, Host::Linear)).unwrap().into_iter().map(|(_, id)| id).collect();
     let stored_project = |id: &str| hub.read(|read| project_by_remote(read, Host::Linear, id)).unwrap().is_some();
     let open_projects = || hub.read(|read| open_project_ids(read, Host::Linear)).unwrap();
+    let open_milestones =
+        |projects: &[String]| hub.read(|read| open_milestone_ids(read, Host::Linear, projects)).unwrap();
     let mut env = Env {
         now,
         connection: &linked,
@@ -188,6 +190,7 @@ fn pull_paced(
         open: &open,
         stored_project: &stored_project,
         open_projects: &open_projects,
+        open_milestones: &open_milestones,
     };
     let actions = run(&Net { http, pacer, key: KEY, avatars: None }, &mut env)?;
     let connector = Actor::Connector { name: "linear".into() };
@@ -260,6 +263,22 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
         cursor = pull(&hub, &http, cursor, NOW + step, Vec::new()).unwrap();
     }
     assert_eq!(&asked(dir.path())[before..], ["Projects", "ProjectUpdates", "Projects", "ProjectUpdates"]);
+    assert!(cursor.milestones_after.is_none(), "the milestones come after the projects");
+    // Then every milestone of their projects, which the tickets in them were waiting for.
+    cursor = pull(&hub, &http, cursor, NOW + 8, Vec::new()).unwrap();
+    assert_eq!(asked(dir.path()).last().map(String::as_str), Some("ProjectMilestones"));
+    assert!(cursor.milestones_import.is_none() && cursor.milestones_after.is_some());
+    let editor = hub
+        .read(|read| ar_tasks::milestones::by_remote(read, Host::Linear, "ms-1"))
+        .unwrap()
+        .expect("the milestone is stored");
+    assert_eq!(
+        (editor.name.as_str(), editor.target.map(|date| date.to_string())),
+        ("Document editor", Some("2027-01-31".into()))
+    );
+    let one = task(&hub, "iss-1").unwrap();
+    assert_eq!((one.estimate, one.milestone), (Some(2), Some(editor.id)), "WW-1: S in Document editor");
+    assert_eq!(task(&hub, "iss-3").unwrap().milestone, None);
     assert!(cursor.projects_import.is_none() && cursor.projects_after.is_some() && cursor.updates_after.is_some());
     #[allow(clippy::redundant_closure_for_method_calls)]
     let by_name = |name: &str| {
@@ -287,7 +306,7 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
     let still = pull(&hub, &http, cursor.clone(), NOW + 60, Vec::new()).unwrap();
     assert_eq!(
         &asked(dir.path())[before..],
-        ["Workspace", "Issues", "Comments", "ChangedProjects", "ChangedProjectUpdates"]
+        ["Workspace", "Issues", "Comments", "ChangedProjects", "ChangedProjectUpdates", "ChangedProjectMilestones"]
     );
     assert_eq!(still.issues_after, cursor.issues_after);
 
@@ -311,6 +330,9 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
     // The project was renamed there and a new update was written on it.
     assert!(by_name("Website relaunch (live)").is_some() && by_name("Website relaunch").is_none());
     assert_eq!(hub.read(|read| ar_tasks::project_updates::updates(read, website.id)).unwrap().len(), 3);
+    // And a milestone was renamed there.
+    let renamed = hub.read(|read| ar_tasks::milestones::milestone(read, editor.id)).unwrap().unwrap();
+    assert_eq!(renamed.name, "Document editor (v2)");
 
     // A quarter of an hour on, the open tickets are asked for: WW-2 isn't returned any more.
     let http = linear(dir.path(), "");
@@ -319,6 +341,7 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
     assert!(asked(dir.path())[before..].contains(&"IssuesById".to_owned()));
     assert_eq!(cursor.archive_at, NOW + 20 * 60);
     assert!(asked(dir.path())[before..].contains(&"ProjectsById".to_owned()));
+    assert!(asked(dir.path())[before..].contains(&"MilestoneIds".to_owned()), "the stored milestones are checked too");
     assert_eq!(cursor.archive_projects_at, NOW + 20 * 60);
     assert!(task(&hub, "iss-2").unwrap().deleted, "gone from Linear is archived here");
     assert!(!task(&hub, "iss-1").unwrap().deleted && !task(&hub, "iss-3").unwrap().deleted);
@@ -353,7 +376,7 @@ fn nothing_is_pulled_until_a_team_is_chosen_and_a_chosen_one_is_imported_alone()
     let http = linear(dir.path(), "");
     let cursor = pull(&hub, &http, Cursor::default(), NOW, Vec::new()).unwrap();
     assert_eq!(asked(dir.path()), ["Workspace"], "only the key is checked");
-    assert_eq!(cursor, Cursor::default());
+    assert_eq!(cursor, Cursor { issue_fields: ISSUE_FIELDS_VERSION, ..Cursor::default() });
     assert_eq!(hub.read(ar_tasks::people::all).unwrap().len(), 1);
 }
 
@@ -376,6 +399,7 @@ fn a_rate_limit_and_a_refused_key_are_told_apart() {
             open: &Vec::<String>::new,
             stored_project: &|_| false,
             open_projects: &Vec::<String>::new,
+            open_milestones: &|_| Vec::new(),
         },
     );
     assert!(matches!(refused, Err(Failure::Rejected(_))));
@@ -387,6 +411,7 @@ fn the_cursor_round_trips_and_a_team_dropped_from_the_scope_stops_being_followed
     cursor.teams.insert("a".into());
     cursor.issues_after = Some(5);
     cursor.projects_after = Some(5);
+    cursor.milestones_after = Some(5);
     let json = serde_json::to_value(&cursor).unwrap();
     assert_eq!(Cursor::of(Some(&json)), cursor);
     assert_eq!(Cursor::of(None), Cursor::default());
@@ -394,6 +419,8 @@ fn the_cursor_round_trips_and_a_team_dropped_from_the_scope_stops_being_followed
     assert!(!cursor.busy(&wanted));
     let unread = Cursor { projects_after: None, ..cursor.clone() };
     assert!(unread.busy(&wanted), "the projects of the teams aren't read yet");
+    let unread = Cursor { milestones_after: None, ..cursor.clone() };
+    assert!(unread.busy(&wanted), "the milestones of the projects aren't read yet");
     let more: BTreeSet<String> = ["a".to_owned(), "b".to_owned()].into();
     assert!(cursor.busy(&more), "a team just chosen is imported at once");
     cursor.comments_page = Some("p".into());
@@ -403,10 +430,14 @@ fn the_cursor_round_trips_and_a_team_dropped_from_the_scope_stops_being_followed
 /// The pulls an import takes (its pages, and their comments), the cursor at the end.
 fn imported(dir: &Path, hub: &Hub, http: &Http) -> Cursor {
     let mut cursor = Cursor::default();
-    for step in 0..8 {
+    for step in 0..9 {
         cursor = pull(hub, http, cursor, NOW + step, Vec::new()).unwrap();
     }
-    assert!(cursor.import.is_none() && cursor.projects_import.is_none(), "imported: {:?}", asked(dir));
+    assert!(
+        cursor.import.is_none() && cursor.projects_import.is_none() && cursor.milestones_after.is_some(),
+        "imported: {:?}",
+        asked(dir)
+    );
     cursor
 }
 
@@ -547,6 +578,9 @@ fn every_query_stays_under_a_quarter_of_linears_complexity_cap() {
             API,
             &serde_json::json!({"operationName": "IssueRelations", "query": push::RELATIONS, "variables": {"id": "i"}}),
         ),
+        queries::import_milestones(&teams, Some("c"), key),
+        queries::changed_project_milestones(&teams, "2026-09-15T00:00:00Z", Some("c"), key),
+        queries::milestone_ids(&ids, key),
     ];
     for request in asked {
         let body: Value = serde_json::from_str(request.body.as_deref().unwrap()).unwrap();
@@ -589,6 +623,7 @@ fn an_answer_with_errors_is_not_stored_and_does_not_move_the_cursor() {
         open: &Vec::<String>::new,
         stored_project: &|_| true,
         open_projects: &Vec::<String>::new,
+        open_milestones: &|_| Vec::new(),
     };
     let result = run(&Net { http: &http, pacer: &Pacer::new(Duration::ZERO), key: KEY, avatars: None }, &mut env);
     assert!(matches!(&result, Err(Failure::Failed(_))), "{:?}", result.map(|actions| actions.len()));
@@ -694,6 +729,8 @@ fn stored_ticket(id: &str, n: u32) -> PulledTicket {
         blocked_by: Vec::new(),
         previous_keys: Vec::new(),
         project: None,
+        milestone: None,
+        estimate: None,
         created: 1_000,
         updated: 2_000,
         archived: false,
@@ -720,6 +757,8 @@ fn following(at: i64) -> Cursor {
         projects_after: Some(at),
         updates_after: Some(at),
         archive_projects_at: at,
+        milestones_after: Some(at),
+        issue_fields: ISSUE_FIELDS_VERSION,
         ..Cursor::default()
     }
 }
@@ -798,7 +837,9 @@ fn projects_statuses_and_updates_are_read_from_their_answers() {
 
 #[test]
 fn a_cursor_from_before_projects_loads_and_starts_their_import() {
-    let old = serde_json::json!({"teams": [WW], "issues_after": 5, "comments_after": 5, "reference_at": 5});
+    let old = serde_json::json!({
+        "teams": [WW], "issues_after": 5, "comments_after": 5, "reference_at": 5, "issue_fields": 1,
+    });
     let cursor = Cursor::of(Some(&old));
     assert_eq!((cursor.projects_after, cursor.projects_import.clone(), cursor.updates_after), (None, None, None));
     let dir = tempfile::tempdir().unwrap();
@@ -807,4 +848,55 @@ fn a_cursor_from_before_projects_loads_and_starts_their_import() {
         pull(&hub, &linear(dir.path(), ""), Cursor { reference_at: NOW, archive_at: NOW, ..cursor }, NOW, Vec::new())
             .unwrap();
     assert!(next.projects_import.is_some_and(|step| step.after.as_deref() == Some("cursor-p1")));
+}
+
+#[test]
+fn the_teams_scales_and_the_issues_estimate_and_milestone_are_read_from_their_answers() {
+    let workspace = parse(&answer("viewer_and_teams.json", 200), KEY).unwrap();
+    let scale = |key: &str| workspace.teams.iter().find(|team| team.key == key).unwrap().estimates;
+    assert_eq!(scale("WW").kind, ar_tasks::EstimateKind::TShirt);
+    assert!(!scale("OPS").is_used());
+
+    let page = wire::issues(&data("issues_page1.json"));
+    assert_eq!((page.tickets[0].estimate, page.tickets[0].milestone.as_deref()), (Some(2), Some("ms-1")));
+    assert_eq!((page.tickets[1].estimate, page.tickets[1].milestone.clone()), (None, None));
+
+    let found = wire::project_milestones(&data("project_milestones.json"));
+    let names: Vec<_> = found.milestones.iter().map(|milestone| milestone.name.as_str()).collect();
+    assert_eq!(names, ["Document editor", "Review flow"]);
+    assert_eq!(found.milestones[0].project, "proj-1");
+    assert_eq!((found.milestones[0].target.as_deref(), found.milestones[1].sort_order), (Some("2027-01-31"), 1.0));
+    assert!(found.next.is_none() && found.newest.is_some());
+    assert_eq!(wire::milestone_ids(&data("milestone_ids.json")), (vec!["ms-1".to_owned(), "ms-2".to_owned()], false));
+}
+
+#[test]
+fn a_cursor_from_before_milestones_reads_every_milestone_once_and_imports_the_issues_again_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = connected();
+    let http = linear(dir.path(), "");
+    let done = imported(dir.path(), &hub, &http);
+    let issues = |dir: &Path| asked(dir).iter().filter(|op| *op == "Issues").count();
+    let first = issues(dir.path());
+
+    // What was stored before milestones existed: the cursor says its issues were read with fewer fields.
+    let old = Cursor { issue_fields: 0, milestones_after: None, ..done };
+    let mut cursor =
+        pull(&hub, &http, Cursor { reference_at: NOW + 9, archive_at: NOW + 9, ..old }, NOW + 10, Vec::new()).unwrap();
+    assert_eq!(cursor.issue_fields, ISSUE_FIELDS_VERSION);
+    assert!(cursor.import.is_some() && cursor.teams.is_empty(), "every team is imported again, page by page");
+    for step in 11..40 {
+        if cursor.import.is_none() && cursor.teams.contains(WW) && cursor.milestones_after.is_some() {
+            break;
+        }
+        cursor = pull(&hub, &http, cursor, NOW + step, Vec::new()).unwrap();
+    }
+    assert!(cursor.import.is_none() && cursor.teams.contains(WW) && cursor.milestones_after.is_some());
+    assert_eq!(issues(dir.path()) - first, 2, "the import's two pages of issues, once");
+    let reads = |dir: &Path| asked(dir).iter().filter(|op| *op == "ProjectMilestones").count();
+    assert_eq!(reads(dir.path()), 2, "the first import's read, and this one's");
+    // Settled: the next pull asks only for changes.
+    let before = asked(dir.path()).len();
+    pull(&hub, &http, cursor, NOW + 100, Vec::new()).unwrap();
+    assert!(!asked(dir.path())[before..].iter().any(|op| op == "ProjectMilestones" || op == "Projects"));
 }

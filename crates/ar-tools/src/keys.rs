@@ -208,6 +208,9 @@ pub fn resolve(
         if matches!(envelope.request, Request::Notify { .. }) {
             return Err("A notice needs a bot's key: set AGENT_HUB_KEY".into());
         }
+        if matches!(envelope.request, Request::McpCall { .. } | Request::McpTools { .. }) {
+            return Err("Calling an MCP server needs a bot's key: set AGENT_HUB_KEY".into());
+        }
         return Ok(Resolved { request: envelope.request, bot: None });
     };
     let Some(bot) = keys.bot_of(&key) else {
@@ -291,6 +294,14 @@ mod tests {
                 task(claimed),
                 Request::Workspace { thread: claimed.into() },
                 Request::Notify { thread: claimed.into(), text: "hi".into(), from: None },
+                Request::McpCall {
+                    thread: claimed.into(),
+                    server: "s".into(),
+                    tool: "t".into(),
+                    arguments: serde_json::json!({}),
+                    from: None,
+                },
+                Request::McpTools { thread: claimed.into() },
                 Request::Plan { thread: claimed.into(), steps: Vec::new() },
                 Request::Reveal { thread: claimed.into(), path: "a".into(), line: None },
             ] {
@@ -382,6 +393,18 @@ mod tests {
         assert_eq!((resolved.bot, resolved.request), (None, task("t1")));
         let notify = Request::Notify { thread: "t1".into(), text: "hi".into(), from: None };
         assert!(resolve(&keys, Envelope { key: None, request: notify }, thread_of).is_err());
+        // Nor can an MCP server be called without a bot to say whether it may.
+        let call = Request::McpCall {
+            thread: "t1".into(),
+            server: "s".into(),
+            tool: "t".into(),
+            arguments: serde_json::json!({}),
+            from: None,
+        };
+        for request in [call, Request::McpTools { thread: "t1".into() }] {
+            let err = resolve(&keys, Envelope { key: None, request }, thread_of).unwrap_err();
+            assert!(err.contains("AGENT_HUB_KEY"));
+        }
     }
 
     #[test]

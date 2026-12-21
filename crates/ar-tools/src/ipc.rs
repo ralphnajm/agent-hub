@@ -44,6 +44,11 @@ pub enum Request {
     Activate { repo: Option<PathBuf> },
     /// A script's note to its bot (`agent-hub notify`), from the script `from` if it says which.
     Notify { thread: String, text: String, from: Option<String> },
+    /// A call of the tool `tool` of the user's MCP server `server` (`agent-hub call <server>.<tool>`)
+    /// by a bot's script (`from` names it), which the app makes if the bot's settings allow it.
+    McpCall { thread: String, server: String, tool: String, arguments: serde_json::Value, from: Option<String> },
+    /// The tools of the MCP servers the bot's scripts may call (`agent-hub call --list`).
+    McpTools { thread: String },
 }
 
 impl Request {
@@ -54,7 +59,9 @@ impl Request {
             | Self::Reveal { thread, .. }
             | Self::Plan { thread, .. }
             | Self::Task { thread, .. }
-            | Self::Notify { thread, .. } => Some(thread),
+            | Self::Notify { thread, .. }
+            | Self::McpCall { thread, .. }
+            | Self::McpTools { thread } => Some(thread),
             Self::McpToken { .. } | Self::Activate { .. } => None,
         }
     }
@@ -66,7 +73,9 @@ impl Request {
         | Self::Reveal { thread, .. }
         | Self::Plan { thread, .. }
         | Self::Task { thread, .. }
-        | Self::Notify { thread, .. } = &mut self
+        | Self::Notify { thread, .. }
+        | Self::McpCall { thread, .. }
+        | Self::McpTools { thread } = &mut self
         {
             *thread = to;
         }
@@ -104,7 +113,24 @@ pub enum Response {
     Error {
         message: String,
     },
+    /// The app won't do it: the key isn't valid, the bot is paused or over its limit, or what it
+    /// asks isn't allowed to it. (Unlike `Error`, which is a failure of what was asked.)
+    Refused {
+        message: String,
+    },
 }
+
+/// The app refused a request (see [`Response::Refused`]): `agent-hub` exits with a code of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused(pub String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
 
 /// Where this app process listens: a socket in the runtime folder, or on
 /// Windows a named pipe.
@@ -271,7 +297,8 @@ mod tests {
                     Request::Reveal { .. } | Request::Plan { .. } | Request::Activate { .. } => Response::Done,
                     Request::Notify { text, .. } => Response::Text { text: format!("{text} {}", key.is_some()) },
                     Request::McpToken { server, .. } => Response::Token { token: Token(server) },
-                    Request::Task { tool, .. } => Response::Text { text: tool },
+                    Request::Task { tool, .. } | Request::McpCall { tool, .. } => Response::Text { text: tool },
+                    Request::McpTools { .. } => Response::Refused { message: "no".into() },
                 };
                 answer.send_blocking(response).unwrap();
             }

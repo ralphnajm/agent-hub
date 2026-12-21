@@ -3,7 +3,11 @@
 //!
 //! - `agent-hub call <tool> ['<json>']` runs one of the bot's tools and prints its answer
 //!   (`--json`: the raw result), exiting non-zero when the tool fails.
-//! - `agent-hub call --list` prints the tools and their input schemas.
+//! - `agent-hub call <server>.<tool> ['<json>']` calls a tool of one of the user's MCP servers,
+//!   which the app makes (it holds the connections and the sign-ins) if the bot's `mcp_allow`
+//!   setting allows it (see [`crate::bot_settings`]).
+//! - `agent-hub call --list` prints the tools and their input schemas, and the external tools the
+//!   bot may call.
 //! - `agent-hub notify '<text>'` lands in the bot's next batch of notices, marked as from the
 //!   script (`AGENT_HUB_RUN`'s name, or "a script").
 //!
@@ -20,18 +24,26 @@ use crate::keys::{KEY_VARIABLE, Key, RUN_VARIABLE, SOCKET_VARIABLE};
 use crate::mcp::{self, AppHost, Host};
 use crate::tasks::ToolRole;
 
-/// The tool failed, or the app couldn't be reached or refused the key.
+/// The tool failed, or the server or the app couldn't be reached.
 pub const FAILED: u8 = 1;
 /// The command was used wrongly, or its environment is missing.
 pub const USAGE: u8 = 2;
+/// The app refused: the call isn't on the bot's allowlist, the bot is paused or over its limit, or
+/// the key isn't valid.
+pub const REFUSED: u8 = 3;
 
 const HELP: &str = "\
 Usage:
   agent-hub call <tool> ['<json arguments>'] [--json]   run one of your tools
-  agent-hub call --list                                 list the tools and their schemas
+  agent-hub call <server>.<tool> ['<json>'] [--json]    call a tool of one of the user's MCP servers,
+                                                        if your mcp_allow setting allows it
+  agent-hub call --list                                 list the tools and their schemas, and the
+                                                        MCP tools you may call
   agent-hub notify '<text>'                             leave a note for your next batch of notices
 
-Needs AGENT_HUB_KEY and AGENT_HUB_APP_SOCKET, which Agent Hub gives your sessions and scripts.";
+Needs AGENT_HUB_KEY and AGENT_HUB_APP_SOCKET, which Agent Hub gives your sessions and scripts.
+Exit codes: 0 done; 1 failed (the tool, the server or the app); 2 used wrongly; 3 refused (not
+allowed for your scripts, your bot is paused or over its limit, or the key isn't valid).";
 
 /// Runs `agent-hub call` or `agent-hub notify` (`args` are what follows the program's name) against
 /// the app the environment names; the exit code.
@@ -73,15 +85,23 @@ pub fn run_with<H: Host>(
             _ => words.push(arg.clone()),
         }
     }
+    let non_empty = |name: &str| env(name).filter(|value| !value.trim().is_empty());
     if command == "call" && list {
         for tool in mcp::definitions(ToolRole::Bot).as_array().into_iter().flatten() {
             say(out, tool["name"].as_str().unwrap_or_default());
             say(out, &format!("  {}", tool["description"].as_str().unwrap_or_default()));
             say(out, &format!("  input: {}", tool["inputSchema"]));
         }
+        // The app says which external tools the bot may call, if it can be asked.
+        if let (Some(key), Some(socket)) = (non_empty(KEY_VARIABLE), non_empty(SOCKET_VARIABLE)) {
+            let host = host(Some(PathBuf::from(socket)), Some(Key::new(key)));
+            match host.mcp_tools() {
+                Ok(listed) => list_external(&listed, out),
+                Err(problem) => say(err, &format!("agent-hub: the external tools couldn't be listed: {problem:#}")),
+            }
+        }
         return 0;
     }
-    let non_empty = |name: &str| env(name).filter(|value| !value.trim().is_empty());
     let (Some(key), Some(socket)) = (non_empty(KEY_VARIABLE), non_empty(SOCKET_VARIABLE)) else {
         say(
             err,
@@ -116,12 +136,31 @@ pub fn run_with<H: Host>(
                     return USAGE;
                 }
             };
+            if let Some((server, name)) = tool.split_once('.') {
+                if server == mcp::SERVER_NAME {
+                    say(
+                        err,
+                        &format!("agent-hub: {name} is one of your own tools: call it as `agent-hub call {name}`"),
+                    );
+                    return USAGE;
+                }
+                return call_external(
+                    &host,
+                    server,
+                    name,
+                    arguments,
+                    non_empty(RUN_VARIABLE).as_deref(),
+                    json,
+                    out,
+                    err,
+                );
+            }
             let workspace = std::env::current_dir().unwrap_or_default();
             let outcome = mcp::call(host, workspace, ToolRole::Bot, tool, &arguments);
             let shown = if json { outcome.raw.to_string() } else { outcome.text };
             if outcome.is_error {
                 say(err, &shown);
-                return FAILED;
+                return if outcome.refused { REFUSED } else { FAILED };
             }
             say(out, &shown);
             0
@@ -139,13 +178,76 @@ pub fn run_with<H: Host>(
                 }
                 Err(problem) => {
                     say(err, &format!("agent-hub: {problem:#}"));
-                    FAILED
+                    exit_for(&problem)
                 }
             }
         }
         _ => {
             say(err, HELP);
             USAGE
+        }
+    }
+}
+
+/// The exit code for an error: refused, or failed.
+fn exit_for(problem: &anyhow::Error) -> u8 {
+    if problem.downcast_ref::<crate::ipc::Refused>().is_some() { REFUSED } else { FAILED }
+}
+
+/// Calls `tool` of the MCP server `server` through the app, as the bot.
+#[allow(clippy::too_many_arguments)]
+fn call_external(
+    host: &impl Host,
+    server: &str,
+    tool: &str,
+    arguments: Value,
+    run: Option<&str>,
+    json: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    match host.mcp_call(server, tool, arguments, run) {
+        Ok(raw) => {
+            let text = raw["content"].as_array().map_or_default(|parts| {
+                parts.iter().filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n")
+            });
+            let shown = if json { raw.to_string() } else { text };
+            if raw["isError"].as_bool().unwrap_or(false) {
+                let _ = writeln!(err, "{}", shown.trim_end());
+                return FAILED;
+            }
+            let _ = writeln!(out, "{}", shown.trim_end());
+            0
+        }
+        Err(problem) => {
+            let _ = writeln!(err, "agent-hub: {problem:#}");
+            exit_for(&problem)
+        }
+    }
+}
+
+/// Prints the external tools the app says the bot may call (`{"servers": [...]}`).
+fn list_external(listed: &Value, out: &mut dyn Write) {
+    let servers = listed["servers"].as_array().map_or(&[][..], Vec::as_slice);
+    if servers.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nExternal tools: none allowed for this bot's scripts. Add a server with bot_settings_set (mcp_allow)."
+        );
+        return;
+    }
+    let _ = writeln!(out, "\nExternal tools you may call (agent-hub call <server>.<tool> '<json>'):");
+    for server in servers {
+        let name = server["server"].as_str().unwrap_or_default();
+        if let Some(reason) = server["unavailable"].as_str() {
+            let _ = writeln!(out, "{name}: unavailable: {reason}");
+            continue;
+        }
+        for tool in server["tools"].as_array().into_iter().flatten() {
+            let _ = writeln!(out, "{name}.{}", tool["name"].as_str().unwrap_or_default());
+            let described = tool["description"].as_str().unwrap_or_default().lines().next().unwrap_or_default();
+            let _ = writeln!(out, "  {described}");
+            let _ = writeln!(out, "  input: {}", tool["input_schema"]);
         }
     }
 }
@@ -157,6 +259,7 @@ mod tests {
 
     use anyhow::Result;
     use ar_agents::PlanStep;
+    use serde_json::json;
 
     use super::*;
 
@@ -167,6 +270,8 @@ mod tests {
     struct Fake {
         notes: Notes,
         key: Option<Key>,
+        /// 0: `--list` finds no external tools allowed.
+        allowed: std::cell::Cell<u8>,
     }
 
     impl Host for Fake {
@@ -183,10 +288,33 @@ mod tests {
             if tool == "task_get" {
                 anyhow::bail!("There's no such task");
             }
+            if tool == "task_list" && arguments["status"] == "paused" {
+                return Err(crate::ipc::Refused("Your bot is paused".into()).into());
+            }
             Ok(format!("{tool} {arguments}"))
         }
         fn usage(&self) -> Vec<ar_agents::usage::UsageStatus> {
             Vec::new()
+        }
+        fn mcp_call(&self, server: &str, tool: &str, arguments: Value, from: Option<&str>) -> Result<Value> {
+            assert!(self.key.is_some());
+            match (server, tool) {
+                ("notes", "add_note") => Ok(json!({
+                    "content": [{"type": "text", "text": format!("Noted {arguments} from {}", from.unwrap_or("-"))}]
+                })),
+                ("notes", "fail") => Ok(json!({"content": [{"type": "text", "text": "No room"}], "isError": true})),
+                ("gone", _) => anyhow::bail!("The MCP server gone isn't available: Couldn't start it"),
+                _ => Err(crate::ipc::Refused(format!("{server}.{tool} isn't allowed for this bot's scripts")).into()),
+            }
+        }
+        fn mcp_tools(&self) -> Result<Value> {
+            if self.allowed.get() == 0 {
+                return Ok(json!({"servers": []}));
+            }
+            Ok(json!({"servers": [
+                {"server": "notes", "tools": [{"name": "add_note", "description": "Adds a note.\nMore.", "input_schema": {"type": "object"}}]},
+                {"server": "gone", "unavailable": "Couldn't start it"},
+            ]}))
         }
         fn notify(&self, text: &str, from: Option<&str>) -> Result<String> {
             assert!(self.key.is_some());
@@ -204,7 +332,7 @@ mod tests {
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let notes = notes.clone();
-        let code = run_with(&args, &env, move |_, key| Fake { notes, key }, &mut out, &mut err);
+        let code = run_with(&args, &env, move |_, key| Fake { notes, key, allowed: 1.into() }, &mut out, &mut err);
         (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
     }
 
@@ -257,7 +385,8 @@ mod tests {
         // Without the environment, there's no one to call as.
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let args = ["call".to_owned(), "task_list".to_owned()];
-        let code = run_with(&args, &|_| None, |_, key| Fake { key, ..Fake::default() }, &mut out, &mut err);
+        let code =
+            run_with(&args, &|_| None, |_, key| Fake { key, allowed: 1.into(), ..Fake::default() }, &mut out, &mut err);
         assert_eq!(code, USAGE);
         assert!(String::from_utf8(err).unwrap().contains(KEY_VARIABLE));
     }
@@ -266,7 +395,8 @@ mod tests {
     fn list_shows_the_tools_with_their_schemas_without_the_app() {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let args = ["call".to_owned(), "--list".to_owned()];
-        let code = run_with(&args, &|_| None, |_, key| Fake { key, ..Fake::default() }, &mut out, &mut err);
+        let code =
+            run_with(&args, &|_| None, |_, key| Fake { key, allowed: 1.into(), ..Fake::default() }, &mut out, &mut err);
         let out = String::from_utf8(out).unwrap();
         assert_eq!(code, 0);
         assert!(out.contains("task_list\n") && out.contains("input: {\"") && out.contains("workspace_info"), "{out}");
@@ -282,5 +412,56 @@ mod tests {
             *notes.borrow(),
             [("disk is full".to_owned(), Some("scripts/disk.sh".to_owned())), ("hi".to_owned(), None)]
         );
+    }
+
+    #[test]
+    fn a_server_dot_tool_calls_the_users_mcp_server_as_the_bot() {
+        let notes = Rc::default();
+        let (code, out, err) =
+            exec(&["call", "notes.add_note", r#"{"text":"x"}"#], &[("AGENT_HUB_RUN", "scripts/a.sh")], &notes);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(out, "Noted {\"text\":\"x\"} from scripts/a.sh\n");
+        let (_, raw, _) = exec(&["call", "--json", "notes.add_note"], &[], &notes);
+        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()["content"][0]["type"], "text");
+        // A tool that fails exits 1 with its message on stderr.
+        let (code, out, err) = exec(&["call", "notes.fail"], &[], &notes);
+        assert_eq!((code, out.as_str(), err.as_str()), (FAILED, "", "No room\n"));
+        // A server that can't be reached exits 1 too, saying why.
+        let (code, out, err) = exec(&["call", "gone.anything"], &[], &notes);
+        assert_eq!((code, out.as_str()), (FAILED, ""));
+        assert!(err.contains("isn't available"), "{err}");
+        // What the app refuses exits 3, whichever the key.
+        let (code, out, err) = exec(&["call", "notes.delete_all"], &[], &notes);
+        assert_eq!((code, out.as_str()), (REFUSED, ""));
+        assert!(err.contains("isn't allowed") && !err.contains("secret-key"), "{err}");
+        // Our own tools aren't reached through the server syntax.
+        // A refusal of one of the bot's own tools is 3 as well.
+        let (code, _, err) = exec(&["call", "task_list", r#"{"status":"paused"}"#], &[], &notes);
+        assert_eq!((code, err.as_str()), (REFUSED, "Your bot is paused\n"));
+        let (code, _, err) = exec(&["call", "agent-hub.task_list"], &[], &notes);
+        assert_eq!(code, USAGE);
+        assert!(err.contains("agent-hub call task_list"), "{err}");
+    }
+
+    #[test]
+    fn list_adds_the_external_tools_the_bot_may_call() {
+        let list = |allowed: u8| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let args = ["call".to_owned(), "--list".to_owned()];
+            let env = |name: &str| Some(name.to_owned());
+            let host = move |_, key| Fake { key, allowed: allowed.into(), ..Fake::default() };
+            let code = run_with(&args, &env, host, &mut out, &mut err);
+            (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+        };
+        let (code, out, err) = list(1);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert!(
+            out.contains("workspace_info")
+                && out.contains("\nnotes.add_note\n  Adds a note.\n  input: {\"type\":\"object\"}"),
+            "{out}"
+        );
+        assert!(out.contains("gone: unavailable: Couldn't start it"), "{out}");
+        let (_, out, _) = list(0);
+        assert!(out.contains("External tools: none allowed") && out.contains("bot_settings_set (mcp_allow)"), "{out}");
     }
 }

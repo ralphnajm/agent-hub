@@ -90,7 +90,7 @@ pub fn serve(argument: &str, version: &str) -> Result<()> {
 
 type Lookup = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 /// Where a server's token is asked for, by the server's name and the value it refused.
-type Asker = Arc<dyn Fn(&str, Option<&str>) -> Option<String> + Send + Sync>;
+pub type Asker = Arc<dyn Fn(&str, Option<&str>) -> Option<String> + Send + Sync>;
 
 /// Asks the app on `socket` for the tokens of the user's sign-ins (it refreshes them).
 fn app_tokens(socket: std::path::PathBuf) -> Asker {
@@ -103,6 +103,91 @@ fn app_tokens(socket: std::path::PathBuf) -> Asker {
             _ => None,
         }
     })
+}
+
+/// A tool of a server in a [`Pool`], as the server describes it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolInfo {
+    pub name: String,
+    pub description: String,
+    /// Its input schema (JSON).
+    pub schema: Value,
+}
+
+/// The user's MCP servers held open for calls: what the gateway process uses for a session, and the
+/// app for the scripts of its bots. A server starts (or is reached) at its first call and stays up,
+/// one call at a time, until [`Pool::close_idle`] or [`Pool::close`]; a broken link is made again at
+/// the next call, and one that can't be made is said so ("The MCP server X isn't available: …").
+pub struct Pool {
+    gateway: Gateway,
+}
+
+impl Pool {
+    /// A pool of `servers`, as version `version` of the app, with `lookup` giving the values of the
+    /// variables their transports name, and `asker` replacing a token a server refuses.
+    pub fn new(
+        servers: Vec<Planned>,
+        version: &str,
+        lookup: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+        asker: Option<Asker>,
+    ) -> Self {
+        let mut gateway = Gateway::new(servers, version, lookup);
+        gateway.asker = asker;
+        Self { gateway }
+    }
+
+    /// The names of the servers, in the order they were given.
+    pub fn names(&self) -> Vec<String> {
+        self.gateway.backends.iter().map(|backend| backend.server.name.clone()).collect()
+    }
+
+    /// Calls `tool` of `server` with `arguments`: the server's own result (its `content`, and
+    /// `isError` if the tool failed).
+    ///
+    /// # Errors
+    /// Why there's no answer: no such server, or it isn't available.
+    pub fn call(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value, String> {
+        let Some(backend) = self.gateway.backend(server) else { return Err(self.gateway.unknown(server)) };
+        backend.call(tool, arguments, &self.gateway)
+    }
+
+    /// The tools `server` has, starting it if it isn't up.
+    ///
+    /// # Errors
+    /// No such server, or it isn't available.
+    pub fn tools(&self, server: &str) -> Result<Vec<ToolInfo>, String> {
+        let Some(backend) = self.gateway.backend(server) else { return Err(self.gateway.unknown(server)) };
+        // A listing that failed a while ago is tried again now: someone is asking.
+        let mut link = locked(&backend.link);
+        *locked(&backend.used) = Instant::now();
+        backend.connect(&mut link, &self.gateway);
+        drop(link);
+        match locked(&backend.listing).clone() {
+            Listing::Known { tools, .. } => Ok(tools
+                .into_iter()
+                .map(|tool| ToolInfo { name: tool.name, description: tool.description, schema: tool.schema })
+                .collect()),
+            Listing::Failed { reason, .. } => Err(format!("The MCP server {server} isn't available: {reason}")),
+            Listing::Unknown => Err(format!("The MCP server {server} isn't available: It didn't start.")),
+        }
+    }
+
+    /// Stops the servers that haven't been used for `idle` and aren't in the middle of a call.
+    pub fn close_idle(&self, idle: Duration) {
+        for backend in &self.gateway.backends {
+            if locked(&backend.used).elapsed() >= idle
+                && let Ok(mut link) = backend.link.try_lock()
+                && link.take().is_some()
+            {
+                *locked(&backend.listing) = Listing::Unknown;
+            }
+        }
+    }
+
+    /// Stops the servers that aren't in the middle of a call.
+    pub fn close(&self) {
+        self.gateway.close();
+    }
 }
 
 struct Gateway {
@@ -119,6 +204,8 @@ struct Backend {
     server: Planned,
     /// The link to it, once it's needed; held for the length of a call.
     link: Mutex<Option<Client>>,
+    /// When the link was last used (to close one left idle, see [`Pool::close_idle`]).
+    used: Mutex<Instant>,
     /// What it has, as last heard: read without waiting on a call.
     listing: Mutex<Listing>,
 }
@@ -217,6 +304,7 @@ impl Backend {
     /// Calls `tool` with `arguments`: the server's answer, or why there's none.
     fn call(&self, tool: &str, arguments: &Value, gateway: &Gateway) -> Result<Value, String> {
         let mut link = locked(&self.link);
+        *locked(&self.used) = Instant::now();
         self.connect(&mut link, gateway);
         let Some(client) = link.as_mut() else {
             let reason = match &*locked(&self.listing) {
@@ -225,7 +313,9 @@ impl Backend {
             };
             return Err(format!("The MCP server {} isn't available: {reason}", self.server.name));
         };
-        match client.call(tool, arguments, CALL) {
+        let answered = client.call(tool, arguments, CALL);
+        *locked(&self.used) = Instant::now();
+        match answered {
             Ok(answer) => Ok(answer),
             Err(Failure::Answer(message)) => Err(message),
             Err(failure @ (Failure::Link(_) | Failure::Unauthorized { .. })) => {
@@ -246,7 +336,12 @@ impl Gateway {
     ) -> Self {
         let backends = servers
             .into_iter()
-            .map(|server| Backend { server, link: Mutex::new(None), listing: Mutex::new(Listing::Unknown) })
+            .map(|server| Backend {
+                server,
+                link: Mutex::new(None),
+                used: Mutex::new(Instant::now()),
+                listing: Mutex::new(Listing::Unknown),
+            })
             .collect();
         Self { backends, version: version.to_owned(), lookup: Box::new(lookup), asker: None }
     }
@@ -835,5 +930,34 @@ read -r gone
         let call = ask(&gateway, "tools/call", &json!({"name": GATEWAY_CALL, "arguments": arguments}));
         assert_eq!(call["isError"], true);
         assert!(call["content"][0]["text"].as_str().unwrap().contains("isn't available"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pool_calls_a_server_lists_its_tools_and_closes_it_when_idle() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = Pool::new(
+            vec![script(dir.path()), remote("down")],
+            "1.2.3",
+            |name| (name == "AGENT_HUB_GATEWAY_SECRET_0").then(|| "t0p".to_owned()),
+            None,
+        );
+        assert_eq!(pool.names(), ["notes", "down"]);
+        let said = pool.call("notes", "add_note", &json!({"text": "hi"})).unwrap();
+        assert!(said["content"][0]["text"].as_str().unwrap().starts_with("token=t0p"), "{said}");
+        let tools = pool.tools("notes").unwrap();
+        assert_eq!(tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), ["add_note", "list_notes"]);
+        assert_eq!(tools[0].description, "Adds a note.");
+        assert_eq!(tools[0].schema["properties"]["text"]["type"], "string");
+        // Not idle yet: the link stays. Idle: it's closed, and the next use starts it again.
+        pool.close_idle(Duration::from_mins(10));
+        assert!(locked(&pool.gateway.backends[0].link).is_some());
+        pool.close_idle(Duration::ZERO);
+        assert!(locked(&pool.gateway.backends[0].link).is_none());
+        // A server that isn't there, and one that's down, say so.
+        assert!(pool.call("calendar", "list", &json!({})).unwrap_err().contains("no MCP server named calendar"));
+        assert!(pool.call("down", "x", &json!({})).unwrap_err().contains("The MCP server down isn't available"));
+        assert!(pool.tools("down").unwrap_err().contains("isn't available"));
+        pool.close();
     }
 }

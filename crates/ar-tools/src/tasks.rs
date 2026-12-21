@@ -170,6 +170,8 @@ const BOT_TOOLS: &[&str] = &[
     "automation_update",
     "automation_pause",
     "automation_delete",
+    "bot_settings_get",
+    "bot_settings_set",
     "thread_list",
     "thread_read",
     "thread_send",
@@ -2527,6 +2529,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     if role == ToolRole::Bot {
         tools.extend(crate::threads::side_definitions());
         tools.extend(automation_definitions());
+        tools.extend(crate::bot_settings::definitions());
     }
     tools
 }

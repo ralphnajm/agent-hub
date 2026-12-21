@@ -111,6 +111,11 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "task_resume" => shown("Resumed a task's work", None),
         "task_start" => shown("Started a task", None),
         "automation_create" => shown("Made an automation", None),
+        "bot_settings_get" => shown("Read its own settings", None),
+        "bot_settings_set" if input.get("id").and_then(Value::as_str) == Some("mcp_allow") => {
+            shown("Changed its MCP allowlist", None)
+        }
+        "bot_settings_set" => shown("Changed its own settings", None),
         "automation_list" => shown("Listed the automations", None),
         "automation_update" => shown("Changed an automation", None),
         "automation_pause" => shown("Paused or resumed an automation", None),
@@ -252,6 +257,16 @@ pub trait Host {
     fn notify(&self, _text: &str, _from: Option<&str>) -> Result<String> {
         bail!("Only a bot's scripts can send notices")
     }
+    /// A bot's script's call of `tool` of the user's MCP server `server` (`agent-hub call
+    /// <server>.<tool>`), from the script `from`: the tool's own result (its `content`, and
+    /// `isError` if it failed). An error says why there's none; an [`ipc::Refused`] if the app won't.
+    fn mcp_call(&self, _server: &str, _tool: &str, _arguments: Value, _from: Option<&str>) -> Result<Value> {
+        bail!("Only a bot's scripts can call MCP servers")
+    }
+    /// The tools of the MCP servers the bot's scripts may call, as the app lists them (JSON).
+    fn mcp_tools(&self) -> Result<Value> {
+        bail!("Only a bot's scripts can call MCP servers")
+    }
 }
 
 /// The running app, over its socket.
@@ -291,6 +306,23 @@ impl Host for AppHost {
         self.ask(&request).map(Option::unwrap_or_default)
     }
 
+    fn mcp_call(&self, server: &str, tool: &str, arguments: Value, from: Option<&str>) -> Result<Value> {
+        let request = Request::McpCall {
+            thread: self.thread.clone(),
+            server: server.to_owned(),
+            tool: tool.to_owned(),
+            arguments,
+            from: from.map(str::to_owned),
+        };
+        let text = self.ask(&request)?.unwrap_or_default();
+        serde_json::from_str(&text).context("Agent Hub's answer wasn't a tool result")
+    }
+
+    fn mcp_tools(&self) -> Result<Value> {
+        let text = self.ask(&Request::McpTools { thread: self.thread.clone() })?.unwrap_or_default();
+        serde_json::from_str(&text).context("Agent Hub's answer wasn't a list of tools")
+    }
+
     /// Read from the data layer, so it answers at once and without the app too.
     fn usage(&self) -> Vec<ar_agents::usage::UsageStatus> {
         let path = ar_store::settings::hub_file();
@@ -315,6 +347,7 @@ impl AppHost {
             Response::Done | Response::Workspace { .. } | Response::Token { .. } | Response::NeedsSignIn => Ok(None),
             Response::Text { text } => Ok(Some(text)),
             Response::Error { message } => bail!(message),
+            Response::Refused { message } => Err(ipc::Refused(message).into()),
         }
     }
 }
@@ -399,17 +432,19 @@ pub struct Outcome {
     pub is_error: bool,
     /// The raw result, as the tool server answers a `tools/call`.
     pub raw: Value,
+    /// The app refused the call (see [`ipc::Refused`]), as opposed to the tool failing.
+    pub refused: bool,
 }
 
 /// Calls `tool` with `arguments` as a session of `role` would, working in `workspace`
 /// (`agent-hub call` runs this with the bot's key on `host`).
 pub fn call(host: impl Host, workspace: PathBuf, role: ToolRole, tool: &str, arguments: &Value) -> Outcome {
     let server = Server { workspace, role, host, version: String::new() };
-    let raw = server.call_tool(&json!({ "name": tool, "arguments": arguments }));
+    let (raw, refused) = server.run_tool(&json!({ "name": tool, "arguments": arguments }));
     let text = raw["content"]
         .as_array()
         .map_or_default(|parts| parts.iter().filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n"));
-    Outcome { text, is_error: raw["isError"].as_bool().unwrap_or(false), raw }
+    Outcome { text, is_error: raw["isError"].as_bool().unwrap_or(false), raw, refused }
 }
 
 struct Server<H> {
@@ -445,6 +480,11 @@ impl<H: Host> Server<H> {
     }
 
     fn call_tool(&self, params: &Value) -> Value {
+        self.run_tool(params).0
+    }
+
+    /// Runs a `tools/call`: its result, and whether the app refused it.
+    fn run_tool(&self, params: &Value) -> (Value, bool) {
         let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
         let text = |key: &str| arguments.get(key).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
         let info = WorkspaceInfo::of(&self.folder());
@@ -481,8 +521,11 @@ impl<H: Host> Server<H> {
             other => Err(anyhow!("Unknown tool {}", other.unwrap_or("(none)"))),
         };
         match outcome {
-            Ok(text) => json!({ "content": [text_content(&text)] }),
-            Err(err) => json!({ "content": [text_content(&format!("{err:#}"))], "isError": true }),
+            Ok(text) => (json!({ "content": [text_content(&text)] }), false),
+            Err(err) => (
+                json!({ "content": [text_content(&format!("{err:#}"))], "isError": true }),
+                err.downcast_ref::<ipc::Refused>().is_some(),
+            ),
         }
     }
 

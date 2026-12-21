@@ -666,7 +666,7 @@ impl WorkspaceView {
                 let request = match settled {
                     Ok(request) => request,
                     Err(message) => {
-                        let _ = answer.send(ipc::Response::Error { message }).await;
+                        let _ = answer.send(ipc::Response::Refused { message }).await;
                         continue;
                     }
                 };
@@ -757,6 +757,13 @@ impl WorkspaceView {
                 Err(message) => ipc::Response::Error { message },
             });
         }
+        match request {
+            ipc::Request::McpCall { thread, server, tool, arguments, from } => {
+                return self.mcp_call(&thread, (server, tool, arguments), from.as_deref(), answer, cx);
+            }
+            ipc::Request::McpTools { thread } => return self.mcp_tools(&thread, answer, cx),
+            _ => {}
+        }
         Some(match request {
             ipc::Request::Workspace { thread } => match self.runners.get(&thread) {
                 Some(runner) => {
@@ -797,9 +804,11 @@ impl WorkspaceView {
                 self.queue_bot_notice(&bot, notice, cx);
                 ipc::Response::Text { text: "Noted: your bot hears it with its next notices.".into() }
             }
-            ipc::Request::Activate { .. } | ipc::Request::Task { .. } | ipc::Request::McpToken { .. } => {
-                ipc::Response::Done
-            }
+            ipc::Request::Activate { .. }
+            | ipc::Request::Task { .. }
+            | ipc::Request::McpToken { .. }
+            | ipc::Request::McpCall { .. }
+            | ipc::Request::McpTools { .. } => ipc::Response::Done,
         })
     }
 

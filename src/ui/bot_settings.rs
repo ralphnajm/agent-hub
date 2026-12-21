@@ -46,8 +46,11 @@ pub struct BotSettings {
     memory: Option<MemoryEditor>,
     /// The model of the bot's side threads; empty for its agent's default for a ticket.
     side_model: Entity<InputState>,
+    /// An entry being typed for the MCP allowlist.
+    mcp_entry: Entity<InputState>,
     _name_events: Subscription,
     _side_model_events: Subscription,
+    _mcp_entry_events: Subscription,
 }
 
 /// A memory file open in the editor, with the text it had when opened.
@@ -91,13 +94,21 @@ impl WorkspaceView {
                 this.save_side_model(cx);
             }
         });
+        let mcp_entry = cx.new(|cx| InputState::new(window, cx).placeholder("server or server.tool"));
+        let mcp_events = cx.subscribe_in(&mcp_entry, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.add_mcp_entry(window, cx);
+            }
+        });
         self.bot_settings = Some(BotSettings {
             bot: bot.id.clone(),
             name,
             memory: None,
             side_model,
+            mcp_entry,
             _name_events: events,
             _side_model_events: side_events,
+            _mcp_entry_events: mcp_events,
         });
         self.open_memory_file(MEMORY_INDEX, window, cx);
         self.repo_settings = None;
@@ -136,6 +147,98 @@ impl WorkspaceView {
         }
         bot.side_model = model;
         self.save_bot_setting(&bot, cx);
+    }
+
+    /// Adds what's typed to the open bot's MCP allowlist (the operator's own change: no notice).
+    fn add_mcp_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = &self.bot_settings else { return };
+        let entry = settings.mcp_entry.read(cx).value().trim().to_owned();
+        let Some(bot) = self.bots.iter().find(|bot| bot.id == settings.bot).cloned() else { return };
+        if entry.is_empty() {
+            return;
+        }
+        if let Err(problem) = ar_store::bots::check_mcp_entry(&entry) {
+            toast(Notification::error(problem), cx);
+            return;
+        }
+        if !bot.mcp_allow.contains(&entry) {
+            let mut list = bot.mcp_allow.clone();
+            list.push(entry);
+            if let Err(problem) = self.set_mcp_allow(&bot, list, cx) {
+                toast(Notification::error(problem), cx);
+                return;
+            }
+        }
+        if let Some(settings) = &self.bot_settings {
+            settings.mcp_entry.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+    }
+
+    fn remove_mcp_entry(&mut self, bot: &str, entry: &str, cx: &mut Context<Self>) {
+        let Some(bot) = self.bots.iter().find(|found| found.id == bot).cloned() else { return };
+        let list: Vec<String> = bot.mcp_allow.iter().filter(|known| *known != entry).cloned().collect();
+        if let Err(problem) = self.set_mcp_allow(&bot, list, cx) {
+            toast(Notification::error(problem), cx);
+        }
+    }
+
+    /// The MCP servers and tools the bot's scripts may call, each removable, and a field to add one.
+    fn render_mcp_allow(bot: &Bot, settings: &BotSettings, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let rows: Vec<AnyElement> = bot
+            .mcp_allow
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let (id, removed) = (bot.id.clone(), entry.clone());
+                h_flex()
+                    .px_3()
+                    .gap_2()
+                    .rounded_md()
+                    .hover(|style| style.bg(theme.sidebar_accent))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(SharedString::from(entry.clone())),
+                    )
+                    .child(
+                        Button::new(("remove-mcp-entry", index))
+                            .icon(icon(IconName::X, IconSize::Sm))
+                            .ghost()
+                            .small()
+                            .tooltip("Remove")
+                            .on_click(cx.listener(move |this, _, _, cx| this.remove_mcp_entry(&id, &removed, cx))),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .gap_1()
+            .child(
+                div()
+                    .px_3()
+                    .text(Text::Xs, cx)
+                    .text_color(theme.muted_foreground)
+                    .child("What its scripts may call with agent-hub call"),
+            )
+            .when(rows.is_empty(), |this| {
+                this.child(div().px_3().py_1().text_color(theme.muted_foreground).child("None"))
+            })
+            .children(rows)
+            .child(
+                h_flex().gap_2().child(div().flex_1().min_w_0().child(Input::new(&settings.mcp_entry))).child(
+                    Button::new("add-mcp-entry")
+                        .icon(icon(IconName::Plus, IconSize::Sm))
+                        .label("Add")
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(|this, _, window, cx| this.add_mcp_entry(window, cx))),
+                ),
+            )
+            .into_any_element()
     }
 
     fn save_bot_setting(&mut self, bot: &Bot, cx: &mut Context<Self>) {
@@ -518,6 +621,8 @@ impl WorkspaceView {
                     .child(self.render_bot_automations(&bot, cx))
                     .child(section("Side threads"))
                     .child(Self::render_side_settings(&bot, settings, cx))
+                    .child(section("MCP servers for scripts"))
+                    .child(Self::render_mcp_allow(&bot, settings, cx))
                     .child(section("Memory"))
                     .child(self.render_bot_memory(&bot, settings, cx))
                     .child(

@@ -999,10 +999,47 @@ A bot can call the app from its own shell and scripts, with no turn and no tool 
   key is refused, and a key can't ask for tokens or the window (`McpToken`, `Activate`).
 - **CLI.** `agent-hub call <tool> '<json>'` (`--json` for the raw result, `--list` for the tools
   and their schemas) runs the bot's tools through the tool server's own code
-  (`ar_tools::mcp::call`) and exits 1 on a tool error, 2 on wrong use. `agent-hub notify '<text>'`
+  (`ar_tools::mcp::call`) and exits 1 on a tool error, 2 on wrong use, 3 when the app refuses
+  (see External MCP calls). `agent-hub call <server>.<tool> '<json>'` calls a tool of one of the
+  user's MCP servers instead. `agent-hub notify '<text>'`
   queues a notice for the bot's thread, marked "From `AGENT_HUB_RUN`" or "From a script"; it
   joins the bot's next batch of notices like any other. Both read `AGENT_HUB_KEY` and
   `AGENT_HUB_APP_SOCKET` (`ar_tools::cli`).
+- **External MCP calls.** `agent-hub call <server>.<tool> '<json>'` (split at the first `.`; app
+  tool names have none; `agent-hub.<tool>` is told to use the plain name) calls a tool of an MCP
+  server in Agent Hub's list, as the calling bot.
+  - *The running app proxies it.* It holds the keyring's values and the sign-in refresh, and checks key,
+    pause and rate limit in one place; a CLI that connected itself would need the secrets in the
+    script's environment and run its own copy of each server outside pause and Stop. The CLI sends
+    `Request::McpCall { thread, server, tool, arguments, from }` (`from` is `AGENT_HUB_RUN`) and
+    `Request::McpTools` (for `--list`); `keys::resolve` refuses both without a key.
+  - *The app's pool.* `mcp::pool` (`src/mcp.rs`) is one `ar_tools::gateway::Pool` of the servers
+    that are on, planned as the agents' gateway plans them (the same transports, values and sign-ins:
+    stdio, streamable HTTP, SSE), made again when that plan or a token changes (a fingerprint
+    including values, never logged). A server starts at its first call, takes one call at a time, is
+    made again after a broken link, and is stopped after 10 minutes unused. The reserved name
+    `agent-hub` is refused. A call runs on a thread of its own, with the gateway's 10-minute cap,
+    never on the UI thread. Each agent session's gateway process still starts its own copy of a stdio
+    server.
+  - *The allowlist.* `Bot.mcp_allow` lists `server` (all its tools) or `server.tool`; empty (the
+    default) allows nothing. `Bot::may_call` is the one matcher, and `answer()` checks it before
+    anything connects. A refusal says how to ask ("Add `thunderbird` … with `bot_settings_set`
+    (`mcp_allow`)"), and reaches the bot as a notice once a minute at most.
+  - *The bot's own settings tools.* `bot_settings_get` and `bot_settings_set {id: "mcp_allow", value:
+    [..]}` (`ar_tools::bot_settings`; bot role only, acting on that bot alone) set the list directly,
+    checked as entries. A real change tells the operator once ("Maily can now call
+    thunderbird.search_messages from its scripts": a toast and a desktop notification); setting the same list
+    again changes and sends nothing. The operator edits the list in the bot's settings (MCP servers
+    for scripts), without a notice.
+  - *Answers and exit codes.* `Response::Refused` answers every refusal on the socket (a key that is
+    unknown or ended, a paused bot, the rate limit, the allowlist); a tool or server failure stays
+    `Error`. Exit 0 done; 1 the server or app couldn't be reached, or the tool failed (`isError`);
+    2 wrong use; 3 refused (`agent-hub notify` too). `call --list` also lists the allowed servers'
+    tools (`server.tool`, description, input schema; an unreachable one is "unavailable: reason").
+  - *Visibility.* The app logs each call (bot, run, `server.tool`, outcome; never arguments, results
+    or secrets); the script's own output is the rest of the trail. A call counts as one of the 60 a
+    minute. A call already running when its bot is paused finishes and its answer is dropped, as the
+    script was stopped.
 - **Shim.** At every start the app writes `<data>/bin/agent-hub` (`ar_store::shim`), which runs
   the binary that's running now, since an AppImage mounts somewhere new each time. That folder
   goes first on `PATH` in the bot's own session.
@@ -1253,6 +1290,10 @@ sessions are left alone. Servers used to have a scope (every repo, one repo, one
 migration `2026_12_10_mcp_servers_everywhere` drops it, keeping, of servers that shared a name,
 the one that's on, then the one that was every repo's, then the one changed last (ties: the one
 signed in to, then the first old scope), and logs the others it deletes; their values stay in the keyring.
+
+The app has a pool of its own beside the gateways: bot scripts call the servers through it
+(see [Bot scripts](#bot-scripts), External MCP calls), with `ar_tools::gateway::Pool`, the same
+connection code the gateway runs.
 
 ### The gateway
 

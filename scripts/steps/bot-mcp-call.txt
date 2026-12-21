@@ -1,0 +1,88 @@
+# A bot's scripts call the user's MCP servers: `agent-hub call <server>.<tool>` goes to the app, which holds the
+# connections (the server is scripts/fake-mcp.py, started by the app's own pool) and makes the call as the bot,
+# if the bot's mcp_allow setting lists it. By default nothing is allowed (exit 3, with how to ask); the bot sets
+# the list itself with bot_settings_set, and the user is told once. A refused call exits 3, a server that can't
+# be reached or a tool that fails exits 1, and a script run by an automation can make the call too. Pausing the
+# bot refuses the next call.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" "$XDG/data/agent-hub/bots/watcher/scripts" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: cp "$ROOT/scripts/fake-mcp.py" "$XDG/../home/fake-mcp.py"
+# setup: printf '#!/bin/sh\nagent-hub call notes.add_note "{\\"text\\":\\"from a script\\"}"\n' > "$XDG/data/agent-hub/bots/watcher/scripts/note.sh" && chmod +x "$XDG/data/agent-hub/bots/watcher/scripts/note.sh"
+# setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":1,"items":[{"id":"a1","name":"Note check","trigger":{"type":"every","minutes":1440},"action":{"type":"run_script","script":"note.sh"},"created":%s}]}' $((now - 600)) > "$XDG/data/agent-hub/bots/watcher/automations.json"
+# env: AR_TEST_SETTINGS=agents
+text Search settings
+scroll 800 500 30             # the MCP servers, under the agents
+click Add
+text Command, or URL
+type notes
+key Tab
+type python3 ${HOME}/fake-mcp.py
+scroll 800 500 30
+click Add
+entity mcp_server name=notes transport.type=stdio enabled=true
+scroll 800 500 30
+click Add
+text Command, or URL
+type gone
+key Tab
+type /nonexistent/agent-hub-test-mcp
+scroll 800 500 30
+click Add
+entity mcp_server name=gone transport.type=stdio enabled=true
+# The bot's session runs, so its shell has the key.
+click Conversations
+click 25 65
+text Start a chat
+click Watcher
+text Message Claude Code
+click 835 444
+type hello watcher
+key Return
+item OK: hello watcher
+sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0' => idle
+# Nothing is allowed by default: the call is refused (exit 3) and says how to ask; --list says none.
+sh python3 scripts/bot-shell.py watcher 'out=$(agent-hub call notes.add_note "{\"text\":\"x\"}" 2>&1); status=$?; test $status -eq 3 && echo "$out" | grep -q "bot_settings_set" && echo "$out" | grep -q "mcp_allow"'
+sh python3 scripts/bot-shell.py watcher 'agent-hub call --list | grep -q "External tools: none allowed"'
+# The refusal reaches the bot as a notice, once a minute.
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.text') LIKE '%was refused%notes.add_note%' => 1
+# The bot sets its own allowlist; the user is told, once, and the bot's settings show it.
+sh python3 scripts/bot-shell.py watcher 'agent-hub call bot_settings_set "{\"id\":\"mcp_allow\",\"value\":[\"notes.add_note\"]}" | grep -q "Changed mcp_allow: \[\] → \[notes.add_note\]"'
+# (the toast isn't in the accessibility tree: the shot shows it, the log says it)
+within 10 log A bot changed its MCP allowlist: Watcher can now call notes.add_note from its scripts
+shot notice
+entity bot id=watcher mcp_allow.0=notes.add_note
+sh python3 scripts/bot-shell.py watcher 'agent-hub call bot_settings_set "{\"id\":\"mcp_allow\",\"value\":[\"notes.add_note\"]}" | grep -q "nothing changed"'
+sh test "$(cat "$XDG"/state/agent-hub/logs/* | grep -c "A bot changed its MCP allowlist: Watcher can now call notes.add_note")" -eq 1
+# The allowed call reaches the server through the app and prints its answer.
+sh python3 scripts/bot-shell.py watcher 'agent-hub call notes.add_note "{\"text\":\"buy milk\"}" | grep -q "^Noted in notes: buy milk"'
+sh python3 scripts/bot-shell.py watcher 'agent-hub call --json notes.add_note "{\"text\":\"eggs\"}" | grep -q "\"content\""'
+# Another tool of the same server isn't allowed.
+sh python3 scripts/bot-shell.py watcher 'agent-hub call notes.list_notes; test $? -eq 3'
+sh python3 scripts/bot-shell.py watcher 'agent-hub call --list | grep -q "^notes.add_note$" && ! agent-hub call --list | grep -q "^notes.list_notes$"'
+# A server whose program doesn't exist: exit 1, saying it isn't available. A tool that fails: exit 1 too.
+sh python3 scripts/bot-shell.py watcher 'agent-hub call bot_settings_set "{\"id\":\"mcp_allow\",\"value\":[\"notes.add_note\",\"notes.no_such\",\"gone\"]}"'
+sh python3 scripts/bot-shell.py watcher 'out=$(agent-hub call gone.anything 2>&1); status=$?; test $status -eq 1 && echo "$out" | grep -q "isn.t available"'
+sh python3 scripts/bot-shell.py watcher 'out=$(agent-hub call notes.no_such 2>&1); status=$?; test $status -eq 1 && echo "$out" | grep -q "has no tool no_such"'
+sh python3 scripts/bot-shell.py watcher 'agent-hub call --list | grep -q "^gone: unavailable"'
+# A script run by an automation makes the call too, and what it printed is the run's output.
+text Runs scripts/note.sh
+# The notice's toast covers the automation's row until it fades (it isn't in the accessibility tree).
+wait 7000
+rclick Note check
+click Run now
+within 20 entity process name=scripts/note.sh thread=19d0000000a-1-0 status=exited exit_code=0 by=bot:watcher
+sql SELECT json_extract(body, '$.output') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a1' => ["Noted in notes: from a script."]
+# The user's own view of the list: removable entries in the bot's settings.
+rclick Watcher
+click Settings
+scroll 800 500 10
+settled
+shot settings
+click 1156 372                # the first entry's ×
+sql SELECT json_extract(body, '$.mcp_allow') FROM entities WHERE kind = 'bot' AND id = 'watcher' => ["notes.no_such","gone"]
+# A paused bot's call is refused.
+click Watcher
+click Message Claude Code
+type limit
+key Return
+within 15 sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0' => paused
+sh python3 scripts/bot-shell.py watcher 'agent-hub call gone.anything; test $? -eq 3'

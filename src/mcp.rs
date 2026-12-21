@@ -286,6 +286,79 @@ pub fn reach(server: &McpServer) -> Option<(Reach, ar_tools::gateway::Ask)> {
     Some((Reach { transport: planned.transport, secrets: plan.env }, ask))
 }
 
+/// How long a link of the app's own pool may sit unused before its server is stopped.
+const POOL_IDLE: Duration = Duration::from_mins(10);
+
+/// The app's own connections to the user's servers, for the scripts of its bots
+/// (`agent-hub call <server>.<tool>`): the pool and what it was made from.
+/// The pool and the fingerprint of what it was made from.
+type Pooled = Option<(u64, std::sync::Arc<ar_tools::gateway::Pool>)>;
+
+static POOL: LazyLock<Mutex<Pooled>> = LazyLock::new(Mutex::default);
+
+/// The app's pool of the servers that are on, made again when they, their values or their sign-ins
+/// change (the old one ends with its last call). Reads the data and the keyring's copy only, never
+/// the network: call it where it's cheap, and call the pool off the UI thread.
+pub fn pool(hub: &Hub) -> std::sync::Arc<ar_tools::gateway::Pool> {
+    use std::hash::{Hash as _, Hasher as _};
+
+    let behind: Vec<(String, ar_agents::mcp::Server)> =
+        launched(&servers(hub)).into_iter().filter(|(_, server)| !store::reserved(&server.name)).collect();
+    let (ids, servers): (Vec<String>, Vec<ar_agents::mcp::Server>) = behind.into_iter().unzip();
+    let plan = ar_agents::mcp::gateway_plan(&servers, &|name| std::env::var(name).ok());
+    // What the servers are started with, values and tokens included, as one number.
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(&plan.servers).unwrap_or_default().hash(&mut hasher);
+    for (name, value) in &plan.env {
+        name.hash(&mut hasher);
+        value.expose().hash(&mut hasher);
+    }
+    let fingerprint = hasher.finish();
+    let mut current = POOL.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((known, pool)) = current.as_ref()
+        && *known == fingerprint
+    {
+        return pool.clone();
+    }
+    let ids_by_name: BTreeMap<String, String> =
+        plan.servers.iter().map(|planned| planned.name.clone()).zip(ids).collect();
+    let env = plan.env;
+    let lookup =
+        move |name: &str| env.iter().find(|(variable, _)| variable == name).map(|(_, value)| value.expose().to_owned());
+    let asker: ar_tools::gateway::Asker =
+        std::sync::Arc::new(move |server, rejected| match bearer(ids_by_name.get(server)?, rejected) {
+            Bearer::Token(token) => Some(format!("Bearer {token}")),
+            Bearer::SignIn | Bearer::Failed(_) => None,
+        });
+    let made =
+        std::sync::Arc::new(ar_tools::gateway::Pool::new(plan.servers, env!("CARGO_PKG_VERSION"), lookup, Some(asker)));
+    if let Some((_, old)) = current.replace((fingerprint, made.clone())) {
+        old.close();
+    }
+    drop(current);
+    keep_pool_tidy();
+    made
+}
+
+/// Starts, once, the thread that stops the servers of the pool that sat unused.
+fn keep_pool_tidy() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let spawned = std::thread::Builder::new().name("mcp-pool-idle".into()).spawn(|| {
+            loop {
+                std::thread::sleep(Duration::from_mins(1));
+                let pool = POOL.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(_, pool)| pool.clone());
+                if let Some(pool) = pool {
+                    pool.close_idle(POOL_IDLE);
+                }
+            }
+        });
+        if let Err(err) = spawned {
+            tracing::warn!("Could not start the MCP pool's idle check: {err}");
+        }
+    });
+}
+
 /// What a short session that only asks the agent what it offers starts with:
 /// none of the user's servers (the app finds out how they're doing itself,
 /// `crate::mcp_probe`), and none of the agent's own.

@@ -230,6 +230,19 @@ impl WorkspaceView {
         self.notify_task(task.id, "The agent stopped without completing it", cx);
     }
 
+    /// Tells the operator something `bot` did to its own settings: a desktop notification that opens
+    /// the bot's thread (`home` is its folder).
+    pub(super) fn notify_bot_change(
+        &mut self,
+        bot: &ar_store::bots::Bot,
+        home: std::path::PathBuf,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let thread = ThreadRef { repo: home, id: bot.thread.clone() };
+        self.desktop_notify(bot.name.clone(), text.to_owned(), Opens::Thread(thread), cx);
+    }
+
     pub(super) fn notify_task(&mut self, id: TaskId, reason: impl Into<String>, cx: &mut Context<Self>) {
         if let Some(task) = self.tasks.tasks().get(id)
             && !self.task_visible(id)

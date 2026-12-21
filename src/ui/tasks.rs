@@ -209,9 +209,8 @@ impl WorkspaceView {
                 Effect::Notify { task, to: Actor::Bot { id }, text }
                 | Effect::Stalled { task, to: Actor::Bot { id }, text, .. } => {
                     let card = self.task_card(task, text.clone());
-                    self.route_bot_notice(
+                    self.queue_bot_notice(
                         &id,
-                        Some(task),
                         BotNotice {
                             group: task.to_string(),
                             origin: Origin::Task,
@@ -224,9 +223,8 @@ impl WorkspaceView {
                 Effect::BotComment { task, id, text } => {
                     let text = ar_tasks::files::absolute(&text, &FileStore::app().task_dir(task));
                     let card = self.task_card(task, text);
-                    self.route_bot_notice(
+                    self.queue_bot_notice(
                         &id,
-                        Some(task),
                         BotNotice { group: task.to_string(), origin: Origin::Task, card, kind: NoticeKind::Comment },
                         cx,
                     );
@@ -236,13 +234,10 @@ impl WorkspaceView {
                     // Routine status changes only update a batch that already had news for this ticket.
                     if !matches!(to, Status::Blocked | Status::InReview | Status::Done | Status::Cancelled)
                         && !self
-                            .side_threads
+                            .bots
                             .iter()
-                            .find(|side| side.bot == id && side.ticket == task.key() && side.ended.is_none())
-                            .and_then(|side| self.runners.get(&side.thread))
-                            .or_else(|| {
-                                self.bots.iter().find(|bot| bot.id == id).and_then(|bot| self.runners.get(&bot.thread))
-                            })
+                            .find(|bot| bot.id == id)
+                            .and_then(|bot| self.runners.get(&bot.thread))
                             .is_some_and(|runner| runner.read(cx).has_bot_status(&group))
                     {
                         continue;
@@ -263,16 +258,11 @@ impl WorkspaceView {
                         outcome
                     };
                     let path = vec![from.label().to_lowercase(), to.label().to_lowercase()];
-                    self.route_bot_notice(
+                    self.queue_bot_notice(
                         &id,
-                        Some(task),
                         BotNotice { group, origin: Origin::Task, card, kind: NoticeKind::Status { path, outcome } },
                         cx,
                     );
-                    // The ticket's over: its side thread heard that, and ends.
-                    if matches!(to, Status::Done | Status::Cancelled) {
-                        self.end_side_threads(&id, task);
-                    }
                 }
                 Effect::Notify { to, text, .. } => tracing::info!("For {to:?}: {text}"),
                 Effect::ReviewDeliver { .. }
@@ -286,11 +276,14 @@ impl WorkspaceView {
                 }
                 Effect::ReviewNotify { review, to: Actor::Bot { id }, text } => {
                     let card = self.review_card(review, text.clone());
-                    let ticket = self.tasks.tasks().review(review).and_then(ar_tasks::CodeReview::ticket);
-                    let group = ticket.map_or_else(|| review.to_string(), |task| task.to_string());
-                    self.route_bot_notice(
+                    let group = self
+                        .tasks
+                        .tasks()
+                        .review(review)
+                        .and_then(ar_tasks::CodeReview::ticket)
+                        .map_or_else(|| review.to_string(), |task| task.to_string());
+                    self.queue_bot_notice(
                         &id,
-                        ticket,
                         BotNotice { group, origin: Origin::Task, card, kind: NoticeKind::Message(text) },
                         cx,
                     );
@@ -298,8 +291,7 @@ impl WorkspaceView {
                 Effect::NotifyPause { task, thread, to, since } => {
                     let runner = match to {
                         Actor::Bot { id } => {
-                            let bot = self.bots.iter().find(|bot| bot.id == id).cloned();
-                            bot.map(|bot| self.bot_notice_runner(&bot, Some(task), false, cx))
+                            self.bots.iter().find(|bot| bot.id == id).cloned().map(|bot| self.bot_runner(&bot, cx))
                         }
                         Actor::Agent { thread } if !self.is_user_chat(&thread, cx) => {
                             self.load_runner(&thread.repo, &thread.id, cx)
@@ -368,23 +360,9 @@ impl WorkspaceView {
         participants.is_some_and(|participants| self.user_chats().contains(&thread.id, participants))
     }
 
-    /// Tells bot `id` something that isn't about a ticket: its main thread hears it.
     pub(super) fn queue_bot_notice(&mut self, id: &str, notice: BotNotice, cx: &mut Context<Self>) {
-        self.route_bot_notice(id, None, notice, cx);
-    }
-
-    /// Tells bot `id` something about `ticket`, if it is about one: in that ticket's side thread,
-    /// or in its main thread (see `bot_routing`).
-    pub(super) fn route_bot_notice(
-        &mut self,
-        id: &str,
-        ticket: Option<TaskId>,
-        notice: BotNotice,
-        cx: &mut Context<Self>,
-    ) {
         if let Some(bot) = self.bots.iter().find(|bot| bot.id == id).cloned() {
-            let assigned = matches!(notice.kind, NoticeKind::Assigned(_));
-            let runner = self.bot_notice_runner(&bot, ticket, assigned, cx);
+            let runner = self.bot_runner(&bot, cx);
             runner.update(cx, |runner, cx| runner.queue_bot_notice(notice, cx));
         }
     }
@@ -417,17 +395,6 @@ impl WorkspaceView {
                 requester
                     .and_then(|to| self.load_runner(&to.repo, &to.id, cx))
                     .or_else(|| self.merging_thread(feedback.review, cx))
-            });
-            // What reaches a bot about a review of a ticket goes to the ticket's side thread.
-            let runner = runner.map(|runner| {
-                let bot = self.bot_of_thread(&thread.id).cloned();
-                let ticket = self.tasks.tasks().review(feedback.review).and_then(ar_tasks::CodeReview::ticket);
-                match bot {
-                    Some(bot) if feedback.kind == ar_tasks::review_delivery::Kind::Batched && ticket.is_some() => {
-                        self.bot_notice_runner(&bot, ticket, false, cx)
-                    }
-                    _ => runner,
-                }
             });
             let result = if let Some(runner) = runner {
                 let card = self.review_card(feedback.review, feedback.text.clone());
@@ -668,7 +635,7 @@ impl WorkspaceView {
         // A bot's thread acts as the bot, and any other acts as its agent.
         let role = self.caller_role(&caller);
         // Other threads, reached directly.
-        if tool.starts_with("thread_") || ar_tools::threads::SIDE_TOOLS.contains(&tool) {
+        if tool.starts_with("thread_") {
             return self.thread_tool(&caller, tool, arguments, cx);
         }
         let folder = runner.read(cx).folder().read(cx).path().to_path_buf();

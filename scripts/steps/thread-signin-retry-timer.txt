@@ -1,0 +1,8 @@
+# The same, waiting for the retry's time: the thread goes on by itself.
+# env: AGENT_HUB_RETRY_DELAYS=3,3,3
+click 835 444
+type refresh please
+key Return
+within 30 item Back at it.
+entity thread "title=refresh please" state=idle
+notext Retry now

@@ -105,6 +105,8 @@ pub enum Notice {
     Comment,
     /// This party, whom it was blocked waiting on, answered: it waits on its owner.
     Answered(crate::model::Party),
+    /// Its agent (or planner) failed for good.
+    Failed,
     /// A version of its Plan waits on their approval.
     Plan,
 }
@@ -160,15 +162,23 @@ pub fn stalled<'a>(tasks: &'a Tasks, thread: &ThreadRef, event: &ThreadEvent) ->
 /// The longest an agent's last reply is quoted in a notice, in characters.
 const QUOTED_REPLY: usize = 600;
 
-/// What the app tells about `event` in `thread`: a failure goes to whoever
-/// waits on the thread's task, an agent stopping without completing it to
-/// whoever runs it.
+/// What the app tells about `event` in `thread`: a failure goes to the
+/// task's owner and watchers (the thread may be its worker's or its
+/// planner's), an agent stopping without completing it to whoever runs it.
 pub fn thread_notices(
     tasks: &Tasks,
     thread: &ThreadRef,
     event: &ThreadEvent,
     already_replied_to: impl FnOnce(&Actor) -> bool,
 ) -> Vec<Effect> {
+    // A planner's failure is told like a worker's; nothing else of a planner's is.
+    if let ThreadEvent::Failed { error } = event
+        && tasks.executed_by(thread).is_none()
+        && let Some(task) = tasks.planned_by(thread)
+    {
+        let text = format!("{} ({}): its planner failed: {error}", task.id, task.title);
+        return failure_notices(tasks, task, &text);
+    }
     let Some(task) = tasks.executed_by(thread) else { return Vec::new() };
     if let ThreadEvent::TurnEnded { last_reply, .. } = event {
         if !stalls(task, event) {
@@ -187,7 +197,9 @@ pub fn thread_notices(
         return vec![Effect::Stalled { task: task.id, thread: thread.clone(), to, text }];
     }
     let text = match event {
-        ThreadEvent::Failed { error } => format!("{} ({}) failed: {error}", task.id, task.title),
+        ThreadEvent::Failed { error } => {
+            return failure_notices(tasks, task, &format!("{} ({}) failed: {error}", task.id, task.title));
+        }
         ThreadEvent::Interrupted => format!("{} ({}) was interrupted", task.id, task.title),
         ThreadEvent::Paused { since } => {
             return watchers(tasks, task, &Actor::App)
@@ -204,6 +216,19 @@ pub fn thread_notices(
         .filter(|to| *to != Actor::Operator)
         .map(|to| Effect::Notify { task: task.id, to, text: text.clone() })
         .collect()
+}
+
+/// What tells the task's owner (a bot through its notices, the operator through a
+/// notification) and its watchers that its agent failed: nobody finds it otherwise.
+fn failure_notices(tasks: &Tasks, task: &Task, text: &str) -> Vec<Effect> {
+    let mut recipients = watchers(tasks, task, &Actor::App);
+    let owner = task.works_for().actor().unwrap_or(Actor::Operator);
+    if !recipients.contains(&owner) {
+        recipients.push(owner);
+    }
+    let mut effects = Vec::new();
+    tell(&mut effects, task.id, recipients, text, &Notice::Failed);
+    effects
 }
 
 /// What follows on threads from `applied`, given the tasks after it.
@@ -1467,10 +1492,10 @@ mod tests {
         );
         let event = ThreadEvent::Failed { error: "Overloaded".into() };
         let text = "AH-2 (Split) failed: Overloaded".to_owned();
-        assert_eq!(
-            thread_notices(&tasks, &thread("b"), &event, |_| false),
-            [Effect::Notify { task: child, to: Actor::Agent { thread: thread("a") }, text }]
-        );
+        let told = thread_notices(&tasks, &thread("b"), &event, |_| false);
+        assert!(told.contains(&Effect::Notify { task: child, to: Actor::Agent { thread: thread("a") }, text }));
+        // Its owner, the operator, hears it too, though they see it in the thread.
+        assert!(told.contains(&Effect::NotifyOperator { task: child, notice: Notice::Failed }), "{told:?}");
     }
 
     #[test]

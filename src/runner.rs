@@ -42,8 +42,8 @@ use ar_store::git_data::{self, GitAction, How, RemovalStatus, WorktreeRemoval};
 use ar_store::policy::PolicyStore;
 use ar_store::thread_data::{self, ThreadAction, TranscriptAction};
 use ar_store::threads::{
-    Draft, FirstStart, Participant, Participants, Pause, PausedBy, ThreadMeta, ThreadState, ThreadStore, TitleSource,
-    title_from, worktree_name,
+    Draft, FirstStart, Participant, Participants, Pause, PausedBy, Retry, ThreadMeta, ThreadState, ThreadStore,
+    TitleSource, title_from, worktree_name,
 };
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::mcp;
@@ -253,6 +253,22 @@ pub struct ThreadRunner {
     auto_resumes: u32,
     /// Set while the agent's usage limit holds the thread; it goes on when the limit resets.
     pause: Option<Pause>,
+    /// Set while the app waits to try again a turn that failed on a passing
+    /// error (the agent's sign-in being renewed by another process).
+    retry: Option<Retry>,
+    /// How many times in a row the thread's turn was tried again; the next
+    /// is `retry_attempts + 1`, up to [`RETRY_ATTEMPTS`].
+    retry_attempts: u32,
+    /// Whether the conversation shows the error that is being retried: it
+    /// shows once, until a turn goes through or the retries are used up.
+    retry_shown: bool,
+    /// Wakes a waiting retry every [`LIMIT_TICK`] at most to look at the wall clock.
+    retry_timer: Option<Task<()>>,
+    /// What waits for the sign-in gate ([`crate::sign_in`]) before it goes to the agent: the
+    /// steps of a start or turn, in order.
+    gated_steps: Vec<Step>,
+    /// Whether the last start or turn the gate let through hasn't reached the agent's API yet.
+    awaiting_api: bool,
     /// Adds the reset note to the bot's batch or the first message released.
     limit_reset_note: bool,
     /// Whether the conversation shows the error of the usage limit that holds
@@ -518,6 +534,7 @@ impl ThreadRunner {
         });
         let resume = !pending.is_empty()
             && pause.is_none()
+            && meta.as_ref().is_none_or(|meta| meta.retry.is_none())
             && !held
             && restart_message.is_none()
             && agent_enabled
@@ -585,6 +602,15 @@ impl ThreadRunner {
             auto_resumes: 0,
             limit_shown: pause.as_ref().is_some_and(Pause::is_limit),
             pause,
+            retry: meta.as_ref().and_then(|meta| meta.retry).filter(|_| agent_enabled),
+            retry_attempts: meta
+                .as_ref()
+                .and_then(|meta| meta.retry)
+                .map_or(0, |retry| retry.attempt.saturating_sub(1)),
+            retry_shown: meta.as_ref().is_some_and(|meta| meta.retry.is_some()),
+            retry_timer: None,
+            gated_steps: Vec::new(),
+            awaiting_api: false,
             limit_reset_note: false,
             resume_timer: None,
             pause_notices: Vec::new(),
@@ -609,6 +635,10 @@ impl ThreadRunner {
         }
         if this.is_done() {
             this.check_worktree(cx);
+        }
+        if this.retry.is_some() {
+            let _ = this.delivery.stopped();
+            this.arm_retry(cx);
         }
         if this.pause.is_some() {
             let _ = this.delivery.stopped();
@@ -767,6 +797,7 @@ impl ThreadRunner {
             plan: self.transcript.plan.clone(),
             checkpoint: self.transcript.checkpoint.clone(),
             paused: self.pause.clone(),
+            retry: self.retry,
             participants: self.participants.clone(),
             first_start: self.transcript.session_id.is_none().then_some(FirstStart { worktree: self.in_worktree }),
         })
@@ -873,6 +904,13 @@ impl ThreadRunner {
             // isn't a turn of the conversation: cut short, there's nothing to go on with.
             let idle = self.stopping || self.handoff.is_some();
             return if idle { ThreadState::Idle } else { ThreadState::Running };
+        }
+        if self.retry.is_some() {
+            return ThreadState::Retrying;
+        }
+        // Its message is sent: it waits only for the sign-in to be renewed by another run.
+        if !self.gated_steps.is_empty() {
+            return ThreadState::Running;
         }
         if self.pause.is_some() {
             return ThreadState::Paused;
@@ -2075,11 +2113,66 @@ impl ThreadRunner {
         self.run(steps, cx);
     }
 
+    /// The sign-in gate lets what waited go: it goes through the gate again, as it came.
+    pub fn release_gated(&mut self, cx: &mut Context<Self>) {
+        let steps = std::mem::take(&mut self.gated_steps);
+        if !steps.is_empty() {
+            self.run(steps, cx);
+        }
+    }
+
+    /// Gives back what waited for the sign-in gate to the queue, for a thread that stops or ends.
+    fn drop_gated(&mut self) {
+        let steps = std::mem::take(&mut self.gated_steps);
+        if steps.is_empty() {
+            return;
+        }
+        self.delivery.ended();
+        let _ = self.delivery.stopped();
+        for step in steps.into_iter().rev() {
+            if let Step::Send(message) = step {
+                let original = self.delivery.original_message(&message).cloned();
+                self.delivery.finish_notices(false);
+                if let Some(mut message) = original {
+                    if !message.pauses.is_empty() {
+                        message.text.clear();
+                        message.cards.clear();
+                    }
+                    self.delivery.wait_first(message);
+                }
+            }
+        }
+        self.awaiting_api = false;
+    }
+
     /// Carries out the delivery's steps. False when the session couldn't start.
     fn run(&mut self, steps: Vec<Step>, cx: &mut Context<Self>) -> bool {
         let mut started = true;
+        // Something sent to the agent takes the place of the retry (the retry's own message ended it already).
+        if self.retry.is_some() && steps.iter().any(|step| matches!(step, Step::Start | Step::Send(_))) {
+            self.end_retry();
+        }
+        // What came while a start or turn waits for the sign-in gate goes after it.
+        if !self.gated_steps.is_empty() {
+            self.gated_steps.extend(steps);
+            return true;
+        }
         let mut steps: std::collections::VecDeque<Step> = steps.into();
+        let mut asked_gate = false;
         while let Some(step) = steps.pop_front() {
+            if matches!(step, Step::Start | Step::Send(_)) && !std::mem::replace(&mut asked_gate, true) {
+                match self.agent_kind() {
+                    Some(kind) if !crate::sign_in::admit(kind, cx) => {
+                        tracing::info!(thread = %self.id, "Waiting for another Claude run to renew the sign-in");
+                        self.gated_steps = std::iter::once(step).chain(steps).collect();
+                        crate::sign_in::wait(kind, cx.weak_entity(), cx);
+                        cx.notify();
+                        return true;
+                    }
+                    Some(_) => self.awaiting_api = true,
+                    None => {}
+                }
+            }
             match step {
                 Step::Start => {
                     let first = match steps.front() {
@@ -2407,6 +2500,13 @@ impl ThreadRunner {
     }
 
     fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        // What the agent's API answered says its sign-in is good: the next waiting for it may go.
+        if (event.from_model() || matches!(event, Event::Exited { .. }))
+            && std::mem::take(&mut self.awaiting_api)
+            && let Some(kind) = self.agent_kind()
+        {
+            crate::sign_in::reached_api(kind, cx);
+        }
         // The agent answers about its context once it's ready, and after each turn.
         if let Event::WorkspaceChanged { folder } = &event {
             cx.emit(MoveWorkspace(folder.clone()));
@@ -2460,6 +2560,22 @@ impl ThreadRunner {
             }
             _ => None,
         };
+        // A turn that failed on a passing error is tried again by itself, while tries are left.
+        let transient = match &event {
+            Event::TurnFinished { error: Some(error) } => Some(error.as_str()),
+            Event::Exited { error: Some(error) } if self.transcript.busy || self.retry.is_some() => {
+                Some(error.as_str())
+            }
+            _ => None,
+        }
+        .is_some_and(|error| {
+            limited.is_none()
+                && !self.stopping
+                && self.agent_kind().and_then(agents::adapter).is_some_and(|adapter| adapter.transient_error(error))
+        });
+        // The process's own exit, after the turn's error that is already waiting on its retry.
+        let swallow_exit = transient && matches!(event, Event::Exited { .. }) && self.retry.is_some();
+        let retry_in = (transient && !swallow_exit).then(|| retry_delay(self.retry_attempts + 1, &self.id)).flatten();
         if matches!(event, Event::TurnFinished { .. } | Event::Exited { .. }) {
             self.finish_routing_turn(limited.is_some(), cx);
         }
@@ -2484,6 +2600,7 @@ impl ThreadRunner {
         let steps = self.delivery.observe(&event);
         let thread_event = match &event {
             Event::TurnFinished { .. } if self.stopping => Some(ThreadEvent::Interrupted),
+            _ if retry_in.is_some() || swallow_exit => None,
             Event::TurnFinished { error: Some(_) } if limited.is_some() => None,
             Event::TurnFinished { error: Some(error) } => Some(ThreadEvent::Failed { error: error.clone() }),
             Event::Exited { .. } if self.transcript.busy => Some(ThreadEvent::Interrupted),
@@ -2521,6 +2638,7 @@ impl ThreadRunner {
             event => event,
         };
         let changed = match event {
+            Event::Exited { .. } if swallow_exit => None,
             Event::TurnFinished { .. } | Event::Exited { .. } if std::mem::take(&mut self.stopping) => {
                 Some(match self.stop_note.take() {
                     Some(note) => self.transcript.stopped_with(note),
@@ -2528,6 +2646,17 @@ impl ThreadRunner {
                 })
             }
             event => self.transcript.apply(event),
+        };
+        // The error of a try that failed again isn't shown twice.
+        let changed = if retry_in.is_some() {
+            if std::mem::replace(&mut self.retry_shown, true)
+                && matches!(self.transcript.items.last(), Some(Item::Error { .. }))
+            {
+                self.transcript.items.pop();
+            }
+            changed.map(|at| at.min(self.transcript.items.len()))
+        } else {
+            changed
         };
         let changed = match limited {
             Some(_) => {
@@ -2605,10 +2734,94 @@ impl ThreadRunner {
         } else if finished {
             self.auto_resumes = 0;
         }
+        if finished {
+            self.retry_attempts = 0;
+            self.retry_shown = false;
+        } else if transient && retry_in.is_none() && !swallow_exit {
+            // Out of tries: it fails as it would have, and a later message gets fresh ones.
+            self.retry_attempts = 0;
+            self.retry_shown = false;
+        }
         self.run(steps, cx);
+        if let Some(delay) = retry_in {
+            self.begin_retry(delay, cx);
+        }
         if settled {
             self.check_rollover(cx);
         }
+    }
+
+    /// Waits `delay` and then goes on in the same session, after a turn failed on a passing error.
+    fn begin_retry(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        let attempt = self.retry_attempts + 1;
+        let at = now() + i64::try_from(delay.as_secs()).unwrap_or(i64::MAX / 2);
+        tracing::info!(thread = %self.id, attempt, ?delay, "A turn failed on a passing error; trying again");
+        self.retry = Some(Retry { attempt, at });
+        let steps = self.delivery.stopped();
+        self.run(steps, cx);
+        self.arm_retry(cx);
+        cx.emit(SaveThread);
+        cx.notify();
+    }
+
+    /// Looks at the retry's time again within [`LIMIT_TICK`]: the timer's clock stops while the machine sleeps.
+    fn arm_retry(&mut self, cx: &mut Context<Self>) {
+        let Some(retry) = self.retry else { return };
+        let wait = u64::try_from((retry.at - now()).clamp(1, LIMIT_TICK)).unwrap_or(1);
+        self.retry_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(wait)).await;
+            let _ = this.update(cx, Self::check_retry);
+        }));
+    }
+
+    fn check_retry(&mut self, cx: &mut Context<Self>) {
+        match self.retry {
+            Some(retry) if now() >= retry.at => self.retry_now(cx),
+            Some(_) => self.arm_retry(cx),
+            None => {}
+        }
+    }
+
+    /// Forgets the retry, without sending anything.
+    fn end_retry(&mut self) {
+        self.retry = None;
+        self.retry_timer = None;
+    }
+
+    /// Tries again now rather than at the retry's time: the agent is told to go on where it left off.
+    pub fn retry_now(&mut self, cx: &mut Context<Self>) {
+        let Some(retry) = self.retry else { return };
+        self.end_retry();
+        self.retry_attempts = retry.attempt;
+        tracing::info!(thread = %self.id, attempt = retry.attempt, "Trying again");
+        let steps = self.delivery.deliver_alone(Queued {
+            id: message_id(),
+            text: RETRY_MESSAGE.to_owned(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            origin: Origin::App,
+            cards: Vec::new(),
+            pauses: Vec::new(),
+        });
+        cx.emit(SaveThread);
+        self.run(steps, cx);
+        cx.notify();
+    }
+
+    /// Gives up the retry: the thread stays failed, with what waits held for the user.
+    pub fn stop_retry(&mut self, cx: &mut Context<Self>) {
+        if self.retry.is_some() {
+            self.end_retry();
+            self.retry_attempts = 0;
+            self.retry_shown = false;
+            cx.emit(SaveThread);
+            cx.notify();
+        }
+    }
+
+    /// When the thread tries again, and which try it is, while it waits to.
+    pub fn retry_pending(&self) -> Option<Retry> {
+        self.retry
     }
 
     fn check_rollover(&mut self, cx: &mut Context<Self>) {
@@ -2856,6 +3069,8 @@ impl ThreadRunner {
         if self.transcript.busy {
             return Err("The thread is in a turn: stop it, or wait for the turn to end".into());
         }
+        // What waited for the sign-in goes back to the queue, to go with the agent that goes on.
+        self.drop_gated();
         // Someone's pause holds it until it's resumed: another agent doesn't go on in its place.
         if let Some(pause) = self.pause.as_ref().filter(|pause| !pause.is_limit()) {
             return Err(format!(
@@ -3214,6 +3429,16 @@ impl ThreadRunner {
     }
 
     fn stop_with(&mut self, note: Option<String>, cx: &mut Context<Self>) {
+        if self.retry.is_some() {
+            self.stop_retry(cx);
+            return;
+        }
+        if !self.gated_steps.is_empty() {
+            self.drop_gated();
+            cx.emit(SaveThread);
+            cx.notify();
+            return;
+        }
         if self.restart_message.is_some() {
             self.forget_restart();
             cx.emit(SaveThread);
@@ -3253,6 +3478,7 @@ impl ThreadRunner {
     /// still reaches the thread, which notes a turn it cut short.
     pub fn end_session(&mut self, cx: &mut Context<Self>) {
         self.rollover_check = None;
+        self.drop_gated();
         let _ = self.delivery.stopped();
         self.delivery.ended();
         if self.handoff.take().is_some() {
@@ -3551,6 +3777,8 @@ pub enum AppPrompt {
     CarriedOn,
     /// Someone's pause that cut off a turn was lifted.
     Resumed,
+    /// The app tried a turn again after a sign-in error.
+    Retried,
 }
 
 impl AppPrompt {
@@ -3563,6 +3791,7 @@ impl AppPrompt {
             LEGACY_LIMIT_RESET_MESSAGE | LIMIT_CONTINUE_MESSAGE => Some(Self::LimitReset),
             CARRY_ON_MESSAGE => Some(Self::CarriedOn),
             RESUME_MESSAGE => Some(Self::Resumed),
+            RETRY_MESSAGE => Some(Self::Retried),
             // With what the agent is to do again, which the conversation doesn't show.
             text if text.starts_with(RESTART_MESSAGE) => Some(Self::Restarted),
             _ => None,
@@ -3576,6 +3805,7 @@ impl AppPrompt {
             Self::Restarted => "Agent Hub restarted",
             Self::CarriedOn => "Turn cut short",
             Self::Resumed => "Resumed after a pause",
+            Self::Retried => "Tried again after a sign-in error",
         }
     }
 }
@@ -3583,6 +3813,37 @@ impl AppPrompt {
 /// What a thread someone paused mid-turn tells its agent as it's resumed.
 const RESUME_MESSAGE: &str = "Your work was paused before you finished, and has been resumed now. Carry on where you left off, and re-run any \
      command that was cut off.";
+
+/// What a thread whose turn failed on a passing sign-in error tells its agent as the app tries again.
+const RETRY_MESSAGE: &str = "Your last turn was cut off by a sign-in error. Carry on where you left off.";
+
+/// How many times a turn is tried again after a passing error.
+pub const RETRY_ATTEMPTS: u32 = 3;
+
+/// How long before try number `attempt` (from 1), in seconds: 30, 60, then 120; none after.
+/// Debug builds take `AGENT_HUB_RETRY_DELAYS` (seconds, comma separated) instead, for the UI checks.
+fn retry_base(attempt: u32) -> Option<u64> {
+    if attempt == 0 || attempt > RETRY_ATTEMPTS {
+        return None;
+    }
+    #[cfg(debug_assertions)]
+    if let Ok(delays) = std::env::var("AGENT_HUB_RETRY_DELAYS") {
+        return delays.split(',').nth(attempt as usize - 1)?.trim().parse().ok();
+    }
+    Some(30 << (attempt - 1))
+}
+
+/// The wait before try `attempt` of `thread`: its base and up to 5 s more, which
+/// differs per thread, so threads that failed together don't come back together.
+fn retry_delay(attempt: u32, thread: &str) -> Option<Duration> {
+    let base = retry_base(attempt)?;
+    let jitter = if cfg!(debug_assertions) && std::env::var_os("AGENT_HUB_RETRY_DELAYS").is_some() {
+        0
+    } else {
+        thread.bytes().fold(u64::from(attempt), |sum, byte| sum.wrapping_mul(31).wrapping_add(u64::from(byte))) % 6
+    };
+    Some(Duration::from_secs(base + jitter))
+}
 
 const RESTART_MESSAGE: &str = "Agent Hub restarted while you were working. Carry on from where you left off and re-run any command that was cut off.";
 
@@ -5171,5 +5432,111 @@ mod continue_tests {
         let lines = bench.lines();
         assert!(!lines.iter().any(|line| line.starts_with("Continued with")), "{lines:#?}");
         assert!(lines.last().is_some_and(|line| line.starts_with("Error: ")), "{lines:#?}");
+    }
+
+    #[test]
+    fn a_turn_that_lost_the_sign_in_race_is_tried_again_in_the_same_session() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let _events = bench.cx.update(|cx| {
+            let events = events.clone();
+            cx.subscribe(&bench.runner, move |_, event: &ThreadEvent, _| events.borrow_mut().push(event.clone()))
+        });
+        bench.send("refresh please");
+        bench.wait("the retry", |runner| runner.state() == ThreadState::Retrying);
+        // Its agent's process stays: it's the one that answers the retry (a new one wouldn't know it failed).
+        assert!(bench.read(|runner| runner.session.is_some()));
+        // Waiting to try again isn't failing, and says which try comes when.
+        let retry = bench.read(ThreadRunner::retry_pending).expect("a retry");
+        assert_eq!(retry.attempt, 1);
+        assert!(retry.at >= now() + 30, "{retry:?}");
+        assert_eq!(bench.meta().retry, Some(retry));
+        assert!(!events.borrow().iter().any(|event| matches!(event, ThreadEvent::Failed { .. })));
+        bench.runner.update(&mut bench.cx, ThreadRunner::retry_now);
+        bench.wait("the thread to go on", |runner| answered(runner, "Back at it."));
+        assert_eq!(bench.read(ThreadRunner::state), ThreadState::Idle);
+        assert_eq!(bench.meta().retry, None);
+        // The first error shows once.
+        let lines = bench.lines();
+        assert_eq!(lines.iter().filter(|line| line.starts_with("Error: ")).count(), 1, "{lines:#?}");
+        assert!(!events.borrow().iter().any(|event| matches!(event, ThreadEvent::Failed { .. })));
+    }
+
+    #[test]
+    fn a_turn_that_keeps_failing_on_the_sign_in_fails_once_the_retries_are_used() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        let failed = std::rc::Rc::new(std::cell::RefCell::new(0));
+        let _events = bench.cx.update(|cx| {
+            let failed = failed.clone();
+            cx.subscribe(&bench.runner, move |_, event: &ThreadEvent, _| {
+                if matches!(event, ThreadEvent::Failed { .. }) {
+                    *failed.borrow_mut() += 1;
+                }
+            })
+        });
+        bench.send("refresh always");
+        for attempt in 1..=RETRY_ATTEMPTS {
+            bench.wait("a retry", |runner| runner.retry_pending().is_some_and(|retry| retry.attempt == attempt));
+            assert_eq!(*failed.borrow(), 0);
+            bench.runner.update(&mut bench.cx, ThreadRunner::retry_now);
+        }
+        bench.wait("the failure", |runner| runner.state() == ThreadState::Failed);
+        assert_eq!(*failed.borrow(), 1);
+        assert!(bench.read(|runner| runner.retry_pending().is_none()));
+        let lines = bench.lines();
+        assert!(
+            lines.last().is_some_and(|line| line.starts_with("Error: Failed to refresh OAuth token")),
+            "{lines:#?}"
+        );
+    }
+
+    #[test]
+    fn stopping_a_retry_leaves_the_thread_failed() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        bench.send("refresh please");
+        bench.wait("the retry", |runner| runner.state() == ThreadState::Retrying);
+        bench.runner.update(&mut bench.cx, ThreadRunner::stop_retry);
+        assert_eq!(bench.read(ThreadRunner::state), ThreadState::Failed);
+        assert_eq!(bench.meta().retry, None);
+    }
+
+    #[test]
+    fn the_retry_schedule_is_30_60_and_120_seconds_and_then_none() {
+        assert_eq!([1, 2, 3].map(retry_base), [Some(30), Some(60), Some(120)]);
+        assert_eq!(retry_base(0), None);
+        assert_eq!(retry_base(4), None);
+        // Up to 5 s more, by thread.
+        for thread in ["a", "1a2993a0a34", "t86"] {
+            let delay = retry_delay(1, thread).unwrap().as_secs();
+            assert!((30..=35).contains(&delay), "{delay}");
+        }
+        assert_eq!(retry_delay(4, "a"), None);
+    }
+
+    #[test]
+    fn a_second_start_waits_for_the_first_to_reach_the_api_inside_the_sign_in_window() {
+        let mut first = Bench::new(AgentKind::Claude, "");
+        // The stored sign-in expires in a minute.
+        first.cx.update(|cx| crate::sign_in::SignInGate::set_source(cx, |_| Some(now() + 60)));
+        // One at a time: the next waits until the one before reached the API.
+        first.cx.update(|cx| assert!(crate::sign_in::admit(AgentKind::Claude, cx)));
+        first.cx.update(|cx| assert!(!crate::sign_in::admit(AgentKind::Claude, cx)));
+        first.cx.update(|cx| assert!(crate::sign_in::closed(AgentKind::Claude, cx)));
+        first.cx.update(|cx| crate::sign_in::reached_api(AgentKind::Claude, cx));
+        first.cx.update(|cx| assert!(crate::sign_in::admit(AgentKind::Claude, cx)));
+        // A thread that waits on a closed gate keeps its message, shows as working, and sends it once let go.
+        first.cx.update(|cx| crate::sign_in::SignInGate::set_source(cx, |_| Some(now() + 60)));
+        first.cx.update(|cx| assert!(crate::sign_in::admit(AgentKind::Claude, cx)));
+        first.send("hello");
+        assert_eq!(first.read(ThreadRunner::state), ThreadState::Running);
+        assert!(first.read(|runner| !runner.gated_steps.is_empty() && runner.transcript.items.is_empty()));
+        // Stop gives the message back to the queue, unsent.
+        first.runner.update(&mut first.cx, ThreadRunner::stop);
+        assert!(first.read(|runner| runner.gated_steps.is_empty()));
+        assert_eq!(first.read(|runner| runner.waiting().len()), 1);
+        // The gate opens (the sign-in was renewed): a message goes at once.
+        first.cx.update(|cx| crate::sign_in::SignInGate::set_source(cx, |_| Some(now() + 8 * 3600)));
+        first.send("again");
+        first.wait("the reply", |runner| answered(runner, "OK: hello") || answered(runner, "OK: again"));
     }
 }

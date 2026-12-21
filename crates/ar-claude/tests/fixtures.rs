@@ -31,7 +31,7 @@ fn decode(name: &str) -> (Vec<Event>, Vec<String>) {
 #[test]
 fn every_recorded_line_is_a_message() {
     let recorded = ["reply", "tool", "error", "thinking", "subagent", "compact", "mcp-edit", "question", "usage"];
-    for name in recorded.into_iter().chain(["limit", "spend-limit"]) {
+    for name in recorded.into_iter().chain(["limit", "spend-limit", "oauth-refresh-race"]) {
         for (number, line) in lines(name).iter().enumerate() {
             let parsed = serde_json::from_str::<Message>(line);
             assert!(parsed.is_ok(), "{name}.jsonl:{}: {}", number + 1, parsed.unwrap_err());
@@ -280,6 +280,20 @@ fn get_usage_answers_every_window_and_the_credits() {
     assert!(credits.enabled);
     assert_eq!((credits.used, credits.limit, credits.currency.as_deref()), (Some(10.97), Some(20.0), Some("USD")));
     assert_eq!(update.limited, Some(false));
+}
+
+#[test]
+fn a_turn_that_lost_the_sign_in_refresh_race_ends_with_its_error() {
+    use ar_agents::Adapter as _;
+    let (events, _) = decode("oauth-refresh-race");
+    let error = events
+        .iter()
+        .find_map(|event| match event {
+            Event::TurnFinished { error: Some(error) } => Some(error),
+            _ => None,
+        })
+        .expect("the turn's error");
+    assert!(ar_claude::ClaudeAdapter.transient_error(error), "{error}");
 }
 
 #[test]

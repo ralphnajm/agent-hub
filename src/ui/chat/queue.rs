@@ -208,6 +208,61 @@ impl ChatView {
                 ),
         )
     }
+
+    /// The banner of a thread whose turn failed on a passing error: the app tries again by itself.
+    /// It says when, with Retry now and Stop.
+    pub(super) fn render_retrying(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let retry = self.thread(cx).retry_pending()?;
+        let theme = cx.theme().clone();
+        let now = crate::clock::now();
+        let when: SharedString = format!(
+            "sign-in renewal failed · next try {} ({} of {})",
+            crate::usage::clock_time(retry.at, now),
+            retry.attempt,
+            crate::runner::RETRY_ATTEMPTS
+        )
+        .into();
+        Some(
+            h_flex()
+                .id("retrying")
+                .gap_2()
+                .px_3()
+                .min_h(px(36.))
+                .rounded(px(TOOL_RADIUS))
+                .border_1()
+                .border_color(theme.warning)
+                .text(Text::Sm, cx)
+                .child(icon(IconName::RotateCw, IconSize::Sm).text_color(theme.warning))
+                .child(div().font_weight(FontWeight::MEDIUM).child("Retrying"))
+                .child(
+                    div()
+                        .id("retrying-why")
+                        .role(gpui::Role::Status)
+                        .aria_label(when.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .child(when),
+                )
+                .child(
+                    Button::new("retry-now")
+                        .icon(icon(IconName::Play, IconSize::Sm))
+                        .label("Retry now")
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::retry_now))),
+                )
+                .child(
+                    Button::new("retry-stop")
+                        .icon(icon(IconName::Square, IconSize::Sm))
+                        .label("Stop")
+                        .ghost()
+                        .small()
+                        .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::stop_retry))),
+                ),
+        )
+    }
 }
 
 /// `text` on one line, its lines one after the other, to show a message in a row.

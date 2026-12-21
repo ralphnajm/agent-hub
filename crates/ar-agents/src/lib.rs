@@ -12,6 +12,7 @@ pub mod delivery;
 pub mod handoff;
 pub mod mcp;
 pub mod policy;
+pub mod sign_in;
 pub mod supervisor;
 pub mod title;
 pub mod transcript;
@@ -106,6 +107,20 @@ pub trait Adapter: Send + Sync {
     /// What the user can do about an error the agent reported, if the
     /// adapter knows; shown with the error.
     fn hint(&self, _error: &str) -> Option<String> {
+        None
+    }
+
+    /// Whether `error`, which failed a turn, is a passing one the app tries
+    /// again by itself, such as the agent's sign-in being renewed by another
+    /// process at the same time. Never for one the user has to act on.
+    fn transient_error(&self, _error: &str) -> bool {
+        false
+    }
+
+    /// When the stored sign-in needs renewing, in Unix seconds, read from the
+    /// agent's own files in `home` (read only; nothing is kept). None when
+    /// unknown, or when the agent keeps it elsewhere.
+    fn sign_in_expiry(&self, _home: &Path) -> Option<i64> {
         None
     }
 
@@ -479,6 +494,17 @@ pub enum Event {
     BackgroundWork {
         running: usize,
     },
+}
+
+impl Event {
+    /// Whether the agent got an answer from the model's API for this, which
+    /// means its sign-in was good (or renewed): not the start-up before it.
+    pub fn from_model(&self) -> bool {
+        matches!(
+            self,
+            Self::TextStarted | Self::ThinkingStarted | Self::ToolCall(_) | Self::Usage(_) | Self::TurnFinished { .. }
+        )
+    }
 }
 
 /// What a session offers the user and the agent.

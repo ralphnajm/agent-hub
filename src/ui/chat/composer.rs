@@ -490,6 +490,7 @@ impl ChatView {
             .children(self.render_readiness(cx))
             .children(self.render_plan(cx))
             .children(self.render_paused(cx))
+            .children(self.render_retrying(cx))
             .when(!answering, |composer| composer.children(self.render_waiting(cx)).children(self.render_mention(cx)))
             .children(questionnaire)
             .when(!answering, |composer| {

@@ -145,7 +145,8 @@ impl UsageBook {
 
     /// Asks the connector to read this agent's usage in the background.
     pub fn refresh(&mut self, agent: AgentKind, cx: &mut Context<Self>) {
-        if self.frozen {
+        // The read starts the agent's CLI: not while its sign-in is being renewed by another run.
+        if self.frozen || crate::sign_in::closed(agent, cx) {
             return;
         }
         data::apply(Actor::App, UsageAction::Refresh { agent }, cx);

@@ -1,0 +1,15 @@
+# A turn that fails because another Claude Code process was renewing the sign-in is
+# tried again by itself, in the same session: the thread shows Retrying, not Failed,
+# and Retry now goes on without waiting for the next try's time.
+# env: AGENT_HUB_RETRY_DELAYS=120,120,120
+click 835 444
+type refresh please
+key Return
+entity thread "title=refresh please" state=retrying
+textmatch sign-in renewal failed · next try \d\d:\d\d \(1 of 3\)
+shot retrying
+click Retry now
+within 30 item Back at it.
+entity thread "title=refresh please" state=idle
+notext Retry now
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'app' AND json_extract(body, '$.text') LIKE 'Your last turn was cut off by a sign-in error%' => 1

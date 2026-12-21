@@ -47,6 +47,8 @@ notes of its GitHub release.
 
 ### Fixed
 
+- Claude threads, ticket workers and bots no longer fail when several Claude runs renew the sign-in at once: Agent Hub lets one start or turn through at a time around the sign-in's expiry, and a turn that still fails on it tries again by itself after 30 s, 60 s and 2 min, shown as Retrying (with Retry now and Stop) rather than Failed.
+- A ticket's agent or planner that fails for good tells the ticket's owner (you get a notification, a bot its notice), and a bot's own thread that fails tells you.
 - A Linear ticket marked Duplicate is Cancelled here by default, not Backlog. A team you already connected keeps its map: change Duplicate in Settings › Integrations.
 - A GitHub pull request now links to its ticket the way Linear's own integration does: a key or Linear issue link in the description counts after the branch and title, and a pull request that was synced Unlinked is matched again on every sync (one already on a ticket never moves).
 - Commits in a review's timeline show their author's face, as on GitHub: a pull request's commit authors are looked up like a local branch's (their GitHub picture), and with no picture the circle shows their initials, never the blank person icon.

@@ -1027,6 +1027,7 @@ pub(super) fn state_mark(state: ThreadState, cx: &App) -> (IconName, gpui::Hsla,
         ThreadState::Interrupted => (IconName::CircleAlert, theme.warning, "Interrupted"),
         ThreadState::Failed => (IconName::CircleX, theme.danger, "Failed"),
         ThreadState::Paused => (IconName::CirclePause, theme.warning, "Paused: usage limit"),
+        ThreadState::Retrying => (IconName::RotateCw, theme.warning, "Retrying"),
         ThreadState::Done => (IconName::CircleCheck, theme.success, "Done"),
         ThreadState::Idle => (IconName::Circle, theme.muted_foreground, "Idle"),
     }

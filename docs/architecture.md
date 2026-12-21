@@ -1542,6 +1542,26 @@ entities through `Live` queries, so what an agent said last time shows at once o
 setup is read only: the MCP servers are the app's own (see [MCP servers](#mcp-servers)), and the app
 never writes an agent's files.
 
+## Sign-in renewal and retries
+
+Claude Code renews its stored sign-in (`~/.claude/.credentials.json`, or `$CLAUDE_CONFIG_DIR`) under a lock
+of its own; a process that gives up waiting on it fails its turn with "another Claude Code process is
+refreshing it". Agent Hub never writes the agent's files or renews anything itself. It does two things
+around it:
+
+- **The sign-in gate** ([`src/sign_in.rs`](../src/sign_in.rs), the rule in
+  [`ar_agents::sign_in::Gate`](../crates/ar-agents/src/sign_in.rs)). `Adapter::sign_in_expiry` reads
+  the stored expiry (read only; `None` when unknown, such as the macOS Keychain or a token in the
+  environment, which never waits). Within ten minutes of it, a runner's start or turn goes through one at
+  a time: the next waits (`ThreadRunner::gated_steps`, the thread showing as working) until the one before
+  reached the API (`Event::from_model`), the expiry moved, or 60 s passed. The agent's usage read also
+  waits for an open gate.
+- **The retry.** `Adapter::transient_error` recognises such a failure; the runner then doesn't fail the
+  turn but sets `ThreadMeta::retry` (`ThreadState::Retrying`, a banner with Retry now and Stop) and sends
+  an app prompt in the same session after 30 s, 60 s and 2 min (`retry_delay`). Once those are used up it
+  fails as any error does, and a ticket's worker or planner that fails tells the ticket's owner
+  (`sync::thread_notices`), a bot's own failed thread the operator.
+
 ## Storage and versions
 
 Agent Hub keeps its settings, task and thread state outside the repo. Its XDG

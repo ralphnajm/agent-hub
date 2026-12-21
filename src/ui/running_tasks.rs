@@ -71,7 +71,7 @@ enum Doing {
 impl Doing {
     fn standing(&self) -> Standing {
         match self {
-            Self::Working(..) | Self::Other(ThreadState::Running) => Standing::Running,
+            Self::Working(..) | Self::Other(ThreadState::Running | ThreadState::Retrying) => Standing::Running,
             Self::OnBot(_) | Self::OnYou { .. } => Standing::Waiting,
             Self::Other(ThreadState::Paused) => Standing::Paused,
             Self::Other(state) if state.needs_user() => Standing::Waiting,

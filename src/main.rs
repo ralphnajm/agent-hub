@@ -19,6 +19,7 @@ mod quick_open;
 mod repo_discovery;
 mod reviews;
 mod runner;
+mod sign_in;
 mod signals;
 mod tasks;
 mod ui;

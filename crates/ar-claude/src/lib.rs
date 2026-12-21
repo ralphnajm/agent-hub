@@ -149,6 +149,21 @@ impl Adapter for ClaudeAdapter {
         session
     }
 
+    fn transient_error(&self, error: &str) -> bool {
+        // Both texts Claude Code gives when it gave up waiting on its refresh lock.
+        error.to_lowercase().contains("another claude code process is refreshing")
+    }
+
+    fn sign_in_expiry(&self, home: &Path) -> Option<i64> {
+        // A token in the environment is never renewed.
+        if std::env::var_os("CLAUDE_CODE_OAUTH_TOKEN").is_some_and(|token| !token.is_empty()) {
+            return None;
+        }
+        let dir = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from);
+        let file = dir.unwrap_or_else(|| home.join(".claude")).join(".credentials.json");
+        parse_sign_in_expiry(&std::fs::read_to_string(file).ok()?)
+    }
+
     fn hint(&self, error: &str) -> Option<String> {
         let error = error.to_lowercase();
         let hint = if error.contains("/login") || error.contains("invalid api key") || error.contains("not logged in") {
@@ -160,6 +175,8 @@ impl Adapter for ClaudeAdapter {
             .any(|limit| error.contains(limit))
         {
             "Your plan's limit is reached. The thread goes on by itself when it resets, or continue it with another agent."
+        } else if self.transient_error(&error) {
+            "Another Claude Code process was renewing the sign-in; the thread tries again by itself."
         } else if error.contains("overloaded") {
             "Claude is busy right now; send your message again in a moment."
         } else if error.contains("permission-mode") || error.contains("permission mode") {
@@ -216,6 +233,23 @@ fn ticket_agents() -> Value {
             "model": "haiku",
         }
     })
+}
+
+/// `claudeAiOauth.expiresAt` (milliseconds) of Claude Code's credentials file, in
+/// seconds. Nothing else of the file is read or kept.
+fn parse_sign_in_expiry(text: &str) -> Option<i64> {
+    #[derive(serde::Deserialize)]
+    struct File {
+        #[serde(rename = "claudeAiOauth")]
+        oauth: Option<Oauth>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Oauth {
+        #[serde(rename = "expiresAt")]
+        expires_at: Option<i64>,
+    }
+    let file: File = serde_json::from_str(text).ok()?;
+    Some(file.oauth?.expires_at? / 1000)
 }
 
 /// Claude Code's state file: `.claude.json` in `CLAUDE_CONFIG_DIR`, else in the home folder.
@@ -1252,6 +1286,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn both_texts_of_the_refresh_race_are_transient_and_nothing_else_is() {
+        for text in [
+            "Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh. This is usually transient; retry in a minute",
+            "Could not refresh your login because another Claude Code process is refreshing it (or exited mid-refresh).",
+        ] {
+            assert!(ClaudeAdapter.transient_error(text), "{text}");
+        }
+        for text in [
+            "OAuth session expired and could not be refreshed",
+            "Failed to refresh OAuth token: no space left on device",
+            "You've hit your session limit · resets 5pm (UTC)",
+            "API Error: Overloaded",
+        ] {
+            assert!(!ClaudeAdapter.transient_error(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_sign_in_expiry_comes_from_the_credentials_file_alone() {
+        let file = r#"{"claudeAiOauth":{"accessToken":"fake","refreshToken":"fake","expiresAt":1796144400123,"scopes":["a"]}}"#;
+        assert_eq!(parse_sign_in_expiry(file), Some(1_796_144_400));
+        assert_eq!(parse_sign_in_expiry("{}"), None);
+        assert_eq!(parse_sign_in_expiry("not json"), None);
+        // No file (the macOS Keychain, or signed out): unknown.
+        assert_eq!(ClaudeAdapter.sign_in_expiry(Path::new("/nonexistent-home")), None);
+    }
+
+    #[test]
     fn the_title_request_has_no_tools_servers_or_session() {
         let args: Vec<String> = title_args("name it").iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
         let at = |flag: &str| args.iter().position(|arg| arg == flag).unwrap();
@@ -1326,6 +1388,11 @@ mod tests {
             ClaudeAdapter.hint("There's an issue with the selected model").is_some_and(|h| h.contains("model menu"))
         );
         assert_eq!(ClaudeAdapter.hint("Something else went wrong"), None);
+        assert!(
+            ClaudeAdapter
+                .hint("Could not refresh your login because another Claude Code process is refreshing it")
+                .is_some_and(|h| h.contains("tries again by itself"))
+        );
     }
 
     /// The lines Claude Code 2.1.335 writes about a message sent with a uuid.

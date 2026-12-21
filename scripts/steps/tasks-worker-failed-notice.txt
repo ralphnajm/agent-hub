@@ -1,0 +1,31 @@
+# A ticket's worker whose turns keep failing on the sign-in refresh race (the app tries each again,
+# three times, then gives up) ends Failed, and its owner hears: the operator gets a notification.
+# env: AGENT_HUB_RETRY_DELAYS=1,1,1
+click 25 105
+text Search tasks
+click New task                 # + in the title bar
+text Task title
+type Refresh always
+key ctrl+Return
+entity task "title=Refresh always"
+notext Task title
+mark
+click 97 19                  # back to the board
+changed 694 106 155 45
+click AH-1 Refresh always                 # its card opens its page
+text Leave a comment…
+key g
+text Choose agent…
+click Claude Code
+text Default model
+click Default model
+key Escape
+entity task "title=Refresh always" assignee.type=person assignee.id=operator agent.kind=claude
+mark
+click 1083 112                # its status
+changed 1010 177 130 35
+type development
+key Return                    # In development: its agent starts on it
+click 97 19                  # back to the board: the task's page isn't open, so the notification shows
+within 30 entity thread "title=Task AH-1: Refresh always" state=failed
+within 10 log Desktop notification: AH-1: Refresh always: Agent failed

@@ -399,3 +399,24 @@ fn the_data_layer_keeps_plans_with_their_tasks() {
         history.iter().map(|entry| &entry.change).filter(|change| matches!(change, Change::Plan { .. })).collect();
     assert_eq!(plan_events.len(), 2);
 }
+
+#[test]
+fn a_planner_that_fails_tells_the_ticket_owner() {
+    let failed = sync::ThreadEvent::Failed { error: "boom".into() };
+    // An operator's ticket: a notification.
+    let mut tasks = Tasks::default();
+    let id = planning(&mut tasks, Assignee::operator());
+    let told = sync::thread_notices(&tasks, &planner_thread(), &failed, |_| false);
+    assert!(told.contains(&Effect::NotifyOperator { task: id, notice: Notice::Failed }), "{told:?}");
+    // A bot's ticket: the bot's notices say what failed.
+    let mut tasks = Tasks::default();
+    let id = planning(&mut tasks, Assignee::Bot { id: "planner".into() });
+    let told = sync::thread_notices(&tasks, &planner_thread(), &failed, |_| false);
+    assert!(
+        told.iter().any(|effect| matches!(effect, Effect::Notify { task, to: Actor::Bot { id: bot }, text }
+            if *task == id && bot == "planner" && text.contains("its planner failed: boom"))),
+        "{told:?}"
+    );
+    // The planner's other events tell nobody.
+    assert_eq!(sync::thread_notices(&tasks, &planner_thread(), &sync::ThreadEvent::Interrupted, |_| false), []);
+}

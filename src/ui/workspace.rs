@@ -2180,6 +2180,7 @@ mod tests {
             checkpoint: None,
             resume_on_start: false,
             paused: Some(pause),
+            retry: None,
             participants: Participants::default(),
             first_start: None,
         }

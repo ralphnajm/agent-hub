@@ -29,6 +29,9 @@ Each user message plays a recorded turn picked by a word in it:
                        "Answers: <question>=<answer>; …" with what the app answered
     thinking, subagent, error, limit, edit   the fixture of that name; with
                        `briefly`, the limit resets in 2 s rather than an hour
+    refresh            oauth-refresh-race.jsonl: the turn fails once on Claude Code's sign-in
+                       refresh race, and the app's go-on message after it (it says "sign-in
+                       error") gets "Back at it."; with `always`, every turn fails so
     spend limit        spend-limit.jsonl: a member's own spend limit refuses the turn,
                        and every turn of the session after it for an hour, even "Your
                        usage limit has reset"; usage reads say the 5-hour window is
@@ -180,6 +183,10 @@ class Session:
         # (spend-limit.jsonl). The file has the usage reads say so too.
         self.spend_file = Path(state) / "fake-claude-spend" if state else None
         self.spend_until = 0
+        # Set by a message with `refresh`: whether the refresh race already failed a turn, and whether
+        # every turn fails on it (`refresh always`).
+        self.refresh_failed = False
+        self.refresh_always = False
         # The servers it was given at launch: a file's, or the JSON itself.
         given = args[args.index("--mcp-config") + 1] if "--mcp-config" in args else "{}"
         if not given.lstrip().startswith("{"):
@@ -711,6 +718,15 @@ class Session:
             lowered = text.rsplit("\n\n", 1)[0].lower()
         if "spend limit" in lowered or self.spend_until > time.time():
             return self.replay("spend-limit")
+        sign_in = "sign-in error" in lowered
+        if "refresh" in lowered or (sign_in and self.refresh_failed):
+            if "always" in lowered:
+                self.refresh_always = True
+            if self.refresh_always or not self.refresh_failed:
+                self.refresh_failed = True
+                return self.replay("oauth-refresh-race")
+            if sign_in:
+                return self.reply(["Back", "at", "it."], 0.01)
         if text.startswith(CONTINUATION):
             return self.reply(carried_on(text).split(), 0.01)
         if text.startswith(PLANNER) or any(words in text for words in PLANNER_AGAIN) and "task_plan" in text:

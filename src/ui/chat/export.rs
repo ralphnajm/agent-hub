@@ -110,6 +110,7 @@ mod tests {
             checkpoint: None,
             resume_on_start: false,
             paused: None,
+            retry: None,
             participants: ar_store::threads::Participants::default(),
             first_start: None,
         }

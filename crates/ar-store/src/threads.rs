@@ -63,6 +63,9 @@ pub struct ThreadMeta {
     /// Set while the thread waits for its agent's usage limit to reset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<Pause>,
+    /// Set while the app waits to try again a turn that failed on a passing error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<Retry>,
     /// Who the thread's agent works with, on the other end.
     #[serde(default, skip_serializing_if = "Participants::is_empty")]
     pub participants: Participants,
@@ -206,6 +209,15 @@ pub struct Pause {
     pub by: Option<PausedBy>,
 }
 
+/// A turn that failed on a passing error, which the app tries again by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retry {
+    /// Which retry is next, from 1.
+    pub attempt: u32,
+    /// When it is tried, in Unix seconds.
+    pub at: i64,
+}
+
 /// Who paused a thread, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PausedBy {
@@ -281,6 +293,9 @@ pub enum ThreadState {
     Failed,
     /// The agent's usage limit stopped it; it goes on when the limit resets.
     Paused,
+    /// Its agent's turn failed on a passing error (such as a sign-in renewal
+    /// another process was doing); the app tries again by itself.
+    Retrying,
     /// Marked done: archived, out of the repo's active list.
     Done,
 }
@@ -711,6 +726,7 @@ mod tests {
             checkpoint: None,
             resume_on_start: false,
             paused: None,
+            retry: None,
             participants: Participants::default(),
             first_start: None,
         }

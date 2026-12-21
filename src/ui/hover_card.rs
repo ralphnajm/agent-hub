@@ -692,6 +692,7 @@ pub fn thread_card(facts: Option<&ThreadFacts>, now: i64) -> Card {
                 Some(until) => Some(state(format!("Paused until {until}"), Tone::Warning)),
                 None => Some(state("Paused", Tone::Warning)),
             },
+            ThreadState::Retrying => Some(state("Retrying", Tone::Warning)),
             ThreadState::Done => Some(state("Done", Tone::Success)),
         }
     };

@@ -1,0 +1,3 @@
+{"type": "system", "subtype": "session_state_changed", "state": "running", "session_id": "7d1f0c52-3a8e-4b0e-9a51-2f6b8e0c4d11"}
+{"type": "result", "subtype": "success", "is_error": true, "api_error_status": null, "result": "Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh. This is usually transient; retry in a minute, and if it persists close other Claude Code processes or sign in again", "session_id": "7d1f0c52-3a8e-4b0e-9a51-2f6b8e0c4d11", "terminal_reason": "api_error", "num_turns": 1}
+{"type": "system", "subtype": "session_state_changed", "state": "idle", "session_id": "7d1f0c52-3a8e-4b0e-9a51-2f6b8e0c4d11"}

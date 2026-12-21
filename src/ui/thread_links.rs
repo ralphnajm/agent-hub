@@ -632,6 +632,7 @@ fn state_word(state: ThreadState) -> &'static str {
         ThreadState::Interrupted => "interrupted",
         ThreadState::Failed => "failed",
         ThreadState::Paused => "paused",
+        ThreadState::Retrying => "retrying",
         ThreadState::Done => "done",
     }
 }

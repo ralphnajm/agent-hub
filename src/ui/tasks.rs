@@ -113,6 +113,13 @@ impl WorkspaceView {
             _ => false,
         };
         let event = if answering { &ThreadEvent::Corresponding } else { event };
+        // A bot's own thread that failed for good: its notices may be what was lost with the turn.
+        if let ThreadEvent::Failed { error } = event
+            && let Some(bot) = self.bots.iter().find(|bot| bot.thread == thread.id).cloned()
+        {
+            let text = format!("{}'s thread failed: {error}", bot.name);
+            self.notify_bot_change(&bot, thread.repo.clone(), &text, cx);
+        }
         let replied_to = self.fire_watches(thread, event, cx);
         let mut effects = sync::thread_notices(self.tasks.tasks(), thread, event, |recipient| {
             self.worker_completed(thread, cx)
@@ -332,6 +339,7 @@ impl WorkspaceView {
                         self.notify_task(task, reason, cx);
                     }
                 }
+                Effect::NotifyOperator { task, notice: Notice::Failed } => self.notify_task(task, "Agent failed", cx),
                 Effect::NotifyOperator { task, notice: Notice::Plan } => {
                     self.notify_task(task, "A plan waits on your approval", cx);
                 }

@@ -45,6 +45,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- A Linear ticket marked Duplicate is Cancelled here by default, not Backlog. A team you already connected keeps its map: change Duplicate in Settings › Integrations.
 - A GitHub pull request now links to its ticket the way Linear's own integration does: a key or Linear issue link in the description counts after the branch and title, and a pull request that was synced Unlinked is matched again on every sync (one already on a ticket never moves).
 - Commits in a review's timeline show their author's face, as on GitHub: a pull request's commit authors are looked up like a local branch's (their GitHub picture), and with no picture the circle shows their initials, never the blank person icon.
 - GitHub pull requests sync again with a `gh` token that has no `read:user` or `user:email` scope: the query no longer asks for people's email, which GitHub refused for the whole sync.

@@ -31,7 +31,8 @@ pub struct Team {
 pub struct WorkflowState {
     pub id: String,
     pub name: String,
-    /// Linear's type: `triage`, `backlog`, `unstarted`, `started`, `completed` or `canceled`.
+    /// Linear's type: `triage`, `backlog`, `unstarted`, `started`, `completed`, `canceled` or
+    /// `duplicate`.
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
@@ -51,7 +52,8 @@ impl WorkflowState {
             "started" if self.name.to_lowercase().contains("review") => Status::InReview,
             "started" => Status::InDevelopment,
             "completed" => Status::Done,
-            "canceled" => Status::Cancelled,
+            // Linear's Duplicate is a cancelled issue too.
+            "canceled" | "duplicate" => Status::Cancelled,
             // Backlog and triage.
             _ => Status::Backlog,
         }
@@ -615,6 +617,14 @@ mod tests {
             repos: Vec::new(),
             from_cli: false,
         }
+    }
+
+    #[test]
+    fn a_duplicate_state_is_cancelled_by_default() {
+        let state = |kind: &str| WorkflowState { id: kind.into(), name: kind.into(), kind: kind.into(), color: None };
+        assert_eq!(state("duplicate").default_status(), Status::Cancelled);
+        assert_eq!(state("canceled").default_status(), Status::Cancelled);
+        assert_eq!(state("triage").default_status(), Status::Backlog);
     }
 
     #[test]

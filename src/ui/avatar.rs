@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, FontWeight, Global, IntoElement, ParentElement as _, SharedString, Styled as _, div, img,
-    prelude::FluentBuilder as _,
+    AnyElement, App, FontWeight, Global, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, div, img, prelude::FluentBuilder as _,
 };
 use gpui_component::ActiveTheme as _;
 
@@ -115,6 +115,25 @@ fn face(avatar: Option<&Avatar>, size: IconSize, cx: &App) -> AnyElement {
                 avatar.child(SharedString::from(text))
             }
         })
+        .into_any_element()
+}
+
+/// A person of the app (not the operator, whose face is their profile's): their picture when
+/// they have one, else their initials, never a blank. One their host has deactivated is
+/// muted, and says so on hover.
+pub fn person_face(person: &ar_tasks::people::Person, size: IconSize, cx: &App) -> AnyElement {
+    let picture = person.picture().filter(|path| path.is_file()).map(Path::to_path_buf);
+    let profile = ar_profiles::person_profile(&person.name, person.email.as_deref(), picture);
+    let face = avatar(Some(&profile), size, cx);
+    if person.active {
+        return face;
+    }
+    div()
+        .id(SharedString::from(format!("person-face-{}", person.id)))
+        .flex_none()
+        .opacity(0.45)
+        .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Deactivated").build(window, cx))
+        .child(face)
         .into_any_element()
 }
 

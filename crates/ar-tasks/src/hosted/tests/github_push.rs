@@ -21,6 +21,7 @@ fn connector() -> DataActor {
 
 fn viewer() -> PulledPerson {
     PulledPerson {
+        active: true,
         id: "ada".into(),
         name: "Ada".into(),
         login: Some("ada".into()),

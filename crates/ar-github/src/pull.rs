@@ -317,6 +317,7 @@ impl Pull<'_, '_> {
             scope: repo.name.clone(),
             selection,
             viewer: PulledPerson {
+                active: true,
                 id: self.viewer.id.clone(),
                 name: self.viewer.login.clone().unwrap_or_default(),
                 login: self.viewer.login.clone(),

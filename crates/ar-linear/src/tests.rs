@@ -78,6 +78,16 @@ fn the_reference_data_gives_each_teams_states_in_linears_order() {
 }
 
 #[test]
+fn a_user_is_active_unless_linear_says_deactivated() {
+    let found = wire::reference(&data("reference.json"));
+    let active: Vec<_> = found.users.iter().map(|user| (user.login.as_deref().unwrap(), user.active)).collect();
+    assert_eq!(active, [("ada", true), ("grace", true), ("linus", false)]);
+    // The viewer has no such field: they're the one using the key.
+    assert!(found.viewer.unwrap().active);
+    assert!(wire::person(&serde_json::json!({"id": "u", "name": "Old"})).unwrap().active);
+}
+
+#[test]
 fn an_issue_is_read_with_its_comments_and_what_it_refers_to() {
     let page = wire::issues(&data("issues_page1.json"));
     assert_eq!(page.next.as_deref(), Some("cursor-1"));
@@ -179,7 +189,7 @@ fn pull_paced(
         stored_project: &stored_project,
         open_projects: &open_projects,
     };
-    let actions = run(&Net { http, pacer, key: KEY }, &mut env)?;
+    let actions = run(&Net { http, pacer, key: KEY, avatars: None }, &mut env)?;
     let connector = Actor::Connector { name: "linear".into() };
     for action in actions {
         hub.apply(&connector, &*action).unwrap();
@@ -356,7 +366,7 @@ fn a_rate_limit_and_a_refused_key_are_told_apart() {
     assert!(matches!(&error, Failure::Failed(message) if message.contains("rate limit")), "{error:?}");
     let http = linear(dir.path(), "");
     let refused = run(
-        &Net { http: &http, pacer: &Pacer::new(Duration::ZERO), key: "lin_api_bad" },
+        &Net { http: &http, pacer: &Pacer::new(Duration::ZERO), key: "lin_api_bad", avatars: None },
         &mut Env {
             now: NOW,
             connection: &Connection::new(Host::Linear),
@@ -575,7 +585,7 @@ fn an_answer_with_errors_is_not_stored_and_does_not_move_the_cursor() {
         stored_project: &|_| true,
         open_projects: &Vec::<String>::new,
     };
-    let result = run(&Net { http: &http, pacer: &Pacer::new(Duration::ZERO), key: KEY }, &mut env);
+    let result = run(&Net { http: &http, pacer: &Pacer::new(Duration::ZERO), key: KEY, avatars: None }, &mut env);
     assert!(matches!(&result, Err(Failure::Failed(_))), "{:?}", result.map(|actions| actions.len()));
     assert_eq!(env.cursor, cursor, "the cursor stays where it was");
     assert_eq!(task(&hub, "iss-1").unwrap(), before);

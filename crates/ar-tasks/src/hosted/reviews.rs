@@ -843,6 +843,7 @@ mod tests {
     fn a_repo_whose_pull_requests_are_switched_off_stores_none() {
         let hub = Hub::in_memory().unwrap();
         let viewer = PulledPerson {
+            active: true,
             id: "ada".into(),
             name: "Ada".into(),
             login: Some("ada".into()),
@@ -914,6 +915,7 @@ mod tests {
     fn branch_promotes_a_local_review_before_a_title_key_and_replays_in_place() {
         let hub = Hub::in_memory().unwrap();
         let viewer = PulledPerson {
+            active: true,
             id: "ada".into(),
             name: "Ada".into(),
             login: Some("ada".into()),
@@ -1078,6 +1080,7 @@ mod tests {
     fn description_and_url_keys_link_and_unlinked_reviews_match_again() {
         let hub = Hub::in_memory().unwrap();
         let viewer = PulledPerson {
+            active: true,
             id: "ada".into(),
             name: "Ada".into(),
             login: Some("ada".into()),

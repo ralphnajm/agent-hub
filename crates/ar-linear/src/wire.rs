@@ -40,6 +40,8 @@ pub fn person(user: &Value) -> Option<PulledPerson> {
         email: text(&user["email"]).filter(|email| !email.is_empty()),
         avatar: text(&user["avatarUrl"]),
         url: text(&user["url"]),
+        // The viewer's answer has no `active`: they're using the key.
+        active: user["active"].as_bool().unwrap_or(true),
     })
 }
 

@@ -596,6 +596,7 @@ fn answer(
             Ok(lines(&base.tasks().list(&filter)))
         }
         Call::Create { mut new, project } => {
+            refuse_inactive(base.hub(), &new.assignee)?;
             if let Some(project) = project {
                 new.project = Some(project_named(base.hub(), &project)?);
             }
@@ -634,6 +635,11 @@ fn answer(
             Ok(format!("Restored {}", restored.map(|task| task.to_string()).collect::<Vec<_>>().join(", ")))
         }
         Call::Change { id, changes } => {
+            for change in &changes {
+                if let Change::Assign { assignee: Some(assignee), .. } = change {
+                    refuse_inactive(base.hub(), assignee)?;
+                }
+            }
             let id = resolve(id)?;
             let repo = base.tasks().get(id).and_then(|task| task.repo.clone());
             let repo = repo.unwrap_or_else(|| caller.repo.clone());
@@ -1606,6 +1612,20 @@ pub(crate) fn agent_kind(name: &str) -> Result<AgentKind> {
             serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(str::to_owned)).as_deref() == Some(name)
         })
         .with_context(|| format!("{name} isn't an agent: use claude or codex"))
+}
+
+/// Refuses `assignee` when they're a member their host has deactivated: they can't be given
+/// work, though the tickets they already have keep showing them.
+fn refuse_inactive(hub: &ar_data::Hub, assignee: &Assignee) -> std::result::Result<(), String> {
+    let Assignee::Person { id } = assignee else { return Ok(()) };
+    let people = hub.read(ar_tasks::people::all).map_err(|err| err.to_string())?;
+    match people.iter().find(|person| person.id == *id) {
+        Some(person) if !person.active => Err(format!(
+            "{} (person:{id}) has been deactivated in Linear and can't be assigned work: choose someone else, or leave it unassigned",
+            person.name
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// An assignee as tools write it: operator, unassigned, bot:<id> or bot:<name> (resolved to its id when stored) or person:<id>.
@@ -2656,6 +2676,51 @@ mod tests {
     #[allow(clippy::needless_pass_by_value)]
     fn call(base: &mut HubTasks, role: &Role, caller: &ThreadRef, tool: &str, args: Value) -> Result<String, String> {
         carry_out(base, role, caller, &caller.repo, parse(tool, &args).unwrap()).unwrap()
+    }
+
+    #[derive(Debug)]
+    struct PutPerson(ar_tasks::people::Person);
+
+    impl ar_data::Action for PutPerson {
+        fn name(&self) -> &'static str {
+            "test.person"
+        }
+
+        fn apply(&self, tx: &mut ar_data::Tx<'_>) -> Result<(), ar_data::Refused> {
+            tx.put(&self.0);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_deactivated_member_cant_be_given_a_ticket() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = std::sync::Arc::new(ar_data::Hub::open(&dir.path().join("hub.db")).unwrap());
+        let person = |id: &str, name: &str, active: bool| ar_tasks::people::Person {
+            id: id.into(),
+            name: name.into(),
+            email: None,
+            avatar: None,
+            active,
+            accounts: std::collections::BTreeMap::new(),
+        };
+        for found in [person("grace", "Grace Hopper", true), person("linus", "Linus Torvalds", false)] {
+            hub.apply(&ar_data::Actor::App, &PutPerson(found)).unwrap();
+        }
+        let mut base = HubTasks::new(hub).unwrap();
+        let caller = ThreadRef { repo: dir.path().join("repo"), id: "session".into() };
+        let role = Role::Operator;
+        let made = call(&mut base, &role, &caller, "task_create", json!({"title": "One", "assignee": "person:grace"}));
+        assert!(made.is_ok(), "{made:?}");
+        let refused =
+            call(&mut base, &role, &caller, "task_create", json!({"title": "Two", "assignee": "person:linus"}));
+        let why = refused.unwrap_err();
+        assert!(why.contains("Linus Torvalds") && why.contains("deactivated"), "{why}");
+        assert_eq!(base.tasks().all().count(), 1);
+        let refused = call(&mut base, &role, &caller, "task_assign", json!({"id": "t1", "assignee": "person:linus"}));
+        assert!(refused.unwrap_err().contains("deactivated"));
+        let kept = base.tasks().get(TaskId(1)).unwrap();
+        assert_eq!(kept.assignee, Assignee::Person { id: "grace".into() });
     }
 
     #[test]

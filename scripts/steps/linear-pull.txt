@@ -54,5 +54,5 @@ shot followed
 # Nothing the app wrote reaches Linear, and no key is in the data.
 sh ! grep -aq lin_api_good "$HUB"*
 sh ! grep -rq lin_api_good "$XDG/config"
-sh test "$(grep -vc '^https://api.linear.app/graphql$' "$XDG/state/fake-curl.log")" = 0
+sh test "$(grep -vc -e '^https://api.linear.app/graphql$' -e '^https://example.test/grace.png$' "$XDG/state/fake-curl.log")" = 0
 sh ! grep -q -i -e mutation "$XDG/state/fake-curl.ops"

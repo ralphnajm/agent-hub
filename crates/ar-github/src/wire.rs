@@ -52,6 +52,7 @@ impl People<'_> {
         self.others.insert(
             id.clone(),
             PulledPerson {
+                active: true,
                 id: id.clone(),
                 name: person.name.filter(|name| !name.is_empty()).unwrap_or_else(|| person.login.clone()),
                 login: Some(person.login),

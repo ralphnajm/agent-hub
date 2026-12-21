@@ -23,9 +23,22 @@ pub struct Person {
     /// Where their picture is: a URL, or a file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    /// Whether they can still be given work: false for a member their host has deactivated,
+    /// who stays on the tickets they had but is left out of every picker.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub active: bool,
     /// Their account on each host they're on.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub accounts: BTreeMap<Host, Account>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_true(active: &bool) -> bool {
+    *active
 }
 
 impl Entity for Person {
@@ -38,7 +51,14 @@ impl Entity for Person {
 impl Person {
     /// The person using the app, until their profile fills them in.
     pub fn operator() -> Self {
-        Self { id: OPERATOR.to_owned(), name: "You".into(), email: None, avatar: None, accounts: BTreeMap::new() }
+        Self {
+            id: OPERATOR.to_owned(),
+            name: "You".into(),
+            email: None,
+            avatar: None,
+            active: true,
+            accounts: BTreeMap::new(),
+        }
     }
 
     pub fn party(&self) -> Party {
@@ -47,6 +67,13 @@ impl Person {
 
     pub fn is_operator(&self) -> bool {
         self.id == OPERATOR
+    }
+
+    /// Where their picture is, when it's a file the app keeps (a pull stores the ones it
+    /// fetched): never a URL, which nothing here loads.
+    pub fn picture(&self) -> Option<&std::path::Path> {
+        let path = std::path::Path::new(self.avatar.as_deref()?);
+        path.is_absolute().then_some(path)
     }
 }
 
@@ -89,6 +116,7 @@ mod tests {
             name: name.into(),
             email: Some(format!("{id}@example.com")),
             avatar: None,
+            active: true,
             accounts: BTreeMap::from([(Host::Linear, Account { id: format!("lin-{id}"), login: None, url: None })]),
         };
         hub.apply(&ar_data::Actor::App, &Put(vec![person("zed", "Zed"), person("ada", "ada")])).unwrap();

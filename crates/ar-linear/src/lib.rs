@@ -23,6 +23,7 @@
 //! say little is left, and holds back after its rate limit is reached. A pull that fails
 //! stores nothing and leaves the cursor where it was, so the next one resumes from there.
 
+mod avatars;
 mod push;
 mod push_projects;
 mod queries;
@@ -30,6 +31,7 @@ mod wire;
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -150,6 +152,8 @@ pub struct Net<'a> {
     pub http: &'a Http,
     pub pacer: &'a Pacer,
     pub key: &'a str,
+    /// Where people's pictures are kept; none keeps no pictures.
+    pub avatars: Option<&'a Path>,
 }
 
 impl Net<'_> {
@@ -650,6 +654,9 @@ fn read_reference(net: &Net<'_>) -> Result<HostedAction, Failure> {
         }
     }
     reference.teams = wire::teams(states);
+    if let Some(dir) = net.avatars {
+        avatars::keep(net.http, net.key, dir, &mut reference.people);
+    }
     let mut after: Option<String> = None;
     for _ in 0..queries::REFERENCE_PAGES {
         let page = wire::project_statuses(&net.call(&queries::project_statuses(after.as_deref(), net.key))?);
@@ -750,6 +757,8 @@ pub struct LinearConnector {
     pull_after_push: Cell<bool>,
     /// Every request to Linear, the pull's and the push's, goes through it.
     pacer: Pacer,
+    /// Where people's pictures are kept.
+    avatars: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for LinearConnector {
@@ -767,7 +776,15 @@ impl LinearConnector {
             on_screen_due: Cell::new(None),
             pull_after_push: Cell::new(false),
             pacer: Pacer::new(MIN_GAP),
+            avatars: None,
         }
+    }
+
+    /// Keeps people's pictures in `dir`.
+    #[must_use]
+    pub fn with_avatars(mut self, dir: PathBuf) -> Self {
+        self.avatars = Some(dir);
+        self
     }
 
     #[must_use]
@@ -885,7 +902,7 @@ impl Connector for LinearConnector {
             stored_project: &stored_project,
             open_projects: &open_projects,
         };
-        let net = Net { http: &self.http, pacer: &self.pacer, key: &key };
+        let net = Net { http: &self.http, pacer: &self.pacer, key: &key, avatars: self.avatars.as_deref() };
         match run(&net, &mut env) {
             Ok(actions) => {
                 let cursor = serde_json::to_value(&env.cursor).ok();

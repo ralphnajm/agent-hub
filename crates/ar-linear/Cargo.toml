@@ -13,6 +13,7 @@ ar-http = { path = "../ar-http" }
 ar-tasks = { path = "../ar-tasks" }
 jiff.workspace = true
 serde.workspace = true
+sha1_smol.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 

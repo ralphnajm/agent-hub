@@ -277,6 +277,17 @@ impl Http {
 
     /// Sends `request` and returns the answer, whatever its status.
     pub fn send(&self, request: &Request) -> Result<Response, Error> {
+        let (response, body) = self.exchange(request)?;
+        Ok(Response { body: String::from_utf8_lossy(&body).into_owned(), ..response })
+    }
+
+    /// Sends `request` and returns the answer with its body as bytes (a picture), whatever its
+    /// status. The [`Response`]'s own body is left empty.
+    pub fn send_bytes(&self, request: &Request) -> Result<(Response, Vec<u8>), Error> {
+        self.exchange(request)
+    }
+
+    fn exchange(&self, request: &Request) -> Result<(Response, Vec<u8>), Error> {
         let mut child = self
             .spawn(&request.timeout.to_string())
             .map_err(|err| Error::Failed(format!("Needs curl to reach the service: {err}")))?;
@@ -295,13 +306,18 @@ impl Http {
                 _ => Error::Failed(reason),
             });
         }
-        let out = String::from_utf8_lossy(&output.stdout);
-        let (body, status) = out.rsplit_once('\n').unwrap_or(("", &out));
-        let status = status.trim().parse().map_err(|_| Error::Failed("Unreadable answer".into()))?;
-        let (body, headers) =
-            body.rsplit_once("\nheaders:").map_or((body, BTreeMap::new()), |(body, json)| (body, parse_headers(json)));
+        let out = output.stdout;
+        let split = out.iter().rposition(|byte| *byte == b'\n');
+        let (body, status) = split.map_or((&out[..0], &out[..]), |at| (&out[..at], &out[at + 1..]));
+        let status =
+            String::from_utf8_lossy(status).trim().parse().map_err(|_| Error::Failed("Unreadable answer".into()))?;
+        let marker = b"\nheaders:";
+        let headers_at = body.windows(marker.len()).rposition(|window| window == marker);
+        let (body, headers) = headers_at.map_or((body, BTreeMap::new()), |at| {
+            (&body[..at], parse_headers(&String::from_utf8_lossy(&body[at + marker.len()..])))
+        });
         let retry_after = headers.get("retry-after").and_then(|delay| delay.trim().parse().ok());
-        Ok(Response { status, body: body.to_owned(), retry_after, headers })
+        Ok((Response { status, body: String::new(), retry_after, headers }, body.to_vec()))
     }
 }
 

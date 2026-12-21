@@ -210,6 +210,11 @@ fi
 
 case "$url" in
     https://api.linear.app/graphql) linear ;;
+    # A teammate's picture (their avatarUrl in the recorded users): an orange square.
+    https://example.test/grace.png)
+        cat "$root/crates/ar-linear/tests/fixtures/grace.png"
+        printf '\nheaders:{"content-type":["image/png"]}\n200'
+        ;;
     https://api.github.com/user)
         case "$auth" in
             "Bearer ghp_good" | "Bearer ghp_fixture") answer ar-github user.json 200 ;;

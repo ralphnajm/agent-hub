@@ -126,7 +126,12 @@ impl WorkspaceView {
     /// Who can review, in words: the operator, the bots and the people.
     fn review_parties(&self) -> Vec<(Party, String)> {
         let bots = self.bots.iter().map(|bot| Party::Bot { id: bot.id.clone() });
-        let people = self.tasks.people().iter().map(|person| Party::Person { id: person.id.clone() });
+        let people = self
+            .tasks
+            .people()
+            .iter()
+            .filter(|person| person.active)
+            .map(|person| Party::Person { id: person.id.clone() });
         let mut parties: Vec<Party> = Vec::new();
         for party in std::iter::once(Party::operator()).chain(bots).chain(people) {
             if !parties.contains(&party) {

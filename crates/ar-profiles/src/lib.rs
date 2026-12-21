@@ -343,6 +343,13 @@ impl Memory {
     }
 }
 
+/// A person known by name (and email, when they have one): their picture when `picture` is a
+/// file, else their initials on a color their name sets.
+#[must_use]
+pub fn person_profile(name: &str, email: Option<&str>, picture: Option<PathBuf>) -> Profile {
+    profile(Some(name), email, None, picture)
+}
+
 fn profile(name: Option<&str>, email: Option<&str>, github_login: Option<String>, avatar: Option<PathBuf>) -> Profile {
     let email = email.map(str::trim).filter(|email| !email.is_empty()).map(str::to_owned);
     let name = name.map(str::trim).filter(|name| !name.is_empty()).or(github_login.as_deref()).unwrap_or("Unknown");

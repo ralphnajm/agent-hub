@@ -29,6 +29,7 @@ fn team_states() -> Vec<WorkflowState> {
 
 fn person(id: &str, name: &str, email: &str) -> PulledPerson {
     PulledPerson {
+        active: true,
         id: id.into(),
         name: name.into(),
         login: Some(name.to_lowercase()),
@@ -386,6 +387,7 @@ fn the_viewer_is_the_operator_and_nobody_else_is_renamed() {
         name: "G. Hopper".into(),
         email: Some("GRACE@example.test".into()),
         avatar: None,
+        active: true,
         accounts: BTreeMap::new(),
     };
     hub.apply(&DataActor::App, &Put::people(vec![operator, local])).unwrap();
@@ -412,6 +414,32 @@ fn new_people_get_their_own_unused_ids() {
     store(&hub, pulled);
     let ids: Vec<String> = hub.read(crate::people::all).unwrap().into_iter().map(|person| person.id).collect();
     assert_eq!(ids, ["operator", "grace-hopper", "grace-hopper-2", "operator-2"]);
+}
+
+#[test]
+fn a_deactivated_member_is_kept_inactive_and_a_new_picture_replaces_the_old() {
+    let hub = hub();
+    let mut pulled = page(Vec::new());
+    pulled.viewer = None;
+    let mut linus = person("u-linus", "Linus Torvalds", "linus@example.test");
+    linus.avatar = Some("/pictures/one.img".into());
+    pulled.people = vec![linus.clone(), person("u-grace", "Grace Hopper", "g@example.test")];
+    store(&hub, pulled);
+    let found = |hub: &Hub, id: &str| hub.read(crate::people::all).unwrap().into_iter().find(|p| p.id == id).unwrap();
+    assert!(found(&hub, "linus-torvalds").active);
+    assert_eq!(found(&hub, "linus-torvalds").picture(), Some(std::path::Path::new("/pictures/one.img")));
+
+    // Linear deactivates them and they changed their picture; a person without one keeps theirs.
+    linus.active = false;
+    linus.avatar = Some("/pictures/two.img".into());
+    let mut next = page(Vec::new());
+    next.viewer = None;
+    next.people = vec![linus, person("u-grace", "Grace Hopper", "g@example.test")];
+    store(&hub, next);
+    let linus = found(&hub, "linus-torvalds");
+    assert!(!linus.active);
+    assert_eq!(linus.avatar.as_deref(), Some("/pictures/two.img"));
+    assert!(found(&hub, "grace-hopper").active);
 }
 
 #[test]

@@ -52,8 +52,11 @@ pub struct PulledPerson {
     /// Their handle: Linear's display name.
     pub login: Option<String>,
     pub email: Option<String>,
+    /// A file of their picture the connector kept, when it fetched one.
     pub avatar: Option<String>,
     pub url: Option<String>,
+    /// False for a member the host has deactivated.
+    pub active: bool,
 }
 
 /// An issue, as a pull saw it. Others are named by their remote ids.
@@ -455,8 +458,12 @@ fn store_people(
                         person.email.clone_from(&found.email);
                     }
                 }
-                if !person.is_operator() && person.avatar.is_none() {
-                    person.avatar.clone_from(&found.avatar);
+                if !person.is_operator() {
+                    if found.avatar.is_some() {
+                        person.avatar.clone_from(&found.avatar);
+                    }
+                    // Their host says whether they're still a member.
+                    person.active = found.active;
                 }
                 person.accounts.insert(host, account);
                 if person != stored[at] {
@@ -472,6 +479,7 @@ fn store_people(
                     name: found.name.clone(),
                     email: found.email.clone(),
                     avatar: found.avatar.clone(),
+                    active: found.active,
                     accounts: BTreeMap::from([(host, account)]),
                 };
                 tx.put(&person);

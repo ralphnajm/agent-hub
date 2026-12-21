@@ -130,9 +130,6 @@ pub struct Task {
     pub delegate: Option<Party>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentSpec>,
-    /// The agent and model that plan it, instead of the planner Settings names.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub planner: Option<AgentSpec>,
     /// Runs its agent's strongest model, unless it names a model.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub strongest: bool,

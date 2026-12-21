@@ -29,6 +29,7 @@ notes of its GitHub release.
 
 - Rebasing a review's branch onto a newer target without changing the work no longer asks reviewers to review again: when the agent calls `request_review` and the changes are the same (only the base moved), the review moves to the new head, approvals and pending requests stay, nobody is notified, the timeline shows nothing for it (what the author said still shows as a comment). A rebase that resolved conflicts or came with new commits asks again, as before.
 
+- Planning always runs on Claude Code with Opus: a plan's mistakes carry through the whole build. The Planner setting (Settings → Agents), the Planner chip on a ticket, and `planner` and `planner_model` on `task_create` and `task_update` are gone; an old settings file or ticket that names a planner still loads and the choice is ignored.
 - A new bot's starting instructions are also sent as the operator's first message in its thread, so it starts on them.
 - `review_answer` tells bots to give their own agent its instructions with `thread_send`, never in the review's comments.
 - Voice input: while recording, the send button transcribes and sends; the microphone transcribes into the box only. The recording strip has no Stop button any more, only Cancel.

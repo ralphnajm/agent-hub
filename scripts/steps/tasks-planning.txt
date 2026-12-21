@@ -1,5 +1,5 @@
 # Planning is a ticket status: its owner moves a ticket there from the status picker, which starts a
-# planner in a thread of its own (read-only, in a worktree, on Settings' Claude Sonnet). The
+# planner in a thread of its own (read-only, in a worktree, always Claude Code on Opus). The
 # planner's version of the Plan blocks the ticket on its owner. Send back (with what to change)
 # goes to the same planner thread, whose next version blocks it again. Approve moves the ticket
 # to To do without starting it; In development then builds the approved plan, on Sonnet, without

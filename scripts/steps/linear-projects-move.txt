@@ -33,7 +33,7 @@ click All tickets
 click WW-3 Read comments from Linear
 settled
 shot ticket
-click 1090 304
+click 1090 272
 click Roadmap
 within 9 sql SELECT json_extract(body, '$.project') IS NOT NULL FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.key') = 'WW-3' => 1
 sql SELECT count(*) FROM outbox WHERE kind = 'issue.update' => 0

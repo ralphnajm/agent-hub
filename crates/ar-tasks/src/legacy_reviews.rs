@@ -512,7 +512,6 @@ fn on(
         assignee: Assignee::operator(),
         delegate: None,
         agent: None,
-        planner: None,
         strongest: false,
         ran: None,
         status: if row.status.is_open() { Status::InReview } else { row.status },

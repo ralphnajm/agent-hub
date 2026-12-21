@@ -941,7 +941,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `project_update_post`, `project_update_edit`, `project_update_list`, `project_update_delete` | Post, change, list (newest first) or delete a project's written updates, each with a health (`on_track`, `at_risk`, `off_track`); the latest update's health is the project's, which `project_list` and `project_get` show (`project_get` with the update). Any role may edit or delete any update. See [Projects](#projects). |
 | `project_list`, `project_get`, `project_create`, `project_update` | List projects (a line each, with their ticket counts and health), read one with its tickets and latest update, make one, or change one's fields or archive it. A project is named by its name or id (`P-3`); `task_create`, `task_update` and `task_list` take it as `project` (`null` on update takes the ticket out of it). See [Projects](#projects). |
 | `task_create`, `task_update`, `task_assign`, `task_comment`, `task_complete`, `task_attach` | Create, update or assign a task, comment, report an outcome for review, or link a thread. They name a repo by its folder in `repo`. `task_create` takes `host: "linear"` with a `team` to create the ticket in Linear; on a Linear ticket `task_assign` to a bot makes it the ticket's delegate (Linear keeps the operator as the assignee). Any role can move a ticket across repos, reopen it or mark it done. An agent’s new task defaults to its own repo. A bot’s new task has no repo unless it names one. `watch: true` subscribes the calling bot or task thread. The deprecated `review` on `task_create` adds that party as a watcher. |
-| `task_plan` | Reads a task's [Plan](#plans) (its current version, or the one asked for, with the list of versions), writes a new version (`plan`; approved when its assignee or the operator writes it, proposed otherwise: a ticket's planner writes its versions this way), or approves or sends back the proposed version (`decision`, with a `note`), which only its owner (assignee, or the operator) may: approving a plan being made moves the ticket to To do, and sending it back returns it to Planning with the note for its planner. `task_create` takes `plan` too, and `task_create` and `task_update` take `planner` (`claude`, or `null` for Settings' planner) and `planner_model`. |
+| `task_plan` | Reads a task's [Plan](#plans) (its current version, or the one asked for, with the list of versions), writes a new version (`plan`; approved when its assignee or the operator writes it, proposed otherwise: a ticket's planner writes its versions this way), or approves or sends back the proposed version (`decision`, with a `note`), which only its owner (assignee, or the operator) may: approving a plan being made moves the ticket to To do, and sending it back returns it to Planning with the note for its planner. `task_create` takes `plan` too. |
 | `task_add_file` | Copies a file (a path, relative to the caller's repo) into a task's files, on its own or with a comment that embeds it; the answer gives the Markdown that embeds it. `task_create`'s and `task_update`'s purpose, `task_update`'s comment (with a status change or without) and `task_comment`'s text do the same for each Markdown image or link to a local file (`FileStore::upload`), rewriting it to the stored file in place; a link to a missing file fails the call with nothing changed. |
 | `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Tasks that waited for a deleted task no longer do. |
 | `request_review` | Asks for a review of the caller's committed work, as a pull request: opens its ticket's review (or, with no ticket, one on the calling thread), or updates the one already open (same id); a bot gives `ticket` for the work an agent did for it, which an agent working for a bot doesn't ask for itself (it has no `request_review`: it completes). It waits on whom the work is for (its ticket's assignee, or whoever started the thread), never on a reviewer the caller names: a `reviewer` argument is refused. The first request requires `target` (for example, `"target": "main"`). Updates keep the target and reviewers. Each request records the commit IDs of its comparison and the time. The answer comes back to the thread, each comment with its thread number, file and line (see [Reviews](#reviews)). |
@@ -1164,12 +1164,10 @@ proposed, approved (by whom and when), sent back (with the note) or superseded.
 - **Planning is a status** (Backlog, To do, **Planning**, In development, ...). The ticket's owner (its
   assignee, or the operator with none) moves it there, from the status picker, `task_update` or a drag, and
   Agent Hub starts a **planner run**: a standalone thread of its own (`TaskThreads::planner`, never
-  `executing`, so its turns don't move the ticket), in the ticket's repo, on a planner of Settings (an
-  agent and model, Claude Code on Sonnet by default) unless the ticket names its own next to its agent
-  (`Task::planner`, the Planner chip on its page, `planner` and `planner_model` on `task_create` and
-  `task_update`). The move lists the ticket in `Applied::plan`, which becomes `Effect::Plan`;
-  `check_plan` (`src/ui/planner.rs`) checks the planner's agent is enabled, the repo open, and the planner
-  can work in a worktree before the move changes anything. Planning needs a repo.
+  `executing`, so its turns don't move the ticket), in the ticket's repo, always on Claude Code
+  with the `opus` model at the agent's default effort (`planner_of` in `src/ui/planner.rs`; a plan's mistakes
+  carry through the whole build, so it's neither a setting nor a per-ticket choice). The move lists the ticket in `Applied::plan`, which becomes `Effect::Plan`;
+  `check_plan` (`src/ui/planner.rs`) checks Claude Code is enabled and the repo open before the move changes anything. Planning needs a repo.
   - The planner reads, and changes nothing: it works in a git worktree of its own (`in_worktree`, on the
     repo's base branch; only agents that can make one plan, today Claude Code), told to read the code,
     change, commit and build nothing, and to write the plan with `task_plan` and end its turn. No adapter
@@ -1229,8 +1227,7 @@ Existing tickets have no plan; nothing was converted.
     subagent on Haiku with read-only tools, per session like its MCP servers: the user's
     agent files are never written. It starts in the app's permission mode (with
     `--allow-dangerously-skip-permissions` at launch when that's Full access); it never
-    plans, a ticket's [planner](#plans) does. The planner is Settings' (an agent and model,
-    Claude Code on Sonnet by default) unless the ticket names one.
+    plans, a ticket's [planner](#plans) does. The planner is always Claude Code on Opus.
   - Codex: no model and no effort, so Codex runs its recommended model at its default
     effort.
   - **Use the strongest model** (`strongest` on the task and in `task_create` and

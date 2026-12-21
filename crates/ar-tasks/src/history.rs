@@ -122,7 +122,7 @@ pub enum Field {
     /// The local party a hosted ticket is handed to: a bot, kept here only.
     Delegate,
     Agent,
-    /// The agent and model that plan it.
+    /// The agent and model that planned it: no longer chosen per ticket, kept to read old history.
     Planner,
     Priority,
     Parent,

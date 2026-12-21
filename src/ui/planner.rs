@@ -14,36 +14,29 @@ use gpui::Context;
 use super::workspace::WorkspaceView;
 use crate::clock::now_millis;
 use crate::runner::ThreadInit;
+use ar_agents::AgentKind;
 use ar_agents::delivery::Origin;
 use ar_store::threads::new_thread_id;
 use ar_tasks::sync;
-use ar_tasks::{AgentSpec, FileStore, Op, Role, Task, TaskId, ThreadRef};
+use ar_tasks::{AgentSpec, FileStore, Op, Role, TaskId, ThreadRef};
 
 impl WorkspaceView {
-    /// Who plans `task`: the agent and model it names, else the planner Settings has.
-    pub(super) fn planner_of(task: &Task) -> AgentSpec {
-        task.planner.clone().unwrap_or_else(|| {
-            let planner = crate::data::settings().read(|settings| settings.planner.clone());
-            AgentSpec { kind: planner.agent, model: planner.model, effort: None }
-        })
+    /// Who plans a ticket: always Claude Code on Opus at its default effort, since a plan's
+    /// mistakes carry through the whole build.
+    pub(super) fn planner_of() -> AgentSpec {
+        AgentSpec { kind: AgentKind::Claude, model: Some("opus".to_owned()), effort: None }
     }
 
-    /// Checks that `id`'s planner could start before it moves into Planning: its agent is
-    /// enabled and works in a worktree, and its repo is open.
+    /// Checks that `id`'s planner could start before it moves into Planning: Claude Code is
+    /// enabled, and its repo is open.
     pub(super) fn check_plan(&self, id: TaskId) -> Result<(), String> {
         let Some(task) = self.tasks.tasks().get(id) else { return Ok(()) };
         if task.in_plan_flow() {
             return Ok(());
         }
-        let kind = Self::planner_of(task).kind;
+        let kind = Self::planner_of().kind;
         if !self.agents.iter().any(|agent| agent.kind == kind) {
-            return Err(format!("The planner, {}, isn't one of your agents", kind.name()));
-        }
-        if !super::tasks::supports_worktrees(kind) {
-            return Err(format!(
-                "{} can't plan in a worktree of its own yet: pick Claude Code as this ticket's planner or in Settings",
-                kind.name()
-            ));
+            return Err(format!("Planning runs on {}, which isn't one of your agents", kind.name()));
         }
         match &task.repo {
             Some(repo) if !self.workspace.repos().contains(repo) => {
@@ -58,7 +51,7 @@ impl WorkspaceView {
     /// (when its agent is still the planner's) goes on, else a new one starts. Returns the thread.
     pub(super) fn start_planner(&mut self, id: TaskId, cx: &mut Context<Self>) -> Result<ThreadRef, String> {
         let task = self.tasks.tasks().get(id).ok_or_else(|| format!("There's no task {id}"))?.clone();
-        let spec = Self::planner_of(&task);
+        let spec = Self::planner_of();
         let kind = spec.kind;
         if !self.agents.iter().any(|agent| agent.kind == kind) {
             return Err(format!("{} isn't one of your agents", kind.name()));

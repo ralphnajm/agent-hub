@@ -54,8 +54,6 @@ pub struct NewTask {
     pub project: Option<ProjectId>,
     pub assignee: Assignee,
     pub agent: Option<AgentSpec>,
-    /// Who plans it, instead of the planner Settings names.
-    pub planner: Option<AgentSpec>,
     /// Runs its agent's strongest model, unless it names a model.
     pub strongest: bool,
     pub priority: Priority,
@@ -102,8 +100,6 @@ pub struct Edit {
     pub outcome: Option<Option<String>>,
     /// Whether it runs its agent's strongest model.
     pub strongest: Option<bool>,
-    /// Who plans it; `Some(None)` goes back to the planner Settings names.
-    pub planner: Option<Option<AgentSpec>>,
 }
 
 /// How an assignment changes the agent.
@@ -1349,7 +1345,6 @@ impl Run<'_> {
             assignee: new.assignee,
             delegate,
             agent: new.agent,
-            planner: new.planner,
             strongest: new.strongest,
             ran: None,
             status: if new.ready { Status::ToDo } else { Status::Backlog },
@@ -2025,10 +2020,6 @@ impl Run<'_> {
         if let Some(strongest) = edit.strongest {
             let from = std::mem::replace(&mut self.task_mut(id).strongest, strongest);
             self.set_if_changed(id, Field::Strongest, &from, &strongest);
-        }
-        if let Some(planner) = edit.planner {
-            let from = std::mem::replace(&mut self.task_mut(id).planner, planner.clone());
-            self.set_if_changed(id, Field::Planner, &from, &planner);
         }
         Ok(())
     }

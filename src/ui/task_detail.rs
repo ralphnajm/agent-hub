@@ -1501,17 +1501,6 @@ impl WorkspaceView {
             task.agent.is_none(),
             cx,
         );
-        let planner = chip(
-            self,
-            Field::Planner,
-            Self::agent_avatar(task.planner.as_ref(), IconSize::Md, cx),
-            match &task.planner {
-                Some(spec) => self.agent_spec_name(spec, cx),
-                None => "Default planner".to_owned(),
-            },
-            task.planner.is_none(),
-            cx,
-        );
         let repo = chip(
             self,
             Field::Repo,
@@ -1576,7 +1565,6 @@ impl WorkspaceView {
                     .child(priority)
                     .child(assignee)
                     .child(agent)
-                    .child(planner)
                     .children(self.ran_line(task, cx))
                     .child(repo)
                     .child(in_project),
@@ -1791,7 +1779,7 @@ fn describe_with(change: &Change, shown: &dyn Fn(&str) -> String) -> String {
             (Field::Documents, _) => "changed the linked documents".into(),
             (Field::Agent, Value::Null) => "removed the agent".into(),
             (Field::Agent, _) => "changed the agent".into(),
-            (Field::Planner, Value::Null) => "removed the planner".into(),
+            // Older tickets could name their planner.
             (Field::Planner, _) => "changed the planner".into(),
             (Field::Review, _) => "changed who it goes to when finished".into(),
             (Field::StartWhenUnblocked, _) => "changed when it starts".into(),

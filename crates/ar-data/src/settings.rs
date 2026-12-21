@@ -130,22 +130,6 @@ pub struct AgentDefaults {
     pub path: Option<PathBuf>,
 }
 
-/// The agent and model that plan the tickets moved to Planning, unless a ticket names its own:
-/// a cheap planner, whose plan the ticket's owner reviews.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Planner {
-    pub agent: AgentKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-}
-
-impl Default for Planner {
-    fn default() -> Self {
-        Self { agent: AgentKind::Claude, model: Some("sonnet".to_owned()) }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -177,8 +161,6 @@ pub struct Settings {
     pub appearance: Appearance,
     /// What every agent may do without asking, in every thread and bot.
     pub permission_mode: PermissionMode,
-    /// Who plans the tickets moved to Planning.
-    pub planner: Planner,
     /// Executable overrides, by agent.
     pub agent_defaults: BTreeMap<AgentKind, AgentDefaults>,
     /// The keys of the shortcuts the user changed, by shortcut id.
@@ -201,7 +183,6 @@ impl Default for Settings {
             general: General::default(),
             appearance: Appearance::default(),
             permission_mode: PermissionMode::default(),
-            planner: Planner::default(),
             agent_defaults: AgentKind::ALL.into_iter().map(|kind| (kind, AgentDefaults::default())).collect(),
             shortcuts: BTreeMap::new(),
         }
@@ -339,13 +320,9 @@ mod tests {
     }
 
     #[test]
-    fn the_planner_is_claude_on_sonnet_unless_settings_name_another() {
-        assert_eq!(Settings::default().planner, Planner { agent: AgentKind::Claude, model: Some("sonnet".to_owned()) });
-        // A file from before the setting has the default; one that names a planner keeps it.
-        let (_dir, hub) = imported(V3);
-        assert_eq!(settings(&hub).planner, Planner::default());
-        let named: Settings = serde_json::from_str(r#"{"planner": {"agent": "claude", "model": "opus"}}"#).unwrap();
-        assert_eq!(named.planner.model.as_deref(), Some("opus"));
+    fn a_file_with_the_retired_planner_setting_still_loads() {
+        let old: Settings = serde_json::from_str(r#"{"planner": {"agent": "claude", "model": "haiku"}}"#).unwrap();
+        assert_eq!(old, Settings::default());
     }
 
     #[test]

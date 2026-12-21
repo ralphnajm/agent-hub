@@ -37,10 +37,6 @@ notes of its GitHub release.
 - Your own comments on a review no longer show as a card in the author's chat; the agent still receives them.
 - Linear tickets can be deleted. The confirm says it archives the ticket in Linear too, and restoring it unarchives it.
 
-### Removed
-
-- Bots no longer have side threads (the per-ticket threads, the Side threads setting and model, and `report_to_main`, `repo_lock` and `repo_unlock`): every notice for a bot, from ticket updates to workers' questions, plans and reviews, comes to its one main thread, and it talks to its workers from there. Side threads from before stay readable as ordinary ended threads.
-
 ### Fixed
 
 - GitHub pull requests sync again with a `gh` token that has no `read:user` or `user:email` scope: the query no longer asks for people's email, which GitHub refused for the whole sync.

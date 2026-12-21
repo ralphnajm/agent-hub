@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 
 use ar_tasks::hosted::PulledPerson;
-use ar_tasks::hosted::reviews::{PulledReview, PulledReviewComment, PulledRound, PulledThread};
+use ar_tasks::hosted::reviews::{PulledCheck, PulledReview, PulledReviewComment, PulledRound, PulledThread};
 use ar_tasks::model::{MergeCommit, Verdict};
 use ar_tasks::review::ReviewChecks;
+use ar_tasks::review_checks::CheckState;
 use ar_tasks::{Account, RemoteId};
 use serde::{Deserialize, Serialize};
 
@@ -92,7 +93,7 @@ pub struct PullRequest {
     merge_commit: Option<Commit>,
     merged_at: Option<String>,
     review_decision: Option<String>,
-    status_check_rollup: Option<State>,
+    status_check_rollup: Option<Rollup>,
     assignees: Option<Nodes<Person>>,
     review_requests: Option<Nodes<Requested>>,
     latest_opinionated_reviews: Option<Nodes<State>>,
@@ -104,6 +105,148 @@ pub struct PullRequest {
 #[derive(Debug, Deserialize)]
 struct State {
     state: String,
+}
+
+/// The status checks of the head commit.
+#[derive(Debug, Deserialize)]
+struct Rollup {
+    state: String,
+    contexts: Option<Contexts>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Contexts {
+    page_info: Option<PageInfo>,
+    nodes: Option<Vec<Option<Context>>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "__typename")]
+enum Context {
+    CheckRun(CheckRun),
+    StatusContext(StatusContext),
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CheckRun {
+    name: String,
+    status: String,
+    conclusion: Option<String>,
+    details_url: Option<String>,
+    started_at: Option<String>,
+    completed_at: Option<String>,
+    #[serde(default)]
+    is_required: bool,
+    check_suite: Option<Suite>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Suite {
+    workflow_run: Option<WorkflowRun>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WorkflowRun {
+    workflow: Option<Workflow>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Workflow {
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StatusContext {
+    context: String,
+    state: String,
+    target_url: Option<String>,
+    description: Option<String>,
+    created_at: Option<String>,
+    #[serde(default)]
+    is_required: bool,
+}
+
+impl Context {
+    fn pulled(self) -> Option<PulledCheck> {
+        match self {
+            Self::CheckRun(run) => Some(run.pulled()),
+            Self::StatusContext(status) => Some(status.pulled()),
+            Self::Other => None,
+        }
+    }
+}
+
+impl CheckRun {
+    fn pulled(self) -> PulledCheck {
+        let (state, reason) = match (self.status.as_str(), self.conclusion.as_deref()) {
+            ("IN_PROGRESS", _) => (CheckState::Running, None),
+            ("COMPLETED", Some("SUCCESS")) => (CheckState::Passed, None),
+            ("COMPLETED", Some("NEUTRAL")) => (CheckState::Passed, Some("neutral".to_owned())),
+            ("COMPLETED", Some("SKIPPED")) => (CheckState::Skipped, None),
+            ("COMPLETED", Some("TIMED_OUT")) => (CheckState::TimedOut, None),
+            ("COMPLETED", Some("CANCELLED" | "STALE")) => (CheckState::Cancelled, None),
+            // Failure, a startup failure, an action it needs, or a conclusion we don't know.
+            ("COMPLETED", _) => (CheckState::Failed, None),
+            _ => (CheckState::Queued, None),
+        };
+        let workflow = self.check_suite.and_then(|suite| suite.workflow_run?.workflow).map(|workflow| workflow.name);
+        PulledCheck {
+            name: workflow.map_or_else(|| self.name.clone(), |workflow| format!("{workflow} / {}", self.name)),
+            state,
+            required: self.is_required,
+            url: self.details_url.filter(|url| !url.is_empty()),
+            started: self.started_at.as_deref().map(seconds),
+            ended: self.completed_at.as_deref().map(seconds).filter(|_| state != CheckState::Running),
+            reason,
+        }
+    }
+}
+
+impl StatusContext {
+    fn pulled(self) -> PulledCheck {
+        let state = match self.state.as_str() {
+            "SUCCESS" => CheckState::Passed,
+            "FAILURE" | "ERROR" => CheckState::Failed,
+            _ => CheckState::Queued,
+        };
+        PulledCheck {
+            name: self.context,
+            state,
+            required: self.is_required,
+            url: self.target_url.filter(|url| !url.is_empty()),
+            started: self.created_at.as_deref().map(seconds),
+            ended: None,
+            reason: self.description.filter(|text| !text.is_empty()),
+        }
+    }
+}
+
+impl Rollup {
+    /// The checks listed (the last of a name wins), and whether GitHub has more than it sent.
+    fn pulled(self) -> (Vec<PulledCheck>, bool) {
+        let Some(contexts) = self.contexts else { return (Vec::new(), false) };
+        let truncated = contexts.page_info.is_some_and(|page| page.has_next_page);
+        let mut checks: Vec<PulledCheck> = Vec::new();
+        for check in contexts.nodes.into_iter().flatten().flatten().filter_map(Context::pulled) {
+            match checks.iter_mut().find(|kept| kept.name == check.name) {
+                Some(kept) => *kept = check,
+                None => checks.push(check),
+            }
+        }
+        (checks, truncated)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -196,6 +339,15 @@ pub struct Graph {
 struct GraphError {
     #[serde(rename = "type")]
     kind: Option<String>,
+    #[serde(default)]
+    path: Vec<serde_json::Value>,
+}
+
+impl GraphError {
+    /// An error on the status checks alone (a token without the right to read them).
+    fn on_checks(&self) -> bool {
+        self.path.iter().any(|step| step.as_str() == Some("statusCheckRollup"))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -225,6 +377,10 @@ impl Graph {
     /// A missing repository or a partial response may be a permission or service error.
     pub fn pull_request(self) -> Result<Option<PullRequest>, ()> {
         let repo = self.data.and_then(|data| data.repository).ok_or(())?;
+        // A token that can't read the checks still reads the pull request, with none of them.
+        if repo.pull_request.is_some() && self.errors.iter().all(GraphError::on_checks) {
+            return Ok(repo.pull_request);
+        }
         if self.errors.is_empty()
             || (repo.pull_request.is_none() && self.errors.iter().all(|err| err.kind.as_deref() == Some("NOT_FOUND")))
         {
@@ -279,6 +435,8 @@ impl PullRequest {
             Some("PENDING" | "EXPECTED") => ReviewChecks::Running,
             _ => ReviewChecks::None,
         };
+        let checks_unreported = self.status_check_rollup.as_ref().is_some_and(|rollup| rollup.state == "EXPECTED");
+        let (check_runs, checks_truncated) = self.status_check_rollup.map_or_else(Default::default, Rollup::pulled);
         let merged = self.merge_commit.zip(self.merged_at).map(|(commit, at)| MergeCommit {
             commit: commit.oid,
             subject: commit.message_headline,
@@ -303,6 +461,9 @@ impl PullRequest {
             changes_requested,
             involves_viewer,
             checks,
+            check_runs,
+            checks_unreported,
+            checks_truncated,
             merged,
             rounds,
             threads,
@@ -400,6 +561,100 @@ mod tests {
         assert!(review.threads[0].resolved);
         assert!(people.iter().any(|person| person.name == "Grace Hopper"));
         assert!(!people.iter().any(|person| person.login.as_deref() == Some("ada")));
+    }
+
+    fn pulled_from(json: &str) -> PulledReview {
+        let viewer = Account { id: "583231".into(), login: Some("ada".into()), url: None };
+        let graph: Graph = serde_json::from_str(json).unwrap();
+        graph.pull_request().unwrap().unwrap().pulled(&viewer).0
+    }
+
+    #[test]
+    fn the_status_checks_come_in_with_their_state_requirement_and_link() {
+        let review = pulled_from(include_str!("../tests/fixtures/pull_20_checks.json"));
+        assert_eq!(review.checks, ReviewChecks::Failing);
+        assert!(!review.checks_truncated);
+        let by = |name: &str| review.check_runs.iter().find(|run| run.name == name).unwrap_or_else(|| panic!("{name}"));
+        let built = by("CI / build");
+        assert_eq!((built.state, built.required), (CheckState::Passed, true));
+        assert_eq!(built.url.as_deref(), Some("https://github.com/fixture/demo/actions/runs/1"));
+        assert!(built.started.is_some() && built.ended > built.started);
+        assert_eq!(by("CI / tests").state, CheckState::Failed);
+        let preview = by("CI / deploy preview");
+        assert_eq!((preview.state, preview.required, preview.ended), (CheckState::Running, false, None));
+        assert_eq!(by("CI / docs").state, CheckState::Skipped);
+        assert_eq!(by("external scan").state, CheckState::Queued, "no workflow, so the bare name");
+        let legacy = by("ci/legacy");
+        assert_eq!((legacy.state, legacy.required), (CheckState::Queued, true));
+        assert_eq!(legacy.reason.as_deref(), Some("Waiting for a runner"));
+        assert_eq!(review.check_runs.len(), 6, "a kind of check we don't know is left out");
+    }
+
+    #[test]
+    fn every_conclusion_and_status_maps_to_a_state() {
+        let run = |status: &str, conclusion: Option<&str>| {
+            serde_json::from_value::<CheckRun>(serde_json::json!({
+                "name": "x", "status": status, "conclusion": conclusion, "isRequired": true,
+            }))
+            .unwrap()
+            .pulled()
+        };
+        let state = |status, conclusion| run(status, conclusion).state;
+        for status in ["QUEUED", "WAITING", "PENDING", "REQUESTED"] {
+            assert_eq!(state(status, None), CheckState::Queued);
+        }
+        assert_eq!(state("IN_PROGRESS", None), CheckState::Running);
+        for (conclusion, expected) in [
+            ("SUCCESS", CheckState::Passed),
+            ("NEUTRAL", CheckState::Passed),
+            ("SKIPPED", CheckState::Skipped),
+            ("FAILURE", CheckState::Failed),
+            ("STARTUP_FAILURE", CheckState::Failed),
+            ("ACTION_REQUIRED", CheckState::Failed),
+            ("TIMED_OUT", CheckState::TimedOut),
+            ("CANCELLED", CheckState::Cancelled),
+            ("STALE", CheckState::Cancelled),
+        ] {
+            assert_eq!(state("COMPLETED", Some(conclusion)), expected, "{conclusion}");
+        }
+        assert_eq!(run("COMPLETED", Some("NEUTRAL")).reason.as_deref(), Some("neutral"));
+        let status = |state: &str| {
+            serde_json::from_value::<StatusContext>(serde_json::json!({"context": "c", "state": state}))
+                .unwrap()
+                .pulled()
+                .state
+        };
+        assert_eq!(status("SUCCESS"), CheckState::Passed);
+        assert_eq!(status("PENDING"), CheckState::Queued);
+        assert_eq!(status("EXPECTED"), CheckState::Queued);
+        assert_eq!(status("FAILURE"), CheckState::Failed);
+        assert_eq!(status("ERROR"), CheckState::Failed);
+    }
+
+    #[test]
+    fn more_checks_than_were_read_are_flagged_and_the_last_of_a_name_wins() {
+        let nodes = serde_json::json!([
+            {"__typename": "StatusContext", "context": "ci", "state": "FAILURE"},
+            {"__typename": "StatusContext", "context": "ci", "state": "SUCCESS"},
+        ]);
+        let rollup: Rollup = serde_json::from_value(serde_json::json!({
+            "state": "SUCCESS", "contexts": {"pageInfo": {"hasNextPage": true}, "nodes": nodes},
+        }))
+        .unwrap();
+        let (runs, truncated) = rollup.pulled();
+        assert!(truncated);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].state, CheckState::Passed);
+    }
+
+    #[test]
+    fn a_token_that_cannot_read_the_checks_still_reads_the_pull_request() {
+        let review = pulled_from(include_str!("../tests/fixtures/pull_21_checks_forbidden.json"));
+        assert_eq!(review.number, 21);
+        assert_eq!(review.check_runs.len(), 0);
+        let other =
+            r#"{"data":{"repository":{"pullRequest":null}},"errors":[{"type":"FORBIDDEN","path":["repository"]}]}"#;
+        assert!(serde_json::from_str::<Graph>(other).unwrap().pull_request().is_err());
     }
 
     #[test]

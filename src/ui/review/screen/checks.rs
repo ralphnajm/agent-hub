@@ -28,21 +28,35 @@ impl ReviewScreen {
         review_checks::gate(review, book.of(self.id), &runs, Some(crate::clock::now()))
     }
 
-    /// The section, when the repo has checks for this review.
+    /// What GitHub's required checks still wait on before a pull request merges.
+    pub(super) fn hosted_reasons(&self, cx: &App) -> Vec<String> {
+        let Some(review) = self.reviews.read(cx).get(self.id) else { return Vec::new() };
+        let Some(snapshot) = review.request.snapshot.as_ref() else { return Vec::new() };
+        let book = self.checks.read(cx).get();
+        review_checks::hosted_gate(review, &book.runs_of(self.id, &snapshot.head))
+    }
+
+    /// The section, when the repo has checks for this review or it's a pull request with GitHub's.
     pub(super) fn render_checks(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let reviews = self.reviews.read(cx);
         let review = reviews.get(self.id)?;
         let head = review.request.snapshot.as_ref()?.head.clone();
         let open = self.open(cx);
         let book = self.checks.read(cx).get();
-        let checks = book.of(self.id).filter(|checks| checks.gated())?;
-        let theme = cx.theme().clone();
+        let checks = book.of(self.id).filter(|checks| checks.gated());
         let runs: Vec<CheckRun> = book.runs_of(self.id, &head).into_iter().cloned().collect();
-        let reasons = self.gate_reasons(cx);
-        let current = checks.head == head;
+        // A pull request with no checks on GitHub has no section, unless the repo's own are there.
+        let hosted = review.on_github() && runs.iter().any(|run| run.source == review_checks::CheckSource::Github);
+        if checks.is_none() && !hosted {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let mut reasons = self.gate_reasons(cx);
+        reasons.extend(self.hosted_reasons(cx));
+        let current = checks.is_none_or(|checks| checks.head == head);
         let required: Vec<&CheckRun> = runs.iter().filter(|run| run.required).collect();
         let passed = required.iter().filter(|run| run.state.is_clear()).count();
-        let summary = if !checks.errors.is_empty() {
+        let summary = if checks.is_some_and(|checks| !checks.errors.is_empty()) {
             "The checks file is invalid".to_owned()
         } else if !current {
             format!("Reading the checks for {}…", head.get(..8).unwrap_or(&head))
@@ -55,7 +69,8 @@ impl ReviewScreen {
         };
         let busy = runs.iter().any(|run| run.state.is_live());
         let id = self.id;
-        let rerun_all = (open && current && !runs.is_empty()).then(|| {
+        let local = runs.iter().any(|run| run.source == review_checks::CheckSource::Local);
+        let rerun_all = (open && current && local).then(|| {
             Button::new("checks-rerun-all")
                 .icon(icon(IconName::RotateCw, IconSize::Sm))
                 .label("Run again")
@@ -81,7 +96,7 @@ impl ReviewScreen {
                 )
                 .children(rerun_all),
         );
-        for error in &checks.errors {
+        for error in checks.iter().flat_map(|checks| &checks.errors) {
             card = card.child(
                 h_flex()
                     .gap_1p5()
@@ -148,7 +163,8 @@ impl ReviewScreen {
                     crate::data::apply(ar_data::Actor::Operator, again, cx);
                 })
         });
-        let log = opened.then(|| Self::render_check_log(run, cx));
+        let hosted_url = run.url.clone().filter(|_| run.source == review_checks::CheckSource::Github);
+        let log = (opened && hosted_url.is_none()).then(|| Self::render_check_log(run, cx));
         let toggle = key.clone();
         v_flex()
             .id(SharedString::from(format!("check-{n}")))
@@ -165,6 +181,11 @@ impl ReviewScreen {
                     .cursor_pointer()
                     .hover(|this| this.bg(theme.muted))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        // A check on GitHub has no log here: its row opens its run.
+                        if let Some(url) = &hosted_url {
+                            cx.open_url(url);
+                            return;
+                        }
                         if !this.checks_open.remove(&toggle) {
                             this.checks_open.insert(toggle.clone());
                         }

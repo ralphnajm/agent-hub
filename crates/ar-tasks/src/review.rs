@@ -174,6 +174,15 @@ pub struct HostedReview {
     pub number: u64,
     pub draft: bool,
     pub checks: ReviewChecks,
+    /// The head commit its status checks were read for; none until they were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks_head: Option<String>,
+    /// Whether the host still waits for required checks that haven't reported (none is listed).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checks_unreported: bool,
+    /// Whether the host has more status checks than were read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checks_truncated: bool,
     /// Whether this open review belongs to the connection's chosen scope.
     pub in_scope: bool,
 }

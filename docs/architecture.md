@@ -648,6 +648,19 @@ git by hand, so a merge found on the base branch (an agent's `merged` report or 
 it) of a review that was never approved through the gate stands but is recorded as
 `ReviewChange::MergedWithoutGate` with the reasons.
 
+**GitHub's status checks** come in with the pull request's own read (`pull.graphql`, one
+`statusCheckRollup { contexts(first: 100) }` on the head commit: no extra request, so no extra
+polling beyond the sync's pacer). `StoreReviews` stores each check run or status as a
+`CheckRun { source: github }` of the head it was read for (`HostedReview.checks_head` says which
+head; runs of another head or no longer listed go; local runs are never touched), so the
+Checks section lists them after the repo's own, each row opening its run. A token that can't read
+checks still reads the pull request, with none. The **hosted gate**
+(`review_checks::hosted_gate`, used by `github_edits::land`) applies to **Merge** only, never to
+approving or Close, as on GitHub: a required check still queued, running or not passed, a rollup
+still `EXPECTED` (required checks that haven't reported), or more checks than were read while the
+rollup isn't green, refuses the merge with its reason. Optional checks never stop it, and there's
+no *Merge anyway* for a pull request: GitHub enforces its own rules.
+
 The review screen's Overview shows a Checks section (each run's state, source, time and a log
 opened by clicking its row, Run again, and the gate's reasons or "Ready to merge"); the repo's
 Settings has the gate switches, each check with its Required switch, and a form to add one,

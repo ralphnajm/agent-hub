@@ -192,7 +192,7 @@ github_pull() {
         local head base
         read -r head base < "$state/github-commits"
         # What was sent to it is part of what it shows.
-        if [ "${number:-}" = 17 ] && [ -f "$state/github-push.json" ]; then
+        if [ "${number:-}" = 17 ] && { [ -f "$state/github-push.json" ] || [ -f "$state/github-checks" ]; }; then
             python3 "$root/scripts/fake-github-push.py" "$state" "$root" pull "$fixture.json" |
                 sed -e "s/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/$head/g" -e "s/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/$base/g"
         else

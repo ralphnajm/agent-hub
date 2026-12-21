@@ -1,0 +1,154 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "id": "PR_demo_20",
+        "number": 20,
+        "url": "https://github.com/fixture/demo/pull/20",
+        "title": "Add CI",
+        "body": "An imported pull request.",
+        "state": "OPEN",
+        "isDraft": false,
+        "createdAt": "2026-12-11T12:06:00Z",
+        "updatedAt": "2026-12-11T12:15:00Z",
+        "author": {
+          "id": "U_ada",
+          "login": "ada",
+          "name": "Ada Lovelace",
+          "url": "https://github.com/ada",
+          "avatarUrl": null,
+          "email": ""
+        },
+        "headRefName": "own-branch",
+        "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "baseRefName": "main",
+        "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "mergeCommit": null,
+        "mergedAt": null,
+        "reviewDecision": null,
+        "statusCheckRollup": {
+          "state": "FAILURE",
+          "contexts": {
+            "pageInfo": {
+              "hasNextPage": false
+            },
+            "nodes": [
+              {
+                "__typename": "CheckRun",
+                "name": "build",
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "detailsUrl": "https://github.com/fixture/demo/actions/runs/1",
+                "startedAt": "2026-12-11T12:10:00Z",
+                "completedAt": "2026-12-11T12:12:00Z",
+                "isRequired": true,
+                "checkSuite": {
+                  "workflowRun": {
+                    "workflow": {
+                      "name": "CI"
+                    }
+                  }
+                }
+              },
+              {
+                "__typename": "CheckRun",
+                "name": "tests",
+                "status": "COMPLETED",
+                "conclusion": "FAILURE",
+                "detailsUrl": "https://github.com/fixture/demo/actions/runs/2",
+                "startedAt": "2026-12-11T12:10:00Z",
+                "completedAt": "2026-12-11T12:12:00Z",
+                "isRequired": true,
+                "checkSuite": {
+                  "workflowRun": {
+                    "workflow": {
+                      "name": "CI"
+                    }
+                  }
+                }
+              },
+              {
+                "__typename": "CheckRun",
+                "name": "deploy preview",
+                "status": "IN_PROGRESS",
+                "conclusion": null,
+                "detailsUrl": "https://github.com/fixture/demo/actions/runs/3",
+                "startedAt": "2026-12-11T12:10:00Z",
+                "completedAt": null,
+                "isRequired": false,
+                "checkSuite": {
+                  "workflowRun": {
+                    "workflow": {
+                      "name": "CI"
+                    }
+                  }
+                }
+              },
+              {
+                "__typename": "CheckRun",
+                "name": "docs",
+                "status": "COMPLETED",
+                "conclusion": "SKIPPED",
+                "detailsUrl": "https://github.com/fixture/demo/actions/runs/4",
+                "startedAt": "2026-12-11T12:10:00Z",
+                "completedAt": "2026-12-11T12:12:00Z",
+                "isRequired": false,
+                "checkSuite": {
+                  "workflowRun": {
+                    "workflow": {
+                      "name": "CI"
+                    }
+                  }
+                }
+              },
+              {
+                "__typename": "CheckRun",
+                "name": "external scan",
+                "status": "QUEUED",
+                "conclusion": null,
+                "detailsUrl": "https://github.com/fixture/demo/actions/runs/5",
+                "startedAt": "2026-12-11T12:10:00Z",
+                "completedAt": null,
+                "isRequired": false,
+                "checkSuite": {
+                  "workflowRun": null
+                }
+              },
+              {
+                "__typename": "StatusContext",
+                "context": "ci/legacy",
+                "state": "PENDING",
+                "targetUrl": "https://ci.example.test/legacy/6",
+                "description": "Waiting for a runner",
+                "createdAt": "2026-12-11T12:11:00Z",
+                "isRequired": true
+              },
+              {
+                "__typename": "SomethingNew",
+                "id": "x"
+              }
+            ]
+          }
+        },
+        "assignees": {
+          "nodes": []
+        },
+        "reviewRequests": {
+          "nodes": []
+        },
+        "latestOpinionatedReviews": {
+          "nodes": []
+        },
+        "reviews": {
+          "nodes": []
+        },
+        "reviewThreads": {
+          "nodes": []
+        },
+        "comments": {
+          "nodes": []
+        }
+      }
+    }
+  }
+}

@@ -102,6 +102,9 @@ fn pulled() -> PulledReview {
         changes_requested: false,
         involves_viewer: true,
         checks: ReviewChecks::Passing,
+        check_runs: Vec::new(),
+        checks_unreported: false,
+        checks_truncated: false,
         merged: None,
         rounds: Vec::new(),
         threads: vec![PulledThread {

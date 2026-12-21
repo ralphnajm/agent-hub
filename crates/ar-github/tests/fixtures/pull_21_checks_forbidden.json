@@ -1,0 +1,66 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "id": "PR_demo_21",
+        "number": 21,
+        "url": "https://github.com/fixture/demo/pull/21",
+        "title": "Add CI",
+        "body": "An imported pull request.",
+        "state": "OPEN",
+        "isDraft": false,
+        "createdAt": "2026-12-11T12:06:00Z",
+        "updatedAt": "2026-12-11T12:15:00Z",
+        "author": {
+          "id": "U_ada",
+          "login": "ada",
+          "name": "Ada Lovelace",
+          "url": "https://github.com/ada",
+          "avatarUrl": null,
+          "email": ""
+        },
+        "headRefName": "own-branch",
+        "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "baseRefName": "main",
+        "baseRefOid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "mergeCommit": null,
+        "mergedAt": null,
+        "reviewDecision": null,
+        "statusCheckRollup": {
+          "state": "SUCCESS",
+          "contexts": null
+        },
+        "assignees": {
+          "nodes": []
+        },
+        "reviewRequests": {
+          "nodes": []
+        },
+        "latestOpinionatedReviews": {
+          "nodes": []
+        },
+        "reviews": {
+          "nodes": []
+        },
+        "reviewThreads": {
+          "nodes": []
+        },
+        "comments": {
+          "nodes": []
+        }
+      }
+    }
+  },
+  "errors": [
+    {
+      "type": "FORBIDDEN",
+      "path": [
+        "repository",
+        "pullRequest",
+        "statusCheckRollup",
+        "contexts"
+      ],
+      "message": "Resource not accessible by personal access token"
+    }
+  ]
+}

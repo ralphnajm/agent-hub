@@ -838,6 +838,12 @@ fn land(tx: &mut Tx<'_>, id: ReviewId, kind: &str) -> Result<(), Refused> {
     if waiting.merging().is_some() || waiting.closing().is_some() {
         return Err(Refused::NotAllowed(format!("{} is already being merged or closed", review.key())));
     }
+    if kind == MERGE {
+        let reasons = crate::review_checks::hosted_reasons(&tx.read(), &review).map_err(invalid)?;
+        if !reasons.is_empty() {
+            return Err(Refused::Invalid(crate::review_checks::hosted_refusal(id, &reasons)));
+        }
+    }
     let push =
         Land { target: target(&review)?, head: review.request.snapshot.as_ref().map(|snapshot| snapshot.head.clone()) };
     tx.effect(GITHUB, kind, json!(push));

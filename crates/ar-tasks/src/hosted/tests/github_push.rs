@@ -8,10 +8,11 @@ use serde_json::json;
 
 use super::super::PulledPerson;
 use super::super::github_edits::{self, GITHUB, GithubEditAction};
-use super::super::reviews::{PulledReview, PulledReviewComment, PulledReviews, PulledRound, PulledThread};
+use super::super::reviews::{PulledCheck, PulledReview, PulledReviewComment, PulledReviews, PulledRound, PulledThread};
 use crate::connection::{ConnectionAction, HostedRepo, PullRequests};
 use crate::model::{MergeCommit, ReviewAnswer, ReviewChange, Verdict};
 use crate::review::{ReviewChecks, ReviewId};
+use crate::review_checks::{CheckRun, CheckSource, CheckState};
 use crate::{Account, CodeReview, HostedAction, Op, RemoteId, Role, Status, TaskAction};
 
 fn connector() -> DataActor {
@@ -60,6 +61,9 @@ fn pulled() -> PulledReview {
         changes_requested: false,
         involves_viewer: true,
         checks: ReviewChecks::Passing,
+        check_runs: Vec::new(),
+        checks_unreported: false,
+        checks_truncated: false,
         merged: None,
         rounds: Vec::new(),
         threads: vec![PulledThread {
@@ -582,4 +586,125 @@ fn a_comment_edited_on_github_updates_here_and_one_still_being_sent_waits() {
     let reference = mine.request.event_ref(bots).unwrap().to_string();
     say(&hub, bot(), edit_comment(id, &reference, Some("Bot note, again"))).unwrap();
     assert_eq!(unsent(&hub).len(), before);
+}
+
+fn check(name: &str, state: CheckState, required: bool) -> PulledCheck {
+    PulledCheck {
+        name: name.into(),
+        state,
+        required,
+        url: Some(format!("https://github.com/o/demo/runs/{name}")),
+        started: Some(1),
+        ended: None,
+        reason: None,
+    }
+}
+
+fn github_runs(hub: &Hub, id: ReviewId) -> Vec<CheckRun> {
+    let mut runs = hub
+        .read(|read| Ok(read.all::<CheckRun>()?.into_iter().filter(|run| run.review == id).collect::<Vec<_>>()))
+        .unwrap();
+    runs.sort_by(|a, b| a.name.cmp(&b.name));
+    runs
+}
+
+#[test]
+fn a_pull_stores_github_checks_replaces_them_with_the_head_and_leaves_local_runs() {
+    let (hub, id) = world();
+    let local = CheckRun {
+        review: id,
+        head: "head".into(),
+        name: "fmt".into(),
+        source: CheckSource::Local,
+        state: CheckState::Passed,
+        required: true,
+        attempt: 0,
+        command: "cargo fmt".into(),
+        started: None,
+        ended: None,
+        exit_code: Some(0),
+        reason: None,
+        log: None,
+        url: None,
+    };
+    let read = crate::review_checks::RepoChecks {
+        review: id,
+        head: "head".into(),
+        base: "main".into(),
+        file: None,
+        errors: Vec::new(),
+        fetched_at: None,
+        fetch_error: None,
+        behind: 0,
+        at: 0,
+    };
+    hub.apply(
+        &DataActor::Connector { name: crate::review_checks::CONNECTOR.into() },
+        &crate::review_checks::ChecksAction::Planned { checks: Box::new(read), runs: vec![local.clone()] },
+    )
+    .unwrap();
+    let mut fresh = pulled();
+    fresh.check_runs = vec![check("CI / tests", CheckState::Failed, true), check("lint", CheckState::Passed, false)];
+    store(&hub, fresh.clone(), 4);
+    let runs = github_runs(&hub, id);
+    assert_eq!(runs.len(), 3);
+    let tests = runs.iter().find(|run| run.name == "CI / tests").unwrap();
+    assert_eq!((tests.source, tests.state, tests.required), (CheckSource::Github, CheckState::Failed, true));
+    assert_eq!(tests.url.as_deref(), Some("https://github.com/o/demo/runs/CI / tests"));
+    let hosted = review(&hub, id).request.hosted.unwrap();
+    assert_eq!(hosted.checks_head.as_deref(), Some("head"));
+
+    // Only the checks changed: the pull request's own update time stays put.
+    fresh.check_runs = vec![check("CI / tests", CheckState::Passed, true)];
+    store(&hub, fresh.clone(), 5);
+    let runs = github_runs(&hub, id);
+    assert_eq!(runs.iter().map(|run| run.name.as_str()).collect::<Vec<_>>(), ["CI / tests", "fmt"]);
+    assert_eq!(runs[0].state, CheckState::Passed);
+
+    // A new head: the old head's runs go.
+    fresh.head = "head2".into();
+    fresh.check_runs = vec![check("CI / tests", CheckState::Queued, true)];
+    store(&hub, fresh, 6);
+    let runs = github_runs(&hub, id);
+    assert_eq!(
+        runs.iter().filter(|run| run.source == CheckSource::Github).map(|run| run.head.as_str()).collect::<Vec<_>>(),
+        ["head2"]
+    );
+    assert!(runs.iter().any(|run| run.name == "fmt"), "local runs stay");
+}
+
+#[test]
+fn merge_is_refused_while_a_required_github_check_fails_or_waits_and_close_never_is() {
+    let (hub, id) = world();
+    let mut fresh = pulled();
+    fresh.checks = ReviewChecks::Failing;
+    fresh.check_runs = vec![check("CI / tests", CheckState::Failed, true), check("lint", CheckState::Failed, false)];
+    store(&hub, fresh.clone(), 4);
+    let refused = hub.apply(&DataActor::Operator, &GithubEditAction::Merge { review: id }).unwrap_err().to_string();
+    assert!(refused.contains("GitHub check CI / tests failed"), "{refused}");
+    assert!(!refused.contains("lint"), "an optional check never stops it: {refused}");
+    assert!(unsent(&hub).iter().all(|(kind, _)| kind != "pr.merge"));
+
+    fresh.checks = ReviewChecks::Running;
+    fresh.check_runs = vec![check("CI / tests", CheckState::Running, true)];
+    store(&hub, fresh.clone(), 5);
+    let refused = hub.apply(&DataActor::Operator, &GithubEditAction::Merge { review: id }).unwrap_err().to_string();
+    assert!(refused.contains("waiting for GitHub check CI / tests"), "{refused}");
+
+    fresh.checks = ReviewChecks::Passing;
+    fresh.check_runs = vec![check("CI / tests", CheckState::Passed, true)];
+    store(&hub, fresh, 6);
+    hub.apply(&DataActor::Operator, &GithubEditAction::Merge { review: id }).unwrap();
+    assert_eq!(unsent(&hub)[0].0, "pr.merge");
+}
+
+#[test]
+fn close_is_not_gated_by_failing_checks() {
+    let (hub, id) = world();
+    let mut fresh = pulled();
+    fresh.checks = ReviewChecks::Failing;
+    fresh.check_runs = vec![check("CI / tests", CheckState::Failed, true)];
+    store(&hub, fresh, 4);
+    hub.apply(&DataActor::Operator, &GithubEditAction::Close { review: id }).unwrap();
+    assert_eq!(unsent(&hub)[0].0, "pr.close");
 }

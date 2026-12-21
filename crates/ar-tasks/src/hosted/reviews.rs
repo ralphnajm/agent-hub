@@ -18,6 +18,7 @@ use crate::model::{
 };
 use crate::remote::{Host, Remote, RemoteId};
 use crate::review::{CodeReview, HostedReview, ReviewChecks, ReviewId, ReviewOn, ReviewStatus, Reviewer};
+use crate::review_checks::{CheckRun, CheckSource, CheckState};
 use crate::review_git::ReviewGitRequest;
 use crate::tasks::Tasks;
 
@@ -43,10 +44,29 @@ pub struct PulledReview {
     pub changes_requested: bool,
     pub involves_viewer: bool,
     pub checks: ReviewChecks,
+    /// The status checks of the head commit, as the host lists them.
+    pub check_runs: Vec<PulledCheck>,
+    /// Whether the host waits for required checks that haven't reported.
+    pub checks_unreported: bool,
+    /// Whether the host has more checks than it listed.
+    pub checks_truncated: bool,
     pub merged: Option<MergeCommit>,
     pub rounds: Vec<PulledRound>,
     pub threads: Vec<PulledThread>,
     pub comments: Vec<PulledReviewComment>,
+}
+
+/// One of a pull request's status checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PulledCheck {
+    pub name: String,
+    pub state: CheckState,
+    /// Whether the host's branch rules wait for it.
+    pub required: bool,
+    pub url: Option<String>,
+    pub started: Option<i64>,
+    pub ended: Option<i64>,
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,6 +258,8 @@ fn store_review(
         }),
     };
     retire_refresh(tx, id, pulled.asked_at)?;
+    // Checks change without the pull request's own update time moving.
+    store_checks(tx, id, fresh)?;
     if kept == Some(&stored) {
         return Ok(());
     }
@@ -257,6 +279,42 @@ fn store_review(
             || old.request.hosted.as_ref().is_some_and(|pr| !pr.in_scope && admitted)
     }) {
         move_ticket(tx, &stored, actor(people, None))?;
+    }
+    Ok(())
+}
+
+/// Makes the review's GitHub check runs those of its head: the local ones stay.
+fn store_checks(tx: &mut Tx<'_>, id: ReviewId, fresh: &PulledReview) -> Result<(), Refused> {
+    let kept = tx
+        .read()
+        .filter::<CheckRun>("json_extract(body, '$.review') = ?2", &[&id.key()])
+        .map_err(invalid)?
+        .into_iter()
+        .filter(|run| run.source == CheckSource::Github);
+    let mut stale: BTreeMap<String, CheckRun> = kept.map(|run| (run.id(), run)).collect();
+    for check in &fresh.check_runs {
+        let run = CheckRun {
+            review: id,
+            head: fresh.head.clone(),
+            name: check.name.clone(),
+            source: CheckSource::Github,
+            state: check.state,
+            required: check.required,
+            attempt: 0,
+            command: String::new(),
+            started: check.started,
+            ended: check.ended,
+            exit_code: None,
+            reason: check.reason.clone(),
+            log: None,
+            url: check.url.clone(),
+        };
+        if stale.remove(&run.id()).as_ref() != Some(&run) {
+            tx.put(&run);
+        }
+    }
+    for gone in stale.keys() {
+        tx.delete::<CheckRun>(gone);
     }
     Ok(())
 }
@@ -357,6 +415,9 @@ fn review_request(
         number: fresh.number,
         draft: fresh.draft,
         checks: fresh.checks,
+        checks_head: Some(fresh.head.clone()),
+        checks_unreported: fresh.checks_unreported,
+        checks_truncated: fresh.checks_truncated,
         in_scope: admitted || !fresh.open,
     });
     let at = request
@@ -802,6 +863,9 @@ mod tests {
             changes_requested: false,
             involves_viewer: true,
             checks: ReviewChecks::Passing,
+            check_runs: Vec::new(),
+            checks_unreported: false,
+            checks_truncated: false,
             merged: None,
             rounds: Vec::new(),
             threads: Vec::new(),
@@ -896,6 +960,9 @@ mod tests {
             changes_requested: true,
             involves_viewer: true,
             checks: ReviewChecks::Failing,
+            check_runs: Vec::new(),
+            checks_unreported: false,
+            checks_truncated: false,
             merged: None,
             rounds: Vec::new(),
             threads: Vec::new(),

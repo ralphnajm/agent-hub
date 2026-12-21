@@ -201,6 +201,21 @@ def overlay(name):
                         "originalStartLine": t["startLine"], "diffSide": t["side"], "startDiffSide": t["startSide"],
                         "isResolved": data["resolved"].get(t["id"], False), "isOutdated": False,
                         "comments": {"nodes": [comment(c) for c in t["comments"]]}})
+    checks = os.path.join(state_dir, "github-checks")
+    if os.path.exists(checks):
+        # pending, failing or passing: a required check run of a workflow and an optional status.
+        mode = open(checks).read().strip()
+        run = {"pending": ("IN_PROGRESS", None), "failing": ("COMPLETED", "FAILURE"), "passing": ("COMPLETED", "SUCCESS")}[mode]
+        nodes = [
+            {"__typename": "CheckRun", "name": "tests", "status": run[0], "conclusion": run[1],
+             "detailsUrl": "https://github.com/fixture/demo/actions/runs/1", "startedAt": "2026-12-11T12:10:00Z",
+             "completedAt": None if mode == "pending" else "2026-12-11T12:12:00Z", "isRequired": True,
+             "checkSuite": {"workflowRun": {"workflow": {"name": "CI"}}}},
+            {"__typename": "StatusContext", "context": "lint", "state": "SUCCESS", "targetUrl": "https://ci.example.test/lint",
+             "description": "", "createdAt": "2026-12-11T12:11:00Z", "isRequired": False},
+        ]
+        rollup = {"pending": "PENDING", "failing": "FAILURE", "passing": "SUCCESS"}[mode]
+        pr["statusCheckRollup"] = {"state": rollup, "contexts": {"pageInfo": {"hasNextPage": False}, "nodes": nodes}}
     if data["merged"]:
         pr["state"] = "MERGED"
         pr["mergedAt"] = now()

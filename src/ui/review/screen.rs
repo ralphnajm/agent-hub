@@ -1681,6 +1681,8 @@ impl ReviewScreen {
         let gate_tip = SharedString::from(format!("The merge gate: {}", gate.join("; ")));
         let task = reviews.get(self.id).cloned();
         let github = task.as_ref().is_some_and(CodeReview::on_github);
+        // GitHub's own required checks, which Merge waits on (approving doesn't).
+        let github_gate = if github { self.hosted_reasons(cx) } else { Vec::new() };
         let outgoing = reviews.outgoing(self.id);
         // A refused merge or close offers Retry in its place, instead of looking busy until retried elsewhere.
         let refused =
@@ -1751,8 +1753,12 @@ impl ReviewScreen {
                         .outline()
                         .small()
                         .min_w(px(MERGE_WIDTH))
-                        .disabled(busy || merging || closing || retry_close.is_some())
-                        .tooltip("Squash and merge on GitHub, where the repo allows it")
+                        .disabled(busy || merging || closing || retry_close.is_some() || !github_gate.is_empty())
+                        .tooltip(if github_gate.is_empty() {
+                            SharedString::from("Squash and merge on GitHub, where the repo allows it")
+                        } else {
+                            SharedString::from(format!("Can't merge yet: {}", github_gate.join("; ")))
+                        })
                         .on_click({
                             let retry = retry_merge.clone();
                             move |_, _, cx| match &retry {

@@ -23,7 +23,7 @@ use ar_data::{Action, Entity, Error, Reader, Refused, Tx};
 use ar_repo::checks::{self, ChecksFile};
 use ar_store::git_data::CONNECTOR as GIT;
 
-use crate::review::{CodeReview, ReviewId};
+use crate::review::{CodeReview, ReviewChecks, ReviewId};
 
 /// The connector's name.
 pub const CONNECTOR: &str = "checks";
@@ -247,6 +247,60 @@ pub fn gate<R: std::borrow::Borrow<CheckRun>>(
     evaluate(checks, &snapshot.head, runs, now)
 }
 
+/// What stops a merge of a pull request on GitHub, from the checks GitHub reports: nothing when
+/// it isn't one or isn't open. Optional checks never stop it, as on GitHub; a required one does
+/// until it passes. Approving isn't gated (as on GitHub), only the merge.
+pub fn hosted_reasons(read: &Reader<'_>, review: &CodeReview) -> Result<Vec<String>, Error> {
+    if !review.on_github() || !review.is_open() {
+        return Ok(Vec::new());
+    }
+    let Some(snapshot) = review.request.snapshot.as_ref() else { return Ok(Vec::new()) };
+    let runs = read.filter::<CheckRun>(
+        "json_extract(body, '$.review') = ?2 AND json_extract(body, '$.head') = ?3",
+        &[&review.id.key(), &snapshot.head],
+    )?;
+    Ok(hosted_gate(review, &runs))
+}
+
+/// [`hosted_reasons`] for what was read already.
+pub fn hosted_gate<R: std::borrow::Borrow<CheckRun>>(review: &CodeReview, runs: &[R]) -> Vec<String> {
+    let (Some(snapshot), Some(hosted)) = (review.request.snapshot.as_ref(), review.request.hosted.as_ref()) else {
+        return Vec::new();
+    };
+    if !review.on_github() || !review.is_open() {
+        return Vec::new();
+    }
+    if hosted.checks_head.as_deref() != Some(snapshot.head.as_str()) {
+        return vec!["GitHub's checks haven't been read for the current head yet: try again in a moment".into()];
+    }
+    let mut reasons = Vec::new();
+    let runs: Vec<&CheckRun> = runs
+        .iter()
+        .map(std::borrow::Borrow::borrow)
+        .filter(|run| run.source == CheckSource::Github && run.head == snapshot.head)
+        .collect();
+    for run in runs.iter().filter(|run| run.required) {
+        match run.state {
+            state if state.is_clear() => {}
+            CheckState::Queued | CheckState::Running => reasons.push(format!("waiting for GitHub check {}", run.name)),
+            CheckState::TimedOut => reasons.push(format!("GitHub check {} timed out", run.name)),
+            CheckState::Cancelled => reasons.push(format!("GitHub check {} was cancelled", run.name)),
+            _ => reasons.push(format!("GitHub check {} failed", run.name)),
+        }
+    }
+    // A required check that hasn't started isn't listed: GitHub's rollup still waits for it.
+    if reasons.is_empty() && hosted.checks_unreported {
+        reasons.push("GitHub waits for required checks that haven't reported yet".into());
+    }
+    if hosted.checks_truncated && hosted.checks != ReviewChecks::Passing {
+        reasons.push(format!("GitHub has more checks than Agent Hub reads ({HOSTED_LIMIT})"));
+    }
+    reasons
+}
+
+/// How many checks of a pull request are read.
+pub const HOSTED_LIMIT: usize = 100;
+
 /// The gate's reasons for `head`, given what was read.
 pub fn evaluate<R: std::borrow::Borrow<CheckRun>>(
     checks: &RepoChecks,
@@ -294,14 +348,25 @@ pub fn evaluate<R: std::borrow::Borrow<CheckRun>>(
 }
 
 /// What `review_get` says of a review's checks: each run of its current head, and what the merge
-/// gate stops it on; none when the repo's checks file asks nothing of it.
+/// gate stops it on; none when the repo's checks file asks nothing of it and GitHub has none read.
 pub fn describe(review: &CodeReview, book: &Book, now: i64) -> Option<String> {
     let head = &review.request.snapshot.as_ref()?.head;
-    let checks = book.of(review.id).filter(|checks| checks.gated())?;
+    let checks = book.of(review.id).filter(|checks| checks.gated());
     let runs = book.runs_of(review.id, head);
-    let mut text = String::from("Checks (the repo's checks file):");
+    let hosted = review.on_github() && runs.iter().any(|run| run.source == CheckSource::Github);
+    if checks.is_none() && !hosted {
+        return None;
+    }
+    let mut text = String::from(match (checks.is_some(), hosted) {
+        (true, true) => "Checks (the repo's checks file and GitHub):",
+        (false, _) => "Checks (GitHub's):",
+        _ => "Checks (the repo's checks file):",
+    });
     if runs.is_empty() {
-        text.push_str(if checks.head == *head { "\n- none apply" } else { "\n- not read for this head yet" });
+        text.push_str(match checks {
+            Some(checks) if checks.head != *head => "\n- not read for this head yet",
+            _ => "\n- none apply",
+        });
     }
     for run in &runs {
         let required = if run.required { "" } else { ", optional" };
@@ -309,13 +374,19 @@ pub fn describe(review: &CodeReview, book: &Book, now: i64) -> Option<String> {
         let state = run.state.label().to_lowercase();
         let _ = write!(text, "\n- {} ({}{required}): {state}{why}", run.name, run.source.label());
     }
-    let reasons = gate(review, Some(checks), &runs, Some(now));
+    let mut reasons = gate(review, checks, &runs, Some(now));
+    reasons.extend(hosted_gate(review, &runs));
     if reasons.is_empty() {
         text.push_str("\nMerge gate: nothing stops it");
     } else {
         let _ = write!(text, "\nMerge gate: stopped by {}", reasons.join("; "));
     }
     Some(text)
+}
+
+/// The refusal of a merge on GitHub for `reasons` (never empty).
+pub fn hosted_refusal(id: ReviewId, reasons: &[String]) -> String {
+    format!("GitHub's required checks stop merging review {id}: {}. Ask again once they pass.", reasons.join("; "))
 }
 
 /// The refusal for `reasons` (never empty), for an agent or a tooltip.
@@ -572,5 +643,106 @@ mod tests {
         let mut stale = run("tests", CheckState::Passed);
         stale.head = "h0".into();
         assert_ne!(stale.id(), run("tests", CheckState::Passed).id());
+    }
+
+    fn hosted(head: &str, checks: ReviewChecks, truncated: bool) -> CodeReview {
+        use crate::model::{ReviewRequest, ReviewSnapshot};
+        use crate::remote::{Host, Remote};
+        let request = ReviewRequest {
+            snapshot: Some(ReviewSnapshot {
+                base: "b".into(),
+                head: "h1".into(),
+                branch: None,
+                base_branch: None,
+                files: Vec::new(),
+                commits: Vec::new(),
+                at: 0,
+            }),
+            hosted: Some(crate::review::HostedReview {
+                number: 1,
+                draft: false,
+                checks,
+                checks_head: Some(head.into()),
+                checks_unreported: checks == ReviewChecks::Running,
+                checks_truncated: truncated,
+                in_scope: true,
+            }),
+            ..ReviewRequest::default()
+        };
+        CodeReview {
+            id: id(),
+            title: "t".into(),
+            repo: None,
+            on: crate::review::ReviewOn::Unlinked,
+            reviewers: Vec::new(),
+            requester: None,
+            created_by: crate::model::Actor::App,
+            status: crate::review::ReviewStatus::Open,
+            request,
+            created: 0,
+            updated: 0,
+            remote: Some(Remote {
+                host: Host::Github,
+                connection: "c".into(),
+                id: None,
+                key: None,
+                url: None,
+                scope: None,
+                remote_updated: None,
+                synced: None,
+            }),
+        }
+    }
+
+    fn github(name: &str, state: CheckState, required: bool) -> CheckRun {
+        CheckRun { source: CheckSource::Github, required, ..run(name, state) }
+    }
+
+    #[test]
+    fn github_gate_waits_on_required_checks_only() {
+        let review = hosted("h1", ReviewChecks::Failing, false);
+        let runs = [
+            github("CI / tests", CheckState::Failed, true),
+            github("lint", CheckState::Failed, false),
+            github("slow", CheckState::Running, true),
+            github("timeout", CheckState::TimedOut, true),
+            github("stopped", CheckState::Cancelled, true),
+            github("neutral", CheckState::Skipped, true),
+        ];
+        assert_eq!(
+            hosted_gate(&review, &runs),
+            [
+                "GitHub check CI / tests failed",
+                "waiting for GitHub check slow",
+                "GitHub check timeout timed out",
+                "GitHub check stopped was cancelled"
+            ]
+        );
+        let optional = hosted_gate(&review, &[github("lint", CheckState::Failed, false)]);
+        assert_eq!(optional.len(), 0, "{optional:?}");
+        assert!(gate(&review, None, &runs, Some(0)).is_empty(), "approving isn't gated for a pull request");
+    }
+
+    #[test]
+    fn github_gate_covers_unread_heads_unreported_and_truncated_checks() {
+        let unread = hosted("older", ReviewChecks::Passing, false);
+        assert!(hosted_gate(&unread, &[] as &[CheckRun])[0].contains("haven't been read for the current head"));
+        let expected = hosted("h1", ReviewChecks::Running, false);
+        assert!(hosted_gate(&expected, &[github("lint", CheckState::Passed, false)])[0].contains("haven't reported"));
+        let many = hosted("h1", ReviewChecks::Failing, true);
+        assert!(hosted_gate(&many, &[] as &[CheckRun])[0].contains("more checks than Agent Hub reads"));
+        let many_passing = hosted("h1", ReviewChecks::Passing, true);
+        let passing = hosted_gate(&many_passing, &[] as &[CheckRun]);
+        assert_eq!(passing.len(), 0, "{passing:?}");
+    }
+
+    #[test]
+    fn describe_lists_github_checks_and_the_gate() {
+        let review = hosted("h1", ReviewChecks::Failing, false);
+        let book = Book { checks: Vec::new(), runs: vec![github("CI / tests", CheckState::Failed, true)] };
+        let text = describe(&review, &book, 0).unwrap();
+        assert!(text.starts_with("Checks (GitHub's):"), "{text}");
+        assert!(text.contains("- CI / tests (GitHub): failed"), "{text}");
+        assert!(text.contains("Merge gate: stopped by GitHub check CI / tests failed"), "{text}");
     }
 }

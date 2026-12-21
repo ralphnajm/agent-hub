@@ -6,7 +6,24 @@ query PullRequest($owner: String!, $repo: String!, $number: Int!) {
       mergeCommit { oid messageHeadline }
       mergedAt
       reviewDecision
-      statusCheckRollup { state }
+      statusCheckRollup {
+        state
+        contexts(first: 100) {
+          pageInfo { hasNextPage }
+          nodes {
+            __typename
+            ... on CheckRun {
+              name status conclusion detailsUrl startedAt completedAt
+              isRequired(pullRequestNumber: $number)
+              checkSuite { workflowRun { workflow { name } } }
+            }
+            ... on StatusContext {
+              context state targetUrl description createdAt
+              isRequired(pullRequestNumber: $number)
+            }
+          }
+        }
+      }
       assignees(first: 25) { nodes { ...Person } }
       reviewRequests(first: 25) { nodes { requestedReviewer { __typename ... on User { ...Person } } } }
       latestOpinionatedReviews(first: 100) { nodes { state } }

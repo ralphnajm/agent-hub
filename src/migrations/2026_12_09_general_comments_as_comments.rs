@@ -67,7 +67,12 @@ fn make_comments(request: &mut ReviewRequest, threads: &BTreeSet<u64>) {
             threads.contains(thread)
         }
         ReviewChange::Submitted {
-            verdict: Verdict::Commented, comment: None, threads: started, round: None, ..
+            edited: None,
+            verdict: Verdict::Commented,
+            comment: None,
+            threads: started,
+            round: None,
+            ..
         } => !started.is_empty() && started.iter().all(|thread| threads.contains(thread)),
         _ => false,
     };
@@ -80,7 +85,7 @@ fn make_comments(request: &mut ReviewRequest, threads: &BTreeSet<u64>) {
         .map(|said| ReviewEvent {
             at: said.at,
             by: said.by,
-            what: ReviewChange::Comment { remote: None, text: said.text },
+            what: ReviewChange::Comment { remote: None, text: said.text, edited: None, deleted: false },
         })
         .collect();
     comments.sort_by_key(|comment| comment.at);
@@ -182,6 +187,7 @@ mod tests {
         let agent = Actor::Agent { thread: ar_tasks::ThreadRef { repo: "/p".into(), id: "a".into() } };
         let operator = Actor::Operator;
         let commented = |threads: Vec<u64>| ReviewChange::Submitted {
+            edited: None,
             remote: None,
             verdict: Verdict::Commented,
             comment: None,
@@ -207,6 +213,7 @@ mod tests {
                     20,
                     operator.clone(),
                     ReviewChange::Submitted {
+                        edited: None,
                         remote: None,
                         verdict: Verdict::ChangesRequested,
                         comment: None,
@@ -233,7 +240,8 @@ mod tests {
         assert_eq!(super::super::run_one(&hub, SCRIPT), 0, "once");
         let tasks = hub.read(load).unwrap();
         let request = |id| &tasks.review_records().find(|review| review.id == ReviewId(id)).unwrap().request;
-        let comment = |text: &str| ReviewChange::Comment { remote: None, text: text.to_owned() };
+        let comment =
+            |text: &str| ReviewChange::Comment { remote: None, text: text.to_owned(), edited: None, deleted: false };
         let r1 = request(1);
         assert_eq!(r1.threads.iter().map(|thread| thread.id).collect::<Vec<_>>(), [3, 4]);
         assert_eq!(
@@ -247,6 +255,7 @@ mod tests {
                     20,
                     operator,
                     ReviewChange::Submitted {
+                        edited: None,
                         remote: None,
                         verdict: Verdict::ChangesRequested,
                         comment: None,

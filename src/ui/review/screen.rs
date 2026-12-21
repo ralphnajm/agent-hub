@@ -70,6 +70,7 @@ use ar_tasks::model::{
     ReviewSnapshot, Verdict,
 };
 use ar_tasks::review::ReviewChecks;
+use ar_tasks::review_edit::CommentRef;
 use ar_tasks::review_git::{ReviewGit, ReviewGitAction, ThreadPlace};
 use ar_tasks::{CodeReview, Party, RemoteId, ReviewId, ReviewOn, TaskId, ThreadRef};
 
@@ -293,6 +294,14 @@ enum Note {
     Composer { label: String, input: Entity<TextareaState>, editing: bool },
 }
 
+/// What's being rewritten in place: the title, the summary or one posted comment.
+#[derive(Clone)]
+enum Editing {
+    Title(Entity<InputState>),
+    Summary(Entity<TextareaState>),
+    Comment(CommentRef, Entity<TextareaState>),
+}
+
 /// A comment thread as its card shows it.
 #[derive(Clone)]
 struct ThreadCard {
@@ -303,6 +312,10 @@ struct ThreadCard {
     authors: Vec<String>,
     /// What shows by each comment's time, of one on GitHub that's on its way, didn't go or was posted for the operator.
     marks: Vec<Option<&'static str>>,
+    /// Which of its comments the operator may rewrite or delete.
+    editable: Vec<bool>,
+    /// The comment being rewritten, by its place in the thread.
+    editing: Option<(usize, Entity<TextareaState>)>,
     /// Shown in full: a resolved or outdated one is folded until it's opened.
     expanded: bool,
     /// Whether its review still takes replies.
@@ -434,6 +447,8 @@ pub fn event_line(
         ReviewChange::ReviewerAdded { party: added, .. } => {
             (IconName::UserPlus, format!("{who} asked {} to review", whom(added)))
         }
+        ReviewChange::Edited { title: true, summary: false } => (IconName::Pencil, format!("{who} edited the title")),
+        ReviewChange::Edited { .. } => (IconName::Pencil, format!("{who} edited the description")),
         ReviewChange::Cancelled => (IconName::CircleX, format!("{who} cancelled the review")),
     }
 }
@@ -538,6 +553,8 @@ pub struct ReviewScreen {
     overview_open: HashSet<u64>,
     /// The reply being written, and the thread it's in.
     reply: Option<(u64, Entity<TextareaState>)>,
+    /// The title, summary or comment being rewritten.
+    editing: Option<Editing>,
     /// Who the review's actors are, in words.
     names: Vec<(Actor, String)>,
     /// Who could review it, in words: the operator, the bots and the people.
@@ -655,6 +672,7 @@ impl ReviewScreen {
             expanded: HashSet::new(),
             overview_open: HashSet::new(),
             reply: None,
+            editing: None,
             names: Vec::new(),
             parties: Vec::new(),
             overall,
@@ -936,6 +954,126 @@ impl ReviewScreen {
             (false, None) if *by == Actor::Operator => Some("Not sent"),
             _ => None,
         }
+    }
+
+    /// Whether its title and summary can be rewritten: not a cancelled review, nor one from a host
+    /// that isn't GitHub.
+    fn can_edit_review(&self, cx: &App) -> bool {
+        self.reviews.read(cx).get(self.id).is_some_and(|review| {
+            review.status != ar_tasks::ReviewStatus::Cancelled && (review.remote.is_none() || review.on_github())
+        })
+    }
+
+    /// Whether the operator may rewrite or delete a comment written by `by`: their own, posted
+    /// (not still on its way to GitHub), and not deleted.
+    fn may_rewrite(&self, by: &Actor, deleted: bool, mark: Option<&str>, cx: &App) -> bool {
+        *by == Actor::Operator && !deleted && mark.is_none() && self.can_edit_review(cx)
+    }
+
+    /// Turns the title into a field, in place.
+    fn edit_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(title) = self.reviews.read(cx).get(self.id).map(|review| review.title.clone()) else { return };
+        let input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("Title");
+            input.set_value(title, window, cx);
+            input
+        });
+        let watched = input.clone();
+        cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, window, cx| {
+            let current = matches!(&this.editing, Some(Editing::Title(now)) if *now == watched);
+            if current && matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.save_editing(window, cx);
+            }
+        })
+        .detach();
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.editing = Some(Editing::Title(input));
+        cx.notify();
+    }
+
+    /// Turns the summary into a field, in place.
+    fn edit_summary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(summary) = self.reviews.read(cx).request(self.id).map(|request| request.summary.clone()) else {
+            return;
+        };
+        let input = cx.new(|cx| {
+            let mut input = TextareaState::new(window, cx).auto_grow(4, 30).placeholder("What it does and why");
+            input.set_value(summary, window, cx);
+            input.focus(window, cx);
+            input
+        });
+        let watched = input.clone();
+        cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, window, cx| {
+            let current = matches!(&this.editing, Some(Editing::Summary(now)) if *now == watched);
+            if current && matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
+                this.save_editing(window, cx);
+            }
+        })
+        .detach();
+        self.editing = Some(Editing::Summary(input));
+        cx.notify();
+    }
+
+    /// Turns the posted comment `comment`, which says `text`, into a field, in place.
+    fn edit_comment(&mut self, comment: CommentRef, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| {
+            let mut input = TextareaState::new(window, cx).auto_grow(2, 12).placeholder("Edit comment");
+            input.set_value(text, window, cx);
+            input.focus(window, cx);
+            input
+        });
+        let watched = input.clone();
+        cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, window, cx| {
+            let current = matches!(&this.editing, Some(Editing::Comment(_, now)) if *now == watched);
+            if current && matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
+                this.save_editing(window, cx);
+            }
+        })
+        .detach();
+        self.editing = Some(Editing::Comment(comment, input));
+        cx.notify();
+    }
+
+    /// Sends what's being rewritten, unless it didn't change or is empty.
+    fn save_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editing) = self.editing.take() else { return };
+        let id = self.id;
+        match editing {
+            Editing::Title(input) => {
+                let title = input.read(cx).value().trim().to_owned();
+                let changed = self.reviews.read(cx).get(id).is_some_and(|review| review.title != title);
+                if !title.is_empty() && changed {
+                    self.reviews.update(cx, |_, cx| Reviews::edit_review(id, Some(title), None, cx));
+                }
+            }
+            Editing::Summary(input) => {
+                let summary = input.read(cx).value().trim().to_owned();
+                let changed = self.reviews.read(cx).request(id).is_some_and(|request| request.summary != summary);
+                if changed {
+                    self.reviews.update(cx, |_, cx| Reviews::edit_review(id, None, Some(summary), cx));
+                }
+            }
+            Editing::Comment(comment, input) => {
+                let text = input.read(cx).value().trim().to_owned();
+                if !text.is_empty() {
+                    self.reviews.update(cx, |_, cx| Reviews::rewrite_comment(id, comment, Some(text), cx));
+                }
+            }
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn cancel_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing = None;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Deletes the posted comment `comment`.
+    fn delete_comment(&mut self, comment: CommentRef, cx: &mut Context<Self>) {
+        let id = self.id;
+        self.reviews.update(cx, |_, cx| Reviews::rewrite_comment(id, comment, None, cx));
     }
 
     /// What shows while the git connector hasn't pinned what the review's
@@ -1312,7 +1450,9 @@ impl ReviewScreen {
         let modifiers = event.keystroke.modifiers;
         if key == "escape" {
             cx.stop_propagation();
-            if self.composer.is_some() {
+            if self.editing.is_some() {
+                self.cancel_editing(window, cx);
+            } else if self.composer.is_some() {
                 self.cancel_comment(window, cx);
             } else if self.reply.is_some() {
                 self.cancel_reply(window, cx);
@@ -1887,6 +2027,12 @@ impl ReviewScreen {
                     outgoing.in_thread(thread.id, Some(comment.at), &comment.text).filter(|_| comment.remote.is_none());
                 self.sent_mark(&comment.by, comment.remote.as_ref(), waiting, cx)
             })
+            .collect::<Vec<_>>();
+        let editable = thread
+            .comments
+            .iter()
+            .zip(&marks)
+            .map(|(comment, mark)| self.may_rewrite(&comment.by, comment.deleted, *mark, cx))
             .collect();
         let pending: Vec<_> = replies
             .iter()
@@ -1901,6 +2047,13 @@ impl ReviewScreen {
             pending,
             authors: thread.comments.iter().map(|comment| self.name(&comment.by)).collect(),
             marks,
+            editable,
+            editing: match &self.editing {
+                Some(Editing::Comment(CommentRef::Thread { thread: number, index }, input)) if *number == thread.id => {
+                    Some((*index, input.clone()))
+                }
+                _ => None,
+            },
             open: self.open(cx),
             inline: false,
             reply: self.reply.as_ref().filter(|(replying, _)| *replying == thread.id).map(|(_, input)| input.clone()),
@@ -2293,6 +2446,23 @@ impl ReviewScreen {
         }
         let mut body = v_flex().gap_6().w_full().max_w(px(820.)).mx_auto().px_6().py_6();
         let keep = &self.keep_place;
+        let can_edit = self.can_edit_review(cx);
+        let title = match &self.editing {
+            Some(Editing::Title(input)) => div().flex_1().min_w_0().child(Input::new(input).large()).into_any_element(),
+            _ => div()
+                .id("review-title")
+                .role(gpui::Role::Button)
+                .aria_label("Edit title")
+                .flex_1()
+                .min_w_0()
+                .text(Text::Xl, cx)
+                .font_weight(FontWeight::SEMIBOLD)
+                .when(can_edit, |this| {
+                    this.cursor_text().on_click(cx.listener(|this, _, window, cx| this.edit_title(window, cx)))
+                })
+                .child(SharedString::from(task.title.clone()))
+                .into_any_element(),
+        };
         body = body.child(
             keep.anchor(
                 "head",
@@ -2302,14 +2472,7 @@ impl ReviewScreen {
                         h_flex()
                             .gap_3()
                             .items_start()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text(Text::Xl, cx)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(SharedString::from(task.title.clone())),
-                            )
+                            .child(title)
                             .child(h_flex().flex_none().gap_3().child(status_chip(task, cx))),
                     )
                     .child(div().text_color(theme.muted_foreground).child(SharedString::from(facts.join(" · "))))
@@ -2317,17 +2480,80 @@ impl ReviewScreen {
                     .children(self.render_conflicts(cx)),
             ),
         );
-        if !request.summary.trim().is_empty() {
-            body = body.child(keep.anchor(
-                "summary",
-                section("Summary", cx).child(review_text(
-                    "review-summary",
-                    &request.summary,
-                    &Shown::of(task),
-                    &cx.entity().downgrade(),
-                    cx,
-                )),
-            ));
+        let view = cx.entity().downgrade();
+        if let Some(Editing::Summary(input)) = &self.editing {
+            let (cancel, save) = (view.clone(), view.clone());
+            body = body.child(
+                keep.anchor(
+                    "summary",
+                    section("Summary", cx).child(Textarea::new(input)).child(
+                        h_flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text(Text::Xs, cx)
+                                    .text_color(theme.muted_foreground)
+                                    .child("Ctrl+Enter to save, Esc to cancel"),
+                            )
+                            .child(Button::new("summary-cancel").label("Cancel").ghost().small().on_click(
+                                move |_, window, cx| {
+                                    let _ = cancel.update(cx, |this, cx| this.cancel_editing(window, cx));
+                                },
+                            ))
+                            .child(Button::new("summary-save").label("Save").outline().small().on_click(
+                                move |_, window, cx| {
+                                    let _ = save.update(cx, |this, cx| this.save_editing(window, cx));
+                                },
+                            )),
+                    ),
+                ),
+            );
+        } else if !request.summary.trim().is_empty() {
+            let pencil = can_edit.then(|| {
+                Button::new("summary-edit")
+                    .icon(icon(IconName::Pencil, IconSize::Sm))
+                    .tooltip("Edit summary")
+                    .accessibility_label("Edit summary")
+                    .ghost()
+                    .small()
+                    .on_click(cx.listener(|this, _, window, cx| this.edit_summary(window, cx)))
+            });
+            body = body.child(
+                keep.anchor(
+                    "summary",
+                    v_flex()
+                        .gap_2()
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text(Text::Xs, cx)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.muted_foreground)
+                                        .child("Summary"),
+                                )
+                                .children(pencil),
+                        )
+                        .child(review_text("review-summary", &request.summary, &Shown::of(task), &view, cx)),
+                ),
+            );
+        } else if can_edit {
+            body = body.child(
+                keep.anchor(
+                    "summary",
+                    div()
+                        .id("review-summary-add")
+                        .role(gpui::Role::Button)
+                        .aria_label("Add a description")
+                        .cursor_text()
+                        .text_color(theme.muted_foreground)
+                        .on_click(cx.listener(|this, _, window, cx| this.edit_summary(window, cx)))
+                        .child("Add a description…"),
+                ),
+            );
         }
         let items: Vec<AnyElement> = request
             .items
@@ -2454,6 +2680,10 @@ impl ReviewScreen {
                 Moment::Event(index, event) => (index, event),
             };
             flush(&mut pushed, &mut rows);
+            // A comment taken back is gone, as on GitHub; it stays in the timeline for the ones after it.
+            if matches!(event.what, ReviewChange::Comment { deleted: true, .. }) {
+                continue;
+            }
             let who = self.name(&event.by);
             let (glyph, line) = event_line(event, &who, place, |party| self.party_name(party), &reviewers);
             if let ReviewChange::ReviewerAdded { party, .. } = &event.what {
@@ -2480,7 +2710,9 @@ impl ReviewScreen {
             let mut moment = v_flex().gap_2();
             moment = match said {
                 // Something said: a card with its writer's face.
-                Some(text) if card => moment.child(self.render_card(&id, event, &who, &line, text, &images, now, cx)),
+                Some(text) if card => {
+                    moment.child(self.render_card(&id, index, event, &who, &line, text, &images, now, cx))
+                }
                 // An event, with what was said to whom in a card under it.
                 _ => moment.child(small_row(id, glyph, &line, event.at, now, cx)).children(said.map(|said| {
                     let card = note_card(cx).id(("review-note", index)).role(gpui::Role::Note);
@@ -2534,7 +2766,13 @@ impl ReviewScreen {
         current.outdated = self.live_thread(thread).outdated;
         let status = thread_status(&current);
         let first = thread.comments.first();
-        let said = first.map_or_default(|comment| comment.text.lines().next().unwrap_or_default().to_owned());
+        let said = first.map_or_default(|comment| {
+            if comment.deleted {
+                "Deleted".to_owned()
+            } else {
+                comment.text.lines().next().unwrap_or_default().to_owned()
+            }
+        });
         let face = first.map(|comment| face(&comment.by, &self.repo, IconSize::Md, cx));
         let label = if status.is_empty() {
             format!("Thread on {}: {said}", thread.place())
@@ -2660,7 +2898,7 @@ impl ReviewScreen {
     fn event_mark(&self, event: &ReviewEvent, cx: &App) -> Option<&'static str> {
         let outgoing = self.reviews.read(cx).outgoing(self.id);
         let (remote, waiting) = match &event.what {
-            ReviewChange::Comment { text, remote } => (remote.as_ref(), outgoing.comment(event.at, text)),
+            ReviewChange::Comment { text, remote, .. } => (remote.as_ref(), outgoing.comment(event.at, text)),
             ReviewChange::Submitted { remote, .. } => (remote.as_ref(), outgoing.round(event.at)),
             _ => return None,
         };
@@ -2673,6 +2911,7 @@ impl ReviewScreen {
     fn render_card(
         &self,
         id: &str,
+        index: usize,
         event: &ReviewEvent,
         who: &str,
         line: &str,
@@ -2682,6 +2921,21 @@ impl ReviewScreen {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
+        let mark = self.event_mark(event, cx);
+        let (reference, edited) = match &event.what {
+            ReviewChange::Comment { edited, .. } | ReviewChange::Submitted { edited, .. } => {
+                (self.reviews.read(cx).request(self.id).and_then(|request| request.event_ref(index)), *edited)
+            }
+            _ => (None, None),
+        };
+        let view = cx.entity().downgrade();
+        let rewriting = match (&self.editing, reference) {
+            (Some(Editing::Comment(editing, input)), Some(reference)) if *editing == reference => Some(input),
+            _ => None,
+        };
+        let tools = reference
+            .filter(|_| rewriting.is_none() && self.may_rewrite(&event.by, false, mark, cx))
+            .map(|reference| comment_tools(id, reference, text, &view));
         let (name, rest) = match line.strip_prefix(who) {
             Some(rest) if !who.is_empty() => (who.to_owned(), rest.trim().to_owned()),
             _ => (String::new(), line.to_owned()),
@@ -2721,15 +2975,14 @@ impl ReviewScreen {
                                     .text_color(theme.muted_foreground)
                                     .child(SharedString::from(rest)),
                             )
-                            .child(time(event.at, now, self.event_mark(event, cx), cx)),
+                            .child(time(event.at, now, mark, cx))
+                            .when(edited.is_some(), |this| this.child(edited_tag(cx)))
+                            .children(tools),
                     )
-                    .child(div().px_3().py_2().child(review_text(
-                        SharedString::from(format!("{id}-text")),
-                        text,
-                        shown,
-                        &cx.entity().downgrade(),
-                        cx,
-                    ))),
+                    .child(div().px_3().py_2().child(match rewriting {
+                        Some(input) => comment_editor(id, input, &view, cx).into_any_element(),
+                        None => review_text(SharedString::from(format!("{id}-text")), text, shown, &view, cx),
+                    })),
             )
             .into_any_element()
     }
@@ -3208,7 +3461,9 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
     }
     if !card.expanded {
         // Folded: how it started, in a line.
-        let first = thread.comments.first().map_or_default(|comment| comment.text.lines().next().unwrap_or_default());
+        let first = thread.comments.first().map_or_default(|comment| {
+            if comment.deleted { "Deleted" } else { comment.text.lines().next().unwrap_or_default() }
+        });
         return body
             .child(div().truncate().text_color(theme.muted_foreground).child(SharedString::from(first.to_owned())))
             .into_any_element();
@@ -3232,11 +3487,25 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
     }
     for (index, comment) in thread.comments.iter().enumerate() {
         let author = card.authors.get(index).cloned().unwrap_or_default();
+        let key = format!("thread-{id}-comment-{index}");
+        let reference = CommentRef::Thread { thread: id, index };
+        let rewriting = card.editing.as_ref().filter(|(editing, _)| *editing == index).map(|(_, input)| input);
+        let shown = if comment.deleted {
+            div().text_color(theme.muted_foreground).child("This comment was deleted.").into_any_element()
+        } else if let Some(input) = rewriting {
+            comment_editor(&key, input, view, cx).into_any_element()
+        } else {
+            review_text(SharedString::from(key.clone()), &comment.text, &card.shown, view, cx)
+        };
         body = body.child(
             v_flex()
                 .id(SharedString::from(format!("thread-{id}-said-{index}")))
                 .role(gpui::Role::Comment)
-                .aria_label(format!("{author}: {}", comment.text))
+                .aria_label(if comment.deleted {
+                    format!("{author}: deleted")
+                } else {
+                    format!("{author}: {}", comment.text)
+                })
                 .gap_1()
                 .when(index > 0, |this| this.pt_2().border_t_1().border_color(theme.border))
                 .child(
@@ -3245,15 +3514,14 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
                         .child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(author)))
                         .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(SharedString::from(
                             time_text(card.now, comment.at, card.marks.get(index).copied().flatten()),
-                        ))),
+                        )))
+                        .when(comment.edited.is_some() && !comment.deleted, |this| this.child(edited_tag(cx)))
+                        .child(div().flex_1())
+                        .when(card.editable.get(index).copied().unwrap_or(false) && rewriting.is_none(), |this| {
+                            this.child(comment_tools(&key, reference, &comment.text, view))
+                        }),
                 )
-                .child(review_text(
-                    SharedString::from(format!("thread-{id}-comment-{index}")),
-                    &comment.text,
-                    &card.shown,
-                    view,
-                    cx,
-                )),
+                .child(shown),
         );
     }
     for (index, text) in &card.pending {
@@ -3330,6 +3598,69 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
             )
             .into_any_element(),
     }
+}
+
+/// Edit and Delete for a posted comment, as small buttons.
+fn comment_tools(key: &str, comment: CommentRef, text: &str, view: &WeakEntity<ReviewScreen>) -> gpui::Div {
+    let (edit, delete) = (view.clone(), view.clone());
+    let text = text.to_owned();
+    h_flex()
+        .flex_none()
+        .gap_1()
+        .child(
+            Button::new(SharedString::from(format!("{key}-edit")))
+                .icon(icon(IconName::Pencil, IconSize::Sm))
+                .tooltip("Edit comment")
+                .accessibility_label("Edit comment")
+                .ghost()
+                .small()
+                .on_click(move |_, window, cx| {
+                    let _ = edit.update(cx, |this, cx| this.edit_comment(comment, &text, window, cx));
+                }),
+        )
+        .child(
+            Button::new(SharedString::from(format!("{key}-delete")))
+                .icon(icon(IconName::Trash, IconSize::Sm))
+                .tooltip("Delete comment")
+                .accessibility_label("Delete comment")
+                .ghost()
+                .small()
+                .on_click(move |_, _, cx| {
+                    let _ = delete.update(cx, |this, cx| this.delete_comment(comment, cx));
+                }),
+        )
+}
+
+/// The field a posted comment is rewritten in, with Cancel and Save.
+fn comment_editor(key: &str, input: &Entity<TextareaState>, view: &WeakEntity<ReviewScreen>, cx: &App) -> gpui::Div {
+    let (cancel, save) = (view.clone(), view.clone());
+    v_flex().gap_2().child(Textarea::new(input)).child(
+        h_flex()
+            .gap_2()
+            .justify_end()
+            .child(
+                div()
+                    .flex_1()
+                    .text(Text::Xs, cx)
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Ctrl+Enter to save, Esc to cancel"),
+            )
+            .child(Button::new(SharedString::from(format!("{key}-cancel"))).label("Cancel").ghost().small().on_click(
+                move |_, window, cx| {
+                    let _ = cancel.update(cx, |this, cx| this.cancel_editing(window, cx));
+                },
+            ))
+            .child(Button::new(SharedString::from(format!("{key}-save"))).label("Save").outline().small().on_click(
+                move |_, window, cx| {
+                    let _ = save.update(cx, |this, cx| this.save_editing(window, cx));
+                },
+            )),
+    )
+}
+
+/// "edited", by the time of a comment that was rewritten.
+fn edited_tag(cx: &App) -> gpui::Div {
+    div().flex_none().text(Text::Xs, cx).text_color(cx.theme().muted_foreground).child("· edited")
 }
 
 fn pending_tag(cx: &App) -> impl IntoElement + use<> {
@@ -3587,6 +3918,7 @@ mod tests {
             event_line(event, who, |_| "src/a.rs:4".to_owned(), |party| format!("{party:?}"), &reviewers).1
         };
         let submitted = |verdict| ReviewChange::Submitted {
+            edited: None,
             remote: None,
             verdict,
             comment: None,
@@ -3626,7 +3958,7 @@ mod tests {
         assert_eq!(line(&event(hubie.clone(), added(Party::operator())), "Hubie"), "Hubie asked you to review");
         let other = Party::Bot { id: "other".into() };
         assert_eq!(line(&event(hubie, added(other)), "Hubie"), "Hubie asked Bot { id: \"other\" } to review");
-        let comment = ReviewChange::Comment { remote: None, text: "Why a table?".into() };
+        let comment = ReviewChange::Comment { remote: None, text: "Why a table?".into(), edited: None, deleted: false };
         assert_eq!(line(&event(Actor::Operator, comment), "You"), "You commented");
     }
 
@@ -3648,10 +3980,11 @@ mod tests {
             }),
             timeline: vec![
                 event(10, ReviewChange::Requested { version: None }),
-                event(20, ReviewChange::Comment { remote: None, text: "Why?".into() }),
+                event(20, ReviewChange::Comment { remote: None, text: "Why?".into(), edited: None, deleted: false }),
                 event(
                     30,
                     ReviewChange::Submitted {
+                        edited: None,
                         remote: None,
                         verdict: Verdict::Approved,
                         comment: None,

@@ -37,6 +37,10 @@ pub enum ReviewEvent {
     Single { id: ReviewId, comment: LineComment },
     /// Asked someone else to review it too.
     AddReviewer { id: ReviewId, party: Party },
+    /// Rewrote its title or summary.
+    EditReview { id: ReviewId, title: Option<String>, summary: Option<String> },
+    /// Rewrote one of the operator's posted comments, or (without text) deleted it.
+    EditComment { id: ReviewId, comment: ar_tasks::review_edit::CommentRef, text: Option<String> },
 }
 
 impl EventEmitter<ReviewEvent> for Reviews {}
@@ -341,6 +345,21 @@ impl Reviews {
         if !comment.text.trim().is_empty() {
             cx.emit(ReviewEvent::Single { id, comment });
         }
+    }
+
+    /// Rewrites review `id`'s title or summary.
+    pub fn edit_review(id: ReviewId, title: Option<String>, summary: Option<String>, cx: &mut Context<Self>) {
+        cx.emit(ReviewEvent::EditReview { id, title, summary });
+    }
+
+    /// Rewrites `comment` of review `id` to `text`, or deletes it.
+    pub fn rewrite_comment(
+        id: ReviewId,
+        comment: ar_tasks::review_edit::CommentRef,
+        text: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(ReviewEvent::EditComment { id, comment, text });
     }
 
     /// Asks `party` to review `id` too.

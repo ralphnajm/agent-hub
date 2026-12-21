@@ -919,6 +919,70 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
+/// Whether the item is a message the operator wrote (typed, or a review
+/// answer). A `Quiet` message isn't one: it doesn't show in the chat.
+fn from_operator(item: &Item) -> bool {
+    matches!(item, Item::User { origin, .. } if origin.is_user())
+}
+
+/// Where the run of a bot's replies the operator hasn't answered starts and
+/// ends around `index`: after the operator message before it, up to the next.
+pub fn unanswered_run(items: &[Item], index: usize) -> Option<std::ops::Range<usize>> {
+    if items.get(index).is_none_or(from_operator) {
+        return None;
+    }
+    let start = items[..index].iter().rposition(from_operator).map_or(0, |at| at + 1);
+    let end = items[index..].iter().position(from_operator).map_or(items.len(), |at| index + at);
+    Some(start..end)
+}
+
+/// The parts of one run (no operator message in `items`) that each end in a
+/// reply: the agent's last words before the next message that isn't the
+/// operator's, or before the end once the turn is over. Words in the middle
+/// of a turn aren't replies, and a turn still running (`busy`) has none yet.
+/// A segment starts after the previous one's reply.
+pub fn reply_segments(items: &[Item], busy: bool) -> Vec<std::ops::Range<usize>> {
+    let mut segments = Vec::new();
+    let (mut start, mut reply) = (0, None);
+    for (at, item) in items.iter().enumerate() {
+        match item {
+            Item::User { .. } => {
+                if let Some(end) = reply.take() {
+                    segments.push(start..end + 1);
+                    start = end + 1;
+                }
+            }
+            Item::Agent { text, .. } if !text.trim().is_empty() => reply = Some(at),
+            _ => {}
+        }
+    }
+    if let Some(end) = reply.filter(|_| !busy) {
+        segments.push(start..end + 1);
+    }
+    segments
+}
+
+/// The segments of the bot's latest run of replies the operator hasn't
+/// answered ([`reply_segments`] after the last operator message), as ranges
+/// of `items`.
+pub fn unanswered_replies(items: &[Item], busy: bool) -> Vec<std::ops::Range<usize>> {
+    let start = items.iter().rposition(from_operator).map_or(0, |at| at + 1);
+    reply_segments(&items[start..], busy)
+        .into_iter()
+        .map(|segment| segment.start + start..segment.end + start)
+        .collect()
+}
+
+/// The bot's last reply, with when it came, if the operator hasn't written
+/// since; `None` when they have, or there is none.
+pub fn unanswered_reply(items: &[Item]) -> Option<(&str, Option<i64>)> {
+    let start = items.iter().rposition(from_operator).map_or(0, |at| at + 1);
+    items[start..].iter().rev().find_map(|item| match item {
+        Item::Agent { text, at } if !text.trim().is_empty() => Some((text.as_str(), *at)),
+        _ => None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1406,5 +1470,46 @@ mod tests {
         chat.apply(Event::Exited { error: Some("Not logged in".into()) });
         assert!(!chat.busy);
         assert_eq!(chat.items.last(), Some(&Item::Error { text: "Not logged in".into(), hint: None }));
+    }
+
+    #[test]
+    fn a_bots_unanswered_replies_split_into_segments_until_the_operator_writes() {
+        use crate::delivery::Origin;
+        let user = |origin| Item::User {
+            text: String::new(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            rewind: None,
+            origin,
+            cards: Vec::new(),
+            at: None,
+        };
+        let agent = |text: &str| Item::Agent { text: text.into(), at: Some(5) };
+        let items = vec![
+            user(Origin::User),                // 0
+            agent("hi"),                       // 1
+            user(Origin::App),                 // 2
+            agent("thinking aloud"),           // 3: not a reply, the turn goes on
+            Item::Notice { text: "n".into() }, // 4
+            agent("nothing to do"),            // 5
+            user(Origin::Quiet),               // 6: doesn't reset the run
+            user(Origin::App),                 // 7
+            agent("still nothing"),            // 8
+            user(Origin::App),                 // 9
+        ];
+        assert_eq!(unanswered_replies(&items, false), vec![1..2, 2..6, 6..9]);
+        // The turn from 9 is still running: it has no reply yet.
+        assert_eq!(unanswered_replies(&items, true), vec![1..2, 2..6, 6..9]);
+        assert_eq!(unanswered_reply(&items), Some(("still nothing", Some(5))));
+        let mut more = items.clone();
+        more.push(user(Origin::User));
+        assert_eq!(unanswered_replies(&more, false), Vec::<std::ops::Range<usize>>::new());
+        assert_eq!(unanswered_reply(&more), None);
+        assert_eq!(unanswered_run(&items, 4), Some(1..10));
+        assert_eq!(unanswered_run(&more, 4), Some(1..10));
+        assert_eq!(unanswered_run(&more, 10), None);
+        // A running turn's own words aren't a reply.
+        let running = vec![user(Origin::App), agent("working on it")];
+        assert_eq!(unanswered_replies(&running, true), Vec::<std::ops::Range<usize>>::new());
     }
 }

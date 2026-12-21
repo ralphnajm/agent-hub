@@ -770,6 +770,25 @@ at low effort, since app-server generates no names), whose answer `ar_agents::ti
 drops. It is not a thread, a turn or an item. A failure or timeout is logged and leaves the first line; the chat is
 not asked again, since a later turn or restart no longer holds exactly the first turn.
 
+### A bot's latest reply
+
+In a bot's own thread with the operator, the replies the operator hasn't answered replace each other. The rule
+is one pure function in `ar_agents::transcript` (`reply_segments`, `unanswered_run`, `unanswered_reply`), used
+by the runner and the chat: a *run* is the items between two messages the operator wrote (`Origin::User` or
+`Review`; a `Quiet` one doesn't count, it isn't shown), and a *reply* is the agent's last words before the next
+message that isn't theirs, or before the end once the turn is over. Words in the middle of a turn, and a turn
+still running, aren't replies.
+
+- **The bot is told.** `ThreadRunner::latest_note` puts `ar_store::bots::unread_reply_note` (the last reply,
+  cut at about 2,000 characters, and when it came) in front of a message from a task, a worker, another thread,
+  the app (automations, scripts) or a review round, when the bot's last reply has no operator message after it.
+  It is sent, not kept: the transcript, `thread_read`, history and export show the message as it was. Restart
+  recovery, handoffs, quiet and steered messages, and every thread that isn't a bot's own get none. `bot_prompt`
+  explains the rule to the bot.
+- **The view folds.** `ui::chat::latest` renders every reply of a run but the newest folded under one row
+  ("3 earlier updates"; it opens to them) in a bot's own chat, for every run. It is a view over the items: nothing
+  is stored and no thread data changes. Unread is one flag per thread, so a run of replies already counts once.
+
 ### A bot's fresh sessions
 
 A bot's thread is one conversation over many sessions. When its session's context exceeds 150,000 tokens

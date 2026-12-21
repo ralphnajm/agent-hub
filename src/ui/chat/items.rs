@@ -2,6 +2,7 @@
 
 use super::find::{self, Part};
 use super::fold;
+use super::latest;
 use super::links::{self, chat_links, link_markdown};
 use super::marks::{
     old_task_status, render_app_prompt, render_compacted, render_continued, render_old_task_status, render_thinking,
@@ -275,6 +276,33 @@ pub(super) fn render_item(
     cx: &App,
     view: &Entity<ChatView>,
 ) -> gpui::AnyElement {
+    // In a bot's chat, the replies the user hasn't answered fold into one row above the newest.
+    let chat = view.read(cx);
+    let Some(earlier) = chat.earlier_at(index, cx) else {
+        return render_content(item, index, cwd, cx, view);
+    };
+    let open = chat.earlier_is_open(&earlier);
+    if !open && index != earlier.range.start {
+        return div().into_any_element();
+    }
+    let header = div()
+        .w_full()
+        .max_w(px(COLUMN))
+        .mx_auto()
+        .px_4()
+        .pt_1p5()
+        .pb_2()
+        .child(latest::render_header(&earlier, open, view, cx));
+    if !open {
+        return header.into_any_element();
+    }
+    if index == earlier.range.start {
+        return v_flex().child(header).child(render_content(item, index, cwd, cx, view)).into_any_element();
+    }
+    render_content(item, index, cwd, cx, view)
+}
+
+fn render_content(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<ChatView>) -> gpui::AnyElement {
     let theme = cx.theme();
     // The conversation reads at the size of the message box.
     // The space after each item is its own, so a folded one takes none; less of it when compact.

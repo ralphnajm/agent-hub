@@ -37,7 +37,7 @@ use ar_agents::{
 };
 use ar_data::Entity as _;
 use ar_repo::worktree::{Kept, Landed, Removal};
-use ar_store::bots::{BotStore, HANDOFF_REQUEST, bot_prompt, handoff_prompt, needs_rollover};
+use ar_store::bots::{BotStore, HANDOFF_REQUEST, bot_prompt, handoff_prompt, needs_rollover, unread_reply_note};
 use ar_store::git_data::{self, GitAction, How, RemovalStatus, WorktreeRemoval};
 use ar_store::policy::PolicyStore;
 use ar_store::thread_data::{self, ThreadAction, TranscriptAction};
@@ -702,6 +702,12 @@ impl ThreadRunner {
 
     pub fn is_done(&self) -> bool {
         self.finished_at.is_some()
+    }
+
+    /// Whether this is a bot's own thread with the user, where the replies
+    /// the user hasn't answered replace each other.
+    pub fn is_bot_home(&self) -> bool {
+        self.bot.is_some()
     }
 
     pub fn has_session(&self) -> bool {
@@ -2150,6 +2156,24 @@ impl ThreadRunner {
         cx.emit(SaveThread);
     }
 
+    /// The note a bot's turn starts with when its last reply is still unread:
+    /// its chat shows only the newest reply, so the next should say the whole
+    /// current state. Only for what isn't the user's (updates, notices,
+    /// automations, replies from threads), in the bot's own thread.
+    fn latest_note(&self, message: &Queued) -> Option<String> {
+        self.bot.as_ref()?;
+        let from_app = matches!(
+            message.origin,
+            Origin::Task | Origin::Worker | Origin::Thread | Origin::App | Origin::ReviewRound
+        );
+        if !from_app || (message.origin == Origin::App && message.text.starts_with(RESTART_MESSAGE)) {
+            return None;
+        }
+        let (reply, at) = ar_agents::transcript::unanswered_reply(&self.transcript.items)?;
+        let now = jiff::Timestamp::now().as_second();
+        Some(unread_reply_note(reply, at.map(|at| crate::usage::clock_time(at, now))))
+    }
+
     fn send_now(&mut self, message: &Queued, cx: &mut Context<Self>) -> bool {
         self.follow_permission_mode();
         if self.session.is_none() {
@@ -2169,11 +2193,17 @@ impl ThreadRunner {
         let files = message.attachments.iter().cloned().map(Attachment::Path);
         let attachments: Vec<Attachment> = files.chain(message.images.iter().map(|path| image(path))).collect();
         let note_reset = self.limit_reset_note && !self.delivery.has_deliverable_notices();
-        let sent = if note_reset {
-            session.send(&format!("{LIMIT_RESET_NOTE}\n{}", message.text), &attachments)
-        } else {
-            session.send(&message.text, &attachments)
-        };
+        let mut text = String::new();
+        if note_reset {
+            text.push_str(LIMIT_RESET_NOTE);
+            text.push('\n');
+        }
+        if let Some(note) = self.latest_note(message) {
+            text.push_str(&note);
+            text.push_str("\n\n");
+        }
+        text.push_str(&message.text);
+        let sent = session.send(&text, &attachments);
         if note_reset && sent.is_ok() {
             self.limit_reset_note = false;
         }
@@ -4073,6 +4103,52 @@ mod handoff_tests {
         assert_eq!(bench.lines(), ["User: whoami", "Agent: I am Keeper."]);
     }
 
+    /// The agent's replies so far, in order.
+    fn replies_of(bench: &Bench) -> Vec<String> {
+        bench.read(|runner| {
+            runner
+                .transcript
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Agent { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    #[test]
+    fn a_bots_unread_reply_comes_back_in_a_note_with_what_isnt_the_users() {
+        let mut bench = Bench::new();
+        bench.send("hello");
+        bench.wait("the first reply", |runner| answered(runner, "OK: hello"));
+        // An update after a reply the user hasn't answered: the session is told, the chat isn't.
+        bench.update(|runner, cx| runner.deliver("tick".into(), Origin::App, cx));
+        bench.wait("the second reply", |runner| answered(runner, "hasn't answered"));
+        let replies = replies_of(&bench);
+        assert!(replies[1].contains("Your last reply: OK: hello"), "{replies:?}");
+        assert!(replies[1].ends_with("tick"), "{replies:?}");
+        assert_eq!(bench.lines()[2], "App: tick");
+        // The user's own message gets none, and its reply is the first of a new run.
+        bench.send("thanks");
+        bench.wait("the third reply", |runner| answered(runner, "OK: thanks"));
+        assert!(!replies_of(&bench)[2].contains("hasn't answered"));
+        bench.update(|runner, cx| runner.deliver("done".into(), Origin::Task, cx));
+        bench.wait("the fourth reply", |runner| answered(runner, "Your last reply: OK: thanks"));
+    }
+
+    #[test]
+    fn a_thread_that_isnt_a_bots_gets_no_note() {
+        let mut bench = Bench::new();
+        bench.send("hello");
+        bench.wait("the first reply", |runner| answered(runner, "OK: hello"));
+        bench.update(|runner, _| runner.bot = None);
+        bench.update(|runner, cx| runner.deliver("tick".into(), Origin::App, cx));
+        bench.wait("the second reply", |runner| answered(runner, "OK: tick"));
+        assert!(!replies_of(&bench)[1].contains("hasn't answered"));
+    }
+
     /// Whether the agent replied to a message holding `text`, and is done.
     fn answered(runner: &ThreadRunner, text: &str) -> bool {
         let replied = |item: &Item| matches!(item, Item::Agent { text: reply, .. } if reply.contains(text));
@@ -4372,16 +4448,16 @@ mod handoff_tests {
             pause.until = Some(now() - 60);
             runner.check_pause(cx);
         });
-        bench.wait("the pending batch", |runner| {
-            runner.pause().is_none() && answered(runner, "Reset noted with: Updates")
-        });
+        bench.wait("the pending batch", |runner| runner.pause().is_none() && answered(runner, "Reset noted with:"));
         let lines = bench.lines();
         let after = &lines[before.len()..];
         assert_eq!(after.len(), 4, "{lines:#?}");
         assert_eq!(after[0], "Thread: The checker is ready");
         assert_eq!(after[1], "Agent: OK: The checker is ready");
         assert!(after[2].starts_with("Task: Updates"), "{lines:#?}");
-        assert!(after[3].starts_with("Agent: Reset noted with:"), "{lines:#?}");
+        // The bot's last reply was unread, so the batch comes with the note for it too.
+        assert!(after[3].starts_with("Agent: Reset noted with: The user hasn't answered"), "{lines:#?}");
+        assert!(after[3].contains("Your last reply: OK: The checker is ready"), "{lines:#?}");
         for notice in notices {
             assert!(after[2..].iter().all(|line| line.matches(notice).count() == 1), "{lines:#?}");
         }

@@ -661,6 +661,28 @@ fn backup(folders: &[&Path], data_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// How much of the bot's last reply the note quotes, in characters.
+const NOTE_REPLY_CHARS: usize = 2_000;
+
+/// The note put in front of an update, notice or automation message for a bot
+/// whose last reply the user hasn't answered: its chat shows only the newest
+/// reply, so the next one should say the whole current state. `at` is when
+/// the last reply came, as the user reads the time.
+pub fn unread_reply_note(reply: &str, at: Option<String>) -> String {
+    let reply = reply.trim();
+    let when = at.map_or_else(String::new, |at| format!(" (at {at})"));
+    let (shown, cut) = match reply.char_indices().nth(NOTE_REPLY_CHARS) {
+        Some((end, _)) => (&reply[..end], " (cut; thread_read has it in full)"),
+        None => (reply, ""),
+    };
+    format!(
+        "The user hasn't answered your last reply{when} yet, and your chat shows only your newest reply. Write \
+         this reply as the full current state: keep what still matters from the last one, add what's new, and \
+         drop what's stale. If nothing changed, say so once with the time it started (\"Nothing to do since \
+         06:00\").\nYour last reply{cut}: {shown}"
+    )
+}
+
 /// What a bot's sessions start with, after the app's own context: who it
 /// is, its instructions, its memory index, and how it works. `checkpoint` is
 /// its last handoff, for a session that didn't get it as its first message
@@ -732,6 +754,12 @@ pub fn bot_prompt(
          answer comes to you, and you move it on.",
     );
     text.push_str(
+        "\n\nIn your own chat with the user, your replies to updates, notices and automations that the user \
+         hasn't answered replace each other: only your newest shows. So write each one as the current state of \
+         things, keeping what still matters from the last and leaving out what's stale. You get a note when this \
+         is the case.",
+    );
+    text.push_str(
         "\n\nscripts/ in your home holds your own scripts: write them there and keep them like memory, for \
          routine checks that would otherwise cost you a turn. A script calls the app as you with \
          `agent-hub call <tool> '<json>'` (`agent-hub call --list` shows the tools) and wakes you with \
@@ -777,6 +805,17 @@ pub fn bot_prompt(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_unread_reply_note_has_the_time_and_cuts_a_long_reply() {
+        let note = unread_reply_note("Nothing to do since 06:00", Some("07:00".into()));
+        assert!(note.contains("hasn't answered your last reply (at 07:00)"));
+        assert!(note.ends_with("Your last reply: Nothing to do since 06:00"));
+        let long = "é".repeat(3_000);
+        let note = unread_reply_note(&long, None);
+        assert!(note.contains("(cut; thread_read has it in full)"));
+        assert_eq!(note.matches('é').count(), NOTE_REPLY_CHARS);
+    }
+
     use super::*;
 
     fn new(name: &str) -> NewBot {

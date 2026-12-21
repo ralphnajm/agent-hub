@@ -11,6 +11,7 @@ mod fold;
 mod header;
 mod history;
 mod items;
+mod latest;
 mod links;
 mod marks;
 mod mention;
@@ -115,6 +116,8 @@ pub struct ChatView {
     taken_actions: std::collections::HashSet<String>,
     /// The runs of reads and searches the user opened, by their first item.
     unfolded: std::collections::HashSet<usize>,
+    /// The earlier replies in a bot's chat the user opened, by their first item.
+    earlier_open: std::collections::HashSet<usize>,
     /// The turns whose work the user opened, by the place in the whole
     /// conversation of their first item; kept with the app's UI state.
     worked_open: std::collections::BTreeSet<usize>,
@@ -308,6 +311,7 @@ impl ChatView {
             toggled: std::collections::HashSet::new(),
             taken_actions: std::collections::HashSet::new(),
             unfolded: std::collections::HashSet::new(),
+            earlier_open: std::collections::HashSet::new(),
             worked_open,
             busy,
             full_output: std::collections::HashSet::new(),
@@ -348,6 +352,7 @@ impl ChatView {
         };
         shift(&mut self.toggled);
         shift(&mut self.unfolded);
+        shift(&mut self.earlier_open);
         shift(&mut self.full_output);
         self.scroller.update(cx, |scroller, cx| {
             scroller.prepend(count, cx);
@@ -793,6 +798,8 @@ impl ChatView {
         let first = fold::run_at(items, first).map_or(first, |run| run.start.min(first));
         // So does one that joins the turn's work, or ends it.
         let first = self.worked_start(first, cx).unwrap_or(first);
+        // And a reply that ends a turn folds the one before it in a bot's chat.
+        let first = self.earlier_start(first, cx).unwrap_or(first);
         // The agent's words or a thought sit closer to what follows them in the turn.
         let items = &self.transcript(cx).items;
         let first = match first.checked_sub(1).and_then(|before| items.get(before)) {
@@ -846,6 +853,7 @@ impl ChatView {
             .and_then(|tool| worked::worked_at(items, tool, true))
             .map_or(last, |worked| worked.range.start);
         let count = items.len() + 1;
+        let start = self.earlier_start(start, cx).unwrap_or(start);
         self.scroller.update(cx, |scroller, cx| {
             let known = scroller.item_count().min(count);
             scroller.remeasure_items(start.min(known)..known, cx);

@@ -46,10 +46,12 @@ shot board
 wait 7000
 # The board is the tickets view: a column's + makes one in the project, a card drags to another
 # column, and the list is one click away, kept for this project.
+click Display options
 click List
 sql SELECT json_extract(body, '$.value."tasks.project.p1".items[0].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list
 text AH-1 Pricing page
 shot list-layout
+click Display options
 click Board
 settled
 drag 523 180 809 300

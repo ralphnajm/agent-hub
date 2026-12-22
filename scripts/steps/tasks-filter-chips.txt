@@ -15,7 +15,7 @@ text AH-1 Check the filters
 # accessibility tree before it has faded, so there is nothing to wait on.
 wait 7000
 mark
-click 1176 61                # the filter button
+click 1208 61                # the filter button
 mark
 click Status
 click Status: To do

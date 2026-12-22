@@ -1733,7 +1733,9 @@ was left on (`ui_state::ProjectTab`) and the list's tab and search are in the sa
 
 A ticket's page belongs to the tickets view it's open in, so its breadcrumb and going back follow where it was opened
 from: a project's view leads back to the project's tab, All tickets' to its board or list, and each view keeps its
-filters and scroll positions (the board's columns too). Links followed from a page in the section keep the view
+filters and scroll positions (the board's columns too). A view also keeps its layout and what it groups by
+(`ui_state::ViewGrouping`: status, project, assignee, priority, or milestone in a project); the groups, and the
+change that dropping a card on one makes, are in [`src/ui/grouping.rs`](../src/ui/grouping.rs). Links followed from a page in the section keep the view
 (`follow_task`); chats, search and notifications open the ticket under All tickets (`select_task`). The tools `project_list`,
 `project_get`, `project_create` and `project_update` take a project by its name or id, as do the
 `project` parameters of `task_create`, `task_update` (`null` takes a ticket out of its project) and

@@ -24,6 +24,7 @@ noentity review id=r1 reviewers.1.party.id=watcher
 click Tickets
 text Search tickets
 click All tickets
+click Display options
 click List
 textmatch Review CR-1 · .*
 click AH-1 Check the demo

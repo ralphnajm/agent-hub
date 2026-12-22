@@ -18,6 +18,7 @@ sh scripts/commit-work.sh "$REPO" "Say even more"
 sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more."}' "Review CR-1 on AH-1 is updated"
 click Tickets
 text Search tickets
+click Display options
 click List
 sql SELECT json_extract(body, '$.value.tasks.items[0].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list
 entity review id=r1 on.ticket=t1

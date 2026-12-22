@@ -2,15 +2,19 @@
 //! views, filters, layout, scroll positions and open ticket. The rules are here; `board.rs` draws
 //! the view shown.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use crate::ui::places;
 use ar_store::ui_state::{self, TASKS, TASKS_BOARD};
 use ar_tasks::query::Filter;
 use ar_tasks::{ProjectId, Status, Task, Tasks};
 use gpui::Entity;
 
-use super::board::{COLUMNS, Layout, TaskPage};
+use super::board::{Layout, TaskPage};
 use super::filter::menu::FilterMenu;
 use super::filter::quick::{self, QuickEdit};
-use super::filter::{self, Clock, Field, FilterSet, QuickFilter, QuickFilters};
+use super::filter::{self, Clock, Field, FilterSet, QuickFilter, QuickFilters, ViewGrouping as Grouping};
 use super::task_filters::{self, FIELDS, Facts, KANBAN, shows_cancelled};
 
 /// A project's one view, all of its tickets.
@@ -34,6 +38,7 @@ impl TicketScope {
                 name: "All tickets".into(),
                 filters: FilterSet::default(),
                 layout: Layout::Board,
+                group: Grouping::Status,
             }],
         }
     }
@@ -91,15 +96,23 @@ impl TicketScope {
         }
     }
 
-    /// Where each column of the board is scrolled to is kept, in [`COLUMNS`]' order.
-    pub fn column_scroll_keys(self) -> [String; 8] {
-        COLUMNS.map(|status| {
-            let view = column_view(status);
-            match self {
-                Self::All => view,
-                Self::Project(id) => ui_state::project_scroll(&view, &id.key()),
-            }
-        })
+    /// Where the board's column `name` (a group's id) is scrolled to is kept.
+    pub fn column_scroll_key(self, name: &str) -> String {
+        let view = column_view(name);
+        match self {
+            Self::All => view,
+            Self::Project(id) => ui_state::project_scroll(&view, &id.key()),
+        }
+    }
+
+    /// Whether tickets can be grouped that way: by project only where there are several, by
+    /// milestone only in a project.
+    pub fn groups_by(self, grouping: Grouping) -> bool {
+        match grouping {
+            Grouping::Project => self == Self::All,
+            Grouping::Milestone => self != Self::All,
+            Grouping::Status | Grouping::Assignee | Grouping::Priority => true,
+        }
     }
 
     /// Where the board and the list are scrolled to are kept.
@@ -118,27 +131,35 @@ pub struct TicketsView {
     /// The views, and the one shown.
     pub quick: QuickFilters,
     /// What was changed in each view's filters and not saved, by view id.
-    pub edits: std::collections::BTreeMap<String, FilterSet>,
+    pub edits: BTreeMap<String, FilterSet>,
     pub filter_menu: Option<Entity<FilterMenu>>,
     /// The ticket page open over the view.
     pub page: TaskPage,
     /// Where the board and the list are scrolled to.
     pub board_scroll: gpui::ScrollHandle,
     pub list_scroll: gpui::ScrollHandle,
-    /// Where each column of the board is scrolled to, in [`COLUMNS`]' order.
-    pub column_scrolls: [gpui::ScrollHandle; 8],
+    /// Where each column of the board that has been shown is scrolled to, by its group's id.
+    pub column_scrolls: RefCell<BTreeMap<String, gpui::ScrollHandle>>,
 }
 
 /// The name a column's scroll position is kept under.
-pub fn column_view(status: Status) -> String {
-    format!("board-column-{}", status.label())
+pub fn column_view(name: &str) -> String {
+    format!("board-column-{name}")
 }
 
 impl TicketsView {
-    /// Where the board's column of `status` is scrolled to.
-    pub fn column_scroll(&self, status: Status) -> &gpui::ScrollHandle {
-        let at = COLUMNS.iter().position(|column| *column == status).unwrap_or_default();
-        &self.column_scrolls[at]
+    /// Where the board's column `name` (a group's id) is scrolled to: the first time, where it
+    /// was left.
+    pub fn column_scroll(&self, name: &str) -> gpui::ScrollHandle {
+        let kept = || {
+            let handle = gpui::ScrollHandle::default();
+            let key = self.scope.column_scroll_key(name);
+            if let Some(anchor) = places::store().read(|state| state.scroll.get(&key).copied()) {
+                handle.set_offset(gpui::point(gpui::px(0.), gpui::px(-anchor.offset)));
+            }
+            handle
+        };
+        self.column_scrolls.borrow_mut().entry(name.to_owned()).or_insert_with(kept).clone()
     }
 
     /// A view as it first opens.
@@ -175,6 +196,11 @@ impl TicketsView {
     /// The view shown's own filters and what was changed in them.
     pub fn filters(&self) -> FilterSet {
         self.active().filters.and(&self.view_edits())
+    }
+
+    /// What the view shown groups tickets by: their status where its choice has no meaning here.
+    pub fn grouping(&self) -> Grouping {
+        Some(self.active().group).filter(|group| self.scope.groups_by(*group)).unwrap_or_default()
     }
 
     pub fn set_layout(&mut self, layout: Layout) {

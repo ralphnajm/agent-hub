@@ -9,6 +9,8 @@ notes of its GitHub release.
 
 ### Added
 
+- Tickets can be grouped by project, assignee or priority, and by milestone inside a project, as well as by status. Each view keeps its own choice. Dragging a card to another column changes what the columns stand for, and a column's + starts a ticket with it.
+- Cards and rows show their ticket's project, which opens it.
 - Images and files go into a review's text boxes as they do into a ticket's comments: paste, drop or pick them with the + button on a line comment, a reply, the overall comment, the summary and a comment you're editing. They show inline once posted, and the agent gets paths it can open. Pull requests from GitHub don't take them, as GitHub offers no way to upload one.
 - Bots have avatars: a colored tile drawn from each bot's id, shown everywhere the bot appears. On a bot's settings page, click it (or drop an image on it) to shuffle it, choose a picture or go back to the default, and a bot can change its own.
 - Shift+P sets the project of the ticket you have open, and Shift+M its milestone.
@@ -16,6 +18,7 @@ notes of its GitHub release.
 
 ### Changed
 
+- One Display options button replaces the board and list buttons: it picks Board or List, and what tickets are grouped by.
 - A ticket opened from a project says so in its breadcrumb (Projects > name > ticket) and goes back to that project's tab, with your filters and scroll position; opened from anywhere else it sits under All tickets.
 - Creating a ticket leaves you where you are, also on a project's page, and a short notice offers to open it.
 - In a narrow list, a ticket's title gets the room first: the repo, then the assignee's name, then the time give way.

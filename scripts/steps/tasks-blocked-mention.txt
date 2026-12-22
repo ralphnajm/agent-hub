@@ -48,6 +48,7 @@ sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t2", "status":
 entity task "title=Rotate the key" status=blocked unblocks_to=to_do
 log Desktop notification: AH-2: Rotate the key: Blocked: waiting on you
 click Waiting on me
+click Display options
 click List                # List
 text Waiting on you
 shot waiting

@@ -15,16 +15,18 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::{ScrollableElement as _, Scrollbar};
-use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use super::filter::chips::{OnEdit, chips};
 use super::filter::menu::{FilterMenu, MenuData, Source, filter_button};
 use super::filter::quick::{self, OnQuick, QuickEdit};
-use super::filter::{Clock, Edit, FilterSet};
+use super::filter::{Clock, Edit, FilterSet, ViewGrouping as Grouping};
+use super::grouping::{self, Group};
 use super::projects_page::project_properties;
 use super::resize_handle::{pane_visible, workspace_width};
 use super::sidebar::{matches_query, path_name};
 use super::task_filters::{self, Facts, Known, ThreadFacts, shows_cancelled};
+use super::task_picker::{priority_label, priority_mark};
 use super::tickets_sidebar::TicketsPage;
 use super::tickets_view::{TicketScope, TicketsView};
 use super::workspace::WorkspaceView;
@@ -39,7 +41,7 @@ use ar_orbs::{OrbSize, OrbState};
 use ar_store::threads::ThreadState;
 use ar_store::ui_state::Pane;
 use ar_tasks::{
-    Assignee, CodeReview, NewTask, Op, Priority, ProjectId, ReviewRef, Role, Status, Task, TaskId, ThreadRef,
+    Assignee, CodeReview, NewTask, Op, Priority, Project, ProjectId, ReviewRef, Role, Status, Task, TaskId, ThreadRef,
 };
 
 /// The board's columns and the list's groups, in order; Cancelled shows only when asked for.
@@ -148,7 +150,8 @@ impl Board {
             }
             TicketScope::Project(id) => filters.toggle("project", &id.key()),
         }
-        quick::pin(&mut self.all.quick, &TicketScope::All.default_views(), name, filters, active.layout);
+        let group = Some(active.group).filter(|group| TicketScope::All.groups_by(*group)).unwrap_or_default();
+        quick::pin(&mut self.all.quick, &TicketScope::All.default_views(), name, filters, (active.layout, group));
     }
 
     /// The handle the Tasks side's shortcuts listen on.
@@ -745,7 +748,13 @@ impl WorkspaceView {
             let pinned = self.board.view().items().iter().any(|item| item.name == "Urgent" && item.filters == urgent);
             if !pinned {
                 let view = self.board.view_mut();
-                quick::pin(&mut view.quick, &view.scope.default_views(), "Urgent".into(), urgent, Layout::List);
+                quick::pin(
+                    &mut view.quick,
+                    &view.scope.default_views(),
+                    "Urgent".into(),
+                    urgent,
+                    (Layout::List, Grouping::Status),
+                );
             }
             self.board.view_mut().edit(&QuickEdit::Apply("waiting".into()));
             return;
@@ -829,19 +838,6 @@ impl WorkspaceView {
                 .collect(),
             TicketScope::Project(id) => self.project_tabs(id, cx),
         };
-        let layout = |id: &'static str, glyph, tip: &'static str, layout, cx: &mut Context<Self>| {
-            let view = active.id.clone();
-            Button::new(id)
-                .icon(icon(glyph, IconSize::Md))
-                .ghost()
-                .small()
-                .tooltip(tip)
-                .accessibility_label(tip)
-                .selected(active.layout == layout)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.edit_quick(scope, &QuickEdit::SetLayout(view.clone(), layout), cx);
-                }))
-        };
         let view = cx.weak_entity();
         let edited = !self.board.view().view_edits().is_empty();
         h_flex()
@@ -872,8 +868,7 @@ impl WorkspaceView {
                             )
                         })
                 }))
-                .child(layout("layout-board", IconName::SquareKanban, "Board", Layout::Board, cx))
-                .child(layout("layout-list", IconName::List, "List", Layout::List, cx))
+                .child(self.render_display_menu(cx))
             })
             .when(all, |row| {
                 row.child(
@@ -896,6 +891,139 @@ impl WorkspaceView {
                 )
             })
             .into_any_element()
+    }
+
+    /// How the view shown lays tickets out: as a board or a list, and what they're grouped by.
+    fn render_display_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let shown = self.board.view();
+        let (scope, view, layout, grouping) = (shown.scope, shown.active().id, shown.layout(), shown.grouping());
+        let editor = cx.weak_entity();
+        Button::new("display-options")
+            .icon(icon(IconName::SlidersHorizontal, IconSize::Md))
+            .ghost()
+            .small()
+            .tooltip("Display options")
+            .accessibility_label("Display options")
+            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |mut menu, _, _| {
+                let item = |label: &'static str, checked, edit: QuickEdit| {
+                    let editor = editor.clone();
+                    PopupMenuItem::new(label).checked(checked).on_click(move |_, _, cx| {
+                        let _ = editor.update(cx, |this, cx| this.edit_quick(scope, &edit, cx));
+                    })
+                };
+                for (label, pick) in [("Board", Layout::Board), ("List", Layout::List)] {
+                    menu = menu.item(item(label, layout == pick, QuickEdit::SetLayout(view.clone(), pick)));
+                }
+                menu = menu.separator().label("Group by");
+                for (label, pick) in [
+                    ("Status", Grouping::Status),
+                    ("Project", Grouping::Project),
+                    ("Assignee", Grouping::Assignee),
+                    ("Priority", Grouping::Priority),
+                    ("Milestone", Grouping::Milestone),
+                ] {
+                    if scope.groups_by(pick) {
+                        menu = menu.item(item(label, grouping == pick, QuickEdit::SetGrouping(view.clone(), pick)));
+                    }
+                }
+                menu
+            })
+    }
+
+    /// The groups of the view shown, as the board's columns and the list's headings.
+    fn groups(&self, tasks: &[Task]) -> Vec<Group> {
+        let view = self.board.view();
+        let cancelled = shows_cancelled(&view.filters());
+        let statuses: Vec<Status> =
+            COLUMNS.into_iter().filter(|status| *status != Status::Cancelled || cancelled).collect();
+        let milestones: Vec<_> = match view.scope {
+            TicketScope::All => Vec::new(),
+            TicketScope::Project(id) => self.tasks.milestones(id).map(|milestone| milestone.id).collect(),
+        };
+        let known =
+            grouping::Known { statuses: &statuses, milestones: &milestones, name: &|group| self.group_name(group) };
+        grouping::groups(view.grouping(), tasks, &known)
+    }
+
+    fn group_name(&self, group: &Group) -> String {
+        match group {
+            Group::Status(status) => status.label().to_owned(),
+            Group::Priority(priority) => priority_label(*priority).to_owned(),
+            Group::Assignee(assignee) => self.assignee_name(assignee),
+            Group::Project(None) => "No project".to_owned(),
+            Group::Project(Some(id)) => {
+                self.tasks.project(*id).map_or_else(|| id.key(), |project| project.name.clone())
+            }
+            Group::Milestone(None) => "No milestone".to_owned(),
+            Group::Milestone(Some(id)) => {
+                self.tasks.milestone(*id).map_or_else(|| id.key(), |milestone| milestone.name.clone())
+            }
+        }
+    }
+
+    /// The mark beside a group's name.
+    fn group_mark(&self, group: &Group, cx: &App) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let plain = |glyph| icon(glyph, IconSize::Sm).text_color(muted).into_any_element();
+        match group {
+            Group::Status(status) => {
+                let (glyph, color) = status_icon(*status, cx);
+                icon(glyph, IconSize::Sm).text_color(color).into_any_element()
+            }
+            Group::Priority(priority) => {
+                let (glyph, color) = priority_mark(*priority, cx);
+                icon(glyph, IconSize::Sm).text_color(color).into_any_element()
+            }
+            Group::Assignee(assignee) => self.assignee_avatar(assignee, IconSize::Sm, cx),
+            Group::Project(id) => id
+                .and_then(|id| self.tasks.project(id))
+                .map_or_else(|| plain(IconName::Boxes), |project: &Project| Self::project_mark(project, cx)),
+            Group::Milestone(_) => plain(IconName::Milestone),
+        }
+    }
+
+    /// Moves a ticket dropped on a column into its group.
+    fn move_to_group(&mut self, id: TaskId, group: &Group, window: &mut Window, cx: &mut Context<Self>) {
+        if let Group::Status(status) = group {
+            self.move_task(id, *status, window, cx);
+        } else if let Some(op) = self.tasks.tasks().get(id).and_then(|task| group.take(task)) {
+            self.task_op(op, cx);
+        }
+    }
+
+    /// The project of a ticket, which opens it; not shown inside that project.
+    fn project_chip(&self, task: &Task, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.board.view().scope != TicketScope::All {
+            return None;
+        }
+        let project = self.tasks.project(task.project?)?;
+        let theme = cx.theme().clone();
+        let id = project.id;
+        Some(
+            h_flex()
+                .id(SharedString::from(format!("project-chip-{}", task.id)))
+                .role(gpui::Role::Link)
+                .aria_label(SharedString::from(format!("Open project {}", project.name)))
+                .min_w_0()
+                .gap_1()
+                .px_1p5()
+                .h_5()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.secondary)
+                .text(Text::Xs, cx)
+                .text_color(theme.muted_foreground)
+                .cursor_pointer()
+                .hover(|style| style.text_color(theme.foreground))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.select_project(id, window, cx);
+                }))
+                .child(icon(IconName::Boxes, IconSize::Sm))
+                .child(div().min_w_0().truncate().child(SharedString::from(project.name.clone())))
+                .into_any_element(),
+        )
     }
 
     /// Search and new task, for the current Tasks view.
@@ -1224,14 +1352,12 @@ impl WorkspaceView {
     }
 
     fn render_board(&self, tasks: &[Task], cx: &mut Context<Self>) -> AnyElement {
-        // Every column; Cancelled follows the board's filters.
-        let cancelled = shows_cancelled(&self.board.view().filters());
-        let columns: Vec<AnyElement> = COLUMNS
+        let columns: Vec<AnyElement> = self
+            .groups(tasks)
             .into_iter()
-            .filter(|status| *status != Status::Cancelled || cancelled)
-            .map(|status| {
-                let cards: Vec<&Task> = tasks.iter().filter(|task| task.status == status).collect();
-                self.render_column(status, &cards, cx)
+            .map(|group| {
+                let cards: Vec<&Task> = tasks.iter().filter(|task| group.holds(task)).collect();
+                self.render_column(group, &cards, cx)
             })
             .collect();
         // A row, so the columns' row takes their width rather than the board's
@@ -1260,12 +1386,14 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn render_column(&self, status: Status, cards: &[&Task], cx: &mut Context<Self>) -> AnyElement {
+    fn render_column(&self, group: Group, cards: &[&Task], cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let scroll = self.board.view().column_scroll(status).clone();
-        let (glyph, color) = status_icon(status, cx);
+        let key = group.id();
+        let scroll = self.board.view().column_scroll(&key);
+        let (mark, name) = (self.group_mark(&group, cx), SharedString::from(self.group_name(&group)));
+        let (dropped, added) = (group.clone(), group);
         v_flex()
-            .id(SharedString::from(format!("column-{}", status.label())))
+            .id(SharedString::from(format!("column-{key}")))
             .w(px(COLUMN_WIDTH))
             .flex_none()
             .h_full()
@@ -1275,16 +1403,19 @@ impl WorkspaceView {
             .rounded(px(CARD_RADIUS + 2.))
             .drag_over::<DraggedTask>(|style, _, _, cx| style.bg(cx.theme().secondary.opacity(0.6)))
             .on_drop(cx.listener(move |this, dragged: &DraggedTask, window, cx| {
-                this.move_task(dragged.id, status, window, cx);
+                this.move_to_group(dragged.id, &dropped, window, cx);
             }))
             .child(
                 h_flex()
+                    .id("heading")
+                    .role(gpui::Role::Heading)
+                    .aria_label(group_heading(&name, cards.len()))
                     .px_1p5()
                     .h_8()
                     .gap_2()
                     .text(Text::Sm, cx)
-                    .child(icon(glyph, IconSize::Sm).text_color(color))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(status.label()))
+                    .child(mark)
+                    .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
                     .child(
                         div()
                             .text(Text::Xs, cx)
@@ -1293,20 +1424,20 @@ impl WorkspaceView {
                     )
                     .child(div().flex_1())
                     .child(
-                        Button::new(SharedString::from(format!("add-{}", status.label())))
+                        Button::new(SharedString::from(format!("add-{key}")))
                             .icon(icon(IconName::Plus, IconSize::Sm))
                             .ghost()
                             .small()
                             .tooltip("New ticket")
                             .on_click(
-                                cx.listener(move |this, _, window, cx| this.open_new_task(Some(status), window, cx)),
+                                cx.listener(move |this, _, window, cx| this.open_new_task_in(&added, window, cx)),
                             ),
                     ),
             )
             .child(
                 // The scrollbar beside the cards rather than in them, where it would scroll away.
                 div()
-                    .id(SharedString::from(format!("cards-area-{}", status.label())))
+                    .id(SharedString::from(format!("cards-area-{key}")))
                     // A wheel the cards scrolled by stops here: or the board would take it sideways.
                     .on_scroll({
                         let scroll = scroll.clone();
@@ -1322,7 +1453,7 @@ impl WorkspaceView {
                     .min_h_0()
                     .child(
                         v_flex()
-                            .id(SharedString::from(format!("cards-{}", status.label())))
+                            .id(SharedString::from(format!("cards-{key}")))
                             .size_full()
                             .gap_2()
                             // Scrolls with the cards, so the last one comes fully into view.
@@ -1335,8 +1466,7 @@ impl WorkspaceView {
                     )
                     .child(
                         div().absolute().inset_0().child(
-                            Scrollbar::vertical(&scroll)
-                                .id(SharedString::from(format!("cards-scrollbar-{}", status.label()))),
+                            Scrollbar::vertical(&scroll).id(SharedString::from(format!("cards-scrollbar-{key}"))),
                         ),
                     ),
             )
@@ -1428,6 +1558,7 @@ impl WorkspaceView {
                 h_flex()
                     .items_start()
                     .gap_2()
+                    .children(self.status_beside(task, cx))
                     .child(div().flex_1().min_w_0().child(SharedString::from(task.title.clone())))
                     .when(running, |this| {
                         this.child(
@@ -1474,8 +1605,17 @@ impl WorkspaceView {
                         task.repo.as_deref().map(|repo| div().truncate().child(SharedString::from(path_name(repo)))),
                     ),
             )
+            .children(self.project_chip(task, cx).map(|chip| h_flex().min_w_0().child(chip)))
             .context_menu(Self::task_context_menu(id, false, cx))
             .into_any_element()
+    }
+
+    /// A ticket's status, where the columns or headings don't say it.
+    fn status_beside(&self, task: &Task, cx: &App) -> Option<AnyElement> {
+        (self.board.view().grouping() != Grouping::Status).then(|| {
+            let (glyph, color) = status_icon(task.status, cx);
+            icon(glyph, IconSize::Sm).text_color(color).flex_none().into_any_element()
+        })
     }
 
     /// How wide the list is: the main area, less a project's properties beside it.
@@ -1486,27 +1626,30 @@ impl WorkspaceView {
     }
 
     fn render_list(&self, tasks: &[Task], width: Pixels, cx: &mut Context<Self>) -> AnyElement {
-        let columns = ListColumns::for_width(width);
+        let projects = self.board.view().scope == TicketScope::All && !self.tasks.projects().is_empty();
+        let columns = ListColumns::for_width(width, projects);
         let theme = cx.theme().clone();
-        let cancelled = shows_cancelled(&self.board.view().filters());
-        let groups: Vec<AnyElement> = COLUMNS
+        let groups: Vec<AnyElement> = self
+            .groups(tasks)
             .into_iter()
-            .filter(|status| *status != Status::Cancelled || cancelled)
-            .filter_map(|status| {
-                let rows: Vec<&Task> = tasks.iter().filter(|task| task.status == status).collect();
+            .filter_map(|group| {
+                let rows: Vec<&Task> = tasks.iter().filter(|task| group.holds(task)).collect();
                 if rows.is_empty() {
                     return None;
                 }
-                let (glyph, color) = status_icon(status, cx);
+                let name = SharedString::from(self.group_name(&group));
                 Some(
                     v_flex()
                         .child(
                             h_flex()
+                                .id(SharedString::from(format!("heading-{}", group.id())))
+                                .role(gpui::Role::Heading)
+                                .aria_label(group_heading(&name, rows.len()))
                                 .px_3()
                                 .h_8()
                                 .gap_2()
-                                .child(icon(glyph, IconSize::Sm).text_color(color))
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(status.label()))
+                                .child(self.group_mark(&group, cx))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
                                 .child(
                                     div()
                                         .text(Text::Xs, cx)
@@ -1592,6 +1735,7 @@ impl WorkspaceView {
                     .flex_1()
                     .min_w_0()
                     .gap_2()
+                    .children(self.status_beside(task, cx))
                     .child(div().min_w_0().truncate().child(SharedString::from(task.title.clone())))
                     .when_some(review, |this, review| this.child(review_mark(&review, cx)))
                     .when(task.idle_for_operator(), |this| this.child(idle_mark(cx)))
@@ -1599,6 +1743,9 @@ impl WorkspaceView {
                     .children(self.blockers_mark(id, cx))
                     .children(self.waiting_mark(task, cx)),
             )
+            .when(columns.project, |row| {
+                row.child(h_flex().w(px(PROJECT_WIDTH)).flex_none().children(self.project_chip(task, cx)))
+            })
             .child(self.list_assignee(task, columns.assignee_name, cx))
             .when(columns.repo, |row| {
                 row.child(
@@ -1686,10 +1833,16 @@ impl WorkspaceView {
     }
 }
 
+/// What a column's or list group's heading says to screen readers.
+fn group_heading(name: &str, count: usize) -> SharedString {
+    format!("Group {name}, {count}").into()
+}
+
 /// The width of the key column of a list row: a hosted ticket's mark and key (`WW-9514`) fit.
 const KEY_WIDTH: f32 = 76.;
 const ASSIGNEE_WIDTH: f32 = 180.;
 const REPO_WIDTH: f32 = 120.;
+const PROJECT_WIDTH: f32 = 140.;
 const PRIORITY_WIDTH: f32 = 20.;
 const UPDATED_WIDTH: f32 = 56.;
 /// What a list row's title and its marks keep before another column gives way.
@@ -1699,20 +1852,26 @@ const TITLE_WIDTH: f32 = 320.;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ListColumns {
     repo: bool,
+    /// The project's chip.
+    project: bool,
     /// The assignee's name beside their face.
     assignee_name: bool,
     updated: bool,
 }
 
 impl ListColumns {
-    /// The columns of a list `width` wide: the repo goes first, then the assignee's name, then
-    /// when the ticket changed.
-    fn for_width(width: Pixels) -> Self {
-        let full = Self { repo: true, assignee_name: true, updated: true };
+    /// The columns of a list `width` wide, with one for projects where `project` has them: the
+    /// repo goes first, then the assignee's name, then the project, then when the ticket changed.
+    fn for_width(width: Pixels, project: bool) -> Self {
+        let full = Self { repo: true, project, assignee_name: true, updated: true };
         let no_repo = Self { repo: false, ..full };
         let no_name = Self { assignee_name: false, ..no_repo };
-        let least = Self { updated: false, ..no_name };
-        [full, no_repo, no_name].into_iter().find(|columns| px(columns.taken() + TITLE_WIDTH) <= width).unwrap_or(least)
+        let no_project = Self { project: false, ..no_name };
+        let least = Self { updated: false, ..no_project };
+        [full, no_repo, no_name, no_project]
+            .into_iter()
+            .find(|columns| px(columns.taken() + TITLE_WIDTH) <= width)
+            .unwrap_or(least)
     }
 
     /// The width of a row but for its title: the key, these columns, the gaps and the padding.
@@ -1720,6 +1879,7 @@ impl ListColumns {
         let assignee = if self.assignee_name { ASSIGNEE_WIDTH } else { PRIORITY_WIDTH };
         let columns = [
             Some(KEY_WIDTH),
+            self.project.then_some(PROJECT_WIDTH),
             Some(assignee),
             self.repo.then_some(REPO_WIDTH),
             Some(PRIORITY_WIDTH),
@@ -1804,15 +1964,25 @@ mod tests {
     #[test]
     fn a_narrow_list_gives_up_columns_before_the_title() {
         let columns = |width| {
-            let found = ListColumns::for_width(px(width));
+            let found = ListColumns::for_width(px(width), false);
             (found.repo, found.assignee_name, found.updated)
         };
         assert_eq!(columns(1200.), (true, true, true));
         assert_eq!(columns(800.), (false, true, true));
         assert_eq!(columns(640.), (false, false, true));
         assert_eq!(columns(520.), (false, false, false));
+        // The project's chip outlasts the repo and the assignee's name.
+        let with = |width| {
+            let found = ListColumns::for_width(px(width), true);
+            (found.repo, found.assignee_name, found.project, found.updated)
+        };
+        assert_eq!(with(1200.), (true, true, true, true));
+        assert_eq!(with(800.), (false, false, true, true));
+        assert_eq!(with(640.), (false, false, false, true));
         for width in [640., 800., 1200.] {
-            assert!(width - ListColumns::for_width(px(width)).taken() >= TITLE_WIDTH);
+            for project in [false, true] {
+                assert!(width - ListColumns::for_width(px(width), project).taken() >= TITLE_WIDTH);
+            }
         }
     }
 }

@@ -12,7 +12,7 @@ pub mod menu;
 pub mod quick;
 
 use ar_agents::AgentKind;
-pub use ar_store::ui_state::{Clause, FilterSet, QuickFilter, QuickFilters, ViewLayout};
+pub use ar_store::ui_state::{Clause, FilterSet, QuickFilter, QuickFilters, ViewGrouping, ViewLayout};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 

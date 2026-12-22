@@ -17,6 +17,7 @@ entity task "title=Obtain the signing key" status=done
 click Tickets
 text Search tickets
 click All tickets
+click Display options
 click Board
 key f                        # the filter menu
 click Relations
@@ -32,6 +33,7 @@ move 451 195                 # Blocker mark on the To do card
 changed 435 205 270 70        # The tooltip appears below the card
 shot board
 click 1269 64              # close the "Saved the view" toast over the view buttons
+click Display options
 click List                # List
 shot list-before
 mark

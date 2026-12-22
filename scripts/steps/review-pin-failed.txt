@@ -20,6 +20,7 @@ sh python3 scripts/mcp-call.py "review the demo" task_complete "{\"id\":\"AH-1\"
 sql SELECT count(*) FROM entities WHERE kind = 'merge_claim' => 0
 sql SELECT json_extract(body, '$.status') != 'done' FROM entities WHERE kind = 'task' AND id = 't1' => 1
 click Tickets
+click Display options
 click List
 click AH-1 Check the demo
 text Couldn't pin the diff

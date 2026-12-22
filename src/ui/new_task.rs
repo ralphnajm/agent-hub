@@ -18,6 +18,7 @@ use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_f
 use super::attachments;
 use super::board::Rail;
 use super::board::status_icon;
+use super::grouping::Group;
 use super::places;
 use super::sidebar::path_name;
 use super::task_files::{self, Editor};
@@ -89,12 +90,42 @@ impl WorkspaceView {
             }
             // A fresh ticket is for no project elsewhere, whatever the last one was for.
             if fresh || project.is_some() {
+                if fresh || form.props.in_project != project {
+                    form.props.milestone = None;
+                }
                 form.props.in_project = project;
             }
             form.open = true;
         }
         self.focus_new_task(window, cx);
         cx.notify();
+    }
+
+    /// [`Self::open_new_task`] from a column's +: the ticket starts with what its group stands for.
+    pub(super) fn open_new_task_in(&mut self, group: &Group, window: &mut Window, cx: &mut Context<Self>) {
+        let status = match group {
+            Group::Status(status) => Some(*status),
+            _ => None,
+        };
+        self.open_new_task(status, window, cx);
+        let Some(form) = &mut self.board.new_task else { return };
+        match group {
+            Group::Status(_) => {}
+            Group::Priority(priority) => form.props.priority = *priority,
+            Group::Project(project) => {
+                if form.props.in_project != *project {
+                    form.props.milestone = None;
+                }
+                form.props.in_project = *project;
+            }
+            Group::Assignee(assignee) => {
+                if *assignee == Assignee::Unassigned {
+                    form.props.agent = None;
+                }
+                form.props.assignee = assignee.clone();
+            }
+            Group::Milestone(milestone) => form.props.milestone = *milestone,
+        }
     }
 
     /// Opens the dialog again after a restart, if it was open.
@@ -225,6 +256,9 @@ impl WorkspaceView {
             purpose,
             repo: props.repo.clone(),
             project: props.in_project,
+            milestone: props.milestone.filter(|id| {
+                self.tasks.milestone(*id).is_some_and(|milestone| Some(milestone.project) == props.in_project)
+            }),
             assignee: props.assignee,
             agent: props.agent,
             strongest: props.strongest,
@@ -410,6 +444,11 @@ impl WorkspaceView {
             ),
         ];
         let mut chips = chips;
+        // Only once it's in one, from a milestone's column: it's otherwise set on the ticket.
+        if let Some(milestone) = props.milestone.and_then(|id| self.tasks.milestone(id)) {
+            let mark = icon(IconName::Milestone, IconSize::Sm).text_color(theme.muted_foreground).into_any_element();
+            chips.push(chip(self, Field::Milestone, mark, milestone.name.clone(), false, cx));
+        }
         // Beside the repo, where Linear is connected with a team on.
         if props.linear_team.is_some() || !self.linear_teams(cx).is_empty() {
             let host = chip(

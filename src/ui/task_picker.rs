@@ -962,7 +962,13 @@ impl WorkspaceView {
                             // A teammate or bot is a choice of the other place: start over.
                             form.props.assignee = Assignee::Unassigned;
                         }
-                        Pick::Project(project) => form.props.in_project = project,
+                        Pick::Project(project) => {
+                            if form.props.in_project != project {
+                                form.props.milestone = None;
+                            }
+                            form.props.in_project = project;
+                        }
+                        Pick::Milestone(milestone) => form.props.milestone = milestone,
                         Pick::BlockedBy(by) => {
                             if let Some(at) = form.props.blocked_by.iter().position(|known| *known == by) {
                                 form.props.blocked_by.remove(at);

@@ -422,6 +422,21 @@ pub enum ViewLayout {
     List,
 }
 
+/// What a view's board columns and list groups stand for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewGrouping {
+    Project,
+    Assignee,
+    Priority,
+    /// Only a project's view has it.
+    Milestone,
+    /// Also for a grouping this version doesn't know.
+    #[default]
+    #[serde(other)]
+    Status,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct QuickFilter {
@@ -430,6 +445,7 @@ pub struct QuickFilter {
     pub name: String,
     pub filters: FilterSet,
     pub layout: ViewLayout,
+    pub group: ViewGrouping,
 }
 
 /// A new task being written.
@@ -1203,8 +1219,13 @@ mod tests {
         let mut board = FilterSet::default();
         board.toggle("priority", "urgent");
         board.negate("priority");
-        let pinned =
-            QuickFilter { id: "pin-1".into(), name: "Urgent".into(), filters: board.clone(), layout: ViewLayout::List };
+        let pinned = QuickFilter {
+            id: "pin-1".into(),
+            name: "Urgent".into(),
+            filters: board.clone(),
+            layout: ViewLayout::List,
+            group: ViewGrouping::Priority,
+        };
         let hidden = QuickFilter { id: "kanban".into(), name: "Kanban".into(), ..QuickFilter::default() };
         store.update(|state| {
             state.filters.insert(TASKS_BOARD.into(), board.clone());

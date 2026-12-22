@@ -1,0 +1,114 @@
+# The display menu: a tickets view is a board or a list, grouped by status, project, assignee or
+# priority, and by milestone in a project. Each view keeps its own, also over a restart. Dropping
+# a card on a column changes what the columns stand for, and a column's + starts a ticket with it.
+# Cards and rows name their project in a chip that opens it, except inside that project.
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e00000029-1-0 "Grouping" "" idle "Plan the launch"
+# env: AR_TEST_THREAD=19e00000029-1-0
+item Plan the launch
+sh python3 scripts/mcp-call.py "Grouping" project_create '{"name":"Website"}' 'Made P-1'
+sh python3 scripts/mcp-call.py "Grouping" project_update '{"project":"P-1","add_milestones":["Beta"],"status":"started"}' 'Beta'
+sh python3 scripts/mcp-call.py "Grouping" task_create '{"title":"Pricing page","project":"Website","priority":"high","assignee":"operator"}' AH-1
+sh python3 scripts/mcp-call.py "Grouping" task_create '{"title":"Loose end","assignee":"operator"}' AH-2
+click Tickets
+click All tickets
+click Display options
+click Board
+text AH-1 Pricing page
+text Group Backlog, 2
+# The chip opens its project.
+click Open project Website
+text Project tickets
+text AH-1 Pricing page
+notext Open project Website
+click Show all tickets
+text Group Backlog, 2
+# By project: dropping a card on a project's column moves the ticket into it.
+click Display options
+click Project
+text Group Website, 1
+text Group No project, 1
+sql SELECT json_extract(body, '$.value.tasks.items[4].group') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => project
+settled
+shot by-project
+drag 808 180 524 320
+within 9 entity task "title=Loose end" project=p1
+text Group Website, 2
+# Each view keeps its own grouping.
+click Kanban
+text Group To do, 0
+notext Group Website, 2
+click All tickets
+text Group Website, 2
+# By priority: every priority has a column, and its + starts a ticket with it.
+click Display options
+click Priority
+text Group Urgent, 0
+text Group High, 1
+text Group Normal, 1
+settled
+click 636 122                 # Urgent's +
+text Ticket title
+type Outage
+key ctrl+Return
+within 9 entity task title=Outage priority=urgent
+text Group Urgent, 1
+# The toast that says it was made covers the buttons at the top right for 5 s, and leaves the
+# accessibility tree before it has faded, so there is nothing to wait on.
+wait 7000
+settled
+shot by-priority
+drag 808 180 524 420          # Pricing page: High -> Urgent
+within 9 entity task "title=Pricing page" priority=urgent
+text Group High, 0
+# The list has the same groups, but for those with no ticket.
+click Display options
+click List
+text Group Urgent, 2
+text Group Normal, 1
+notext Group High, 0
+settled
+shot list-by-priority
+# By assignee, as a board: nobody's column takes the ticket off its assignee.
+click Display options
+click Board
+click Display options
+click Assignee
+text Group You, 2
+text Group No assignee, 1
+settled
+shot by-assignee
+drag 524 196 808 320          # Pricing page: You -> No assignee
+within 9 entity task "title=Pricing page" assignee.type=unassigned
+text Group No assignee, 2
+restart
+click Tickets
+within 30 text Group No assignee, 2
+text Group You, 1
+# Inside a project there's no chip, and grouping by milestone instead of by project.
+click Display options
+click Status
+click Display options
+click List
+click Project Website
+text Project tickets
+text AH-1 Pricing page
+notext Open project Website
+click Display options
+notext Project
+click Milestone
+text Group Beta, 0
+text Group No milestone, 2
+click Display options
+click Board
+settled
+shot by-milestone
+drag 808 180 524 320          # onto Beta
+within 9 sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.milestone') = 'm1' => 1
+text Group Beta, 1
+settled
+click 636 122                 # Beta's +
+text Ticket title
+type Invite testers
+key ctrl+Return
+within 9 entity task "title=Invite testers" project=p1 milestone=m1
+text Group Beta, 2

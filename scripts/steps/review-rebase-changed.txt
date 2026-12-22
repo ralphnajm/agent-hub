@@ -17,6 +17,7 @@ sql SELECT count(*) FROM entities, json_each(json_extract(body, '$.request.timel
 sql SELECT count(*) FROM entities, json_each(json_extract(body, '$.request.timeline')) WHERE entities.kind = 'review' AND entities.id = 'r1' AND json_extract(value, '$.event') = 'rebased' => 0
 click Tickets
 text Search tickets
+click Display options
 click List
 click AH-1 Check the demo
 text Open review

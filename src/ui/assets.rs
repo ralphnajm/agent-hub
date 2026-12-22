@@ -109,6 +109,7 @@ gpui_kit_assets::icon_assets!(
         SignalHigh,
         SignalLow,
         SignalMedium,
+        SlidersHorizontal,
         Sparkles,
         SquareCheck,
         SquareKanban,

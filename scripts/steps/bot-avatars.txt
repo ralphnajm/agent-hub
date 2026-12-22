@@ -102,7 +102,7 @@ click 25 105                  # back to the ticket
 text Leave a comment…
 click 421 19                  # Tickets
 text Search tickets
-click 1175 61                 # Filters
+click 1208 61                 # Filters
 settled
 click Assignee
 settled

@@ -8,9 +8,9 @@ use std::sync::OnceLock;
 
 use gpui::{App, Context, Entity, Global, Subscription};
 
-use super::board::{Board, COLUMNS, Rail, Showing};
+use super::board::{Board, Rail, Showing};
 use super::tickets_sidebar::TicketsPage;
-use super::tickets_view::{TicketScope, column_view};
+use super::tickets_view::TicketScope;
 use super::workspace::WorkspaceView;
 use ar_store::ui_state::{self, BoardState, UiState, UiStore};
 use ar_tasks::{ProjectId, TaskId};
@@ -81,7 +81,8 @@ impl WorkspaceView {
             for (key, offset) in view.scope.scroll_keys().into_iter().zip(offsets) {
                 store().scrolled(key, ui_state::Anchor { item: 0, offset: -f32::from(offset) });
             }
-            for (key, scroll) in view.scope.column_scroll_keys().into_iter().zip(&view.column_scrolls) {
+            for (name, scroll) in view.column_scrolls.borrow().iter() {
+                let key = view.scope.column_scroll_key(name);
                 store().scrolled(key, ui_state::Anchor { item: 0, offset: -f32::from(scroll.offset().y) });
             }
         }
@@ -170,11 +171,6 @@ impl WorkspaceView {
             if let Some(anchor) = state.scroll.get(&list) {
                 view.list_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-anchor.offset)));
             }
-            for (key, scroll) in view.scope.column_scroll_keys().iter().zip(&view.column_scrolls) {
-                if let Some(anchor) = state.scroll.get(key) {
-                    scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-anchor.offset)));
-                }
-            }
         }
         if let Some(anchor) = state.scroll.get(PROJECTS_LIST_VIEW) {
             self.projects_page.list_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-anchor.offset)));
@@ -200,13 +196,10 @@ fn is_tickets_key(key: &str) -> bool {
 fn saved_projects(state: &UiState) -> std::collections::BTreeSet<ProjectId> {
     let prefix = ui_state::project_views("");
     let views = state.quick_filters.keys().chain(state.filters.keys()).filter_map(|key| key.strip_prefix(&prefix));
-    let views_scrolled = [ui_state::BOARD_VIEW, ui_state::TASK_LIST_VIEW].map(str::to_owned);
-    let scrolls: Vec<String> = views_scrolled
-        .into_iter()
-        .chain(COLUMNS.map(column_view))
-        .map(|view| ui_state::project_scroll(&view, ""))
-        .collect();
-    let scrolled = state.scroll.keys().filter_map(|key| scrolls.iter().find_map(|prefix| key.strip_prefix(prefix)));
+    // A column's own scroll comes back when it's first shown.
+    let scrolls = [ui_state::BOARD_VIEW, ui_state::TASK_LIST_VIEW].map(|view| ui_state::project_scroll(view, ""));
+    let scrolled =
+        state.scroll.keys().filter_map(|key| scrolls.iter().find_map(|prefix| key.strip_prefix(prefix.as_str())));
     views.filter_map(|rest| rest.split('.').next()).chain(scrolled).filter_map(ProjectId::named).collect()
 }
 
@@ -267,7 +260,13 @@ mod tests {
         main.negate("status");
         let defaults = default_views();
         let all = board.view_mut();
-        quick::pin(&mut all.quick, &defaults, "Fresh".into(), main.clone(), Layout::List);
+        quick::pin(
+            &mut all.quick,
+            &defaults,
+            "Fresh".into(),
+            main.clone(),
+            (Layout::List, ui_state::ViewGrouping::Status),
+        );
         quick::edit(&mut all.quick, &defaults, KANBAN, &QuickEdit::SetLayout("backlog".into(), Layout::Board));
         all.edits.insert("pin-1".into(), main.clone());
         all.edits.insert("review".into(), ui_state::FilterSet::default());

@@ -15,7 +15,7 @@ use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex};
 
-use super::{FilterSet, QuickFilter, QuickFilters, ViewLayout};
+use super::{FilterSet, QuickFilter, QuickFilters, ViewGrouping, ViewLayout};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 
@@ -26,6 +26,8 @@ pub enum QuickEdit {
     Apply(String),
     /// Lays it out as a board or a list.
     SetLayout(String, ViewLayout),
+    /// Groups it.
+    SetGrouping(String, ViewGrouping),
     /// Renames a saved view.
     Rename(String, String),
     /// Deletes a saved view.
@@ -41,15 +43,19 @@ pub fn is_pinned(id: &str) -> bool {
     id.starts_with(PINNED)
 }
 
-/// The section's views: the app's own in its order, with the app's filters and the layout saved,
+/// The section's views: the app's own in its order, with the app's filters and the layout and
+/// grouping saved,
 /// then those saved, in their order.
 pub fn merged(saved: &QuickFilters, defaults: &[QuickFilter]) -> Vec<QuickFilter> {
     let mut items: Vec<QuickFilter> = defaults
         .iter()
         .map(|default| {
-            let layout =
-                saved.items.iter().find(|item| item.id == default.id).map_or(default.layout, |item| item.layout);
-            QuickFilter { layout, ..default.clone() }
+            let (layout, group) = saved
+                .items
+                .iter()
+                .find(|item| item.id == default.id)
+                .map_or((default.layout, default.group), |item| (item.layout, item.group));
+            QuickFilter { layout, group, ..default.clone() }
         })
         .collect();
     items.extend(saved.items.iter().filter(|item| is_pinned(&item.id)).cloned());
@@ -77,6 +83,11 @@ pub fn edit(state: &mut QuickFilters, defaults: &[QuickFilter], first: &str, edi
                 state.items[index].layout = *layout;
             }
         }
+        QuickEdit::SetGrouping(id, group) => {
+            if let Some(index) = find(state, id) {
+                state.items[index].group = *group;
+            }
+        }
         QuickEdit::Rename(id, name) => {
             if let (Some(index), false, true) = (find(state, id), name.trim().is_empty(), is_pinned(id)) {
                 name.trim().clone_into(&mut state.items[index].name);
@@ -101,13 +112,13 @@ pub fn pin(
     defaults: &[QuickFilter],
     name: String,
     filters: FilterSet,
-    layout: ViewLayout,
+    (layout, group): (ViewLayout, ViewGrouping),
 ) -> String {
     state.items = merged(state, defaults);
     let taken = |n: usize| state.items.iter().any(|item| item.id == format!("{PINNED}{n}"));
     let number = (1..=state.items.len() + 1).find(|n| !taken(*n)).unwrap_or(1);
     let id = format!("{PINNED}{number}");
-    state.items.push(QuickFilter { id: id.clone(), name, filters, layout });
+    state.items.push(QuickFilter { id: id.clone(), name, filters, layout, group });
     state.active = Some(id.clone());
     id
 }
@@ -195,10 +206,18 @@ fn rename(id: String, name: String, on: OnQuick, window: &mut Window, cx: &mut A
 mod tests {
     use super::*;
 
+    fn list() -> (ViewLayout, ViewGrouping) {
+        (ViewLayout::List, ViewGrouping::Priority)
+    }
+
+    fn board() -> (ViewLayout, ViewGrouping) {
+        (ViewLayout::Board, ViewGrouping::Status)
+    }
+
     fn default(id: &str, layout: ViewLayout) -> QuickFilter {
         let mut filters = FilterSet::default();
         filters.toggle("status", id);
-        QuickFilter { id: id.into(), name: id.to_uppercase(), filters, layout }
+        QuickFilter { id: id.into(), name: id.to_uppercase(), filters, layout, group: ViewGrouping::default() }
     }
 
     fn ids(state: &QuickFilters, defaults: &[QuickFilter]) -> Vec<String> {
@@ -241,10 +260,8 @@ mod tests {
     fn saved_views_are_added_renamed_and_deleted() {
         let defaults = [default("a", ViewLayout::Board)];
         let mut state = QuickFilters::default();
-        let first =
-            pin(&mut state, &defaults, "Urgent".into(), default("x", ViewLayout::Board).filters, ViewLayout::List);
-        let second =
-            pin(&mut state, &defaults, "Mine".into(), default("y", ViewLayout::Board).filters, ViewLayout::Board);
+        let first = pin(&mut state, &defaults, "Urgent".into(), default("x", ViewLayout::Board).filters, list());
+        let second = pin(&mut state, &defaults, "Mine".into(), default("y", ViewLayout::Board).filters, board());
         assert_eq!((first.as_str(), second.as_str()), ("pin-1", "pin-2"));
         assert_eq!(state.active.as_deref(), Some("pin-2"));
         assert_eq!(ids(&state, &defaults), ["a", "pin-1", "pin-2"]);
@@ -253,6 +270,6 @@ mod tests {
         assert_eq!(merged(&state, &defaults)[1].layout, ViewLayout::List);
         edit(&mut state, &defaults, "a", &QuickEdit::Remove(second));
         assert_eq!((ids(&state, &defaults), state.active.as_deref()), (vec!["a".into(), "pin-1".into()], Some("a")));
-        assert_eq!(pin(&mut state, &defaults, "Again".into(), FilterSet::default(), ViewLayout::Board), "pin-2");
+        assert_eq!(pin(&mut state, &defaults, "Again".into(), FilterSet::default(), board()), "pin-2");
     }
 }

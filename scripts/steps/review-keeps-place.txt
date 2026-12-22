@@ -12,6 +12,7 @@ sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main
 entity task id=t1 status=in_review
 click Tickets
 text Search tickets
+click Display options
 click List
 textmatch Review CR-1 · .*
 click AH-1 Check the lines

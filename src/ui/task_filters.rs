@@ -420,8 +420,13 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
 /// The Tasks section's own views, in the order the tabs show them. A view keeps its own filters
 /// and layout; those saved from filters follow them (`ui::filter::quick`).
 pub fn default_views() -> Vec<QuickFilter> {
-    let view =
-        |id: &str, name: &str, filters, layout| QuickFilter { id: id.into(), name: name.into(), filters, layout };
+    let view = |id: &str, name: &str, filters, layout| QuickFilter {
+        id: id.into(),
+        name: name.into(),
+        filters,
+        layout,
+        ..QuickFilter::default()
+    };
     let toggle = |field: &str, value: &str| {
         let mut filters = FilterSet::default();
         filters.toggle(field, value);

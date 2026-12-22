@@ -56,6 +56,7 @@ text AH-3 Check the greeting
 text AH-2 Pick a logo
 shot all-tickets
 # A view keeps its own layout: Kanban stays a board while All tickets is switched to a board.
+click Display options
 click Board
 sql SELECT json_extract(body, '$.value.tasks.items[4].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => board
 click Kanban

@@ -30,14 +30,14 @@ click WW-1 Sync the board
 settled
 shot page
 # A local ticket blocks it: that stays here, and nothing is sent.
-click 1095 480                # Blocked by…
+click 1095 544                # Blocked by…
 type Made here
 key Return
 key Escape
 sql SELECT json_extract(body, '$.blocked_by') FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.key') = 'WW-1' => ["t1"]
 sql SELECT count(*) FROM outbox WHERE kind LIKE 'relation.%' => 0
 # WW-3 blocks it too: both are in Linear, so that goes there as a relation (the chip moved down a row).
-click 1095 512                # Blocked by…
+click 1095 576                # Blocked by…
 type Read comments
 shot picker
 key Return
@@ -46,7 +46,7 @@ within 30 sql SELECT state FROM outbox WHERE kind = 'relation.create' => done
 sh grep -q IssueRelationCreate "$XDG/state/linear-mutations.jsonl"
 sql SELECT json_extract(body, '$.blocked_by') FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.key') = 'WW-1' => ["t1","h2"]
 # Grace has an account in Linear: watching is sending it as a subscriber.
-click 1115 392                # Add watchers…
+click 1115 456                # Add watchers…
 type Grace
 key Return
 key Escape

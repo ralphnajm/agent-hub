@@ -13,7 +13,7 @@ text Missed, runs now
 text When a worker finishes
 text Paused · At :00 and :35 every hour
 # A cron schedule reads in words.
-textmatch Weekdays at 10:00 · next (today|tomorrow|[A-Z][a-z]+) 10:00
+textmatch Weekdays at 10:00 · next ((tomorrow|[A-Z][a-z0-9 ]+) )?10:00
 notext cron 0 10 * * 1-5
 shot missed
 # The missed one runs on the scheduler's first look (within 20 seconds),

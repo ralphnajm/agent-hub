@@ -54,7 +54,7 @@ Linear and GitHub now work in both directions: tickets, projects, milestones, bl
 ### Fixed
 
 - A teammate's Linear ticket no longer notifies you as "Assigned to you", nor counts as waiting on you or for your review, unless an agent works on it here. A ticket of yours that only moves between statuses isn't announced as assigned again, and notifications name Linear tickets and GitHub pull requests by their keys (`WW-9514`).
-- Moving a Linear ticket that has a repo to In development starts its agent, as on a local ticket. One without a repo only changes status, since someone may be working on it elsewhere.
+- Moving a Linear ticket that has a repo to In development starts its agent, as on a local ticket, when it's assigned to you or one of your bots (an unassigned one becomes yours, or the bot's that starts it). A teammate's ticket, or one without a repo, only changes status, and an agent moving it is told why nothing started. As before, giving a Linear ticket to a bot assigns it to you in Linear.
 - A ticket's planner no longer shows in Chats: it's reached from its ticket.
 - A bot's answer to your message always stays in its chat: an update that came right after it no longer folds it under "1 earlier update". When a bot's session gives way to a fresh one, the fresh one knows which update you haven't answered and replaces it, instead of adding a second one below.
 - Agents and bots can name Linear tickets by their keys when they change what a ticket is blocked by (`add_blocked_by` and `remove_blocked_by` on `task_update`), not only when they create one.

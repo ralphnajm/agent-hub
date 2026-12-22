@@ -34,6 +34,9 @@ impl WorkspaceView {
         if task.in_plan_flow() {
             return Ok(());
         }
+        if !task.takes_agent() {
+            return Err(task.no_agent_starts().unwrap_or_default());
+        }
         let kind = Self::planner_of().kind;
         if !self.agents.iter().any(|agent| agent.kind == kind) {
             return Err(format!("Planning runs on {}, which isn't one of your agents", kind.name()));

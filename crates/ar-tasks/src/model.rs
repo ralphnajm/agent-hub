@@ -272,6 +272,30 @@ impl Task {
         }
     }
 
+    /// Whether an agent may work on it here: it's the operator's or a bot's, or nobody's yet (whoever
+    /// starts it takes it). A teammate's waits until it's assigned to one of them.
+    pub fn takes_agent(&self) -> bool {
+        match self.handler() {
+            Assignee::Unassigned | Assignee::Bot { .. } => true,
+            person @ Assignee::Person { .. } => person.is_operator(),
+        }
+    }
+
+    /// Why moving it into development starts no agent, only changes its status: people work on
+    /// it elsewhere. `None` when its agent starts.
+    pub fn no_agent_starts(&self) -> Option<String> {
+        let key = self.key();
+        if !self.takes_agent() {
+            Some(format!(
+                "{key} is assigned to a teammate: assign it to yourself or one of your bots before an agent works on it"
+            ))
+        } else if self.remote.is_some() && self.repo.is_none() {
+            Some(format!("{key} has no repo for an agent to work in"))
+        } else {
+            None
+        }
+    }
+
     /// Whether it's the operator's to do or look at: it works for them, and
     /// it isn't a teammate's ticket that nobody works on here.
     pub fn is_operators(&self) -> bool {

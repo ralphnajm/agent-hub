@@ -17,7 +17,7 @@ within 30 entity review remote.key=demo#17 on.type=unlinked
 click Reviews
 # Pull request 19 comes in too, above 17: both have to be there before the keys pick one.
 within 30 sql SELECT count(*) FROM entities WHERE kind = 'review' => 2
-text Bring the notes up to date
+text demo#19 Bring the notes up to date
 key j
 key j
 key Return

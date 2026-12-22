@@ -394,6 +394,36 @@ fn a_hosted_ticket_with_a_repo_starts_its_agent_when_it_moves_into_development()
     let edit = crate::Edit { repo: Some(Some("/repo".into())), ..crate::Edit::default() };
     run(&hub, Op::Edit { id, edit }).unwrap();
     assert_eq!(start(Status::InDevelopment), [id]);
+    // Nobody had it: whoever starts it takes it.
+    assert!(task_of(&hub, "i-1").assignee.is_operator());
+}
+
+#[test]
+fn an_agent_works_on_a_teammates_ticket_only_once_its_the_operators_or_a_bots() {
+    let hub = connected();
+    crate::participants::store_bot(&hub, "hubie", "Hubie");
+    let mut theirs = ticket("i-1", "WW-1", "s-todo");
+    theirs.assignee = Some("u-grace".into());
+    store(&hub, page(vec![theirs]));
+    let id = task_of(&hub, "i-1").id;
+    let edit = crate::Edit { repo: Some(Some("/repo".into())), ..crate::Edit::default() };
+    run(&hub, Op::Edit { id, edit }).unwrap();
+    let start = |status| {
+        let action = TaskAction::new(Role::Operator, Op::SetStatus { id, status, comment: None });
+        hub.apply(&DataActor::Operator, &action).unwrap();
+        action.take().unwrap().0.start
+    };
+    assert_eq!(start(Status::InDevelopment), []);
+    assert!(!task_of(&hub, "i-1").assignee.is_operator());
+    start(Status::ToDo);
+    assert!(run(&hub, Op::SetStatus { id, status: Status::Planning, comment: None }).is_err());
+    // Given to a bot, it's the operator's on the host and the bot's here.
+    let bot = Assignee::Bot { id: "hubie".into() };
+    run(&hub, Op::Assign { id, assignee: Some(bot.clone()), agent: crate::AgentChange::Keep }).unwrap();
+    let task = task_of(&hub, "i-1");
+    assert!(task.assignee.is_operator());
+    assert_eq!(task.handler(), bot);
+    assert_eq!(start(Status::InDevelopment), [id]);
 }
 
 #[test]

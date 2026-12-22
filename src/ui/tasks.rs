@@ -491,7 +491,8 @@ impl WorkspaceView {
     /// moving it into development.
     fn check_start(&self, id: TaskId) -> Result<(), String> {
         let Some(task) = self.tasks.tasks().get(id) else { return Ok(()) };
-        if task.status == Status::InDevelopment {
+        // One worked on elsewhere only changes status.
+        if task.status == Status::InDevelopment || task.no_agent_starts().is_some() {
             return Ok(());
         }
         let kind = task.agent_for_start(crate::data::settings().read(ar_data::settings::Settings::default_agent)).kind;
@@ -799,10 +800,11 @@ impl WorkspaceView {
     /// past a usage limit's pause if the limit is gone; `answer`, the tool's,
     /// says what came of it.
     fn go_on_with_task(&mut self, id: Option<TaskId>, answer: String, cx: &mut Context<Self>) -> String {
-        let Some(thread) = id.and_then(|id| self.tasks.tasks().get(id)).and_then(|task| task.threads.executing.clone())
-        else {
-            return answer;
-        };
+        let Some(task) = id.and_then(|id| self.tasks.tasks().get(id)) else { return answer };
+        if let Some(why) = task.no_agent_starts() {
+            return format!("{answer}\n\nNo agent started: {why}.");
+        }
+        let Some(thread) = task.threads.executing.clone() else { return answer };
         let Some(runner) = self.load_runner(&thread.repo, &thread.id, cx) else { return answer };
         match runner.update(cx, ThreadRunner::go_on_if_free).answer(now()) {
             Some(pause) => format!("{answer}\n\nIts thread {}: {pause}", thread.id),

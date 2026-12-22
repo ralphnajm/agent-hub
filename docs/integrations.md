@@ -641,6 +641,10 @@ the first reviewer (`Run::first_reviewer`), and the executing thread's participa
 ([`participants.rs`](../crates/ar-tasks/src/participants.rs)). Finished work on a teammate's
 Linear ticket must not wait on a teammate who doesn't run this app.
 
+An agent works on a ticket only when it's assigned to the operator or one of their bots (`Task::takes_agent`);
+moving a teammate's ticket into development only changes its status. Giving it to a bot assigns the operator on Linear
+and keeps the bot here, as the delegate. Starting an unassigned one assigns it to whoever starts it.
+
 A Linear ticket is worked directly, like any ticket: it takes a repo, an agent, planning,
 in_development and review, and its plan, worktree and review are its own. Nothing needs an Agent
 Hub ticket to stand for it. A local ticket can be its subtask (the subtask stays here, and the

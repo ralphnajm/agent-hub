@@ -76,10 +76,14 @@ pub(super) fn new_requests(
     now.difference(before).copied().filter(|id| !by_operator(*id)).collect()
 }
 
-/// The open tasks assigned to the operator: one that comes to wait on them for
+/// The open tasks assigned to the operator and out of the backlog: one that comes to wait on them for
 /// no other reason than being theirs is news only when it wasn't already.
 pub(super) fn operator_assigned(tasks: &Tasks) -> BTreeSet<TaskId> {
-    tasks.all().filter(|task| task.is_open() && task.is_operators()).map(|task| task.id).collect()
+    tasks
+        .all()
+        .filter(|task| task.is_open() && task.status != Status::Backlog && task.is_operators())
+        .map(|task| task.id)
+        .collect()
 }
 
 /// Why `task` waits on the operator, in its notification.

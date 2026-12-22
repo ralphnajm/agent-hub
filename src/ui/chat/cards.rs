@@ -558,6 +558,9 @@ fn carry_out(view: &Entity<ChatView>, message: &str, action: &Action, window: &m
             Ok(())
         }
         ActionKind::Start(id) => workspace.update(cx, |workspace, cx| {
+            if let Some(why) = workspace.tasks.tasks().get(*id).and_then(ar_tasks::Task::no_agent_starts) {
+                return Err(why);
+            }
             let op = Op::SetStatus { id: *id, status: Status::InDevelopment, comment: None };
             workspace.apply_task(&Role::Operator, op, cx).map(drop).map_err(|err| err.to_string())
         }),
@@ -565,6 +568,8 @@ fn carry_out(view: &Entity<ChatView>, message: &str, action: &Action, window: &m
         ActionKind::Continue(id) => workspace.update(cx, |workspace, cx| {
             if workspace.tasks.tasks().get(*id).is_some_and(|task| task.threads.executing.is_some()) {
                 workspace.start_task(&Role::Operator, *id, None, cx).map(drop)
+            } else if let Some(why) = workspace.tasks.tasks().get(*id).and_then(ar_tasks::Task::no_agent_starts) {
+                Err(why)
             } else {
                 let op = Op::SetStatus { id: *id, status: Status::InDevelopment, comment: None };
                 workspace.apply_task(&Role::Operator, op, cx).map(drop).map_err(|err| err.to_string())

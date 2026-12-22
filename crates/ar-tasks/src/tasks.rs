@@ -2100,6 +2100,9 @@ impl Run<'_> {
         }
         // Moved into Planning, its planner starts; not when its plan is being made already.
         let plans = status == Status::Planning && !task.in_plan_flow() && self.actor != Actor::App;
+        if plans && !task.takes_agent() {
+            return Err(Refused::Invalid(task.no_agent_starts().unwrap_or_default()));
+        }
         // Back from waiting on someone, the thread already on it goes on: no new start.
         let resumes = task.status == Status::Blocked && task.threads.executing.is_some();
         let starts = status == Status::InDevelopment
@@ -2109,7 +2112,7 @@ impl Run<'_> {
         if let Some(text) = comment {
             self.comment(id, text);
         }
-        if starts && self.tasks.tasks[&id].assignee == Assignee::Unassigned {
+        if (starts || plans) && self.tasks.tasks[&id].handler() == Assignee::Unassigned {
             self.assign(id, Some(self.caller_party()), AgentChange::Keep)?;
         }
         let was_blocked = self.tasks.tasks[&id].status == Status::Blocked;
@@ -2206,13 +2209,12 @@ impl Run<'_> {
 
     /// Whether moving `task` into development should start its agent: it's
     /// work for an agent, moved by someone other than the agent already on
-    /// it or the app following that agent's thread. A hosted ticket moves for
-    /// people who work on it elsewhere too: it starts once it has a repo here,
-    /// which only work done here needs.
+    /// it or the app following that agent's thread. A ticket moves for people
+    /// who work on it elsewhere too ([`Task::no_agent_starts`]).
     fn starts_agent(&self, task: &Task) -> bool {
         let by_executor =
             task.threads.executing.as_ref().is_some_and(|thread| self.actor == Actor::Agent { thread: thread.clone() });
-        (task.remote.is_none() || task.repo.is_some()) && self.actor != Actor::App && !by_executor
+        task.no_agent_starts().is_none() && self.actor != Actor::App && !by_executor
     }
 
     fn set_parent(&mut self, id: TaskId, parent: Option<TaskId>) -> Result<(), Refused> {
@@ -2266,12 +2268,18 @@ impl Run<'_> {
         if !task.is_open() {
             return Err(Refused::Invalid(format!("{id} is {}; reopen it first", task.status.label().to_lowercase())));
         }
+        if !task.takes_agent() {
+            return Err(Refused::Invalid(task.no_agent_starts().unwrap_or_default()));
+        }
         Ok(task)
     }
 
     fn start(&mut self, id: TaskId, thread: ThreadRef, default_agent: AgentKind) -> Result<(), Refused> {
-        let task = self.work_to_start(id)?;
-        let party = if task.assignee == Assignee::Unassigned { self.caller_party() } else { task.assignee.clone() };
+        if self.work_to_start(id)?.handler() == Assignee::Unassigned {
+            self.assign(id, Some(self.caller_party()), AgentChange::Keep)?;
+        }
+        let task = self.task(id)?;
+        let party = task.assignee.clone();
         let agent = task.agent_for_start(default_agent);
         self.check_free(id, &thread)?;
         self.set_assignment(id, &party, Some(&agent));

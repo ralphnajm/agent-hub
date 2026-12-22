@@ -192,6 +192,9 @@ impl WorkspaceView {
         }) {
             return "asking";
         }
+        if runner.in_background() {
+            return "running in background";
+        }
         state_word(runner.state())
     }
 

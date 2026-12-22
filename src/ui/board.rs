@@ -1311,12 +1311,11 @@ impl WorkspaceView {
         let id = task.id;
         let selected = self.board.page.selected == Some(id);
         let (done, total) = self.tasks.tasks().progress(id);
-        let running = task
-            .threads
-            .executing
-            .as_ref()
-            .and_then(|thread| self.runners.get(&thread.id))
-            .is_some_and(|runner| runner.read(cx).is_busy());
+        let running =
+            task.threads.executing.as_ref().and_then(|thread| self.runners.get(&thread.id)).is_some_and(|runner| {
+                let runner = runner.read(cx);
+                runner.is_busy() || runner.in_background()
+            });
         let review = self.tasks.tasks().open_review_of(id).cloned();
         let dragged = DraggedTask { id, title: SharedString::from(task.title.clone()) };
         v_flex()

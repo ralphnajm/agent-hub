@@ -1,0 +1,32 @@
+# A task's thread whose agent ended its turn with its own command still running
+# in the background counts as running, not idle: in the pill above the bot's
+# message box and its panel, on the bot's row and in thread_list. It's idle
+# again once the command ends and the agent has taken up its result.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click Conversations
+text Start a chat
+click Watcher
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
+click Message Claude Code
+type hello watcher
+key Return
+item OK: hello watcher
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Long check\", \"purpose\": \"Run the background job until $XDG/job-done.\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
+# The turn has ended (the thread is saved idle) and the job still runs.
+within 20 sql SELECT count(*) FROM entities AS thread WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Long check' AND json_extract(body, '$.state') = 'idle' AND EXISTS (SELECT 1 FROM sequences WHERE kind = 'transcript_item' AND owner = thread.id AND body LIKE '%Started the job.%') => 1
+text 1 task running
+sh python3 scripts/mcp-call.py "hello watcher" thread_list '{}' "[running in background] Task AH-1: Long check"
+click 1 task running
+text Open task thread AH-1 · Long check
+# The row's "Running in background" and its mark are only painted: see the shot.
+# The orb keeps the window changing, so it can't settle: give the panel a moment to open.
+wait 500
+shot panel
+key Escape
+notext Open task thread AH-1 · Long check
+# The command ends: the agent goes on by itself, and is idle when it's done.
+sh touch "$XDG/job-done"
+within 30 item step 30.
+within 20 text 1 task idle
+shot idle

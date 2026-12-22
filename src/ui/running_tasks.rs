@@ -60,6 +60,8 @@ struct Row {
 enum Doing {
     /// The agent works: the orb and the word for what it's at.
     Working(OrbState, &'static str),
+    /// Its turn ended with work running in the background.
+    Background,
     /// It waits on the bot, named, to answer what it asked.
     OnBot(String),
     /// It waits on the user: a question when `question`, else a permission.
@@ -71,7 +73,9 @@ enum Doing {
 impl Doing {
     fn standing(&self) -> Standing {
         match self {
-            Self::Working(..) | Self::Other(ThreadState::Running | ThreadState::Retrying) => Standing::Running,
+            Self::Working(..) | Self::Background | Self::Other(ThreadState::Running | ThreadState::Retrying) => {
+                Standing::Running
+            }
             Self::OnBot(_) | Self::OnYou { .. } => Standing::Waiting,
             Self::Other(ThreadState::Paused) => Standing::Paused,
             Self::Other(state) if state.needs_user() => Standing::Waiting,
@@ -159,6 +163,8 @@ impl WorkspaceView {
                         } else if state == ThreadState::Running {
                             let (orb, word) = runner.activity().map_or((OrbState::Working, "Working"), activity_orb);
                             Doing::Working(orb, word)
+                        } else if runner.in_background() {
+                            Doing::Background
                         } else {
                             Doing::Other(state)
                         }
@@ -297,6 +303,13 @@ impl WorkspaceView {
                     .tint(theme.primary)
                     .into_any_element(),
                 word.into(),
+                theme.muted_foreground,
+            ),
+            Doing::Background => (
+                orb(SharedString::from(format!("running-orb-{}", row.id)), OrbState::Working, OrbSize::Small)
+                    .tint(theme.primary)
+                    .into_any_element(),
+                "Running in background".into(),
                 theme.muted_foreground,
             ),
             Doing::OnBot(name) => (

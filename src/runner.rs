@@ -247,6 +247,8 @@ pub struct ThreadRunner {
     /// How much work the agent started goes on outside its turn, as it last
     /// said: it takes up its work again by itself when that ends.
     background_work: usize,
+    /// The user, or someone for them, stopped the last turn that ended.
+    turn_stopped: bool,
     /// How many times in a row the thread went on by itself after a usage
     /// limit and was refused again; it waits longer each time, and stops at
     /// [`MAX_AUTO_RESUMES`] for the user.
@@ -599,6 +601,7 @@ impl ThreadRunner {
             limit_hit: None,
             limit_usage: None,
             background_work: 0,
+            turn_stopped: false,
             auto_resumes: 0,
             limit_shown: pause.as_ref().is_some_and(Pause::is_limit),
             pause,
@@ -921,6 +924,19 @@ impl ThreadRunner {
             _ if self.interrupted => ThreadState::Interrupted,
             _ => ThreadState::Idle,
         }
+    }
+
+    /// Whether the thread would read as idle but work its agent started still
+    /// runs in the background, which the agent takes up by itself when it ends.
+    /// For display only: between turns the thread behaves as an idle one.
+    /// Anything that waits on someone, and a stopped turn, come first.
+    pub fn in_background(&self) -> bool {
+        self.background_work > 0
+            && !self.transcript.busy
+            && !self.turn_stopped
+            && self.state() == ThreadState::Idle
+            && !self.asks_operator()
+            && self.transcript.requests().next().is_none()
     }
 
     /// Whether this thread can be archived as done.
@@ -2630,6 +2646,9 @@ impl ThreadRunner {
         let was_busy = self.transcript.busy;
         // A turn the user stopped ends with its own notice and Retry; others cut short can go on.
         let stopped = self.stopping;
+        if matches!(event, Event::TurnFinished { .. }) {
+            self.turn_stopped = stopped;
+        }
         // The usage limit's error shows once: refused again, the turn ends without another.
         let event = match event {
             Event::TurnFinished { error: Some(_) } if limited.is_some() && self.limit_shown => {
@@ -5093,6 +5112,42 @@ mod continue_tests {
         assert!(went_on.is_some(), "saved as running when it went on: {saved:?}");
         assert!(after[..went_on.unwrap_or(0)].iter().all(|state| *state == ThreadState::Idle), "{saved:?}");
         assert_eq!(saved.last(), Some(&ThreadState::Idle));
+    }
+
+    #[test]
+    fn a_turn_that_ends_with_background_work_counts_as_running_until_it_ends() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        let done = bench.folder.join("job-done");
+        bench.send(&format!("run the background job until {}", done.display()));
+        bench.wait("the turn to end with the job running", |runner| answered(runner, "Started the job."));
+        assert!(bench.read(ThreadRunner::in_background));
+        // Only for display: the thread is still between turns.
+        assert_eq!(bench.read(ThreadRunner::state), ThreadState::Idle);
+        assert!(!bench.read(ThreadRunner::is_busy));
+        std::fs::write(done, "").unwrap();
+        bench.wait("the agent to go on by itself and finish", |runner| answered(runner, "step 30."));
+        assert!(!bench.read(ThreadRunner::in_background));
+    }
+
+    #[test]
+    fn a_waiting_question_wins_over_background_work() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        let done = bench.folder.join("job-done");
+        bench.send(&format!("run the background job until {}", done.display()));
+        bench.wait("the turn to end with the job running", ThreadRunner::in_background);
+        // What runs in the background asks for a permission.
+        let request = ar_agents::PermissionRequest {
+            id: "ask".into(),
+            tool_call_id: None,
+            tool: "Bash".into(),
+            kind: ar_agents::ToolKind::Run,
+            summary: "make check".into(),
+            input: "make check".into(),
+            always: None,
+            prompt: None,
+        };
+        bench.runner.update(&mut bench.cx, |runner, cx| runner.on_event(Event::PermissionRequest(request), cx));
+        assert!(!bench.read(ThreadRunner::in_background));
     }
 
     #[test]

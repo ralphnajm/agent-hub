@@ -52,6 +52,7 @@ notes of its GitHub release.
 ### Fixed
 
 - Chats in the sidebar are evenly spaced: a chat without a repo no longer leaves an empty line under its name, and names line up whether or not a chat is running.
+- A thread whose agent ended its turn to wait on its own background command no longer looks idle: the pill above a bot's message box says it's running (its row says "Running in background"), its marks in the sidebar and on its ticket's card stay at work, its hover card says "Running in background", and `thread_list` tells agents the same. A question, permission, usage pause, or failed or stopped turn still shows first.
 - After Claude Code or Codex is updated, by Agent Hub or by hand, its new version and models show without restarting the app (an update made by hand is noticed by the hourly check). New chats and those not started yet use it; running ones keep their own.
 - A GitHub pull request you requested changes on waits on you again when its author asks for another review; it stayed at "changes requested" and was left out of `review_list` with `pending_for_operator`. Pull requests already stored this way correct themselves at the next sync.
 - Claude threads, ticket workers and bots no longer fail when several Claude runs renew the sign-in at once: Agent Hub lets one start or turn through at a time around the sign-in's expiry, and a turn that still fails on it tries again by itself after 30 s, 60 s and 2 min, shown as Retrying (with Retry now and Stop) rather than Failed.

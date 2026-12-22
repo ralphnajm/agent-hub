@@ -666,6 +666,8 @@ pub struct ThreadFacts {
     pub model: Option<String>,
     /// What its agent is doing: from its runner when it's loaded, else as saved.
     pub state: ThreadState,
+    /// Idle, but work its agent started still runs in the background.
+    pub background: bool,
     /// Its agent waits on the user for an answer or a permission.
     pub asking: bool,
     /// When a paused thread goes on, as a time of day.
@@ -685,6 +687,7 @@ pub fn thread_card(facts: Option<&ThreadFacts>, now: i64) -> Card {
     } else {
         match facts.state {
             ThreadState::Running => Some(state("Running", Tone::Info)),
+            ThreadState::Idle if facts.background => Some(state("Running in background", Tone::Info)),
             ThreadState::Idle => Some(state("Idle", Tone::Muted)),
             ThreadState::Interrupted => Some(state("Interrupted", Tone::Warning)),
             ThreadState::Failed => Some(state("Failed", Tone::Danger)),
@@ -828,6 +831,7 @@ impl WorkspaceView {
             agent: meta.agent,
             model: meta.model.as_ref().map(|model| self.model_name(meta.agent, model, cx)),
             state: self.thread_state(meta, cx),
+            background: self.thread_in_background(&thread.id, cx),
             asking: runner.is_some_and(crate::runner::ThreadRunner::asks_operator),
             paused_until,
             task: self
@@ -1114,6 +1118,7 @@ mod tests {
             agent: AgentKind::Claude,
             model: Some("Opus".into()),
             state: ThreadState::Paused,
+            background: false,
             asking: false,
             paused_until: Some("14:05".into()),
             task: Some((TaskId(91).to_string(), "Hover cards".into())),
@@ -1128,6 +1133,8 @@ mod tests {
         assert_eq!(fact_of(&card, "Works on"), Some("AH-91 Hover cards"));
         assert_eq!(card.footer.as_deref(), Some("Active 5m ago"));
         assert_eq!(fact_of(&card, "Review"), None);
+        let background = ThreadFacts { state: ThreadState::Idle, background: true, ..facts.clone() };
+        assert_eq!(thread_card(Some(&background), 1_000).state, Some(state("Running in background", Tone::Info)));
         let running = ThreadFacts { state: ThreadState::Running, ..facts.clone() };
         assert_eq!(thread_card(Some(&running), 1_000).state, Some(state("Running", Tone::Info)));
         // A thread that asked for a review is idle, not in review: the review has its own state.

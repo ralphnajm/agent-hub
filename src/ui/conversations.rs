@@ -403,6 +403,13 @@ impl WorkspaceView {
         thread.state_now(limited, now)
     }
 
+    /// Whether thread `id`, otherwise idle, has work running in the
+    /// background (see [`crate::runner::ThreadRunner::in_background`]).
+    /// Every display of a thread as at work or idle asks this too.
+    pub(crate) fn thread_in_background(&self, id: &str, cx: &App) -> bool {
+        self.runners.get(id).is_some_and(|runner| runner.read(cx).in_background())
+    }
+
     /// The operator's chats, across repos.
     fn chat_keys(&self, cx: &App) -> Vec<ChatKey> {
         let user_chats = self.user_chats();
@@ -448,6 +455,8 @@ impl WorkspaceView {
             asks
         } else if self.runners.get(&bot.thread).is_some_and(|runner| runner.read(cx).is_busy()) {
             "Working".into()
+        } else if self.thread_in_background(&bot.thread, cx) {
+            "Running in background".into()
         } else if let Some(meta) = self.workspace.thread(&home, &bot.thread) {
             format!("Active {}", relative_time(now(), meta.updated))
         } else {
@@ -488,9 +497,10 @@ impl WorkspaceView {
                 None => meta.map(|meta| self.thread_state(meta, cx)),
             };
             activity.unread |= self.thread_unread_for_user(repo, id, cx);
+            let working = state == Some(ThreadState::Running) || self.thread_in_background(id, cx);
             match state {
-                Some(ThreadState::Running) if index == 0 => activity.working = true,
-                Some(ThreadState::Running) => activity.tasks_working += 1,
+                _ if working && index == 0 => activity.working = true,
+                _ if working => activity.tasks_working += 1,
                 Some(ThreadState::Paused) => {
                     activity.paused = true;
                     if let Some(until) = self.paused_until(meta, id, cx) {
@@ -835,7 +845,7 @@ impl WorkspaceView {
         let repo = repo.to_path_buf();
         let id = thread.id.clone();
         let timestamp = if state == ThreadState::Done { thread.finished_at() } else { thread.updated };
-        let marker = if state == ThreadState::Running {
+        let marker = if state == ThreadState::Running || self.thread_in_background(&id, cx) {
             orb(
                 SharedString::from(format!("thread-orb-{id}")),
                 activity.map_or(OrbState::Working, |activity| activity_orb(activity).0),

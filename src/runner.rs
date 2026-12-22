@@ -2787,10 +2787,6 @@ impl ThreadRunner {
         }
     }
 
-    /// Runs a tool the app runs for its own agent, on a thread of its own: one
-    /// of the app's as the tool server would (it asks the app, whose answers
-    /// come from this thread), or one of the user's MCP servers' over the
-    /// thread's connection to it.
     /// Gets the turn of Agent Hub's own agent the token it asked for, refreshed
     /// off the UI thread, one refresh at a time whoever asks.
     fn give_token(&mut self, refused: Option<i64>, cx: &mut Context<Self>) {
@@ -2812,6 +2808,10 @@ impl ThreadRunner {
         .detach();
     }
 
+    /// Runs a tool the app runs for its own agent, on a thread of its own: one
+    /// of the app's as the tool server would (it asks the app, whose answers
+    /// come from this thread), or one of the user's MCP servers' over the
+    /// thread's connection to it.
     fn run_app_tool(&mut self, call: AppToolCall, cx: &mut Context<Self>) {
         let AppToolCall { id, name, input } = call;
         let cancel = CallGuard::default();

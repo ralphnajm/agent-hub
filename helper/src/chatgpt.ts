@@ -167,7 +167,7 @@ export function fromUsage(body: unknown): Limits {
 /** The account a token is for, as the backend asks for it. */
 export function accountId(access: string): string | undefined {
   try {
-    const claims = JSON.parse(atob(access.split(".")[1]!)) as Object_;
+    const claims = JSON.parse(Buffer.from(access.split(".")[1]!, "base64url").toString()) as Object_;
     return text(object(claims["https://api.openai.com/auth"])?.chatgpt_account_id);
   } catch {
     return undefined;

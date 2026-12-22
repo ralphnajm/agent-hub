@@ -44,11 +44,15 @@ impl AgentKind {
     pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::Hub];
 
     /// Whose usage record a thread on `model` reads: the plan its turns count
-    /// against. Agent Hub's own agent has one only on GPT, the `ChatGPT` plan's
-    /// (its default); the others, their own.
+    /// against. The others, their own. Agent Hub's own agent has the one of its
+    /// model's: its own record, the `ChatGPT` plan's, on GPT (its default);
+    /// Claude Code's on Claude, the same sign-in; none on another.
     pub fn plan(self, model: Option<&str>) -> Option<Self> {
-        let none = self == Self::Hub && model.is_some_and(|model| !model.starts_with("openai-codex/"));
-        (!none).then_some(self)
+        match model {
+            Some(model) if self == Self::Hub && model.starts_with("claude-code/") => Some(Self::Claude),
+            Some(model) if self == Self::Hub && !model.starts_with("openai-codex/") => None,
+            _ => Some(self),
+        }
     }
 
     pub fn name(self) -> &'static str {
@@ -359,6 +363,10 @@ pub struct ModelOption {
     pub name: String,
     /// The effort levels it takes, lowest first; empty when it has none.
     pub efforts: Vec<String>,
+    /// What its adapter needs to run it again without asking the agent, to
+    /// keep with the model and give back in [`StartOptions::models`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// Usage reported for work performed, separate from the size of its context.
@@ -526,6 +534,11 @@ pub enum Event {
     /// What the agent said about its plan's usage limits: the windows it
     /// reported, and whether it refuses work until one resets.
     Usage(usage::UsageUpdate),
+    /// A request was charged to usage credits that the plan's limits were to
+    /// cover: no further turn on that plan until `until` (Unix seconds).
+    CreditsCharged {
+        until: Option<i64>,
+    },
     /// The sign-in's access token the app gave the session is about to expire,
     /// or was refused (`refused` is when that one expires); answer with
     /// [`Session::give_token`].
@@ -890,6 +903,9 @@ pub struct StartOptions {
     pub resume: Option<String>,
     /// The model to use, one of the [`ModelOption`] ids.
     pub model: Option<String>,
+    /// The agent's models as last found, for one that doesn't look them up at
+    /// each session ([`ModelOption::detail`]); empty to have it look.
+    pub models: Vec<ModelOption>,
     pub effort: Option<String>,
     /// The MCP servers the session gets: the app's own tools, and the user's
     /// that apply where it runs.

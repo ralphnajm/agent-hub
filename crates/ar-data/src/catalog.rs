@@ -228,7 +228,7 @@ mod tests {
     use crate::{Actor, Hub};
 
     fn model(id: &str) -> ModelOption {
-        ModelOption { id: id.into(), model: None, name: id.into(), efforts: Vec::new() }
+        ModelOption { id: id.into(), model: None, name: id.into(), efforts: Vec::new(), detail: None }
     }
 
     #[test]

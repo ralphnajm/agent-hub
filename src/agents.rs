@@ -7,7 +7,14 @@ use ar_store::settings::Settings;
 
 static CLAUDE: ar_claude::ClaudeAdapter = ar_claude::ClaudeAdapter;
 static CODEX: ar_codex::CodexAdapter = ar_codex::CodexAdapter;
-static HUB: ar_pi::PiAdapter = ar_pi::PiAdapter::new(&crate::chatgpt::ACCOUNT);
+static HUB: ar_pi::PiAdapter = ar_pi::PiAdapter::new(&crate::chatgpt::ACCOUNT, claude_command);
+
+/// The `claude` that turns of Agent Hub's own agent on Claude run: the
+/// settings' command, else the one found, whether or not Claude Code is on.
+fn claude_command() -> Option<std::path::PathBuf> {
+    let set = crate::data::settings().read(|settings| settings.agent_defaults(AgentKind::Claude).path);
+    set.filter(|path| path.is_file()).or_else(|| ar_agents::program_path(AgentKind::Claude))
+}
 
 /// The adapter for `kind`; `None` for an agent the app can detect but not drive yet.
 #[expect(clippy::unnecessary_wraps, reason = "agents the app detects but can't drive yet have no adapter")]
@@ -17,6 +24,21 @@ pub fn adapter(kind: AgentKind) -> Option<&'static dyn Adapter> {
         AgentKind::Codex => Some(&CODEX),
         AgentKind::Hub => Some(&HUB),
     }
+}
+
+/// The agents whose plan usage the app reads: the `enabled` ones, and Claude
+/// Code's while Agent Hub's own agent is on, which runs Claude on the same plan.
+pub fn for_usage(enabled: &[DetectedAgent], detected: &[DetectedAgent]) -> Vec<DetectedAgent> {
+    let mut agents = enabled.to_vec();
+    let has = |kind| agents.iter().any(|agent| agent.kind == kind);
+    if has(AgentKind::Hub)
+        && !has(AgentKind::Claude)
+        && let Some(claude) = detected.iter().find(|agent| agent.kind == AgentKind::Claude)
+    {
+        agents.push(claude.clone());
+        agents.sort_by_key(|agent| agent.kind);
+    }
+    agents
 }
 
 /// An agent with one of its models, in a few words: "Claude Opus", "Codex
@@ -99,6 +121,7 @@ mod tests {
             model: None,
             name: name.to_owned(),
             efforts: Vec::new(),
+            detail: None,
         };
         assert_eq!(label(AgentKind::Claude, Some(&model("Opus 5.5"))), "Claude Opus 5.5");
         assert_eq!(label(AgentKind::Codex, Some(&model("GPT-6.2-Sol"))), "Codex GPT-6.2-Sol");

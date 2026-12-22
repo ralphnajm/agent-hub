@@ -26,6 +26,7 @@ use crate::ui::notifications::toast;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
 use ar_agents::{AgentKind, DetectedAgent, Readiness};
+use ar_pi::account::Account as _;
 use ar_store::settings::schema::{self, Def, Kind, Tab};
 use gpui_component::notification::Notification;
 
@@ -427,6 +428,10 @@ impl SettingsPage {
             (_, None) => "Not installed".to_owned(),
             ("version", Some(agent)) => agent.version.clone().unwrap_or_else(|| "Unknown".to_owned()),
             (_, Some(_)) => match self.catalog.read(cx).readiness.get(&kind) {
+                // Ready on Claude alone, it still says how to get GPT.
+                Some(Readiness::Ready) if own && !crate::chatgpt::ACCOUNT.signed_in() => {
+                    format!("Ready. For GPT, run {}", crate::chatgpt::ACCOUNT.sign_in_command())
+                }
                 Some(Readiness::Ready) => if own { "Ready" } else { "Signed in" }.to_owned(),
                 Some(Readiness::SignedOut { command }) => format!("Signed out: run {command}"),
                 Some(Readiness::Unsupported { minimum, .. }) => format!("Needs {minimum} or newer"),

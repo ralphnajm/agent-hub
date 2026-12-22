@@ -1077,6 +1077,7 @@ fn decode_response(response: wire::Response) -> Option<Event> {
                         model: named(model.resolved_model),
                         efforts: model.supported_effort_levels,
                         id: model.value,
+                        detail: None,
                     })
                     .collect(),
             ))
@@ -1533,6 +1534,7 @@ mod tests {
     #[test]
     fn resumes_with_the_model_and_effort() {
         let options = StartOptions {
+            models: Vec::new(),
             resume: Some("abc".into()),
             model: Some("opus".into()),
             effort: None,
@@ -1644,8 +1646,15 @@ mod tests {
                     model: Some("claude-opus-5-5".into()),
                     name: "Opus 5.5".into(),
                     efforts: vec!["low".into(), "high".into()],
+                    detail: None
                 },
-                ModelOption { id: "claude-haiku-4-5".into(), model: None, name: "Haiku 4.5".into(), efforts: vec![] },
+                ModelOption {
+                    id: "claude-haiku-4-5".into(),
+                    model: None,
+                    name: "Haiku 4.5".into(),
+                    efforts: vec![],
+                    detail: None
+                },
             ])]
         );
         assert_eq!(

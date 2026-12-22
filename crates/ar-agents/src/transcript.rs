@@ -588,6 +588,7 @@ impl Transcript {
             | Event::WorkUsage(_)
             | Event::ModelsUsed(_)
             | Event::Usage(_)
+            | Event::CreditsCharged { .. }
             | Event::LimitResetApplied(_)
             | Event::PermissionMode(_)
             | Event::Steered { .. }
@@ -1141,6 +1142,7 @@ mod tests {
             model: Some("claude-opus-5-5".into()),
             name: "Opus 5.5".into(),
             efforts: vec![],
+            detail: None,
         };
         chat.apply(Event::Models(vec![opus.clone()]));
         chat.apply(Event::Started { id: "s".into(), model: Some("claude-opus-5-5".into()), folder: None });

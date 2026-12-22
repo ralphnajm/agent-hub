@@ -860,16 +860,18 @@ through the app's own operations, are in [Cards in messages](message-cards.md).
 `AgentKind::Hub` (stored as `hub`; its shown name comes only from `AgentKind::name`) is an agent the app brings along,
 built on [pi](https://github.com/earendil-works/pi). It's an experiment: off until the user turns it on in Settings ›
 Agents, missing from setup, and never the default agent, a planner or a bot's agent. It runs GPT on the user's
-[ChatGPT plan](#gpt-on-the-chatgpt-plan) once they sign in, and has no other model but the fake one of the tests.
+[ChatGPT plan](#gpt-on-the-chatgpt-plan) once they sign in, and Claude on the plan Claude Code is signed in to
+([through pi-claude-code](#claude-through-pi-claude-code)). The checks also give it a fake model.
 
 **The helper** ([`helper/`](../helper)) is a TypeScript program on pi's SDK, compiled by Bun into one executable,
 `agent-hub-pi`, which needs neither Node nor Bun. `program_path` finds it only beside the app (or in `target/helper/bin`
 in a checkout), never on `PATH`; without it only this agent is missing. `--version` prints pi's version and `--models`
-what it can run on (`--models openai-codex` adds the ChatGPT plan's); `--sign-in`, `--refresh`, `--usage`
+what it can run on (`--models openai-codex` adds the ChatGPT plan's, `claude-code` Claude's); `--sign-in`, `--refresh`, `--usage`
 and `--title` are the [account's](#gpt-on-the-chatgpt-plan); anything else is a turn. App and helper exchange one JSON object a line
 ([`protocol.ts`](../helper/src/protocol.ts), [`ar_pi::wire`](../crates/ar-pi/src/wire.rs); change both together):
 
-- App to helper: `open` (folder, model, effort, system prompt, tools, stored entries), `prompt`, `steer`, `recall`,
+- App to helper: `open` (folder, model, effort, system prompt, tools, stored entries, the `claude` command and its
+  found models), `prompt`, `steer`, `recall`,
   `tool_progress`, `tool_result`, `token`, `token_failed`, `abort`.
 - Helper to app: `ready`, the text, thinking and tool messages, `tool_call`, `tool_cancel`, `entry`, `steered`,
   `token_needed`, `limits`, `usage`, `compacted`, and last, always and once, `settled`.
@@ -988,15 +990,52 @@ and the app share. Secrets go to and from it on stdin and stdout, never in argum
   (`Protocol::traced`).
 - **Models** are what pi knows of the plan, the newest Sol first (a thread's default), with each model's efforts from
   `low` up. Signed out, there are none and the agent's readiness is `SignedOut`.
-- **Usage** is the plan's, shown and acted on as [every agent's](#usage-limits). Hub's usage record is the plan's: a
-  thread on a model of another provider has none (`AgentKind::plan`). Agent Hub's own agent is never offered to continue
-  another's limited work.
-- **Chat names** come from the plan's smallest model at low effort (`--title`).
+- **Usage** is the plan's, shown and acted on as [every agent's](#usage-limits). Usage is kept by agent, and
+  `AgentKind::plan` says whose record a thread reads and writes: Hub's for a GPT model, Claude Code's for a Claude one,
+  none for another. Agent Hub's own agent is never offered to continue another's limited work.
+- **Chat names** come from the plan's smallest model at low effort (`--title`), for chats on Claude too; signed out of
+  ChatGPT, a chat keeps its first line.
 - **Stand-in.** `AGENT_HUB_CHATGPT_URL`, taken only as an `http` address of this machine, sends the sign-in and the
   backend to [`scripts/fake-chatgpt.py`](../scripts/fake-chatgpt.py) in the checks.
 
+#### Claude through pi-claude-code
+
+The extension ([pinned](../helper/package.json) to a commit of `github.com/earendil-works/pi-claude-code`; the npm
+package of that name is someone else's) runs `claude -p` with the user's login behind a relay on this machine, once
+per model request. pi keeps the conversation and runs the tools, so a thread goes from GPT to Claude and back as it
+does between two models of one provider. [`claude.ts`](../helper/src/claude.ts) is what the helper adds around it.
+
+- **Which `claude`:** the settings' command for Claude Code, else the one found, whether or not that agent is on. Only
+  a sign-in to a Claude plan is run: with an API key's, no Claude model is listed.
+- **Models** are what Claude Code lists, which takes about a second, so only the app's probe asks. The catalog keeps
+  the found list (`ModelOption::detail` holds each model's row) and gives it to every turn (`StartOptions::models`). A
+  turn asks only when nothing is kept.
+- **Usage** is Claude Code's record, since it's the same login. Each `rate_limit_event` updates it, and it's also read
+  as Claude Code's is while Hub is on and that agent off (`agents::for_usage`). The status bar shows it then once it
+  has something to show. A plan limit pauses Claude threads and leaves GPT ones alone.
+- **Usage credits.** The extension's guard fails a turn whose response was charged to usage credits, and no further
+  request of that turn is made. It acts after the response, so **that one response can still be charged**; turning
+  usage credits off at claude.ai/settings/usage is the only full protection. The app also pauses the thread and holds
+  Hub off Claude until the reset (5 hours when none is told): `held_until` on Claude's usage record
+  (`UsageAction::Hold`), which a later usage read doesn't lift, survives a restart and applies to every Hub thread on
+  Claude. Claude Code's own threads aren't held by it.
+- **A model picked while a turn runs** is the next turn's. What the running one says of usage, its charge, its retry
+  and its sign-in gate stay its own plan's (`ThreadRunner::running_plan`). If it's refused or charged and the picked
+  model is on the other plan, the thread isn't paused: the turn fails, and the next message goes on the picked model.
+- **Environment.** The helper goes without `PI_CLAUDE_CODE_ALLOW_USAGE_CREDITS`, which would lift the guard,
+  `PI_CLAUDE_CODE_COMMAND` (the app sets the command itself), `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`.
+- **Sign-in and errors** are the plan's: the sign-in gate, the retry of a transient failure and the hints are Claude
+  Code's. A refusal of third-party use says to go on with Claude Code, and a failure that looks like a changed CLI
+  names the version last tested (`ar_pi::TESTED_CLAUDE`), since Claude Code updates itself.
+- **No process is left.** The helper closes its `claude` processes before it disposes of the session, and they stay in
+  the helper's process group, so whatever ends a helper ends them. A killed helper can leave the extension's
+  `pi-claude-code-*` folder in the temporary folder.
+
+The checks run it against [`scripts/fake-claude.py`](../scripts/fake-claude.py).
+
 pi has no event for an entry it saves, so the helper wraps the private `SessionManager._appendEntry`, and the build
-patches lines of two packages: each fails loudly, in the build or the tests, when an update changes what it relies on.
+patches lines of its packages ([`build.ts`](../helper/build.ts)): each fails loudly, in the build or the tests, when an
+update changes what it relies on.
 
 ### Chat names
 
@@ -1901,6 +1940,7 @@ agent-neutral [`UsageUpdate`](../crates/ar-agents/src/usage.rs)s:
 | --- | --- | --- | --- |
 | Claude Code | `get_usage` control request with `skip_behaviors`: 5-hour, weekly and per-model weekly windows (percent, ISO reset), usage credits, the plan | `rate_limit_event` each turn: the 5-hour and weekly windows (fractions, Unix resets) and whether requests are refused | Assistant message with `api_error: usage_limit_reached` and its `rate_limit_info` (which window, when it resets), then an error result |
 | Codex | `account/rateLimits/read` on `codex app-server`: primary and secondary windows per limit (percent, length, Unix reset), credits, the plan, whether ordinary usage is allowed | `account/rateLimits/updated` notifications | `turn/completed` failed with `codexErrorInfo: usageLimitExceeded` (no reset time: the full window's reset tells) |
+| Hub (Claude) | Claude Code's, above | Each `rate_limit_event` of its `claude` runs (the helper's `limits`), into Claude Code's record | The `rate_limit_event` that refuses it, then pi-claude-code's error |
 | Hub (ChatGPT plan) | `GET backend-api/wham/usage` with the sign-in's token, no model call: the primary and secondary windows, credits, the plan, whether usage is allowed | The `x-codex-*` headers of a response, or the `codex.rate_limits` event over a websocket (the helper's `limits`) | 429 or a stream error of type `usage_limit_reached`, with `resets_at` |
 
 Only the limits are read from OpenAI's answers, which also carry the account's email and ids. Codex and Hub have

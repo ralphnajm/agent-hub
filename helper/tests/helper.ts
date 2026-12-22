@@ -16,8 +16,10 @@ export class Turn {
   private waiting: (() => void)[] = [];
   private stderr: Promise<string>;
 
-  constructor(cwd: string, env: Record<string, string> = {}) {
+  /** `group` starts it in a process group of its own, as the app does. */
+  constructor(cwd: string, env: Record<string, string> = {}, group = false) {
     this.child = Bun.spawn([HELPER], {
+      detached: group,
       cwd,
       env: { PATH: process.env.PATH, HOME: join(cwd, "home"), AGENT_HUB_PI_FAKE_MODEL: "1", ...env },
       stdin: "pipe",
@@ -41,6 +43,10 @@ export class Turn {
 
   close() {
     this.child.stdin.end();
+  }
+
+  get pid() {
+    return this.child.pid;
   }
 
   /** Ends it as a crash does: nothing it still had to say comes. */

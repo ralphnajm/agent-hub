@@ -99,9 +99,33 @@ impl UsageBook {
 
     /// The agents whose usage the app keeps, in order; Agent Hub's own once
     /// it's signed in to `ChatGPT`, whose plan it is.
+    /// Claude Code's, when only Hub runs on its plan, once there's something of it.
     pub fn agents(&self) -> impl Iterator<Item = AgentKind> + '_ {
-        let signed_in = |kind: &AgentKind| *kind != AgentKind::Hub || crate::chatgpt::ACCOUNT.signed_in();
-        self.agents.iter().map(|agent| agent.kind).filter(signed_in)
+        let shown = |kind: &AgentKind| match kind {
+            AgentKind::Hub => crate::chatgpt::ACCOUNT.signed_in(),
+            AgentKind::Claude => {
+                data::settings().read(|settings| settings.agent_enabled(AgentKind::Claude))
+                    || self.status(AgentKind::Claude).is_some_and(|status| !status.windows.is_empty())
+            }
+            AgentKind::Codex => true,
+        };
+        self.agents.iter().map(|agent| agent.kind).filter(shown)
+    }
+
+    /// Until when Agent Hub's own agent starts no turn on `agent`'s plan.
+    pub fn held_until(&self, agent: AgentKind) -> Option<i64> {
+        self.usage(agent).and_then(|usage| usage.held_until).filter(|until| *until > now())
+    }
+
+    /// Holds Agent Hub's own agent off `agent`'s plan until `until`.
+    pub fn hold(&mut self, agent: AgentKind, until: i64, cx: &mut Context<Self>) {
+        // Shown here at once: the next turn may start before the data's copy follows.
+        if let Some(usage) = self.usage.iter_mut().find(|usage| usage.status.agent == agent) {
+            usage.held_until = usage.held_until.max(Some(until));
+        } else {
+            self.usage.push(AgentUsage { held_until: Some(until), ..AgentUsage::new(agent) });
+        }
+        data::apply(Actor::Connector { name: stored::key(agent) }, UsageAction::Hold { agent, until }, cx);
     }
 
     /// Whether the agent's CLI doesn't answer usage reads.

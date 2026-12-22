@@ -18,6 +18,7 @@ import {
   SettingsManager,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import * as claudePlan from "./claude.ts";
 import { accountId, BACKEND, fromEvent, fromHeaders, fromRefusal, PROVIDER as CHATGPT, redirect, redirectFetch, standIn } from "./chatgpt.ts";
 import { AppCredentials } from "./credentials.ts";
 import { prepare } from "./environment.ts";
@@ -28,7 +29,7 @@ import type { AppTool, Content, FromApp, FromHelper, Image, Limits, ModelInfo, O
 /** pi's own tools, always in this order: the provider's cache depends on it. */
 const TOOLS = ["read", "write", "edit", "grep", "find", "ls", "bash"];
 const SEARCH = "tool_search";
-const CLAUDE = "claude-code";
+const CLAUDE = claudePlan.PROVIDER;
 const NO_MODEL = "Hub has no model to run on yet";
 
 export async function runtime(credentials: AppCredentials) {
@@ -51,18 +52,21 @@ function order(a: { id: string }, b: { id: string }) {
 }
 
 /** The models a turn can run on now. The plans' own come with their sign-ins. */
-export function offered(runtime: ModelRuntime, chatgpt: boolean): ModelInfo[] {
+export function offered(runtime: ModelRuntime, chatgpt: boolean, claude: ModelInfo[] = []): ModelInfo[] {
   const plan = chatgpt ? [...runtime.getModels(CHATGPT)].sort(order) : [];
-  return [...runtime.getModels("fake"), ...plan].map((model) => ({
+  const own = [...runtime.getModels("fake"), ...plan].map((model) => ({
     id: `${model.provider}/${model.id}`,
     name: model.name,
     efforts: getSupportedThinkingLevels(model).filter((level) => level !== "off" && level !== "minimal"),
   }));
+  return [...own, ...claude];
 }
 
-export async function models(chatgpt: boolean): Promise<ModelInfo[]> {
+/** What a turn could run on now, for `--models`: of the plans named, those signed in. */
+export async function models(chatgpt: boolean, claude: boolean): Promise<ModelInfo[]> {
   prepare(process.env, tmpdir());
-  return offered(await runtime(new AppCredentials(() => {})), chatgpt);
+  const found = claude ? await claudePlan.listed() : [];
+  return offered(await runtime(new AppCredentials(() => {})), chatgpt, found);
 }
 
 /**
@@ -239,7 +243,22 @@ class Steers {
 async function open(open: Open, credentials: AppCredentials, tools: AppTools, send: (message: FromHelper) => void) {
   if (open.token) credentials.give(open.token);
   const modelRuntime = await runtime(credentials);
-  const claude = open.model?.startsWith(`${CLAUDE}/`);
+  let claudeModels: ModelInfo[] = [];
+  if (open.claude) {
+    // The settings' command, never one of the user's shell.
+    process.env.PI_CLAUDE_CODE_COMMAND = open.claude.command;
+    const kept = open.claude.models as Parameters<typeof claudePlan.models>[0];
+    claudeModels = claudePlan.models(open.claude.discover ? await claudePlan.discover() : kept);
+  }
+  const models = offered(modelRuntime, open.token?.provider === CHATGPT, claudeModels);
+  const id = open.model ?? models[0]?.id;
+  const claude = id?.startsWith(`${CLAUDE}/`);
+  if (claude && !open.claude) throw new Error("Claude Code isn't installed");
+  if (claude) {
+    (globalThis as { hubClaude?: unknown }).hubClaude = claudePlan.hooks((limits, charged) =>
+      send({ type: "limits", provider: CLAUDE, limits, charged }),
+    );
+  }
   const extensionFactories: ExtensionFactory[] = claude
     ? [(await import("@earendil-works/pi-claude-code/src/index.ts")).default as ExtensionFactory]
     : [];
@@ -272,8 +291,6 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
       appendSystemPrompt: [],
     },
   });
-  const models = offered(modelRuntime, open.token?.provider === CHATGPT);
-  const id = open.model ?? models[0]?.id;
   const slash = id?.indexOf("/") ?? -1;
   const model = id && modelRuntime.getModel(id.slice(0, slash), id.slice(slash + 1));
   if (!model) throw new Error(id ? `Hub has no model ${id}` : NO_MODEL);

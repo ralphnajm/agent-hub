@@ -417,6 +417,7 @@ impl Codex {
                                 .map(|effort| effort.reasoning_effort)
                                 .collect(),
                             id: model.id,
+                            detail: None,
                         })
                         .collect(),
                 ));

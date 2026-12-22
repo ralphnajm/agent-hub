@@ -56,8 +56,11 @@ pub enum FromHelper {
         provider: String,
         refused: Option<i64>,
     },
+    /// `provider` is whose plan's they are: `ChatGPT`'s when left out.
     Limits {
         limits: Limits,
+        provider: Option<String>,
+        charged: Option<Charged>,
     },
     Usage {
         tokens: u64,
@@ -136,6 +139,8 @@ pub struct Model {
     pub name: String,
     #[serde(default)]
     pub efforts: Vec<String>,
+    /// What a turn needs to run it again, for the app to keep and give back.
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -144,7 +149,14 @@ pub struct Context {
     pub max: u64,
 }
 
-/// What the `ChatGPT` plan says about its limits, as `--usage` prints it too.
+/// A request charged to usage credits, which the plan's limits were to cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Charged {
+    /// When the limit it went past resets (Unix seconds).
+    pub until: Option<i64>,
+}
+
+/// What a plan says about its limits, `ChatGPT`'s as `--usage` prints it too.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Limits {
     pub plan: Option<String>,
@@ -162,8 +174,10 @@ pub struct Limits {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Window {
-    /// `primary` or `secondary`.
+    /// `primary` or `secondary` of `ChatGPT`'s; Claude's by its name, such as `five_hour`.
     pub id: String,
+    /// What users call it, when `minutes` doesn't say.
+    pub label: Option<String>,
     pub used_percent: f64,
     pub minutes: Option<u64>,
     pub resets_at: Option<i64>,

@@ -561,12 +561,14 @@ impl WorkspaceView {
     /// Describes the usage limit pausing the thread and the available agent,
     /// if any, for a manual continuation.
     pub(crate) fn limit_pause(&self, thread: &ThreadRef, cx: &gpui::App) -> Option<LimitPause> {
-        let (pause, from, limit_usage) = if let Some(runner) = self.runners.get(&thread.id) {
+        // `plan` is whose limit it is: Claude Code's for Agent Hub's own agent on Claude.
+        let (pause, from, plan, limit_usage) = if let Some(runner) = self.runners.get(&thread.id) {
             let runner = runner.read(cx);
-            (runner.pause().cloned()?, runner.agent_kind()?, runner.limit_usage().cloned())
+            let from = runner.agent_kind()?;
+            (runner.pause().cloned()?, from, runner.usage_plan().unwrap_or(from), runner.limit_usage().cloned())
         } else {
             let meta = self.workspace.thread(&thread.repo, &thread.id)?;
-            (meta.paused.clone()?, meta.agent, None)
+            (meta.paused.clone()?, meta.agent, meta.agent.plan(meta.model.as_deref()).unwrap_or(meta.agent), None)
         };
         if !pause.is_limit() {
             return None;
@@ -574,7 +576,7 @@ impl WorkspaceView {
         let at = now();
         let mut vendors = crate::usage::vendors(self.agents.iter().map(|agent| agent.kind), self.catalog.read(cx), cx);
         if !vendors.iter().any(|vendor| vendor.agent == from) {
-            let usage = crate::usage::UsageBook::global(cx).and_then(|book| book.read(cx).status(from).cloned());
+            let usage = crate::usage::UsageBook::global(cx).and_then(|book| book.read(cx).status(plan).cloned());
             vendors.push(ar_tasks::routing::Vendor { agent: from, usage });
         }
         // The pause says the agent is limited, even before its usage book does.
@@ -589,7 +591,15 @@ impl WorkspaceView {
         }
         let out = vendors.iter().find(|vendor| vendor.agent == from)?.limit(at)?;
         let to = ar_tasks::routing::offer(from, &vendors, at);
-        Some(LimitPause { reason: out.text(from, |time| clock_time(time, at)), to })
+        // Held for a charge to usage credits, which is no limit of the plan's.
+        let held = (from != plan).then(|| crate::usage::UsageBook::global(cx)?.read(cx).held_until(plan)).flatten();
+        let reason = match held {
+            Some(until) => {
+                format!("Claude usage credits were charged: Hub starts no Claude turn until {}", clock_time(until, at))
+            }
+            None => out.text(plan, |time| clock_time(time, at)),
+        };
+        Some(LimitPause { reason, to })
     }
 
     /// Starts the ticket on its agent, reusing an existing thread on that

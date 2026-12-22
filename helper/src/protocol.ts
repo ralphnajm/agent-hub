@@ -39,7 +39,10 @@ export type SignInStep =
 
 /** One window of a plan's limits. */
 export interface LimitWindow {
-  id: "primary" | "secondary";
+  /** `primary` or `secondary` of ChatGPT's; Claude's by its name, such as `five_hour`. */
+  id: string;
+  /** What users call it, when `minutes` doesn't say. */
+  label?: string;
   usedPercent: number;
   /** How long it is. */
   minutes?: number;
@@ -57,6 +60,22 @@ export interface Limits {
   /** Whether the plan refuses work, when it says, and until when (Unix seconds). */
   limited?: boolean;
   until?: number;
+}
+
+/** A request charged to usage credits, which the plan's limits were to cover. */
+export interface Charged {
+  /** When the limit it went past resets (Unix seconds). */
+  until?: number;
+}
+
+/** Claude Code, for turns on its models. */
+export interface Claude {
+  /** The `claude` command of the settings. */
+  command: string;
+  /** The found models, as each one's `detail` gave it. */
+  models: unknown[];
+  /** Nothing is kept of its models yet: ask Claude Code for them. */
+  discover?: boolean;
 }
 
 export interface Image {
@@ -81,6 +100,7 @@ export interface Open {
   systemPrompt: string;
   tools: AppTool[];
   token?: Token;
+  claude?: Claude;
   /** The conversation so far, as `entry` messages gave it. */
   entries: SessionEntry[];
 }
@@ -105,6 +125,8 @@ export interface ModelInfo {
   id: string;
   name: string;
   efforts: string[];
+  /** What a turn needs to run it again, for the app to keep and give back. */
+  detail?: string;
 }
 
 export type FromHelper =
@@ -128,7 +150,8 @@ export type FromHelper =
    * `token` or `token_failed`.
    */
   | { type: "token_needed"; provider: string; refused?: number }
-  | { type: "limits"; limits: Limits }
+  /** `provider` is whose plan's they are: ChatGPT's when left out. */
+  | { type: "limits"; limits: Limits; provider?: string; charged?: Charged }
   | { type: "usage"; tokens: number; costUsd: number; context?: { used: number; max: number } }
   | { type: "compacted"; tokensBefore?: number; tokensAfter?: number }
   /** The turn is over and so is this process: always the last message. */

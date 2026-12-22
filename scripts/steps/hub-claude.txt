@@ -1,0 +1,84 @@
+# Agent Hub's own agent on Claude, by its real helper and pi-claude-code against a stand-in Claude Code
+# (scripts/fake-claude.py, on a plan) and a stand-in OpenAI: one thread goes from GPT to Claude and back, keeping its
+# conversation; Claude's usage is Claude Code's record, read while that agent is off; a reply charged to usage credits
+# pauses the thread and holds Claude turns over a restart, with the guard lifted in the app's environment. No claude
+# process is left behind.
+# setup: ln -s "${BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/agent-hub}" "$HOME/agent-hub"
+# setup: mkdir -p "$HOME/openai" && nohup python3 "$ROOT/scripts/fake-chatgpt.py" "$FREE_PORT" "$HOME/openai" >"$HOME/openai/server.log" 2>&1 &
+# Codex is on too (scripts/fake-codex.py): Claude Code can't be turned off with only Agent Hub's own agent left.
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+# env: AGENT_HUB_CHATGPT_URL=http://127.0.0.1:$FREE_PORT
+# env: AGENT_HUB_SECRETS=file
+# env: FAKE_CLAUDE_PLAN=max
+# env: FAKE_CLAUDE_LOG=$XDG_STATE_HOME/claude.jsonl
+# env: PI_CLAUDE_CODE_ALLOW_USAGE_CREDITS=1
+# env: AR_TEST_SETTINGS=agents
+text Search settings
+sh AGENT_HUB_CHATGPT_URL="http://127.0.0.1:$FREE_PORT" "$HOME/agent-hub" sign-in chatgpt --device >"$HOME/sign-in.txt" 2>&1
+scroll 835 600 40
+settled
+click 1109 391
+settled
+shot settings
+scroll 835 400 -8
+settled
+# Claude Code off: Hub runs Claude on its sign-in all the same.
+click 1109 400
+within 20 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["codex","hub"]
+within 30 sql SELECT body LIKE '%"readiness":"ready"%' AND body LIKE '%claude-code/claude-sonnet-5-5%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+click 25 66
+settled
+click Start a chat
+text Message Codex
+click Agent and model
+click Hub
+text Message Hub
+key Escape
+click Message Hub
+type hello gpt
+key Return
+within 30 item OK: hello gpt
+# The same thread on Claude, which gets the conversation so far.
+click Agent and model
+scroll 920 620 40
+settled
+shot picker
+click Claude Sonnet 5.5
+key Escape
+click Message Hub
+type hello claude
+key Return
+within 30 item Claude: hello claude (after 1 messages)
+within 30 entity thread agent=hub state=idle
+sh ! pgrep -f -- "fake-claude.py .*--system-prompt-file" | while read -r pid; do grep -q "\"pid\": $pid," "$XDG/state/claude.jsonl" && echo "$pid"; done | grep .
+# Claude's plan usage is Claude Code's record, read though that agent is off.
+within 30 sql SELECT json_extract(body, '$.status.windows[0].label') FROM entities WHERE kind = 'usage' AND id = 'claude' => 5-hour
+shot claude
+# And back.
+click Agent and model
+click GPT-6.2 Sol
+key Escape
+click Message Hub
+type back on gpt
+key Return
+within 30 item OK: back on gpt
+# Charged to usage credits: paused until the reset, on Claude only.
+click Agent and model
+scroll 920 620 40
+settled
+click Claude Sonnet 5.5
+key Escape
+click Message Hub
+type use credits
+key Return
+within 30 entity thread agent=hub state=paused
+textmatch Claude usage credits were charged: Hub starts no Claude turn until [0-9:]+\.
+sql SELECT json_extract(body, '$.held_until') > unixepoch() FROM entities WHERE kind = 'usage' AND id = 'claude' => 1
+shot charged
+restart
+entity thread agent=hub state=paused
+sql SELECT json_extract(body, '$.held_until') > unixepoch() FROM entities WHERE kind = 'usage' AND id = 'claude' => 1
+# The guard's variable never reached Claude Code.
+sh grep -q . "$XDG/state/claude.jsonl" && ! grep -q PI_CLAUDE_CODE_ALLOW "$XDG/state/claude.jsonl"
+shot restarted
+sh pkill -f "fake-chatgpt.py $FREE_PORT " || true

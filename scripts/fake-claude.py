@@ -4,7 +4,7 @@ answering the app the way Claude Code does, from the sessions recorded
 under crates/ar-claude/tests/fixtures/<version>/. It never reaches a model.
 
     fake-claude.py --version        the recorded version
-    fake-claude.py auth status      signed in
+    fake-claude.py auth status      signed in; to the plan `FAKE_CLAUDE_PLAN` names, if it's set
     fake-claude.py -p ...           a stream-json session
     fake-claude.py -p ... -- PROMPT   with no stream-json: the one-shot request that
                                       names a chat, which answers the message's first
@@ -12,6 +12,20 @@ under crates/ar-claude/tests/fixtures/<version>/. It never reaches a model.
                                       first three words>"; with `failtitle` it fails. It has to
                                       be asked as the app does: Haiku, no tools, no MCP
                                       servers, nothing saved.
+
+As Agent Hub's own agent runs it (pi-claude-code: `--permission-mode dontAsk` with
+`--strict-mcp-config`), it lists the recorded models, or answers one request of
+a turn, by a word in the last message:
+
+    hit the limit    the plan refuses it, until an hour from now
+    credits          answered, but charged to usage credits
+    third party      refused as a third-party app
+    slow             never answers
+    run `<command>`  asks for that bash call, and replies with what it gave
+    anything else    "Claude: <message> (after <n> messages)"
+
+With `FAKE_CLAUDE_LOG`, each such request adds a line to that file: its process,
+process group, model and the pi-claude-code variables it got.
 
 In a session, control requests (initialize, get_settings, get_usage,
 get_context_usage) get the recorded answers under their request ids.
@@ -910,6 +924,114 @@ def name_chat(args):
         print(message.strip().splitlines()[0] if message.strip() else "")
 
 
+def emit(line):
+    print(json.dumps(line), flush=True)
+
+
+def pi_models(args):
+    """pi-claude-code asking for the account's models."""
+    for line in sys.stdin:
+        request = json.loads(line)
+        if request.get("type") == "control_request":
+            response = {**answers()["initialize"], "request_id": request["request_id"]}
+            emit({"type": "control_response", "response": response})
+
+
+def said(frame):
+    content = frame["message"]["content"]
+    if isinstance(content, str):
+        return content
+    return "".join(block.get("text", "") for block in content if block.get("type") == "text")
+
+
+def reply_with(model, block, stop_reason):
+    """One response as Claude Code streams it, then whole."""
+    usage = {"input_tokens": 10, "output_tokens": 5}
+    message = {"id": "msg_" + uuid.uuid4().hex, "type": "message", "role": "assistant", "model": model,
+               "content": [], "stop_reason": None, "usage": usage}
+    empty, delta = block, None
+    if block["type"] == "text":
+        empty, delta = {"type": "text", "text": ""}, {"type": "text_delta", "text": block["text"]}
+    else:
+        empty = {**block, "input": {}}
+        delta = {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
+    for event in [
+        {"type": "message_start", "message": message},
+        {"type": "content_block_start", "index": 0, "content_block": empty},
+        {"type": "content_block_delta", "index": 0, "delta": delta},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": stop_reason}, "usage": {"output_tokens": 5}},
+        {"type": "message_stop"},
+    ]:
+        emit({"type": "stream_event", "event": event})
+    emit({"type": "assistant", "message": {**message, "content": [block], "stop_reason": stop_reason}})
+
+
+def pi_turn(args):
+    """One request of a turn of Agent Hub's own agent."""
+    model = args[args.index("--model") + 1]
+    log = os.environ.get("FAKE_CLAUDE_LOG")
+    if log:
+        with open(log, "a", encoding="utf-8") as file:
+            file.write(json.dumps({"pid": os.getpid(), "pgid": os.getpgrp(), "model": model, "env": {
+                name: value for name, value in os.environ.items() if name.startswith("PI_CLAUDE_CODE")}}) + "\n")
+    asked = []
+    for line in sys.stdin:
+        frame = json.loads(line)
+        if frame["type"] == "user":
+            asked.append(frame)
+        # History, replayed: a user message is acknowledged, a reply only taken in.
+        if frame.get("shouldQuery") is False:
+            emit({"type": "result", "subtype": "success", "num_turns": 0, "is_error": False})
+        elif frame["type"] == "user":
+            break
+    else:
+        return
+    content = asked[-1]["message"]["content"]
+    results = [block for block in content if not isinstance(content, str) and block.get("type") == "tool_result"]
+    message = said(asked[-1])
+    resets = int(time.time()) + 3600
+    window = {"utilization": 0.4, "resetsAt": resets, "status": "allowed"}
+    limit = {"status": "allowed", "resetsAt": resets, "rateLimitType": "five_hour", "isUsingOverage": False,
+             "unifiedWindows": {"five_hour": window, "seven_day": {**window, "utilization": 0.2}}}
+    refused = None
+    if "hit the limit" in message:
+        # The recorded refusal (limit.jsonl), resetting in an hour.
+        recorded = load("limit")
+        limit = next(line["rate_limit_info"] for line in recorded if line["type"] == "rate_limit_event")
+        limit["resetsAt"] = limit["unifiedWindows"]["five_hour"]["resetsAt"] = resets
+        refused = next(said(line) for line in recorded if line["type"] == "assistant")
+    elif "credits" in message:
+        limit.update(isUsingOverage=True, overageStatus="allowed")
+    elif "third party" in message:
+        refused = ("API Error: 400 Third-party apps now draw from your extra usage, not your plan limits. "
+                   "Add more at claude.ai/settings/usage and keep going.")
+    emit({"type": "system", "subtype": "init", "model": model})
+    emit({"type": "rate_limit_event", "rate_limit_info": limit})
+    if refused:
+        emit({"type": "assistant", "error": "rate_limit", "message": {
+            "role": "assistant", "model": "<synthetic>", "content": [{"type": "text", "text": refused}]}})
+        emit({"type": "result", "subtype": "success", "is_error": True, "result": refused})
+        return
+    command = re.search(r"run `(.+)`", message)
+    if "slow" in message:
+        time.sleep(600)
+    if command and not results:
+        call = {"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex, "name": "mcp__pi__bash",
+                "input": {"command": command.group(1)}}
+        reply_with(model, call, "tool_use")
+        emit({"type": "result", "subtype": "error_max_turns", "is_error": True})
+        return
+    if results:
+        output = results[-1]["content"]
+        text = output if isinstance(output, str) else said({"message": {"content": output}})
+        reply = f"Done: {text.strip()}"
+    else:
+        reply = f"Claude: {message} (after {len(asked) - 1} messages)"
+    reply_with(model, {"type": "text", "text": reply}, "end_turn")
+    emit({"type": "result", "subtype": "success", "is_error": False})
+
+
 def main():
     args = sys.argv[1:]
     if "-p" in args and "--input-format" not in args and "<first_message>" in args[-1]:
@@ -917,9 +1039,13 @@ def main():
     elif "--version" in args or "-v" in args:
         print(f"{VERSION} (Claude Code)")
     elif args[:2] == ["auth", "status"]:
-        print(json.dumps({"loggedIn": True, "authMethod": "claude.ai"}))
+        plan = os.environ.get("FAKE_CLAUDE_PLAN")
+        print(json.dumps({"loggedIn": True, "authMethod": "claude.ai",
+                          **({"subscriptionType": plan} if plan else {})}))
     elif args[:1] == ["mcp"]:
         print("No MCP servers configured.")
+    elif "--strict-mcp-config" in args and "dontAsk" in args:
+        (pi_turn if "--system-prompt-file" in args else pi_models)(args)
     else:
         Session(args).run()
 

@@ -35,8 +35,24 @@ use wire::FromHelper;
 /// Variables of the user's the helper goes without. The first two would send
 /// the user's Claude sign-in, or its traffic, somewhere else (the helper
 /// refuses to run with them); the rest change how its runtime starts.
-const WITHOUT_ENV: &[&str] =
-    &["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "BUN_BE_BUN", "BUN_OPTIONS", "BUN_INSPECT", "NODE_OPTIONS"];
+const WITHOUT_ENV: &[&str] = &[
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_AUTH_TOKEN",
+    "BUN_BE_BUN",
+    "BUN_OPTIONS",
+    "BUN_INSPECT",
+    "NODE_OPTIONS",
+    // Would lift the guard against usage credits, or run another `claude` than the settings'.
+    "PI_CLAUDE_CODE_ALLOW_USAGE_CREDITS",
+    "PI_CLAUDE_CODE_COMMAND",
+];
+
+/// The Claude models' provider, as the helper names them.
+const CLAUDE: &str = "claude-code";
+
+/// The Claude Code that turns on Claude were last tested with. They depend on
+/// its flags and output, and it updates by itself, so an error names it.
+pub const TESTED_CLAUDE: &str = "2.1.332";
 
 /// The version of pi's session format its entries are in
 /// (`CURRENT_SESSION_VERSION`). When a pi update changes it, the entries
@@ -141,21 +157,23 @@ fn system_prompt(context: Option<&str>) -> String {
 #[derive(Debug)]
 pub struct PiAdapter {
     account: &'static dyn Account,
+    /// The `claude` command of the settings, if there's one.
+    claude: fn() -> Option<PathBuf>,
 }
 
 impl PiAdapter {
-    pub const fn new(account: &'static dyn Account) -> Self {
-        Self { account }
+    pub const fn new(account: &'static dyn Account, claude: fn() -> Option<PathBuf>) -> Self {
+        Self { account, claude }
     }
 }
 
-/// What the plan says of its limits, as the app keeps usage.
-fn usage_update(limits: wire::Limits, now: i64) -> UsageUpdate {
+/// What `plan` says of its limits, as the app keeps usage.
+fn usage_update(plan: AgentKind, limits: wire::Limits, now: i64) -> UsageUpdate {
     let windows: Vec<UsageWindow> = limits
         .windows
         .into_iter()
         .map(|window| UsageWindow {
-            label: window.minutes.map_or_else(|| window.id.clone(), window_label),
+            label: window.label.or_else(|| window.minutes.map(window_label)).unwrap_or_else(|| window.id.clone()),
             id: window.id,
             used_percent: window.used_percent,
             resets_at: window.resets_at,
@@ -165,7 +183,7 @@ fn usage_update(limits: wire::Limits, now: i64) -> UsageUpdate {
         let full = windows.iter().filter(|window| window.used_at(now) >= 100.0).max_by_key(|window| window.resets_at);
         let label = full.map_or("usage", |window| window.label.as_str());
         let until = limits.until.or_else(|| full.and_then(|window| window.resets_at));
-        limit_text(AgentKind::Hub, label, until, |at| clock_time(at, now))
+        limit_text(plan, label, until, |at| clock_time(at, now))
     });
     UsageUpdate {
         plan: limits.plan,
@@ -206,7 +224,7 @@ impl Adapter for PiAdapter {
     /// so its version is always the right one; its models come with the
     /// sign-in.
     fn check(&self, agent: &DetectedAgent) -> Readiness {
-        match models(&agent.path, self.account.signed_in()) {
+        match models(&agent.path, self.account.signed_in(), (self.claude)().as_deref()) {
             Ok(models) if models.is_empty() => Readiness::SignedOut { command: self.account.sign_in_command() },
             Ok(_) => Readiness::Ready,
             Err(err) => Readiness::Unknown(format!("{err:#}")),
@@ -220,7 +238,24 @@ impl Adapter for PiAdapter {
 
     fn hint(&self, error: &str) -> Option<String> {
         let unsigned = error.contains("signed in to ChatGPT") || error.contains("ChatGPT sign-in");
-        unsigned.then(|| format!("Sign in from a terminal: {}", self.account.sign_in_command()))
+        let claude = if error.contains("charged to Claude usage credits") {
+            "Turn usage credits off at claude.ai/settings/usage to keep this from happening. Continue with… Claude \
+             Code goes on in the same folder."
+        } else if error.contains("did not accept this request on your Claude plan limits") {
+            "Continue with… Claude Code runs the thread in the same folder."
+        } else if ["exited before", "stream-json", "Incomplete Claude Code", "history replay"]
+            .iter()
+            .any(|broken| error.contains(broken))
+            && !error.contains("plan limit")
+        {
+            return Some(format!(
+                "Hub was last tested with Claude Code {TESTED_CLAUDE}. Continue with… Claude Code goes on in the same \
+                 folder."
+            ));
+        } else {
+            return unsigned.then(|| format!("Sign in from a terminal: {}", self.account.sign_in_command()));
+        };
+        Some(claude.to_owned())
     }
 
     fn usage(&self, agent: &DetectedAgent) -> anyhow::Result<Option<UsageUpdate>> {
@@ -235,7 +270,7 @@ impl Adapter for PiAdapter {
             limits = account::usage(&agent.path, token.access.expose())?;
         }
         let limits = limits.context("ChatGPT refused the sign-in")?;
-        Ok(Some(usage_update(limits, now())))
+        Ok(Some(usage_update(AgentKind::Hub, limits, now())))
     }
 
     fn name_chat(&self, agent: &DetectedAgent, request: &TitleRequest) -> anyhow::Result<Option<String>> {
@@ -269,20 +304,25 @@ impl Adapter for PiAdapter {
     fn launch(&self, agent: &DetectedAgent, cwd: &Path, options: &StartOptions) -> anyhow::Result<Session> {
         let mut pi = Pi::new(options.clone(), cwd.to_path_buf());
         pi.token = self.account.current();
+        pi.claude = (self.claude)();
         Session::start(agent, Box::new(pi), cwd, options)
     }
 }
 
 /// The models the helper at `program` can run on now, with the `ChatGPT` plan's
-/// when `signed_in`.
-fn models(program: &Path, signed_in: bool) -> anyhow::Result<Vec<wire::Model>> {
+/// when `signed_in`, and Claude's when `claude` is signed in to a plan.
+fn models(program: &Path, signed_in: bool, claude: Option<&Path>) -> anyhow::Result<Vec<wire::Model>> {
     let mut command = Command::new(program);
     for name in WITHOUT_ENV {
         command.env_remove(name);
     }
+    if let Some(claude) = claude {
+        command.env("PI_CLAUDE_CODE_COMMAND", claude);
+    }
     let output = command
         .arg("--models")
         .args(signed_in.then_some(account::PROVIDER))
+        .args(claude.map(|_| CLAUDE))
         .stdin(Stdio::null())
         .output()
         .context("Couldn't start the helper")?;
@@ -293,7 +333,8 @@ fn models(program: &Path, signed_in: bool) -> anyhow::Result<Vec<wire::Model>> {
 }
 
 fn option(model: wire::Model) -> ModelOption {
-    ModelOption { model: Some(model.id.clone()), id: model.id, name: model.name, efforts: model.efforts }
+    let wire::Model { id, name, efforts, detail } = model;
+    ModelOption { model: Some(id.clone()), id, name, efforts, detail }
 }
 
 /// The protocol of one session, which is one turn.
@@ -305,6 +346,8 @@ pub struct Pi {
     settled: bool,
     /// The sign-in's token it opens with.
     token: Option<AccessToken>,
+    /// The `claude` command for turns on Claude.
+    claude: Option<PathBuf>,
     /// The tokens it was given, which no trace keeps.
     secrets: Vec<ar_agents::mcp::Secret>,
 }
@@ -418,6 +461,17 @@ impl Protocol for Pi {
             if let Some(value) = value {
                 open[key] = json!(value);
             }
+        }
+        if let Some(claude) = &self.claude {
+            let kept: Vec<Value> = self
+                .options
+                .models
+                .iter()
+                .filter_map(|model| serde_json::from_str(model.detail.as_deref()?).ok())
+                .collect();
+            // With none kept at all, it's asked: the app's own probe, or a turn before the first one.
+            let discover = self.options.models.is_empty();
+            open["claude"] = json!({"command": claude.display().to_string(), "models": kept, "discover": discover});
         }
         if let Some(token) = &self.token {
             open["token"] = token_json(token);
@@ -594,7 +648,13 @@ impl Protocol for Pi {
                     decoded.replies.push(error.to_string());
                 }
             }
-            FromHelper::Limits { limits } => events.push(Event::Usage(usage_update(limits, now()))),
+            FromHelper::Limits { limits, provider, charged } => {
+                let plan = if provider.as_deref() == Some(CLAUDE) { AgentKind::Claude } else { AgentKind::Hub };
+                events.push(Event::Usage(usage_update(plan, limits, now())));
+                if let Some(wire::Charged { until }) = charged {
+                    events.push(Event::CreditsCharged { until });
+                }
+            }
             FromHelper::Unknown => {}
         }
         decoded
@@ -707,8 +767,62 @@ mod tests {
     }
 
     #[test]
+    fn a_claude_turn_opens_with_the_settings_command_and_the_kept_models() {
+        let row = r#"{"value":"sonnet","resolvedModel":"claude-sonnet-5-5"}"#;
+        let model = |id: &str, detail: Option<&str>| ModelOption {
+            id: id.into(),
+            model: None,
+            name: id.into(),
+            efforts: Vec::new(),
+            detail: detail.map(str::to_owned),
+        };
+        let options = StartOptions {
+            models: vec![model("openai-codex/gpt", None), model("claude-code/claude-sonnet-5-5", Some(row))],
+            ..StartOptions::default()
+        };
+        let mut pi = Pi { claude: Some("/bin/claude".into()), ..Pi::new(options, "/w".into()) };
+        let claude = sent(&pi.handshake())["claude"].clone();
+        let kept: Value = serde_json::from_str(row).unwrap();
+        assert_eq!(claude, json!({"command": "/bin/claude", "models": [kept], "discover": false}));
+        // With nothing kept, it's asked for; without Claude Code, there's nothing to ask.
+        let mut pi = Pi { claude: Some("/bin/claude".into()), ..Pi::default() };
+        assert_eq!(sent(&pi.handshake())["claude"]["discover"], true);
+        assert!(sent(&Pi::default().handshake()).get("claude").is_none());
+    }
+
+    #[test]
+    fn claudes_limits_are_claude_codes_and_a_charge_is_told() {
+        let mut pi = Pi::default();
+        let limits = json!({"type": "limits", "provider": "claude-code", "limits": {"limited": true,
+            "until": 4_102_444_800_i64, "windows": [
+                {"id": "five_hour", "label": "5-hour", "usedPercent": 100, "resetsAt": 4_102_444_800_i64}]}});
+        let events = pi.decode(&limits.to_string()).events;
+        let [Event::Usage(update)] = &events[..] else { panic!("{events:?}") };
+        assert!(update.reason.as_deref().unwrap().starts_with("Claude Code hit its 5-hour limit (resets "));
+        assert_eq!(update.windows[0].label, "5-hour");
+        let charged = json!({"type": "limits", "provider": "claude-code", "limits": {"windows": [], "limited": false},
+            "charged": {"until": 4_102_444_800_i64}});
+        let events = pi.decode(&charged.to_string()).events;
+        assert_eq!(events[1], Event::CreditsCharged { until: Some(4_102_444_800) });
+    }
+
+    #[test]
+    fn a_claude_error_says_how_to_go_on() {
+        let adapter = PiAdapter::new(&SIGNED_OUT, || None);
+        for error in [
+            "Claude Code billing: a request was charged to Claude usage credits instead of your plan limits.",
+            "Claude Code billing: Anthropic did not accept this request on your Claude plan limits and wants to",
+        ] {
+            assert!(adapter.hint(error).unwrap().contains("Continue with… Claude Code"), "{error}");
+        }
+        let broken = adapter.hint("Claude Code exited before completing its response (exit 1)").unwrap();
+        assert!(broken.contains(TESTED_CLAUDE));
+        assert_eq!(adapter.hint("Claude Code plan limit (quota exceeded): Incomplete Claude Code upstream"), None);
+    }
+
+    #[test]
     fn signed_out_it_reads_no_usage_names_no_chat_and_says_how_to_sign_in() {
-        let adapter = PiAdapter::new(&SIGNED_OUT);
+        let adapter = PiAdapter::new(&SIGNED_OUT, || None);
         let agent = DetectedAgent { kind: AgentKind::Hub, path: "/nowhere".into(), version: None };
         let usage = adapter.usage(&agent).unwrap().unwrap();
         assert!(usage.complete && usage.windows.is_empty());
@@ -883,13 +997,13 @@ mod tests {
 
     #[test]
     fn the_files_it_changes_are_read_from_its_calls() {
-        let edits = PiAdapter::new(&SIGNED_OUT)
+        let edits = PiAdapter::new(&SIGNED_OUT, || None)
             .edits("edit", r#"{"path":"a.txt","edits":[{"oldText":"a","newText":"b"},{"oldText":"c","newText":"d"}]}"#);
         assert_eq!(edits.len(), 2);
         assert_eq!(edits[1], FileEdit { path: "a.txt".into(), old: "c".into(), new: "d".into() });
-        let written = PiAdapter::new(&SIGNED_OUT).edits("write", r#"{"path":"b.txt","content":"all"}"#);
+        let written = PiAdapter::new(&SIGNED_OUT, || None).edits("write", r#"{"path":"b.txt","content":"all"}"#);
         assert_eq!(written, [FileEdit { path: "b.txt".into(), old: String::new(), new: "all".into() }]);
-        assert_eq!(PiAdapter::new(&SIGNED_OUT).edits("bash", r#"{"command":"ls"}"#), []);
+        assert_eq!(PiAdapter::new(&SIGNED_OUT, || None).edits("bash", r#"{"command":"ls"}"#), []);
     }
 
     #[cfg(unix)]
@@ -902,11 +1016,11 @@ mod tests {
             .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut agent = DetectedAgent { kind: AgentKind::Hub, path: program.clone(), version: None };
-        assert_eq!(PiAdapter::new(&SIGNED_OUT).check(&agent), Readiness::Ready);
+        assert_eq!(PiAdapter::new(&SIGNED_OUT, || None).check(&agent), Readiness::Ready);
         std::fs::write(&program, "#!/bin/sh\necho '[]'\n").unwrap();
         let signed_out = Readiness::SignedOut { command: "agent-hub sign-in chatgpt".into() };
-        assert_eq!(PiAdapter::new(&SIGNED_OUT).check(&agent), signed_out);
+        assert_eq!(PiAdapter::new(&SIGNED_OUT, || None).check(&agent), signed_out);
         agent.path = dir.path().join("gone");
-        assert!(matches!(PiAdapter::new(&SIGNED_OUT).check(&agent), Readiness::Unknown(_)));
+        assert!(matches!(PiAdapter::new(&SIGNED_OUT, || None).check(&agent), Readiness::Unknown(_)));
     }
 }

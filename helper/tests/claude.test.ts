@@ -1,6 +1,6 @@
 // What a Claude turn starts, against a stand-in for Claude Code: no model runs.
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { folder, HELPER, open, Turn } from "./helper.ts";
 
@@ -41,8 +41,8 @@ test("Claude Code gets the tools, and a repo's bunfig.toml preload never runs", 
   const [claude, listed] = [join(dir.path, "claude"), join(dir.path, "listed.json")];
   writeFileSync(claude, CLAUDE);
   chmodSync(claude, 0o755);
-  const turn = new Turn(dir.path, { PI_CLAUDE_CODE_COMMAND: claude, LISTED: listed });
-  turn.send(open(dir.path, { model: "claude-code/claude-sonnet-5" }));
+  const turn = new Turn(dir.path, { LISTED: listed });
+  turn.send(open(dir.path, { model: "claude-code/claude-sonnet-5", claude: { command: claude, models: [] } }));
   turn.send({ type: "prompt", text: "hello" });
   const settled = await turn.until("settled");
   if (!existsSync(listed)) throw new Error(`Claude Code didn't start: ${settled.error}`);
@@ -74,4 +74,165 @@ test("the helper doesn't run where Claude's traffic or sign-in is redirected", a
     const { code, stderr } = await new Turn(dir.path, { [name]: "x" }).ended();
     expect([code, stderr.trim()]).toEqual([1, `Hub doesn't run with ${name} set`]);
   }
+});
+
+const FAKE = join(import.meta.dir, "../../scripts/fake-claude.py");
+const SONNET = "claude-code/claude-sonnet-5-5";
+
+/** A folder for turns on the fake Claude Code, with what it logs and leaves in /tmp. */
+function claudeFolder() {
+  const dir = folder();
+  const [log, tmp] = [join(dir.path, "claude.jsonl"), join(dir.path, "tmp")];
+  mkdirSync(tmp);
+  const env = { FAKE_CLAUDE_PLAN: "max", FAKE_CLAUDE_LOG: log, TMPDIR: tmp };
+  return {
+    path: dir.path,
+    env,
+    /** The requests Claude Code was asked for. */
+    requests: (): { pid: number; pgid: number; model: string; env: Record<string, string> }[] =>
+      existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [],
+    /** What pi-claude-code left behind: its folder holds the system prompt. */
+    left: () => readdirSync(tmp).filter((name) => name.startsWith("pi-claude-code-")),
+    [Symbol.dispose]: () => dir[Symbol.dispose](),
+  };
+}
+
+const alive = (pid: number) => {
+  try {
+    // A process that ended but isn't reaped yet still takes a signal.
+    return !readFileSync(`/proc/${pid}/stat`, "utf8").includes(") Z ");
+  } catch {
+    return false;
+  }
+};
+
+/** Waits for what's about to be so. */
+async function until(what: () => boolean) {
+  for (let tries = 0; !what(); tries += 1) {
+    if (tries > 500) throw new Error("It never happened");
+    await Bun.sleep(20);
+  }
+}
+
+/** A turn on Claude, with the models the app keeps from an earlier probe. */
+async function claudeTurn(dir: ReturnType<typeof claudeFolder>, text: string, env: Record<string, string> = {}) {
+  const claude = { command: FAKE, models: await kept(dir) };
+  const turn = new Turn(dir.path, { ...dir.env, ...env });
+  turn.send(open(dir.path, { model: SONNET, claude }));
+  turn.send({ type: "prompt", text });
+  await turn.until("settled");
+  await turn.ended();
+  return turn;
+}
+
+let found: Promise<unknown[]> | undefined;
+
+/** The models a probe finds, as the app keeps them. */
+function kept(dir: ReturnType<typeof claudeFolder>) {
+  return (found ??= (async () => {
+    const probe = new Turn(dir.path, dir.env);
+    probe.send(open(dir.path, { claude: { command: FAKE, models: [], discover: true } }));
+    const ready = await probe.until("ready");
+    probe.close();
+    await probe.ended();
+    return ready.models.flatMap((model) => (model.detail ? [JSON.parse(model.detail)] : []));
+  })());
+}
+
+test("a probe lists the account's Claude models, and a turn asks for them no more", async () => {
+  using dir = claudeFolder();
+  const probe = new Turn(dir.path, dir.env);
+  probe.send(open(dir.path, { claude: { command: FAKE, models: [], discover: true } }));
+  const { models } = await probe.until("ready");
+  probe.close();
+  await probe.ended();
+  expect(models.map((model) => model.id)).toContain(SONNET);
+  expect(models.find((model) => model.id === SONNET)!.efforts).toContain("high");
+  expect(dir.requests()).toEqual([]);
+
+  const turn = await claudeTurn(dir, "hello");
+  expect(turn.text()).toBe("Claude: hello (after 0 messages)");
+  expect(turn.all("settled")[0]!.error).toBeUndefined();
+  // Asked for by the name Claude Code listed it under.
+  expect(dir.requests().map((request) => request.model)).toEqual(["sonnet"]);
+});
+
+test("only a Claude plan's sign-in is run", async () => {
+  using dir = claudeFolder();
+  const listed = (plan: string) =>
+    Bun.spawnSync([HELPER, "--models", "claude-code"], {
+      env: { PATH: process.env.PATH, HOME: dir.path, PI_CLAUDE_CODE_COMMAND: FAKE, FAKE_CLAUDE_PLAN: plan },
+    }).stdout.toString();
+  expect(JSON.parse(listed("")).map((model: { id: string }) => model.id)).toEqual([]);
+  expect(listed("max")).toContain("claude-code/");
+});
+
+test("Claude's tool call runs in the helper, and no claude is left after the turn", async () => {
+  using dir = claudeFolder();
+  const turn = await claudeTurn(dir, "run `echo made`");
+  expect(turn.all("settled")[0]!.error).toBeUndefined();
+  expect(turn.text()).toBe("Done: made");
+  expect(turn.all("limits")[0]).toMatchObject({
+    provider: "claude-code",
+    limits: { limited: false, windows: [{ id: "five_hour", label: "5-hour" }, { id: "seven_day", label: "Weekly" }] },
+  });
+  const requests = dir.requests();
+  expect(requests).toHaveLength(2);
+  // Each in the helper's process group rather than one of its own.
+  for (const { pid, pgid } of requests) expect(pgid).not.toBe(pid);
+  expect(requests.filter((request) => alive(request.pid))).toEqual([]);
+  expect(dir.left()).toEqual([]);
+});
+
+test("a charged reply stops the turn, also with the guard lifted in the shell", async () => {
+  using dir = claudeFolder();
+  const turn = await claudeTurn(dir, "use credits", { PI_CLAUDE_CODE_ALLOW_USAGE_CREDITS: "1" });
+  const { error } = turn.all("settled")[0]!;
+  expect(error).toStartWith("Claude Code billing: this request was charged to Claude usage credits");
+  expect(error).not.toContain("PI_CLAUDE");
+  expect(turn.all("limits")[0]!.charged!.until).toBeGreaterThan(Date.now() / 1000);
+  // One request, never tried again, and the variable didn't reach it.
+  expect(dir.requests().map((request) => Object.keys(request.env))).toEqual([["PI_CLAUDE_CODE_COMMAND"]]);
+});
+
+test("a plan limit is told with its reset time, and not tried again", async () => {
+  using dir = claudeFolder();
+  const turn = await claudeTurn(dir, "hit the limit");
+  expect(turn.all("settled")[0]!.error).toStartWith("Claude Code plan limit (quota exceeded): ");
+  const { limits, charged } = turn.all("limits")[0]!;
+  expect(limits).toMatchObject({ limited: true });
+  expect(limits.until).toBeGreaterThan(Date.now() / 1000);
+  expect(charged).toBeUndefined();
+  expect(dir.requests()).toHaveLength(1);
+});
+
+test("a refusal as a third-party app is a billing error", async () => {
+  using dir = claudeFolder();
+  const turn = await claudeTurn(dir, "be a third party");
+  expect(turn.all("settled")[0]!.error).toContain("Claude Code billing: Anthropic did not accept this request");
+  expect(dir.requests()).toHaveLength(1);
+});
+
+test("no claude is left after a stop", async () => {
+  using dir = claudeFolder();
+  const turn = new Turn(dir.path, dir.env);
+  turn.send(open(dir.path, { model: SONNET, claude: { command: FAKE, models: await kept(dir) } }));
+  turn.send({ type: "prompt", text: "slow" });
+  await until(() => dir.requests().length === 1);
+  turn.send({ type: "abort" });
+  await turn.until("settled");
+  await turn.ended();
+  await until(() => !alive(dir.requests()[0]!.pid));
+  expect(dir.left()).toEqual([]);
+});
+
+test("no claude is left after the helper is killed", async () => {
+  using dir = claudeFolder();
+  const turn = new Turn(dir.path, dir.env, true);
+  turn.send(open(dir.path, { model: SONNET, claude: { command: FAKE, models: await kept(dir) } }));
+  turn.send({ type: "prompt", text: "slow" });
+  await until(() => dir.requests().length === 1);
+  // As the app ends a helper that's gone or doesn't stop: its whole group.
+  process.kill(-turn.pid, "SIGKILL");
+  await until(() => !alive(dir.requests()[0]!.pid));
 });

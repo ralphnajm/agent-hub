@@ -33,8 +33,11 @@ if (mode === "--inert-mcp") {
     process.exit(1);
   }
   const { models, run } = await import("./turn.ts");
-  // `--models openai-codex`: with the ChatGPT plan's, when there's a sign-in.
-  if (mode === "--models") console.log(JSON.stringify(await models(process.argv[3] === "openai-codex")));
+  // `--models openai-codex claude-code`: with the plans' own, of those signed in.
+  if (mode === "--models") {
+    const plans = process.argv.slice(3);
+    console.log(JSON.stringify(await models(plans.includes("openai-codex"), plans.includes("claude-code"))));
+  }
   else await run();
   // Whatever pi still waits for, the turn is over.
   process.exit(0);

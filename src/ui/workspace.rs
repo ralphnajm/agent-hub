@@ -474,7 +474,7 @@ impl WorkspaceView {
         let history = super::conversation_history::History::new(&sidebar.history_query, window, cx);
         let review_history_query = sidebar.review_history_query.clone();
         // The agents' usage, from disk at once, then read again in the background.
-        UsageBook::init(enabled_agents.clone(), cx);
+        UsageBook::init(agents::for_usage(&enabled_agents, &detected), cx);
         // Signing in to ChatGPT, or the sign-in running out, changes what Hub offers and reads.
         let sign_in = crate::chatgpt::changes(cx);
         cx.observe(&sign_in, |this: &mut Self, _, cx| {
@@ -1777,7 +1777,7 @@ impl WorkspaceView {
     /// Hands the enabled agents to what holds its own copy of them.
     fn share_agents(&self, cx: &mut Context<Self>) {
         if let Some(book) = UsageBook::global(cx) {
-            let agents = self.agents.clone();
+            let agents = agents::for_usage(&self.agents, &self.detected);
             book.update(cx, |book, cx| book.set_agents(agents, cx));
         }
         // Threads not started yet offer only these.

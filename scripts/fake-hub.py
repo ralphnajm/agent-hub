@@ -9,6 +9,9 @@ as `helper/src/protocol.ts` has it. A word in the message picks the turn:
 - `lost`, first in the message: ends before the message is in the conversation
 - `fail`: settles with an error
 - `hit the limit`, first in the message: the ChatGPT plan refuses it until an hour from now
+- `charged`, first in the message: Claude answers, but charges usage credits, until an hour from now
+- `refused`, first in the message: Claude's plan refuses it until an hour from now
+- `on go`, first in the message: says nothing until a file `go` is in its folder, then does what the rest says
 - `expired`, first in the message: asks for a new token, and replies with what it got
 - `call <name> <JSON arguments>`: calls that tool of the app's, and replies with what it answers
 - anything else: replies `OK: <message>`
@@ -75,11 +78,26 @@ def turn():
     add_message("user", text)
     # A handoff quotes the conversation: a word in that picks nothing.
     picks = "" if text.startswith("Agent Hub: you're continuing") else text
+    if picks.startswith("on go "):
+        picks = picks.removeprefix("on go ")
+        while not os.path.exists(os.path.join(opened["cwd"], "go")):
+            time.sleep(0.02)
     if picks.startswith("hit the limit"):
         until = int(time.time()) + 3600
         window = {"id": "primary", "usedPercent": 100, "minutes": 300, "resetsAt": until}
         say({"type": "limits", "limits": {"plan": "plus", "windows": [window], "limited": True, "until": until}})
         say({"type": "settled", "error": "You have hit your ChatGPT usage limit (plus plan)."})
+    elif picks.startswith("charged"):
+        until = int(time.time()) + 3600
+        say({"type": "limits", "provider": "claude-code", "limits": {"windows": [], "limited": False},
+             "charged": {"until": until}})
+        say({"type": "settled", "error": "Claude Code billing: a request was charged to Claude usage credits."})
+    elif picks.startswith("refused"):
+        until = int(time.time()) + 3600
+        window = {"id": "five_hour", "label": "5-hour", "usedPercent": 100, "resetsAt": until}
+        say({"type": "limits", "provider": "claude-code",
+             "limits": {"windows": [window], "limited": True, "until": until}})
+        say({"type": "settled", "error": "Claude Code plan limit (quota exceeded)."})
     elif picks.startswith("expired"):
         say({"type": "token_needed", "provider": "openai-codex", "refused": 1})
         answer = hear()

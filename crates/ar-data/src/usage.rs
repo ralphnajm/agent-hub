@@ -33,11 +33,17 @@ pub struct AgentUsage {
     pub unsupported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_attempt: Option<ResetAttempt>,
+    /// Until when (Unix seconds) Agent Hub's own agent starts no turn on this
+    /// plan, having had a request charged to usage credits. Kept apart from
+    /// the status: a read saying there's room doesn't lift it, and the agent's
+    /// own threads aren't held by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_until: Option<i64>,
 }
 
 impl AgentUsage {
     pub fn new(agent: AgentKind) -> Self {
-        Self { status: UsageStatus::new(agent), error: None, unsupported: false, reset_attempt: None }
+        Self { status: UsageStatus::new(agent), error: None, unsupported: false, reset_attempt: None, held_until: None }
     }
 }
 
@@ -90,6 +96,11 @@ pub enum UsageAction {
     Refresh {
         agent: AgentKind,
     },
+    /// Holds Agent Hub's own agent off `agent`'s plan until `until` ([`AgentUsage::held_until`]).
+    Hold {
+        agent: AgentKind,
+        until: i64,
+    },
     ApplyReset {
         agent: AgentKind,
         request: ResetRequest,
@@ -124,6 +135,7 @@ impl Action for UsageAction {
             Self::Unsupported { .. } => "usage.unsupported",
             Self::Import(_) => "usage.import",
             Self::Refresh { .. } => "usage.refresh",
+            Self::Hold { .. } => "usage.hold",
             Self::ApplyReset { .. } => "usage.apply_reset",
             Self::ResetFinished { .. } => "usage.reset_finished",
         }
@@ -139,6 +151,11 @@ impl Action for UsageAction {
                 usage.status.apply(update.clone(), tx.now());
                 usage.error = None;
                 usage.unsupported = false;
+                tx.put(&usage);
+            }
+            Self::Hold { agent, until } => {
+                let mut usage = current(tx, *agent);
+                usage.held_until = usage.held_until.max(Some(*until));
                 tx.put(&usage);
             }
             Self::ReadFailed { agent, error } => {

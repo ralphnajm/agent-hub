@@ -45,6 +45,7 @@ use crate::ui::{
     StopTurn, ToggleSidebar, ToggleTerminal, VoiceInput,
 };
 use crate::ui::{places, sidebar};
+use crate::update::{self, InstalledVersion};
 use crate::usage::UsageBook;
 use ar_agents::policy::ToolPolicy;
 use ar_agents::{AgentKind, Capabilities, DetectedAgent, ModelOption, Readiness};
@@ -140,11 +141,13 @@ impl Catalog {
 const MERGE_ANSWER_WAIT: Duration = Duration::from_secs(8);
 
 pub struct WorkspaceView {
+    /// The agents' installed versions, followed to detect them again.
+    _installed: Entity<Live<Vec<InstalledVersion>>>,
     /// The agents the user enabled.
     pub(super) agents: Vec<DetectedAgent>,
     /// Every agent installed, enabled or not.
     pub(super) detected: Vec<DetectedAgent>,
-    /// Counts the times the agents' commands changed, so only the last finds them.
+    /// Counts the times the agents were to be detected again, so only the last finds them.
     detecting: u64,
     pub(super) workspace: Workspace,
     pub(super) store: ThreadStore,
@@ -369,6 +372,14 @@ impl WorkspaceView {
         let automations = Live::new(ar_store::automations::KINDS, ar_store::automations::all, cx);
         let people = follow_people(cx);
         cx.observe(&automations, |this: &mut Self, _, cx| this.bots_changed(cx)).detach();
+        // An agent updated while the app is open, by it or by hand.
+        let installed = Live::new(&[InstalledVersion::KIND], data::all::<InstalledVersion>, cx);
+        cx.observe(&installed, |this: &mut Self, installed, cx| {
+            if update::outdated(installed.read(cx).get(), &this.detected) {
+                this.detect_agents(Duration::ZERO, cx);
+            }
+        })
+        .detach();
         let automation_runs = Live::new(
             ar_store::automations::KINDS,
             |read| ar_store::automations::recent_runs(read, crate::ui::upcoming::RECENT_RUNS),
@@ -531,6 +542,7 @@ impl WorkspaceView {
             app_settings: None,
             app_settings_events: None,
             _people: people,
+            _installed: installed,
             operator: None,
             board: Board::new(),
             linear_connection,
@@ -1668,12 +1680,18 @@ impl WorkspaceView {
         if !(id.starts_with("agent_defaults.") && id.rsplit('.').next() == Some("path")) {
             return;
         }
-        // Another command for an agent: new threads use it, and its models are asked again,
-        // once the path stops changing (it changes as it's typed).
+        // Another command for an agent, once the path stops changing (it changes as it's typed).
+        self.detect_agents(Duration::from_millis(600), cx);
+    }
+
+    /// Detects the agents again after `delay`, and asks those that changed
+    /// (another command or version) what they offer. New threads, and those
+    /// not started, use them.
+    fn detect_agents(&mut self, delay: Duration, cx: &mut Context<Self>) {
         self.detecting += 1;
         let generation = self.detecting;
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(600)).await;
+            cx.background_executor().timer(delay).await;
             if this.update(cx, |this, _| this.detecting != generation).unwrap_or(true) {
                 return;
             }
@@ -1686,17 +1704,36 @@ impl WorkspaceView {
                 if this.detecting != generation {
                     return;
                 }
-                this.agents = enabled(&detected, &app_settings::store().settings());
-                this.detected = detected;
+                let before = std::mem::replace(&mut this.detected, detected);
+                this.agents = enabled(&this.detected, &app_settings::store().settings());
                 if let Some(page) = &this.app_settings {
                     let detected = this.detected.clone();
                     page.update(cx, |page, cx| page.set_agents(detected, cx));
                 }
-                this.ask_models(cx);
+                // Before they're asked, so their connectors answer as they are now.
+                this.share_agents(cx);
+                for agent in this.agents.clone() {
+                    if !before.contains(&agent) {
+                        this.ask_models_of(&agent, cx);
+                    }
+                }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Hands the enabled agents to what holds its own copy of them.
+    fn share_agents(&self, cx: &mut Context<Self>) {
+        if let Some(book) = UsageBook::global(cx) {
+            let agents = self.agents.clone();
+            book.update(cx, |book, cx| book.set_agents(agents, cx));
+        }
+        // Threads not started yet offer only these.
+        for runner in self.runners.values() {
+            let agents = self.agents.clone();
+            runner.update(cx, |runner, cx| runner.set_agents_if_new(agents, cx));
+        }
     }
 
     pub(super) fn enabled_agents(&self) -> &[DetectedAgent] {
@@ -1718,15 +1755,7 @@ impl WorkspaceView {
             .cloned()
             .collect();
         self.agents = enabled_now;
-        if let Some(book) = UsageBook::global(cx) {
-            let agents = self.agents.clone();
-            book.update(cx, |book, cx| book.set_agents(agents, cx));
-        }
-        // Threads not started yet offer only the agents on.
-        for runner in self.runners.values() {
-            let agents = self.agents.clone();
-            runner.update(cx, |runner, cx| runner.set_agents_if_new(agents, cx));
-        }
+        self.share_agents(cx);
         for agent in added {
             self.ask_models_of(&agent, cx);
         }

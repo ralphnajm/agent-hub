@@ -8,12 +8,13 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use ar_agents::usage::{ResetRequest, UsageStatus};
 use ar_agents::{
-    Adapter, Capabilities, DetectedAgent, Event, ModelOption, Readiness, SlashCommand, StartOptions, Subagent,
+    Adapter, AgentKind, Capabilities, DetectedAgent, Event, ModelOption, Readiness, SlashCommand, StartOptions,
+    Subagent,
 };
 use ar_data::catalog::{self, Asked, CatalogAction, CatalogRequest};
 use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, SyncError, Trigger};
@@ -42,9 +43,14 @@ const AFTER_RESET: i64 = 15;
 /// How long a session asked what the agent offers has to say it.
 const PROBE: Duration = Duration::from_secs(30);
 
+/// An agent as last detected, shared with its connector: it can be updated
+/// while the connector runs.
+pub type SharedAgent = Arc<Mutex<DetectedAgent>>;
+
 /// One agent's CLI, pulled from by the sync engine.
 pub struct AgentConnector {
-    agent: DetectedAgent,
+    kind: AgentKind,
+    agent: SharedAgent,
     adapter: &'static dyn Adapter,
     name: String,
     /// When its usage was last read (Unix seconds, as the read started), and
@@ -55,16 +61,21 @@ pub struct AgentConnector {
 
 impl AgentConnector {
     /// The connectors of `agents`, those the app can drive.
-    pub fn all(agents: Vec<DetectedAgent>) -> Vec<Box<dyn Connector>> {
+    pub fn all(agents: Vec<SharedAgent>) -> Vec<Box<dyn Connector>> {
         agents
             .into_iter()
             .filter_map(|agent| {
-                let adapter = agents::adapter(agent.kind)?;
-                let name = usage_key(agent.kind);
-                Some(Box::new(Self { agent, adapter, name, last_read: Cell::new(None), last_refresh: Cell::new(0) })
-                    as Box<dyn Connector>)
+                let kind = agent.lock().unwrap_or_else(PoisonError::into_inner).kind;
+                let adapter = agents::adapter(kind)?;
+                let name = usage_key(kind);
+                let (last_read, last_refresh) = (Cell::new(None), Cell::new(0));
+                Some(Box::new(Self { kind, agent, adapter, name, last_read, last_refresh }) as Box<dyn Connector>)
             })
             .collect()
+    }
+
+    fn agent(&self) -> DetectedAgent {
+        self.agent.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     fn refresh_generation(&self, ctx: &Context<'_>) -> u64 {
@@ -82,9 +93,9 @@ impl AgentConnector {
     }
 
     fn read_usage(&self) -> UsageAction {
-        let agent = self.agent.kind;
+        let agent = self.kind;
         self.last_read.set(Some((now(), false)));
-        let read = self.adapter.usage(&self.agent);
+        let read = self.adapter.usage(&self.agent());
         let quiet = matches!(&read, Ok(None)) || matches!(&read, Ok(Some(update)) if update.windows.is_empty());
         if let Some((at, _)) = self.last_read.get() {
             self.last_read.set(Some((at, quiet)));
@@ -109,12 +120,12 @@ impl AgentConnector {
         {
             return Ok(Outcome::Done);
         }
-        let result = self.adapter.apply_limit_reset(&self.agent, &request).map_err(|err| format!("{err:#}"));
+        let result = self.adapter.apply_limit_reset(&self.agent(), &request).map_err(|err| format!("{err:#}"));
         // The same connector serializes reads and redemption. The refreshed
         // usage also wakes threads waiting for the limit to go away.
         ctx.apply(&self.read_usage())?;
         ctx.apply(&UsageAction::ResetFinished {
-            agent: self.agent.kind,
+            agent: self.kind,
             idempotency_key: request.idempotency_key,
             result: result.clone(),
         })?;
@@ -123,7 +134,8 @@ impl AgentConnector {
 
     /// Answers `requests`, asked by `started`.
     fn answer(&self, requests: Vec<CatalogRequest>, started: i64, ctx: &Context<'_>) -> Vec<Box<dyn Action>> {
-        let (agent, version) = (self.agent.kind, self.agent.version.clone().unwrap_or_default());
+        let detected = self.agent();
+        let (agent, version) = (self.kind, detected.version.clone().unwrap_or_default());
         let home = std::env::home_dir().unwrap_or_default();
         let mut readiness: Option<Readiness> = None;
         let mut actions: Vec<Box<dyn Action>> = Vec::new();
@@ -140,7 +152,7 @@ impl AgentConnector {
                 Asked::Offer => {
                     // Whether it can be used, once a pull: a supported version, signed in.
                     let ready = readiness.get_or_insert_with(|| {
-                        let checked = self.adapter.check(&self.agent);
+                        let checked = self.adapter.check(&detected);
                         actions.push(Box::new(CatalogAction::Checked {
                             agent,
                             version: version.clone(),
@@ -180,10 +192,10 @@ impl AgentConnector {
         // Without the user's MCP servers, whose status is the app's own to find (`crate::mcp_probe`).
         let mut options = StartOptions::default();
         crate::mcp::for_probe(&mut options);
-        let session = match self.adapter.launch(&self.agent, repo, &options) {
+        let session = match self.adapter.launch(&self.agent(), repo, &options) {
             Ok(session) => session,
             Err(err) => {
-                tracing::warn!("Couldn't ask {} what it offers: {err:#}", self.agent.kind.name());
+                tracing::warn!("Couldn't ask {} what it offers: {err:#}", self.kind.name());
                 return probe;
             }
         };
@@ -245,7 +257,7 @@ impl Connector for AgentConnector {
             self.last_refresh.set(refresh);
             actions.push(Box::new(self.read_usage()));
         }
-        let requests = ctx.read(|read| catalog::requests(read, self.agent.kind))?;
+        let requests = ctx.read(|read| catalog::requests(read, self.kind))?;
         actions.extend(self.answer(requests, started, ctx));
         Ok(actions)
     }
@@ -261,7 +273,7 @@ impl Connector for AgentConnector {
         if effect.kind == APPLY_RESET {
             return self.apply_reset(effect, ctx);
         }
-        Ok(Outcome::Rejected { message: format!("{} doesn't do {}", self.agent.kind.name(), effect.kind) })
+        Ok(Outcome::Rejected { message: format!("{} doesn't do {}", self.kind.name(), effect.kind) })
     }
 }
 

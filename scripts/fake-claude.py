@@ -164,6 +164,11 @@ def answers():
         for line in load(name):
             if line.get("type") == "control_response":
                 found[line["response"]["request_id"]] = line["response"]
+    # A newer CLI offers a model more.
+    newer = os.environ.get("AR_FAKE_CLAUDE_NEW_MODEL")
+    if newer:
+        models = found["initialize"]["response"]["models"]
+        models.append({**models[1], "value": "newer", "resolvedModel": "claude-newer", "displayName": newer})
     return found
 
 

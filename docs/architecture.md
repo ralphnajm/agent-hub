@@ -146,6 +146,12 @@ registry's `latest` version. The connector writes offers as `software_update` en
 existing Hub store. A failed network check keeps the last offer for the same channel if the installed
 version still needs it. The status bar and Updates dialog observe the local offers.
 
+A check and an update also write each agent's installed version (`installed_version`). The workspace
+follows it, and when it differs from the version it detected it detects the agents again, as after a
+path setting changes, hands them to the running connectors and the threads not started yet, and asks
+those that changed what they offer. So an update shows without a restart, one made by hand within
+the hour.
+
 An Update click rechecks the installation before running its local updater. Native Claude Code
 runs `claude update`, and npm Codex uses the Node and npm beside its launcher. Agent sessions are
 left running.

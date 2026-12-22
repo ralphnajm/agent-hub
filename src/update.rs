@@ -8,7 +8,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
-use ar_agents::{AgentKind, supervisor};
+use ar_agents::{AgentKind, DetectedAgent, supervisor};
 use ar_data::settings::{self, Channel, Settings};
 use ar_data::sync::{Backoff, Connector, ConnectorStatus, Context, Outcome, Schedule, SyncError};
 use ar_data::{Action, Actor, Effect, Entity, Error, Hub, Reader, Refused, Tx};
@@ -124,6 +124,61 @@ impl Entity for Update {
     }
 }
 
+/// The version of Claude Code or Codex last read on this machine, by a check
+/// or an update. The workspace follows it, to notice one updated while the app
+/// is open.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct InstalledVersion {
+    pub product: Product,
+    pub version: Version,
+}
+
+impl Entity for InstalledVersion {
+    const KIND: &str = "installed_version";
+
+    fn id(&self) -> String {
+        self.product.key().to_owned()
+    }
+}
+
+/// Whether the machine has a version of an agent other than the one `detected`.
+pub fn outdated(installed: &[InstalledVersion], detected: &[DetectedAgent]) -> bool {
+    installed.iter().any(|installed| {
+        let agent = detected.iter().find(|agent| Some(agent.kind) == installed.product.agent());
+        agent.and_then(|agent| version_in(agent.version.as_deref()?)).as_ref() != Some(&installed.version)
+    })
+}
+
+/// The version in what a CLI's `--version` prints.
+fn version_in(output: &str) -> Option<Version> {
+    output.split_whitespace().find_map(|part| Version::parse(part.trim_start_matches('v')).ok())
+}
+
+/// The agents' installed versions as read; one not installed has none.
+struct RecordInstalled(Vec<(Product, Option<Version>)>);
+
+impl Action for RecordInstalled {
+    fn name(&self) -> &'static str {
+        "updates.installed"
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        for (product, version) in self.0.iter().filter(|(product, _)| product.agent().is_some()) {
+            let previous =
+                tx.read().get::<InstalledVersion>(product.key()).map_err(|err| Refused::Invalid(err.to_string()))?;
+            let installed = version.clone().map(|version| InstalledVersion { product: *product, version });
+            if previous != installed {
+                if let Some(installed) = &installed {
+                    tx.put(installed);
+                } else {
+                    tx.delete::<InstalledVersion>(product.key());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A locally cached offer for the current channel and running build.
 pub fn available(read: &Reader<'_>) -> Result<Vec<Update>, Error> {
     let settings = settings::read(read)?;
@@ -194,6 +249,7 @@ impl Connector for UpdatesConnector {
         let Ok(_lock) = UPDATING.try_lock() else { return Ok(Vec::new()) };
         let settings = ctx.read(settings::read)?;
         let mut checked = Vec::new();
+        let mut versions = Vec::new();
         let mut failure = None;
         for product in Product::ALL {
             if ctx.is_stopping() {
@@ -202,6 +258,7 @@ impl Connector for UpdatesConnector {
             let previous = ctx.read(|read| read.get::<Update>(product.key()))?;
             match Installation::find(product, &settings, || ctx.is_stopping()) {
                 Ok(Some(installed)) => {
+                    versions.push((product, Some(installed.version.clone())));
                     let result = installed.feed.latest();
                     let release = match result {
                         Ok(release) => release,
@@ -214,12 +271,16 @@ impl Connector for UpdatesConnector {
                     };
                     checked.push((product, release.and_then(|release| installed.offer(release))));
                 }
-                Ok(None) => checked.push((product, None)),
+                Ok(None) => {
+                    versions.push((product, None));
+                    checked.push((product, None));
+                }
                 Err(err) => failure = Some(format!("Could not read {}'s installed version: {err:#}", product.name())),
             }
         }
         let offers: Vec<Update> = checked.iter().filter_map(|(_, offer)| offer.clone()).collect();
         ctx.apply(&Record(checked))?;
+        ctx.apply(&RecordInstalled(versions))?;
         let background = background_offers(&settings, offers);
         if !background.is_empty() {
             let hub = self.hub.clone();
@@ -348,10 +409,8 @@ impl Installation {
                 with_node_path(&mut command, bin)?;
             }
             let output = checked_output(supervisor::run_command(&mut command, PROBE_TIMEOUT, stopping)?)?;
-            let version = String::from_utf8_lossy(&output.stdout)
-                .split_whitespace()
-                .find_map(|part| Version::parse(part.trim_start_matches('v')).ok())
-                .context("The CLI did not report a version")?;
+            let version =
+                version_in(&String::from_utf8_lossy(&output.stdout)).context("The CLI did not report a version")?;
             Ok(Some(Self { product, version, feed, method }))
         } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             let method = if app_image() { Method::AppImage } else { Method::Manual };
@@ -487,6 +546,7 @@ fn install_with(offer: &Update, hub: &Hub, backend: &dyn Backend) -> Result<Inst
     ensure!(current.feed == offer.feed, "The release channel changed");
     if !offer.latest.cmp_precedence(&current.version).is_gt() {
         hub.apply(&Actor::Operator, &Record(vec![(offer.product, None)]))?;
+        hub.apply(&Actor::Operator, &RecordInstalled(vec![(offer.product, Some(current.version))]))?;
         return Ok(Installed::AlreadyCurrent);
     }
     backend.update(&current.method, offer)?;
@@ -496,6 +556,7 @@ fn install_with(offer: &Update, hub: &Hub, backend: &dyn Backend) -> Result<Inst
     let installed = backend.find(offer.product, &settings)?.context("The installation is gone")?;
     let remaining = installed.offer(Release { version: offer.latest.clone(), asset: offer.asset.clone() });
     hub.apply(&Actor::Operator, &Record(vec![(offer.product, remaining)]))?;
+    hub.apply(&Actor::Operator, &RecordInstalled(vec![(offer.product, Some(installed.version.clone()))]))?;
     ensure!(installed.version.cmp_precedence(&current.version).is_gt(), "The installed version did not change");
     Ok(Installed::Updated)
 }
@@ -695,6 +756,27 @@ mod tests {
         assert_eq!(finished.len(), 1);
         assert_eq!((finished[0].product, finished[0].latest.to_string()), (Product::Claude, "2.1.90".into()));
         assert!(matches!(finished[0].result, Ok(Installed::Updated)));
+    }
+
+    #[test]
+    fn a_new_installed_version_has_the_agent_detected_again() {
+        let detected = |version: &str| DetectedAgent {
+            kind: AgentKind::Claude,
+            path: "claude".into(),
+            version: Some(format!("{version} (Claude Code)")),
+        };
+        let hub = Hub::in_memory().unwrap();
+        let installed = |hub: &Hub| hub.read(all::<InstalledVersion>).unwrap();
+        // Updated by the app.
+        install_with(&offer(Product::Claude, true), &hub, &Fake::new("2.1.88", false)).unwrap();
+        assert!(outdated(&installed(&hub), &[detected("2.1.88")]));
+        assert!(!outdated(&installed(&hub), &[detected("2.1.90")]));
+        // Updated by hand, and found current.
+        let by_hand = Fake::new("2.1.91", false);
+        assert_eq!(install_with(&offer(Product::Claude, true), &hub, &by_hand).unwrap(), Installed::AlreadyCurrent);
+        assert!(outdated(&installed(&hub), &[detected("2.1.90")]));
+        // Installed since the agents were detected.
+        assert!(outdated(&installed(&hub), &[]));
     }
 
     #[test]

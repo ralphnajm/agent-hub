@@ -30,7 +30,11 @@ case ${1:-} in
         cp "$0" "$HOME/.local/share/claude/versions/2.1.90"
         ln -sfn ../share/claude/versions/2.1.90 "$HOME/.local/bin/claude"
         ;;
-    *) exec "$(cat "$state/claude-fixture")" "$@" ;;
+    *)
+        # The version installed by the update has a model more.
+        [ "$(basename "$(readlink -f "$0")")" = 2.1.88 ] || export AR_FAKE_CLAUDE_NEW_MODEL=Nova
+        exec "$(cat "$state/claude-fixture")" "$@"
+        ;;
 esac
 CLAUDE
 

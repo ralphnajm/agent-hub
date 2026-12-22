@@ -3,13 +3,14 @@
 //! threads paused by a limit), and kept up to date by each turn's updates and
 //! by the agents' connectors on the sync engine ([`crate::connectors`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::{Arc, PoisonError};
 
 use gpui::{App, AppContext as _, Context, Entity, Global};
 
 use crate::clock::now;
-use crate::connectors::AgentConnector;
+use crate::connectors::{AgentConnector, SharedAgent};
 use crate::data::{self, Live};
 use ar_agents::usage::{UsageStatus, UsageUpdate};
 use ar_agents::{AgentKind, DetectedAgent, Readiness};
@@ -26,6 +27,8 @@ pub struct UsageBook {
     /// The usage as the data layer has it, copied from its live query as it changes.
     usage: Vec<AgentUsage>,
     agents: Vec<DetectedAgent>,
+    /// The agents as their connectors see them.
+    shared: BTreeMap<AgentKind, SharedAgent>,
     /// The live query the copy comes from, kept running.
     _usage: Entity<Live<Vec<AgentUsage>>>,
     /// Made-up usage for screenshots, which reads don't change.
@@ -68,6 +71,7 @@ impl UsageBook {
             Self {
                 usage: usage.read(cx).get().clone(),
                 agents: Vec::new(),
+                shared: BTreeMap::new(),
                 _usage: usage.clone(),
                 frozen: false,
                 engine_started: false,
@@ -133,11 +137,19 @@ impl UsageBook {
     /// engine runs their connectors, which read their usage at once.
     pub fn set_agents(&mut self, agents: Vec<DetectedAgent>, cx: &mut Context<Self>) {
         let kinds = |agents: &[DetectedAgent]| agents.iter().map(|agent| agent.kind).collect::<Vec<_>>();
+        // A running connector sees at once what changed, such as its CLI's version.
+        let shared: Vec<SharedAgent> = agents
+            .iter()
+            .map(|agent| {
+                let shared = self.shared.entry(agent.kind).or_insert_with(|| Arc::new(agent.clone().into()));
+                shared.lock().unwrap_or_else(PoisonError::into_inner).clone_from(agent);
+                shared.clone()
+            })
+            .collect();
         // The engine runs from the start, with no agents too: the app's own connectors (git) are on it.
         if kinds(&agents) != kinds(&self.agents) || !self.engine_started {
             self.engine_started = true;
-            let connectors = agents.clone();
-            data::run_connectors(move || AgentConnector::all(connectors), cx);
+            data::run_connectors(move || AgentConnector::all(shared), cx);
         }
         self.agents = agents;
         cx.notify();

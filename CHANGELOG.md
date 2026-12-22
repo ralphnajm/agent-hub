@@ -50,6 +50,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- After Claude Code or Codex is updated, by Agent Hub or by hand, its new version and models show without restarting the app (an update made by hand is noticed by the hourly check). New chats and those not started yet use it; running ones keep their own.
 - Claude threads, ticket workers and bots no longer fail when several Claude runs renew the sign-in at once: Agent Hub lets one start or turn through at a time around the sign-in's expiry, and a turn that still fails on it tries again by itself after 30 s, 60 s and 2 min, shown as Retrying (with Retry now and Stop) rather than Failed.
 - A ticket's agent or planner that fails for good tells the ticket's owner (you get a notification, a bot its notice), and a bot's own thread that fails tells you.
 - A Linear ticket marked Duplicate is Cancelled here by default, not Backlog. A team you already connected keeps its map: change Duplicate in Settings › Integrations.

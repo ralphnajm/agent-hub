@@ -1,0 +1,16 @@
+# Claude Code updating in the background, while the app is open: the model
+# picker shows the new version's models with no restart.
+# setup: bash "$ROOT/scripts/seed-updates.sh" auto
+# The update waits for the step, so the old list is seen first.
+file $XDG/state/updates/claude-started
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'claude' AND body LIKE '%"Fable"%' => 1
+click Agent and model
+text Fable
+notext Nova
+key Escape
+sh touch "$XDG/state/updates/allow-claude"
+text Claude Code updated to 2.1.90
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'claude' AND body LIKE '%"Nova"%' AND body LIKE '%2.1.90%' => 1
+click Agent and model
+text Nova
+shot new-model

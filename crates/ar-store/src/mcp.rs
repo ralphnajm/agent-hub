@@ -266,6 +266,10 @@ pub struct McpState {
     /// The sign-in in the browser, while there is one or after one failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<SignInStatus>,
+    /// Whether a probe found it needs a sign-in and it hasn't connected or been signed in to since: a
+    /// check that failed, as with no network, doesn't end that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_sign_in: bool,
 }
 
 impl Entity for McpState {
@@ -523,7 +527,13 @@ impl Action for McpAction {
                 if tx.read().get::<McpServer>(server).map_err(invalid)?.is_none() {
                     return Ok(());
                 }
-                let signing = tx.read().get::<McpState>(server).map_err(invalid)?.and_then(|state| state.sign_in);
+                let was = tx.read().get::<McpState>(server).map_err(invalid)?;
+                let needs_sign_in = match probed.health {
+                    Health::NeedsSignIn => true,
+                    Health::Connected => false,
+                    Health::Failed => was.as_ref().is_some_and(|state| state.needs_sign_in),
+                };
+                let signing = was.and_then(|state| state.sign_in);
                 // A sign-in that failed stays said while the server needs one; any ends when the
                 // server connects.
                 let sign_in = match (signing, probed.health) {
@@ -546,6 +556,7 @@ impl Action for McpAction {
                     checked,
                     answered: *asked,
                     sign_in,
+                    needs_sign_in,
                 });
             }
             Self::SignedIn { server, result } => {
@@ -554,6 +565,7 @@ impl Action for McpAction {
                 }
                 let mut state = state_of(tx, server)?;
                 state.sign_in = result.as_ref().err().map(|message| SignInStatus::Failed { message: message.clone() });
+                state.needs_sign_in &= result.is_err();
                 tx.put(&state);
                 // Signed in, the servers are checked again with the token.
                 if result.is_ok() {
@@ -583,6 +595,7 @@ fn state_of(tx: &Tx<'_>, server: &str) -> Result<McpState, Refused> {
         checked: 0,
         answered: 0,
         sign_in: None,
+        needs_sign_in: false,
     }))
 }
 

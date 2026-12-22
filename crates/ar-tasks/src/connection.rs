@@ -251,6 +251,9 @@ pub struct Connection {
     /// Whether the token came from the GitHub CLI rather than the keyring.
     #[serde(default)]
     pub from_cli: bool,
+    /// Whether there's no token any more for a host it was signed in to, as when the GitHub CLI signed out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signed_out: bool,
     /// An explicit refresh, including those requested when the app regains focus.
     #[serde(default)]
     pub refresh: u64,
@@ -338,6 +341,7 @@ impl Connection {
             project_statuses: Vec::new(),
             token_error: None,
             from_cli: false,
+            signed_out: false,
             on: true,
             refresh: 0,
         }
@@ -451,6 +455,10 @@ pub enum ConnectionAction {
         repos: Vec<HostedRepo>,
         from_cli: bool,
     },
+    /// The connector has no token to ask with.
+    SignedOut {
+        host: Host,
+    },
     /// The host refused the token, or it isn't a token for it.
     TokenRejected {
         host: Host,
@@ -468,6 +476,7 @@ impl ConnectionAction {
             | Self::SetTeam { host, .. }
             | Self::SetPullRequests { host, .. }
             | Self::Verified { host, .. }
+            | Self::SignedOut { host }
             | Self::TokenRejected { host, .. } => *host,
             Self::SetStateIn { .. } | Self::SetStateOut { .. } => Host::Linear,
             Self::SetRepo { .. } => Host::Github,
@@ -488,6 +497,7 @@ impl Action for ConnectionAction {
             Self::SetRepo { .. } => "connection.set_repo",
             Self::SetPullRequests { .. } => "connection.set_pull_requests",
             Self::Verified { .. } => "connection.verified",
+            Self::SignedOut { .. } => "connection.signed_out",
             Self::TokenRejected { .. } => "connection.token_rejected",
         }
     }
@@ -495,7 +505,7 @@ impl Action for ConnectionAction {
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
         let host = self.host();
         let connector = matches!(tx.actor(), Actor::Connector { name } if name == host.key());
-        let by_connector = matches!(self, Self::Verified { .. } | Self::TokenRejected { .. });
+        let by_connector = matches!(self, Self::Verified { .. } | Self::SignedOut { .. } | Self::TokenRejected { .. });
         if by_connector && !connector {
             return Err(Refused::NotAllowed(format!("Only the {host} connector records what {host} said")));
         }
@@ -519,6 +529,7 @@ impl Action for ConnectionAction {
                 now.refresh = now.refresh.saturating_add(1);
                 if matches!(self, Self::TokenSaved { .. }) {
                     now.token_error = None;
+                    now.signed_out = false;
                 }
                 changed = Some(now);
             }
@@ -535,6 +546,7 @@ impl Action for ConnectionAction {
                     now.repos.clear();
                     now.token_error = None;
                     now.from_cli = false;
+                    now.signed_out = false;
                 }
             }
             Self::SetTeam { team, on, .. } => {
@@ -599,10 +611,17 @@ impl Action for ConnectionAction {
                         repos: repos.clone(),
                         from_cli: *from_cli,
                         token_error: None,
+                        signed_out: false,
                         ..now
                     });
                 }
             },
+            // Only for one that was signed in, and hasn't had its token refused already.
+            Self::SignedOut { .. } => {
+                if let Some(now) = changed.as_mut().filter(|now| now.on && now.viewer.is_some()) {
+                    now.signed_out = true;
+                }
+            }
             Self::TokenRejected { message, .. } => {
                 if let Some(now) = changed.as_mut().filter(|now| now.on) {
                     now.viewer = None;

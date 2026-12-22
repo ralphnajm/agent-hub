@@ -1,18 +1,27 @@
-//! What happens to tickets, reviews and threads as the events bots' automations wait for
-//! (`ar_store::automation_events`), found from the changes to tickets and reviews as they're written
-//! ([`observe`]), and the names in a trigger's filters as the ids those are matched by.
+//! What happens to tickets, reviews, threads and the rest as the events bots' automations wait for
+//! (`ar_store::automation_events`), found from the changes to the data as they're written ([`observe`]), and
+//! the names in a trigger's filters as the ids those are matched by.
 
+mod documents;
+mod projects;
+#[cfg(test)]
+mod rest_tests;
 mod reviews;
+mod sign_ins;
 mod tickets;
 
 use ar_data::{Entity as _, Hub};
 use ar_store::automation_events::{Event, PEOPLE, THREAD_FINISHED, one_line, quoted};
 use ar_store::automations::Trigger;
 use ar_store::bots::Bot;
+use ar_store::mcp::McpState;
 
+use crate::connection::Connection;
 use crate::data::HistoryEntry;
+use crate::documents::DocVersion;
 use crate::model::Verdict;
 use crate::people::Person;
+use crate::project_updates::ProjectUpdate;
 use crate::projects::{Project, ProjectId};
 use crate::remote::Remote;
 use crate::review::CodeReview;
@@ -22,12 +31,19 @@ use crate::{Actor, Party, Status, Task, Tasks, ThreadRef};
 /// that now involves the user has been through. In seconds.
 const NEWS_FOR: i64 = 24 * 3600;
 
-/// Has every change to the tickets and reviews in `hub`, whoever makes it, raise its events with it. Once, after what
-/// converts or imports data from before: none of that is news.
+/// What [`observe`] reads the events from.
+const OBSERVED: &[&str] =
+    &[HistoryEntry::KIND, CodeReview::KIND, ProjectUpdate::KIND, DocVersion::KIND, Connection::KIND, McpState::KIND];
+
+/// Has every change to `hub`, whoever makes it, raise its events with it. Once, after what converts or imports
+/// data from before: none of that is news.
 pub fn observe(hub: &Hub) {
-    hub.observe(&[HistoryEntry::KIND, CodeReview::KIND], |tx, touched| {
+    hub.observe(OBSERVED, |tx, touched| {
         tickets::observe(tx, touched)?;
-        reviews::observe(tx, touched)
+        reviews::observe(tx, touched)?;
+        projects::observe(tx, touched)?;
+        documents::observe(tx, touched)?;
+        sign_ins::observe(tx, touched)
     });
 }
 

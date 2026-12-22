@@ -37,6 +37,12 @@ pub const REVIEW_CLOSED: &str = "review.closed";
 /// Every event about a review.
 pub const REVIEW_EVENTS: &[&str] =
     &[REVIEW_OPENED, REVIEW_UPDATED, REVIEW_COMMENTED, REVIEW_ANSWERED, REVIEW_WAITING, REVIEW_MERGED, REVIEW_CLOSED];
+pub const PROJECT_UPDATED: &str = "project.updated";
+pub const DOCUMENT_CREATED: &str = "document.created";
+pub const DOCUMENT_CHANGED: &str = "document.changed";
+/// Every event about a document.
+pub const DOCUMENT_EVENTS: &[&str] = &[DOCUMENT_CREATED, DOCUMENT_CHANGED];
+pub const INTEGRATION_SIGN_IN: &str = "integration.sign_in";
 pub const FILES_CHANGED: &str = "files.changed";
 pub const APP_STARTED: &str = "app.started";
 
@@ -52,6 +58,9 @@ const ON_A_REVIEW: &[&str] = &["by", "author", "reviewer", "assignee", "repo", "
 
 /// The filters every event about a ticket takes.
 const ON_A_TICKET: &[&str] = &["by", "author", "assignee", "repo", "project", "host", "ticket"];
+
+/// The filters every event about a document takes.
+const ON_A_DOCUMENT: &[&str] = &["by", "author", "ticket"];
 
 /// Every event an automation can wait for.
 pub const KINDS: &[Kind] = &[
@@ -78,6 +87,10 @@ pub const KINDS: &[Kind] = &[
     },
     Kind { name: REVIEW_MERGED, filters: ON_A_REVIEW },
     Kind { name: REVIEW_CLOSED, filters: ON_A_REVIEW },
+    Kind { name: PROJECT_UPDATED, filters: &["by", "author", "project", "host"] },
+    Kind { name: DOCUMENT_CREATED, filters: ON_A_DOCUMENT },
+    Kind { name: DOCUMENT_CHANGED, filters: ON_A_DOCUMENT },
+    Kind { name: INTEGRATION_SIGN_IN, filters: &["host"] },
     Kind { name: FILES_CHANGED, filters: &["repo", "path"] },
     Kind { name: APP_STARTED, filters: &[] },
 ];
@@ -90,6 +103,8 @@ pub const STATUSES: &[&str] =
 /// What `to:` takes for a review's answer.
 pub const VERDICTS: &[&str] = &["approved", "changes_requested", "commented", "merge", "closed", "chose"];
 const HOSTS: &[&str] = &["local", "github", "linear"];
+/// The hosts that are signed in to; an MCP server has none.
+const SIGNED_IN_HOSTS: &[&str] = &["github", "linear"];
 
 fn kind(event: &str) -> Option<&'static Kind> {
     KINDS.iter().find(|kind| kind.name == event)
@@ -126,6 +141,7 @@ pub fn check(event: &str, filters: &Filters) -> Result<(), String> {
         let allowed = match (name.as_str(), event) {
             ("from" | "to", TICKET_STATUS) => STATUSES,
             ("to", REVIEW_ANSWERED) => VERDICTS,
+            ("host", INTEGRATION_SIGN_IN) => SIGNED_IN_HOSTS,
             ("host", _) => HOSTS,
             ("repo", _) if !Path::new(value).is_absolute() => {
                 return Err(format!("repo:{value} isn't a repo's folder: give its whole path"));
@@ -257,6 +273,8 @@ pub struct Event {
     pub ticket: Option<String>,
     pub review: Option<String>,
     pub thread: Option<String>,
+    /// The document's key, such as `DOC-3`.
+    pub document: Option<String>,
     /// The other keys its ticket and review go by, for the filters.
     pub ticket_keys: Vec<String>,
     pub review_keys: Vec<String>,
@@ -367,8 +385,13 @@ impl Event {
             "title": self.title, "url": self.url, "author": self.author, "reviewers": self.reviewers,
             "assignee": self.assignee, "from": self.from, "to": self.to, "comment": self.comment,
         });
-        let some =
-            [("thread", &self.thread), ("waiting_on", &self.waiting_on), ("field", &self.field), ("path", &self.path)];
+        let some = [
+            ("thread", &self.thread),
+            ("document", &self.document),
+            ("waiting_on", &self.waiting_on),
+            ("field", &self.field),
+            ("path", &self.path),
+        ];
         for (name, value) in some {
             if let Some(value) = value {
                 given[name] = json!(value);
@@ -487,6 +510,16 @@ pub fn event_words(event: &str, filters: &Filters, names: Names<'_>) -> String {
     let (thing, _) = event.split_once('.').unwrap_or((event, ""));
     let mut words = match (thing, get(thing)) {
         ("app", _) => return "When Agent Hub starts".into(),
+        ("integration", _) => {
+            return match get("host") {
+                Some("github") => "When GitHub needs a sign-in",
+                Some("linear") => "When Linear needs a sign-in",
+                _ => "When GitHub, Linear or an MCP server needs a sign-in",
+            }
+            .into();
+        }
+        ("project", _) => "When a project update".to_owned(),
+        ("document", _) => "When a document".to_owned(),
         ("files", _) => "When files change".to_owned(),
         // A thread on a ticket the bot made.
         ("thread", _) if get("author") == Some("me") => "When a worker".into(),
@@ -515,7 +548,9 @@ pub fn event_words(event: &str, filters: &Filters, names: Names<'_>) -> String {
     }
     let happens = match (event, get("from"), get("to")) {
         (THREAD_FINISHED, ..) => " finishes".to_owned(),
-        (TICKET_CREATED, ..) => " is created".into(),
+        (PROJECT_UPDATED, ..) => " is posted".into(),
+        (DOCUMENT_CHANGED, ..) => " changes".into(),
+        (TICKET_CREATED | DOCUMENT_CREATED, ..) => " is created".into(),
         (TICKET_ASSIGNED, ..) => match get("assignee") {
             Some(assignee) => format!(" is assigned to {}", name(assignee)),
             None => " is assigned".into(),
@@ -616,6 +651,10 @@ mod tests {
             "on files changed repo:/work/demo path:src/**/*.rs",
             "on files changed repo:\"/my work/a\\\\b\" path:**",
             "on app started",
+            "on project updated by:operator author:person:ivan project:p3 host:linear",
+            "on document created author:me",
+            "on document changed by:anyone ticket:AH-3",
+            "on integration sign_in host:github",
         ] {
             let (event, filters) = parse(line.strip_prefix("on ").unwrap()).unwrap();
             assert_eq!(describe(&event, &filters), line);
@@ -638,6 +677,10 @@ mod tests {
             ("files changed path:src/**", "repo:<folder>"),
             ("files changed repo:demo", "whole path"),
             ("app started by:me", "takes no filters"),
+            ("project updated ticket:AH-3", "takes by:, author:, project:, host:"),
+            ("document changed repo:/p", "takes by:, author:, ticket:"),
+            ("integration sign_in by:me", "takes host:"),
+            ("integration sign_in host:local", "github, linear"),
             ("review answered waiting_on:operator", "has no filter waiting_on"),
             ("review answered to:done", "approved, changes_requested"),
             ("review opened to:approved", "has no filter to"),
@@ -799,6 +842,12 @@ mod tests {
             ("files changed repo:/work/demo path:docs/**", "When files change in demo (docs/**)"),
             ("files changed repo:/work/demo path:**", "When files change in demo"),
             ("app started", "When Agent Hub starts"),
+            ("project updated", "When a project update is posted"),
+            ("project updated author:operator project:p3", "When a project update by you is posted in New site"),
+            ("document created author:me", "When a document by the bot is created"),
+            ("document changed ticket:AH-3 by:person:ivan", "When a document on AH-3 changes, done by Ivan"),
+            ("integration sign_in", "When GitHub, Linear or an MCP server needs a sign-in"),
+            ("integration sign_in host:linear", "When Linear needs a sign-in"),
         ] {
             let (event, filters) = parse(line).unwrap();
             assert_eq!(event_words(&event, &filters, &names), words, "{line}");

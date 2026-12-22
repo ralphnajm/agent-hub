@@ -1294,12 +1294,15 @@ from the names people write.
 | `thread finished` | `thread_finished`, as a thread's turn ends | Every thread; its ticket is the one it executes |
 | `ticket created`, `status`, `assigned`, `commented`, `planned`, `updated` | `ar_tasks::events::observe`, in the transaction that adds to the ticket's history | Changes made here, by agents and bots, and what Linear pulls |
 | `review opened`, `updated`, `commented`, `answered`, `waiting`, `merged`, `closed` | `ar_tasks::events::observe`, in the transaction that changes the review | Changes made here, by agents and bots, and what GitHub pulls |
+| `project updated` | `ar_tasks::events::observe`, in the transaction that adds the update | Updates posted here, and what Linear pulls |
+| `document created`, `changed` | `ar_tasks::events::observe`, in the transaction that writes the version | Every new version but a ticket's plan's |
+| `integration sign_in` | `ar_tasks::events::observe`, in the transaction that changes the connection or the MCP server's state | GitHub, Linear and every MCP server |
 | `files changed` | `watch_files`, on the scheduler's tick | The repos automations name |
 | `app started` | `app_started`, once per process as the workspace is made | An automation made later waits for the next start |
 
 - **With the change.** `Hub::observe` (`ar-data`) takes one observer, installed by `data::open` after the imports and
-  migrations: after an action applies and before it commits, it sees each review and history entry the action wrote with
-  the row from before. `ar_tasks::events` finds what happened and raises it in that transaction, so no event is lost
+  migrations: after an action applies and before it commits, it sees each row of the kinds the events come from that the action wrote,
+  with the row from before. `ar_tasks::events` finds what happened and raises it in that transaction, so no event is lost
   or told twice. It stops after one query when no automation waits for such an event, and one that fails is logged
   and undone (a savepoint) while the change still commits.
 - **One way in.** `ar_tasks::events` makes the events (`ar_store` those of files and the app). What isn't in the data
@@ -1381,6 +1384,15 @@ use `task_update.add_blocked_by` and a comment explaining why. Tickets can start
 with open blockers. Whoever plans the work hears when a task is done and
 decides when to start other tasks. Tickets from the older Blocked column (no
 `unblocks_to`) moved to To do and kept their stored reasons as comments.
+- **Project updates and documents** are their new rows: a `project_update`, or a `doc_version` (`n` 1 is `created`,
+  a later one `changed`). Editing, deleting or restoring an update, and renaming, moving or archiving a document,
+  say nothing, nor does a version of a ticket's plan. A document's `ticket:` is any ticket linking it. The editor saves
+  as typing pauses, so a `document changed` still waiting gives way to a newer one of the same document and writer. As elsewhere,
+  what was written over 24 hours ago is no news, and a page of Linear's imports raises nothing.
+- **A sign-in** is raised as a connection starts saying its token was refused (`token_error`) or that there's none
+  any more (`signed_out`, which the GitHub connector records when the CLI signed out), and as an MCP server's state
+  starts `needs_sign_in`, which a failed check keeps and only connecting or signing in clears. The connectors' sync
+  status isn't used: it goes back and forth as they retry.
 
 ### Bot scripts
 

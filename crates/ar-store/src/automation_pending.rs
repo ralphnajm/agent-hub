@@ -13,7 +13,7 @@ use std::sync::{Mutex, PoisonError};
 use ar_data::{Actor, Entity, Error, Reader, Refused, Tx};
 use serde::{Deserialize, Serialize};
 
-use crate::automation_events::{Event, for_script};
+use crate::automation_events::{DOCUMENT_CHANGED, Event, for_script};
 use crate::automations::{
     Action, Automation, StoredAutomation, Trigger, append_run, check_action, script_path, start_script,
 };
@@ -104,6 +104,10 @@ impl Pending {
             self.first = now;
         }
         self.last = now;
+        // A document is saved each time its writer pauses: only where it got to is worth telling.
+        if event.event == DOCUMENT_CHANGED {
+            self.events.retain(|old| (&old.event, &old.item, &old.by) != (&event.event, &event.item, &event.by));
+        }
         self.events.push(event.bounded());
         let over = self.events.len().saturating_sub(MOST_WAITING);
         self.events.drain(..over);

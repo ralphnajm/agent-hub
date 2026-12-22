@@ -274,7 +274,10 @@ impl Connector for GithubConnector {
     }
 
     fn pull(&self, ctx: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
-        let Some((token, from_cli)) = self.token() else { return Err(SyncError::NeedsSignIn) };
+        let Some((token, from_cli)) = self.token() else {
+            ctx.apply(&ConnectionAction::SignedOut { host: Host::Github })?;
+            return Err(SyncError::NeedsSignIn);
+        };
         match self.pull_reviews(ctx, &token, from_cli) {
             Ok(()) => Ok(Vec::new()),
             Err(Failure::Rejected(message)) => {

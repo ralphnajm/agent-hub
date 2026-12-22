@@ -1,0 +1,38 @@
+# A thread whose turn ended with work running in the background is resumed once
+# after a restart, clean or not; an idle one is left alone, and quitting stops the
+# command its agent has running in a session of its own.
+click 835 444
+type idle chat
+key Return
+item OK: idle chat
+click Start a chat
+# A bot's thread has a message box too: wait for the chat to be what's shown.
+sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
+click 835 444
+type run the background job until never, leaving a command
+key Return
+item Started the job.
+sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.state') = 'idle' AND json_extract(body, '$.background') => 1
+sh kill -0 "$(cat "$REPO/left-command.pid")"
+restart
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'app' AND json_extract(body, '$.text') LIKE 'Agent Hub restarted while you were working.%' => 1
+sql SELECT count(*) FROM sequences s JOIN entities e ON e.id = s.owner WHERE s.kind = 'transcript_item' AND e.kind = 'thread' AND json_extract(e.body, '$.title') LIKE 'run the background%' AND json_extract(s.body, '$.text') LIKE 'Agent Hub restarted%' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.text') LIKE 'Resumed session %' => 1
+sh ! kill -0 "$(cat "$REPO/left-command.pid")" 2>/dev/null
+sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.state') = 'idle' => 2
+shot resumed
+# Resumed once: the next start has nothing to take up.
+restart
+entity thread "title=idle chat" state=idle
+# Nothing is observable of a resume that doesn't happen: it would start 2 s after the app does.
+wait 4000
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'app' AND json_extract(body, '$.text') LIKE 'Agent Hub restarted%' => 1
+# Killed rather than quit: the next start resumes it too.
+click Start a chat
+sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
+click 835 444
+type run the background job until never, once more
+key Return
+sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.state') = 'idle' AND json_extract(body, '$.background') => 1
+crash
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'app' AND json_extract(body, '$.text') LIKE 'Agent Hub restarted%' => 2

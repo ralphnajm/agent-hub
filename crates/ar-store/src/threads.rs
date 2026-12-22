@@ -54,6 +54,11 @@ pub struct ThreadMeta {
     /// The app stopped during this turn. Its runner picks it up on the next start.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resume_on_start: bool,
+    /// Its turn ended with work its agent started still running in the
+    /// background, which the agent was to take up by itself; the app quitting
+    /// ends that work, so the next start resumes the thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
     /// The agent's plan for its work, as last set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan: Vec<PlanStep>,
@@ -725,6 +730,7 @@ mod tests {
             plan: Vec::new(),
             checkpoint: None,
             resume_on_start: false,
+            background: false,
             paused: None,
             retry: None,
             participants: Participants::default(),

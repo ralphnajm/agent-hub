@@ -284,6 +284,7 @@ impl Action for ThreadAction {
                 change(tx, id, |meta| {
                     meta.state = *state;
                     meta.resume_on_start = false;
+                    meta.background = false;
                     meta.updated = *at;
                 })?;
                 if *state == ThreadState::Done {
@@ -295,6 +296,7 @@ impl Action for ThreadAction {
                     if meta.state != ThreadState::Done {
                         meta.state = ThreadState::Done;
                         meta.resume_on_start = false;
+                        meta.background = false;
                         meta.updated = *at;
                         meta.finished_at = Some(*at);
                     }
@@ -306,11 +308,17 @@ impl Action for ThreadAction {
                 meta.branch.clone_from(branch);
             })?,
             Self::RecoverRunning => {
-                let running = tx
+                // Mid-turn, or between turns with work running in the background.
+                let cut_off = tx
                     .read()
-                    .filter::<StoredThread>("json_extract(body, '$.state') = 'running'", &[])
+                    .filter::<StoredThread>(
+                        "json_extract(body, '$.state') = 'running' OR \
+                         (json_extract(body, '$.state') = 'idle' AND json_extract(body, '$.background'))",
+                        &[],
+                    )
                     .map_err(invalid)?;
-                for mut thread in running {
+                for mut thread in cut_off {
+                    thread.meta.background = false;
                     thread.meta.state =
                         if thread.meta.paused.is_some() { ThreadState::Paused } else { ThreadState::Interrupted };
                     thread.meta.resume_on_start = thread.meta.paused.is_none();
@@ -973,6 +981,35 @@ mod tests {
         }
         let (index, _) = read_json(&folder.join("index.json"), threads::INDEX_VERSION).unwrap().unwrap();
         assert_eq!(index["threads"], serde_json::json!([{"id":"b"}]));
+    }
+
+    #[test]
+    fn only_a_thread_with_work_in_the_background_is_resumed_between_turns_and_once() {
+        let hub = Hub::in_memory().unwrap();
+        let idle = |id: &str, background| ThreadMeta { state: ThreadState::Idle, background, ..meta(id) };
+        let threads = [
+            idle("waiting", true),
+            idle("idle", false),
+            ThreadMeta { state: ThreadState::Paused, ..idle("paused", true) },
+            ThreadMeta { state: ThreadState::Failed, ..idle("failed", true) },
+            idle("stopped", true),
+            idle("done", true),
+        ];
+        for meta in threads {
+            apply(&hub, ThreadAction::Create { repo: repo(), meta }).unwrap();
+        }
+        apply(&hub, ThreadAction::SetState { id: "stopped".into(), state: ThreadState::Idle, at: 5 }).unwrap();
+        apply(&hub, ThreadAction::MarkDone { id: "done".into(), at: 5 }).unwrap();
+        apply(&hub, ThreadAction::RecoverRunning).unwrap();
+        let waiting = stored(&hub, "waiting");
+        assert_eq!(
+            (waiting.state, waiting.resume_on_start, waiting.background),
+            (ThreadState::Interrupted, true, false)
+        );
+        for id in ["idle", "paused", "failed", "stopped", "done"] {
+            assert!(!stored(&hub, id).resume_on_start, "{id}");
+        }
+        assert!(apply(&hub, ThreadAction::RecoverRunning).unwrap().changes.changes.is_empty());
     }
 
     #[test]

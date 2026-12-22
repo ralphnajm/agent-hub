@@ -797,6 +797,11 @@ impl ThreadRunner {
             branch: self.folder.read(cx).info.branch.clone(),
             state: self.state(),
             resume_on_start: self.restart_message.is_some(),
+            // Not stopped, paused or done: those stay as they are after a restart.
+            background: self.background_work > 0
+                && !(self.turn_stopped || self.stopping)
+                && self.pause.is_none()
+                && !self.is_done(),
             plan: self.transcript.plan.clone(),
             checkpoint: self.transcript.checkpoint.clone(),
             paused: self.pause.clone(),
@@ -2643,6 +2648,7 @@ impl ThreadRunner {
                 | Event::ToolResult { .. }
                 | Event::PermissionRequest(_)
                 | Event::Plan(_)
+                | Event::BackgroundWork { .. }
         );
         // What the agent writes is saved as it comes, a moment at a time.
         let streamed = writes(&event);
@@ -3817,7 +3823,7 @@ impl AppPrompt {
             RESUME_MESSAGE => Some(Self::Resumed),
             RETRY_MESSAGE => Some(Self::Retried),
             // With what the agent is to do again, which the conversation doesn't show.
-            text if text.starts_with(RESTART_MESSAGE) => Some(Self::Restarted),
+            text if text.starts_with(RESTART_OPENING) => Some(Self::Restarted),
             _ => None,
         }
     }
@@ -3869,7 +3875,10 @@ fn retry_delay(attempt: u32, thread: &str) -> Option<Duration> {
     Some(Duration::from_secs(base + jitter))
 }
 
-const RESTART_MESSAGE: &str = "Agent Hub restarted while you were working. Carry on from where you left off and re-run any command that was cut off.";
+/// How every restart message opens, those sent by earlier versions too.
+const RESTART_OPENING: &str = "Agent Hub restarted while you were working.";
+
+const RESTART_MESSAGE: &str = "Agent Hub restarted while you were working. Carry on from where you left off. A command you had running was probably cut off: check whether it's still running before you run it again.";
 
 /// What a thread cut short tells its agent when the user carries on.
 const CARRY_ON_MESSAGE: &str = "Your last turn was cut short before it finished. Carry on where you left off.";
@@ -5145,9 +5154,22 @@ mod continue_tests {
         // Only for display: the thread is still between turns.
         assert_eq!(bench.read(ThreadRunner::state), ThreadState::Idle);
         assert!(!bench.read(ThreadRunner::is_busy));
+        // Its record says so, for a restart to resume it.
+        assert!(bench.meta().background);
         std::fs::write(done, "").unwrap();
         bench.wait("the agent to go on by itself and finish", |runner| answered(runner, "step 30."));
         assert!(!bench.read(ThreadRunner::in_background));
+        assert!(!bench.meta().background);
+    }
+
+    #[test]
+    fn a_thread_paused_with_background_work_isnt_one_to_resume_after_a_restart() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        bench.send(&format!("run the background job until {}", bench.folder.join("never").display()));
+        bench.wait("the turn to end with the job running", |runner| answered(runner, "Started the job."));
+        let by = PausedBy { name: "Keeper".into(), reason: None };
+        bench.runner.update(&mut bench.cx, |runner, cx| runner.pause_for(by, None, cx));
+        assert!(!bench.meta().background);
     }
 
     #[test]

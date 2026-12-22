@@ -753,6 +753,22 @@ process. Shutdown closes agent input and then stops remaining process groups on 
 or process trees on Windows. Crash recovery checks recorded PIDs against their
 programs on Linux before reaping them.
 
+A process group doesn't hold everything an agent starts: Claude Code runs each shell command
+in a session of its own. So the agent's descendants are looked up while it runs, before it's
+asked to finish (`supervisor::started_by`; `/proc` on Linux, `ps` on macOS), and killed with
+it, each only if it's still the same process (its start time), since an id can be reused
+during the grace period. This covers quitting, a thread's session being closed or replaced,
+and reaping an agent a crash left running. A process detached on purpose (its parent gone, as
+a build daemon or `nohup … &` from a shell that ended) is no longer a descendant and stays.
+So do the commands of an agent that ended by itself, including one that exits as a crash
+closes its input: nothing tells them apart by then. Windows stops a running agent's tree.
+
+What a restart takes up: a thread mid-turn, and one whose turn had ended with work running in
+the background (`ThreadMeta::background`, saved as the agent reports it; not set once the turn
+was stopped or the thread paused or done). `ThreadAction::RecoverRunning`, at quit and at
+start, marks both interrupted with `resume_on_start`, and the runner sends the agent the
+restart message once.
+
 An agent's message can carry cards: a fenced `agent-hub-cards` block the chat draws as a widget,
 bound to the tickets and reviews it names when it's drawn. The format, and how its actions go
 through the app's own operations, are in [Cards in messages](message-cards.md).

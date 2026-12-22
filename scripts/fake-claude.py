@@ -46,7 +46,9 @@ Each user message plays a recorded turn picked by a word in it:
                        "Started the job."; 2 s later the command ends and it goes
                        on by itself, as Claude Code does, with no message: a reply
                        "The job passed, going on: step 1. … step 30." a word every 0.3 s;
-                       with `background job until <file>`, it ends once the file is there
+                       with `background job until <file>`, it ends once the file is there;
+                       with `leaving a command`, it also starts one in a session of its
+                       own, as Claude Code's shells are, its pid in `left-command.pid`
     fills              the reply "OK: <the message>", and from then on the session
                        reports just over 150,000 tokens (a bot's session then hands over
                        to a fresh one); with `gradually`, it writes its handoff a word
@@ -700,13 +702,17 @@ class Session:
             self.emit(line)
         return None
 
-    def background_job(self, gate=None):
+    def background_job(self, gate=None, leave=False):
         """A turn that leaves a command running in the background, and the turn the agent
         takes by itself when it ends, with no message to start it. The job ends after 2 s,
         or once the file `gate` is there."""
         task = f"bg_{uuid.uuid4().hex[:8]}"
         self.emit({"type": "system", "subtype": "task_started", "task_id": task, "task_type": "local_bash",
                    "description": "The job", "session_id": self.id})
+        if leave:
+            command = subprocess.Popen(["sleep", "300"], start_new_session=True, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            Path(self.cwd, "left-command.pid").write_text(str(command.pid))
         self.reply(["Started", "the", "job."], 0.01)
         if self.interrupted(0 if gate else 2):
             return None
@@ -820,7 +826,7 @@ class Session:
             return self.reply(["Done."], 0.01, work=(20, 4), multiline="multiline" in lowered)
         if "background job" in lowered:
             gate = re.search(r"background job until (\S+?)\.?(?:\s|$)", text)
-            return self.background_job(gate and gate.group(1))
+            return self.background_job(gate and gate.group(1), "leaving a command" in lowered)
         if "slow" in lowered:
             return self.reply(["Working", "on", "it,", "slowly:"] + [f"step {n}." for n in range(1, 40)], 0.4)
         if "questions" in lowered:

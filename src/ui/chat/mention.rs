@@ -865,6 +865,7 @@ mod tests {
             plan: Vec::new(),
             checkpoint: None,
             resume_on_start: false,
+            background: false,
             paused: None,
             retry: None,
             participants: ar_store::threads::Participants::default(),

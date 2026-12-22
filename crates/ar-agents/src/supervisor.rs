@@ -1,10 +1,14 @@
 //! Keeps track of every agent process the app starts, so none outlives it.
 //!
 //! Each agent runs in its own process group, so stopping it also stops the
-//! processes it started (its tools, its MCP servers). Sessions end gracefully
-//! by closing the agent's input, then forcefully after a grace period. The
-//! running agents are also recorded on disk, so the next start can stop
-//! those an app crash left behind.
+//! processes it started (its tools, its MCP servers). The commands an agent
+//! runs may have sessions and groups of their own (Claude Code's shells do),
+//! which that doesn't reach: the agent's descendants are looked up while it
+//! runs, and stopped with it. What was detached, its parent gone, is left
+//! alone. (Linux and macOS; Windows stops the agent's process tree.) Sessions
+//! end gracefully by closing the agent's input, then forcefully after a grace
+//! period. The running agents are also recorded on disk, so the next start can
+//! stop those an app crash left behind.
 
 use std::io::{Read as _, Seek as _};
 use std::path::{Path, PathBuf};
@@ -66,9 +70,9 @@ pub fn record_in(path: PathBuf) {
 }
 
 /// Stops the agents a previous run of the app recorded in `path` and left
-/// running, because it crashed or was killed; returns their process ids.
-/// Only processes still running the recorded program are stopped, so a
-/// reused process id is never touched.
+/// running, because it crashed or was killed, with their descendants; returns
+/// the agents' process ids. Only processes still running the recorded program
+/// are stopped, so a reused process id is never touched.
 pub fn reap_orphans(path: &Path) -> Vec<u32> {
     let Some(record) = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok()) else {
         return Vec::new();
@@ -77,15 +81,19 @@ pub fn reap_orphans(path: &Path) -> Vec<u32> {
         // Another instance of the app is running; its agents are its own.
         return Vec::new();
     }
+    let running = processes();
+    let mut started = Vec::new();
     let reaped: Vec<u32> = record
         .agents
         .iter()
         .filter(|agent| runs(agent.pid, &agent.program))
         .map(|agent| {
+            started.extend(descendants(&running, agent.pid));
             kill_group(agent.pid);
             agent.pid
         })
         .collect();
+    end(&started);
     let _ = std::fs::remove_file(path);
     reaped
 }
@@ -146,11 +154,18 @@ pub fn run_command(command: &mut Command, timeout: Duration, stopping: impl Fn()
 }
 
 /// Ends every agent: asks each to finish, waits up to `grace` for them all,
-/// then stops the rest with their process groups. For when the app quits.
+/// then stops the rest with their process groups, and what they had started.
+/// For when the app quits.
 pub fn shutdown_all(grace: Duration) {
+    let mut started = Vec::new();
     let live: Vec<(u32, Arc<AtomicBool>)> = {
         let live = LIVE.lock().unwrap();
+        // Looked up while the agents still run, and so are their descendants' parents.
+        let running = processes();
         for agent in live.iter() {
+            if !agent.exited.load(Ordering::Relaxed) {
+                started.extend(descendants(&running, agent.pid));
+            }
             (agent.close_input)();
         }
         live.iter().map(|agent| (agent.pid, Arc::clone(&agent.exited))).collect()
@@ -160,13 +175,104 @@ pub fn shutdown_all(grace: Duration) {
     while Instant::now() < deadline && !all_ended() {
         std::thread::sleep(Duration::from_millis(50));
     }
+    let running = processes();
     for (pid, exited) in &live {
         if !exited.load(Ordering::Relaxed) {
+            // With what it started while finishing.
+            started.extend(descendants(&running, *pid));
             kill_group(*pid);
         }
     }
+    end(&started);
     LIVE.lock().unwrap().clear();
     save();
+}
+
+/// A running process, told apart from a later one given the same id by when
+/// it started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Process {
+    pid: u32,
+    started: String,
+}
+
+/// The processes `pid` started, and those they did, that still have it as an ancestor.
+pub(crate) fn started_by(pid: u32) -> Vec<Process> {
+    descendants(&processes(), pid)
+}
+
+/// Of `running` (each with its parent's id), those descending from `pid`.
+fn descendants(running: &[(Process, u32)], pid: u32) -> Vec<Process> {
+    let mut found: Vec<Process> = Vec::new();
+    let mut parents = vec![pid];
+    while let Some(parent) = parents.pop() {
+        for (process, _) in running.iter().filter(|(_, of)| *of == parent) {
+            if process.pid != pid && !found.contains(process) {
+                parents.push(process.pid);
+                found.push(process.clone());
+            }
+        }
+    }
+    found
+}
+
+/// Stops those of `found` still running, whatever their group or parent is by
+/// now; a process that has since been given one of their ids is left alone.
+pub(crate) fn end(found: &[Process]) {
+    if found.is_empty() {
+        return;
+    }
+    let running = processes();
+    let targets: Vec<String> = running
+        .iter()
+        .filter(|(process, _)| process.pid != std::process::id() && found.contains(process))
+        .map(|(process, _)| process.pid.to_string())
+        .collect();
+    if !targets.is_empty() {
+        let _ = Command::new("kill").arg("-KILL").args(targets).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+}
+
+/// The running processes, each with its parent's id.
+#[cfg(target_os = "linux")]
+fn processes() -> Vec<(Process, u32)> {
+    let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+    entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+            // After the command's name, which may hold anything: the state, the parent,
+            // and 18 fields on, when it started.
+            let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+            let parent = fields.nth(1)?.parse().ok()?;
+            let started = fields.nth(17)?.to_owned();
+            Some((Process { pid, started }, parent))
+        })
+        .collect()
+}
+
+/// The running processes, as `ps` lists them.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn processes() -> Vec<(Process, u32)> {
+    let Ok(output) = Command::new("ps").args(["-axo", "pid=,ppid=,lstart="]).output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let pid = words.next()?.parse().ok()?;
+            let parent = words.next()?.parse().ok()?;
+            Some((Process { pid, started: words.collect::<Vec<_>>().join(" ") }, parent))
+        })
+        .collect()
+}
+
+/// Not listed here: `taskkill /T` takes an agent's tree while it runs.
+#[cfg(not(unix))]
+fn processes() -> Vec<(Process, u32)> {
+    Vec::new()
 }
 
 /// Stops the process group the agent `pid` leads, and with it what it started.
@@ -288,5 +394,75 @@ mod tests {
         assert!(orphan.wait().is_ok());
         assert!(!path.exists());
         assert_eq!(reap_orphans(&path), Vec::<u32>::new());
+    }
+
+    /// The pid a command wrote to `path`, once it has.
+    #[cfg(target_os = "linux")]
+    fn written_pid(path: &Path) -> u32 {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(pid) = std::fs::read_to_string(path).ok().and_then(|text| text.trim().parse().ok()) {
+                return pid;
+            }
+            assert!(Instant::now() < deadline, "the command didn't start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn runs_still(pid: u32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| !stat.contains(") Z "))
+    }
+
+    /// Whether `pid` is gone, or only waits to be reaped, within a few seconds.
+    #[cfg(target_os = "linux")]
+    fn ends(pid: u32) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while runs_still(pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        !runs_still(pid)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ends_the_agents_descendants_and_leaves_what_was_detached() {
+        use std::os::unix::process::CommandExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let (child, detached) = (dir.path().join("child"), dir.path().join("detached"));
+        // As an agent's shell does, a command in a session of its own; and one
+        // detached: the shell that started it is gone at once.
+        let command =
+            |path: &Path| format!("setsid sh -c 'echo $$ > {}; exec sleep 30' >/dev/null 2>&1 &", path.display());
+        let script = format!("sh -c \"$DETACH\"; {} wait", command(&child));
+        let mut agent = Command::new("sh")
+            .args(["-c", &script])
+            .env("DETACH", command(&detached))
+            .process_group(0)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (child, detached) = (written_pid(&child), written_pid(&detached));
+        let started = started_by(agent.id());
+        kill_group(agent.id());
+        agent.wait().unwrap();
+        assert!(runs_still(child), "its own session is out of the group's reach");
+        end(&started);
+        assert!(ends(child));
+        assert!(runs_still(detached));
+        kill_group(detached);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_given_the_id_of_one_that_ended_is_left_alone() {
+        let mut child = sleeper(30);
+        let found = started_by(std::process::id());
+        let mut process = found.into_iter().find(|process| process.pid == child.id()).unwrap();
+        process.started.push('0');
+        end(&[process]);
+        assert!(runs_still(child.id()));
+        kill_group(child.id());
+        child.wait().unwrap();
     }
 }

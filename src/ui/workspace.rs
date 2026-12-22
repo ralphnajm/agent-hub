@@ -2215,6 +2215,7 @@ mod tests {
             plan: Vec::new(),
             checkpoint: None,
             resume_on_start: false,
+            background: false,
             paused: Some(pause),
             retry: None,
             participants: Participants::default(),

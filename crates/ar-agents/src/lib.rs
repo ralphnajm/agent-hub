@@ -825,6 +825,8 @@ pub fn detect_at(kind: AgentKind, path: &Path) -> Option<DetectedAgent> {
 pub struct Session {
     kind: AgentKind,
     pid: u32,
+    /// Its descendants as last looked up, to stop with it.
+    started: Vec<supervisor::Process>,
     /// Set when the app ends the session itself, so its exit isn't a failure.
     ending: Arc<AtomicBool>,
     child: Arc<Mutex<Child>>,
@@ -1005,7 +1007,9 @@ impl Session {
             })
             .context("Could not read the agent's output")?;
 
-        Ok(Self { kind: agent.kind, pid, ending, child, writer, events, exited, policy, files: Mutex::default() })
+        let started = Vec::new();
+        let files = Mutex::default();
+        Ok(Self { kind: agent.kind, pid, started, ending, child, writer, events, exited, policy, files })
     }
 
     /// Has the file `path`, written for the session's launch, removed when the session ends.
@@ -1101,14 +1105,18 @@ impl Session {
     /// quits: closes the agent's input, which asks it to finish, waits up to
     /// `grace` for it, then stops its process group. Blocks; nothing of it
     /// runs afterwards.
-    pub fn shutdown(self, grace: std::time::Duration) {
+    pub fn shutdown(mut self, grace: std::time::Duration) {
+        // Looked up while the agent runs, and so are its descendants' parents.
+        if !self.exited.load(Ordering::Relaxed) {
+            self.started = supervisor::started_by(self.pid);
+        }
         self.ending.store(true, Ordering::Relaxed);
         self.writer.lock().unwrap().stdin = None;
         let deadline = std::time::Instant::now() + grace;
         while std::time::Instant::now() < deadline && !self.exited.load(Ordering::Relaxed) {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        // Dropping it stops what's left of the process group.
+        // Dropping it stops what's left of the process group, and of what it started.
     }
 
     /// Asks how full the context window is; the answer comes as [`Event::ContextUsage`].
@@ -1122,10 +1130,14 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.ending.store(true, Ordering::Relaxed);
+        if !self.exited.load(Ordering::Relaxed) {
+            self.started.extend(supervisor::started_by(self.pid));
+        }
         supervisor::kill_group(self.pid);
         if let Ok(mut child) = self.child.try_lock() {
             let _ = child.kill();
         }
+        supervisor::end(&self.started);
         supervisor::forget(self.pid);
         for file in self.files.get_mut().map_or_default(std::mem::take) {
             let _ = std::fs::remove_file(file);

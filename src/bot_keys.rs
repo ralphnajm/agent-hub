@@ -73,8 +73,13 @@ pub fn resolve(envelope: Envelope, thread_of_bot: impl Fn(&str) -> Option<String
 
 /// The variables for the agent session of `bot` (none for any other session: a worker's or a chat's
 /// never has a key), reaching the app at `socket`, with the shim first on `PATH`.
+/// A bot has one memory, its own: Claude Code's for the folder is off, or its notes would be split.
 pub fn session_env(bot: Option<&str>, socket: Option<&Path>) -> Vec<(String, Secret)> {
-    env_of(&keys(), bot, socket, &ar_store::shim::bin_dir(), std::env::var_os("PATH").as_deref())
+    let mut env = env_of(&keys(), bot, socket, &ar_store::shim::bin_dir(), std::env::var_os("PATH").as_deref());
+    if bot.is_some() {
+        env.push(("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), Secret::new("1")));
+    }
+    env
 }
 
 /// The variables a bot's script runs with, as it starts: the key, the app's socket, the bot's id and

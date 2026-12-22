@@ -1,0 +1,163 @@
+# Development
+
+How to build, check and release Agent Hub, and how to make a theme for it. For how it works inside, see
+[Architecture](architecture.md); for UI conventions, [DESIGN.md](../DESIGN.md).
+
+## Building
+
+Install [rustup](https://rustup.rs) and update the stable toolchain. The workspace requires
+Rust 1.100 or newer. Install Git, Make, a C compiler and the native development packages
+for your distribution.
+
+```sh
+# Fedora
+sudo dnf install git make gcc rustup libxkbcommon-devel libxkbcommon-x11-devel wayland-devel vulkan-loader-devel fontconfig-devel freetype-devel libxcb-devel libX11-devel desktop-file-utils appstream
+# Ubuntu
+sudo apt install git make build-essential libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev desktop-file-utils appstream
+```
+
+Then build and check from the checkout, directly on the host. rustup installs the toolchain
+and components `rust-toolchain.toml` asks for on first use.
+
+```sh
+make build
+make check
+```
+
+| Command | What it does |
+| --- | --- |
+| `make build` | Compile the debug binary |
+| `make`, `make all`, `make release` | Compile the locked, optimised release build (thin LTO and stripped) |
+| `make run ARGS=path/to/repo` | Open the debug app on your desktop |
+| `make dev ARGS=path/to/repo` | Rebuild and restart on saved changes with `watchexec` |
+| `make hot ARGS=path/to/repo` | Hot-patch changes with the Dioxus CLI (`dx`) |
+| `make screenshot NAME=thread ARGS=path/to/repo` | Capture the built app on a private headless display |
+| `make check` | Check third-party notices, formatting, lint, tests, desktop files and release metadata |
+| `make check-ui` | Run the headless UI flows in parallel against recorded agent sessions |
+| `make licenses` | Regenerate the bundled third-party notices |
+| `make fmt`, `make fmt-check` | Format Rust code or verify its formatting |
+| `make lint`, `make test` | Run workspace Clippy with warnings as errors or run workspace tests |
+| `make validate`, `make check-version` | Validate desktop and AppStream files or verify the changelog and AppStream version entries |
+| `make install`, `make uninstall` | Install or remove the app under `PREFIX` (default `/usr/local`) |
+| `make deb`, `make rpm` | Build Linux packages |
+| `make appimage` | Build the x86-64 AppImage on the host |
+| `make install-appimage`, `make uninstall-appimage` | Install or remove the AppImage for the current user |
+| `make clean` | Remove Cargo build output |
+
+`make run`, `make dev` and `make hot` open the app on the desktop and refuse
+to run in agent shells. For a screenshot, build first and run the screenshot
+target.
+
+```sh
+make build
+make screenshot NAME=thread ARGS=path/to/repo
+```
+
+To capture the AppImage on the host's private display, use
+the screenshot target with the built image.
+
+```sh
+make screenshot NAME=appimage BIN="target/AgentHub-$(scripts/version.sh)-x86_64.AppImage"
+```
+
+The script uses headless Mutter with Xwayland, a private D-Bus session, `xprop` and
+ImageMagick's `import`. It saves `target/headless/thread.png` and
+`target/headless/thread.log`, keeps app data under `target/headless/xdg`, and
+stops the app and display when it finishes. See [the script](../scripts/screenshot.sh)
+for options including `WAIT`, `SIZE` and `HEADLESS_XDG`.
+
+## Headless UI checks
+
+`make check-ui` clicks through the built app headless, running each steps file
+under `scripts/steps/` against a fresh demo repo and a stand-in for Claude Code
+that replays recorded sessions. Build first with `make build`. While working on a
+flow, run the steps files for that area. Run the full suite before merging.
+
+```sh
+make check-ui STEPS="scripts/steps/tasks-*.txt"
+make check-ui
+make check-ui JOBS=1
+```
+
+By default, the runner uses half the available CPUs, rounded down, with one to six
+workers. Set `JOBS` to choose another limit. Each steps file gets a fresh repo
+and its own Xvfb display, D-Bus session, and XDG directories. Setup lines
+(`# setup: command`), `sh` steps and the app share the fixture's `HOME` and Git
+config, seeded with the demo identity and `main` as the default branch. Results
+print in completion order. Screenshots, logs and fixtures are under
+`target/headless/ui/<name>/`.
+
+Steps start as soon as the app window has painted. Use `text` and `notext` for
+accessible labels, `sql`, `entity` and `item` for persisted data, and `log` for
+app output. The default timeout is five seconds. Prefix a condition with
+`within SECONDS` for a longer wait. Text checks use Linux AT-SPI and Python's
+`pyatspi` module. A plain `wait MS` is only for the moments nothing can be
+observed, such as before checking that something doesn't happen. See
+[the step reference](../scripts/interact.py).
+
+[CI](../.github/workflows/ci.yml) runs `make check` on Ubuntu 24.04 and builds
+the AppImage on pushes to `main` and on pull requests. A new version pushed to `main`
+publishes a GitHub release with the AppImage attached.
+
+## README screenshots
+
+The README's screenshots show a made-up project. To take them again, build and run:
+
+```sh
+SIZE=1440x900 scripts/check-ui.sh scripts/demo/readme.txt
+```
+
+They land in `target/headless/ui/readme/`; copy the ones the README uses to `data/screenshots/`. Never use
+screenshots of real work.
+
+## Installing your own build
+
+`make appimage` builds on the host and writes `target/AgentHub-<version>-x86_64.AppImage`. The build bundles the
+app libraries missing from the host and uses the host's glibc and graphics stack. It caches the pinned AppImage
+packager and runtime under `target/`. `make install-appimage` installs that build and its launcher, and
+`make uninstall-appimage` removes the launcher, icons and both AppImage versions.
+
+To install without an AppImage:
+
+```sh
+make install PREFIX=~/.local    # just for you; "Agent Hub" then shows up in app search
+sudo make install               # system-wide, into /usr/local
+```
+
+## Themes
+
+Agent Hub opens in its own dark theme; Settings › Appearance switches to its light theme or
+follows the system. Every color, font size and corner radius comes from the theme, so a theme
+file restyles the whole app. Put theme files in `~/.config/agent-hub/themes/`, in
+[gpui-component's theme format](https://github.com/longbridge/gpui-component/tree/main/themes)
+(the built-in ones are in [`themes/agent-hub.json`](../themes/agent-hub.json)), and pick one by
+name in Settings › Appearance › Theme file; it's used while the app is in that theme's mode. Changes to the files show right away.
+
+## Third-party notices
+
+Run `make install-cargo-about` to install the pinned notice generator. Run `make licenses` whenever `Cargo.lock`,
+`about.toml`, or the bundled-asset notices in `about.hbs` change.
+
+## Coming from Agent Review
+
+Agent Hub was called Agent Review before 2.0. The command and package are now `agent-hub`, and the desktop app ID
+`io.github.ralphnajm.AgentHub`. On startup, Agent Hub moves each old XDG config, data, state or cache folder from
+`agent-review` to `agent-hub` if the new folder is absent. `AGENT_REVIEW_LOG` and `AGENT_REVIEW_TRACE` are
+fallbacks for `AGENT_HUB_LOG` and `AGENT_HUB_TRACE`.
+
+## Releasing
+
+Describe every user-facing change in `CHANGELOG.md` under `## [Unreleased]` as you make it.
+To release:
+
+1. Bump `version` in `Cargo.toml` following [Semantic Versioning](https://semver.org/): patch
+   for fixes, minor for new features, major for breaking changes. Run `cargo build` so
+   `Cargo.lock` picks up the new version, then run `make licenses`.
+2. Rename `## [Unreleased]` in `CHANGELOG.md` to `## [x.y.z] - YYYY-MM-DD`.
+3. Add a matching `<release version="x.y.z" date="YYYY-MM-DD"/>` entry at the top of
+   `<releases>` in `data/io.github.ralphnajm.AgentHub.metainfo.xml`.
+4. Run `make check` (it fails if the changelog or metadata entry is missing), commit and push.
+
+When the build succeeds, CI creates the `vx.y.z` tag and a GitHub release with the AppImage
+attached and the changelog section as its notes. A push without a version bump runs the
+checks and builds the AppImage without publishing another release.

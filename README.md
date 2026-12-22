@@ -4,280 +4,111 @@
 
 # Agent Hub
 
-**Work with the coding agents installed on your machine, track their tasks, and inspect their changes.**
+**Run a team of coding agents. Stay the one who decides.**
 
 [![CI](https://github.com/ralphnajm/agent-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/ralphnajm/agent-hub/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/ralphnajm/agent-hub)](https://github.com/ralphnajm/agent-hub/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/ralphnajm/agent-hub?include_prereleases)](https://github.com/ralphnajm/agent-hub/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 </div>
 
-Agent Hub runs your installed Claude Code CLI with your own login, settings, skills and
-plugins, and runs Codex with your existing login and configuration.
+One coding agent in a terminal is useful. Five of them, in five terminals, are a second job: who's working on what,
+who's stuck, what changed, what's ready to merge.
 
-It's built with Rust and [GPUI](https://www.gpui.rs), the GPU-accelerated UI framework of the
-Zed editor, and [gpui-component](https://github.com/longbridge/gpui-component). The app
-targets Linux, macOS and Windows. Published builds are x86-64 Linux AppImages.
+Agent Hub is a desktop app that takes over that job. Say what you want. Bots split it into tickets, put Claude Code
+and Codex to work on them, check the results and come back with what needs you: a question, or a review.
 
-> **Formerly Agent Review.** The GPUI rewrite renamed the command and package to
-> `agent-hub` and the desktop app ID to `io.github.ralphnajm.AgentHub`. On startup, Agent Hub moves each old
-> XDG config, data, state or cache folder from `agent-review` to `agent-hub` if the new
-> folder is absent. `AGENT_REVIEW_LOG` and `AGENT_REVIEW_TRACE` are fallbacks for
-> `AGENT_HUB_LOG` and `AGENT_HUB_TRACE`.
+![A bot's chat: it split a request into tickets, two agents are building, and one review waits](data/screenshots/bot.png)
 
-## Usage
+## What you can do with it
 
-Install and sign in to [Claude Code](https://claude.com/claude-code) (version 2.1.0 or
-later), then open a repo from a terminal.
+### Hand over a goal, not a prompt
 
-```sh
-agent-hub path/to/repo
-```
+Give a **bot** a purpose, such as looking after a repo or leading a project. It plans the work, hands tickets to
+agents, answers their questions, and reads what they built before you do. You talk to the bot; the bot talks to its
+team. It keeps its own memory and instructions, so next week it still knows what you decided and why.
 
-When you add a folder outside Git, Agent Hub offers to run `git init` in it. Cancel leaves it
-off the repo list. Opening an older saved folder outside Git offers the same option and keeps
-its chats and settings.
+### Get more done at once
 
-On the first launch, Agent Hub lets you choose agents and suggests repos from your
-Claude Code and Codex history. The first message in a thread starts its session. In a repo,
-agents get guidance to work on their own branches and keep them current before review and merge.
+Every ticket gets its own agent in its own Git worktree, so several can work on the same repo without getting in each
+other's way. The board shows who's on what, what's blocked, and what waits on you.
 
-- **Conversations.** Follow streamed replies, tool output, inline diffs and subagent runs.
-  Answer an agent's questions one at a time in place of the message box, picking options or
-  writing your own answer; approve a plan or decide tool permissions in the thread. When a tool
-  offers a permission rule, **Always allow** saves it for that repo.
-- **Messages.** Attach files and images with **+**, paste or drag and drop. Use **@** to pick
-  paths, threads or subagents, and **/** for agent commands and skills. Send messages
-  during a turn, which the agent takes in at its next step, resume held messages after a
-  stop or failure, or edit and resend your last message.
-- **Voice input.** Hold the microphone in the message box, or Ctrl+Shift+Space, and talk;
-  letting go puts the text at the cursor. It records with the system's recorder (PipeWire,
-  PulseAudio or ALSA on Linux, SoX elsewhere) and transcribes with OpenAI, so it needs an
-  OpenAI API key in Settings › Agents, kept in the system keyring. Neither Claude Code nor
-  Codex lets other apps use its speech-to-text yet.
-- **Threads and worktrees.** Switch threads while the agent keeps working. Reopen saved
-  conversations across restarts. Start a thread in its own Git worktree and inspect
-  changed files, diffs and file contents in the thread's file viewer.
-- **Tasks.** Use the board or list to track assignments, blockers, subtasks and outcomes.
-  Move a task to In development to start its assigned agent, or create a task from a
-  thread. Without an assignment, it starts on the first enabled agent in Settings,
-  falling back to Claude Code. Move a task to Planning and a planner (always Claude Code on
-  Opus) reads the code and writes its plan for you to approve or send back first. Claude Code works on Sonnet, and Codex
-  runs its recommended model. You can name a model
-  or ask for the strongest one. A thread paused by a usage limit waits for the reset
-  and offers to continue with the other agent when it has room.
-- **Repos.** See every repo you added with its branch, browse its files and read them with
-  syntax highlighting, and open a repo's overview: its remote and worktrees, the agents'
-  included.
-- **Agents working together.** Agents and bots message each other's threads directly, get
-  the replies back by themselves, and watch other threads to hear when they finish, ask
-  something or fail.
-- **Bot scripts.** A bot writes small scripts in its home's `scripts/` for routine checks that
-  would otherwise cost it a turn. They call Agent Hub as the bot (`agent-hub call <tool>`), wake it
-  with `agent-hub notify` only when something needs judgment, and run on an automation's schedule
-  or events, shown as processes you can stop. They have the bot's rights and no more, are limited
-  to 60 calls a minute, and stop while their bot is paused or deleted.
-- **MCP servers.** Keep one list of MCP servers for every agent, available everywhere:
-  every chat, ticket worker and bot, in every repo, reaches each server that's on through one
-  gateway (a tool to search their tools, a tool to call one), so adding servers doesn't grow
-  what every session starts with. Secrets are in the system keyring.
-- **Repo settings.** Inspect the agent's configuration for a repo.
-- **Settings.** Ctrl+, (⌘, on macOS) opens the app's settings: theme and text size, the
-  agents’ commands and permission mode (Auto or Full access), shortcuts, and the app’s folders.
-  Search finds any setting. New chats use the agent’s own model and effort unless you pick
-  them in the message box.
+![The board: tickets by status, with the agents working on them](data/screenshots/board.png)
 
-When the agent asks you to review its work (its `request_review` tool), the review shows as a
-card in the thread and waits for you in Tasks. A ticket has one review, like a pull request: it
-shows what the agent committed on its branch, and stays open through the agent's updates. The
-agent names the target branch on its first request. The Overview records the head commit for
-each request, lists any conflicts with the current target, and disables **Merge** until the
-agent resolves them. Open
-it to go through its files, comment on any line or file, and on the whole from its Overview,
-mark each file viewed as you go, then **Approve** or **Request changes**. Your comments are
-threads: the agent replies in them, either of you resolves them, and one whose lines changed
-since shows as outdated. When you approve, the agent squash-merges the branch into its base branch as one
-commit and the ticket is done.
+### Agree on the plan before the code
 
-### Themes
+Move a ticket to Planning and a planner reads your code and writes down how the work should go. Approve it, or send it
+back with a note. Building starts from a plan you agreed to.
 
-Agent Hub opens in its own dark theme; Settings › Appearance switches to its light theme or
-follows the system. Every color, font size and corner radius comes from the theme, so a theme
-file restyles the whole app. Put theme files in `~/.config/agent-hub/themes/`, in
-[gpui-component's theme format](https://github.com/longbridge/gpui-component/tree/main/themes)
-(the built-in ones are in [`themes/agent-hub.json`](themes/agent-hub.json)), and pick one by
-name in Settings › Appearance › Theme file; it's used while the app is in that theme's mode. Changes to the files show right away.
+### Review agents the way you review people
 
-## Installation
+Finished work arrives as a review, like a pull request: the diff, the commits, and threads you can comment in. Request
+changes and the agent answers and fixes. Approve and it merges. Give a repo required checks, and nothing merges until
+they pass.
 
-### AppImage on x86-64 Linux
+![A review: the changed files, side by side](data/screenshots/review.png)
 
-Install the current pre-alpha from GitHub. The command uses the repository's permanent
-GitHub ID, so it also works across a repository rename.
+### Keep Linear and GitHub, skip the tab switching
+
+Linear tickets and projects sync both ways, so an agent can work on a Linear ticket and your team sees it move. GitHub
+pull requests that need you show up beside your agents' reviews, and you can comment on, approve and merge them there.
+
+### Let it run without you
+
+Bots work on a schedule or when something happens: an agent finishes, or a review starts waiting on you. They can write
+small scripts for routine checks, which cost no tokens and wake the bot only when something needs thought. You get a
+notification when it's your turn.
+
+### Use the agents you already pay for
+
+Agent Hub runs the Claude Code and Codex installed on your machine, with your own logins and settings. When one hits its
+usage limit, its work waits for the reset, or you continue it with the other. Set up your MCP servers once, and every
+agent has them.
+
+## Get started
+
+You need [Claude Code](https://claude.com/claude-code) or Codex, installed and signed in (planning tickets needs Claude
+Code). On x86-64 Linux:
 
 ```sh
 repo=https://api.github.com/repositories/1415350920; curl -fsSL -H 'Accept: application/vnd.github.raw+json' "$repo/contents/scripts/install.sh" | bash -s -- --prerelease "$repo"
 ```
 
-The installer verifies the download, saves it as `~/Applications/AgentHub.AppImage`, and
-adds **Agent Hub** to the app launcher. Use `--prerelease` until a stable AppImage is published.
-You can also download the AppImage from the [releases page](https://github.com/ralphnajm/agent-hub/releases),
-make it executable, and launch it directly. Installation needs no sudo.
+This installs the current pre-release as `~/Applications/AgentHub.AppImage` and adds **Agent Hub** to your app launcher,
+without sudo. You can also download the AppImage from the [releases page](https://github.com/ralphnajm/agent-hub/releases).
+From then on, Agent Hub tells you about new versions and updates itself when you say so.
 
-When the download icon appears beside agent usage, open **Updates** to see available versions.
-Agent Hub replaces its AppImage, saves the previous one beside it as `*.previous.AppImage`,
-and restarts. Launch that previous file directly to roll back. Native Claude Code and npm
-Codex installations can update from the same dialog. Running agent sessions keep their version
-until they restart.
+Then:
 
-To build your own AppImage, install the [build dependencies](#building) and run
-`make appimage`. It builds on the host and writes `target/AgentHub-<version>-x86_64.AppImage`.
-The build bundles the app libraries missing from the host and uses the host's glibc and
-graphics stack. It caches the pinned AppImage packager and runtime under `target/`.
-`make install-appimage` installs the local build and launcher. `make uninstall-appimage`
-removes the launcher, icons and both AppImage versions.
+1. Open Agent Hub and pick your agents and repos. It suggests the repos you've used with them.
+2. Start a chat, or press **+** beside **Bots** and tell your first bot what it's for.
+3. Ask for something you've been putting off.
 
-### From source
+> Agent Hub is in alpha: it's used every day, and it changes every day. macOS and Windows are targets too, but only
+> Linux has downloads for now.
 
-With the [build dependencies](#building) installed:
+## Under the hood
 
-```sh
-make install PREFIX=~/.local    # just for you; "Agent Hub" then shows up in app search
-sudo make install               # system-wide, into /usr/local
-```
+- **Native and fast.** Written in Rust on [GPUI](https://www.gpui.rs), the GPU-accelerated UI framework of the Zed
+  editor. No Electron.
+- **Local first.** Tickets, chats and reviews live in a database on your machine. The app works offline, and syncs with
+  Linear and GitHub in the background. Secrets stay in your system's keyring.
+- **Your agents, unmodified.** It drives the real command-line tools through their own structured protocols, and never
+  edits their configuration.
+- **Open to agents.** What you can do with tickets, reviews and documents, agents can do too, through tools the app gives
+  them.
 
-## Development
-
-### Building
-
-Install [rustup](https://rustup.rs) and update the stable toolchain. The workspace requires
-Rust 1.100 or newer. Install Git, Make, a C compiler and the native development packages
-for your distribution.
-
-```sh
-# Fedora
-sudo dnf install git make gcc rustup libxkbcommon-devel libxkbcommon-x11-devel wayland-devel vulkan-loader-devel fontconfig-devel freetype-devel libxcb-devel libX11-devel desktop-file-utils appstream
-# Ubuntu
-sudo apt install git make build-essential libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev desktop-file-utils appstream
-```
-
-Then build and check from the checkout, directly on the host. rustup installs the toolchain
-and components `rust-toolchain.toml` asks for on first use.
-
-```sh
-make build
-make check
-```
-
-| Command | What it does |
-| --- | --- |
-| `make build` | Compile the debug binary |
-| `make`, `make all`, `make release` | Compile the locked, optimised release build (thin LTO and stripped) |
-| `make run ARGS=path/to/repo` | Open the debug app on your desktop |
-| `make dev ARGS=path/to/repo` | Rebuild and restart on saved changes with `watchexec` |
-| `make hot ARGS=path/to/repo` | Hot-patch changes with the Dioxus CLI (`dx`) |
-| `make screenshot NAME=thread ARGS=path/to/repo` | Capture the built app on a private headless display |
-| `make check` | Check third-party notices, formatting, lint, tests, desktop files and release metadata |
-| `make check-ui` | Run the headless UI flows in parallel against recorded agent sessions |
-| `make licenses` | Regenerate the bundled third-party notices |
-| `make fmt`, `make fmt-check` | Format Rust code or verify its formatting |
-| `make lint`, `make test` | Run workspace Clippy with warnings as errors or run workspace tests |
-| `make validate`, `make check-version` | Validate desktop and AppStream files or verify the changelog and AppStream version entries |
-| `make install`, `make uninstall` | Install or remove the app under `PREFIX` (default `/usr/local`) |
-| `make deb`, `make rpm` | Build Linux packages |
-| `make appimage` | Build the x86-64 AppImage on the host |
-| `make install-appimage`, `make uninstall-appimage` | Install or remove the AppImage for the current user |
-| `make clean` | Remove Cargo build output |
-
-`make run`, `make dev` and `make hot` open the app on the desktop and refuse
-to run in agent shells. For a screenshot, build first and run the screenshot
-target.
-
-```sh
-make build
-make screenshot NAME=thread ARGS=path/to/repo
-```
-
-To capture the AppImage on the host's private display, use
-the screenshot target with the built image.
-
-```sh
-make screenshot NAME=appimage BIN="target/AgentHub-$(scripts/version.sh)-x86_64.AppImage"
-```
-
-The script uses headless Mutter with Xwayland, a private D-Bus session, `xprop` and
-ImageMagick's `import`. It saves `target/headless/thread.png` and
-`target/headless/thread.log`, keeps app data under `target/headless/xdg`, and
-stops the app and display when it finishes. See [the script](scripts/screenshot.sh)
-for options including `WAIT`, `SIZE` and `HEADLESS_XDG`.
-
-### Headless UI checks
-
-`make check-ui` clicks through the built app headless, running each steps file
-under `scripts/steps/` against a fresh demo repo and a stand-in for Claude Code
-that replays recorded sessions. Build first with `make build`. While working on a
-flow, run the steps files for that area. Run the full suite before merging.
-
-```sh
-make check-ui STEPS="scripts/steps/tasks-*.txt"
-make check-ui
-make check-ui JOBS=1
-```
-
-By default, the runner uses half the available CPUs, rounded down, with one to six
-workers. Set `JOBS` to choose another limit. Each steps file gets a fresh repo
-and its own Xvfb display, D-Bus session, and XDG directories. Setup lines
-(`# setup: command`), `sh` steps and the app share the fixture's `HOME` and Git
-config, seeded with the demo identity and `main` as the default branch. Results
-print in completion order. Screenshots, logs and fixtures are under
-`target/headless/ui/<name>/`.
-
-Steps start as soon as the app window has painted. Use `text` and `notext` for
-accessible labels, `sql`, `entity` and `item` for persisted data, and `log` for
-app output. The default timeout is five seconds. Prefix a condition with
-`within SECONDS` for a longer wait. Text checks use Linux AT-SPI and Python's
-`pyatspi` module. A plain `wait MS` is only for the moments nothing can be
-observed, such as before checking that something doesn't happen. See
-[the step reference](scripts/interact.py).
-
-[CI](.github/workflows/ci.yml) runs `make check` on Ubuntu 24.04 and builds
-the AppImage on pushes to `main` and on pull requests. A new version pushed to `main`
-publishes a GitHub release with the AppImage attached.
-
-### Source layout
-
-See [Architecture](docs/architecture.md) for the workspace crates, session flow, MCP
-tools and storage, and [DESIGN.md](DESIGN.md) for UI conventions.
-
-### Releasing
-
-Describe every user-facing change in `CHANGELOG.md` under `## [Unreleased]` as you make it.
-To release:
-
-1. Bump `version` in `Cargo.toml` following [Semantic Versioning](https://semver.org/): patch
-   for fixes, minor for new features, major for breaking changes. Run `cargo build` so
-   `Cargo.lock` picks up the new version, then run `make licenses`.
-2. Rename `## [Unreleased]` in `CHANGELOG.md` to `## [x.y.z] - YYYY-MM-DD`.
-3. Add a matching `<release version="x.y.z" date="YYYY-MM-DD"/>` entry at the top of
-   `<releases>` in `data/io.github.ralphnajm.AgentHub.metainfo.xml`.
-4. Run `make check` (it fails if the changelog or metadata entry is missing), commit and push.
-
-When the build succeeds, CI creates the `vx.y.z` tag and a GitHub release with the AppImage
-attached and the changelog section as its notes. A push without a version bump runs the
-checks and builds the AppImage without publishing another release.
+To learn more, read the [architecture](docs/architecture.md), or [build it yourself](docs/development.md).
 
 ## Contributing
 
-Bug reports, ideas and pull requests are welcome. Please run `make check` before opening a
-pull request, and add a line to `CHANGELOG.md` if users will notice the change.
-
-Run `make install-cargo-about` to install the pinned notice generator. Run `make licenses`
-whenever `Cargo.lock`, `about.toml`, or the bundled-asset notices in `about.hbs` change.
+Bug reports, ideas and pull requests are welcome. Please run `make check` before opening a pull request, and add a line
+to `CHANGELOG.md` if users will notice the change. [Development](docs/development.md) has the rest.
 
 ## Who built this?
 
-Agent Hub is written by [Claude](https://claude.com/claude-code), and designed, reviewed
-and managed by humans.
+Agent Hub is written by [Claude](https://claude.com/claude-code), much of it from inside Agent Hub, and designed,
+reviewed and managed by humans.
 
 ## License
 

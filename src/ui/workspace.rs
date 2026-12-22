@@ -1985,6 +1985,8 @@ impl Render for WorkspaceView {
                             chat.stop_turn(cx);
                         }
                     });
+                } else if this.tickets_shown() && this.task_page_open().is_some() {
+                    this.stop_turn_on_ticket(window, cx);
                 }
             }))
             // Voice input goes to the chat on screen: its keys held record, letting go transcribes.
@@ -2064,6 +2066,18 @@ impl Render for WorkspaceView {
                 }
                 if !tasks || this.review_screen.is_some() || this.board.new_task.as_ref().is_some_and(|form| form.open)
                 {
+                    return;
+                }
+                // Escape goes back from a ticket's page when Stop Turn has other keys, also when the
+                // page hasn't the focus.
+                if key == "escape"
+                    && !modifiers.modified()
+                    && !window.has_focused_input(cx)
+                    && this.board.picker.is_none()
+                    && this.task_page_open().is_some()
+                {
+                    cx.stop_propagation();
+                    this.close_task_page(window, cx);
                     return;
                 }
                 if find_key || (key == "/" && !modifiers.modified() && !window.has_focused_input(cx)) {

@@ -41,6 +41,9 @@ within 9 entity task "title=Pricing page" project=p1
 click Project Website
 text AH-1 Pricing page
 shot board
+# The toast that says it was made covers the buttons at the top right for 5 s, and leaves the
+# accessibility tree before it has faded, so there is nothing to wait on.
+wait 7000
 # The board is the tickets view: a column's + makes one in the project, a card drags to another
 # column, and the list is one click away, kept for this project.
 click List
@@ -81,22 +84,63 @@ notext Ticket title
 click New ticket or project
 shot plusmenu
 key Escape
-# The ticket's own page opens over the board and names the project; the breadcrumb goes back to it.
+# The ticket's own page opens over the board; the breadcrumb names the project and goes back to
+# it, and so does Escape, unless a text box takes it first.
 click Project tickets
 click AH-1 Pricing page
+text Back to Website
+text Back to projects
+notext Back to tickets
 shot ticketpage
-click Back to tickets
+click Back to Website
 text Project overview
 text AH-1 Pricing page
-# A column's + (the first, To do's) makes a ticket in the project.
+click AH-1 Pricing page
+click Leave a comment…
+key Escape
+text Back to Website
+key Escape
+notext Back to Website
+text Project tickets
+# Opened from All tickets, the same ticket goes back there.
+click Show all tickets
+click AH-1 Pricing page
+text Back to tickets
+notext Back to Website
+key Escape
+notext Back to tickets
+text Search tickets
+# A ticket open in a project is still the project's after a restart.
 click Project Website
+click AH-1 Pricing page
+text Back to Website
+restart
+within 30 text Back to Website
+key Escape
+text Project tickets
+# A column's + (the first, To do's) makes a ticket in the project and stays on the board.
 settled
 click 636 122
 text Ticket title
 type Header
 key ctrl+Return
 within 9 entity task title=Header project=p1
-click Project Website
+text AH-2 Header
+text Project tickets
+notext Back to Website
+# N on Overview stays there; the toast opens the ticket under the project, and Escape goes back.
+wait 7000                     # the same toast, again
+click Project overview
+key n
+text Ticket title
+type Footer
+key ctrl+Return
+within 9 entity task title=Footer project=p1
+text Edit project name
+click Open
+text Back to Website
+key Escape
+text Edit project name
 # Milestones are made, renamed and removed in the properties column, each with how much is done;
 # removing one asks, and takes it out of its tickets.
 click Add milestone
@@ -115,17 +159,26 @@ type Launch
 key Return
 entity project_milestone name=Launch
 text Milestone Launch 0%
-# A ticket of the project goes into it on its page, and finishing it fills the milestone.
+# Shift+P sets a ticket's project and Shift+M its milestone; finishing it fills the milestone.
 click Project tickets
 click AH-1 Pricing page
-settled
-click 1108 336              # No milestone
+text Back to Website
+key shift+p
+click No project
+within 9 sql SELECT coalesce(json_extract(body, '$.project'), 'none') FROM entities WHERE kind = 'task' AND id = 't1' => none
+# Without a project there's no milestone to set.
+key shift+m
+notext No milestone
+key shift+p
+click Website
+within 9 entity task "title=Pricing page" project=p1
+key shift+m
 click Launch
 within 9 entity task "title=Pricing page" milestone=m1
-click 1083 112              # its status, To do
+key s
 click Done
 entity task "title=Pricing page" status=done
-click Back to tickets
+click Back to Website
 text Milestone Launch 100%
 shot milestones
 click Options for Launch
@@ -149,7 +202,7 @@ click Archived
 click Website
 click Restore project
 within 9 sql SELECT coalesce(json_extract(body, '$.archived'), 0) FROM entities WHERE kind = 'project' AND id = 'p1' => 0
-sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.project') = 'p1' => 2
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.project') = 'p1' => 3
 click Back to projects
 click Active
 text Website

@@ -7,7 +7,7 @@ use ar_tasks::query::Filter;
 use ar_tasks::{ProjectId, Status, Task, Tasks};
 use gpui::Entity;
 
-use super::board::{Layout, TaskPage};
+use super::board::{COLUMNS, Layout, TaskPage};
 use super::filter::menu::FilterMenu;
 use super::filter::quick::{self, QuickEdit};
 use super::filter::{self, Clock, Field, FilterSet, QuickFilter, QuickFilters};
@@ -91,6 +91,17 @@ impl TicketScope {
         }
     }
 
+    /// Where each column of the board is scrolled to is kept, in [`COLUMNS`]' order.
+    pub fn column_scroll_keys(self) -> [String; 8] {
+        COLUMNS.map(|status| {
+            let view = column_view(status);
+            match self {
+                Self::All => view,
+                Self::Project(id) => ui_state::project_scroll(&view, &id.key()),
+            }
+        })
+    }
+
     /// Where the board and the list are scrolled to are kept.
     pub fn scroll_keys(self) -> [String; 2] {
         [ui_state::BOARD_VIEW, ui_state::TASK_LIST_VIEW].map(|view| match self {
@@ -114,9 +125,22 @@ pub struct TicketsView {
     /// Where the board and the list are scrolled to.
     pub board_scroll: gpui::ScrollHandle,
     pub list_scroll: gpui::ScrollHandle,
+    /// Where each column of the board is scrolled to, in [`COLUMNS`]' order.
+    pub column_scrolls: [gpui::ScrollHandle; 8],
+}
+
+/// The name a column's scroll position is kept under.
+pub fn column_view(status: Status) -> String {
+    format!("board-column-{}", status.label())
 }
 
 impl TicketsView {
+    /// Where the board's column of `status` is scrolled to.
+    pub fn column_scroll(&self, status: Status) -> &gpui::ScrollHandle {
+        let at = COLUMNS.iter().position(|column| *column == status).unwrap_or_default();
+        &self.column_scrolls[at]
+    }
+
     /// A view as it first opens.
     pub fn new(scope: TicketScope) -> Self {
         Self { scope, quick: scope.first_quick_filters(), ..Self::default() }

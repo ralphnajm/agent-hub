@@ -8,9 +8,6 @@ type Tidy the readme
 key ctrl+Return
 entity task "title=Tidy the readme"
 notext Ticket title
-mark
-click Back to tickets                  # back to the board
-changed 694 106 155 45
 click AH-1 Tidy the readme                 # its card opens its page
 text Leave a comment…
 key g

@@ -29,7 +29,6 @@ sh grep -q IssueCreate "$XDG/state/linear-mutations.jsonl"
 sql SELECT state FROM outbox WHERE kind = 'issue.create' => done
 # A refused create stays local and can be kept as a local ticket.
 sh printf reject > "$XDG/state/linear-send-mode"
-click Back to tickets                  # back to the board, the page's Tasks breadcrumb
 click New ticket
 text Ticket title
 type Refused in Linear

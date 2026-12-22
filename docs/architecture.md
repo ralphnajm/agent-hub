@@ -1729,7 +1729,12 @@ All projects, which lists every project by tab and name. A project's page
 scroll); Overview, its name, description and latest update; and Updates. Its properties and milestones are a column
 beside every tab. The board's filters have a Project field. Which page shows, the project open, the tab each project
 was left on (`ui_state::ProjectTab`) and the list's tab and search are in the saved sidebar state
-(`ui_state::TicketsPage`). The tools `project_list`,
+(`ui_state::TicketsPage`).
+
+A ticket's page belongs to the tickets view it's open in, so its breadcrumb and going back follow where it was opened
+from: a project's view leads back to the project's tab, All tickets' to its board or list, and each view keeps its
+filters and scroll positions (the board's columns too). Links followed from a page in the section keep the view
+(`follow_task`); chats, search and notifications open the ticket under All tickets (`select_task`). The tools `project_list`,
 `project_get`, `project_create` and `project_update` take a project by its name or id, as do the
 `project` parameters of `task_create`, `task_update` (`null` takes a ticket out of its project) and
 `task_list`.

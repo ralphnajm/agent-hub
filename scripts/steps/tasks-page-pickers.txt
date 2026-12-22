@@ -8,9 +8,6 @@ type Review the docs
 key ctrl+Return
 entity task "title=Review the docs"
 notext Ticket title
-mark
-click Back to tickets                  # back to the board
-changed 694 106 155 45
 click AH-1 Review the docs                 # its card opens its page
 text Leave a comment…
 mark

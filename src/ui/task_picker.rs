@@ -98,6 +98,8 @@ impl Field {
             Self::Priority => Some("P"),
             Self::Assignee => Some("A"),
             Self::Agent => Some("G"),
+            Self::Project => Some("Shift+P"),
+            Self::Milestone => Some("Shift+M"),
             _ => None,
         }
     }

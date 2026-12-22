@@ -21,9 +21,6 @@ key ctrl+Return
 entity task "title=Fix the login page" files.0.media_type=image/png
 notext Ticket title
 sh rm "$REPO/../inbox/shot.png"
-mark
-click Back to tickets                  # back to the board
-changed 694 106 155 45
 click AH-1 Fix the login page                 # its card opens its page
 text Leave a comment…
 file data/agent-hub/tasks/t1/files/*/Screenshot* PNG

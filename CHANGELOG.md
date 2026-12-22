@@ -11,10 +11,14 @@ notes of its GitHub release.
 
 - Images and files go into a review's text boxes as they do into a ticket's comments: paste, drop or pick them with the + button on a line comment, a reply, the overall comment, the summary and a comment you're editing. They show inline once posted, and the agent gets paths it can open. Pull requests from GitHub don't take them, as GitHub offers no way to upload one.
 - Bots have avatars: a colored tile drawn from each bot's id, shown everywhere the bot appears. On a bot's settings page, click it (or drop an image on it) to shuffle it, choose a picture or go back to the default, and a bot can change its own.
+- Shift+P sets the project of the ticket you have open, and Shift+M its milestone.
 - A local project's milestones can be added, renamed and removed on its page, and every project's page shows its milestones with how much of each is done.
 
 ### Changed
 
+- A ticket opened from a project says so in its breadcrumb (Projects > name > ticket) and goes back to that project's tab, with your filters and scroll position; opened from anywhere else it sits under All tickets.
+- Creating a ticket leaves you where you are, also on a project's page, and a short notice offers to open it.
+- In a narrow list, a ticket's title gets the room first: the repo, then the assignee's name, then the time give way.
 - A project's page has tabs. Tickets is the board or list you have for all tickets, limited to the project, with drag and drop, filters and layout; Overview has the name, description and latest update; Updates has the box to write one and all of them. The project's properties sit beside every tab, and it opens on the tab you last used there, on Tickets the first time. The plain list of tickets is gone.
 - Tickets and projects are one section, Tickets, in place of the Tasks and Projects rail entries. Its sidebar lists All tickets, the projects in progress and All projects, which lists every project with tabs for active, planned, all and archived ones and a search. Its + makes a ticket or a project, and N on a project's page makes a ticket in that project without leaving the page.
 - A bot's Processes list shows a scheduled script only while it runs, instead of a row for every past run. Click the automation in Upcoming to see its recent runs and their output.
@@ -25,6 +29,8 @@ notes of its GitHub release.
 
 ### Fixed
 
+- Escape closes a ticket's page and goes back to where you opened it from.
+- A board column stays scrolled where you left it after you open a ticket or restart.
 - A bot watching a ticket, or assigned to it, hears when its review is approved or otherwise answered, and bots check where a review stands before asking you for it again.
 - A bot on Claude Code keeps all its notes in its own memory. Claude Code's memory for the folder was on beside it, so some went there, where you and the bot's next agent didn't see them.
 - A bot no longer gets one turn's report twice: a reply to its message, or the notice that an agent stopped or failed on its ticket, replaces "finished a turn".

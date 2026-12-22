@@ -11,9 +11,6 @@ key ctrl+Return
 entity task "title=Check the watchers"
 sql SELECT json_extract(body, '$.watchers') FROM entities WHERE kind = 'task' AND id = 't1' => [{"type":"person","id":"operator"}]
 notext Ticket title
-mark
-click Back to tickets                  # back to the board
-changed 694 106 155 45
 click AH-1 Check the watchers                 # its card opens its page
 text Leave a comment…
 mark

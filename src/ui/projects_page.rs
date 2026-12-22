@@ -188,6 +188,11 @@ fn end_of_month(from: Date) -> Date {
     (28..=31).rev().find_map(|day| Date::new(from.year(), from.month(), day).ok()).unwrap_or(from)
 }
 
+/// The column of a project's properties beside its page.
+pub(super) fn project_properties(window: &Window, cx: &gpui::App) -> Split {
+    Split::panel(Pane::ProjectProperties, px(280.), workspace_width(window, cx), window, cx)
+}
+
 impl WorkspaceView {
     /// The project open, if it's still there.
     pub(super) fn open_project(&self) -> Option<&Project> {
@@ -937,7 +942,8 @@ impl WorkspaceView {
             return self.render_new_task_page(cx).unwrap_or_else(|| self.render_projects_list(cx));
         };
         let tab = self.project_tab();
-        if tab == ProjectTab::Tickets && self.task_page_open().is_some() {
+        // A ticket opened from any tab covers the page; going back shows the tab again.
+        if self.task_page_open().is_some() {
             return self.render_tasks_main(window, cx);
         }
         if let Some(page) = self.render_new_task_page(cx) {
@@ -952,7 +958,7 @@ impl WorkspaceView {
                 self.render_column_tab(project.id, tab, updates, cx)
             }
         };
-        let split = Split::panel(Pane::ProjectProperties, px(280.), workspace_width(window, cx), window, cx);
+        let split = project_properties(window, cx);
         h_flex()
             .relative()
             .flex_1()

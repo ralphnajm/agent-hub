@@ -275,7 +275,7 @@ fn open_in(
         (Reference::Ticket(id), Some(chat)) => {
             ChatView::open_ticket(chat, id, window, cx);
         }
-        (Reference::Ticket(id), None) => workspace.update(cx, |workspace, cx| workspace.select_task(id, window, cx)),
+        (Reference::Ticket(id), None) => workspace.update(cx, |workspace, cx| workspace.follow_task(id, window, cx)),
         (Reference::Review(name), Some(chat)) => ChatView::open_review(chat, name, window, cx),
         (Reference::Review(name), None) => {
             workspace.update(cx, |workspace, cx| workspace.open_review(name, window, cx));

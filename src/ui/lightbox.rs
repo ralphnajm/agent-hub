@@ -246,6 +246,11 @@ impl Lightbox {
         cx.notify();
     }
 
+    /// Whether an image is shown over the window.
+    pub(super) fn is_open(&self) -> bool {
+        self.gallery.is_some()
+    }
+
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.unload(window, cx);
         self.gallery = None;

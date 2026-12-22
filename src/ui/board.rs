@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -21,8 +21,11 @@ use super::filter::chips::{OnEdit, chips};
 use super::filter::menu::{FilterMenu, MenuData, Source, filter_button};
 use super::filter::quick::{self, OnQuick, QuickEdit};
 use super::filter::{Clock, Edit, FilterSet};
+use super::projects_page::project_properties;
+use super::resize_handle::{pane_visible, workspace_width};
 use super::sidebar::{matches_query, path_name};
 use super::task_filters::{self, Facts, Known, ThreadFacts, shows_cancelled};
+use super::tickets_sidebar::TicketsPage;
 use super::tickets_view::{TicketScope, TicketsView};
 use super::workspace::WorkspaceView;
 use crate::clock::now;
@@ -34,13 +37,14 @@ use crate::ui::places;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_orbs::{OrbSize, OrbState};
 use ar_store::threads::ThreadState;
+use ar_store::ui_state::Pane;
 use ar_tasks::{
     Assignee, CodeReview, NewTask, Op, Priority, ProjectId, ReviewRef, Role, Status, Task, TaskId, ThreadRef,
 };
 
 /// The board's columns and the list's groups, in order; Cancelled shows only when asked for.
 /// To do comes before Backlog, as in Linear's lists: what's ready first.
-const COLUMNS: [Status; 8] = [
+pub(super) const COLUMNS: [Status; 8] = [
     Status::ToDo,
     Status::Backlog,
     Status::Planning,
@@ -536,13 +540,29 @@ impl WorkspaceView {
         self.open_task_detail(id, window, cx);
     }
 
+    /// Opens ticket `id` from what the Tickets section shows, such as a link on a ticket's or a
+    /// project's page: on a project's page it stays the project's, so back returns there.
+    pub(super) fn follow_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.rail() == Rail::Tasks
+            && self.tickets_page() == TicketsPage::Project
+            && self.tasks.tasks().get(id).is_some();
+        if here {
+            self.close_review(window, cx);
+            self.open_task_detail(id, window, cx);
+        } else {
+            self.select_task(id, window, cx);
+        }
+    }
+
     /// Opens review `name` on its own screen, over its ticket's page (or, for
     /// a review on no ticket, over what's shown).
     pub(super) fn show_review(&mut self, name: impl Into<ReviewRef>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_review(window, cx);
         let Some(review) = self.tasks.tasks().review_named(name.into()) else { return };
         let (id, ticket) = (review.id, review.ticket());
-        if let Some(ticket) = ticket {
+        // A ticket already open stays where it was opened from.
+        if let Some(ticket) = ticket.filter(|ticket| !(self.tickets_shown() && self.task_page_open() == Some(*ticket)))
+        {
             self.show_ticket_board(cx);
             self.show_tickets(TicketScope::All, window, cx);
             self.open_task_detail(ticket, window, cx);
@@ -1098,7 +1118,7 @@ impl WorkspaceView {
             (Some(page), _) => page,
             _ if deleted => self.render_deleted(cx),
             (None, Layout::Board) => self.render_board(&tasks, cx),
-            (None, Layout::List) => self.render_list(&tasks, cx),
+            (None, Layout::List) => self.render_list(&tasks, self.list_width(window, cx), cx),
         };
         // Each scope's own element state, such as the columns' scroll and open menus.
         let body_id = match self.board.view().scope {
@@ -1108,7 +1128,8 @@ impl WorkspaceView {
         h_flex()
             .when_some(self.board.focus.as_ref().filter(|_| !selected_is_shown), gpui::InteractiveElement::track_focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.modifiers != gpui::Modifiers::default()
+                let shift = event.keystroke.modifiers == gpui::Modifiers::shift();
+                if !(shift || event.keystroke.modifiers == gpui::Modifiers::default())
                     || event.is_held
                     || window.has_focused_input(cx)
                     || window.has_active_dialog(cx)
@@ -1118,6 +1139,9 @@ impl WorkspaceView {
                 }
                 let key = event.keystroke.key.as_str();
                 let handled = match key {
+                    "p" if shift => this.task_page_key("shift-p", window, cx),
+                    "m" if shift => this.task_page_key("shift-m", window, cx),
+                    _ if shift => false,
                     "delete" if this.board.showing != Showing::Deleted => {
                         this.board.view().page.selected.is_some_and(|id| {
                             this.confirm_task_delete(id, false, window, cx);
@@ -1238,6 +1262,7 @@ impl WorkspaceView {
 
     fn render_column(&self, status: Status, cards: &[&Task], cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let scroll = self.board.view().column_scroll(status).clone();
         let (glyph, color) = status_icon(status, cx);
         v_flex()
             .id(SharedString::from(format!("column-{}", status.label())))
@@ -1279,15 +1304,41 @@ impl WorkspaceView {
                     ),
             )
             .child(
-                v_flex()
-                    .id(SharedString::from(format!("cards-{}", status.label())))
+                // The scrollbar beside the cards rather than in them, where it would scroll away.
+                div()
+                    .id(SharedString::from(format!("cards-area-{}", status.label())))
+                    // A wheel the cards scrolled by stops here: or the board would take it sideways.
+                    .on_scroll({
+                        let scroll = scroll.clone();
+                        move |event, window, cx| {
+                            let delta = event.delta.pixel_delta(window.line_height());
+                            if scroll.max_offset().y > px(0.) && delta.y.abs() >= delta.x.abs() {
+                                cx.stop_propagation();
+                            }
+                        }
+                    })
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .gap_2()
-                    // Scrolls with the cards, so the last one comes fully into view.
-                    .pb_4()
-                    .overflow_y_scrollbar()
-                    .children(cards.iter().map(|task| self.render_card(task, cx))),
+                    .child(
+                        v_flex()
+                            .id(SharedString::from(format!("cards-{}", status.label())))
+                            .size_full()
+                            .gap_2()
+                            // Scrolls with the cards, so the last one comes fully into view.
+                            .pb_4()
+                            .overflow_y_scroll()
+                            // A sideways swipe is the board's: not turned into these cards' scroll.
+                            .restrict_scroll_to_axis()
+                            .track_scroll(&scroll)
+                            .children(cards.iter().map(|task| self.render_card(task, cx))),
+                    )
+                    .child(
+                        div().absolute().inset_0().child(
+                            Scrollbar::vertical(&scroll)
+                                .id(SharedString::from(format!("cards-scrollbar-{}", status.label()))),
+                        ),
+                    ),
             )
             .into_any_element()
     }
@@ -1427,7 +1478,15 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn render_list(&self, tasks: &[Task], cx: &mut Context<Self>) -> AnyElement {
+    /// How wide the list is: the main area, less a project's properties beside it.
+    fn list_width(&self, window: &Window, cx: &App) -> Pixels {
+        let available = workspace_width(window, cx);
+        let beside = self.board.view().scope != TicketScope::All && pane_visible(Pane::ProjectProperties);
+        if beside { available - project_properties(window, cx).width } else { available }
+    }
+
+    fn render_list(&self, tasks: &[Task], width: Pixels, cx: &mut Context<Self>) -> AnyElement {
+        let columns = ListColumns::for_width(width);
         let theme = cx.theme().clone();
         let cancelled = shows_cancelled(&self.board.view().filters());
         let groups: Vec<AnyElement> = COLUMNS
@@ -1455,7 +1514,7 @@ impl WorkspaceView {
                                         .child(SharedString::from(rows.len().to_string())),
                                 ),
                         )
-                        .children(rows.into_iter().map(|task| self.render_list_row(task, cx)))
+                        .children(rows.into_iter().map(|task| self.render_list_row(task, columns, cx)))
                         .into_any_element(),
                 )
             })
@@ -1479,7 +1538,30 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn render_list_row(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
+    /// A list row's assignee: their face and name, or the face alone in a narrow list, with the
+    /// name in its tooltip.
+    fn list_assignee(&self, task: &Task, named: bool, cx: &mut Context<Self>) -> AnyElement {
+        let label = SharedString::from(self.assignment_label(task, cx));
+        h_flex()
+            .id("assignee")
+            .w(px(if named { ASSIGNEE_WIDTH } else { PRIORITY_WIDTH }))
+            .flex_none()
+            .gap_1p5()
+            .text_color(cx.theme().muted_foreground)
+            .children(assignee_mark(&task.handler(), task.repo.as_deref(), cx))
+            .map(|cell| {
+                if named {
+                    cell.child(div().min_w_0().truncate().child(label))
+                } else {
+                    cell.tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(label.clone()).build(window, cx)
+                    })
+                }
+            })
+            .into_any_element()
+    }
+
+    fn render_list_row(&self, task: &Task, columns: ListColumns, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = task.id;
         let selected = self.board.view().page.selected == Some(id);
@@ -1517,34 +1599,30 @@ impl WorkspaceView {
                     .children(self.blockers_mark(id, cx))
                     .children(self.waiting_mark(task, cx)),
             )
-            .child(
-                h_flex()
-                    .w(px(180.))
-                    .flex_none()
-                    .gap_1p5()
-                    .text_color(theme.muted_foreground)
-                    .children(assignee_mark(&task.handler(), task.repo.as_deref(), cx))
-                    .child(div().min_w_0().truncate().child(self.assignment_label(task, cx))),
-            )
-            .child(
-                div()
-                    .w(px(120.))
-                    .flex_none()
-                    .truncate()
-                    .text_color(theme.muted_foreground)
-                    .child(SharedString::from(task.repo.as_deref().map_or_default(path_name))),
-            )
-            .child(div().w(px(20.)).flex_none().children(
+            .child(self.list_assignee(task, columns.assignee_name, cx))
+            .when(columns.repo, |row| {
+                row.child(
+                    div()
+                        .w(px(REPO_WIDTH))
+                        .flex_none()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(task.repo.as_deref().map_or_default(path_name))),
+                )
+            })
+            .child(div().w(px(PRIORITY_WIDTH)).flex_none().children(
                 priority_icon(task.priority, cx).map(|(glyph, color)| icon(glyph, IconSize::Sm).text_color(color)),
             ))
-            .child(
-                div()
-                    .w(px(56.))
-                    .flex_none()
-                    .text(Text::Xs, cx)
-                    .text_color(theme.muted_foreground)
-                    .child(SharedString::from(ar_store::threads::relative_time(now(), task.updated))),
-            )
+            .when(columns.updated, |row| {
+                row.child(
+                    div()
+                        .w(px(UPDATED_WIDTH))
+                        .flex_none()
+                        .text(Text::Xs, cx)
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(ar_store::threads::relative_time(now(), task.updated))),
+                )
+            })
             .context_menu(Self::task_context_menu(id, false, cx))
             .into_any_element()
     }
@@ -1610,6 +1688,47 @@ impl WorkspaceView {
 
 /// The width of the key column of a list row: a hosted ticket's mark and key (`WW-9514`) fit.
 const KEY_WIDTH: f32 = 76.;
+const ASSIGNEE_WIDTH: f32 = 180.;
+const REPO_WIDTH: f32 = 120.;
+const PRIORITY_WIDTH: f32 = 20.;
+const UPDATED_WIDTH: f32 = 56.;
+/// What a list row's title and its marks keep before another column gives way.
+const TITLE_WIDTH: f32 = 320.;
+
+/// Which of a list row's columns there's room for beside the title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ListColumns {
+    repo: bool,
+    /// The assignee's name beside their face.
+    assignee_name: bool,
+    updated: bool,
+}
+
+impl ListColumns {
+    /// The columns of a list `width` wide: the repo goes first, then the assignee's name, then
+    /// when the ticket changed.
+    fn for_width(width: Pixels) -> Self {
+        let full = Self { repo: true, assignee_name: true, updated: true };
+        let no_repo = Self { repo: false, ..full };
+        let no_name = Self { assignee_name: false, ..no_repo };
+        let least = Self { updated: false, ..no_name };
+        [full, no_repo, no_name].into_iter().find(|columns| px(columns.taken() + TITLE_WIDTH) <= width).unwrap_or(least)
+    }
+
+    /// The width of a row but for its title: the key, these columns, the gaps and the padding.
+    fn taken(self) -> f32 {
+        let assignee = if self.assignee_name { ASSIGNEE_WIDTH } else { PRIORITY_WIDTH };
+        let columns = [
+            Some(KEY_WIDTH),
+            Some(assignee),
+            self.repo.then_some(REPO_WIDTH),
+            Some(PRIORITY_WIDTH),
+            self.updated.then_some(UPDATED_WIDTH),
+        ];
+        // The list's and the row's padding, and a gap after each column.
+        columns.into_iter().flatten().map(|width| width + 12.).sum::<f32>() + 56.
+    }
+}
 
 /// Marks a ticket with its open review `review`: the review's state as its
 /// icon and its id, which open the review. Only one that waits on the
@@ -1675,5 +1794,25 @@ impl WorkspaceView {
             .iter()
             .find(|(_, side)| side.page.selected == Some(id))
             .map_or(PageHost::Board, |(chat, _)| PageHost::Side(*chat))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_narrow_list_gives_up_columns_before_the_title() {
+        let columns = |width| {
+            let found = ListColumns::for_width(px(width));
+            (found.repo, found.assignee_name, found.updated)
+        };
+        assert_eq!(columns(1200.), (true, true, true));
+        assert_eq!(columns(800.), (false, true, true));
+        assert_eq!(columns(640.), (false, false, true));
+        assert_eq!(columns(520.), (false, false, false));
+        for width in [640., 800., 1200.] {
+            assert!(width - ListColumns::for_width(px(width)).taken() >= TITLE_WIDTH);
+        }
     }
 }

@@ -28,12 +28,12 @@ impl WorkspaceView {
     }
 
     /// Whether a tickets view is on screen (or under a review): all tickets, or a project's on
-    /// its Tickets tab.
+    /// its Tickets tab or with a ticket open over its page.
     pub(super) fn tickets_shown(&self) -> bool {
         self.rail() == Rail::Tasks
             && match self.tickets_page() {
                 TicketsPage::All => true,
-                TicketsPage::Project => self.project_tab() == ProjectTab::Tickets,
+                TicketsPage::Project => self.project_tab() == ProjectTab::Tickets || self.task_page_open().is_some(),
                 TicketsPage::Projects => false,
             }
     }

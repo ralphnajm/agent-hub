@@ -16,9 +16,6 @@ key ctrl+Return
 entity task "title=Write the release notes" "purpose=Gather what changed" priority=high status=to_do deleted=false
 notext Ticket title
 shot created
-mark
-click Back to tickets                  # back to the board
-changed 694 106 155 45
 key n                         # N opens the dialog too
 text Ticket title
 shot n-key

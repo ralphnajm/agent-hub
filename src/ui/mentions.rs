@@ -522,8 +522,7 @@ impl WorkspaceView {
         if self.tasks.tasks().get(id).is_none_or(|task| task.status == Status::Blocked) {
             return;
         }
-        self.show_ticket_board(cx);
-        self.open_task_detail(id, window, cx);
+        self.follow_task(id, window, cx);
         self.page_mut(host).blocking = Some(id);
         let Some(input) = self.page(host).comment.clone() else { return };
         input.update(cx, |input, cx| {

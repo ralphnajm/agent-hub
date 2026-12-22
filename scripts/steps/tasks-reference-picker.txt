@@ -9,7 +9,7 @@ type Login screen
 key ctrl+Return
 entity task "title=Login screen"
 notext Ticket title
-# Its page opens
+click AH-1 Login screen
 text Leave a comment…
 click Back to tickets                  # back to the board
 text Search tickets
@@ -19,7 +19,7 @@ type Release notes
 key ctrl+Return
 entity task "title=Release notes"
 notext Ticket title
-# Its page opens
+click AH-2 Release notes
 text Leave a comment…
 notext AH-1 Login screen
 click Leave a comment…

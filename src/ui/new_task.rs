@@ -11,8 +11,9 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, TextareaState};
+use gpui_component::notification::Notification;
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use super::attachments;
 use super::board::Rail;
@@ -26,7 +27,7 @@ use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::ui_state::NewTaskDraft;
-use ar_tasks::{Assignee, FileStore, Host, NewHost, NewTask, Op, Priority, Status};
+use ar_tasks::{Assignee, FileStore, Host, NewHost, NewTask, Op, Priority, Status, TaskId};
 
 /// The dialog's width when it floats.
 const WIDTH: f32 = 720.;
@@ -86,7 +87,8 @@ impl WorkspaceView {
             if let Some(status) = status {
                 form.props.status = status;
             }
-            if project.is_some() {
+            // A fresh ticket is for no project elsewhere, whatever the last one was for.
+            if fresh || project.is_some() {
                 form.props.in_project = project;
             }
             form.open = true;
@@ -201,8 +203,9 @@ impl WorkspaceView {
         }
     }
 
-    /// Makes the task written in the dialog. With "Create more" the dialog
-    /// stays for the next one, keeping its properties; otherwise the task opens.
+    /// Makes the task written in the dialog, leaving the page as it is. With "Create more" the
+    /// dialog stays for the next one, keeping its properties; otherwise it closes and a toast
+    /// opens the ticket.
     fn create_new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &self.board.new_task else { return };
         let title = form.title.read(cx).value().trim().to_owned();
@@ -251,12 +254,30 @@ impl WorkspaceView {
                 form.title.update(cx, |input, cx| input.focus(window, cx));
             }
         } else {
+            self.close_new_task(window, cx);
             self.board.new_task = None;
-            self.board.picker.take_if(|picker| picker.target == Target::Draft);
             places::store().update(|state| state.board_drafts.new_task = None);
-            self.select_task(id, window, cx);
+            // Asking whom it waits on has opened its page already.
+            if self.task_page_open() != Some(id) {
+                self.say_made(id, cx);
+            }
         }
         cx.notify();
+    }
+
+    /// Says ticket `id` was made, with a way to its page.
+    fn say_made(&self, id: TaskId, cx: &mut Context<Self>) {
+        let Some(key) = self.tasks.tasks().get(id).map(ar_tasks::Task::key) else { return };
+        let view = cx.weak_entity();
+        let note = Notification::success(format!("Made {key}")).action(move |_, _, _| {
+            let view = view.clone();
+            Button::new("new-ticket-open").label("Open").small().ghost().on_click(move |_, window, cx| {
+                let _ = view.update(cx, |this, cx| this.follow_task(id, window, cx));
+                window.clear_notifications(cx);
+            })
+        });
+        // An action keeps a toast up until it's closed; this one only offers a shortcut.
+        super::notifications::toast(note.autohide(true), cx);
     }
 
     /// The dialog over the window, while open and not expanded.

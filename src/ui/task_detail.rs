@@ -28,6 +28,7 @@ use super::places;
 use super::sidebar::path_name;
 use super::task_files::{self, Editor};
 use super::task_picker::{Field, Target, mark_slot, priority_label, priority_mark};
+use super::tickets_view::TicketScope;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::assets::{agent_icon, app_mark, host_icon};
@@ -207,7 +208,7 @@ impl WorkspaceView {
     /// the chat the page is beside. Done after the click that asked, as it's the page's own handler.
     pub(super) fn open_ticket_at(&mut self, host: PageHost, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         let PageHost::Side(chat) = host else {
-            self.select_task(id, window, cx);
+            self.follow_task(id, window, cx);
             return;
         };
         let Some(chat) = self.side_pages.get(&chat).and_then(|side| side.chat.upgrade()) else { return };
@@ -261,11 +262,31 @@ impl WorkspaceView {
         true
     }
 
-    /// Goes back from a task's page to the board.
+    /// Stop Turn's keys (Escape) on a ticket's page, where there's no turn to stop: back to
+    /// where the ticket was opened from, unless something over the page takes them.
+    pub(super) fn stop_turn_on_ticket(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lightbox.read(cx).is_open() {
+            // Its own key handler closes it.
+            cx.propagate();
+        } else if self.board.picker.is_none()
+            && !self.board.new_task.as_ref().is_some_and(|form| form.open)
+            && !window.has_active_dialog(cx)
+            && !window.has_focused_input(cx)
+        {
+            self.close_task_page(window, cx);
+        }
+    }
+
+    /// Goes back from a task's page to where it was opened from: the board or list, or the tab
+    /// of a project's page.
     pub(super) fn close_task_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_task_page();
         self.save_settings();
-        self.focus_board(window, cx);
+        if self.tickets_shown() {
+            self.focus_board(window, cx);
+        } else {
+            self.root_focus.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -509,11 +530,47 @@ impl WorkspaceView {
             "p" => Field::Priority,
             "a" => Field::Assignee,
             "g" => Field::Agent,
+            "shift-p" => Field::Project,
+            // Only a ticket in a project has a milestone.
+            "shift-m" if self.tasks.tasks().get(id).is_some_and(|task| task.project.is_some()) => Field::Milestone,
             _ => return false,
         };
         show_pane(Pane::TaskProperties);
         self.open_picker(field, Target::Task(id), window, cx);
         true
+    }
+
+    /// The breadcrumb's way back from a ticket's page, after where it was opened from: All
+    /// tickets, or Projects and the project.
+    fn task_crumbs(&self, deleted: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let muted = cx.theme().muted_foreground;
+        let crumb = |id: &'static str, label: SharedString, name: SharedString| {
+            Button::new(id).label(label).link().text_color(muted).small().min_h_7().accessibility_label(name)
+        };
+        let chevron = || icon(IconName::ChevronRight, IconSize::Sm).into_any_element();
+        let project = match self.board.view().scope {
+            TicketScope::Project(id) => self.tasks.project(id),
+            TicketScope::All => None,
+        };
+        let back = |button: Button, cx: &mut Context<Self>| {
+            button.on_click(cx.listener(|this, _, window, cx| this.close_task_page(window, cx))).into_any_element()
+        };
+        if let Some(project) = project {
+            let name = SharedString::from(project.name.clone());
+            let projects = crumb("task-crumb-projects", "Projects".into(), "Back to projects".into())
+                .icon(icon(IconName::Boxes, IconSize::Sm))
+                .on_click(cx.listener(|this, _, window, cx| this.show_all_projects(window, cx)))
+                .into_any_element();
+            let button = crumb("task-crumb-project", name.clone(), format!("Back to {name}").into())
+                .tooltip(format!("Back to {name} (Esc)"));
+            return vec![projects, chevron(), back(button, cx), chevron()];
+        }
+        let (label, name) =
+            if deleted { ("Recently deleted", "Back to Recently deleted") } else { ("All tickets", "Back to tickets") };
+        let button = crumb("task-crumb-tasks", label.into(), name.into())
+            .icon(icon(IconName::SquareKanban, IconSize::Sm))
+            .tooltip(format!("Back to {} (Esc)", if deleted { label } else { "all tickets" }));
+        vec![back(button, cx), chevron()]
     }
 
     /// The title bar on a task's page: its breadcrumb and the properties toggle.
@@ -536,23 +593,7 @@ impl WorkspaceView {
                         .min_w_0()
                         .gap_1p5()
                         .text_color(theme.muted_foreground)
-                        .child(
-                            Button::new("task-crumb-tasks")
-                                .icon(icon(IconName::SquareKanban, IconSize::Sm))
-                                .label(if deleted { "Recently deleted" } else { "Tickets" })
-                                .link()
-                                .text_color(theme.muted_foreground)
-                                .small()
-                                .min_h_7()
-                                .accessibility_label(if deleted {
-                                    "Back to Recently deleted"
-                                } else {
-                                    "Back to tickets"
-                                })
-                                .tooltip("Back to tickets (Esc)")
-                                .on_click(cx.listener(move |this, _, window, cx| this.close_task_page(window, cx))),
-                        )
-                        .child(icon(IconName::ChevronRight, IconSize::Sm))
+                        .children(self.task_crumbs(deleted, cx))
                         .child(match &task.remote {
                             Some(remote) => crate::ui::host_mark::host_chip("task-host".into(), remote, &task.key())
                                 .into_any_element(),
@@ -729,6 +770,11 @@ impl WorkspaceView {
                 } else if this.page_mut(host).comment_edit.take().is_some()
                     || this.page_mut(host).subtask.take().is_some()
                 {
+                    cx.stop_propagation();
+                    this.focus_board(window, cx);
+                    cx.notify();
+                } else if window.has_focused_input(cx) && this.board.picker.is_none() {
+                    // A text box takes it first: it's left, and the next Escape goes back.
                     cx.stop_propagation();
                     this.focus_board(window, cx);
                     cx.notify();

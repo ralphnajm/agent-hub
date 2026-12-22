@@ -21,6 +21,7 @@ type Started on this machine
 key ctrl+Return
 notext Ticket title
 entity task "title=Started on this machine" status=to_do
+click AH-1 Started on this machine
 text Move to Linear…
 click Leave a comment…
 type It began here

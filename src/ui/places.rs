@@ -8,9 +8,9 @@ use std::sync::OnceLock;
 
 use gpui::{App, Context, Entity, Global, Subscription};
 
-use super::board::{Board, Rail, Showing};
+use super::board::{Board, COLUMNS, Rail, Showing};
 use super::tickets_sidebar::TicketsPage;
-use super::tickets_view::TicketScope;
+use super::tickets_view::{TicketScope, column_view};
 use super::workspace::WorkspaceView;
 use ar_store::ui_state::{self, BoardState, UiState, UiStore};
 use ar_tasks::{ProjectId, TaskId};
@@ -80,6 +80,9 @@ impl WorkspaceView {
             let offsets = [view.board_scroll.offset().x, view.list_scroll.offset().y];
             for (key, offset) in view.scope.scroll_keys().into_iter().zip(offsets) {
                 store().scrolled(key, ui_state::Anchor { item: 0, offset: -f32::from(offset) });
+            }
+            for (key, scroll) in view.scope.column_scroll_keys().into_iter().zip(&view.column_scrolls) {
+                store().scrolled(key, ui_state::Anchor { item: 0, offset: -f32::from(scroll.offset().y) });
             }
         }
         let list = self.projects_page.list_scroll.offset().y;
@@ -167,6 +170,11 @@ impl WorkspaceView {
             if let Some(anchor) = state.scroll.get(&list) {
                 view.list_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-anchor.offset)));
             }
+            for (key, scroll) in view.scope.column_scroll_keys().iter().zip(&view.column_scrolls) {
+                if let Some(anchor) = state.scroll.get(key) {
+                    scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-anchor.offset)));
+                }
+            }
         }
         if let Some(anchor) = state.scroll.get(PROJECTS_LIST_VIEW) {
             self.projects_page.list_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-anchor.offset)));
@@ -192,7 +200,12 @@ fn is_tickets_key(key: &str) -> bool {
 fn saved_projects(state: &UiState) -> std::collections::BTreeSet<ProjectId> {
     let prefix = ui_state::project_views("");
     let views = state.quick_filters.keys().chain(state.filters.keys()).filter_map(|key| key.strip_prefix(&prefix));
-    let scrolls = [ui_state::BOARD_VIEW, ui_state::TASK_LIST_VIEW].map(|view| ui_state::project_scroll(view, ""));
+    let views_scrolled = [ui_state::BOARD_VIEW, ui_state::TASK_LIST_VIEW].map(str::to_owned);
+    let scrolls: Vec<String> = views_scrolled
+        .into_iter()
+        .chain(COLUMNS.map(column_view))
+        .map(|view| ui_state::project_scroll(&view, ""))
+        .collect();
     let scrolled = state.scroll.keys().filter_map(|key| scrolls.iter().find_map(|prefix| key.strip_prefix(prefix)));
     views.filter_map(|rest| rest.split('.').next()).chain(scrolled).filter_map(ProjectId::named).collect()
 }

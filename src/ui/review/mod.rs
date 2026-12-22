@@ -661,7 +661,7 @@ impl WorkspaceView {
                 self.show_rail(super::board::Rail::Conversations, cx);
                 self.open_thread(&thread.repo, &thread.id, window, cx);
             }
-            ScreenEvent::OpenTask(task) => self.select_task(*task, window, cx),
+            ScreenEvent::OpenTask(task) => self.follow_task(*task, window, cx),
             ScreenEvent::Close | ScreenEvent::OpenFull => {}
         }
     }

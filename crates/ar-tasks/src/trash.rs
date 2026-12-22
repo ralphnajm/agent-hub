@@ -149,6 +149,8 @@ impl Cleanup {
             files.purge(task)?;
         }
         if let Some(repo) = &self.review_repo {
+            // What was being written on it.
+            files.discard(&format!("{}-review", self.task))?;
             let named = if self.refs.is_empty() { std::slice::from_ref(&self.task) } else { self.refs.as_slice() };
             for name in named {
                 ar_repo::pinned::forget(repo, name)?;

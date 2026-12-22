@@ -710,3 +710,22 @@ fn close_is_not_gated_by_failing_checks() {
     hub.apply(&DataActor::Operator, &GithubEditAction::Close { review: id }).unwrap();
     assert_eq!(unsent(&hub)[0].0, "pr.close");
 }
+
+/// A file kept on this machine is never posted to GitHub; a comment that stays here takes one.
+#[test]
+fn nothing_with_a_file_goes_to_github() {
+    let (hub, id) = world();
+    assert!(github_edits::refuses_files(&review(&hub, id)).is_some());
+    let shot = "Look:\n![a.png](<files/1a/a.png>)";
+    for op in [
+        comment_op(id, None, shot),
+        comment_op(id, Some(1), shot),
+        Op::EditReview { id, title: None, summary: Some(shot.into()) },
+    ] {
+        assert!(say(&hub, Role::Operator, op).is_err());
+    }
+    assert!(say(&hub, bot(), Op::ForOperator(Box::new(comment_op(id, None, shot)))).is_err());
+    assert_eq!(unsent(&hub).len(), 0);
+    say(&hub, bot(), comment_op(id, None, shot)).unwrap();
+    assert_eq!(unsent(&hub).len(), 0);
+}

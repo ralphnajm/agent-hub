@@ -9,6 +9,7 @@ notes of its GitHub release.
 
 ### Added
 
+- Images and files go into a review's text boxes as they do into a ticket's comments: paste, drop or pick them with the + button on a line comment, a reply, the overall comment, the summary and a comment you're editing. They show inline once posted, and the agent gets paths it can open. Pull requests from GitHub don't take them, as GitHub offers no way to upload one.
 - Bots have avatars: a colored tile drawn from each bot's id, shown everywhere the bot appears. On a bot's settings page, click it (or drop an image on it) to shuffle it, choose a picture or go back to the default, and a bot can change its own.
 - A local project's milestones can be added, renamed and removed on its page, and every project's page shows its milestones with how much of each is done.
 

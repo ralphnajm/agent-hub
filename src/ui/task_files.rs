@@ -6,9 +6,9 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, Context, Entity, ExternalPaths, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
-    prelude::FluentBuilder as _,
+    AnyElement, App, Context, ElementId, Entity, ExternalPaths, InteractiveElement as _, IntoElement, ObjectFit,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, WeakEntity,
+    Window, div, img, prelude::FluentBuilder as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Paste, Textarea, TextareaState};
@@ -89,6 +89,100 @@ pub fn textarea(input: &Entity<TextareaState>) -> Textarea {
         .on_token_click(|click, window, cx| attachments::open_file_token(click.token().id(), window, cx))
 }
 
+/// A view with text boxes that take files: pasted, dropped or picked.
+pub trait TakesFiles: Sized + 'static {
+    /// Which of its texts.
+    type Text: Copy + 'static;
+
+    /// Adds `clipped` to `text`, at its cursor.
+    fn add_files(&mut self, text: Self::Text, clipped: Vec<Clipped>, window: &mut Window, cx: &mut Context<Self>);
+}
+
+/// Copies each of `clipped` into the draft `draft`, and puts a chip for it
+/// into `input` at its cursor.
+pub fn stage_into(
+    draft: &str,
+    input: &Entity<TextareaState>,
+    clipped: Vec<Clipped>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let store = FileStore::app();
+    let mut staged: Vec<Staged> = Vec::new();
+    for item in clipped {
+        let kept = match &item {
+            Clipped::Image(image) => {
+                store.stage_bytes(draft, &files::pasted_name(image.media_type, now()), &image.data)
+            }
+            Clipped::Path(path) => store.stage_copy(draft, path),
+        };
+        match kept {
+            Ok(file) => staged.push(file),
+            Err(err) => {
+                let what = match item {
+                    Clipped::Image(..) => "the image".to_owned(),
+                    Clipped::Path(path) => path.display().to_string(),
+                };
+                toast(Notification::error(format!("Could not attach {what}: {err}")), cx);
+            }
+        }
+    }
+    input.update(cx, |input, cx| {
+        input.focus(window, cx);
+        attachments::insert_files(input, &staged, window, cx);
+    });
+}
+
+/// `element`, taking files pasted into or dropped on `text` of `view`. Other
+/// pastes go to the text as they are.
+pub fn takes_files<T: TakesFiles, E: gpui::InteractiveElement>(element: E, text: T::Text, view: WeakEntity<T>) -> E {
+    let dropped = view.clone();
+    element
+        .capture_action(move |_: &Paste, window, cx| {
+            let clipped = attachments::clipboard(cx);
+            if clipped.is_empty() {
+                return;
+            }
+            cx.stop_propagation();
+            let _ = view.update(cx, |this, cx| this.add_files(text, clipped, window, cx));
+        })
+        .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
+        .on_drop(move |paths: &ExternalPaths, window, cx| {
+            let clipped = paths.paths().iter().cloned().map(Clipped::Path).collect();
+            let _ = dropped.update(cx, |this, cx| this.add_files(text, clipped, window, cx));
+        })
+}
+
+/// The + button that picks files for `text` of `view`.
+pub fn attach_button<T: TakesFiles>(text: T::Text, id: impl Into<ElementId>, view: WeakEntity<T>) -> Button {
+    Button::new(id).icon(icon(IconName::Plus, IconSize::Sm)).ghost().small().tooltip("Attach files").on_click(
+        move |_, window, cx| {
+            let _ = view.update(cx, |_, cx| {
+                attachments::pick(window, cx, move |this: &mut T, paths, window, cx| {
+                    this.add_files(text, paths.into_iter().map(Clipped::Path).collect(), window, cx);
+                });
+            });
+        },
+    )
+}
+
+impl TakesFiles for WorkspaceView {
+    type Text = Editor;
+
+    /// Each file is copied into the text's draft, with a chip for it.
+    fn add_files(&mut self, editor: Editor, clipped: Vec<Clipped>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Editor::Purpose(id) = editor
+            && self.editor_input(editor).is_none()
+        {
+            // Picking files took the focus, which saved the description: it opens again for them.
+            self.start_editing_purpose(self.host_showing(id), id, window, cx);
+        }
+        let Some(input) = self.editor_input(editor) else { return };
+        stage_into(&editor.draft(), &input, clipped, window, cx);
+        cx.notify();
+    }
+}
+
 impl WorkspaceView {
     fn editor_input(&self, editor: Editor) -> Option<Entity<TextareaState>> {
         match editor {
@@ -100,92 +194,6 @@ impl WorkspaceView {
                 self.pages().find(|page| page.selected == Some(id)).and_then(|page| page.comment.clone())
             }
         }
-    }
-
-    /// Adds what was pasted, dropped or picked into `editor`'s text, at its
-    /// cursor: each file copied into the text's draft, and a chip for it.
-    pub(super) fn add_to_editor(
-        &mut self,
-        editor: Editor,
-        clipped: Vec<Clipped>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Editor::Purpose(id) = editor
-            && self.editor_input(editor).is_none()
-        {
-            // Picking files took the focus, which saved the description: it opens again for them.
-            self.start_editing_purpose(self.host_showing(id), id, window, cx);
-        }
-        let Some(input) = self.editor_input(editor) else { return };
-        let store = FileStore::app();
-        let draft = editor.draft();
-        let mut staged: Vec<Staged> = Vec::new();
-        for item in clipped {
-            let kept = match &item {
-                Clipped::Image(image) => {
-                    store.stage_bytes(&draft, &files::pasted_name(image.media_type, now()), &image.data)
-                }
-                Clipped::Path(path) => store.stage_copy(&draft, path),
-            };
-            match kept {
-                Ok(file) => staged.push(file),
-                Err(err) => {
-                    let what = match item {
-                        Clipped::Image(..) => "the image".to_owned(),
-                        Clipped::Path(path) => path.display().to_string(),
-                    };
-                    toast(Notification::error(format!("Could not attach {what}: {err}")), cx);
-                }
-            }
-        }
-        input.update(cx, |input, cx| {
-            input.focus(window, cx);
-            attachments::insert_files(input, &staged, window, cx);
-        });
-        cx.notify();
-    }
-
-    /// Attaches the images and files on the clipboard to `editor`'s text;
-    /// other pastes go to the text as they are.
-    pub(super) fn paste_into(&mut self, editor: Editor, window: &mut Window, cx: &mut Context<Self>) {
-        let clipped = attachments::clipboard(cx);
-        if clipped.is_empty() {
-            return;
-        }
-        cx.stop_propagation();
-        self.add_to_editor(editor, clipped, window, cx);
-    }
-
-    /// Asks for files to attach to `editor`'s text.
-    pub(super) fn pick_into(editor: Editor, window: &mut Window, cx: &mut Context<Self>) {
-        attachments::pick(window, cx, move |this: &mut Self, paths, window, cx| {
-            this.add_to_editor(editor, paths.into_iter().map(Clipped::Path).collect(), window, cx);
-        });
-    }
-
-    /// `element`, taking files pasted into or dropped on `editor`'s text.
-    pub(super) fn takes_files<E>(element: E, editor: Editor, cx: &mut Context<Self>) -> E
-    where
-        E: gpui::InteractiveElement,
-    {
-        element
-            .capture_action(cx.listener(move |this, _: &Paste, window, cx| this.paste_into(editor, window, cx)))
-            .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
-            .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
-                let clipped = paths.paths().iter().cloned().map(Clipped::Path).collect();
-                this.add_to_editor(editor, clipped, window, cx);
-            }))
-    }
-
-    /// The + button that picks files for `editor`'s text.
-    pub(super) fn attach_button(editor: Editor, id: &'static str, cx: &mut Context<Self>) -> Button {
-        Button::new(id)
-            .icon(icon(IconName::Plus, IconSize::Sm))
-            .ghost()
-            .small()
-            .tooltip("Attach files")
-            .on_click(cx.listener(move |_, _, window, cx| Self::pick_into(editor, window, cx)))
     }
 
     /// Keeps the files at `paths` with ticket `id`, listed in its Attachments.

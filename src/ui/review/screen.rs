@@ -35,7 +35,7 @@ use gpui_component::dialog::{Confirm, DialogFooter};
 use gpui_component::diff::{
     DiffAnnotation, DiffDecoration, DiffEvent, DiffFile, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState,
 };
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::input::{Input, InputContent, InputEvent, InputState, TextareaState};
 use gpui_component::menu::DropdownMenu as _;
 use gpui_component::notification::Notification;
 use gpui_component::scroll::{ScrollableElement as _, Scrollbar};
@@ -48,6 +48,7 @@ use gpui_component::{
 use super::status_chip;
 use crate::data::Live;
 use crate::reviews::{Reviews, ViewStatus};
+use crate::ui::attachments::{Clipped, cursor_to_end, editor_content};
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::empty::empty_state;
 use crate::ui::files::{Folder, kind_color, line_counts, split_path};
@@ -55,10 +56,12 @@ use crate::ui::hover_card::{HoverCardExt as _, Target as Link, hover_link};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::keep_place::KeepPlace;
 use crate::ui::lightbox::{self, Picture};
+use crate::ui::notifications::toast;
 use crate::ui::resize_handle::{Side, Split, pane_toggle, pane_visible, workspace_width};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::syntax;
 use crate::ui::task_detail::{property_heading, property_row};
+use crate::ui::task_files::{self, TakesFiles, attach_button, stage_into, takes_files};
 use ar_data::Entity as _;
 use ar_repo::diff::FileDiff;
 use ar_repo::files::FileChange;
@@ -231,6 +234,73 @@ fn to_line(line: usize) -> u32 {
     u32::try_from(line).unwrap_or(u32::MAX)
 }
 
+/// One of the screen's text boxes, which take files.
+#[derive(Debug, Clone, Copy)]
+pub enum TextBox {
+    Line,
+    Reply,
+    Overall,
+    Comment,
+    Summary,
+}
+
+impl TextBox {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Line => "review-line-box",
+            Self::Reply => "review-reply-box",
+            Self::Overall => "review-overall-box",
+            Self::Comment => "review-edit-box",
+            Self::Summary => "review-summary-box",
+        }
+    }
+}
+
+impl TakesFiles for ReviewScreen {
+    type Text = TextBox;
+
+    fn add_files(&mut self, text: TextBox, clipped: Vec<Clipped>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(why) = self.reviews.read(cx).get(self.id).and_then(github_edits::refuses_files) {
+            toast(Notification::warning(why), cx);
+            return;
+        }
+        let input = match (text, &self.editing) {
+            (TextBox::Line, _) => self.composer.as_ref().map(|composer| &composer.input),
+            (TextBox::Reply, _) => self.reply.as_ref().map(|(_, input)| input),
+            (TextBox::Overall, _) => Some(&self.overall),
+            (TextBox::Comment, Some(Editing::Comment(_, input)))
+            | (TextBox::Summary, Some(Editing::Summary(input))) => Some(input),
+            _ => None,
+        };
+        let Some(input) = input.cloned() else { return };
+        stage_into(&ar_tasks::files::review_draft(self.id), &input, clipped, window, cx);
+        cx.notify();
+    }
+}
+
+/// The text box `which`, on `input`: files pasted into it or dropped on it go in.
+fn text_box(which: TextBox, input: &Entity<TextareaState>, view: WeakEntity<ReviewScreen>) -> impl IntoElement {
+    let target = div().id(which.id()).rounded_md().border_1().border_color(gpui::transparent_black());
+    takes_files(target.child(task_files::textarea(input)), which, view)
+}
+
+/// The + button that picks files for text box `which`.
+fn attach(which: TextBox, view: WeakEntity<ReviewScreen>) -> Button {
+    attach_button(which, SharedString::from(format!("{}-attach", which.id())), view)
+}
+
+/// Where the texts of review `id` find their files: in its draft while they're
+/// being written, then in its home.
+fn file_dirs(review: &CodeReview) -> [PathBuf; 2] {
+    let store = ar_tasks::FileStore::app();
+    [store.draft_dir(&ar_tasks::files::review_draft(review.id)), store.review_home(review)]
+}
+
+/// `text` in a box of review `review`, its files as chips.
+fn written_content(text: &str, review: Option<&CodeReview>) -> InputContent {
+    editor_content(text, &review.map(file_dirs).map_or_default(Vec::from))
+}
+
 /// The comment being written, or a written one being changed.
 struct Composer {
     target: Target,
@@ -295,7 +365,7 @@ type Seen = (Option<ReviewSnapshot>, Option<ReviewGit>, bool);
 #[derive(Clone)]
 #[expect(clippy::large_enum_variant, reason = "built for a frame and dropped, one at a time")]
 enum Note {
-    Written { index: usize, comment: LineComment },
+    Written { index: usize, comment: LineComment, shown: Arc<Shown> },
     Thread(ThreadCard),
     Composer { label: String, input: Entity<TextareaState>, editing: bool },
 }
@@ -611,7 +681,9 @@ impl ReviewScreen {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files"));
         let overall = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(3, 16).placeholder("Add a comment…");
-            input.set_value(reviews.read(cx).overall(id).to_owned(), window, cx);
+            let reviews = reviews.read(cx);
+            input.set_value(written_content(reviews.overall(id), reviews.get(id)), window, cx);
+            cursor_to_end(&mut input, window, cx);
             input
         });
         let content = Live::new(&[ContentRequest::KIND], ar_store::git_content::all_requests, cx);
@@ -1023,7 +1095,8 @@ impl ReviewScreen {
         };
         let input = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(4, 30).placeholder("What it does and why");
-            input.set_value(summary, window, cx);
+            input.set_value(written_content(&summary, self.reviews.read(cx).get(self.id)), window, cx);
+            cursor_to_end(&mut input, window, cx);
             input.focus(window, cx);
             input
         });
@@ -1043,7 +1116,8 @@ impl ReviewScreen {
     fn edit_comment(&mut self, comment: CommentRef, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(2, 12).placeholder("Edit comment");
-            input.set_value(text, window, cx);
+            input.set_value(written_content(text, self.reviews.read(cx).get(self.id)), window, cx);
+            cursor_to_end(&mut input, window, cx);
             input.focus(window, cx);
             input
         });
@@ -1080,7 +1154,9 @@ impl ReviewScreen {
             }
             Editing::Comment(comment, input) => {
                 let text = input.read(cx).value().trim().to_owned();
-                if !text.is_empty() {
+                if text.is_empty() {
+                    self.drop_files(input.read(cx).value().as_ref(), cx);
+                } else {
                     self.reviews.update(cx, |_, cx| Reviews::rewrite_comment(id, comment, Some(text), cx));
                 }
             }
@@ -1090,9 +1166,44 @@ impl ReviewScreen {
     }
 
     fn cancel_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editing = None;
+        if let Some(Editing::Summary(input) | Editing::Comment(_, input)) = self.editing.take() {
+            self.drop_files(input.read(cx).value().as_ref(), cx);
+        }
         self.focus.focus(window, cx);
         cx.notify();
+    }
+
+    /// Drops the files added to `dropped`, a text thrown away, unless a text
+    /// kept or still open embeds them.
+    fn drop_files(&self, dropped: &str, cx: &App) {
+        let composer = self.composer.as_ref().map(|composer| &composer.input);
+        let reply = self.reply.as_ref().map(|(_, input)| input);
+        let editing = match &self.editing {
+            Some(Editing::Summary(input) | Editing::Comment(_, input)) => Some(input),
+            _ => None,
+        };
+        let open: Vec<String> =
+            composer.into_iter().chain(reply).chain(editing).map(|input| input.read(cx).value().to_string()).collect();
+        let mut kept = self.reviews.read(cx).texts(self.id);
+        kept.extend(open.iter().map(String::as_str));
+        let draft = ar_tasks::files::review_draft(self.id);
+        if let Err(err) = ar_tasks::FileStore::app().drop_embedded(&draft, dropped, &kept) {
+            tracing::warn!("Could not drop the files of a text of {}: {err}", self.id);
+        }
+    }
+
+    /// Closes the comment box, its text thrown away.
+    fn drop_composer(&mut self, cx: &App) {
+        if let Some(composer) = self.composer.take() {
+            self.drop_files(composer.input.read(cx).value().as_ref(), cx);
+        }
+    }
+
+    /// Closes the reply box, its text thrown away.
+    fn drop_reply(&mut self, cx: &App) {
+        if let Some((_, input)) = self.reply.take() {
+            self.drop_files(input.read(cx).value().as_ref(), cx);
+        }
     }
 
     /// Deletes the posted comment `comment`.
@@ -1174,10 +1285,12 @@ impl ReviewScreen {
             .map_or_default(|comment| comment.text.clone());
         let input = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(2, 12).placeholder("Leave a comment");
-            input.set_value(text, window, cx);
+            input.set_value(written_content(&text, self.reviews.read(cx).get(self.id)), window, cx);
+            cursor_to_end(&mut input, window, cx);
             input
         });
         input.update(cx, |input, cx| input.focus(window, cx));
+        self.drop_composer(cx);
         let diff = self.file_diff(&target.path);
         let target = target.in_order(diff);
         self.composer = Some(Composer { target, input, editing });
@@ -1192,6 +1305,8 @@ impl ReviewScreen {
         let text = composer.input.read(cx).value().trim().to_owned();
         let id = self.id;
         let code = self.code_of(&composer.target);
+        let was = composer.editing.and_then(|index| self.reviews.read(cx).written(id).get(index));
+        let was = was.map(|comment| comment.text.clone());
         self.reviews.update(cx, |reviews, cx| {
             if let Some(index) = composer.editing {
                 reviews.edit_comment(id, index, &text, cx);
@@ -1199,6 +1314,9 @@ impl ReviewScreen {
                 reviews.add_comment(id, composer.target.comment(text, code), cx);
             }
         });
+        if let Some(was) = was {
+            self.drop_files(&was, cx);
+        }
         self.end_composing(window, cx);
     }
 
@@ -1225,7 +1343,7 @@ impl ReviewScreen {
     }
 
     fn cancel_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.composer = None;
+        self.drop_composer(cx);
         self.end_composing(window, cx);
     }
 
@@ -1237,9 +1355,23 @@ impl ReviewScreen {
 
     fn remove_comment(&mut self, index: usize, cx: &mut Context<Self>) {
         let id = self.id;
+        let was = self.reviews.read(cx).written(id).get(index).map(|comment| comment.text.clone());
         self.reviews.update(cx, |reviews, cx| reviews.remove_comment(id, index, cx));
         if self.composer.as_ref().is_some_and(|composer| composer.editing.is_some()) {
-            self.composer = None;
+            self.drop_composer(cx);
+        }
+        if let Some(was) = was {
+            self.drop_files(&was, cx);
+        }
+    }
+
+    /// Deletes the reply written `index`th and not sent yet.
+    fn remove_reply(&mut self, index: usize, cx: &mut Context<Self>) {
+        let id = self.id;
+        let was = self.reviews.read(cx).replies(id).get(index).map(|reply| reply.text.clone());
+        self.reviews.update(cx, |reviews, cx| reviews.remove_reply(id, index, cx));
+        if let Some(was) = was {
+            self.drop_files(&was, cx);
         }
     }
 
@@ -1274,7 +1406,7 @@ impl ReviewScreen {
 
     /// Shows what `commit` changed on its own in Files.
     fn open_commit(&mut self, commit: ReviewCommit, cx: &mut Context<Self>) {
-        self.composer = None;
+        self.drop_composer(cx);
         self.commit = Some(commit);
         self.tab = ScreenTab::Files;
         self.loaded = None;
@@ -1335,6 +1467,7 @@ impl ReviewScreen {
         }
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 12).placeholder("Reply"));
         input.update(cx, |input, cx| input.focus(window, cx));
+        self.drop_reply(cx);
         self.reply = Some((thread, input));
         cx.notify();
     }
@@ -1350,7 +1483,7 @@ impl ReviewScreen {
     }
 
     fn cancel_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reply = None;
+        self.drop_reply(cx);
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -2107,11 +2240,15 @@ impl ReviewScreen {
             inline: false,
             reply: self.reply.as_ref().filter(|(replying, _)| *replying == thread.id).map(|(_, input)| input.clone()),
             now: crate::clock::now(),
-            shown: Arc::new(
-                reviews.get(self.id).map_or_else(|| Shown { dir: PathBuf::new(), gallery: Arc::new([]) }, Shown::of),
-            ),
+            shown: self.shown(cx),
             thread,
         }
+    }
+
+    /// What its texts, posted or not, embed.
+    fn shown(&self, cx: &App) -> Arc<Shown> {
+        let reviews = self.reviews.read(cx);
+        Arc::new(reviews.get(self.id).map_or_else(Shown::default, |review| Shown::of(review, &reviews.texts(self.id))))
     }
 
     /// The notes under lines and file headers: the threads on the files,
@@ -2164,7 +2301,7 @@ impl ReviewScreen {
             place(
                 format!("written-{index}"),
                 &Target::of_comment(comment),
-                Note::Written { index, comment: comment.clone() },
+                Note::Written { index, comment: comment.clone(), shown: self.shown(cx) },
             );
         }
         if let Some(composer) = &self.composer {
@@ -2525,10 +2662,11 @@ impl ReviewScreen {
             body = body.child(
                 keep.anchor(
                     "summary",
-                    section("Summary", cx).child(Textarea::new(input)).child(
+                    section("Summary", cx).child(text_box(TextBox::Summary, input, view.clone())).child(
                         h_flex()
                             .gap_2()
                             .justify_end()
+                            .child(attach(TextBox::Summary, view.clone()))
                             .child(
                                 div()
                                     .flex_1()
@@ -2576,7 +2714,7 @@ impl ReviewScreen {
                                 )
                                 .children(pencil),
                         )
-                        .child(review_text("review-summary", &request.summary, &Shown::of(task), &view, cx)),
+                        .child(review_text("review-summary", &request.summary, &self.shown(cx), &view, cx)),
                 ),
             );
         } else if can_edit {
@@ -2812,7 +2950,7 @@ impl ReviewScreen {
             .collect();
         let place = |thread: u64| request.thread(thread).map_or_else(|| "the review".to_owned(), CommentThread::place);
         let mut shown = HashSet::new();
-        let images = Shown::of(review);
+        let images = Shown::of(review, &[]);
         let mut rows = Vec::new();
         // Commits one after another, with nothing between them, show as pushed together.
         let mut pushed: Vec<&ReviewCommit> = Vec::new();
@@ -3200,7 +3338,10 @@ impl ReviewScreen {
             .iter()
             .enumerate()
             .filter(|(_, comment)| comment.path.is_empty())
-            .map(|(index, comment)| render_note(&Note::Written { index, comment: comment.clone() }, &view, cx))
+            .map(|(index, comment)| {
+                let note = Note::Written { index, comment: comment.clone(), shown: self.shown(cx) };
+                render_note(&note, &view, cx)
+            })
             .collect();
         h_flex()
             .id("review-comment-box")
@@ -3208,17 +3349,23 @@ impl ReviewScreen {
             .items_start()
             .child(gutter(crate::ui::avatar::avatar(operator.as_ref(), IconSize::Xl, cx), cx).pt_1())
             .child(
-                v_flex().flex_1().min_w_0().gap_2().children(pending).child(Textarea::new(&self.overall)).child(
-                    h_flex().gap_2().justify_end().child(
-                        Button::new("review-post-comment")
-                            .label("Comment")
-                            .primary()
-                            .small()
-                            .disabled(empty || busy)
-                            .tooltip("Ctrl+Enter")
-                            .on_click(cx.listener(|this, _, window, cx| this.keep_overall(window, cx))),
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .children(pending)
+                    .child(text_box(TextBox::Overall, &self.overall, view.clone()))
+                    .child(
+                        h_flex().gap_2().child(attach(TextBox::Overall, view.clone())).child(div().flex_1()).child(
+                            Button::new("review-post-comment")
+                                .label("Comment")
+                                .primary()
+                                .small()
+                                .disabled(empty || busy)
+                                .tooltip("Ctrl+Enter")
+                                .on_click(cx.listener(|this, _, window, cx| this.keep_overall(window, cx))),
+                        ),
                     ),
-                ),
             )
             .into_any_element()
     }
@@ -3378,24 +3525,24 @@ fn open_review_link(url: &str, view: &WeakEntity<ReviewScreen>, window: &mut Win
     }
 }
 
-fn markdown(id: impl Into<ElementId>, text: String, view: &WeakEntity<ReviewScreen>) -> TextView {
-    let view = view.clone();
-    TextView::markdown(id, SharedString::from(text))
-        .selectable(true)
-        .on_link_click(move |url, _, window, cx| open_review_link(url, &view, window, cx))
-}
-
 /// Where a review's texts keep what they embed, and the images they show together.
 #[derive(Clone)]
 struct Shown {
-    dir: PathBuf,
+    dirs: Vec<PathBuf>,
     gallery: Arc<[Picture]>,
 }
 
+impl Default for Shown {
+    fn default() -> Self {
+        Self { dirs: Vec::new(), gallery: Arc::new([]) }
+    }
+}
+
 impl Shown {
-    /// What `review`'s summary, conversation and threads show.
-    fn of(review: &CodeReview) -> Self {
-        let dir = ar_tasks::FileStore::app().review_home(review);
+    /// What `review`'s summary, conversation and threads show, and the texts
+    /// `written` on it and not sent yet.
+    fn of(review: &CodeReview, written: &[&str]) -> Self {
+        let dirs = Vec::from(file_dirs(review));
         let request = &review.request;
         let mut texts: Vec<&str> = vec![&request.summary];
         for event in &request.timeline {
@@ -3409,15 +3556,24 @@ impl Shown {
         texts.extend(
             request.threads.iter().flat_map(|thread| thread.comments.iter().map(|comment| comment.text.as_str())),
         );
-        let gallery = texts
+        texts.extend(written);
+        let mut shown = Self { dirs, gallery: Arc::new([]) };
+        shown.gallery = texts
             .into_iter()
             .flat_map(ar_tasks::files::shown_images)
             .filter(|embed| embed.image)
-            .map(|embed| ar_tasks::files::resolve(&dir, &embed.link))
+            .map(|embed| shown.path(&embed.link))
             .filter(|path| path.is_file())
             .map(|path| Picture::file(&path))
             .collect();
-        Self { dir, gallery }
+        shown
+    }
+
+    /// Where the file a text links at `link` is: the first of the folders that has it.
+    fn path(&self, link: &str) -> PathBuf {
+        let mut found = self.dirs.iter().map(|dir| ar_tasks::files::resolve(dir, link));
+        let home = || self.dirs.last().map_or_else(PathBuf::new, |dir| ar_tasks::files::resolve(dir, link));
+        found.find(|path| path.exists()).unwrap_or_else(home)
     }
 }
 
@@ -3448,7 +3604,7 @@ fn review_text(
             }
             Block::Files(embeds) => blocks.child(h_flex().flex_wrap().items_start().gap_2().children(
                 embeds.into_iter().enumerate().map(|(index, embed)| {
-                    let path = ar_tasks::files::resolve(&shown.dir, &embed.link);
+                    let path = shown.path(&embed.link);
                     let id = ElementId::NamedInteger(block_id.clone(), index as u64);
                     if embed.image {
                         inline_image(id, &path, &embed.name, shown.gallery.clone(), cx)
@@ -3688,6 +3844,7 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
     }
     for (index, text) in &card.pending {
         let index = *index;
+        let key = SharedString::from(format!("pending-reply-{index}"));
         let remove = view.clone();
         body = body.child(
             v_flex()
@@ -3703,13 +3860,11 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
                             .small()
                             .tooltip("Delete")
                             .on_click(move |_, _, cx| {
-                                let _ = remove.update(cx, |this, cx| {
-                                    this.reviews.update(cx, |reviews, cx| reviews.remove_reply(this.id, index, cx));
-                                });
+                                let _ = remove.update(cx, |this, cx| this.remove_reply(index, cx));
                             }),
                     ),
                 )
-                .child(markdown(("pending-reply", index), text.clone(), view)),
+                .child(review_text(key, text, &card.shown, view, cx)),
         );
     }
     if !card.open {
@@ -3724,11 +3879,13 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
     });
     match &card.reply {
         Some(input) => body
-            .child(Textarea::new(input))
+            .child(text_box(TextBox::Reply, input, view.clone()))
             .child(
                 h_flex()
                     .gap_2()
                     .justify_end()
+                    .child(attach(TextBox::Reply, view.clone()))
+                    .child(div().flex_1())
                     .child(Button::new(("thread-reply-cancel", id)).label("Cancel").ghost().small().on_click(
                         move |_, window, cx| {
                             let _ = cancel.update(cx, |this, cx| this.cancel_reply(window, cx));
@@ -3796,10 +3953,11 @@ fn comment_tools(key: &str, comment: CommentRef, text: &str, view: &WeakEntity<R
 /// The field a posted comment is rewritten in, with Cancel and Save.
 fn comment_editor(key: &str, input: &Entity<TextareaState>, view: &WeakEntity<ReviewScreen>, cx: &App) -> gpui::Div {
     let (cancel, save) = (view.clone(), view.clone());
-    v_flex().gap_2().child(Textarea::new(input)).child(
+    v_flex().gap_2().child(text_box(TextBox::Comment, input, view.clone())).child(
         h_flex()
             .gap_2()
             .justify_end()
+            .child(attach(TextBox::Comment, view.clone()))
             .child(
                 div()
                     .flex_1()
@@ -3860,11 +4018,13 @@ fn render_note(note: &Note, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyEle
                         .text_color(theme.muted_foreground)
                         .child(SharedString::from(label.clone())),
                 )
-                .child(Textarea::new(input))
+                .child(text_box(TextBox::Line, input, view.clone()))
                 .child(
                     h_flex()
                         .gap_2()
                         .justify_end()
+                        .child(attach(TextBox::Line, view.clone()))
+                        .child(div().flex_1())
                         .child(Button::new("comment-cancel").label("Cancel").ghost().small().on_click(
                             move |_, window, cx| {
                                 let _ = cancel.update(cx, |this, cx| this.cancel_comment(window, cx));
@@ -3882,7 +4042,7 @@ fn render_note(note: &Note, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyEle
                 )
                 .into_any_element()
         }
-        Note::Written { index, comment } => {
+        Note::Written { index, comment, shown } => {
             let (index, edit, remove) = (*index, view.clone(), view.clone());
             let target = Target::of_comment(comment);
             card.child(
@@ -3921,7 +4081,7 @@ fn render_note(note: &Note, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyEle
                             }),
                     ),
             )
-            .child(markdown(("comment-text", index), comment.text.clone(), view))
+            .child(review_text(SharedString::from(format!("comment-text-{index}")), &comment.text, shown, view, cx))
             .into_any_element()
         }
     }

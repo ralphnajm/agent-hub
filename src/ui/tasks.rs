@@ -296,10 +296,12 @@ impl WorkspaceView {
                 | Effect::ReviewBatch { .. } => {}
                 Effect::ReviewNotify { review, to: Actor::Agent { thread }, text } => {
                     if !self.is_user_chat(&thread, cx) {
+                        let text = self.review_paths(review, &text);
                         self.deliver_review(&thread, review, text, cx);
                     }
                 }
                 Effect::ReviewNotify { review, to: Actor::Bot { id }, text } => {
+                    let text = self.review_paths(review, &text);
                     let card = self.review_card(review, text.clone());
                     let group = self
                         .tasks
@@ -410,6 +412,8 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         for delivery in incoming {
+            let mut delivery = delivery.clone();
+            delivery.feedback.text = self.review_paths(delivery.feedback.review, &delivery.feedback.text);
             let feedback = &delivery.feedback;
             let thread = &feedback.thread;
             let runner = self.load_runner(&thread.repo, &thread.id, cx).or_else(|| {
@@ -425,7 +429,7 @@ impl WorkspaceView {
             });
             let result = if let Some(runner) = runner {
                 let card = self.review_card(feedback.review, feedback.text.clone());
-                runner.update(cx, |runner, cx| runner.accept_review_feedback(delivery, card, cx))
+                runner.update(cx, |runner, cx| runner.accept_review_feedback(&delivery, card, cx))
             } else {
                 tracing::warn!(thread = thread.id, review = %feedback.review, "Review author has no thread to receive feedback");
                 let action = ar_tasks::review_delivery::Take { id: &delivery.id, queue: None };
@@ -436,6 +440,15 @@ impl WorkspaceView {
             {
                 tracing::warn!(thread = thread.id, delivery = delivery.id, "Couldn't queue review feedback: {err}");
             }
+        }
+    }
+
+    /// `text` about review `id` with its files linked by their paths, which agents open them by.
+    fn review_paths(&self, id: ReviewId, text: &str) -> String {
+        let store = FileStore::app();
+        match self.tasks.tasks().review(id) {
+            Some(review) => ar_tasks::files::absolute(text, &store.review_home(review)),
+            None => text.to_owned(),
         }
     }
 

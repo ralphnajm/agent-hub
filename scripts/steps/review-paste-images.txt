@@ -1,0 +1,132 @@
+# Images go into a review's text boxes as into a ticket's: pasted into a line
+# comment and into the comment on the whole, they wait in the review's draft,
+# show inline while pending and after a restart, and move to the ticket once
+# posted; a reply takes one too. The agent gets paths that exist. Cancelling a
+# box drops what was added to it.
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO"
+# setup: mkdir -p "$REPO/../inbox" && magick -size 360x140 gradient:'#2f5fd0-#8a4fe0' -gravity center -fill white -pointsize 32 -annotate 0 'Line shot' "$REPO/../inbox/line.png" && magick -size 360x140 gradient:'#d05f2f-#e0a84f' -gravity center -fill white -pointsize 32 -annotate 0 'Overall shot' "$REPO/../inbox/overall.png" && magick -size 360x140 gradient:'#2fa05f-#4fd0a0' -gravity center -fill white -pointsize 32 -annotate 0 'Reply shot' "$REPO/../inbox/reply.png"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"A small change"}' "Review CR-1 is open for the operator on AH-1"
+click Tickets
+text Search tickets
+click List
+sql SELECT json_extract(body, '$.value.tasks.items[0].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list
+entity review id=r1 on.ticket=t1
+textmatch Review CR-1 · .*
+click AH-1 Check the demo
+text Open review
+click 700 131
+text Approve
+# The diff viewer prepares its highlights off the UI thread and redraws when
+# they're in; a click on a line number before then is lost (gpui-component).
+text 0 / 1 viewed
+click Files
+text More about the demo.
+settled
+click 847 173
+text Comment
+# A box thrown away drops what was pasted into it.
+copy image/png $REPO/../inbox/reply.png
+key ctrl+v
+file data/agent-hub/tasks/drafts/r1-review/files/*/Screenshot* PNG
+click Cancel
+nofile data/agent-hub/tasks/drafts/r1-review/files/*/Screenshot*
+click 847 173
+text Comment
+type Line:
+key Return
+copy image/png $REPO/../inbox/line.png
+key ctrl+v
+file data/agent-hub/tasks/drafts/r1-review/files/*/Screenshot* PNG
+shot composer
+key ctrl+Return
+text Request changes · 1
+settled
+shot pending-line
+click 102 61
+text Add a comment…
+click Add a comment…
+type Overall:
+key Return
+copy image/png $REPO/../inbox/overall.png
+key ctrl+v
+sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND json_extract(body, '$.draft.overall') LIKE 'Overall:%](<files/%' => 1
+shot overall
+restart
+text Open review
+click 700 131
+text Request changes · 1
+settled
+shot restored
+click Comment
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'quiet' AND json_extract(body, '$.text') LIKE '%Overall:%](<%/tasks/t1/files/%' => 1
+file data/agent-hub/tasks/t1/files/*/Screenshot* PNG
+click Request changes · 1
+entity review id=r1 status=open request.waiting_on=author
+item OK: Review CR-1: changes requested
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'review_round' AND json_extract(body, '$.text') LIKE '%Line:%](<%/tasks/t1/files/%' => 1
+nofile data/agent-hub/tasks/drafts/r1-review/files/*/Screenshot*
+sh test "$(ls "$REPO"/../xdg/data/agent-hub/tasks/t1/files/*/Screenshot* | wc -l)" = 2
+text Changes requested
+click 700 163
+click Files
+text Filter files
+text Reply
+settled
+click Reply
+type Reply:
+key Return
+copy image/png $REPO/../inbox/reply.png
+key ctrl+v
+file data/agent-hub/tasks/drafts/r1-review/files/*/Screenshot* PNG
+shot reply
+click 1233 551                # Reply, beside the chip
+sql SELECT json_array_length(body, '$.request.threads[0].comments') FROM entities WHERE kind = 'review' AND id = 'r1' => 2
+sh test "$(ls "$REPO"/../xdg/data/agent-hub/tasks/t1/files/*/Screenshot* | wc -l)" = 3
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.text') LIKE '%Reply:%](<%/tasks/t1/files/%' AND body NOT LIKE '%OK: %' => 1
+restart
+text Changes requested
+click 700 163
+click 102 61
+text Changes requested
+settled
+shot posted
+click Files
+text Filter files
+textmatch You: Reply:[\s\S]*
+settled
+shot posted-thread
+# The summary and a posted comment, rewritten in place, take files too: the +
+# button is beside them, and a drop on the box adds the file.
+click 102 61
+click Edit summary
+text Save
+settled
+drop 535 215 $REPO/../inbox/reply.png
+file data/agent-hub/tasks/drafts/r1-review/files/*/reply.png PNG
+shot summary-editor
+key ctrl+Return
+sql SELECT json_extract(body, '$.request.summary') LIKE '%![reply.png](<files/%' FROM entities WHERE kind = 'review' AND id = 'r1' => 1
+file data/agent-hub/tasks/t1/files/*/reply.png PNG
+nofile data/agent-hub/tasks/drafts/r1-review/files/*/reply.png
+settled
+shot summary
+# A posted comment's editor shows its image as a chip, and takes another pasted.
+click Edit comment
+text Save
+settled
+copy image/png $REPO/../inbox/line.png
+key ctrl+v
+file data/agent-hub/tasks/drafts/r1-review/files/*/Screenshot* PNG
+shot comment-editor
+key ctrl+Return
+sql SELECT count(*) FROM entities WHERE kind = 'review' AND id = 'r1' AND body LIKE '%Overall:%Screenshot%Screenshot%' => 1
+nofile data/agent-hub/tasks/drafts/r1-review/files/*/Screenshot*
+sh test "$(ls "$REPO"/../xdg/data/agent-hub/tasks/t1/files/*/Screenshot* | wc -l)" = 4
+settled
+shot comment-edited

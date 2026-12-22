@@ -130,6 +130,35 @@ impl FileStore {
         self.discard(draft)
     }
 
+    /// Moves the files `texts` embed from the draft `draft` into `home`, once
+    /// they're posted there. The rest stay for what's still being written, and
+    /// one already moved stays where it is.
+    pub fn post(&self, draft: &str, home: &Path, texts: &[&str]) -> io::Result<()> {
+        let from = self.draft_dir(draft).join(FILES);
+        for embed in texts.iter().flat_map(|text| embeds(text)) {
+            let source = from.join(embed.file());
+            if !source.is_dir() {
+                continue;
+            }
+            let to = home.join(FILES);
+            std::fs::create_dir_all(&to)?;
+            std::fs::rename(source, to.join(embed.file()))?;
+        }
+        Ok(())
+    }
+
+    /// Drops from the draft `draft` the files `dropped`, a text thrown away,
+    /// embeds, unless one of the `kept` texts does too.
+    pub fn drop_embedded(&self, draft: &str, dropped: &str, kept: &[&str]) -> io::Result<()> {
+        let kept: Vec<Embed> = kept.iter().flat_map(|text| embeds(text)).collect();
+        for embed in embeds(dropped) {
+            if !kept.iter().any(|kept| kept.file() == embed.file()) {
+                remove_dir(&self.draft_dir(draft).join(FILES).join(embed.file()))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Drops what waits in the draft `draft`, such as when its text is thrown away.
     pub fn discard(&self, draft: &str) -> io::Result<()> {
         remove_dir(&self.draft_dir(draft))
@@ -239,6 +268,12 @@ pub fn split_link(link: &str) -> Option<(&str, &str)> {
     let (id, name) = link.strip_prefix(FILES)?.strip_prefix('/')?.split_once('/')?;
     let valid = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()) && !name.is_empty();
     (valid && !name.contains(['/', '\\'])).then_some((id, name))
+}
+
+/// The draft the files of what's being written on review `id` wait in: its
+/// line comments, replies and other texts share it until each is posted.
+pub fn review_draft(id: crate::ReviewId) -> String {
+    format!("{}-review", id.key())
 }
 
 /// Where `link` (from a task's or a draft's folder) leads from `dir`.
@@ -645,6 +680,36 @@ pub fn size_label(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reviews_files_wait_until_their_text_is_posted_or_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileStore::new(dir.path());
+        let draft = review_draft(crate::ReviewId(3));
+        let home = store.root().join("reviews").join("r3");
+        let line = store.stage_bytes(&draft, "line.png", b"one").unwrap();
+        let reply = store.stage_bytes(&draft, "reply.png", b"two").unwrap();
+        let both = store.stage_bytes(&draft, "both.png", b"three").unwrap();
+        let line_text = format!("{}\n{}", line.embed(), both.embed());
+        let reply_text = format!("{}\n{}", reply.embed(), both.embed());
+        let at = |dir: &Path, staged: &Staged| resolve(dir, &link(&staged.id, &staged.name)).is_file();
+
+        // Posting one text moves only its files; posting it again changes nothing.
+        store.post(&draft, &home, &[&line_text]).unwrap();
+        store.post(&draft, &home, &[&line_text]).unwrap();
+        assert!(at(&home, &line) && at(&home, &both));
+        assert!(at(&store.draft_dir(&draft), &reply) && !at(&home, &reply));
+
+        // A dropped text's files go, but for those another text still embeds.
+        let again = store.stage_bytes(&draft, "again.png", b"four").unwrap();
+        let dropped = format!("{reply_text}\n{}", again.embed());
+        store.drop_embedded(&draft, &dropped, &[&again.embed()]).unwrap();
+        assert!(!at(&store.draft_dir(&draft), &reply));
+        assert!(at(&store.draft_dir(&draft), &again) && at(&home, &both));
+
+        store.discard(&draft).unwrap();
+        assert!(!store.draft_dir(&draft).exists());
+    }
 
     #[test]
     fn images_by_an_existing_absolute_path_show_with_the_stored_ones() {

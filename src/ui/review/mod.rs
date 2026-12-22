@@ -501,6 +501,7 @@ impl WorkspaceView {
                 Ok(applied) => {
                     use ar_tasks::model::Verdict;
                     use gpui_component::{WindowExt as _, notification::Notification};
+                    self.keep_answer_files(*id, answer);
                     self.reviews.update(cx, |reviews, cx| reviews.submitted(*id, cx));
                     self.applied_task(&applied, cx);
                     let done = match &answer.verdict {
@@ -530,8 +531,16 @@ impl WorkspaceView {
             ReviewEvent::Comment { id, thread, text, resolve } => {
                 let (thread, text, resolve) = (Some(*thread), text.clone(), *resolve);
                 let comment = Op::ReviewComment { id: *id, thread, text, resolve, path: None, lines: None, code: None };
-                if let Err(err) = self.apply_task(&Role::Operator, comment, cx) {
-                    tracing::error!("Couldn't comment on review {id}: {err}");
+                let text = match &comment {
+                    Op::ReviewComment { text: Some(text), .. } => text.clone(),
+                    _ => String::new(),
+                };
+                match self.apply_task(&Role::Operator, comment, cx) {
+                    Ok(_) => self.keep_review_files(*id, &[&text]),
+                    Err(err) => {
+                        use gpui_component::{WindowExt as _, notification::Notification};
+                        window.push_notification(Notification::error(err.to_string()), cx);
+                    }
                 }
             }
             ReviewEvent::Single { id, comment } => {
@@ -546,23 +555,36 @@ impl WorkspaceView {
                     code: comment.code.clone(),
                 };
                 match self.apply_task(&Role::Operator, op, cx) {
-                    Ok(_) if overall => self.reviews.update(cx, |reviews, cx| reviews.set_overall(*id, "", cx)),
-                    Ok(_) => {}
-                    Err(err) => tracing::error!("Couldn't comment on review {id}: {err}"),
+                    Ok(_) => {
+                        self.keep_review_files(*id, &[&comment.text]);
+                        if overall {
+                            self.reviews.update(cx, |reviews, cx| reviews.set_overall(*id, "", cx));
+                        }
+                    }
+                    Err(err) => {
+                        use gpui_component::{WindowExt as _, notification::Notification};
+                        window.push_notification(Notification::error(err.to_string()), cx);
+                    }
                 }
             }
             ReviewEvent::EditReview { id, title, summary } => {
                 let op = Op::EditReview { id: *id, title: title.clone(), summary: summary.clone() };
-                if let Err(err) = self.apply_task(&Role::Operator, op, cx) {
-                    use gpui_component::{WindowExt as _, notification::Notification};
-                    window.push_notification(Notification::error(err.to_string()), cx);
+                match self.apply_task(&Role::Operator, op, cx) {
+                    Ok(_) => self.keep_review_files(*id, &[summary.as_deref().unwrap_or_default()]),
+                    Err(err) => {
+                        use gpui_component::{WindowExt as _, notification::Notification};
+                        window.push_notification(Notification::error(err.to_string()), cx);
+                    }
                 }
             }
             ReviewEvent::EditComment { id, comment, text } => {
                 let op = Op::EditReviewComment { id: *id, comment: *comment, text: text.clone() };
-                if let Err(err) = self.apply_task(&Role::Operator, op, cx) {
-                    use gpui_component::{WindowExt as _, notification::Notification};
-                    window.push_notification(Notification::error(err.to_string()), cx);
+                match self.apply_task(&Role::Operator, op, cx) {
+                    Ok(_) => self.keep_review_files(*id, &[text.as_deref().unwrap_or_default()]),
+                    Err(err) => {
+                        use gpui_component::{WindowExt as _, notification::Notification};
+                        window.push_notification(Notification::error(err.to_string()), cx);
+                    }
                 }
             }
             ReviewEvent::OverrideGate { id } => {
@@ -578,6 +600,23 @@ impl WorkspaceView {
                     tracing::error!("Couldn't add a reviewer to review {id}: {err}");
                 }
             }
+        }
+    }
+
+    /// Keeps the files what `answer` to review `id` says embed with the review.
+    fn keep_answer_files(&self, id: ReviewId, answer: &ar_tasks::model::ReviewAnswer) {
+        let comments = answer.line_comments.iter().map(|comment| comment.text.as_str());
+        let replies = answer.replies.iter().map(|reply| reply.text.as_str());
+        let texts: Vec<&str> = answer.comment.as_deref().into_iter().chain(comments).chain(replies).collect();
+        self.keep_review_files(id, &texts);
+    }
+
+    /// Keeps the files the posted `texts` of review `id` embed with the review.
+    fn keep_review_files(&self, id: ReviewId, texts: &[&str]) {
+        let Some(review) = self.tasks.tasks().review(id) else { return };
+        let store = ar_tasks::FileStore::app();
+        if let Err(err) = store.post(&ar_tasks::files::review_draft(id), &store.review_home(review), texts) {
+            tracing::error!("Could not keep the files of a text of {id}: {err}");
         }
     }
 

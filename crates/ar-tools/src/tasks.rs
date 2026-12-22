@@ -729,7 +729,10 @@ fn answer(
             plan_answer(base, role, caller, id, act)
         }
         Call::ReviewList(filter) => Ok(review_lines(base.tasks(), &filter)),
-        Call::ReviewGet(name) => Ok(full_review(review_named(base.tasks(), name)?)),
+        Call::ReviewGet(name) => {
+            let review = review_named(base.tasks(), name)?;
+            Ok(ar_tasks::files::absolute(&full_review(review), &base.files().review_home(review)))
+        }
         Call::ReviewComment { review, thread, mut text, resolve, path, lines, for_operator } => {
             let id = review_named(base.tasks(), review)?.id;
             let texts = review_uploads(base, role, folder, id, text.iter_mut().collect())?;
@@ -778,7 +781,8 @@ fn answer(
             done?;
             let review = base.tasks().review(id).ok_or("The review is gone")?;
             // What its requester is told, which is what to do next when that's the caller.
-            Ok(ar_tasks::sync::answer_message(id, &review.request, review.repo.as_deref()) + &host)
+            let told = ar_tasks::sync::answer_message(id, &review.request, review.repo.as_deref());
+            Ok(ar_tasks::files::absolute(&told, &base.files().review_home(review)) + &host)
         }
     }
 }

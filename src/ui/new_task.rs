@@ -483,7 +483,7 @@ impl WorkspaceView {
                             .child(Input::new(&form.title).large().appearance(false)),
                     )
                     .child(
-                        Self::takes_files(div().id("new-task-description"), Editor::NewTask, cx)
+                        task_files::takes_files(div().id("new-task-description"), Editor::NewTask, cx.weak_entity())
                             .rounded_md()
                             .border_1()
                             .border_color(gpui::transparent_black())
@@ -496,7 +496,7 @@ impl WorkspaceView {
             .child(
                 h_flex()
                     .gap_3()
-                    .child(Self::attach_button(Editor::NewTask, "new-task-attach", cx))
+                    .child(task_files::attach_button(Editor::NewTask, "new-task-attach", cx.weak_entity()))
                     .child(div().flex_1())
                     .child(Switch::new("new-task-more").checked(create_more).label("Create more").small().on_click(
                         cx.listener(|this, checked: &bool, _, cx| {

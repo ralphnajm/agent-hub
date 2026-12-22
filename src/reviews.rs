@@ -20,11 +20,12 @@ use crate::clock::now;
 use crate::data::{self, Live};
 use ar_data::{Actor, Entity as _};
 use ar_store::reviewed::{Mark, Marks, repo_key};
+use ar_tasks::files;
 use ar_tasks::hosted::github_edits::{self, Outgoing};
 use ar_tasks::model::{LineComment, ReviewAnswer, ReviewFile, ReviewReply, ReviewRequest, Verdict};
 use ar_tasks::review_git::{self, ReviewGit};
 use ar_tasks::reviews::{ReviewAction, ReviewDraft, ReviewedMark};
-use ar_tasks::{CodeReview, Party, ReviewId, ReviewOn, ReviewRef, TaskId, Tasks};
+use ar_tasks::{CodeReview, FileStore, Party, ReviewId, ReviewOn, ReviewRef, ReviewStatus, TaskId, Tasks};
 
 /// What the operator did on a review.
 #[derive(Debug, Clone)]
@@ -188,7 +189,22 @@ impl Reviews {
         let closed: Vec<_> =
             self.drafts.keys().filter(|id| !self.reviews.get(id).is_some_and(CodeReview::is_open)).copied().collect();
         for id in closed {
-            self.drafts.remove(&id);
+            let draft = self.drafts.remove(&id).unwrap_or_default();
+            // Their files go with them; the comment box of a review that's over still takes comments.
+            let commented = self.reviews.get(&id).is_some_and(|review| review.status != ReviewStatus::Cancelled);
+            let store = FileStore::app();
+            let name = files::review_draft(id);
+            let dropped = if commented && !draft.overall.is_empty() {
+                let texts: Vec<&str> = draft.comments.iter().map(|c| c.text.as_str()).collect();
+                let replies = draft.replies.iter().map(|reply| reply.text.as_str());
+                let texts: Vec<&str> = texts.into_iter().chain(replies).collect();
+                store.drop_embedded(&name, &texts.join("\n"), &[&draft.overall])
+            } else {
+                store.discard(&name)
+            };
+            if let Err(err) = dropped {
+                tracing::warn!("Couldn't drop the files of the draft of review {id}: {err}");
+            }
             self.keep_draft(id, cx);
         }
         cx.notify();
@@ -336,6 +352,14 @@ impl Reviews {
             self.keep_draft(id, cx);
             cx.notify();
         }
+    }
+
+    /// The texts written on review `id` and kept for later.
+    pub fn texts(&self, id: ReviewId) -> Vec<&str> {
+        let Some(draft) = self.drafts.get(&id) else { return Vec::new() };
+        let comments = draft.comments.iter().map(|comment| comment.text.as_str());
+        let replies = draft.replies.iter().map(|reply| reply.text.as_str());
+        comments.chain(replies).chain([draft.overall.as_str(), draft.summary.as_str()]).collect()
     }
 
     /// Saves drafts in the same order the operator edits and submits them.

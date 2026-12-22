@@ -298,6 +298,28 @@ fn new_thread(thread: &CommentThread) -> NewThread {
     }
 }
 
+/// Why `review` takes no images or files in what's said on it, if it doesn't: GitHub has no
+/// official way to upload one, and a path on this machine must never be posted there.
+pub fn refuses_files(review: &CodeReview) -> Option<&'static str> {
+    review.on_github().then_some("GitHub has no way for Agent Hub to upload images or files, so none go on this review")
+}
+
+/// The texts `op` says.
+fn said(op: &Op) -> Vec<&str> {
+    match op {
+        Op::ReviewComment { text, .. } | Op::EditReviewComment { text, .. } => text.as_deref().into_iter().collect(),
+        Op::EditReview { summary, .. } => summary.as_deref().into_iter().collect(),
+        Op::Answer { answer, .. } => answer
+            .comment
+            .as_deref()
+            .into_iter()
+            .chain(answer.line_comments.iter().map(|comment| comment.text.as_str()))
+            .chain(answer.replies.iter().map(|reply| reply.text.as_str()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Queues what `op` (made by `actor`) changed on a pull request from GitHub, from the reviews
 /// as they were before it and after.
 pub(crate) fn queue(
@@ -308,6 +330,12 @@ pub(crate) fn queue(
     actor: &crate::Actor,
 ) -> Result<(), Refused> {
     let for_operator = matches!(op, Op::ForOperator(_));
+    if sent_to_host(actor, for_operator)
+        && said(op.unwrapped()).iter().any(|text| !crate::files::shown_images(text).is_empty())
+        && let Some(why) = op.unwrapped().review().and_then(|id| after.review(id)).and_then(refuses_files)
+    {
+        return Err(Refused::Invalid(why.into()));
+    }
     match op.unwrapped() {
         Op::EditReview { id, .. } => {
             let (Some(old), Some(new)) = (before.review(*id), after.review(*id)) else { return Ok(()) };

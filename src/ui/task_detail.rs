@@ -635,19 +635,25 @@ impl WorkspaceView {
         let purpose = match purpose_input {
             Some(input) => {
                 let editor = Editor::Purpose(id);
-                let purpose_editor =
-                    Self::takes_files(v_flex().id("task-purpose-editor").gap_1().rounded_md().border_1(), editor, cx);
+                let purpose_editor = task_files::takes_files(
+                    v_flex().id("task-purpose-editor").gap_1().rounded_md().border_1(),
+                    editor,
+                    cx.weak_entity(),
+                );
                 Self::takes_picker_keys(host, purpose_editor, cx)
                     .border_color(gpui::transparent_black())
                     .child(task_files::textarea(&input))
                     .children(self.render_mention_picker(host, PickerBox::Purpose, cx))
                     .child(
-                        h_flex().gap_2().child(Self::attach_button(editor, "task-purpose-attach", cx)).child(
-                            div()
-                                .text(Text::Xs, cx)
-                                .text_color(theme.muted_foreground)
-                                .child("Ctrl+Enter to save, Esc to cancel"),
-                        ),
+                        h_flex()
+                            .gap_2()
+                            .child(task_files::attach_button(editor, "task-purpose-attach", cx.weak_entity()))
+                            .child(
+                                div()
+                                    .text(Text::Xs, cx)
+                                    .text_color(theme.muted_foreground)
+                                    .child("Ctrl+Enter to save, Esc to cancel"),
+                            ),
                     )
                     .into_any_element()
             }
@@ -1121,7 +1127,7 @@ impl WorkspaceView {
             .child(v_flex().gap_3().children(entries))
             .children(comment.map(|comment| {
                 let blocking = self.page(host).blocking == Some(task.id);
-                let comment_box = Self::takes_files(v_flex().id("comment-box"), editor, cx);
+                let comment_box = task_files::takes_files(v_flex().id("comment-box"), editor, cx.weak_entity());
                 Self::takes_picker_keys(host, comment_box, cx)
                     .mt_2()
                     .p_3()
@@ -1153,7 +1159,7 @@ impl WorkspaceView {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(Self::attach_button(editor, "comment-attach", cx))
+                            .child(task_files::attach_button(editor, "comment-attach", cx.weak_entity()))
                             .child(div().flex_1())
                             .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child("Ctrl+Enter"))
                             .child(if blocking {

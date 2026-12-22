@@ -528,7 +528,7 @@ impl WorkspaceView {
 
     /// Opens task `id`'s page; a review opens on its own screen, over its ticket's page.
     pub(super) fn select_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_review(window, cx);
+        self.close_overlays(window, cx);
         // A review that was a task is named by the id it had.
         let tasks = self.tasks.tasks();
         if tasks.get_including_deleted(id).is_none()
@@ -549,7 +549,7 @@ impl WorkspaceView {
             && self.tickets_page() == TicketsPage::Project
             && self.tasks.tasks().get(id).is_some();
         if here {
-            self.close_review(window, cx);
+            self.close_overlays(window, cx);
             self.open_task_detail(id, window, cx);
         } else {
             self.select_task(id, window, cx);
@@ -559,7 +559,7 @@ impl WorkspaceView {
     /// Opens review `name` on its own screen, over its ticket's page (or, for
     /// a review on no ticket, over what's shown).
     pub(super) fn show_review(&mut self, name: impl Into<ReviewRef>, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_review(window, cx);
+        self.close_overlays(window, cx);
         let Some(review) = self.tasks.tasks().review_named(name.into()) else { return };
         let (id, ticket) = (review.id, review.ticket());
         // A ticket already open stays where it was opened from.

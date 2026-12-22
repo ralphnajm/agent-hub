@@ -1,0 +1,117 @@
+# The operator only reads a bot's worker thread. From its ticket it opens over
+# the ticket's page, with Back: a bar in the message box's place says whose it
+# is and opens that bot. Nothing there writes, answers or stops, by mouse or by
+# key. Reassigning the ticket makes the thread the operator's, and back, in place.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan the work.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+click Conversations
+text Start a chat
+click Hubie
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => hubie
+click Message Claude Code
+type hello hubie
+key Return
+item OK: hello hubie
+sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Pick a colour\", \"purpose\": \"Ask a question.\", \"repo\": \"$REPO\", \"assignee\": \"bot:hubie\", \"agent\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t1", "status": "in_development"}'
+within 20 log Asked the bot what its thread asks
+click Tickets
+text Search tickets
+click All tickets            # the bot's ticket isn't the operator's
+click AH-1 Pick a colour
+text Work: Waiting on Hubie
+click Ticket options
+click View worker thread
+text Works for Hubie
+text Open Hubie
+notext Leave a comment…
+notext Message Claude Code
+notext Answer
+notext Your own answer
+notext Mark done
+shot question
+# Keys reach nothing: what's typed goes nowhere, and Escape goes back instead of stopping the turn.
+key 1 Return
+key Escape
+text Leave a comment…
+notext Works for Hubie
+entity thread "title=Task AH-1: Pick a colour" state=running
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Pick a colour') AND body LIKE '%"asking":%' => 1
+# From its row too, with Back in the title bar. Search works, and Escape closes that first.
+click Open thread Task AH-1: Pick a colour
+text Works for Hubie
+key ctrl+f
+text Find in thread
+type colour
+shot find
+key Escape
+notext Find in thread
+text Works for Hubie
+click Back
+text Leave a comment…
+# Going elsewhere leaves it: the ticket is there on the way back.
+click Open thread Task AH-1: Pick a colour
+text Works for Hubie
+click Open Hubie
+text Message Claude Code
+notext Works for Hubie
+click Tickets
+text Leave a comment…
+notext Works for Hubie
+# Reassigned while it's open, it's the operator's: the question is theirs to answer.
+click Open thread Task AH-1: Pick a colour
+text Works for Hubie
+sh python3 scripts/mcp-call.py "hello hubie" task_assign '{"id": "t1", "assignee": "operator"}'
+text Your own answer
+notext Works for Hubie
+shot theirs
+# And the bot's again, with the question.
+sh python3 scripts/mcp-call.py "hello hubie" task_assign '{"id": "t1", "assignee": "bot:hubie"}'
+text Works for Hubie
+notext Your own answer
+sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Pick a colour' => [{"bot":"hubie"}]
+sh python3 scripts/mcp-call.py "hello hubie" thread_answer '{"thread": "@Task AH-1: Pick a colour", "request": "1bd08049-be87-4284-b584-b8c32526d752", "answers": [["Blue"]]}' 'Answered: request 1bd08049'
+entity thread "title=Task AH-1: Pick a colour" state=idle
+# A permission is the bot's to give.
+sh python3 scripts/mcp-call.py "hello hubie" thread_send '{"thread": "@Task AH-1: Pick a colour", "message": "permission please", "reply": false}' "Sent to thread"
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.asking.tool') = 'Bash' => 1
+# Nothing to wait for: this checks that no buttons come.
+wait 500
+notext Allow
+notext Deny
+shot permission
+sh python3 scripts/mcp-call.py "hello hubie" thread_permit '{"thread": "@Task AH-1: Pick a colour", "request": "6f6e2c70-12ab-452e-a7ef-967586b38e3b", "decision": "allow"}' 'Allowed: request'
+entity thread "title=Task AH-1: Pick a colour" state=idle
+# A failed turn has no Retry, and a paused one no Resume.
+sh python3 scripts/mcp-call.py "hello hubie" thread_send '{"thread": "@Task AH-1: Pick a colour", "message": "End with an error.", "reply": false}' "Sent to thread"
+entity thread "title=Task AH-1: Pick a colour" state=failed
+settled
+notext Retry
+shot failed
+sh python3 scripts/mcp-call.py "hello hubie" task_pause '{"id": "t1", "reason": "later"}' "Paused task AH-1"
+text by Hubie: later
+notext Resume
+text Works for Hubie
+shot paused
+# It isn't there after a restart: its ticket is.
+restart
+text Leave a comment…
+notext Works for Hubie
+# Once the bot is deleted, a ticket it closed still says whose it was, with nobody to open.
+sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t1", "status": "cancelled"}'
+entity task "title=Pick a colour" status=cancelled
+click Conversations
+click Hubie
+text Message Claude Code
+rclick Hubie
+click Delete
+text Delete bot?
+key Tab Return
+sql SELECT count(*) FROM entities WHERE kind = 'bot' AND json_extract(body, '$.deleted') IS NOT NULL => 1
+click Tickets
+click Open thread Task AH-1: Pick a colour
+text Works for Hubie
+notext Open Hubie
+notext Reopen
+settled
+shot deleted
+nolog Desktop notification: Task AH-1: Pick a colour: The agent is waiting

@@ -227,7 +227,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn select_project(&mut self, id: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_review(window, cx);
+        self.close_overlays(window, cx);
         self.sidebar.tickets_page = TicketsPage::Project;
         self.sidebar.project = Some(id.key());
         self.drop_composer();

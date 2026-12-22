@@ -18,6 +18,7 @@ mod mention;
 mod picker;
 mod questions;
 mod queue;
+mod read_only;
 mod review_card;
 mod side;
 mod subagent;
@@ -97,6 +98,9 @@ pub struct ChatView {
     seen_messages: usize,
     /// The message box takes the keys again once drawn, after a file closed.
     refocus_input: bool,
+    /// Whether the thread was a bot's when last seen, and what has the keys while it is.
+    was_read_only: bool,
+    body_focus: gpui::FocusHandle,
     /// Whether the plan above the message box is folded away.
     plan_folded: bool,
     input: Entity<TextareaState>,
@@ -133,8 +137,6 @@ pub struct ChatView {
     questionnaire: Option<questions::Questionnaire>,
     /// Answers in progress kept from before, until their questions show.
     saved_answering: Option<ar_store::threads::Answering>,
-    /// The requests that went to a bot which the operator chose to answer.
-    answer_directly: std::collections::HashSet<String>,
     /// The held questions (from before a restart) put away with Escape, to write a message.
     put_away: std::collections::HashSet<String>,
     folder_observer: Subscription,
@@ -172,6 +174,7 @@ impl ChatView {
             )
         };
         let busy = runner.read(cx).is_busy();
+        let (read_only, body_focus) = (runner.read(cx).works_for().is_some(), cx.focus_handle());
         let worked_open =
             crate::ui::places::store().read(|state| state.worked_open.get(&id).cloned()).unwrap_or_default();
         let updates_open =
@@ -220,9 +223,14 @@ impl ChatView {
             this.agents.clone_from(&runner.read(cx).agents);
             this.refresh_placeholder(window, cx);
             this.busy_changed(cx);
+            this.ownership_changed(window, cx);
             cx.notify();
         }));
-        input.update(cx, |input, cx| input.focus(window, cx));
+        if read_only {
+            body_focus.focus(window, cx);
+        } else {
+            input.update(cx, |input, cx| input.focus(window, cx));
+        }
         // The message being written when the thread was last open.
         cx.defer_in(window, |this: &mut Self, window, cx| {
             this.restore_draft(window, cx);
@@ -307,6 +315,8 @@ impl ChatView {
             file_open: false,
             seen_messages: 0,
             refocus_input: false,
+            was_read_only: read_only,
+            body_focus,
             plan_folded: false,
             input,
             mention: None,
@@ -323,7 +333,6 @@ impl ChatView {
             copy_feedback: CopyFeedback::new(cx),
             questionnaire: None,
             saved_answering: None,
-            answer_directly: std::collections::HashSet::new(),
             put_away: std::collections::HashSet::new(),
             folder_observer,
             scroller,
@@ -385,6 +394,9 @@ impl ChatView {
 
     /// Puts back the message being written when the thread was last open.
     pub(super) fn restore_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only(cx) {
+            return;
+        }
         let started = self.thread(cx).meta(cx).is_some();
         let Some(draft) = self.thread(cx).draft(started) else { return };
         self.restore_answering(draft.answering);
@@ -673,7 +685,11 @@ impl ChatView {
     }
 
     fn can_send(&self, cx: &App) -> bool {
-        !self.thread(cx).is_done() && !self.box_is_empty(cx) && !self.agents.is_empty() && self.agent_enabled(cx)
+        !self.read_only(cx)
+            && !self.thread(cx).is_done()
+            && !self.box_is_empty(cx)
+            && !self.agents.is_empty()
+            && self.agent_enabled(cx)
     }
 
     /// Whether the thread's agent is on; one the user turned off keeps its threads readable but takes no messages.
@@ -874,12 +890,8 @@ impl Render for ChatView {
         let theme = cx.theme().clone();
         // The agent's questions show in the message box's place while they wait.
         self.sync_questionnaire(window, cx);
-        if std::mem::take(&mut self.refocus_input)
-            && self.find.is_none()
-            && !self.thread(cx).is_done()
-            && !self.focus_questionnaire(window, cx)
-        {
-            self.input.update(cx, |input, cx| input.focus(window, cx));
+        if std::mem::take(&mut self.refocus_input) && self.find.is_none() {
+            self.focus_input(window, cx);
         }
         // A file opened from the viewer shows in the conversation's place; the
         // conversation, its scroll and the message being written stay as they are.
@@ -890,7 +902,7 @@ impl Render for ChatView {
             log.clone().into_any_element()
         } else if let Some(file) = file {
             file
-        } else if self.agents.is_empty() && !self.thread(cx).is_done() {
+        } else if self.agents.is_empty() && !self.thread(cx).is_done() && !self.read_only(cx) {
             v_flex()
                 .flex_1()
                 .items_center()
@@ -917,7 +929,7 @@ impl Render for ChatView {
                         None => {
                             let runner = view.read(cx).runner.read(cx);
                             let shown = items::running_row_shown(&runner.transcript.items);
-                            render_activity(runner.activity(), runner.waiting_on_bot(), shown, cx)
+                            render_activity(runner.activity(), view.read(cx).asks_whom(cx), shown, cx)
                         }
                     }
                 })
@@ -929,7 +941,12 @@ impl Render for ChatView {
                 });
                 v_flex().child(div().flex_1().min_h_0().child(scroller))
             } else {
-                v_flex().justify_end().items_center().pb_6().child(self.render_welcome(cx))
+                // Nothing to start in a bot's thread that hasn't.
+                v_flex()
+                    .justify_end()
+                    .items_center()
+                    .pb_6()
+                    .when(!self.read_only(cx), |space| space.child(self.render_welcome(cx)))
             };
             let space_below = Self::composer_space(started, self.is_recording(), window, cx);
             let find = self.render_find(cx);
@@ -962,7 +979,16 @@ impl Render for ChatView {
                 .relative()
                 .flex_1()
                 .min_h_0()
-                .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(body))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .when(self.read_only(cx), |column| column.track_focus(&self.body_focus))
+                        .child(body),
+                )
                 .when_some(split, |row, split| {
                     let handle = split.handle(window, cx, Some(Self::hide_panel));
                     if let Some(side) = side {

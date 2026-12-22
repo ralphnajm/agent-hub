@@ -206,7 +206,7 @@ impl WorkspaceView {
             window.push_notification(Notification::info("Nothing waiting on you"), cx);
             return;
         };
-        self.close_review(window, cx);
+        self.close_overlays(window, cx);
         self.show_rail(Rail::Reviews, cx);
         self.select_review(next, true, window, cx);
     }
@@ -332,7 +332,7 @@ impl WorkspaceView {
 
     /// Opens the history page of the done reviews, its search focused.
     fn open_review_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_review(window, cx);
+        self.close_overlays(window, cx);
         self.show_rail(Rail::Reviews, cx);
         self.sidebar.review = None;
         self.sidebar.review_history_open = true;

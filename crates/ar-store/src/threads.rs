@@ -144,9 +144,9 @@ pub enum Participant {
     Bot(String),
 }
 
-/// A thread's participants: who started it first, then whoever joined it
-/// since (the operator, by writing in it or answering it). Empty only in
-/// records from before participants were kept, until they're migrated.
+/// Whose a thread is: its one party, the operator or the bot its agent works
+/// for (kept as a list from when others could join). Reassigning its ticket
+/// gives it another; nobody joins it. Empty only before its first message.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Participants(Vec<Participant>);
@@ -170,23 +170,22 @@ impl Participants {
         self.0.first()
     }
 
-    /// Adds `who`, unless they're in it already; whether they weren't.
-    pub fn join(&mut self, who: Participant) -> bool {
-        let new = !self.0.contains(&who);
-        if new {
+    /// Makes the thread `who`'s, if it's nobody's yet; whether it was.
+    pub fn begin(&mut self, who: Participant) -> bool {
+        let begins = self.0.is_empty();
+        if begins {
             self.0.push(who);
         }
-        new
+        begins
     }
 
-    /// Whether the operator is one: what they're asked in the thread is for them.
+    /// Whether it's the operator's: what's asked in the thread is for them.
     pub fn has_operator(&self) -> bool {
         self.0.contains(&Participant::Operator)
     }
 
     /// The bot the thread's agent works for: the one that started it, as a
-    /// ticket thread's assignee does. A bot's own thread is the operator's,
-    /// and an operator who joins a thread doesn't change whom it works for.
+    /// ticket thread's assignee does. A bot's own thread is the operator's.
     pub fn works_for(&self) -> Option<&str> {
         match self.starter()? {
             Participant::Bot(id) => Some(id),

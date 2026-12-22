@@ -95,6 +95,9 @@ impl ChatView {
     /// A press of the microphone button or the shortcut: starts recording,
     /// or stops a recording a quick press started.
     pub(crate) fn voice_press(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only(cx) {
+            return;
+        }
         match &mut self.voice.state {
             State::Idle => self.start_recording(Some(source), window, cx),
             State::Recording { held: None, .. } => self.stop_recording(false, window, cx),

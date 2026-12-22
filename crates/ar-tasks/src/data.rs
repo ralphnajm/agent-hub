@@ -551,6 +551,15 @@ fn write(
             }
         }
     }
+    // So does the thread that merges its work.
+    for (thread, task) in tasks.mergers().filter(|(_, task)| task.is_open()) {
+        let same = before
+            .merged_by(thread)
+            .is_some_and(|old| old.id == task.id && old.is_open() && old.works_for() == task.works_for());
+        if !same {
+            crate::participants::write_task_party(tx, thread, &task.works_for())?;
+        }
+    }
     for id in applied.changed() {
         let entries = applied.entries.iter().filter(|(of, _)| *of == id).map(|(_, entry)| entry);
         write_history(tx, id, entries, tasks.get_including_deleted(id))?;

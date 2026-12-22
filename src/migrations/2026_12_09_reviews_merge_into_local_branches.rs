@@ -96,6 +96,7 @@ mod tests {
             on: ReviewOn::Ticket { ticket: TaskId(id) },
             reviewers: Vec::new(),
             requester: None,
+            merger: false,
             created_by: Actor::Operator,
             status: ar_tasks::ReviewStatus::Open,
             request: ReviewRequest { snapshot: Some(snapshot), ..ReviewRequest::default() },

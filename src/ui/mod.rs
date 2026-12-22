@@ -81,6 +81,7 @@ mod title_bar;
 mod upcoming;
 mod usage_resets;
 mod work_state;
+mod worker_view;
 pub(crate) mod workspace;
 mod worktrees;
 

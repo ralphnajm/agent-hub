@@ -730,6 +730,7 @@ mod tests {
             on: crate::review::ReviewOn::Unlinked,
             reviewers: Vec::new(),
             requester: None,
+            merger: false,
             created_by: crate::model::Actor::App,
             status: crate::review::ReviewStatus::Open,
             request,

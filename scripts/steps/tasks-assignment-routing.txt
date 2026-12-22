@@ -19,6 +19,11 @@ entity task "title=Choose a colour" assignee.type=person assignee.id=operator ag
 sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Choose a colour' => ["operator"]
 log Desktop notification: Task AH-1: Choose a colour: The agent has a question
 sh python3 scripts/mcp-call.py "hello watcher" thread_answer '{"thread": "@Task AH-1: Choose a colour", "request": "1bd08049-be87-4284-b584-b8c32526d752", "answers": [["Blue"]]}' 2>&1 | grep -q "doesn't work for you"
+# Its thread is the operator's to answer in now.
 click Tickets
 text Search tickets
+click AH-1 Choose a colour
+click Open thread Task AH-1: Choose a colour
+text Your own answer
+notext Works for Watcher
 shot reassigned

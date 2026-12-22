@@ -224,7 +224,8 @@ pub fn definitions() -> Vec<Value> {
         format!(
             "{what}, for a thread working for you (you're its bot) or one whose task you started. Agent Hub sends you \
              each such request as a message, with the thread, the request's id and {brings}. {DECIDING} Use it only \
-             for a request sent to you that still waits; the user may also answer it in that thread."
+             for a request sent to you that still waits; in a thread that doesn't work for you, the user \
+             may have answered first."
         )
     };
     vec![

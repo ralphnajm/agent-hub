@@ -9,7 +9,7 @@
 //! runner reports where its thread stands as [`ThreadEvent`]s, which keep its
 //! task in step.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -315,10 +315,9 @@ pub struct ThreadRunner {
     /// Who its agent works with: who started it, and the operator once they write in it or answer it.
     participants: Participants,
     task_party: Option<Participant>,
-    /// The requests its agent waits on that went to its bot rather than the
-    /// operator, by request id, with the bot's name. The operator may still
-    /// answer them; any other waits on the operator.
-    routed: HashMap<String, String>,
+    /// The requests its agent waits on that went to its bot, by id; the others
+    /// wait until the bot can take them. Empty in the operator's threads.
+    routed: HashSet<String>,
 }
 
 /// What names a chat from its first turn: its one message and the agent's
@@ -641,7 +640,7 @@ impl ThreadRunner {
             naming: false,
             participants: meta.as_ref().map_or_default(|meta| meta.participants.clone()),
             task_party: None,
-            routed: HashMap::new(),
+            routed: HashSet::new(),
         };
         if held || this.restart_message.is_some() {
             let _ = this.delivery.stopped();
@@ -886,11 +885,28 @@ impl ThreadRunner {
         &self.participants
     }
 
-    /// Adds `who` to the thread's participants, saving it when they're new.
-    pub fn join(&mut self, who: Participant, cx: &mut Context<Self>) {
-        if self.participants.join(who) {
+    /// The bot whose thread this is, which the operator only reads; none for
+    /// the operator's own, a bot's own chat among them.
+    pub fn works_for(&self) -> Option<&str> {
+        ar_tasks::participants::bot_of(&self.participants, self.bot.is_some())
+    }
+
+    /// Makes the thread `who`'s, if it's nobody's yet, and saves that.
+    pub fn begin(&mut self, who: Participant, cx: &mut Context<Self>) {
+        if self.participants.begin(who) {
             cx.emit(SaveThread);
         }
+    }
+
+    /// Whether the operator may do `what` here: never in a bot's thread, which
+    /// they only read. Its bot goes through [`Self::decide`] and the
+    /// deliveries, which don't ask this.
+    fn operators(&self, what: &str) -> bool {
+        let bot = self.works_for();
+        if let Some(bot) = bot {
+            tracing::warn!(thread = %self.id, bot, "Refused to {what}: the thread is a bot's, not the operator's");
+        }
+        bot.is_none()
     }
 
     /// Whether the thread works a bot's ticket: it has no `request_review`, and finishes with
@@ -899,7 +915,8 @@ impl ThreadRunner {
         matches!(self.task_party, Some(Participant::Bot(_)))
     }
 
-    /// Replaces the task's participant and returns any requests the new assignee needs.
+    /// Makes the thread its ticket's assignee's (`party`), and returns the
+    /// requests the new one is to be asked. A bot's own chat stays the operator's.
     pub fn set_task_party(
         &mut self,
         party: Option<Participant>,
@@ -907,11 +924,17 @@ impl ThreadRunner {
     ) -> Vec<ar_agents::PermissionRequest> {
         self.task_party.clone_from(&party);
         let Some(party) = party else { return Vec::new() };
-        if self.participants.starter() == Some(&party) {
+        if self.bot.is_some() || self.participants.starter() == Some(&party) {
             return Vec::new();
         }
         self.participants = Participants::started_by(party);
         self.routed.clear();
+        // Questions held for the operator since a restart aren't theirs any
+        // more: the agent goes on, and asks its bot again.
+        if self.works_for().is_some() && self.transcript.holds_questions() {
+            self.transcript.drop_held();
+            self.resume_after_restart(cx);
+        }
         cx.emit(SaveThread);
         cx.notify();
         self.transcript.requests().cloned().collect()
@@ -980,6 +1003,9 @@ impl ThreadRunner {
 
     /// Reopens an archived thread without sending a message or starting its agent.
     pub fn reopen(&mut self, cx: &mut Context<Self>) {
+        if !self.operators("reopen it") {
+            return;
+        }
         if self.finished_at.take().is_some() {
             self.worktree_removal = None;
             self.folder_watch = None;
@@ -1410,7 +1436,7 @@ impl ThreadRunner {
     /// (held after a failed or stopped turn) goes after it. False when the
     /// session couldn't start, so the message stays with the user.
     /// `files` go by their paths, which the agent reads itself; `images` (files
-    /// kept with the thread) go along with the message.
+    /// kept with the thread) go along with the message. Refused in a bot's thread.
     pub fn send_user(
         &mut self,
         text: String,
@@ -1418,7 +1444,10 @@ impl ThreadRunner {
         images: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.join(Participant::Operator, cx);
+        if !self.operators("send the operator's message") {
+            return false;
+        }
+        self.begin(Participant::Operator, cx);
         // A new message reopens a thread marked done, and goes on past a pause.
         self.finished_at = None;
         self.end_pause(cx);
@@ -1439,7 +1468,10 @@ impl ThreadRunner {
     /// agent can take it in, joined with the user's message still waiting,
     /// if any. It goes at once when nothing runs.
     pub fn queue_user(&mut self, text: String, files: Vec<PathBuf>, images: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.join(Participant::Operator, cx);
+        if !self.operators("queue the operator's message") {
+            return;
+        }
+        self.begin(Participant::Operator, cx);
         self.finished_at = None;
         let message = Queued {
             id: message_id(),
@@ -1958,6 +1990,9 @@ impl ThreadRunner {
     /// runs) and returns the message, to edit; `None`, changing nothing, when
     /// the agent's conversation can't be taken back to it.
     pub fn rewind(&mut self, index: usize, cx: &mut Context<Self>) -> Option<Queued> {
+        if !self.operators("take a message back") {
+            return None;
+        }
         let message = match self.transcript.items.get(index) {
             Some(Item::User { text, images, .. }) if self.transcript.rewind_point(index).is_some() => {
                 let sent = self.last_sent.as_ref().filter(|sent| &sent.text == text);
@@ -2003,7 +2038,7 @@ impl ThreadRunner {
     /// Asks the agent to go on with the turn that was cut short, resuming its
     /// session, before what waits.
     pub fn carry_on(&mut self, cx: &mut Context<Self>) {
-        if !self.is_interrupted() {
+        if !self.is_interrupted() || !self.operators("continue it") {
             return;
         }
         if self.restart_message.is_some() {
@@ -2061,10 +2096,12 @@ impl ThreadRunner {
     }
 
     /// Sends the last message again, after its turn failed or was stopped;
-    /// what waits goes after it. It goes as what it was: the operator joins
-    /// the thread only for a message of their own, not for one from a ticket,
-    /// another thread or the app.
+    /// what waits goes after it. It goes as what it was: the operator's own,
+    /// or a ticket's, another thread's or the app's.
     pub fn retry(&mut self, cx: &mut Context<Self>) {
+        if !self.operators("retry it") {
+            return;
+        }
         let Some(last) = self.last_message() else { return };
         if last.origin == Origin::User {
             self.send_user(last.text, last.attachments, last.images, cx);
@@ -3488,20 +3525,20 @@ impl ThreadRunner {
         self.transcript.items.len() - 1
     }
 
-    /// Answers the permission request of the tool call at `index`: the
-    /// operator does, and joins if the thread is not assigned to a task.
+    /// Answers the permission request of the tool call at `index`, as the
+    /// operator does in their own threads.
     pub fn answer(&mut self, index: usize, allow: bool, cx: &mut Context<Self>) {
-        if self.task_party.is_none() {
-            self.join(Participant::Operator, cx);
+        if !self.operators("answer its request") {
+            return;
         }
         self.reply(index, &Reply::Permission(allow), cx);
     }
 
     /// Answers what the agent asks through the tool call at `index`: its
-    /// questions. The operator joins if it is not assigned to a task.
+    /// questions, as the operator does in their own threads.
     pub fn answer_prompt(&mut self, index: usize, answer: &PromptAnswer, cx: &mut Context<Self>) {
-        if self.task_party.is_none() {
-            self.join(Participant::Operator, cx);
+        if !self.operators("answer its questions") {
+            return;
         }
         self.reply(index, &Reply::Prompt(answer.clone()), cx);
     }
@@ -3547,44 +3584,42 @@ impl ThreadRunner {
         Ok(())
     }
 
-    /// Notes that request `id` went to the bot named `bot`, which it waits on.
-    pub fn route(&mut self, id: String, bot: String, cx: &mut Context<Self>) {
-        let index = self.transcript.asking(&id).map(|(index, _)| index);
-        self.routed.insert(id, bot);
-        // Its card says so.
-        match index {
-            Some(index) => self.changed(index, cx),
-            None => cx.notify(),
+    /// Notes that request `id` went to its bot.
+    pub fn route(&mut self, id: String, cx: &mut Context<Self>) {
+        self.routed.insert(id);
+        cx.notify();
+    }
+
+    /// The requests that didn't go to its bot yet, which couldn't take them.
+    pub fn unrouted(&self) -> Vec<ar_agents::PermissionRequest> {
+        if self.works_for().is_none() {
+            return Vec::new();
         }
+        self.transcript.requests().filter(|request| !self.routed.contains(&request.id)).cloned().collect()
     }
 
-    /// The name of the bot request `id` waits on, if it went to one.
-    pub fn waiting_on(&self, id: &str) -> Option<&str> {
-        self.routed.get(id).map(String::as_str)
+    /// Whether its agent waits on its bot, which may not have the request yet.
+    pub fn asks_bot(&self) -> bool {
+        self.works_for().is_some() && self.transcript.requests().next().is_some()
     }
 
-    /// Whether its agent waits on the operator: a request that didn't go to its bot.
+    /// Whether its agent waits on the operator: never a bot's thread's.
     pub fn asks_operator(&self) -> bool {
-        self.operator_request().is_some() || self.transcript.holds_questions()
+        self.works_for().is_none() && (self.operator_request().is_some() || self.transcript.holds_questions())
     }
 
-    /// The first request its agent waits on the operator for, if any, and
-    /// its item: one that didn't go to its bot.
+    /// The first request its agent waits on the operator for, if any, and its item.
     pub fn operator_request(&self) -> Option<(usize, &ar_agents::PermissionRequest)> {
+        if self.works_for().is_some() {
+            return None;
+        }
         self.transcript.items.iter().enumerate().find_map(|(index, item)| match item {
             Item::Tool(tool) => match &tool.status {
-                ToolStatus::Asking(request) if !self.routed.contains_key(&request.id) => Some((index, request)),
+                ToolStatus::Asking(request) => Some((index, request)),
                 _ => None,
             },
             _ => None,
         })
-    }
-
-    /// The bot its agent waits on, by name, when everything it asks went to that bot.
-    pub fn waiting_on_bot(&self) -> Option<&str> {
-        let mut bots = self.transcript.requests().map(|request| self.waiting_on(&request.id));
-        let first = bots.next()??;
-        bots.all(|bot| bot == Some(first)).then_some(first)
     }
 
     /// The rule "Always allow" would add for the tool call at `index`, if it asks.
@@ -3596,6 +3631,9 @@ impl ThreadRunner {
 
     /// Allows the tool call at `index`, and from now on what its rule covers in the repo.
     pub fn answer_always(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.operators("always allow what it asks") {
+            return;
+        }
         if let Some(rule) = self.always_rule(index).cloned()
             && let Err(err) = self.policies.allow(&self.cwd, &self.policy, rule)
         {
@@ -3893,7 +3931,7 @@ fn render_pause_notices(mut message: Queued) -> Option<Queued> {
     message.origin = Origin::Thread;
     let prompts = crate::data::database().read(|read| {
         let mut groups: Vec<(AgentKind, Option<i64>, Vec<&PauseNotice>)> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         for notice in &message.pauses {
             let Some(thread) = read.get::<thread_data::StoredThread>(&notice.thread)? else { continue };
             let Some(pause) = thread.meta.paused.filter(|pause| pause.since == notice.since) else { continue };
@@ -4803,10 +4841,9 @@ mod handoff_tests {
     #[test]
     fn retry_sends_a_tickets_message_again_as_the_tickets() {
         let mut bench = Bench::new();
-        let worker = Participant::Bot("hubie".into());
         bench.update(|runner, cx| {
             runner.bot = None;
-            runner.set_task_party(Some(worker.clone()), cx);
+            runner.set_task_party(Some(Participant::Operator), cx);
         });
         let card = MessageCard { title: "AH-1".into(), text: "Do the work".into(), source: None };
         bench.update(|runner, cx| runner.deliver_cards("the ticket".into(), Origin::Task, vec![card.clone()], cx));
@@ -4821,7 +4858,7 @@ mod handoff_tests {
             bench.update(|runner, _| runner.last_sent = None);
         }
         bench.read(|runner| {
-            assert_eq!(*runner.participants(), Participants::started_by(worker.clone()));
+            assert_eq!(*runner.participants(), Participants::started_by(Participant::Operator));
             let sent: Vec<_> = runner
                 .transcript
                 .items
@@ -4844,6 +4881,84 @@ mod handoff_tests {
         bench.wait("the reply to the retry", |runner| !runner.transcript.busy && runner.transcript.items.len() == 4);
         assert_eq!(bench.lines(), ["User: hello", "Agent: OK: hello", "User: hello", "Agent: OK: hello"]);
         assert!(bench.read(|runner| runner.participants().has_operator()));
+    }
+
+    /// What the agent of a bot's worker asks, waiting: its only request, and its item.
+    fn asked(runner: &ThreadRunner) -> Option<(usize, String)> {
+        let id = runner.transcript.requests().next()?.id.clone();
+        Some((runner.transcript.asking(&id)?.0, id))
+    }
+
+    #[test]
+    fn the_operator_only_reads_a_bots_thread_which_its_bot_decides_for() {
+        let mut bench = Bench::new();
+        let hubie = Participant::Bot("hubie".into());
+        bench.update(|runner, cx| {
+            runner.bot = None;
+            runner.set_task_party(Some(hubie.clone()), cx);
+            runner.deliver("ask permission".into(), Origin::Task, cx);
+        });
+        bench.wait("its request", |runner| asked(runner).is_some());
+        let (index, id) = bench.read(asked).unwrap();
+        assert!(bench.read(|runner| runner.asks_bot() && !runner.asks_operator()));
+        assert_eq!(bench.read(|runner| runner.unrouted().len()), 1, "it went nowhere yet");
+        bench.update(|runner, cx| runner.route(id.clone(), cx));
+        assert!(bench.read(|runner| runner.unrouted().is_empty() && runner.asks_bot()));
+
+        // Nothing the operator does from the app reaches it.
+        let before = bench.lines();
+        bench.update(|runner, cx| {
+            assert!(!runner.send_user("hi".into(), Vec::new(), Vec::new(), cx));
+            runner.queue_user("hi".into(), Vec::new(), Vec::new(), cx);
+            runner.answer(index, true, cx);
+            runner.answer_always(index, cx);
+            runner.answer_prompt(index, &PromptAnswer::Answers(Vec::new()), cx);
+            assert!(runner.rewind(0, cx).is_none());
+            runner.retry(cx);
+            runner.carry_on(cx);
+            assert_eq!(runner.queued().len(), 0);
+        });
+        assert_eq!(bench.lines(), before);
+        assert_eq!(bench.read(asked), Some((index, id.clone())), "it still waits on its bot");
+        assert_eq!(bench.read(|runner| runner.participants().clone()), Participants::started_by(hubie.clone()));
+
+        // Its bot decides, and the turn goes on.
+        bench.update(|runner, cx| runner.decide(&id, &Decision::Permit { allow: true }, cx)).unwrap();
+        bench.wait("the turn's end", |runner| !runner.transcript.busy);
+        bench.update(ThreadRunner::mark_done);
+        bench.update(ThreadRunner::reopen);
+        assert_eq!(bench.read(ThreadRunner::state), ThreadState::Done);
+
+        // Reassigned to the operator, it's theirs.
+        bench.update(|runner, cx| runner.set_task_party(Some(Participant::Operator), cx));
+        bench.update(ThreadRunner::reopen);
+        assert_eq!(bench.read(ThreadRunner::state), ThreadState::Idle);
+        bench.send("hello");
+        bench.wait("the reply", |runner| answered(runner, "OK: hello"));
+    }
+
+    #[test]
+    fn a_request_asks_whoever_the_ticket_goes_to_and_a_bots_own_chat_stays_the_operators() {
+        let mut bench = Bench::new();
+        let (hubie, other) = (Participant::Bot("hubie".into()), Participant::Bot("other".into()));
+        bench.send("ask permission");
+        bench.wait("its request", |runner| asked(runner).is_some());
+        // The bot works its ticket in its own chat: the operator is still asked there.
+        let retold = bench.update(|runner, cx| runner.set_task_party(Some(hubie.clone()), cx));
+        assert_eq!(retold.len(), 0);
+        assert!(bench.read(|runner| runner.asks_operator() && runner.works_for().is_none()));
+
+        // In a worker, each new assignee is told of what waits.
+        bench.update(|runner, _| runner.bot = None);
+        for (party, bot) in [(hubie, Some("hubie")), (other, Some("other")), (Participant::Operator, None)] {
+            let retold = bench.update(|runner, cx| runner.set_task_party(Some(party.clone()), cx));
+            assert_eq!(retold.len(), 1, "{party:?}");
+            assert_eq!(bench.read(|runner| runner.works_for().map(str::to_owned)).as_deref(), bot);
+            assert_eq!(bench.read(ThreadRunner::asks_operator), bot.is_none());
+            // Closed, or no ticket any more: it stays whose it was.
+            assert_eq!(bench.update(|runner, cx| runner.set_task_party(None, cx)).len(), 0);
+            assert_eq!(bench.read(|runner| runner.works_for().map(str::to_owned)).as_deref(), bot);
+        }
     }
 
     /// Has the thread's agent refused its turn for its usage limit, which

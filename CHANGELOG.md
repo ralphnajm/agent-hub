@@ -29,6 +29,7 @@ notes of its GitHub release.
 ### Changed
 
 - Events that come together set a bot's automation off once, with one message that tells of them all, and events that come too soon after a run wait instead of being missed, also while Agent Hub is closed. An automation runs on events once a minute and 30 times an hour at most. What a bot did itself no longer sets off its own automations, unless the trigger says `by:me` or `by:anyone`. The automations you have keep running for what they ran for; their triggers are converted (`on task done` is now `on ticket status to:done author:me by:anyone`), and the old lines aren't accepted for new ones.
+- The threads of a bot's workers are for reading: you see everything they do, with a button to open the bot, and talk to the bot instead of them. From a ticket, one opens over the ticket's page, with Back to return. To take a thread over, assign its ticket to yourself.
 - A branch that's behind its base no longer stops you approving its review. Only merging waits for the rebase and a freshly fetched base; required checks still count for both. The author is told to rebase before merging, and a clean rebase keeps your approval.
 - An open comment, reply or edit box no longer disables Approve, Request changes or Merge. What you hadn't sent stays in its box for you to post or discard, also on a review that's over, and Ctrl+Enter outside a box answers.
 - Clicking outside an empty or untouched comment box on a review closes it, and the click still does its job. One with unsent text stays, also when you open another.
@@ -47,9 +48,10 @@ notes of its GitHub release.
 
 ### Fixed
 
+- What a bot's worker asks no longer comes to you when the bot's agent is disabled or not installed. It waits for the bot, whose row says it needs you and why, and reaches it once its agent is back.
 - Work paused while it waited to try again after a sign-in error carries on when it's resumed, instead of staying idle.
 - A wide image in a line comment or reply shrinks to its card in the side-by-side diff instead of running over its edge.
-- A bot's worker keeps asking its bot for answers and permissions after you've written in its thread, instead of asking you from then on. Retry on a turn that a ticket, another thread or the app started sends that message again as theirs, not as one you wrote.
+- A bot's worker always asks its bot for answers and permissions, never you, also in threads you had written in before. Retry on a turn that a ticket, another thread or the app started sends that message again as theirs, not as one you wrote.
 - A reply box no longer disappears when its thread is resolved or folds while you write, and a comment box stays in Files when an update takes its file out of the diff.
 - When Codex runs out of included 5-hour or weekly usage on a workspace plan, Agent Hub names the limit and its reset time. Paused chats pick up when the window resets.
 - Escape closes a ticket's page and goes back to where you opened it from.

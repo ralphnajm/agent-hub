@@ -203,6 +203,10 @@ pub struct CodeReview {
     /// when it was asked for outside a thread (then the ticket's thread does).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requester: Option<ThreadRef>,
+    /// Whether `requester` is a thread the app started to merge its work,
+    /// which works for whom its ticket does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merger: bool,
     pub created_by: Actor,
     #[serde(default)]
     pub status: ReviewStatus,

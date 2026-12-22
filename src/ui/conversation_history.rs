@@ -117,7 +117,7 @@ impl WorkspaceView {
     }
 
     fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_review(window, cx);
+        self.close_overlays(window, cx);
         self.show_rail(Rail::Conversations, cx);
         self.sidebar.history_open = true;
         self.focus_history(window, cx);

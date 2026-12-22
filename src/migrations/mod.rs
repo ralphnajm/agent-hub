@@ -18,6 +18,8 @@ use ar_data::data_migrations::{self, Script};
 mod automation_events_with_filters;
 #[path = "2026_12_14_bot_assignees_by_id.rs"]
 mod bot_assignees_by_id;
+#[path = "2026_12_22_bot_threads_without_the_operator.rs"]
+mod bot_threads_without_the_operator;
 #[path = "2026_12_08_bots_without_access.rs"]
 mod bots_without_access;
 #[path = "2026_12_14_done_ticket_plans_archived.rs"]
@@ -166,6 +168,8 @@ pub const SCRIPTS: &[Script] = &[
     // Raw automation rows: after the script that moves their folders from `project` to `repo`.
     automation_events_with_filters::SCRIPT,
     review_waiting_row::SCRIPT,
+    // After the scripts that give threads their participants, and tickets their bots' ids.
+    bot_threads_without_the_operator::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed.
@@ -234,9 +238,11 @@ mod tests {
     #[ignore = "needs a real database: AR_MIGRATE_DB=<hub.db>"]
     #[expect(clippy::print_stdout, reason = "a dry run reports its counts, run by hand with --nocapture")]
     fn dry_run_on_a_copy_of_a_real_database() {
+        use ar_store::thread_data::StoredThread;
         use ar_tasks::legacy_reviews::{REVIEW_TASKS, ReviewRow, TASK_DRAFTS};
         use ar_tasks::reviews::ReviewDraft;
         use ar_tasks::{CodeReview, ReviewRef};
+        use bot_threads_without_the_operator::SHARED;
 
         const ONE_REVIEWER: &str = "json_type(body, '$.reviewers') IS NULL";
         const ON_A_BOT: &str = "json_extract(body, '$.reviewer.type') = 'bot' \
@@ -261,6 +267,7 @@ mod tests {
                     ("drafts under task ids", read.count_where::<ReviewDraft>(TASK_DRAFTS, &[])?),
                     ("reviews with one reviewer", read.count_where::<CodeReview>(ONE_REVIEWER, &[])?),
                     ("reviews waiting on a bot", read.count_where::<CodeReview>(ON_A_BOT, &[])?),
+                    ("threads of several", read.count_where::<StoredThread>(SHARED, &[])?),
                 ])
             })
             .unwrap()
@@ -307,6 +314,7 @@ mod tests {
         );
         assert_eq!((to_convert, summaries), (0, 0), "no general comment left as a thread, nor said in an update");
         assert_eq!((after[1].1, after[4].1, after[5].1), (0, 0, 0), "nothing left to convert");
+        assert_eq!(after[7].1, 0, "each thread is one party's");
         let tasks = hub.read(ar_tasks::data::load).unwrap();
         for review in tasks.review_records() {
             let aliases: Vec<String> = review.request.aliases.iter().map(ToString::to_string).collect();

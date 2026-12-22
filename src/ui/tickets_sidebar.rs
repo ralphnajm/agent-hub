@@ -47,7 +47,7 @@ impl WorkspaceView {
 
     /// All tickets from the sidebar: the view itself, with no ticket open over it.
     fn open_all_tickets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_review(window, cx);
+        self.close_overlays(window, cx);
         self.show_ticket_board(cx);
         self.board.showing = Showing::Tickets;
         self.close_task_page(window, cx);
@@ -55,7 +55,7 @@ impl WorkspaceView {
 
     /// Shows the list of every project.
     pub(super) fn show_all_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_review(window, cx);
+        self.close_overlays(window, cx);
         self.sidebar.tickets_page = TicketsPage::Projects;
         self.set_tickets_scope(TicketScope::All, cx);
         self.show_rail(Rail::Tasks, cx);

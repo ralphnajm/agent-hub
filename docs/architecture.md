@@ -1045,13 +1045,26 @@ and the thread.
 
 A thread has its agent on one end and its participants on the other
 (`ar_store::threads::Participants`, kept on the thread's record). A chat the operator starts
-and a bot's home thread include the operator. The operator can also join a chat by writing
-in it or answering a prompt. Retry sends the last message again with the origin and cards it had, so
-it joins the operator only when that message was theirs. A ticket's executing thread has the ticket's assignee as its
-participant ([`ar_tasks::participants`](../crates/ar-tasks/src/participants.rs)). Reassignment
-updates the stored participant in the task transaction. The live runner takes that party and
-forwards any outstanding requests to the new assignee. The operator can still answer directly
-in a worker thread. The ticket keeps its assignee when they do.
+and a bot's home thread are the operator's. A ticket's thread (its worker's, its planner's, and
+the one merging its review) has the ticket's assignee as its only participant
+([`ar_tasks::participants`](../crates/ar-tasks/src/participants.rs)). Nobody joins a thread
+later: `Participants::begin` names the operator only on a thread that has nobody yet.
+Reassignment updates the stored participant in the task transaction, and the live runner takes
+that party and asks the new assignee what still waits.
+
+So a thread is a bot's or the operator's, never both (`participants::bot_of`), and the operator
+is never in a bot's worker thread. `ThreadRunner` refuses, with a line in the log, what only a
+thread's operator may do there (`operators`): send or queue a message, answer, rewind, retry,
+continue, reopen. What the bot decides and what the app delivers goes through. Retry sends the
+last message again with the origin and cards it had.
+
+The chat of such a thread is for reading ([`ui::chat::read_only`](../src/ui/chat/read_only.rs)):
+a bar naming the bot, which opens its chat, takes the message box's place, and nothing that
+writes, answers or steers is offered. Scrolling, find, copying, the files and changes, and
+processes (with Stop) stay. From its ticket it opens over the ticket's page, with Back
+([`ui::worker_view`](../src/ui/worker_view.rs)), and a restart restores the ticket, not it.
+The data migration `2026_12_22_bot_threads_without_the_operator` took the operator out of the
+threads they had written in before.
 
 Desktop notifications ([`ui::notifications`](../src/ui/notifications.rs)) cover questions,
 plans and permission requests that go to the operator, and tickets that newly need their
@@ -1116,19 +1129,22 @@ fields map onto ours one to one:
 
 What a thread's agent waits on (a question or permission request: a tool call
 whose status is `Asking`) goes to the bot the thread works for, else to the operator
-([`ui::requests`](../src/ui/requests.rs), `participants::asked_of`). A thread works for a bot
-when the bot started it, as the executing or planning thread of a ticket assigned to it
-(`Participants::works_for`). The operator talks to the bot, not to its workers, so writing or
-answering in such a thread makes them a participant without changing whom it asks. A bot's
+([`ui::requests`](../src/ui/requests.rs), `participants::asked_of`). A bot's
 own thread is the operator's, and asks them. For a bot's worker, the
 app delivers the request into the bot's thread as a message (`Origin::Worker`, waking it,
 `ar_tools::threads::forwarded`: the thread, its task, the questions with their options, the
 tool and its input, and the request id) and notes it on the worker's runner
 (`ThreadRunner::route`). Such a request shows "Waiting on <bot>" in the worker, doesn't count
 toward the bot's "Needs you" (`ThreadRunner::asks_operator`) and sends no desktop notification;
-threads watching the worker hear of it as usual, but for the bot. When the bot can't take it
-(deleted, or its agent isn't enabled), and in a thread that works for no bot, the request asks
-the operator and notifies them.
+threads watching the worker hear of it as usual, but for the bot.
+
+When the bot's agent is disabled or not installed, the request waits on the worker, still the
+bot's. The bot is what needs the operator then: its row shows "Needs you", one notification
+says why ("Codex is disabled: AH-12 waits on Hubie") and opens the bot's chat, and the ticket's
+Work row says "Waiting on Hubie". The request goes to the bot once it can take it
+(`route_waiting`, run when the agents or the bots change and at start). A deleted bot's open
+tickets are handed over, with what their threads ask, also at start for a bot that went
+missing (`take_over_from_gone_bots`).
 
 The bot decides with `thread_answer` or `thread_permit`, or asks the operator in
 its own thread first and passes their answer on. The thread's bot participant may decide.

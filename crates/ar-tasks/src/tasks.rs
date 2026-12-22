@@ -905,6 +905,37 @@ impl Tasks {
         })
     }
 
+    /// The threads the app started to merge tickets' work, each with its ticket.
+    pub fn mergers(&self) -> impl Iterator<Item = (&ThreadRef, &Task)> {
+        self.reviews()
+            .filter(|review| review.merger)
+            .filter_map(|review| Some((review.requester.as_ref()?, self.get(review.ticket()?)?)))
+    }
+
+    /// The ticket whose work `thread` was started to merge.
+    pub fn merged_by(&self, thread: &ThreadRef) -> Option<&Task> {
+        self.mergers().find(|(merger, _)| *merger == thread).map(|(_, task)| task)
+    }
+
+    /// The open ticket `thread` works on, whose assignee it works for: as its
+    /// worker, its planner or the thread that merges its work.
+    pub fn worked_by(&self, thread: &ThreadRef) -> Option<&Task> {
+        self.executed_by(thread)
+            .or_else(|| self.planned_by(thread))
+            .or_else(|| self.merged_by(thread).filter(|task| task.is_open()))
+    }
+
+    /// The bots open tickets work for, by id.
+    pub fn assigned_bots(&self) -> BTreeSet<String> {
+        self.all()
+            .filter(|task| task.is_open())
+            .filter_map(|task| match task.works_for() {
+                Assignee::Bot { id } => Some(id),
+                Assignee::Person { .. } | Assignee::Unassigned => None,
+            })
+            .collect()
+    }
+
     /// The review `thread`'s agent asked for, to show with the thread: its
     /// open one, or else the last it had.
     pub fn review_asked_by(&self, thread: &ThreadRef) -> Option<&CodeReview> {
@@ -1012,6 +1043,7 @@ impl Run<'_> {
             Op::ReviewRequester { id, thread } => {
                 let review = self.review_mut(id)?;
                 review.requester = Some(thread);
+                review.merger = true;
                 Ok(())
             }
             Op::ReviewMerged { id, commit, subject } => self.review_merged(id, &commit, &subject),
@@ -1537,6 +1569,7 @@ impl Run<'_> {
             on,
             reviewers: vec![Reviewer::first(reviewer)],
             requester: thread,
+            merger: false,
             created_by: self.actor.clone(),
             status: ReviewStatus::Open,
             request,
@@ -1621,6 +1654,7 @@ impl Run<'_> {
         review.status = ReviewStatus::Open;
         // Whoever asks again hears the answers from now on.
         if asker.is_some() {
+            review.merger &= review.requester == asker;
             review.requester = asker;
         }
         let request = &mut review.request;

@@ -188,11 +188,12 @@ impl Cards<'_> {
                         list.items.iter().enumerate().map(|(number, item)| self.render_item(item, number, tasks, cx)),
                     ),
             )
-            .when(!list.actions.is_empty(), |this| {
+            .when(list.actions.iter().any(|action| self.offers(action, cx)), |this| {
                 this.child(
                     h_flex().flex_wrap().justify_end().gap_1p5().children(
                         list.actions
                             .iter()
+                            .filter(|action| self.offers(action, cx))
                             .enumerate()
                             .map(|(number, action)| self.render_action(action, 1000 + number, true, tasks, cx)),
                     ),
@@ -239,6 +240,7 @@ impl Cards<'_> {
         let actions: Vec<&Action> = item
             .actions
             .iter()
+            .filter(|action| self.offers(action, cx))
             .filter(|action| match &action.kind {
                 ActionKind::Open(Open::Ticket(id)) => item.ticket != Some(*id),
                 ActionKind::Open(Open::Review(of)) => {
@@ -430,6 +432,11 @@ impl Cards<'_> {
                 .child(div().min_w_0().truncate().child(SharedString::from(fact.value.clone())))
                 .into_any_element(),
         }
+    }
+
+    /// Whether `action` is the operator's to take here: they don't reply in a bot's thread.
+    fn offers(&self, action: &Action, cx: &App) -> bool {
+        !(matches!(action.kind, ActionKind::Reply(_)) && self.view.read(cx).read_only(cx))
     }
 
     /// An action's button; once it's done, what it did instead. `primary`

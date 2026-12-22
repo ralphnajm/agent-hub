@@ -104,7 +104,10 @@ fn hover_edit(
 ) -> Option<impl IntoElement + use<>> {
     let chat = view.read(cx);
     let items = &chat.transcript(cx).items;
-    if chat.thread(cx).is_done() || items.iter().rposition(|item| matches!(item, Item::User { .. })) != Some(index) {
+    if chat.read_only(cx)
+        || chat.thread(cx).is_done()
+        || items.iter().rposition(|item| matches!(item, Item::User { .. })) != Some(index)
+    {
         return None;
     }
     let can_edit = chat.box_is_empty(cx);
@@ -128,7 +131,7 @@ impl ChatView {
     /// agent's conversation; for a message the agent's conversation can't go
     /// back before, it only stops the turn it started if that still runs.
     fn edit_last(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        if self.thread(cx).is_done() || !self.box_is_empty(cx) {
+        if self.read_only(cx) || self.thread(cx).is_done() || !self.box_is_empty(cx) {
             return;
         }
         let Some(index) = self.transcript(cx).last_message_index() else { return };
@@ -152,7 +155,12 @@ fn retry_button(index: usize, view: &Entity<ChatView>, cx: &App) -> Option<Butto
     let thread = view.read(cx).thread(cx);
     let transcript = &thread.transcript;
     // A thread a usage limit paused goes on by itself, or with the banner's Resume now.
-    if thread.is_done() || transcript.busy || index + 1 != transcript.items.len() || thread.pause().is_some() {
+    if view.read(cx).read_only(cx)
+        || thread.is_done()
+        || transcript.busy
+        || index + 1 != transcript.items.len()
+        || thread.pause().is_some()
+    {
         return None;
     }
     let view = view.clone();
@@ -522,6 +530,7 @@ fn render_content(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity
 /// Where a turn cut short (the app quit, or the agent ended, mid-turn) ended,
 /// with Continue to let the agent go on.
 pub(super) fn render_carry_on(view: &Entity<ChatView>, cx: &App) -> gpui::AnyElement {
+    let read_only = view.read(cx).read_only(cx);
     let view = view.clone();
     h_flex()
         .w_full()
@@ -535,16 +544,13 @@ pub(super) fn render_carry_on(view: &Entity<ChatView>, cx: &App) -> gpui::AnyEle
         .text_color(cx.theme().muted_foreground)
         .child(icon(IconName::CircleAlert, IconSize::Sm).text_color(cx.theme().warning))
         .child("Interrupted")
-        .child(
-            Button::new("carry-on")
-                .icon(icon(IconName::Play, IconSize::Sm))
-                .label("Continue")
-                .ghost()
-                .small()
-                .on_click(move |_, _, cx| {
+        .children((!read_only).then(|| {
+            Button::new("carry-on").icon(icon(IconName::Play, IconSize::Sm)).label("Continue").ghost().small().on_click(
+                move |_, _, cx| {
                     view.update(cx, |this, cx| this.runner.update(cx, ThreadRunner::carry_on));
-                }),
-        )
+                },
+            )
+        }))
         .into_any_element()
 }
 
@@ -555,12 +561,12 @@ pub(super) fn running_row_shown(items: &[Item]) -> bool {
 }
 
 /// What the agent is doing, where its reply's text will appear.
-/// `bot`: the bot it waits on, by name, when what it asks went to its bot.
+/// `bot`: the bot it waits on, by name, when it works for one.
 /// `shown`: a call's row above already says it; the row stays, blank, so
 /// nothing moves as calls come and go.
 pub(super) fn render_activity(
     activity: Option<Activity>,
-    bot: Option<&str>,
+    bot: Option<SharedString>,
     shown: bool,
     cx: &App,
 ) -> gpui::AnyElement {

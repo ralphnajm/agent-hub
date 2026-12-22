@@ -1226,12 +1226,14 @@ mod tests {
         use crate::threads::{Participant, Participants};
         let hub = Hub::in_memory().unwrap();
         let mut bots = Participants::started_by(Participant::Bot("hubie".into()));
-        assert!(!bots.join(Participant::Bot("hubie".into())), "once each");
-        assert!(bots.join(Participant::Operator));
-        assert_eq!(serde_json::to_value(&bots).unwrap(), serde_json::json!([{ "bot": "hubie" }, "operator"]));
+        assert!(!bots.begin(Participant::Operator), "it has its party");
+        assert_eq!(serde_json::to_value(&bots).unwrap(), serde_json::json!([{ "bot": "hubie" }]));
+        let mut new = Participants::default();
+        assert!(new.begin(Participant::Operator));
+        assert_eq!(new, Participants::started_by(Participant::Operator));
         assert_eq!(
             (bots.starter(), bots.bot(), bots.has_operator()),
-            (Some(&Participant::Bot("hubie".into())), Some("hubie"), true)
+            (Some(&Participant::Bot("hubie".into())), Some("hubie"), false)
         );
         // A record from before participants has none; one now keeps them.
         apply(&hub, ThreadAction::Create { repo: repo(), meta: meta("old") }).unwrap();

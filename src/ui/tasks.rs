@@ -177,12 +177,7 @@ impl WorkspaceView {
             let runner = runner.read(cx);
             ThreadRef { repo: runner.cwd().into(), id: runner.id().into() }
         };
-        let party = self
-            .tasks
-            .tasks()
-            .executed_by(&thread)
-            .or_else(|| self.tasks.tasks().planned_by(&thread))
-            .map(|task| task_party(&task.works_for()));
+        let party = self.tasks.tasks().worked_by(&thread).map(|task| task_party(&task.works_for()));
         for request in runner.update(cx, |runner, cx| runner.set_task_party(party, cx)) {
             self.tell_request(runner, &thread, &request, cx);
         }
@@ -480,7 +475,7 @@ impl WorkspaceView {
     /// A new thread to merge the work of review `id`, when it waits to be
     /// merged and the thread that asked for it is gone: its ticket's agent
     /// (or else the first there is), in the review's repo. It's the
-    /// review's requester from then on.
+    /// review's requester from then on, and works for whom its ticket does.
     fn merging_thread(&mut self, id: ReviewId, cx: &mut Context<Self>) -> Option<Entity<ThreadRunner>> {
         let tasks = self.tasks.tasks();
         let review = tasks.review(id)?;

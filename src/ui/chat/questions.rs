@@ -38,9 +38,11 @@ pub(super) struct Questionnaire {
 
 impl ChatView {
     /// The questions to answer here, with their request: the first the agent
-    /// waits on that's the operator's, or that went to a bot but the
-    /// operator chose to answer (or began to).
+    /// waits on. None in a bot's thread, whose questions are the bot's.
     fn pending_questions(&self, cx: &App) -> Option<(String, Vec<Question>)> {
+        if self.read_only(cx) {
+            return None;
+        }
         let runner = self.runner.read(cx);
         // Questions held from before a restart come after any live ones; Escape puts them away.
         let held = runner
@@ -53,10 +55,7 @@ impl ChatView {
             if questions.is_empty() {
                 return None;
             }
-            let operators = runner.waiting_on(&request.id).is_none()
-                || self.answer_directly.contains(&request.id)
-                || self.saved_answering.as_ref().is_some_and(|saved| saved.questions == texts(questions));
-            operators.then(|| (request.id.clone(), questions.clone()))
+            Some((request.id.clone(), questions.clone()))
         })
     }
 
@@ -65,10 +64,9 @@ impl ChatView {
         self.questionnaire.as_ref().is_some_and(|shown| shown.request == id)
     }
 
-    /// Answers request `id` here, though it went to a bot.
-    pub(super) fn answer_directly(&mut self, id: String, cx: &mut Context<Self>) {
-        self.put_away.remove(&id);
-        self.answer_directly.insert(id);
+    /// Brings the held questions of request `id`, put away, back to answer.
+    pub(super) fn answer_held(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.put_away.remove(id);
         // The questionnaire, once shown, takes the keys.
         self.refocus_input = true;
         cx.notify();

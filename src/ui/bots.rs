@@ -78,6 +78,11 @@ impl WorkspaceView {
         }
     }
 
+    /// Whether bot `id` is there, and not deleted.
+    pub(crate) fn has_bot(&self, id: &str) -> bool {
+        self.bots.iter().any(|bot| bot.id == id)
+    }
+
     /// The bot whose thread `thread` is, if it's one's.
     pub(crate) fn bot_of_thread(&self, thread: &str) -> Option<&Bot> {
         self.bots.iter().find(|bot| bot.thread == thread)
@@ -143,7 +148,7 @@ impl WorkspaceView {
         // is the other end.
         runner.update(cx, |runner, cx| {
             runner.bot = Some(link);
-            runner.join(Participant::Operator, cx);
+            runner.begin(Participant::Operator, cx);
         });
         runner
     }
@@ -231,7 +236,7 @@ impl WorkspaceView {
         let link = BotLink { store: self.bot_store.clone(), id: bot.id.clone() };
         runner.update(cx, |runner, cx| {
             runner.bot = Some(link);
-            runner.join(Participant::Operator, cx);
+            runner.begin(Participant::Operator, cx);
         });
         let to = ContinueWith { agent, model: None, effort: None, reason: Some("The chat became a bot".into()) };
         let thread = ThreadRef { repo: home.clone(), id: chat.id.clone() };
@@ -300,22 +305,17 @@ impl WorkspaceView {
         }
     }
 
-    /// What a bot needs the operator for, as its row's tooltip says it: only
-    /// a request its own thread asks them (a question, a plan or a
-    /// permission). Its tasks never do: a ticket waiting on them shows in
-    /// Tasks, and what its workers ask goes to the bot.
+    /// What a bot needs the operator for, as its row's tooltip says it: a
+    /// request its own thread asks them (a question, a plan or a permission),
+    /// or its agent back, while its workers' requests wait on it. Its tasks
+    /// never do: a ticket waiting on them shows in Tasks, and what its
+    /// workers ask goes to the bot.
     pub(super) fn bot_asks(&self, bot: &Bot, cx: &App) -> Option<String> {
-        let runner = self.runners.get(&bot.thread)?.read(cx);
-        let (_, request) = runner.operator_request()?;
-        Some(super::requests::asks_line(&bot.name, request))
-    }
-
-    /// What a bot's task thread needs the operator for, as its row's tooltip
-    /// says it: a request that didn't go to the bot, which can't take it.
-    pub(super) fn worker_asks(&self, thread: &ThreadRef, name: &str, cx: &App) -> Option<String> {
-        let runner = self.runners.get(&thread.id)?.read(cx);
-        let (_, request) = runner.operator_request()?;
-        Some(super::requests::asks_line(name, request))
+        self.runners
+            .get(&bot.thread)
+            .and_then(|runner| runner.read(cx).operator_request())
+            .map(|(_, request)| super::requests::asks_line(&bot.name, request))
+            .or_else(|| self.bot_unavailable(bot, cx))
     }
 
     pub(super) fn bots_needing_operator(&self, cx: &App) -> usize {
@@ -330,12 +330,23 @@ impl WorkspaceView {
         }
     }
 
-    pub(super) fn restore_worker(&mut self, thread: ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
-        if self.load_runner(&thread.repo, &thread.id, cx).is_none() {
-            return;
+    /// The chat of `thread`, loaded or as it is; none when the thread is gone.
+    pub(super) fn loaded_chat(
+        &mut self,
+        thread: &ThreadRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::ui::chat::ChatView>> {
+        self.load_runner(&thread.repo, &thread.id, cx)?;
+        match self.chats.get(&thread.id) {
+            Some(chat) => Some(chat.clone()),
+            None => self.add_chat(&thread.id, window, cx),
         }
-        if !self.chats.contains_key(&thread.id) {
-            self.add_chat(&thread.id, window, cx);
+    }
+
+    pub(super) fn restore_worker(&mut self, thread: ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
+        if self.loaded_chat(&thread, window, cx).is_none() {
+            return;
         }
         self.open_worker = Some(thread);
         cx.notify();

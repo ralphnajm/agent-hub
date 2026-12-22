@@ -92,16 +92,9 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
     {
         return review_card::render(id, index, cx, view);
     }
-    // What went to the thread's bot waits on it; the user may still answer.
-    let bot = match &tool.status {
-        ToolStatus::Asking(request) => view
-            .read(cx)
-            .runner()
-            .read(cx)
-            .waiting_on(&request.id)
-            .map(|bot| SharedString::from(format!("Waiting on {bot}"))),
-        _ => None,
-    };
+    // What a bot's thread asks waits on the bot.
+    let bot = view.read(cx).asks_whom(cx).map(|bot| SharedString::from(format!("Waiting on {bot}")));
+    let read_only = bot.is_some();
     let (glyph, status, color): (_, SharedString, _) = match &tool.status {
         ToolStatus::Asking(_) if prompt.is_some() => {
             (IconName::MessageCircleQuestionMark, bot.unwrap_or("Asks you".into()), theme.warning)
@@ -203,27 +196,30 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
         )
         .when(!open, |this| this.children(run.and_then(|run| subagent::render_progress(run, cx))))
         .children(body.filter(|_| open || (asking && prompt.is_none())))
-        .when(asking && !matches!(&tool.status, ToolStatus::Asking(request) if request.prompt.is_some()), |this| {
-            let (allow_view, always_view, deny_view) = (view.clone(), view.clone(), view.clone());
-            let always = matches!(&tool.status, ToolStatus::Asking(request) if request.always.is_some());
-            this.child(
-                h_flex()
-                    .gap_2()
-                    .child(Button::new(("allow", index)).label("Allow").primary().small().on_click(move |_, _, cx| {
-                        allow_view.update(cx, |this, cx| this.answer(index, true, cx));
-                    }))
-                    .when(always, |this| {
-                        this.child(
-                            Button::new(("always", index)).label("Always allow").ghost().small().on_click(
+        .when(
+            asking && !read_only && !matches!(&tool.status, ToolStatus::Asking(request) if request.prompt.is_some()),
+            |this| {
+                let (allow_view, always_view, deny_view) = (view.clone(), view.clone(), view.clone());
+                let always = matches!(&tool.status, ToolStatus::Asking(request) if request.always.is_some());
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .child(Button::new(("allow", index)).label("Allow").primary().small().on_click(
+                            move |_, _, cx| {
+                                allow_view.update(cx, |this, cx| this.answer(index, true, cx));
+                            },
+                        ))
+                        .when(always, |this| {
+                            this.child(Button::new(("always", index)).label("Always allow").ghost().small().on_click(
                                 move |_, _, cx| always_view.update(cx, |this, cx| this.answer_always(index, cx)),
-                            ),
-                        )
-                    })
-                    .child(Button::new(("deny", index)).label("Deny").ghost().small().on_click(move |_, _, cx| {
-                        deny_view.update(cx, |this, cx| this.answer(index, false, cx));
-                    })),
-            )
-        })
+                            ))
+                        })
+                        .child(Button::new(("deny", index)).label("Deny").ghost().small().on_click(move |_, _, cx| {
+                            deny_view.update(cx, |this, cx| this.answer(index, false, cx));
+                        })),
+                )
+            },
+        )
         .into_any_element()
 }
 
@@ -239,8 +235,7 @@ fn asked(tool: &Tool) -> Option<(&[Question], Option<&[Answer]>)> {
     }
 }
 
-/// Questions the agent asked, read-only: each with the answer it got. While
-/// they wait on a bot, the operator may answer them instead.
+/// Questions the agent asked, read-only: each with the answer it got.
 fn render_asked(
     tool: &Tool,
     questions: &[Question],
@@ -258,25 +253,24 @@ fn render_asked(
         ToolStatus::Held(request) if held => Some(request.id.clone()),
         _ => None,
     };
-    let bot = waiting.as_deref().and_then(|id| chat.runner().read(cx).waiting_on(id));
+    let bot = chat.asks_whom(cx);
     let (status, color): (SharedString, _) = match (&tool.status, answers) {
         (ToolStatus::Asking(_), _) => {
-            (bot.map_or_else(|| "Asks you".into(), |bot| format!("Waiting on {bot}").into()), theme.warning)
+            (bot.as_ref().map_or_else(|| "Asks you".into(), |bot| format!("Waiting on {bot}").into()), theme.warning)
         }
-        _ if held => ("Asks you".into(), theme.warning),
+        _ if held && bot.is_none() => ("Asks you".into(), theme.warning),
         (_, Some(_)) => ("Answered".into(), theme.muted_foreground),
         (ToolStatus::Denied | ToolStatus::Held(_), None) => ("Skipped".into(), theme.muted_foreground),
         (_, None) => ("Not answered".into(), theme.muted_foreground),
     };
-    // What went to the thread's bot, the operator may answer here instead.
-    // Held questions too, when the questionnaire was put away to write a message.
-    let answer_instead = waiting.clone().filter(|id| (bot.is_some() || held) && !chat.answers_here(id)).map(|id| {
+    // Held questions put away to write a message come back from here.
+    let answer = waiting.clone().filter(|id| held && bot.is_none() && !chat.answers_here(id)).map(|id| {
         let view = view.clone();
-        Button::new(("answer-instead", index))
+        Button::new(("answer-held", index))
             .label("Answer")
             .ghost()
             .small()
-            .on_click(move |_, _, cx| view.update(cx, |this, cx| this.answer_directly(id.clone(), cx)))
+            .on_click(move |_, _, cx| view.update(cx, |this, cx| this.answer_held(&id, cx)))
     });
     let asked = questions.iter().enumerate().map(|(at, question)| {
         let answer = answers.and_then(|answers| answers.get(at)).map(Answer::text).filter(|text| !text.is_empty());
@@ -312,7 +306,7 @@ fn render_asked(
                 } else {
                     "Questions"
                 }))
-                .children(answer_instead),
+                .children(answer),
         )
         .child(v_flex().gap_1p5().children(asked))
         .into_any_element()

@@ -159,12 +159,11 @@ impl WorkspaceView {
             let pause = meta.and_then(|meta| meta.paused.clone()).filter(|_| state == ThreadState::Paused);
             return Some(WorkState::of(Seen { state, pause, ..Seen::default() }));
         };
-        let routed = runner.waiting_on_bot().map(str::to_owned);
         let asks = if runner.asks_operator() {
-            // What a bot's ticket asks is its bot's to answer.
-            Some(self.ticket_bot(task).map_or(Asked::Operator, |bot| Asked::Bot(bot.name.clone())))
+            Some(Asked::Operator)
         } else {
-            routed.map(Asked::Bot)
+            // What a bot's thread asks is its bot's to answer, also while the bot can't take it.
+            runner.works_for().filter(|_| runner.asks_bot()).map(|bot| Asked::Bot(crate::ui::avatar::bot_name(bot, cx)))
         };
         Some(WorkState::of(Seen {
             state: runner.state(),

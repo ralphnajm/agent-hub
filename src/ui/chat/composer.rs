@@ -333,8 +333,24 @@ impl ChatView {
         });
     }
 
-    /// The message box: the attachments, the text, and its toolbar.
+    /// The message box: the attachments, the text, and its toolbar. In a bot's
+    /// thread, which is only read, whose it is.
     pub(super) fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(bar) = self.render_reader_bar(cx) {
+            return v_flex()
+                .w_full()
+                .max_w(px(COLUMN))
+                .mx_auto()
+                .px_4()
+                .pb_3()
+                .gap_1p5()
+                .children(self.render_plan(cx))
+                .children(self.render_paused(cx))
+                .children(self.render_retrying(cx))
+                .children(self.render_waiting(cx))
+                .child(bar)
+                .into_any_element();
+        }
         let theme = cx.theme().clone();
         let thread = self.thread(cx);
         let landed = thread.removable_worktree().map(|landed| match landed {

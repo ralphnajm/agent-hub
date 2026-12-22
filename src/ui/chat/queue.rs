@@ -49,6 +49,7 @@ impl ChatView {
             return None;
         }
         let held = thread.is_held();
+        let read_only = self.read_only(cx);
         let theme = cx.theme().clone();
         let resume = |id| {
             Button::new(id)
@@ -95,7 +96,9 @@ impl ChatView {
                 .min_h(px(28.))
                 .text(Text::Sm, cx)
                 .text_color(theme.muted_foreground)
-                .when(user, |this| this.tooltip(|window, cx| Tooltip::new("Up to edit").build(window, cx)))
+                .when(user && !read_only, |this| {
+                    this.tooltip(|window, cx| Tooltip::new("Up to edit").build(window, cx))
+                })
                 // Held after a failed or stopped turn: they wait for the user to go on.
                 .when(held && index == 0, |this| {
                     this.child(icon(IconName::Pause, IconSize::Sm).flex_none().text_color(theme.warning))
@@ -111,8 +114,8 @@ impl ChatView {
                             .child(SharedString::from(attached.to_string())),
                     )
                 })
-                .when(held && index == 0, |this| this.child(resume("resume")))
-                .child(
+                .when(held && index == 0 && !read_only, |this| this.child(resume("resume")))
+                .children((!read_only).then(|| {
                     Button::new(("remove-waiting", index))
                         .icon(icon(IconName::X, IconSize::Sm))
                         .ghost()
@@ -127,8 +130,8 @@ impl ChatView {
                                     runner.take_waiting(&id, cx);
                                 }
                             });
-                        })),
-                )
+                        }))
+                }))
         });
         Some(v_flex().children(rows))
     }
@@ -138,7 +141,8 @@ impl ChatView {
     /// The usage limit that holds the thread, while one does: why its agent
     /// is out and until when, and trying the same again; going on with another
     /// agent is picking it in the message box. Nothing moves until someone asks.
-    /// Someone's pause says who paused it and why, with Resume.
+    /// Someone's pause says who paused it and why, with Resume. A bot's thread
+    /// has no button: its ticket has them.
     pub(super) fn render_paused(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let thread = self.thread(cx);
         let pause = thread.pause()?.clone();
@@ -198,19 +202,19 @@ impl ChatView {
                         .text_color(theme.muted_foreground)
                         .child(when),
                 )
-                .child(
+                .children((!self.read_only(cx)).then(|| {
                     Button::new("resume-now")
                         .icon(icon(IconName::Play, IconSize::Sm))
                         .label(if pause.is_limit() { "Resume now" } else { "Resume" })
                         .ghost()
                         .small()
-                        .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::resume))),
-                ),
+                        .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::resume)))
+                })),
         )
     }
 
     /// The banner of a thread whose turn failed on a passing error: the app tries again by itself.
-    /// It says when, with Retry now and Stop.
+    /// It says when, with Retry now and Stop (not in a bot's thread, which is only read).
     pub(super) fn render_retrying(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let retry = self.thread(cx).retry_pending()?;
         let theme = cx.theme().clone();
@@ -245,22 +249,24 @@ impl ChatView {
                         .text_color(theme.muted_foreground)
                         .child(when),
                 )
-                .child(
-                    Button::new("retry-now")
-                        .icon(icon(IconName::Play, IconSize::Sm))
-                        .label("Retry now")
-                        .ghost()
-                        .small()
-                        .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::retry_now))),
-                )
-                .child(
-                    Button::new("retry-stop")
-                        .icon(icon(IconName::Square, IconSize::Sm))
-                        .label("Stop")
-                        .ghost()
-                        .small()
-                        .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::stop_retry))),
-                ),
+                .when(!self.read_only(cx), |row| {
+                    row.child(
+                        Button::new("retry-now")
+                            .icon(icon(IconName::Play, IconSize::Sm))
+                            .label("Retry now")
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::retry_now))),
+                    )
+                    .child(
+                        Button::new("retry-stop")
+                            .icon(icon(IconName::Square, IconSize::Sm))
+                            .label("Stop")
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::stop_retry))),
+                    )
+                }),
         )
     }
 }

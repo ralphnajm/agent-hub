@@ -1,13 +1,16 @@
 //! What a thread's agent waits on (its questions, a tool it asks to
-//! run), asked of whom: a thread working for a bot asks the bot, also after
-//! the operator wrote in it, as a message in the bot's thread that wakes it;
-//! any other asks the operator, and so does a bot's worker whose bot can't take it
-//! (deleted, or its agent unavailable). The bot decides with the deciding
-//! thread tools (`thread_answer`, `thread_permit`), carried
-//! out here, or asks the operator in its own thread first. The operator may
-//! still answer in the worker's thread. A ticket's assignee stays its participant.
+//! run), asked of whom: a thread working for a bot asks the bot, as a message
+//! in the bot's thread that wakes it; any other asks the operator. The bot
+//! decides with the deciding thread tools (`thread_answer`, `thread_permit`),
+//! carried out here, or asks the operator in its own thread first.
+//!
+//! The operator is never asked in a bot's thread. While a bot can't take a
+//! request (its agent is off or gone), the request waits on the worker, the
+//! bot's row says so, and it goes to the bot once it can
+//! ([`WorkspaceView::route_waiting`]). A ticket whose bot is gone becomes the
+//! operator's, and what its thread asks with it.
 
-use gpui::{Context, Entity};
+use gpui::{App, Context, Entity};
 
 use super::workspace::WorkspaceView;
 use crate::runner::ThreadRunner;
@@ -15,35 +18,61 @@ use ar_agents::PermissionRequest;
 use ar_agents::decision::Decision;
 use ar_agents::delivery::{BotNotice, NoticeKind, Origin, WorkerRequest};
 use ar_agents::transcript::{Item, ToolStatus};
+use ar_store::bots::Bot;
 use ar_tasks::participants::{self, AskedOf};
 use ar_tasks::{Role, ThreadRef};
 use ar_tools::threads as thread_tools;
 
+/// Where a request of a thread's agent went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Routed {
+    /// To its bot, in the bot's thread.
+    Bot { thread: String },
+    /// Nowhere yet: it waits on the worker until its bot (none when it's gone) can take it.
+    Waits { bot: Option<String> },
+    /// To the operator, whose thread it is.
+    Operator,
+    /// Its ticket was a gone bot's, and is the operator's now, who was asked as it changed hands.
+    HandedOver,
+}
+
 impl WorkspaceView {
+    /// The bot, by id, whose thread `thread` is, which the operator only
+    /// reads; none for the operator's own, bots' own chats among them.
+    pub(super) fn threads_bot(&self, thread: &ThreadRef, cx: &App) -> Option<String> {
+        let home = self.bots.iter().chain(&self.deleted_bots).any(|bot| bot.thread == thread.id);
+        let participants = self.thread_participants(&thread.repo, &thread.id, cx)?;
+        participants::bot_of(participants, home).map(str::to_owned)
+    }
+
     /// Sends `request`, new in `runner`'s thread `thread`, to whom it asks:
-    /// its bot, when it works for one and that bot can take it. The bot's thread it went to; `None` when it asks the operator.
+    /// its bot, when it works for one, else the operator.
     pub(super) fn route_request(
         &mut self,
         runner: &Entity<ThreadRunner>,
         thread: &ThreadRef,
         request: &PermissionRequest,
         cx: &mut Context<Self>,
-    ) -> Option<String> {
-        let participants = runner.read(cx).participants().clone();
-        let AskedOf::Bot(id) = participants::asked_of(&participants, |id| self.bot_can_take(id)) else {
-            if let Some(bot) = participants.works_for() {
-                tracing::warn!(thread = %thread.id, request = %request.id, bot, "No bot can take what its thread asks: it asks the operator");
-            }
-            return None;
+    ) -> Routed {
+        let asked = {
+            let runner = runner.read(cx);
+            participants::asked_of(runner.participants(), runner.bot.is_some())
         };
-        let bot = self.bots.iter().find(|bot| bot.id == id)?.clone();
+        let AskedOf::Bot(id) = asked else { return Routed::Operator };
+        let Some(bot) = self.bots.iter().find(|bot| bot.id == id).cloned() else {
+            self.take_over_from(&id, cx);
+            if runner.read(cx).works_for().is_none() {
+                return Routed::HandedOver;
+            }
+            tracing::warn!(thread = %thread.id, request = %request.id, bot = id, "The bot this thread asks is gone, and it works on no open ticket: its request waits");
+            return Routed::Waits { bot: None };
+        };
+        if !self.bot_can_take(&bot) {
+            tracing::info!(thread = %thread.id, request = %request.id, bot = %bot.id, "The bot's agent isn't available: what its thread asks waits for it");
+            return Routed::Waits { bot: Some(bot.id) };
+        }
         let title = self.workspace.thread(&thread.repo, &thread.id).map_or_default(|meta| meta.title.clone());
-        let task = self
-            .tasks
-            .tasks()
-            .executed_by(thread)
-            .or_else(|| self.tasks.tasks().planned_by(thread))
-            .map(|task| format!("{} ({})", task.known_key(), task.title));
+        let task = self.tasks.tasks().worked_by(thread).map(|task| format!("{} ({})", task.known_key(), task.title));
         let text = thread_tools::forwarded(&thread.id, &title, task.as_deref(), request);
         let body = format!("{}\n\n{}", request.summary, ar_agents::decision::describe(request));
         let card = self.thread_card(thread, body);
@@ -68,14 +97,98 @@ impl WorkspaceView {
             BotNotice { group, origin: Origin::Worker, card, kind: NoticeKind::Request { text, pending } },
             cx,
         );
-        runner.update(cx, |runner, cx| runner.route(request.id.clone(), bot.name.clone(), cx));
+        runner.update(cx, |runner, cx| runner.route(request.id.clone(), cx));
         tracing::info!(thread = %thread.id, request = %request.id, bot = %bot.id, "Asked the bot what its thread asks");
-        Some(bot.thread)
+        Routed::Bot { thread: bot.thread }
     }
 
-    /// Whether bot `id` can take what its threads ask: it's there, and its agent is available.
-    fn bot_can_take(&self, id: &str) -> bool {
-        self.bots.iter().any(|bot| bot.id == id && self.agents.iter().any(|agent| agent.kind == bot.agent))
+    /// Whether `bot` can take what its threads ask: its agent is available.
+    fn bot_can_take(&self, bot: &Bot) -> bool {
+        self.enabled_agents().iter().any(|agent| agent.kind == bot.agent)
+    }
+
+    /// Why `bot` can't take what its threads ask, and which tickets wait on
+    /// it for that; none while it can, or nothing waits.
+    pub(super) fn bot_unavailable(&self, bot: &Bot, cx: &App) -> Option<String> {
+        if self.bot_can_take(bot) {
+            return None;
+        }
+        let mut waiting: Vec<(u64, String)> = self
+            .runners
+            .values()
+            .map(|runner| runner.read(cx))
+            .filter(|runner| runner.works_for() == Some(bot.id.as_str()) && !runner.unrouted().is_empty())
+            .map(|runner| {
+                let thread = ThreadRef { repo: runner.cwd().into(), id: runner.id().into() };
+                match self.tasks.tasks().worked_by(&thread) {
+                    Some(task) => (task.id.0, task.key()),
+                    None => (u64::MAX, self.thread_name(&thread)),
+                }
+            })
+            .collect();
+        waiting.sort();
+        waiting.dedup();
+        let installed = self.agent_installed(bot.agent);
+        let waiting: Vec<String> = waiting.into_iter().map(|(_, name)| name).collect();
+        unavailable_line(&bot.name, bot.agent.name(), installed, &waiting)
+    }
+
+    /// Tells the operator that `bot` can't take what its threads ask, once
+    /// until it can again; the notification opens the bot's chat, where its
+    /// agent can be turned on or another picked.
+    pub(super) fn tell_unavailable(&mut self, bot: &str, cx: &mut Context<Self>) {
+        let Some(bot) = self.bots.iter().find(|known| known.id == bot).cloned() else { return };
+        if let Some(why) = self.bot_unavailable(&bot, cx)
+            && self.unavailable_told.insert(bot.id.clone())
+        {
+            self.notify_bot_change(&bot, self.bot_store.home(&bot.id), &why, cx);
+        }
+        cx.notify();
+    }
+
+    /// Routes again what bots couldn't take, now that the agents or the bots
+    /// changed, or the app started.
+    pub(super) fn route_waiting(&mut self, cx: &mut Context<Self>) {
+        let able: Vec<String> =
+            self.bots.iter().filter(|bot| self.bot_can_take(bot)).map(|bot| bot.id.clone()).collect();
+        self.unavailable_told.retain(|bot| !able.contains(bot));
+        let waiting: Vec<_> = self
+            .runners
+            .values()
+            .filter(|runner| runner.read(cx).works_for().is_some_and(|bot| able.iter().any(|id| id == bot)))
+            .map(|runner| (runner.clone(), runner.read(cx).unrouted()))
+            .collect();
+        for (runner, requests) in waiting {
+            let thread = ThreadRef { repo: runner.read(cx).cwd().into(), id: runner.read(cx).id().into() };
+            for request in requests {
+                self.route_request(&runner, &thread, &request, cx);
+            }
+        }
+    }
+
+    /// Hands over the open tickets of bots that are gone, as deleting a bot does.
+    pub(super) fn take_over_from_gone_bots(&mut self, cx: &mut Context<Self>) {
+        // Read now: a list that couldn't be read is not a list of no bots.
+        let bots = match crate::data::database().read(ar_store::bots::all) {
+            Ok(bots) => ar_store::bots::in_use(&bots),
+            Err(err) => return tracing::error!("Could not read the bots: {err}"),
+        };
+        for id in self.tasks.tasks().assigned_bots() {
+            if !bots.iter().any(|bot| bot.id == id) {
+                self.take_over_from(&id, cx);
+            }
+        }
+    }
+
+    /// Hands over the open tickets of bot `id`, which is gone: to the
+    /// operator those with an agent, with what their threads ask.
+    fn take_over_from(&mut self, id: &str, cx: &mut Context<Self>) {
+        for op in self.tasks.tasks().unassigning_bot(id) {
+            tracing::info!(bot = id, ?op, "Handing over a gone bot's ticket");
+            if let Err(err) = self.apply_task(&Role::App, op, cx) {
+                tracing::error!("Could not unassign a task of {id}: {err}");
+            }
+        }
     }
 
     /// The role the agent of `caller` acts in: its bot's, for a bot's thread.
@@ -146,6 +259,19 @@ pub(super) fn asks_line(name: &str, request: &PermissionRequest) -> String {
     }
 }
 
+/// That bot `name` can't take what `waiting` (tickets, by key) ask, since its
+/// `agent` is off or not `installed`; none when nothing waits.
+fn unavailable_line(name: &str, agent: &str, installed: bool, waiting: &[String]) -> Option<String> {
+    let why = if installed { "is disabled" } else { "isn't installed" };
+    let waits = match waiting {
+        [] => return None,
+        [one] => format!("{one} waits"),
+        [one, two] => format!("{one} and {two} wait"),
+        [one, rest @ ..] => format!("{one} and {} more wait", rest.len()),
+    };
+    Some(format!("{agent} {why}: {waits} on {name}"))
+}
+
 #[cfg(test)]
 mod tests {
     use ar_agents::{Choice, Prompt, Question, ToolKind};
@@ -168,6 +294,18 @@ mod tests {
     fn question(text: &str) -> Question {
         let options = vec![Choice { label: "Yes".into(), description: String::new() }];
         Question { question: text.into(), header: String::new(), options, multiple: false }
+    }
+
+    #[test]
+    fn a_bot_that_cant_take_requests_says_why_and_what_waits() {
+        let line = |installed, keys: &[&str]| {
+            let keys: Vec<String> = keys.iter().map(|&key| key.to_owned()).collect();
+            unavailable_line("Hubie", "Codex", installed, &keys)
+        };
+        assert_eq!(line(true, &[]), None);
+        assert_eq!(line(true, &["AH-12"]).unwrap(), "Codex is disabled: AH-12 waits on Hubie");
+        assert_eq!(line(false, &["AH-12", "AH-13"]).unwrap(), "Codex isn't installed: AH-12 and AH-13 wait on Hubie");
+        assert_eq!(line(true, &["AH-1", "AH-2", "AH-3"]).unwrap(), "Codex is disabled: AH-1 and 2 more wait on Hubie");
     }
 
     #[test]

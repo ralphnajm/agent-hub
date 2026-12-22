@@ -989,6 +989,7 @@ mod tests {
             on: ReviewOn::Ticket { ticket: TaskId(1) },
             reviewers: vec![ar_tasks::Reviewer::first(reviewer)],
             requester: None,
+            merger: false,
             created_by: Actor::Operator,
             status: ar_tasks::ReviewStatus::Open,
             request: ar_tasks::model::ReviewRequest::default(),

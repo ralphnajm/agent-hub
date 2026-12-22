@@ -1,5 +1,5 @@
 # A bot's home stays open after its turn. Its own menu has no Mark done,
-# while the thread working on its task can still be marked done.
+# and neither has the thread working on its task, which the operator only reads.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 entity bot name=Watcher
 click Watcher
@@ -22,4 +22,5 @@ entity thread "title=Task AH-1: Tidy the readme" state=idle
 click Show task threads
 click Task AH-1: Tidy the readme
 sql SELECT count(*) FROM entities AS ui JOIN entities AS worker ON worker.id = json_extract(ui.body, '$.value.bot_worker[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'sidebar' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task AH-1: Tidy the readme' => 1
-text Mark done
+text Works for Watcher
+notext Mark done

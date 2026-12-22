@@ -1,7 +1,7 @@
 # A ticket assigned to Claude Code pauses after its first turn hits the usage limit.
 # The bot sees the pause and the option to continue with Codex. The ticket's Work
-# row says why Claude Code is out, and picking Codex in the ticket thread's message
-# box and sending carries on in the same thread, the ticket following.
+# row says why Claude Code is out. Once the ticket is the operator's, picking Codex in
+# its thread's message box and sending carries on in the same thread, the ticket following.
 # setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click Watcher
@@ -35,7 +35,12 @@ enabled Resume work
 shot offer
 notext Continue with Codex
 click Open thread Task AH-1: Port the parser
+# The bot's to move while the ticket is its own; assigned to the operator, theirs.
+text Works for Watcher
+notext Message Claude Code
+sh python3 scripts/mcp-call.py "hello watcher" task_assign '{"id": "t1", "assignee": "operator"}'
 text Message Claude Code
+notext Works for Watcher
 notext Continue with
 # Codex is picked in the message box and the message sent.
 click 1010 835

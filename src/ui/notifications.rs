@@ -16,6 +16,7 @@ use ar_store::threads::Participants;
 use ar_tasks::{Actor, Party, ReviewId, Status, Task, TaskId, Tasks, ThreadRef, sync::ThreadEvent};
 
 use super::board::Rail;
+use super::requests::Routed;
 use super::workspace::WorkspaceView;
 use crate::runner::ThreadRunner;
 
@@ -145,6 +146,9 @@ impl WorkspaceView {
     }
 
     pub(super) fn visible_chat(&self) -> Option<&gpui::Entity<super::chat::ChatView>> {
+        if let Some(chat) = self.worker_chat() {
+            return Some(chat);
+        }
         if self.rail() != Rail::Conversations || self.sidebar.history_open {
             return None;
         }
@@ -210,12 +214,26 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let reason = prompt_reason(request.prompt.as_ref());
-        let bot_thread = self.route_request(runner, thread, request, cx);
-        self.mark_unread(thread, cx);
-        if bot_thread.is_none() && !self.thread_visible(thread, cx) {
-            let title = self.thread_title(thread);
-            self.desktop_notify(title, reason.to_owned(), Opens::Thread(thread.clone()), cx);
-        }
+        // Whom it went to, or will, isn't told of it twice.
+        let bot_thread = match self.route_request(runner, thread, request, cx) {
+            Routed::HandedOver => return,
+            Routed::Bot { thread } => Some(thread),
+            Routed::Waits { bot } => {
+                let bot = bot.and_then(|id| self.bots.iter().find(|bot| bot.id == id)).cloned();
+                if let Some(bot) = &bot {
+                    self.tell_unavailable(&bot.id, cx);
+                }
+                bot.map(|bot| bot.thread)
+            }
+            Routed::Operator => {
+                self.mark_unread(thread, cx);
+                if !self.thread_visible(thread, cx) {
+                    let title = self.thread_title(thread);
+                    self.desktop_notify(title, reason.to_owned(), Opens::Thread(thread.clone()), cx);
+                }
+                None
+            }
+        };
         self.thread_asking(thread, bot_thread.as_deref(), cx);
     }
 
@@ -243,8 +261,8 @@ impl WorkspaceView {
         self.notify_task(task.id, "The agent stopped without completing it", cx);
     }
 
-    /// Tells the operator something `bot` did to its own settings: a desktop notification that opens
-    /// the bot's thread (`home` is its folder).
+    /// Tells the operator something about `bot`, such as what it did to its own settings: a
+    /// desktop notification that opens the bot's thread (`home` is its folder).
     pub(super) fn notify_bot_change(
         &mut self,
         bot: &ar_store::bots::Bot,
@@ -534,32 +552,13 @@ mod tests {
     }
 
     #[test]
-    fn only_threads_the_operator_participates_in_are_unread_for_them() {
+    fn only_the_operators_own_threads_are_unread_for_them() {
         let chat = Participants::started_by(Participant::Operator);
-        let mut bot_home = chat.clone();
-        let bot = Participant::Bot("hubie".into());
-        bot_home.join(bot.clone());
-        let mut worker = Participants::started_by(bot);
-
+        let worker = Participants::started_by(Participant::Bot("hubie".into()));
         assert!(unread_for_user(Some(&chat), true));
-        assert!(unread_for_user(Some(&bot_home), true));
+        assert!(!unread_for_user(Some(&chat), false));
         assert!(!unread_for_user(Some(&worker), true));
-        worker.join(Participant::Operator);
-        assert!(unread_for_user(Some(&worker), true));
-        assert!(!unread_for_user(Some(&worker), false));
         assert!(!unread_for_user(None, true));
-    }
-
-    #[test]
-    fn an_operator_who_joins_a_bots_worker_leaves_whom_it_works_for() {
-        let chat = Participants::started_by(Participant::Operator);
-        let mut for_bot = Participants::started_by(Participant::Bot("hubie".into()));
-        assert!(chat.has_operator());
-        assert_eq!(chat.works_for(), None);
-        assert!(!for_bot.has_operator());
-        for_bot.join(Participant::Operator);
-        assert!(for_bot.has_operator());
-        assert_eq!(for_bot.works_for(), Some("hubie"));
         assert_eq!(prompt_reason(None), "The agent is waiting for permission");
     }
 

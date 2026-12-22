@@ -1,10 +1,12 @@
-//! Who a thread's agent works with: its participants (`ar_store::threads::Participants`).
+//! Whose a thread is (`ar_store::threads::Participants`): the operator's or a
+//! bot's, never both.
 //!
-//! A chat the operator starts and a bot's home thread include the operator.
-//! A task's executing thread works for the task's assignee. In other threads,
-//! the operator joins by writing or answering. Writing also joins a task thread.
+//! A chat the operator starts and a bot's own chat are the operator's. A
+//! ticket's worker, its planner and the thread that merges its work are its
+//! assignee's. The operator is never in a bot's threads: they read them
+//! ([`bot_of`]), and take one over by reassigning its ticket.
 //! What a thread's agent asks (questions, a plan, a tool to run) goes to the
-//! bot it works for, whoever else takes part, else to the operator
+//! bot it works for, also while that bot can't take it, else to the operator
 //! ([`asked_of`]).
 //! Who may decide it from another thread: that bot, or the agent that
 //! started the thread's task ([`may_decide`]).
@@ -40,7 +42,12 @@ pub fn task_party(assignee: &Assignee) -> Participant {
     }
 }
 
+/// Makes `thread`, which works on a ticket, its `assignee`'s. A bot's own chat
+/// stays the operator's, whatever ticket the bot works on in it.
 pub(crate) fn write_task_party(tx: &mut Tx<'_>, thread: &ThreadRef, assignee: &Assignee) -> Result<(), Refused> {
+    if is_home(&tx.read(), &thread.id).map_err(crate::data::invalid)? {
+        return Ok(());
+    }
     if let Some(mut stored) = tx.read().get::<StoredThread>(&thread.id).map_err(crate::data::invalid)?
         && stored.repo_key == thread_data::repo_key(&thread.repo)
     {
@@ -51,6 +58,11 @@ pub(crate) fn write_task_party(tx: &mut Tx<'_>, thread: &ThreadRef, assignee: &A
         }
     }
     Ok(())
+}
+
+/// Whether thread `id` is a bot's own chat, a deleted bot's too.
+pub fn is_home(read: &ar_data::Reader<'_>, id: &str) -> Result<bool, Error> {
+    Ok(ar_store::bots::all(read)?.iter().any(|bot| bot.thread == id))
 }
 
 /// Who last moved a task into development, from its history, if anyone did.
@@ -116,18 +128,21 @@ pub(crate) fn resolve_bots(op: &mut Op, bots: &[Bot]) -> Result<(), TaskRefused>
 pub enum AskedOf {
     /// Its bot, by id: a thread working for a bot.
     Bot(String),
-    /// The operator: it works for no bot, or its bot can't take it.
+    /// The operator: it works for no bot.
     Operator,
 }
 
-/// Whom a thread with `participants` asks: the bot it works for
-/// ([`Participants::works_for`]), if that bot can take it now (`can_take`:
-/// it's there and its agent is available); else the operator.
-pub fn asked_of(participants: &Participants, can_take: impl Fn(&str) -> bool) -> AskedOf {
-    match participants.works_for() {
-        Some(bot) if can_take(bot) => AskedOf::Bot(bot.to_owned()),
-        _ => AskedOf::Operator,
-    }
+/// The bot whose thread this is, which only that bot takes part in and the
+/// operator only reads; none for the operator's own. A bot's own chat
+/// (`is_home`, a deleted bot's too) is always the operator's.
+pub fn bot_of(participants: &Participants, is_home: bool) -> Option<&str> {
+    if is_home { None } else { participants.works_for() }
+}
+
+/// Whom a thread with `participants` asks: the bot it works for, else the
+/// operator. While that bot can't take it, the request waits for it.
+pub fn asked_of(participants: &Participants, is_home: bool) -> AskedOf {
+    bot_of(participants, is_home).map_or(AskedOf::Operator, |bot| AskedOf::Bot(bot.to_owned()))
 }
 
 /// Whether `role` may decide, from its own thread, what a thread with
@@ -348,14 +363,14 @@ mod tests {
         store_bot(&hub, "manager", "Manager");
         task_in(&hub, &hubie, "Owned by Hubie", "worker");
         let participants = || hub.read(|read| read.get::<StoredThread>("worker")).unwrap().unwrap().meta.participants;
-        assert_eq!(asked_of(&participants(), |_| true), AskedOf::Bot("hubie".into()));
+        assert_eq!(asked_of(&participants(), false), AskedOf::Bot("hubie".into()));
         let manager = Assignee::Bot { id: "manager".into() };
         hub.apply(&DataActor::Operator, &TaskAction::new(Role::Operator, reassigned(manager))).unwrap();
-        assert_eq!(asked_of(&participants(), |_| true), AskedOf::Bot("manager".into()));
+        assert_eq!(asked_of(&participants(), false), AskedOf::Bot("manager".into()));
         assert!(!may_decide(&hubie, &participants(), &[]));
         hub.apply(&DataActor::Operator, &TaskAction::new(Role::Operator, reassigned(Assignee::operator()))).unwrap();
         assert_eq!(participants(), Participants::started_by(Participant::Operator));
-        assert_eq!(asked_of(&participants(), |_| true), AskedOf::Operator);
+        assert_eq!(asked_of(&participants(), false), AskedOf::Operator);
     }
 
     #[test]
@@ -403,7 +418,7 @@ mod tests {
         // Its worker's requests go to the bot, which is there to take them.
         let worker = hub.read(|read| read.get::<StoredThread>("worker")).unwrap().unwrap().meta.participants;
         assert_eq!(worker, Participants::started_by(Participant::Bot("flagship-producer".into())));
-        assert_eq!(asked_of(&worker, |id| id == "flagship-producer"), AskedOf::Bot("flagship-producer".into()));
+        assert_eq!(asked_of(&worker, false), AskedOf::Bot("flagship-producer".into()));
         assert!(may_decide(&genie, &worker, &[]));
     }
 
@@ -435,25 +450,86 @@ mod tests {
     }
 
     #[test]
-    fn a_bots_worker_asks_its_bot_also_after_the_operator_wrote_in_it() {
+    fn a_bots_worker_is_its_bots_alone_and_a_bots_own_chat_the_operators() {
         let mut worker = Participants::started_by(Participant::Bot("hubie".into()));
-        assert_eq!(asked_of(&worker, |_| true), AskedOf::Bot("hubie".into()));
-        worker.join(Participant::Operator);
-        assert_eq!(asked_of(&worker, |_| true), AskedOf::Bot("hubie".into()));
+        assert!(!worker.begin(Participant::Operator), "nobody joins it");
+        assert_eq!(bot_of(&worker, false), Some("hubie"));
+        assert_eq!(asked_of(&worker, false), AskedOf::Bot("hubie".into()));
+        assert!(!worker.has_operator());
+        // A bot's own chat is the operator's, whatever its record says.
+        assert_eq!(bot_of(&worker, true), None);
+        assert_eq!(asked_of(&worker, true), AskedOf::Operator);
+        for operators in [Participants::default(), Participants::started_by(Participant::Operator)] {
+            assert_eq!(bot_of(&operators, false), None);
+            assert_eq!(asked_of(&operators, false), AskedOf::Operator);
+        }
+    }
+
+    /// The bot whose thread `id` is, by the shared rule.
+    fn whose(hub: &Hub, id: &str) -> Option<String> {
+        hub.read(|read| {
+            let participants = read.get::<StoredThread>(id)?.unwrap().meta.participants;
+            Ok(bot_of(&participants, is_home(read, id)?).map(str::to_owned))
+        })
+        .unwrap()
     }
 
     #[test]
-    fn the_operator_is_asked_when_the_bot_cant_take_it_and_in_threads_that_work_for_no_bot() {
-        let mut worker = Participants::started_by(Participant::Bot("hubie".into()));
-        worker.join(Participant::Operator);
-        // The bot is gone, or its agent isn't available: the operator, after all.
-        assert_eq!(asked_of(&worker, |_| false), AskedOf::Operator);
-        assert_eq!(asked_of(&Participants::default(), |_| true), AskedOf::Operator);
-        assert_eq!(asked_of(&Participants::started_by(Participant::Operator), |_| true), AskedOf::Operator);
-        // A bot's home thread is the operator's, though the bot takes part in it.
-        let mut home = Participants::started_by(Participant::Operator);
-        home.join(Participant::Bot("hubie".into()));
-        assert_eq!(asked_of(&home, |_| true), AskedOf::Operator);
+    fn a_tickets_threads_are_its_assignees_and_stay_so_once_its_closed() {
+        let hub = Hub::in_memory().unwrap();
+        store_bot(&hub, "hubie", "Hubie");
+        for id in ["worker", "planner", "hubie-home", "merger", "asker"] {
+            hub.apply(&DataActor::App, &ThreadAction::Create { repo: repo(), meta: meta(id) }).unwrap();
+        }
+        let app = |op: Op| {
+            let action = TaskAction::new(Role::App, op);
+            hub.apply(&DataActor::App, &action).unwrap();
+            action.take().unwrap().0
+        };
+        let assign = |id, assignee: Assignee| {
+            app(Op::Assign { id, assignee: Some(assignee), agent: AgentChange::Keep });
+        };
+        let bots = Assignee::Bot { id: "hubie".into() };
+        let new = NewTask { assignee: bots.clone(), ..agent_task("Hubie's") };
+        let id = app(Op::Create(new)).created.unwrap();
+        app(Op::StartPlanning { id, thread: thread("planner") });
+        assert_eq!(whose(&hub, "planner").as_deref(), Some("hubie"));
+        app(Op::Start { id, thread: thread("worker") });
+        // Its review was asked for in one thread, and is merged by a new one.
+        let review = crate::NewReview {
+            title: "Work".into(),
+            ticket: Some(id),
+            thread: Some(thread("asker")),
+            ..crate::NewReview::default()
+        };
+        let review = app(Op::RequestReview { review, texts: crate::review_threads::Texts::new() }).review.unwrap();
+        app(Op::ReviewRequester { id: review, thread: thread("merger") });
+        for id in ["worker", "merger"] {
+            assert_eq!(whose(&hub, id).as_deref(), Some("hubie"), "{id}");
+        }
+        assert_eq!(whose(&hub, "asker"), None, "the thread that asked keeps its own party");
+
+        // Reassigned to the operator and back, its threads follow.
+        assign(id, Assignee::operator());
+        for id in ["worker", "planner", "merger"] {
+            assert_eq!(whose(&hub, id), None, "{id}");
+        }
+        assign(id, bots.clone());
+        for id in ["worker", "planner", "merger"] {
+            assert_eq!(whose(&hub, id).as_deref(), Some("hubie"), "{id}");
+        }
+        // Closed, they stay the bot's.
+        app(Op::SetStatus { id, status: Status::Cancelled, comment: None });
+        assert_eq!(whose(&hub, "worker").as_deref(), Some("hubie"));
+
+        // A bot working a ticket in its own chat doesn't make that chat a worker, nor once it's deleted.
+        let own = NewTask { assignee: bots, ..agent_task("In its chat") };
+        let own = app(Op::Create(own)).created.unwrap();
+        app(Op::Start { id: own, thread: thread("hubie-home") });
+        assert_eq!(whose(&hub, "hubie-home"), None);
+        let bot = hub.read(|read| read.get::<Bot>("hubie")).unwrap().unwrap();
+        hub.apply(&DataActor::App, &ar_store::bots::BotAction::Delete { id: bot.id, at: 5 }).unwrap();
+        assert_eq!(whose(&hub, "hubie-home"), None);
     }
 
     #[test]

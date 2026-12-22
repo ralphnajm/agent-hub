@@ -516,7 +516,12 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// Opens a ticket's thread: a bot's is read over the page it's opened from.
     pub(super) fn open_task_thread(&mut self, thread: &ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
+        if self.threads_bot(thread, cx).is_some() {
+            self.open_worker_view(thread, window, cx);
+            return;
+        }
         self.show_rail(Rail::Conversations, cx);
         self.open_thread(&thread.repo, &thread.id, window, cx);
     }

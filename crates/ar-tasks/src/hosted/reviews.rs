@@ -248,6 +248,7 @@ fn store_review(
         repo: Some(pulled.repo.clone()),
         on,
         requester: kept.and_then(|r| r.requester.clone()),
+        merger: kept.is_some_and(|r| r.merger),
         reviewers: reviewer_list(kept, fresh, people),
         created_by: author,
         status,

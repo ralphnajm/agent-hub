@@ -768,7 +768,6 @@ impl WorkspaceView {
             && self.bot_settings.is_none()
             && self.open_worker.as_ref() == Some(thread);
         let unread = self.thread_unread_for_user(&thread.repo, &thread.id, cx);
-        let asks = self.worker_asks(thread, &name, cx);
         let (glyph, color) = status_icon(task.status, cx);
         let (id, open) = (bot.to_owned(), thread.clone());
         h_flex()
@@ -787,14 +786,9 @@ impl WorkspaceView {
             .hover(|style| style.bg(theme.sidebar_accent))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_bot_worker(&id, open.clone(), window, cx);
-                this.show_operator_request(&open.id, cx);
             }))
-            .when_some(asks.clone(), |row, asks| {
-                row.tooltip(move |window, cx| Tooltip::new(asks.clone()).build(window, cx))
-            })
             .child(icon(glyph, IconSize::Sm).text_color(color))
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(name)))
-            .when(asks.is_some(), |row| row.child(needs_you_pill("worker-needs-you", cx)))
             .when(unread, |row| row.child(super::notifications::unread_dot(cx)))
             .into_any_element()
     }
@@ -1177,8 +1171,7 @@ mod tests {
         let chats = UserChats::new(&tasks, ["bot-home"].into_iter());
         assert!(!chats.contains("planner", &Participants::started_by(Participant::Operator)));
         let operator = Participants::started_by(Participant::Operator);
-        let mut bot = Participants::started_by(Participant::Bot("watcher".into()));
-        bot.join(Participant::Operator);
+        let bot = Participants::started_by(Participant::Bot("watcher".into()));
         assert!(chats.contains("chat", &operator));
         assert!(chats.contains("context", &operator));
         assert!(!chats.contains("worker", &operator));

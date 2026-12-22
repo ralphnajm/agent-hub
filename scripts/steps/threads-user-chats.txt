@@ -31,9 +31,14 @@ click All tickets            # the bot's ticket
 click AH-1 Tidy the readme
 text Leave a comment…
 shot task-page
-click 525 262
-sql SELECT count(*) FROM entities AS ui JOIN entities AS worker ON worker.id = json_extract(ui.body, '$.value[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'chat' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task AH-1: Tidy the readme' => 1
+click Open thread Task AH-1: Tidy the readme
+# It opens over the ticket, to read, and isn't one of the chats.
+text Works for Watcher
+sql SELECT count(*) FROM entities AS ui JOIN entities AS worker ON worker.id = json_extract(ui.body, '$.value[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'chat' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task AH-1: Tidy the readme' => 0
 shot opened-from-task
+click Back
+text Leave a comment…
+click Conversations
 click my own chat
 sql SELECT count(*) FROM entities AS ui JOIN entities AS chat ON chat.id = json_extract(ui.body, '$.value[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'chat' AND chat.kind = 'thread' AND json_extract(chat.body, '$.title') = 'my own chat' => 1
 rclick my own chat

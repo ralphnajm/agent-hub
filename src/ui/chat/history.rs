@@ -89,15 +89,20 @@ impl ChatView {
     /// Stops the agent's turn, if one runs; returns whether it did.
     pub fn stop_turn(&mut self, cx: &mut Context<Self>) -> bool {
         let runner = self.runner.read(cx);
-        if !(runner.transcript.busy && runner.has_session()) {
+        // A bot's worker isn't the operator's to stop here: its ticket has Pause.
+        if runner.works_for().is_some() || !(runner.transcript.busy && runner.has_session()) {
             return false;
         }
         self.stop(cx);
         true
     }
 
-    /// Puts the cursor in the message box.
+    /// Puts the cursor in the message box; a thread only read takes the keys itself.
     pub fn focus_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only(cx) {
+            self.body_focus.focus(window, cx);
+            return;
+        }
         if self.thread(cx).is_done() {
             return;
         }

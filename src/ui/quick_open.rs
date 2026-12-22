@@ -762,7 +762,7 @@ impl WorkspaceView {
             Target::Ticket(id) => self.select_task(id, window, cx),
             Target::Document(id) => self.show_document(id, cx),
             Target::Review(id) => {
-                self.close_review(window, cx);
+                self.close_overlays(window, cx);
                 self.show_rail(Rail::Reviews, cx);
                 self.select_review(id, true, window, cx);
             }

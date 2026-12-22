@@ -296,6 +296,11 @@ pub struct WorkspaceView {
     pub(super) quick_open: Entity<super::quick_open::QuickOpen>,
     /// The review open on its own screen, over the rest of the main area.
     pub(super) review_screen: Option<Entity<crate::ui::review::ReviewScreen>>,
+    /// The bot's thread read over the page it was opened from, as a review is;
+    /// not kept across restarts.
+    pub(super) worker_view: Option<super::worker_view::WorkerView>,
+    /// The bots the operator was told can't take what their threads ask, until they can.
+    pub(super) unavailable_told: HashSet<String>,
     pub(super) review_events: Option<Subscription>,
     /// The Reviews screen's screens and keys.
     pub(super) reviews_page: super::reviews_page::ReviewsPage,
@@ -378,6 +383,8 @@ impl WorkspaceView {
             this.bots = ar_store::bots::in_use(&all);
             crate::bot_keys::sync(&this.bots);
             this.deleted_bots = ar_store::bots::in_trash(&all);
+            // One given another agent, or restored, may take what waits on it now.
+            this.route_waiting(cx);
             this.bots_changed(cx);
         })
         .detach();
@@ -589,6 +596,8 @@ impl WorkspaceView {
             watched_folders: Vec::new(),
             automation_form: None,
             review_screen: None,
+            worker_view: None,
+            unavailable_told: HashSet::new(),
             review_events: None,
             reviews_page: super::reviews_page::ReviewsPage::new(&review_history_query, window, cx),
             projects_page: super::projects_page::ProjectsPage::new(),
@@ -659,7 +668,9 @@ impl WorkspaceView {
         } else if this.review_history_showing() {
             this.focus_review_history(window, cx);
         }
+        this.take_over_from_gone_bots(cx);
         this.resume_waiting(cx);
+        this.route_waiting(cx);
         this.tell_script_failures(cx);
         this.resume_interrupted(cx);
         this.receive_review_feedback(&review_feedback.read(cx).get().clone(), cx);
@@ -1742,6 +1753,7 @@ impl WorkspaceView {
                         this.ask_models_of(&agent, cx);
                     }
                 }
+                this.route_waiting(cx);
                 cx.notify();
             });
         })
@@ -1765,6 +1777,11 @@ impl WorkspaceView {
         &self.agents
     }
 
+    /// Whether agent `kind` is on this machine, turned on or not.
+    pub(super) fn agent_installed(&self, kind: AgentKind) -> bool {
+        self.detected.iter().any(|agent| agent.kind == kind)
+    }
+
     /// Follows the agents the user has on: those turned off leave the
     /// pickers, new threads and the usage reads; those turned on are asked
     /// what they offer.
@@ -1784,6 +1801,7 @@ impl WorkspaceView {
         for agent in added {
             self.ask_models_of(&agent, cx);
         }
+        self.route_waiting(cx);
         cx.notify();
     }
 
@@ -1829,7 +1847,7 @@ impl WorkspaceView {
     /// Gives the keys to the screen shown: the history's search, the chat's
     /// message box, the review, or else the window's content, which takes
     /// the board's and the app's keys.
-    fn focus_main(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_main(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sidebar.history_open {
             self.focus_history(window, cx);
         } else if self.review_history_showing() {
@@ -1871,6 +1889,7 @@ impl Render for WorkspaceView {
         self.prepare_history(cx);
         self.prepare_repos(cx);
         self.prepare_reviews(window, cx);
+        self.leave_worker_view();
         self.clear_visible_unread(cx);
         self.note_places(cx);
         let theme = cx.theme().clone();
@@ -1890,10 +1909,12 @@ impl Render for WorkspaceView {
         let settings = if threads { self.shown_settings(cx) } else { None };
         let chat = if threads && settings.is_none() { self.active_chat().cloned() } else { None };
         let review = self.review_screen.clone().filter(|_| section != Rail::Settings);
+        let worker = self.worker_chat().cloned();
         let header = match &settings {
             _ if review.is_some() => {
                 review.as_ref().map(|review| review.update(cx, |review, cx| review.render_header(cx)))
             }
+            _ if worker.is_some() => worker.as_ref().map(|chat| self.render_worker_header(chat, cx)),
             _ if section == Rail::Settings => Some(SettingsPage::render_header(cx)),
             _ if section == Rail::Tasks => Some(
                 self.task_page_open()
@@ -1923,6 +1944,7 @@ impl Render for WorkspaceView {
 
         let main = match (settings, chat) {
             _ if review.is_some() => div().flex_1().min_w_0().h_full().children(review.clone()).into_any_element(),
+            _ if worker.is_some() => div().flex_1().min_w_0().h_full().children(worker).into_any_element(),
             _ if section == Rail::Settings => {
                 div().flex_1().min_w_0().h_full().children(app_settings).into_any_element()
             }
@@ -1985,6 +2007,10 @@ impl Render for WorkspaceView {
                 if this.review_screen.is_some() || beside || this.reviews_screen_focused(window, cx) {
                     // The global Stop Turn binding matches Escape before the review's key handler.
                     cx.propagate();
+                } else if let Some(chat) = this.worker_chat().cloned() {
+                    if !chat.update(cx, |chat, cx| chat.close_find(window, cx)) {
+                        this.close_worker_view(window, cx);
+                    }
                 } else if this.rail() == Rail::Repos {
                     // Back from the file open to its repo's overview.
                     this.close_repo_file(cx);
@@ -2062,18 +2088,33 @@ impl Render for WorkspaceView {
                     chat.update(cx, |chat, cx| chat.open_find(window, cx));
                     return;
                 }
+                // Escape goes back from a bot's thread when Stop Turn has other keys.
+                if key == "escape"
+                    && !modifiers.modified()
+                    && !window.has_focused_input(cx)
+                    && this.review_screen.is_none()
+                    && this.worker_chat().is_some()
+                {
+                    cx.stop_propagation();
+                    this.close_worker_view(window, cx);
+                    return;
+                }
                 // N makes a ticket from anywhere in Tickets, in the project whose page is open.
                 if projects
                     && key == "n"
                     && !modifiers.modified()
                     && !window.has_focused_input(cx)
                     && this.review_screen.is_none()
+                    && this.worker_chat().is_none()
                 {
                     cx.stop_propagation();
                     this.new_ticket_here(window, cx);
                     return;
                 }
-                if !tasks || this.review_screen.is_some() || this.board.new_task.as_ref().is_some_and(|form| form.open)
+                if !tasks
+                    || this.review_screen.is_some()
+                    || this.worker_chat().is_some()
+                    || this.board.new_task.as_ref().is_some_and(|form| form.open)
                 {
                     return;
                 }

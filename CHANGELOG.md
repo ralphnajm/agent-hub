@@ -24,6 +24,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- A bot watching a ticket, or assigned to it, hears when its review is approved or otherwise answered, and bots check where a review stands before asking you for it again.
 - A bot on Claude Code keeps all its notes in its own memory. Claude Code's memory for the folder was on beside it, so some went there, where you and the bot's next agent didn't see them.
 - A bot no longer gets one turn's report twice: a reply to its message, or the notice that an agent stopped or failed on its ticket, replaces "finished a turn".
 - Planners' and workers' titles and branches, and the messages agents and bots get about a ticket, use the key you know it by (such as `WW-9624`), also for a ticket you moved to Linear.

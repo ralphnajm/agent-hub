@@ -820,7 +820,9 @@ pub fn bot_prompt(
     );
     text.push_str(
         "\n\nYou hear about tasks assigned to you and work ready for your review. \
-         Watch other tasks only when you need to act on their updates. A ticket's status is usually its owner's to \
+         Before asking the user for a review or a \
+         decision again, check its current state (review_get); watch a ticket that isn't yours when, and only \
+         when, you act on its outcome. A ticket's status is usually its owner's to \
          move: its assignee's, or the agent's working on it for them. Anyone may still move it when it makes sense, \
          such as when your answer to a blocked ticket's question settles it and you move it back; otherwise, on a \
          ticket that isn't yours, comment or @-mention its owner rather than moving it. Nothing moves a ticket on \
@@ -986,7 +988,7 @@ mod tests {
         assert!(prompt.contains("use thread_read without a thread"));
         assert!(prompt.contains("scripts/ in your home") && prompt.contains("agent-hub call --list"));
         assert!(prompt.contains("agent-hub notify") && prompt.contains("RunScript"));
-        assert!(prompt.contains("Watch other tasks only when you need to act"));
+        assert!(prompt.contains("watch a ticket that isn't yours when, and only"));
         assert!(prompt.contains("name claude or codex, or leave the agent out to use the default"));
         assert!(prompt.contains("stop or pause work, do it with the tools, not messages"));
         // Context only: the tools describe themselves.

@@ -424,6 +424,10 @@ review, as it does every ticket.
   the review as a whole that were such comments (started by `review_comment`, or by an Overview
   comment sent as an answer without a verdict that carried nothing else) comments, one for each
   thing said in them.
+- **Answers.** The thread that asked hears an answer with what to do next. The ticket's bot
+  assignee and its watching bots and threads hear who answered, which review and ticket, and the
+  verdict, never whoever answered; a bot that asked hears it only in its thread. The operator gets
+  no notification for this.
 - **Editing.** As on a pull request, the title and summary are rewritten (`Op::EditReview`, the
   `review_update` tool, a field on the review screen) by the review's author (its `created_by`
   or requesting thread, so the bot that opened it), the operator and the app; the timeline

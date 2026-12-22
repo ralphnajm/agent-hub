@@ -20,7 +20,7 @@ use std::path::Path;
 
 use crate::files::FileStore;
 use crate::history::{Cause, Change, Entry, Field, PlanEvent};
-use crate::model::{Actor, Assignee, Priority, ReviewChange, ReviewRequest, Status, Task, TaskId, ThreadRef};
+use crate::model::{Actor, Assignee, Priority, ReviewChange, ReviewRequest, Status, Task, TaskId, ThreadRef, Verdict};
 use crate::plan::PlanVersion;
 use crate::review::{ReviewId, ReviewNews};
 use crate::tasks::{Applied, Op, Tasks};
@@ -450,7 +450,8 @@ fn plan_changed(task: &Task, written: &PlanVersion, executing: Option<ThreadRef>
 
 /// What follows on threads from what happened to reviews in `applied`: its
 /// requester hears the reviewer's answer and what they say in its threads,
-/// and that it was cancelled; its reviewers hear what an agent says in them
+/// and that it was cancelled; who follows its ticket hears that it was
+/// answered ([`outcome`]); its reviewers hear what an agent says in them
 /// and that it was updated, and a bot that it waits on them, with what
 /// whoever added them said. A comment on its conversation reaches everyone
 /// it concerns ([`commented`]). Resolving a thread wakes nobody.
@@ -459,6 +460,7 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
     for (id, actor, news) in &applied.reviews {
         let Some(review) = tasks.review_records().find(|review| review.id == *id) else { continue };
         let requester = tasks.requester(*id);
+        let asked = requester.clone();
         // An agent hears what it did itself as its tool's reply.
         let working = review.ticket().and_then(|id| tasks.get(id)).and_then(|task| task.threads.executing.as_ref());
         let from_author = *actor != Actor::Operator && review.is_author(actor, working);
@@ -468,7 +470,8 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
         let bots = || reviewers.iter().filter(|to| matches!(to, Actor::Bot { .. }));
         let request = &review.request;
         match news {
-            ReviewNews::Answered { .. } => {
+            ReviewNews::Answered { verdict } => {
+                effects.extend(outcome(tasks, review, actor, asked, verdict));
                 if let Some(thread) = to_requester {
                     effects.push(Effect::ReviewRound {
                         review: *id,
@@ -592,6 +595,39 @@ fn commented(
         effects.push(Effect::ReviewNotify { review: id, to, text });
     }
     effects
+}
+
+/// Who hears that `actor` answered `review` with `verdict`, besides the
+/// thread that asked (`requester`, which hears it with what to do next): its
+/// ticket's bot assignee and watching bots and threads; never `actor`, and not
+/// the operator.
+fn outcome(
+    tasks: &Tasks,
+    review: &crate::review::CodeReview,
+    actor: &Actor,
+    requester: Option<ThreadRef>,
+    verdict: &Verdict,
+) -> Vec<Effect> {
+    let Some(ticket) = review.ticket().and_then(|ticket| tasks.get(ticket)) else { return Vec::new() };
+    let id = review.id;
+    let text = format!(
+        "{} answered review {id} ({}) of {}: {}",
+        capitalised(&actor_name(actor)),
+        review.title,
+        ticket.known_key(),
+        verdict.label()
+    );
+    // A bot that asked has its own thread as the requester: that's the same one.
+    let asking_bot = review.request.timeline.iter().rev().find_map(|event| {
+        let asks = matches!(event.what, ReviewChange::Requested { .. } | ReviewChange::Updated { .. });
+        (asks && matches!(event.by, Actor::Bot { .. } | Actor::Agent { .. })).then(|| event.by.clone())
+    });
+    let told: Vec<Actor> = requester.map(|thread| Actor::Agent { thread }).into_iter().chain(asking_bot).collect();
+    watchers(tasks, ticket, actor)
+        .into_iter()
+        .filter(|to| *to != Actor::Operator && !told.contains(to))
+        .map(|to| Effect::ReviewNotify { review: id, to, text: text.clone() })
+        .collect()
 }
 
 /// Whether `actor`'s comment on `id` in `applied` answered it while it was
@@ -2160,6 +2196,84 @@ mod tests {
         assert_eq!(again.review, Some(id));
         assert!(!again.review_opened);
         assert!(tasks.review(id).unwrap().awaits_operator());
+    }
+
+    /// The bots and threads told of an answer, apart from the requester's round.
+    fn heard_the_outcome(effects: &[Effect]) -> Vec<(Actor, String)> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::ReviewNotify { to, text, .. } => Some((to.clone(), text.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn bot(id: &str) -> Actor {
+        Actor::Bot { id: id.into() }
+    }
+
+    #[test]
+    fn a_watching_bot_hears_the_answer_on_an_operators_ticket() {
+        let mut tasks = Tasks::default();
+        let watched = NewTask { watchers: vec![Party::Bot { id: "genie".into() }], ..new("Fix login") };
+        started(&mut tasks, &Role::Operator, watched, "a");
+        let agent = Role::Agent { thread: thread("a") };
+        let id = tasks.apply(&agent, review("Login fix"), 3).unwrap().review.unwrap();
+        let applied = tasks.apply(&Role::Operator, Op::Answer { id, answer: approval() }, 4).unwrap();
+        let effects = effects_of(&tasks, &applied);
+        assert_eq!(
+            heard_the_outcome(&effects),
+            [(bot("genie"), "The operator answered review CR-1 (Login fix) of AH-1: approved".to_owned())]
+        );
+        // The requester hears it as before, once.
+        assert_eq!(effects.iter().filter(|effect| reaches(std::slice::from_ref(effect), &thread("a"))).count(), 1);
+    }
+
+    #[test]
+    fn the_bot_assignee_and_watching_threads_hear_an_answer_they_didnt_ask_for_or_give() {
+        let mut tasks = Tasks::default();
+        let for_bot = NewTask { assignee: Assignee::Bot { id: "hubie".into() }, ..new("Fix login") };
+        let work = started(&mut tasks, &Role::Operator, for_bot, "worker");
+        let chat = Role::Agent { thread: thread("chat") };
+        tasks.apply(&chat, Op::SetWatch { id: work, watch: true }, 3).unwrap();
+        let mut ask = review("Login fix");
+        let Op::RequestReview { review: new, .. } = &mut ask else { unreachable!() };
+        new.ticket = Some(work);
+        new.thread = Some(thread("asker"));
+        let asker = Role::Agent { thread: thread("asker") };
+        let id = tasks.apply(&asker, ask, 4).unwrap().review.unwrap();
+        let answer = ReviewAnswer { verdict: Verdict::ChangesRequested, comment: Some("Nearly".into()), ..approval() };
+        let applied = tasks.apply(&Role::Operator, Op::Answer { id, answer }, 5).unwrap();
+        let effects = effects_of(&tasks, &applied);
+        let text = "The operator answered review CR-1 (Login fix) of AH-1: changes requested".to_owned();
+        assert_eq!(
+            heard_the_outcome(&effects),
+            [(bot("hubie"), text.clone()), (Actor::Agent { thread: thread("chat") }, text)]
+        );
+
+        // A bot that answers itself isn't told.
+        let answer = Op::Answer { id, answer: approval() };
+        let applied = tasks.apply(&Role::Bot { id: "hubie".into() }, answer, 6).unwrap();
+        let heard = heard_the_outcome(&effects_of(&tasks, &applied));
+        assert!(!heard.iter().any(|(to, _)| *to == bot("hubie")), "{heard:?}");
+        assert!(heard.iter().any(|(to, _)| *to == Actor::Agent { thread: thread("chat") }), "{heard:?}");
+    }
+
+    #[test]
+    fn a_bot_that_asked_is_told_the_answer_once_in_its_thread() {
+        let mut tasks = Tasks::default();
+        let for_bot = NewTask { assignee: Assignee::Bot { id: "hubie".into() }, ..new("Fix login") };
+        let work = started(&mut tasks, &Role::Operator, for_bot, "worker");
+        let mut ask = review("Login fix");
+        let Op::RequestReview { review: new, .. } = &mut ask else { unreachable!() };
+        new.ticket = Some(work);
+        new.thread = Some(thread("hubie"));
+        let id = tasks.apply(&Role::Bot { id: "hubie".into() }, ask, 3).unwrap().review.unwrap();
+        let applied = tasks.apply(&Role::Operator, Op::Answer { id, answer: approval() }, 4).unwrap();
+        let effects = effects_of(&tasks, &applied);
+        assert_eq!(heard_the_outcome(&effects), []);
+        assert!(reaches(&effects, &thread("hubie")), "{effects:?}");
     }
 
     #[test]

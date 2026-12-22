@@ -2,6 +2,8 @@
 //! moves it to the app's inbox, where the author runner takes it into its
 //! durable queue or notice batch.
 
+use std::collections::HashMap;
+
 use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, SyncError};
 use ar_data::{Action, Actor, Entity, Error, Reader, Refused, Tx};
 use serde::{Deserialize, Serialize};
@@ -56,7 +58,15 @@ pub fn incoming(read: &Reader<'_>) -> Result<Vec<Incoming>, Error> {
 }
 
 pub(crate) fn queue(tx: &mut Tx<'_>, tasks: &Tasks, applied: &Applied) -> Result<(), Refused> {
-    for effect in sync::review_effects(tasks, applied) {
+    // An approved branch that's behind its base is its author's to catch up, so the answer says so.
+    let mut behind = HashMap::new();
+    for (id, _, _) in &applied.reviews {
+        if let Some(review) = tasks.review_records().find(|review| review.id == *id) {
+            behind.insert(*id, crate::review_checks::behind(&tx.read(), review).map_err(crate::data::invalid)?);
+        }
+    }
+    let behind = |id| behind.get(&id).copied().unwrap_or_default();
+    for effect in sync::review_effects(tasks, applied, &behind) {
         let (review, thread, text, kind) = match effect {
             Effect::ReviewRound { review, thread, text } => (review, thread, text, Kind::Round),
             Effect::ReviewDeliver { review, thread, text } => (review, thread, text, Kind::Immediate),

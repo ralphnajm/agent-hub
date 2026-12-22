@@ -504,7 +504,9 @@ review, as it does every ticket.
   Draft comments (`review_draft`) become threads or replies when the round is submitted.
   Either side replies and resolves (`Op::ReviewComment`: the thread cards
   of the review screen, the `review_comment` tool); a reply to a resolved thread reopens it,
-  which is the only way to reopen one. An update marks a thread
+  which is the only way to reopen one. A review that's over takes no more of these from agents,
+  but the operator can still post in its threads and on its lines (a box kept through the
+  answer). An update marks a thread
   `outdated` when its lines no longer read as they did (`RequestReview::texts` has the files as
   they are now); it stays, folded, with the code it was written on. Resolved threads fold too.
 - **Timeline.** What happens is a `ReviewEvent` in `timeline`: asked, asked again after an
@@ -520,6 +522,11 @@ review, as it does every ticket.
   those on files as compact cards that open them in Files, with the comment box at the end. A
   commit's subject opens what it changed alone in Files. The Files tab shows the diff with the
   threads under their lines.
+- **Open boxes.** A line comment, reply or edit box never stops an answer: it goes without what
+  the box holds, and a box with unsent text keeps the screen open (`ReviewScreen::keep_unsent`).
+  A click outside a box closes it when it holds nothing unsent, after the click has done its own
+  job (`close_unused`), and opening another box goes back to one with unsent text instead of
+  replacing it. Ctrl+Enter sends the focused box, and otherwise answers.
 - **What it shows.** An open review compares the current head of the author's branch
   with its merge-base against the local branch its approval squashes into, as in a GitHub
   pull request. One function gives that branch (`Repo::review_base_branch`), for the
@@ -718,12 +725,16 @@ a pull request, whose connector writes into the same list.
 
 **The merge gate** ([`ar_tasks::review_checks::gate`](../crates/ar-tasks/src/review_checks.rs)):
 one pure function, used by the data layer's task action for every route that approves or merges
-(the Merge and Approve buttons, `review_answer` with `approve` or `merge`, an agent recording the
-operator's approval): `Op::Answer` with a merging verdict is refused with
+(the Merge and Approve buttons, `review_answer` with `approve`, an agent recording the operator's
+approval), and told which of the two it's asked for (`Gate`). Both are refused with
 `The merge gate refuses review CR-n: <reasons>…` unless the checks were read for the review's
-current head, the base was fetched in the last two minutes (and without error), the head is not
-behind the base's tip, and each required check passed (or was skipped) on that head. A check still
-queued or running is "waiting for check x". A hosted pull request merges on its host and isn't
+current head and each required check passed (or was skipped) on that head; a check still queued or
+running is "waiting for check x". **Merging** (`Op::Answer` with any merging verdict but
+`Approved`, and a merge of a review nobody answered) also waits for the base to have been fetched
+in the last two minutes (and without error) and for the head not to be behind the base's tip.
+**Approving** leaves those two out: the approval's message to the author says the branch is behind
+(`review_checks::behind`), the author rebases before merging, and a rebase that changes nothing
+keeps the approval, so that merge is no breach. A hosted pull request merges on its host and isn't
 gated here. **Merge anyway** is the operator's alone (`Op::OverrideGate`, refused in code to
 anyone else): it records the reasons on the timeline (`ReviewChange::GateOverridden`) and lets
 that head through, and a new head needs a new override. The app can't stop an agent merging with

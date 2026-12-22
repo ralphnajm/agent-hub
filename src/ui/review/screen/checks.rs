@@ -13,19 +13,19 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v
 use super::ReviewScreen;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_tasks::review_checks::{self, CheckRun, CheckState, ChecksAction};
+use ar_tasks::review_checks::{self, CheckRun, CheckState, ChecksAction, Gate};
 
 /// The most lines of a log a row shows.
 const LOG_LINES: usize = 60;
 
 impl ReviewScreen {
-    /// What stops review `self.id` at the merge gate now; nothing when nothing does.
-    pub(super) fn gate_reasons(&self, cx: &App) -> Vec<String> {
+    /// What stops review `self.id` at the merge gate now (approving or merging it); nothing when nothing does.
+    pub(super) fn gate_reasons(&self, to: Gate, cx: &App) -> Vec<String> {
         let Some(review) = self.reviews.read(cx).get(self.id) else { return Vec::new() };
         let Some(snapshot) = review.request.snapshot.as_ref() else { return Vec::new() };
         let book = self.checks.read(cx).get();
         let runs = book.runs_of(self.id, &snapshot.head);
-        review_checks::gate(review, book.of(self.id), &runs, Some(crate::clock::now()))
+        review_checks::gate(review, book.of(self.id), &runs, to, Some(crate::clock::now()))
     }
 
     /// What GitHub's required checks still wait on before a pull request merges.
@@ -51,7 +51,7 @@ impl ReviewScreen {
             return None;
         }
         let theme = cx.theme().clone();
-        let mut reasons = self.gate_reasons(cx);
+        let mut reasons = self.gate_reasons(Gate::Merge, cx);
         reasons.extend(self.hosted_reasons(cx));
         let current = checks.is_none_or(|checks| checks.head == head);
         let required: Vec<&CheckRun> = runs.iter().filter(|run| run.required).collect();

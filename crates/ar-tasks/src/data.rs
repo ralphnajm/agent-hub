@@ -404,12 +404,18 @@ fn applied_as(
     {
         return Ok(Err(refused));
     }
-    // The merge gate: approving or merging waits for the checks, the fetch and the rebase.
+    // The merge gate: approving waits for the checks, merging also for the fetch and the rebase.
     let mut gate_breach = None;
     match op.unwrapped() {
         Op::Answer { id, answer } if answer.verdict.merges() => {
             if let Some(review) = tasks.review(*id) {
-                let reasons = crate::review_checks::reasons(&tx.read(), review, Some(tx.now())).map_err(invalid)?;
+                let reasons = crate::review_checks::reasons(
+                    &tx.read(),
+                    review,
+                    crate::review_checks::Gate::of(&answer.verdict),
+                    Some(tx.now()),
+                )
+                .map_err(invalid)?;
                 if !reasons.is_empty() {
                     return Ok(Err(Refused::Invalid(crate::review_checks::refusal(*id, &reasons))));
                 }
@@ -420,7 +426,9 @@ fn applied_as(
             let head = review.request.snapshot.as_ref().map_or_default(|snapshot| snapshot.head.clone());
             let mut open = review.clone();
             open.request.gate_override = None;
-            let reasons = crate::review_checks::reasons(&tx.read(), &open, Some(tx.now())).map_err(invalid)?;
+            let reasons =
+                crate::review_checks::reasons(&tx.read(), &open, crate::review_checks::Gate::Merge, Some(tx.now()))
+                    .map_err(invalid)?;
             op = Op::OverrideGate { id: *id, note: note.clone(), head, reasons };
         }
         Op::ReviewMerged { id, .. } => {
@@ -428,7 +436,9 @@ fn applied_as(
             if let Some(review) = tasks.review(*id)
                 && !review.request.answer.as_ref().is_some_and(|answer| answer.verdict.merges())
             {
-                let reasons = crate::review_checks::reasons(&tx.read(), review, None).map_err(invalid)?;
+                let reasons =
+                    crate::review_checks::reasons(&tx.read(), review, crate::review_checks::Gate::Merge, None)
+                        .map_err(invalid)?;
                 gate_breach = Some((*id, reasons)).filter(|(_, reasons)| !reasons.is_empty());
             }
         }

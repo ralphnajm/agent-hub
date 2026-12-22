@@ -327,7 +327,8 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
             _ => {}
         }
     }
-    effects.extend(review_effects(tasks, applied));
+    // The answers the app delivers are queued with how far behind the branch is (`review_delivery`).
+    effects.extend(review_effects(tasks, applied, &|_| 0));
     // Its plan is made or the ticket moved on: the planner is done.
     for id in &applied.planning_ended {
         if let Some(thread) = tasks.get(*id).and_then(|task| task.threads.planner.clone()) {
@@ -456,7 +457,7 @@ fn plan_changed(task: &Task, written: &PlanVersion, executing: Option<ThreadRef>
 /// and that it was updated, and a bot that it waits on them, with what
 /// whoever added them said. A comment on its conversation reaches everyone
 /// it concerns ([`commented`]). Resolving a thread wakes nobody.
-pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
+pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(ReviewId) -> usize) -> Vec<Effect> {
     let mut effects = Vec::new();
     for (id, actor, news) in &applied.reviews {
         let Some(review) = tasks.review_records().find(|review| review.id == *id) else { continue };
@@ -477,7 +478,7 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                     effects.push(Effect::ReviewRound {
                         review: *id,
                         thread,
-                        text: answer_message(*id, request, review.repo.as_deref()),
+                        text: answer_message(*id, request, review.repo.as_deref(), behind(*id)),
                     });
                 }
             }
@@ -1019,7 +1020,7 @@ fn comment_date(at: i64) -> String {
 /// The reviewer's last answer to review `id`, as its requester reads it:
 /// the verdict, what was said on the whole, then each thread it started with
 /// its number, file and line, and what to do next.
-pub fn answer_message(id: ReviewId, request: &ReviewRequest, repo: Option<&Path>) -> String {
+pub fn answer_message(id: ReviewId, request: &ReviewRequest, repo: Option<&Path>, behind: usize) -> String {
     let answer = request.timeline.iter().rev().find_map(|event| match &event.what {
         ReviewChange::Submitted { verdict, comment, threads, round, .. } => Some((verdict, comment, threads, round)),
         _ => None,
@@ -1073,7 +1074,16 @@ pub fn answer_message(id: ReviewId, request: &ReviewRequest, repo: Option<&Path>
         // A review of a named branch merges in its repo, not wherever the agent is.
         let merge_repo = repo.filter(|_| request.pin.as_ref().is_some_and(|pin| pin.branch.is_some()));
         let hand_over = if by_bot { "Have your agent do this (thread_send):\n" } else { "" };
-        let _ = write!(text, "\n\n{hand_over}{}", merge_instructions(id, branch, base, merge_repo));
+        let _ = write!(text, "\n\n{hand_over}");
+        if behind > 0 {
+            let commits = if behind == 1 { "commit" } else { "commits" };
+            let _ = write!(
+                text,
+                "{branch} is {behind} {commits} behind {base}: rebase it onto {base} before merging. A rebase that \
+                 changes nothing keeps this approval.\n\n"
+            );
+        }
+        text.push_str(&merge_instructions(id, branch, base, merge_repo));
     } else if !verdict.ends() && by_bot {
         let _ = write!(
             text,

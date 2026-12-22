@@ -1870,7 +1870,10 @@ impl Run<'_> {
         if thread.is_none() && path.is_none() {
             return self.comment_on_review(id, text);
         }
-        let request = self.open_review(id)?;
+        // Over, the operator still posts in its threads and on its lines: a box left open as
+        // they answered keeps its text until they post it.
+        let over = by == Actor::Operator && self.review_ref(id)?.status == ReviewStatus::Closed;
+        let request = if over { &mut self.review_mut(id)?.request } else { self.open_review(id)? };
         let Some(number) = thread else {
             let text = text.ok_or_else(|| Refused::Invalid("Say which thread, or what to say in a new one".into()))?;
             let number = request.next_thread();

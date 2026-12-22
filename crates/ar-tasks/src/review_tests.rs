@@ -240,7 +240,7 @@ fn approving_and_closing_end_the_review() {
     assert_eq!(state(&tasks, id), ReviewState::Approved);
     assert_eq!(the(&tasks, id).status, ReviewStatus::Closed);
     assert_eq!(tasks.get(work).unwrap().status, Status::Done, "no branch of its own: approved is done");
-    // It takes no more threads on its files; its conversation goes on.
+    // It takes no more threads on its files from agents; the operator still posts theirs.
     let on_file = Op::ReviewComment {
         id,
         thread: None,
@@ -250,9 +250,13 @@ fn approving_and_closing_end_the_review() {
         lines: Some(LineRange::one(false, 1)),
         code: None,
     };
-    assert!(tasks.apply(&Role::Operator, on_file, 5).is_err());
     // A closing comment isn't a thread to answer in.
     assert_eq!(review(&tasks, id).threads, Vec::new());
+    assert!(tasks.apply(&worker(), on_file.clone(), 5).is_err());
+    tasks.apply(&Role::Operator, on_file, 5).unwrap();
+    tasks.apply(&Role::Operator, say(id, Some(1), Some("And this"), None), 5).unwrap();
+    assert_eq!(review(&tasks, id).threads[0].comments.len(), 2);
+    assert_eq!(state(&tasks, id), ReviewState::Approved, "posting doesn't open it again");
 
     let mut tasks = Tasks::default();
     let work = ticket(&mut tasks);

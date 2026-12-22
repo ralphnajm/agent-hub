@@ -9,10 +9,10 @@
 //!   ran on, so a new head needs new runs ([`ChecksAction`]). A run has a
 //!   [`CheckSource`]: the local ones are the connector's; a hosted review's
 //!   status checks come from its host into the same list.
-//! - **The merge gate** ([`reasons`]): approving or merging a review is
-//!   refused, with the reasons, unless the base was fetched now, the head has
-//!   the base's newest commits and every required check passed on that head.
-//!   Only the operator lets a review through anyway
+//! - **The merge gate** ([`reasons`]): approving a review is refused, with
+//!   the reasons, unless every required check passed on its head; merging it
+//!   also unless the base was fetched now and the head has the base's newest
+//!   commits ([`Gate`]). Only the operator lets a review through anyway
 //!   (`Op::OverrideGate`), which the review's timeline records.
 
 use std::fmt::Write as _;
@@ -23,6 +23,7 @@ use ar_data::{Action, Entity, Error, Reader, Refused, Tx};
 use ar_repo::checks::{self, ChecksFile};
 use ar_store::git_data::CONNECTOR as GIT;
 
+use crate::model::Verdict;
 use crate::review::{CodeReview, ReviewChecks, ReviewId};
 
 /// The connector's name.
@@ -210,12 +211,41 @@ pub fn book(read: &Reader<'_>) -> Result<Book, Error> {
     Ok(Book { checks: read.all::<RepoChecks>()?, runs: read.all::<CheckRun>()? })
 }
 
-/// Why `review` can't be approved or merged yet, as the gate says: nothing when it can,
+/// What the gate is asked to let through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    /// Approving judges the work at its head: a branch behind its base is caught up before merging.
+    Approve,
+    /// Merging also waits for the base to be fetched and the head to have its newest commits.
+    Merge,
+}
+
+impl Gate {
+    /// What answering with `verdict` is held to.
+    pub const fn of(verdict: &Verdict) -> Self {
+        match verdict {
+            Verdict::Approved => Self::Approve,
+            _ => Self::Merge,
+        }
+    }
+}
+
+/// How many commits of its base `review`'s branch lacks, as the git connector
+/// or the checks connector (for this head) last read it: 0 when neither says so.
+pub fn behind(read: &Reader<'_>, review: &CodeReview) -> Result<usize, Error> {
+    let git = crate::review_git::of(read, review.id)?.and_then(|git| git.behind_target).map_or(0, |b| b.commits);
+    let head = review.request.snapshot.as_ref().map(|snapshot| snapshot.head.as_str());
+    let checks = read.get::<RepoChecks>(&review.id.key())?;
+    let checked = checks.filter(|checks| Some(checks.head.as_str()) == head).map_or(0, |checks| checks.behind);
+    Ok(git.max(checked))
+}
+
+/// Why `review` can't be approved or merged (`gate`) yet, as the gate says: nothing when it can,
 /// when no checks file asks for anything, or when the operator let its head through.
 ///
 /// With `now` none, how long ago the base was fetched isn't judged (a merge
 /// already made can't be asked to fetch first).
-pub fn reasons(read: &Reader<'_>, review: &CodeReview, now: Option<i64>) -> Result<Vec<String>, Error> {
+pub fn reasons(read: &Reader<'_>, review: &CodeReview, to: Gate, now: Option<i64>) -> Result<Vec<String>, Error> {
     let Some(snapshot) = review.request.snapshot.as_ref() else { return Ok(Vec::new()) };
     let Some(checks) = read.get::<RepoChecks>(&review.id.key())? else { return Ok(Vec::new()) };
     let key = review.id.key();
@@ -223,7 +253,7 @@ pub fn reasons(read: &Reader<'_>, review: &CodeReview, now: Option<i64>) -> Resu
         "json_extract(body, '$.review') = ?2 AND json_extract(body, '$.head') = ?3",
         &[&key, &snapshot.head],
     )?;
-    Ok(gate(review, Some(&checks), &runs, now))
+    Ok(gate(review, Some(&checks), &runs, to, now))
 }
 
 /// [`reasons`] for what was read already.
@@ -231,6 +261,7 @@ pub fn gate<R: std::borrow::Borrow<CheckRun>>(
     review: &CodeReview,
     checks: Option<&RepoChecks>,
     runs: &[R],
+    to: Gate,
     now: Option<i64>,
 ) -> Vec<String> {
     let request = &review.request;
@@ -244,7 +275,7 @@ pub fn gate<R: std::borrow::Borrow<CheckRun>>(
     }
     let Some(checks) = checks.filter(|checks| checks.gated()) else { return Vec::new() };
     let now = now.or(checks.fetched_at).unwrap_or_default();
-    evaluate(checks, &snapshot.head, runs, now)
+    evaluate(checks, &snapshot.head, runs, to, now)
 }
 
 /// What stops a merge of a pull request on GitHub, from the checks GitHub reports: nothing when
@@ -306,6 +337,7 @@ pub fn evaluate<R: std::borrow::Borrow<CheckRun>>(
     checks: &RepoChecks,
     head: &str,
     runs: &[R],
+    to: Gate,
     now: i64,
 ) -> Vec<String> {
     let mut reasons = Vec::new();
@@ -318,14 +350,14 @@ pub fn evaluate<R: std::borrow::Borrow<CheckRun>>(
         reasons.push("its checks haven't been read for the current head yet: try again in a moment".into());
         return reasons;
     }
-    if file.gate.fetch_base {
+    if to == Gate::Merge && file.gate.fetch_base {
         match (&checks.fetch_error, checks.fetched_at) {
             (Some(error), _) => reasons.push(format!("{} couldn't be fetched ({error})", checks.base)),
             (None, Some(at)) if now - at <= FRESH_SECS => {}
             _ => reasons.push(format!("{} wasn't fetched in the last {} minutes", checks.base, FRESH_SECS / 60)),
         }
     }
-    if file.gate.require_rebased && checks.behind > 0 {
+    if to == Gate::Merge && file.gate.require_rebased && checks.behind > 0 {
         let commits = if checks.behind == 1 { "1 commit" } else { &format!("{} commits", checks.behind) };
         reasons.push(format!(
             "the branch is behind {} by {commits}: rebase it, then ask for the review again",
@@ -374,7 +406,7 @@ pub fn describe(review: &CodeReview, book: &Book, now: i64) -> Option<String> {
         let state = run.state.label().to_lowercase();
         let _ = write!(text, "\n- {} ({}{required}): {state}{why}", run.name, run.source.label());
     }
-    let mut reasons = gate(review, checks, &runs, Some(now));
+    let mut reasons = gate(review, checks, &runs, Gate::Merge, Some(now));
     reasons.extend(hosted_gate(review, &runs));
     if reasons.is_empty() {
         text.push_str("\nMerge gate: nothing stops it");
@@ -562,22 +594,41 @@ mod tests {
         let checks = read(FILE, 0, Some(100));
         let runs =
             [run("tests", CheckState::Passed), run("lint", CheckState::Failed), run("docs", CheckState::Skipped)];
-        assert_eq!(evaluate(&checks, "h1", &runs, 130), Vec::<String>::new());
+        assert_eq!(evaluate(&checks, "h1", &runs, Gate::Merge, 130), Vec::<String>::new());
     }
 
     #[test]
     fn it_says_each_thing_that_stops_a_merge() {
         let checks = read(FILE, 2, Some(100));
         let runs = [run("tests", CheckState::Failed), run("docs", CheckState::Running)];
-        let reasons = evaluate(&checks, "h1", &runs, 1000);
+        let reasons = evaluate(&checks, "h1", &runs, Gate::Merge, 1000);
         assert_eq!(reasons.len(), 4, "{reasons:?}");
         assert!(reasons[0].contains("main wasn't fetched in the last 2 minutes"));
         assert!(reasons[1].contains("behind main by 2 commits"));
         assert!(reasons[2].contains("check tests failed"));
         assert!(reasons[3].contains("waiting for check docs"));
         // A required check with no run at all.
-        let reasons = evaluate(&read(FILE, 0, Some(100)), "h1", &Vec::<CheckRun>::new(), 100);
+        let reasons = evaluate(&read(FILE, 0, Some(100)), "h1", &Vec::<CheckRun>::new(), Gate::Merge, 100);
         assert!(reasons.iter().any(|reason| reason.contains("check tests hasn't run on this head")));
+    }
+
+    #[test]
+    fn approving_leaves_the_base_out_and_keeps_the_required_checks() {
+        let passed = [run("tests", CheckState::Passed), run("docs", CheckState::Skipped)];
+        // Behind, and fetched long ago.
+        let checks = read(FILE, 2, Some(100));
+        assert_eq!(evaluate(&checks, "h1", &passed, Gate::Approve, 1000), Vec::<String>::new());
+        assert_eq!(evaluate(&checks, "h1", &passed, Gate::Merge, 1000).len(), 2);
+        // The fetch failed.
+        let mut failed_fetch = read(FILE, 0, None);
+        failed_fetch.fetch_error = Some("no route to host".into());
+        assert_eq!(evaluate(&failed_fetch, "h1", &passed, Gate::Approve, 100), Vec::<String>::new());
+        assert_eq!(evaluate(&failed_fetch, "h1", &passed, Gate::Merge, 100).len(), 1);
+        // A required check that failed stops both.
+        let failed = [run("tests", CheckState::Failed), run("docs", CheckState::Skipped)];
+        for to in [Gate::Approve, Gate::Merge] {
+            assert_eq!(evaluate(&read(FILE, 0, Some(100)), "h1", &failed, to, 100), ["check tests failed"]);
+        }
     }
 
     #[test]
@@ -585,16 +636,19 @@ mod tests {
         let file = r#"{"version": 1, "gate": {"fetch_base": false, "require_rebased": false},
                        "checks": [{"name": "tests", "command": "t"}]}"#;
         let checks = read(file, 5, None);
-        assert_eq!(evaluate(&checks, "h1", &[run("tests", CheckState::Passed)], 100), Vec::<String>::new());
+        assert_eq!(
+            evaluate(&checks, "h1", &[run("tests", CheckState::Passed)], Gate::Merge, 100),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
     fn a_fetch_error_and_a_read_for_another_head_stop_it() {
         let mut checks = read(FILE, 0, Some(100));
         checks.fetch_error = Some("no route to host".into());
-        let reasons = evaluate(&checks, "h1", &Vec::<CheckRun>::new(), 100);
+        let reasons = evaluate(&checks, "h1", &Vec::<CheckRun>::new(), Gate::Merge, 100);
         assert!(reasons[0].contains("couldn't be fetched (no route to host)"));
-        let reasons = evaluate(&checks, "h2", &Vec::<CheckRun>::new(), 100);
+        let reasons = evaluate(&checks, "h2", &Vec::<CheckRun>::new(), Gate::Merge, 100);
         assert_eq!(reasons.len(), 1);
         assert!(reasons[0].contains("current head"));
     }
@@ -604,7 +658,7 @@ mod tests {
         let mut checks = read(FILE, 0, Some(100));
         checks.file = None;
         checks.errors = vec!["checks[0].name: can't be empty".into()];
-        let reasons = evaluate(&checks, "h1", &Vec::<CheckRun>::new(), 100);
+        let reasons = evaluate(&checks, "h1", &Vec::<CheckRun>::new(), Gate::Merge, 100);
         assert!(reasons[0].contains("is invalid: checks[0].name"));
     }
 
@@ -720,7 +774,10 @@ mod tests {
         );
         let optional = hosted_gate(&review, &[github("lint", CheckState::Failed, false)]);
         assert_eq!(optional.len(), 0, "{optional:?}");
-        assert!(gate(&review, None, &runs, Some(0)).is_empty(), "approving isn't gated for a pull request");
+        assert!(
+            gate(&review, None, &runs, Gate::Approve, Some(0)).is_empty(),
+            "approving isn't gated for a pull request"
+        );
     }
 
     #[test]

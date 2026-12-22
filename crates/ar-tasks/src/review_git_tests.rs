@@ -1040,13 +1040,41 @@ mod gate {
     }
 
     #[test]
-    fn a_branch_behind_its_base_is_refused_until_the_option_is_off() {
+    fn a_branch_behind_its_base_is_approved_but_not_merged_until_the_option_is_off() {
         let (f, review) = asked();
         record(&f, review, "{}", 2, Some(CheckState::Passed));
-        let refused = operator_answers(&f, review, Verdict::Approved).unwrap_err().to_string();
+        let refused = operator_answers(&f, review, Verdict::Merge).unwrap_err().to_string();
         assert!(refused.contains("behind main by 2 commits"), "{refused}");
         record(&f, review, r#"{"require_rebased": false}"#, 2, Some(CheckState::Passed));
+        operator_answers(&f, review, Verdict::Merge).unwrap();
+
+        let (f, review) = asked();
+        record(&f, review, "{}", 2, Some(CheckState::Passed));
         operator_answers(&f, review, Verdict::Approved).unwrap();
+        // Its author is told to catch it up first.
+        let told = f.hub.read(crate::review_delivery::incoming).unwrap();
+        assert!(told.is_empty(), "queued, not yet delivered");
+        let approved = f.review(review);
+        let behind = f.hub.read(|read| crate::review_checks::behind(read, &approved)).unwrap();
+        let text = crate::sync::answer_message(review, &approved.request, None, behind);
+        assert!(text.contains("work is 2 commits behind main: rebase it onto main before merging"), "{text}");
+    }
+
+    #[test]
+    fn a_review_approved_while_behind_then_rebased_merges_without_a_breach() {
+        let (f, review) = asked();
+        record(&f, review, "{}", 1, Some(CheckState::Passed));
+        operator_answers(&f, review, Verdict::Approved).unwrap();
+        commit(&f.main, "b.txt", "b\n", "Elsewhere");
+        git(&f.worktree, &["rebase", "-q", "main"]);
+        f.ask_rebased(Some("main"), true);
+        f.connector_pins();
+        let after = f.review(review).request;
+        assert!(after.answer.is_some_and(|answer| answer.verdict.merges()), "a clean rebase keeps the approval");
+        let op = Op::ReviewMerged { id: review, commit: "abc1234".into(), subject: "Merged".into() };
+        f.hub.apply(&DataActor::App, &TaskAction::new(Role::App, op)).unwrap();
+        let request = f.review(review).request;
+        assert!(!request.timeline.iter().any(|event| matches!(event.what, ReviewChange::MergedWithoutGate { .. })));
     }
 
     #[test]
@@ -1079,7 +1107,10 @@ mod gate {
         // The override is of that head: another head isn't covered.
         let mut changed = f.review(review);
         changed.request.snapshot.as_mut().unwrap().head = "other".into();
-        let read = f.hub.read(|read| crate::review_checks::reasons(read, &changed, None)).unwrap();
+        let read = f
+            .hub
+            .read(|read| crate::review_checks::reasons(read, &changed, crate::review_checks::Gate::Merge, None))
+            .unwrap();
         assert_eq!(read.len(), 1, "{read:?}");
     }
 

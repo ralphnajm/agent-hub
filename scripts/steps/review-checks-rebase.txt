@@ -1,8 +1,9 @@
-# With the repo's rebase gate on (the default), a review whose base moved on can't be approved or
-# merged: Approve is disabled and says the branch is behind, the agent's review_answer is refused
-# with the reason, and Merge anyway is offered. Once the author rebases and asks again, the
-# new head's checks run and the review is ready to merge.
-# setup: cd "$REPO" && mkdir -p .agent-hub && printf '%s\n' '{"version":1,"checks":[{"name":"unit","command":"echo unit ok"}]}' > .agent-hub/checks.json && git add -A && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Add the checks" && printf '\nMore about the demo.\n' >> README.md && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
+# A review is held to less for approving than for merging. A failed required check disables Approve,
+# which says why. A branch behind its base is approved all the same (only merging waits for the
+# rebase), and the author is told to rebase first; an open comment box doesn't stop it, and its text
+# is posted afterwards. The rebase keeps the approval, and the merge isn't recorded as one without
+# the gate.
+# setup: cd "$REPO" && mkdir -p .agent-hub && printf '%s\n' '{"version":1,"checks":[{"name":"unit","command":"test ! -f BROKEN"}]}' > .agent-hub/checks.json && git add -A && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Add the checks" && printf '\nMore about the demo.\n' >> README.md && touch BROKEN && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more" conflict-work
 click 835 444
 type review the demo
 key Return
@@ -10,7 +11,7 @@ item OK: review the demo
 sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
 sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"Says more."}' "Review CR-1 is open for the operator on AH-1"
-entity review id=r1 request.snapshot.base_branch=main request.snapshot.branch=work
+entity review id=r1 request.snapshot.base_branch=main request.snapshot.branch=conflict-work
 click Tickets
 text Search tickets
 click Display options
@@ -18,21 +19,56 @@ click List
 click AH-1 Check the demo
 text Open review
 click 700 131                 # Review row
-within 60 text Ready to merge
-sh cd "$REPO" && git checkout -q main && printf 'Elsewhere\n' > elsewhere.txt && git add elsewhere.txt && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Elsewhere on main"
-within 60 textmatch Can't merge yet.*behind main by 1 commit.*
+within 60 textmatch Can't merge yet.*check unit failed.*
 disabled Approve
+described Approve => The merge gate: check unit failed
+shot failed
+sh cd "$REPO" && rm BROKEN && git add -A && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Fix the check"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Fixed."}' "is updated"
+within 60 text Ready to merge
+sh cd "$REPO" && git checkout -q main && printf 'Elsewhere\n' > elsewhere.txt && git add elsewhere.txt && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Elsewhere on main" && git checkout -q conflict-work
+within 60 textmatch Can't merge yet.*behind main by 1 commit.*
+enabled Approve
 text Merge anyway
 shot behind
-sh python3 scripts/mcp-call.py "review the demo" review_answer '{"review":"CR-1","verdict":"approve","note":"The user said to merge it."}' > "$XDG/gate.txt" 2>&1; grep -q "failed: The merge gate refuses review CR-1: the branch is behind main by 1 commit" "$XDG/gate.txt" || { cat "$XDG/gate.txt"; false; }
-entity review id=r1 status=open
-# The author rebases and asks for the review again: a new head, so its checks run again.
-sh cd "$REPO" && git -c user.name=Demo -c user.email=demo@example.com rebase -q main work
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more."}' "is updated"
-within 60 textmatch Ready to merge
-sql SELECT count(*) FROM entities WHERE kind = 'check_run' => 1
-sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'check_run' => passed
-shot ready
-click Merge
+# A comment box, first left empty: a click elsewhere closes it, and does its own job.
+click Files
+text More about the demo.
+settled
+click 847 173
+text Comment
+shot box
+click Overview
+text Checks
+click Files
+settled
+notext Cancel
+# With text in it, it stays through the same clicks.
+click 847 173
+text Comment
+type Mention the wording.
+click Overview
+text Checks
+click Files
+text Cancel
+settled
+enabled Approve
+shot written
+click Approve
+entity review id=r1 status=closed request.answer.verdict.type=approved
+item conflict-work is 1 commit behind main: rebase it onto main before merging.
+# The text wasn't sent with the answer, and is still in its box: it's posted now.
+text Cancel
+sql SELECT count(*) FROM entities WHERE kind = 'review' AND body LIKE '%Mention the wording.%' => 0
+shot approved
+click Comment
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'review' AND body LIKE '%Mention the wording.%' => 1
+notext Cancel
+# The author (the stand-in agent leaves a branch of this name unmerged) rebases: the same changes, so the approval stays, and the merge is no breach.
+sh cd "$REPO" && git -c user.name=Demo -c user.email=demo@example.com rebase -q main conflict-work
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Rebased onto main."}' "moved to the rebased head silently"
+entity review id=r1 status=closed request.answer.verdict.type=approved
+sh cd "$REPO" && git checkout -q main && git merge -q --squash conflict-work && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Say more"
+sh python3 scripts/mcp-call.py "review the demo" review_answer "{\"review\":\"CR-1\",\"verdict\":\"merged\",\"commit\":\"$(git -C "$REPO" rev-parse HEAD)\"}"
 within 30 entity task id=t1 status=done
-entity review id=r1 status=closed
+sql SELECT count(*) FROM entities WHERE kind = 'review' AND body LIKE '%merged_without_gate%' => 0

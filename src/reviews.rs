@@ -186,10 +186,21 @@ impl Reviews {
                 Some((ticket, (task.title.clone(), task.status)))
             })
             .collect();
-        let closed: Vec<_> =
-            self.drafts.keys().filter(|id| !self.reviews.get(id).is_some_and(CodeReview::is_open)).copied().collect();
+        let closed: Vec<_> = self
+            .drafts
+            .iter()
+            .filter(|(id, draft)| {
+                let review = self.reviews.get(id);
+                // What's in the comment box of the whole review stays while it takes comments.
+                let commenting = review.is_some_and(|review| review.status != ReviewStatus::Cancelled)
+                    && **draft == Draft { overall: draft.overall.clone(), ..Draft::default() }
+                    && !draft.overall.is_empty();
+                !review.is_some_and(CodeReview::is_open) && !commenting
+            })
+            .map(|(id, _)| *id)
+            .collect();
         for id in closed {
-            let draft = self.drafts.remove(&id).unwrap_or_default();
+            let mut draft = self.drafts.remove(&id).unwrap_or_default();
             // Their files go with them; the comment box of a review that's over still takes comments.
             let commented = self.reviews.get(&id).is_some_and(|review| review.status != ReviewStatus::Cancelled);
             let store = FileStore::app();
@@ -204,6 +215,10 @@ impl Reviews {
             };
             if let Err(err) = dropped {
                 tracing::warn!("Couldn't drop the files of the draft of review {id}: {err}");
+            }
+            if commented && !draft.overall.is_empty() {
+                let overall = std::mem::take(&mut draft.overall);
+                self.drafts.insert(id, Draft { overall, ..Draft::default() });
             }
             self.keep_draft(id, cx);
         }
@@ -387,7 +402,12 @@ impl Reviews {
     }
 
     pub fn submitted(&mut self, id: ReviewId, cx: &mut Context<Self>) {
-        self.drafts.remove(&id);
+        // The comment box of the whole review isn't part of an answer: its text stays.
+        let overall = self.drafts.remove(&id).map_or_else(String::new, |draft| draft.overall);
+        if !overall.is_empty() {
+            self.drafts.insert(id, Draft { overall, ..Draft::default() });
+            self.keep_draft(id, cx);
+        }
         cx.notify();
     }
 

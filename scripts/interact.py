@@ -19,6 +19,8 @@ in the window, from its top left, in pixels:
     textmatch regex           wait for an accessibility name matching the entire regex
     enabled name              wait for an enabled accessible button with this name
     disabled name             wait for a disabled accessible button with this name
+    described name => text    wait for a visible button with this name whose accessible
+                              description (its tooltip) holds the text
     move 120 40
     click 120 40              left button; `rclick` right, `dclick` double
     click Release check       ... in the middle of the one visible accessible node with that
@@ -639,6 +641,24 @@ def run(steps, window, out, name):
                     if button_enabled is not None:
                         return f"no {verb} button named {label!r}"
                     return f"{label!r} is {'still visible' if found else 'not visible'}"
+                if error := eventually(check, timeout):
+                    raise AssertionError(error)
+            elif verb == "described":
+                from gi.repository import GLib
+
+                label, wanted = (part.strip() for part in rest.split("=>", 1))
+
+                def check():
+                    try:
+                        nodes = accessible_nodes()
+                        if nodes is None:
+                            return "the app's accessibility tree isn't available"
+                        said = [node.description for node in nodes if node.name == label]
+                    except GLib.Error as err:
+                        return str(err)
+                    if any(wanted in (description or "") for description in said):
+                        return None
+                    return f"no button named {label!r} is described with {wanted!r}: {said}"
                 if error := eventually(check, timeout):
                     raise AssertionError(error)
             elif verb == "move":

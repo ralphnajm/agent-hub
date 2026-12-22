@@ -24,9 +24,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, DispatchPhase, ElementId, Entity, EventEmitter, FocusHandle,
+    AnyElement, App, AppContext as _, Context, DispatchPhase, ElementId, Entity, EntityId, EventEmitter, FocusHandle,
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render, ScrollEvent, ScrollHandle, SharedString,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollEvent, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, WeakEntity, Window, canvas, div,
     prelude::FluentBuilder as _, px,
 };
@@ -78,6 +78,7 @@ use ar_tasks::model::{
     ReviewSnapshot, Verdict,
 };
 use ar_tasks::review::ReviewChecks;
+use ar_tasks::review_checks::Gate;
 use ar_tasks::review_edit::CommentRef;
 use ar_tasks::review_git::{ReviewGit, ReviewGitAction, ThreadPlace};
 use ar_tasks::{CodeReview, Party, RemoteId, ReviewId, ReviewOn, TaskId, ThreadRef};
@@ -314,6 +315,35 @@ struct Composer {
     input: Entity<TextareaState>,
     /// The index of the written comment it changes.
     editing: Option<usize>,
+    /// What it said as it opened: it holds nothing unsent while it still does.
+    was: String,
+}
+
+/// A press of the left button, to close the boxes it was outside of once it's a click.
+struct Press {
+    at: Point<Pixels>,
+    /// The boxes open as it began that it isn't in, by their inputs.
+    outside: Vec<EntityId>,
+}
+
+/// How far the pointer may move and still click rather than drag.
+const CLICK_SLOP: Pixels = px(4.);
+
+/// Whether a box that opened saying `was` now says something else worth keeping.
+fn unsent(input: &Entity<TextareaState>, was: &str, cx: &App) -> bool {
+    input.read(cx).value().trim() != was.trim()
+}
+
+/// Marks `element` as part of the box of `input`: a press in it isn't outside.
+fn in_box<E: gpui::InteractiveElement>(element: E, input: &Entity<TextareaState>, view: WeakEntity<ReviewScreen>) -> E {
+    let id = input.entity_id();
+    element.capture_any_mouse_down(move |_, _, cx| {
+        let _ = view.update(cx, |this, _| {
+            if let Some(press) = &mut this.press {
+                press.outside.retain(|outside| *outside != id);
+            }
+        });
+    })
 }
 
 /// What the work changed, as the git connector read it last, with its diff
@@ -641,6 +671,10 @@ pub struct ReviewScreen {
     /// The explicitly selected file or the file at the top of the diff.
     selected: Option<String>,
     composer: Option<Composer>,
+    /// The press being made, while the button is down.
+    press: Option<Press>,
+    /// What the summary or comment being rewritten said as its box opened.
+    editing_was: String,
     /// The one commit Files shows, opened from the Overview; none for all the work.
     commit: Option<ReviewCommit>,
     /// The commits whose authors were asked for, to show their faces.
@@ -771,6 +805,8 @@ impl ReviewScreen {
             filter,
             selected: None,
             composer: None,
+            press: None,
+            editing_was: String::new(),
             commit: None,
             authors_of: Vec::new(),
             expanded: HashSet::new(),
@@ -1076,6 +1112,9 @@ impl ReviewScreen {
 
     /// Turns the title into a field, in place.
     fn edit_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keeps_editing(window, cx) {
+            return;
+        }
         let Some(title) = self.reviews.read(cx).get(self.id).map(|review| review.title.clone()) else { return };
         let input = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder("Title");
@@ -1097,6 +1136,9 @@ impl ReviewScreen {
 
     /// Turns the summary into a field, in place.
     fn edit_summary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keeps_editing(window, cx) {
+            return;
+        }
         let Some(summary) = self.reviews.read(cx).request(self.id).map(|request| request.summary.clone()) else {
             return;
         };
@@ -1115,12 +1157,16 @@ impl ReviewScreen {
             }
         })
         .detach();
+        self.editing_was = input.read(cx).value().to_string();
         self.editing = Some(Editing::Summary(input));
         cx.notify();
     }
 
     /// Turns the posted comment `comment`, which says `text`, into a field, in place.
     fn edit_comment(&mut self, comment: CommentRef, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keeps_editing(window, cx) {
+            return;
+        }
         let input = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(2, 12).placeholder("Edit comment");
             input.set_value(written_content(text, self.reviews.read(cx).get(self.id), cx), window, cx);
@@ -1136,8 +1182,75 @@ impl ReviewScreen {
             }
         })
         .detach();
+        self.editing_was = input.read(cx).value().to_string();
         self.editing = Some(Editing::Comment(comment, input));
         cx.notify();
+    }
+
+    /// Whether another rewrite holds unsent changes, which it then goes back to.
+    fn keeps_editing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(Editing::Summary(input) | Editing::Comment(_, input)) = &self.editing else { return false };
+        let kept = unsent(input, &self.editing_was, cx);
+        if kept {
+            input.update(cx, |input, cx| input.focus(window, cx));
+        }
+        kept
+    }
+
+    /// The inputs of the boxes open now.
+    fn open_boxes(&self) -> Vec<EntityId> {
+        let composer = self.composer.as_ref().map(|composer| &composer.input);
+        let reply = self.reply.as_ref().map(|(_, input)| input);
+        let editing = match &self.editing {
+            Some(Editing::Summary(input) | Editing::Comment(_, input)) => Some(input),
+            _ => None,
+        };
+        composer.into_iter().chain(reply).chain(editing).map(Entity::entity_id).collect()
+    }
+
+    /// Closes those of the boxes `ids` that hold nothing unsent.
+    fn close_unused(&mut self, ids: &[EntityId], window: &mut Window, cx: &mut Context<Self>) {
+        let used = |input: &Entity<TextareaState>, was: &str, cx: &App| {
+            !ids.contains(&input.entity_id()) || unsent(input, was, cx)
+        };
+        let mut closed = Vec::new();
+        if let Some(composer) = self.composer.take_if(|composer| !used(&composer.input, &composer.was, cx)) {
+            self.diff.update(cx, |diff, cx| diff.set_selected_lines(None, cx));
+            closed.push(composer.input);
+        }
+        if let Some((_, input)) = self.reply.take_if(|(_, input)| !used(input, "", cx)) {
+            closed.push(input);
+        }
+        let was = &self.editing_was;
+        if let Some(Editing::Summary(input) | Editing::Comment(_, input)) =
+            self.editing.take_if(|editing| match editing {
+                Editing::Summary(input) | Editing::Comment(_, input) => !used(input, was, cx),
+                Editing::Title(_) => false,
+            })
+        {
+            closed.push(input);
+        }
+        // Keys keep working when the box that had the focus goes.
+        if closed.iter().any(|input| input.focus_handle(cx).contains_focused(window, cx)) {
+            self.focus.focus(window, cx);
+        }
+        if !closed.is_empty() {
+            cx.notify();
+        }
+    }
+
+    /// As the review is answered, before what was written on it is forgotten:
+    /// empty boxes close, and whether any holds text that wasn't sent with the
+    /// answer, for the screen to stay.
+    pub(super) fn keep_unsent(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let boxes = self.open_boxes();
+        self.close_unused(&boxes, window, cx);
+        // The pending comment being changed went as it was: the change is a comment of its own.
+        if let Some(composer) = self.composer.as_mut().filter(|composer| composer.editing.is_some()) {
+            composer.editing = None;
+            composer.was = String::new();
+        }
+        !self.open_boxes().is_empty() || !self.overall.read(cx).value().trim().is_empty()
     }
 
     /// Sends what's being rewritten, unless it didn't change or is empty.
@@ -1287,6 +1400,12 @@ impl ReviewScreen {
             self.diff.update(cx, |diff, cx| diff.set_selected_lines(None, cx));
             return;
         }
+        // One comment box at a time: one with unsent text is finished or thrown away first.
+        if let Some(composer) = self.composer.as_ref().filter(|composer| unsent(&composer.input, &composer.was, cx)) {
+            composer.input.update(cx, |input, cx| input.focus(window, cx));
+            self.diff.update(cx, |diff, cx| diff.set_selected_lines(None, cx));
+            return;
+        }
         let text = editing
             .and_then(|index| self.reviews.read(cx).written(self.id).get(index))
             .map_or_default(|comment| comment.text.clone());
@@ -1300,7 +1419,8 @@ impl ReviewScreen {
         self.drop_composer(cx);
         let diff = self.file_diff(&target.path);
         let target = target.in_order(diff);
-        self.composer = Some(Composer { target, input, editing });
+        let was = input.read(cx).value().to_string();
+        self.composer = Some(Composer { target, input, editing, was });
         // Its lines show tinted instead (see `render_files`).
         self.diff.update(cx, |diff, cx| diff.set_selected_lines(None, cx));
         cx.notify();
@@ -1314,11 +1434,15 @@ impl ReviewScreen {
         let code = self.code_of(&composer.target);
         let was = composer.editing.and_then(|index| self.reviews.read(cx).written(id).get(index));
         let was = was.map(|comment| comment.text.clone());
+        let open = self.open(cx);
         self.reviews.update(cx, |reviews, cx| {
             if let Some(index) = composer.editing {
                 reviews.edit_comment(id, index, &text, cx);
-            } else {
+            } else if open {
                 reviews.add_comment(id, composer.target.comment(text, code), cx);
+            } else {
+                // Over, nothing is left to send it with: it's posted on its own.
+                Reviews::post_single(id, composer.target.comment(text, code), cx);
             }
         });
         if let Some(was) = was {
@@ -1364,8 +1488,11 @@ impl ReviewScreen {
         let id = self.id;
         let was = self.reviews.read(cx).written(id).get(index).map(|comment| comment.text.clone());
         self.reviews.update(cx, |reviews, cx| reviews.remove_comment(id, index, cx));
-        if self.composer.as_ref().is_some_and(|composer| composer.editing.is_some()) {
-            self.drop_composer(cx);
+        match self.composer.as_mut().and_then(|composer| composer.editing.as_mut()) {
+            Some(editing) if *editing == index => self.drop_composer(cx),
+            // The ones after it move up.
+            Some(editing) if *editing > index => *editing -= 1,
+            _ => {}
         }
         if let Some(was) = was {
             self.drop_files(&was, cx);
@@ -1413,7 +1540,10 @@ impl ReviewScreen {
 
     /// Shows what `commit` changed on its own in Files.
     fn open_commit(&mut self, commit: ReviewCommit, cx: &mut Context<Self>) {
-        self.drop_composer(cx);
+        // A box with unsent text waits for all the changes to show again.
+        if self.composer.as_ref().is_some_and(|composer| !unsent(&composer.input, &composer.was, cx)) {
+            self.drop_composer(cx);
+        }
         self.commit = Some(commit);
         self.tab = ScreenTab::Files;
         self.loaded = None;
@@ -1473,6 +1603,10 @@ impl ReviewScreen {
             return;
         }
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 12).placeholder("Reply"));
+        if let Some((_, replying)) = self.reply.as_ref().filter(|(_, replying)| unsent(replying, "", cx)) {
+            replying.update(cx, |input, cx| input.focus(window, cx));
+            return;
+        }
         input.update(cx, |input, cx| input.focus(window, cx));
         self.drop_reply(cx);
         self.reply = Some((thread, input));
@@ -1518,8 +1652,6 @@ impl ReviewScreen {
     /// Sends what was written with `verdict`. Plain comments keep the screen open.
     fn answer(&self, verdict: Verdict, cx: &mut Context<Self>) {
         if !self.open(cx)
-            || self.composer.is_some()
-            || self.reply.is_some()
             || (verdict == Verdict::Merge && self.conflicts().is_some())
             || (verdict.merges() && self.pinning(cx).is_some())
         {
@@ -1531,7 +1663,7 @@ impl ReviewScreen {
 
     /// Merges though the merge gate stops it: the operator's call, recorded on the timeline.
     fn answer_anyway(&self, cx: &mut Context<Self>) {
-        if !self.open(cx) || self.composer.is_some() || self.reply.is_some() || self.conflicts().is_some() {
+        if !self.open(cx) || self.conflicts().is_some() {
             return;
         }
         let id = self.id;
@@ -1558,11 +1690,20 @@ impl ReviewScreen {
     }
 
     fn press_answer(&mut self, _: &crate::ui::AnswerReview, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.is_some() {
+        // In a box it sends that box; anywhere else, open boxes or not, it answers.
+        let focused = |input: &Entity<TextareaState>| input.focus_handle(cx).contains_focused(window, cx);
+        let editing = match &self.editing {
+            Some(Editing::Title(input)) => input.focus_handle(cx).contains_focused(window, cx),
+            Some(Editing::Summary(input) | Editing::Comment(_, input)) => focused(input),
+            None => false,
+        };
+        let composing = self.composer.as_ref().is_some_and(|composer| focused(&composer.input));
+        let replying = self.reply.as_ref().is_some_and(|(_, input)| focused(input));
+        if editing {
             self.save_editing(window, cx);
-        } else if self.composer.is_some() {
+        } else if composing {
             self.keep_comment(window, cx);
-        } else if self.reply.is_some() {
+        } else if replying {
             self.send_reply(window, cx);
         } else if self.tab == ScreenTab::Overview && self.overall.read(cx).focus_handle(cx).is_focused(window) {
             self.keep_overall(window, cx);
@@ -1824,12 +1965,20 @@ impl ReviewScreen {
         let pending = reviews.pending(self.id);
         let merges = reviews.request(self.id).is_some_and(|request| request.merges().is_some())
             && self.loaded.as_ref().and_then(|loaded| loaded.as_ref().ok()).is_some_and(|loaded| loaded.commits > 0);
-        let busy = self.composer.is_some() || self.reply.is_some();
         let pinning = self.pinning(cx).map(SharedString::from);
         let merge_blocked = pinning.clone().or_else(|| self.conflicts().map(|(reason, _)| SharedString::from(reason)));
         // What the repo's checks, the fetch and the rebase still ask for before it merges.
-        let gate = self.gate_reasons(cx);
+        let gate = self.gate_reasons(Gate::Merge, cx);
         let gate_tip = SharedString::from(format!("The merge gate: {}", gate.join("; ")));
+        // Approving leaves the base's freshness to the merge; with comments pending, nothing is approved.
+        let unapprovable = (pending == 0)
+            .then(|| {
+                pinning.clone().or_else(|| {
+                    let reasons = self.gate_reasons(Gate::Approve, cx);
+                    (!reasons.is_empty()).then(|| SharedString::from(format!("The merge gate: {}", reasons.join("; "))))
+                })
+            })
+            .flatten();
         let task = reviews.get(self.id).cloned();
         let github = task.as_ref().is_some_and(CodeReview::on_github);
         // GitHub's own required checks, which Merge waits on (approving doesn't).
@@ -1883,8 +2032,12 @@ impl ReviewScreen {
                         .outline()
                         .small()
                         .min_w(px(MERGE_WIDTH))
-                        .disabled(busy || merging || closing || !github_gate.is_empty())
-                        .tooltip(if github_gate.is_empty() {
+                        .disabled(merging || closing || !github_gate.is_empty())
+                        .tooltip(if merging {
+                            SharedString::from("Merging on GitHub…")
+                        } else if closing {
+                            SharedString::from("Closing on GitHub…")
+                        } else if github_gate.is_empty() {
                             SharedString::from("Squash and merge on GitHub, where the repo allows it")
                         } else {
                             SharedString::from(format!("Can't merge yet: {}", github_gate.join("; ")))
@@ -1907,7 +2060,7 @@ impl ReviewScreen {
                                 .label("Merge")
                                 .outline()
                                 .small()
-                                .disabled(busy || merge_blocked.is_some())
+                                .disabled(merge_blocked.is_some())
                                 .tooltip(merge_blocked.unwrap_or_else(|| "Merge without review".into()))
                                 .on_click(cx.listener(|this, _, _, cx| this.answer(Verdict::Merge, cx))),
                         );
@@ -1919,7 +2072,6 @@ impl ReviewScreen {
                             .label("Merge anyway")
                             .outline()
                             .small()
-                            .disabled(busy)
                             .tooltip(gate_tip.clone())
                             .on_click(cx.listener(|this, _, _, cx| this.answer_anyway(cx))),
                     )
@@ -1932,12 +2084,8 @@ impl ReviewScreen {
                         .small()
                         // The longer label's width, so the bar doesn't shift as it changes.
                         .min_w(px(ANSWER_WIDTH))
-                        .disabled(busy || (pending == 0 && (pinning.is_some() || !gate.is_empty())))
-                        .tooltip(if pending == 0 && !gate.is_empty() {
-                            gate_tip.clone()
-                        } else {
-                            pinning.clone().filter(|_| pending == 0).unwrap_or_else(|| "Ctrl+Enter".into())
-                        })
+                        .disabled(unapprovable.is_some())
+                        .tooltip(unapprovable.unwrap_or_else(|| "Ctrl+Enter".into()))
                         .on_click(cx.listener(|this, _, _, cx| this.answer_round(cx))),
                 )
             })
@@ -2232,7 +2380,10 @@ impl ReviewScreen {
         ThreadCard {
             place,
             reviewing: !hosted && reviews.reviewing(self.id),
-            expanded: !pending.is_empty() || !thread.is_settled() || self.expanded.contains(&thread.id),
+            expanded: !pending.is_empty()
+                || !thread.is_settled()
+                || self.expanded.contains(&thread.id)
+                || self.replying(thread.id),
             pending,
             authors: thread.comments.iter().map(|comment| self.name(&comment.by)).collect(),
             marks,
@@ -2250,6 +2401,26 @@ impl ReviewScreen {
             shown: self.shown(cx),
             thread,
         }
+    }
+
+    fn replying(&self, thread: u64) -> bool {
+        self.reply.as_ref().is_some_and(|(replying, _)| *replying == thread)
+    }
+
+    /// The comment box above the diff, when an update took its file out of it.
+    fn render_stranded(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let composer = self.composer.as_ref().filter(|_| self.commit.is_none())?;
+        let loaded = self.loaded.as_ref()?.as_ref().ok()?;
+        if composer.target.path.is_empty() || loaded.files.iter().any(|file| file.path == composer.target.path) {
+            return None;
+        }
+        let view = cx.entity().downgrade();
+        let note = Note::Composer {
+            label: format!("{} · {}", composer.target.path, composer.target.label()),
+            input: composer.input.clone(),
+            editing: composer.editing.is_some(),
+        };
+        Some(div().flex_none().py_2().child(render_note(&note, &view, cx)).into_any_element())
     }
 
     /// What its texts, posted or not, embed.
@@ -2290,6 +2461,7 @@ impl ReviewScreen {
             // A resolved one whose lines the diff doesn't show anymore is done with here:
             // it stays in the Overview, not on its file.
             if thread.resolved
+                && !self.replying(thread.id)
                 && thread.lines().is_some()
                 && !target.position().is_some_and(|position| diff.has_line(&position))
             {
@@ -2671,29 +2843,31 @@ impl ReviewScreen {
             body = body.child(
                 keep.anchor(
                     "summary",
-                    section("Summary", cx).child(text_box(TextBox::Summary, input, view.clone())).child(
-                        h_flex()
-                            .gap_2()
-                            .justify_end()
-                            .child(attach(TextBox::Summary, view.clone()))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text(Text::Xs, cx)
-                                    .text_color(theme.muted_foreground)
-                                    .child("Ctrl+Enter to save, Esc to cancel"),
-                            )
-                            .child(Button::new("summary-cancel").label("Cancel").ghost().small().on_click(
-                                move |_, window, cx| {
-                                    let _ = cancel.update(cx, |this, cx| this.cancel_editing(window, cx));
-                                },
-                            ))
-                            .child(Button::new("summary-save").label("Save").outline().small().on_click(
-                                move |_, window, cx| {
-                                    let _ = save.update(cx, |this, cx| this.save_editing(window, cx));
-                                },
-                            )),
-                    ),
+                    in_box(section("Summary", cx), input, view.clone())
+                        .child(text_box(TextBox::Summary, input, view.clone()))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .justify_end()
+                                .child(attach(TextBox::Summary, view.clone()))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text(Text::Xs, cx)
+                                        .text_color(theme.muted_foreground)
+                                        .child("Ctrl+Enter to save, Esc to cancel"),
+                                )
+                                .child(Button::new("summary-cancel").label("Cancel").ghost().small().on_click(
+                                    move |_, window, cx| {
+                                        let _ = cancel.update(cx, |this, cx| this.cancel_editing(window, cx));
+                                    },
+                                ))
+                                .child(Button::new("summary-save").label("Save").outline().small().on_click(
+                                    move |_, window, cx| {
+                                        let _ = save.update(cx, |this, cx| this.save_editing(window, cx));
+                                    },
+                                )),
+                        ),
                 ),
             );
         } else if !request.summary.trim().is_empty() {
@@ -3063,7 +3237,7 @@ impl ReviewScreen {
             let view = cx.entity().downgrade();
             return render_note(&Note::Thread(self.thread_card(thread, thread.place(), cx)), &view, cx);
         }
-        if self.overview_open.contains(&thread.id) {
+        if self.overview_open.contains(&thread.id) || self.replying(thread.id) {
             let view = cx.entity().downgrade();
             let mut card = self.thread_card(thread, thread.place(), cx);
             card.inline = true;
@@ -3388,6 +3562,7 @@ impl Render for ReviewScreen {
             ScreenTab::Files => v_flex()
                 .size_full()
                 .children(self.render_commit_bar(cx))
+                .children(self.render_stranded(cx))
                 .child(
                     h_flex()
                         .flex_1()
@@ -3408,6 +3583,27 @@ impl Render for ReviewScreen {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::press_answer))
             .on_key_down(cx.listener(Self::on_key))
+            // A click outside an open box closes it, once the click has done its own job, so
+            // nothing moves from under the pointer. Drags (scrolling, selecting) aren't clicks,
+            // and what's over the screen (a dialog, the lightbox) keeps its presses.
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+                if event.button == MouseButton::Left {
+                    this.press = Some(Press { at: event.position, outside: this.open_boxes() });
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                if event.button != MouseButton::Left {
+                    return;
+                }
+                let still = |at: Point<Pixels>| {
+                    let moved = event.position - at;
+                    moved.x.abs() <= CLICK_SLOP && moved.y.abs() <= CLICK_SLOP
+                };
+                let Some(press) = this.press.take().filter(|press| still(press.at)) else {
+                    return;
+                };
+                cx.defer_in(window, move |this, window, cx| this.close_unused(&press.outside, window, cx));
+            }))
             .bg(theme.background)
             .text(Text::Sm, cx)
             .when(self.pane, |this| this.child(self.render_pane_header(cx)))
@@ -3891,12 +4087,13 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
                 .child(review_text(key, text, &card.shown, view, cx)),
         );
     }
-    if !card.open {
+    // Over, it takes no answer, but a box kept through the answer still posts.
+    if !card.open && card.reply.is_none() {
         return body.into_any_element();
     }
     let (reply, cancel, send, resolve) = (view.clone(), view.clone(), view.clone(), view.clone());
     // A resolved thread opens again only with a reply, so it offers no button for that.
-    let resolve = (!thread.resolved).then(|| {
+    let resolve = (card.open && !thread.resolved).then(|| {
         Button::new(("thread-resolve", id)).label("Resolve").ghost().small().on_click(move |_, window, cx| {
             let _ = resolve.update(cx, |this, cx| this.resolve(id, window, cx));
         })
@@ -3977,7 +4174,7 @@ fn comment_tools(key: &str, comment: CommentRef, text: &str, view: &WeakEntity<R
 /// The field a posted comment is rewritten in, with Cancel and Save.
 fn comment_editor(key: &str, input: &Entity<TextareaState>, view: &WeakEntity<ReviewScreen>, cx: &App) -> gpui::Div {
     let (cancel, save) = (view.clone(), view.clone());
-    v_flex().gap_2().child(text_box(TextBox::Comment, input, view.clone())).child(
+    in_box(v_flex(), input, view.clone()).gap_2().child(text_box(TextBox::Comment, input, view.clone())).child(
         h_flex()
             .gap_2()
             .justify_end()
@@ -4032,7 +4229,8 @@ fn render_note(note: &Note, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyEle
         Note::Thread(thread) => render_thread(thread, view, cx),
         Note::Composer { label, input, editing } => {
             let (cancel, keep) = (view.clone(), view.clone());
-            card.border_color(theme.primary.opacity(0.6))
+            in_box(card, input, view.clone())
+                .border_color(theme.primary.opacity(0.6))
                 .child(
                     div()
                         .id("comment-place")

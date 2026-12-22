@@ -503,6 +503,10 @@ impl WorkspaceView {
                     use ar_tasks::model::Verdict;
                     use gpui_component::{WindowExt as _, notification::Notification};
                     self.keep_answer_files(*id, answer);
+                    // A box with unsent text keeps the screen, and its text, to post or discard.
+                    let screen = self.review_screen.clone().filter(|screen| screen.read(cx).id == *id);
+                    let unsent =
+                        screen.as_ref().is_some_and(|screen| screen.update(cx, |s, cx| s.keep_unsent(window, cx)));
                     self.reviews.update(cx, |reviews, cx| reviews.submitted(*id, cx));
                     self.applied_task(&applied, cx);
                     let done = match &answer.verdict {
@@ -519,8 +523,7 @@ impl WorkspaceView {
                         window.push_notification(Notification::success(done), cx);
                     }
                     // A plain comment (not offered in the UI) keeps the screen open.
-                    let showing = self.review_screen.as_ref().is_some_and(|screen| screen.read(cx).id == *id);
-                    if showing && answer.verdict != Verdict::Commented {
+                    if screen.is_some() && !unsent && answer.verdict != Verdict::Commented {
                         self.close_review(window, cx);
                     }
                 }

@@ -88,9 +88,9 @@ function claudeFolder() {
   return {
     path: dir.path,
     env,
-    /** The requests Claude Code was asked for. */
+    /** The requests Claude Code was asked for, without one still being written. */
     requests: (): { pid: number; pgid: number; model: string; env: Record<string, string> }[] =>
-      existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [],
+      existsSync(log) ? readFileSync(log, "utf8").split("\n").slice(0, -1).map((line) => JSON.parse(line)) : [],
     /** What pi-claude-code left behind: its folder holds the system prompt. */
     left: () => readdirSync(tmp).filter((name) => name.startsWith("pi-claude-code-")),
     [Symbol.dispose]: () => dir[Symbol.dispose](),

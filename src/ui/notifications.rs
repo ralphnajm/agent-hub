@@ -1,6 +1,7 @@
 //! Unseen thread activity and desktop notifications. Requests and task
 //! updates notify the operator when they need to hear about them. Ordinary
-//! turns mark the thread unread for its participants.
+//! turns mark the thread unread for the operator, whose it is. A bot's threads
+//! do neither: what they ask and say is the bot's to hear.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -133,7 +134,7 @@ impl WorkspaceView {
                     if !unread_for_user(self.thread_participants(repo, id, cx), true) {
                         continue;
                     }
-                    if self.bot_of_thread(id).is_some() || self.bot_starting(repo, id).is_some() {
+                    if self.bot_of_thread(id).is_some() {
                         bots += 1;
                     } else if self.workspace.has_chats(repo) {
                         chats += 1;
@@ -159,7 +160,7 @@ impl WorkspaceView {
             return None;
         }
         let bot = self.open_bot_id.as_ref().and_then(|id| self.bots.iter().find(|bot| &bot.id == id))?;
-        self.chats.get(self.open_worker.as_ref().map_or(&bot.thread, |thread| &thread.id))
+        self.chats.get(&bot.thread)
     }
 
     fn visible_thread<'a>(&'a self, cx: &'a App) -> Option<&'a ThreadRunner> {
@@ -416,7 +417,7 @@ impl WorkspaceView {
             if opened {
                 let _ = window.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |this, cx| match opens {
-                        Opens::Thread(thread) => this.open_notification(thread, window, cx),
+                        Opens::Thread(thread) => this.open_notification(&thread, window, cx),
                         Opens::Task(id) => {
                             // A ticket with a review requested opens on the review.
                             match this.open_review_of(id) {
@@ -438,37 +439,11 @@ impl WorkspaceView {
         .detach();
     }
 
-    fn open_notification(&mut self, thread: ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_notification(&mut self, thread: &ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
         if self.open_linked_thread(thread, window, cx) {
             cx.activate(true);
             window.activate_window();
         }
-    }
-
-    pub(crate) fn open_linked_thread(
-        &mut self,
-        thread: ThreadRef,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.rail() == Rail::Conversations
-            && self.bot_side()
-            && let Some(bot) = self.bot_starting(&thread.repo, &thread.id)
-        {
-            let id = bot.id.clone();
-            self.open_bot_worker(&id, thread, window, cx);
-        } else if let Some(bot) = self.bot_of_thread(&thread.id) {
-            let id = bot.id.clone();
-            self.open_bot(&id, window, cx);
-        } else if self.workspace.has_chats(&thread.repo) {
-            self.open_thread(&thread.repo, &thread.id, window, cx);
-        } else if let Some(bot) = self.bot_starting(&thread.repo, &thread.id) {
-            let id = bot.id.clone();
-            self.open_bot_worker(&id, thread, window, cx);
-        } else {
-            return false;
-        }
-        true
     }
 }
 

@@ -82,6 +82,8 @@ pub struct ThreadFacts {
     pub title: String,
     /// Its branch, or else its workspace folder's name.
     pub place: Option<String>,
+    /// Whether it's a bot's, which the operator doesn't pick by its title.
+    pub bots: bool,
 }
 
 /// What filtering a task needs beyond the task: the other tasks, what
@@ -347,7 +349,8 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
         .map(|place| Choice::new(place.clone(), place, icon(IconName::GitBranch, Tone::Muted)))
         .collect();
 
-    let mut threads: Vec<(&ThreadRef, &ThreadFacts)> = facts.threads.iter().collect();
+    let mut threads: Vec<(&ThreadRef, &ThreadFacts)> =
+        facts.threads.iter().filter(|(_, thread)| !thread.bots).collect();
     threads.sort_by(|a, b| a.1.title.cmp(&b.1.title).then(a.0.cmp(b.0)));
     let thread = [
         Choice::new("any", "Has a thread", icon(IconName::MessageSquare, Tone::Muted)),
@@ -615,6 +618,27 @@ mod tests {
     }
 
     #[test]
+    fn a_bots_thread_counts_as_one_but_isnt_offered_by_its_title() {
+        let mut tasks = tasks();
+        let [mine, bots] = ["mine", "worker"].map(|id| ThreadRef { repo: "/work/demo".into(), id: id.into() });
+        for (id, thread) in [(1, &mine), (2, &bots)] {
+            let attach = Op::Attach { id: TaskId(id), thread: thread.clone(), executing: false };
+            tasks.apply(&Role::Operator, attach, 150).unwrap();
+        }
+        let threads = HashMap::from([
+            (mine.clone(), ThreadFacts { title: "Mine".into(), ..ThreadFacts::default() }),
+            (bots, ThreadFacts { title: "Work".into(), bots: true, ..ThreadFacts::default() }),
+        ]);
+        let facts = Facts::new(&tasks, HashSet::new(), threads);
+        assert_eq!(found(&tasks, &facts, &set(&[("thread", "any")])), [1, 2]);
+        let known = Known { bots: vec![], agents: vec![], repos: &[], named_projects: &[] };
+        let items: Vec<_> = tasks.all().map(|task| facts.item(task)).collect();
+        let offered = &choices(&known, &facts, &items)["thread"];
+        let values: Vec<&str> = offered.iter().map(|choice| choice.value.as_str()).collect();
+        assert_eq!(values, ["any", "none", &thread_key(&mine)]);
+    }
+
+    #[test]
     fn linked_threads_give_branches() {
         let mut tasks = tasks();
         let thread = ThreadRef { repo: "/work/demo".into(), id: "t-1".into() };
@@ -623,7 +647,7 @@ mod tests {
             .unwrap();
         let threads = HashMap::from([(
             thread.clone(),
-            ThreadFacts { title: "Export".into(), place: Some("feature/export".into()) },
+            ThreadFacts { title: "Export".into(), place: Some("feature/export".into()), bots: false },
         )]);
         let facts = Facts::new(&tasks, HashSet::new(), threads);
         assert_eq!(found(&tasks, &facts, &set(&[("branch", "feature/export")])), [1]);

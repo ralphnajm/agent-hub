@@ -34,7 +34,8 @@ textmatch Work: Paused.* · Claude Code hit its 5-hour limit \(resets .*\)\.
 enabled Resume work
 shot offer
 notext Continue with Codex
-click Open thread Task AH-1: Port the parser
+click Ticket options
+click View worker thread
 # The bot's to move while the ticket is its own; assigned to the operator, theirs.
 text Works for Watcher
 notext Message Claude Code

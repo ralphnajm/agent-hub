@@ -1,5 +1,5 @@
 # Conversations lists the user's own chats. Starting a worker leaves that list
-# alone. Its task thread can still be opened from the task, and under its bot.
+# alone. Its task thread opens to read from its ticket's menu, and nowhere else.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 text Start a chat
@@ -31,7 +31,10 @@ click All tickets            # the bot's ticket
 click AH-1 Tidy the readme
 text Leave a comment…
 shot task-page
-click Open thread Task AH-1: Tidy the readme
+# A bot's thread has no row there: the ticket's menu opens it.
+notext Open thread Task AH-1: Tidy the readme
+click Ticket options
+click View worker thread
 # It opens over the ticket, to read, and isn't one of the chats.
 text Works for Watcher
 sql SELECT count(*) FROM entities AS ui JOIN entities AS worker ON worker.id = json_extract(ui.body, '$.value[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'chat' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task AH-1: Tidy the readme' => 0
@@ -46,9 +49,4 @@ notext Continue with…
 notext Delete
 key Escape
 move 835 444
-unchanged 52 111 262 650
-# The bot's row opens onto its task threads, the worker among them.
-click Show task threads
-click Task AH-1: Tidy the readme
-sql SELECT count(*) FROM entities AS ui JOIN entities AS worker ON worker.id = json_extract(ui.body, '$.value.bot_worker[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'sidebar' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task AH-1: Tidy the readme' => 1
-shot opened-from-bot
+restored 52 111 262 650

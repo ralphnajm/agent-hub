@@ -40,7 +40,8 @@ impl ChatView {
             self.restore_draft(window, cx);
             self.refocus_input = self.body_focus.contains_focused(window, cx);
         }
-        // Its messages and calls gain or lose their buttons.
+        // Its messages and calls gain or lose their buttons, and its errors their hints.
+        self.refresh_find(false, cx);
         self.scroller.update(cx, |scroller, cx| {
             let count = scroller.item_count();
             scroller.remeasure_items(0..count, cx);

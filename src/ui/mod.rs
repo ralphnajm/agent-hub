@@ -75,6 +75,7 @@ mod tasks;
 mod terminal;
 mod theme;
 mod thread_links;
+mod thread_route;
 mod tickets_sidebar;
 mod tickets_view;
 mod title_bar;

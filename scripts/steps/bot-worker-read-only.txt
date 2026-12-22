@@ -36,8 +36,10 @@ text Leave a comment…
 notext Works for Hubie
 entity thread "title=Task AH-1: Pick a colour" state=running
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Pick a colour') AND body LIKE '%"asking":%' => 1
-# From its row too, with Back in the title bar. Search works, and Escape closes that first.
-click Open thread Task AH-1: Pick a colour
+# Its page has no row for the thread. Back is in the title bar too. Search works, and Escape closes that first.
+notext Open thread Task AH-1: Pick a colour
+click Ticket options
+click View worker thread
 text Works for Hubie
 key ctrl+f
 text Find in thread
@@ -49,7 +51,8 @@ text Works for Hubie
 click Back
 text Leave a comment…
 # Going elsewhere leaves it: the ticket is there on the way back.
-click Open thread Task AH-1: Pick a colour
+click Ticket options
+click View worker thread
 text Works for Hubie
 click Open Hubie
 text Message Claude Code
@@ -58,7 +61,8 @@ click Tickets
 text Leave a comment…
 notext Works for Hubie
 # Reassigned while it's open, it's the operator's: the question is theirs to answer.
-click Open thread Task AH-1: Pick a colour
+click Ticket options
+click View worker thread
 text Works for Hubie
 sh python3 scripts/mcp-call.py "hello hubie" task_assign '{"id": "t1", "assignee": "operator"}'
 text Your own answer
@@ -108,7 +112,8 @@ text Delete bot?
 key Tab Return
 sql SELECT count(*) FROM entities WHERE kind = 'bot' AND json_extract(body, '$.deleted') IS NOT NULL => 1
 click Tickets
-click Open thread Task AH-1: Pick a colour
+click Ticket options
+click View worker thread
 text Works for Hubie
 notext Open Hubie
 notext Reopen

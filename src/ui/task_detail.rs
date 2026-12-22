@@ -20,7 +20,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt
 use jiff::tz::TimeZone;
 
 use super::attachments;
-use super::board::{Editing, PageHost, Rail, Showing, idle_mark, status_icon};
+use super::board::{Editing, PageHost, Showing, idle_mark, status_icon};
 use super::copy_button::CopyFeedback;
 use super::hover_card::{self, HoverCardExt as _, Target as Link};
 use super::mentions::PickerBox;
@@ -516,14 +516,13 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Opens a ticket's thread: a bot's is read over the page it's opened from.
+    /// Opens a ticket's thread from its page: a bot's is read over it.
     pub(super) fn open_task_thread(&mut self, thread: &ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
         if self.threads_bot(thread, cx).is_some() {
             self.open_worker_view(thread, window, cx);
             return;
         }
-        self.show_rail(Rail::Conversations, cx);
-        self.open_thread(&thread.repo, &thread.id, window, cx);
+        self.open_linked_thread(thread, window, cx);
     }
 
     /// The task page's keys open its pickers or go back to the board.
@@ -1070,6 +1069,7 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// The threads linked to `task`, a row each; a bot's aren't there, only in its menu.
     fn thread_rows(&self, task: &Task, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let threads: Vec<(ThreadRef, &str)> = task
@@ -1079,6 +1079,7 @@ impl WorkspaceView {
             .map(|thread| (thread.clone(), "working on it"))
             .chain(task.threads.planner.iter().map(|thread| (thread.clone(), "planning it")))
             .chain(task.threads.attached.iter().map(|thread| (thread.clone(), "attached")))
+            .filter(|(thread, _)| self.threads_bot(thread, cx).is_none())
             .collect();
         threads
             .into_iter()

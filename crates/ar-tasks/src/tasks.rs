@@ -925,6 +925,17 @@ impl Tasks {
             .or_else(|| self.merged_by(thread).filter(|task| task.is_open()))
     }
 
+    /// The ticket `thread` belongs to, open or closed: the one it works on, or else the last it
+    /// did, as its worker, its planner or the thread that merged its work.
+    pub fn ticket_of(&self, thread: &ThreadRef) -> Option<&Task> {
+        let had = |task: &&Task| {
+            task.threads.executing.as_ref() == Some(thread) || task.threads.planner.as_ref() == Some(thread)
+        };
+        self.worked_by(thread)
+            .or_else(|| self.all().filter(had).max_by_key(|task| (task.updated, task.id)))
+            .or_else(|| self.merged_by(thread))
+    }
+
     /// The bots open tickets work for, by id.
     pub fn assigned_bots(&self) -> BTreeSet<String> {
         self.all()

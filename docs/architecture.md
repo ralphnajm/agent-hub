@@ -1094,6 +1094,20 @@ processes (with Stop) stay. From its ticket it opens over the ticket's page, wit
 The data migration `2026_12_22_bot_threads_without_the_operator` took the operator out of the
 threads they had written in before.
 
+The operator doesn't come across such a thread either. Every link to a thread goes through
+`WorkspaceView::open_linked_thread` ([`ui::thread_route`](../src/ui/thread_route.rs)): a bot's own
+chat opens as that bot, a bot's worker or planner as its ticket (beside the chat on screen, as
+links to tickets do), and only the operator's threads as chats. With no ticket left there's
+nothing to open, and the link is drawn as plain text. Lists of threads (Conversations, History,
+`@`, the Linked thread filter, a ticket's Threads) leave out what `WorkspaceView::threads_bot`
+finds to be a bot's, and unread marks, the rail's badge and reopening the last chat do too. The
+one way in is the ticket's menu.
+
+Reassigning a ticket moves its thread between the two. From a bot to the operator, its row
+is on the ticket again, it can be written in and what it waits on is asked there. From the
+operator to a bot, its unread mark goes, and where it was the open chat another takes its place
+(`WorkspaceView::leave_bots_threads`).
+
 Desktop notifications ([`ui::notifications`](../src/ui/notifications.rs)) cover questions,
 plans and permission requests that go to the operator, and tickets that newly need their
 attention. The operator also hears when their ticket's agent stops without completing it,
@@ -1167,7 +1181,8 @@ toward the bot's "Needs you" (`ThreadRunner::asks_operator`) and sends no deskto
 threads watching the worker hear of it as usual, but for the bot.
 
 When the bot's agent is disabled or not installed, the request waits on the worker, still the
-bot's. The bot is what needs the operator then: its row shows "Needs you", one notification
+bot's. The bot is what needs the operator then: its row, which otherwise shows only what its own
+chat is at, shows "Needs you", one notification
 says why ("Codex is disabled: AH-12 waits on Hubie") and opens the bot's chat, and the ticket's
 Work row says "Waiting on Hubie". The request goes to the bot once it can take it
 (`route_waiting`, run when the agents or the bots change and at start). A deleted bot's open

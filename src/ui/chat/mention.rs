@@ -30,6 +30,7 @@ use ar_repo::files::Entry;
 use ar_repo::fuzzy;
 use ar_store::thread_data;
 use ar_store::threads::ThreadMeta;
+use ar_tasks::participants;
 
 /// The most of each kind the picker shows.
 const MAX_FILES: usize = 8;
@@ -257,6 +258,13 @@ pub(super) fn suggest(trigger: Trigger, query: &str, sources: &Sources) -> Vec<S
     }
 }
 
+/// The threads of the repo that a message of thread `own` can refer to: the
+/// others, but for bots' workers, which the operator never comes across.
+fn mentionable(mut threads: Vec<ThreadMeta>, own: &str) -> Vec<ThreadMeta> {
+    threads.retain(|other| other.id != own && participants::bot_of(&other.participants, false).is_none());
+    threads
+}
+
 /// The best `max` of `items` for `query`, by `text`, as suggestions.
 fn ranked<T>(
     query: &str,
@@ -392,9 +400,8 @@ impl ChatView {
         let work = cx.background_spawn(async move {
             if trigger == Trigger::At {
                 let mut threads = hub.read(|read| thread_data::threads_of(read, &repo)).unwrap_or_default();
-                threads.retain(|other| other.id != thread);
                 threads.sort_by_key(|other| std::cmp::Reverse(other.updated));
-                sources.threads = threads;
+                sources.threads = mentionable(threads, &thread);
             }
             suggest(trigger, &query, &sources)
         });
@@ -914,6 +921,18 @@ mod tests {
         assert_eq!(found[0].chip().text().as_ref(), "@src/ui/chat/mod.rs");
         assert_eq!(found[4].chip().text().as_ref(), "@agent-chat-reviewer");
         assert_eq!(found[4].source, Some(Source::Project));
+    }
+
+    #[test]
+    fn bots_workers_and_the_thread_itself_arent_offered() {
+        use ar_store::threads::{Participant, Participants};
+        let worker = ThreadMeta {
+            participants: Participants::started_by(Participant::Bot("hubie".into())),
+            ..thread("t2", "Work")
+        };
+        let mine = ThreadMeta { participants: Participants::started_by(Participant::Operator), ..thread("t3", "Mine") };
+        let offered = mentionable(vec![thread("t1", "Itself"), worker, mine, thread("t4", "Older")], "t1");
+        assert_eq!(offered.iter().map(|thread| thread.id.as_str()).collect::<Vec<_>>(), ["t3", "t4"]);
     }
 
     #[test]

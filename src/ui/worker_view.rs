@@ -1,6 +1,8 @@
 //! A bot's thread, read over the page it was opened from (its ticket's), as a
 //! review is: with Back, and gone once that page is. It isn't kept across
-//! restarts; the ticket is. The operator only reads it: see `chat::read_only`.
+//! restarts; the ticket is. The ticket's menu is the only way in: a link to such
+//! a thread opens its ticket (`thread_route`). The operator only reads it: see
+//! `chat::read_only`.
 
 use std::path::PathBuf;
 
@@ -37,7 +39,6 @@ struct Page {
     history: bool,
     chat: Option<(PathBuf, String)>,
     bot: Option<String>,
-    worker: Option<ThreadRef>,
     review: Option<u64>,
     review_history: bool,
 }
@@ -52,7 +53,6 @@ impl WorkspaceView {
             history: self.sidebar.history_open,
             chat: self.workspace.active().and_then(|repo| Some((repo.to_path_buf(), self.open.get(repo)?.clone()))),
             bot: self.open_bot_id.clone(),
-            worker: self.open_worker.clone(),
             review: self.sidebar.review,
             review_history: self.sidebar.review_history_open,
         }

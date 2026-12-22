@@ -518,8 +518,16 @@ mod tests {
         for id in ["worker", "planner", "merger"] {
             assert_eq!(whose(&hub, id).as_deref(), Some("hubie"), "{id}");
         }
-        // Closed, they stay the bot's.
+        let ticket =
+            |thread_id: &str| hub.read(crate::data::load).unwrap().ticket_of(&thread(thread_id)).map(|task| task.id);
+        for name in ["worker", "planner", "merger"] {
+            assert_eq!(ticket(name), Some(id), "{name}");
+        }
+        // Closed, they stay the bot's, and the ticket's.
         app(Op::SetStatus { id, status: Status::Cancelled, comment: None });
+        for name in ["worker", "planner", "merger"] {
+            assert_eq!(ticket(name), Some(id), "{name}, closed");
+        }
         assert_eq!(whose(&hub, "worker").as_deref(), Some("hubie"));
 
         // A bot working a ticket in its own chat doesn't make that chat a worker, nor once it's deleted.

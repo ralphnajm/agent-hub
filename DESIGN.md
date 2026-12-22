@@ -204,8 +204,8 @@ icon stands only where no particular bot is meant.
   the bottom; a badge counts what waits on you. Its section sidebar has a search on top (with
   **+** for what the section makes) and the list below.
 - **Conversations list**: a muted 12px heading per section, **Bots** then **Chats**. A bot row is
-  its avatar, name, an orb while it works and a "Needs you" badge; its task threads fold under it,
-  closed by default. A chat row is its state mark (an orb while running), title, the repo (and
+  its avatar, name, an orb while it works and a "Needs you" badge, all of its own chat: the threads
+  of its workers aren't listed, and links to them open their tickets. A chat row is its state mark (an orb while running), title, the repo (and
   the branch or worktree when it isn't the default) in muted 12px, and its time. No grouping by
   repo. **History** is pinned below the list and opens the full history page. Its rows show the
   conversation title, repo, agent, date and a one-line message excerpt. Secondary actions on

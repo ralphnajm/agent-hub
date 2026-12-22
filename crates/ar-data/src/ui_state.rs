@@ -16,10 +16,10 @@ use crate::sections::{self, Snapshot};
 use crate::settings::schema::Tab;
 use crate::{Actor, Error, Hub, Reader};
 
-const VERSION: u64 = 9;
+const VERSION: u64 = 10;
 
 /// Turns each version of the file into the next: the one at index `n` reads version `n`.
-const MIGRATIONS: [fn(serde_json::Value) -> serde_json::Value; 9] = [
+const MIGRATIONS: [fn(serde_json::Value) -> serde_json::Value; 10] = [
     |mut value| {
         value["version"] = 1.into();
         value
@@ -98,12 +98,32 @@ const MIGRATIONS: [fn(serde_json::Value) -> serde_json::Value; 9] = [
         value["version"] = 9.into();
         value
     },
+    // Version 10 has no bots' task threads in the sidebar.
+    |mut value| {
+        if let Some(sidebar) = value.get_mut("sidebar") {
+            drop_bot_threads(sidebar);
+        }
+        value["version"] = 10.into();
+        value
+    },
 ];
 
+/// Drops what a saved `sidebar` says of bots' task threads, which it listed under each bot: the
+/// bots unfolded, and the thread open. Whether it said anything.
+pub fn drop_bot_threads(sidebar: &mut serde_json::Value) -> bool {
+    let Some(fields) = sidebar.as_object_mut() else { return false };
+    let mut changed = fields.remove("bot_worker").is_some();
+    if let Some(expanded) = fields.get_mut("expanded").and_then(serde_json::Value::as_array_mut) {
+        let before = expanded.len();
+        expanded.retain(|group| group.get("bot").is_none());
+        changed |= expanded.len() != before;
+    }
+    changed
+}
+
 /// Turns the Threads and Bots sections into Conversations, which has no
-/// search (see [`no_conversations_search`]): the bot shown unless Threads was, and no collapsed groups (repos and
-/// checkouts aren't listed, and bots' task threads start closed now). A
-/// sidebar with `collapsed` is one from before.
+/// search (see [`no_conversations_search`]): the bot shown unless Threads was, and no collapsed groups (repos,
+/// checkouts and bots' task threads aren't listed). A sidebar with `collapsed` is one from before.
 fn one_conversations_section(fields: &mut serde_json::Map<String, serde_json::Value>) {
     use serde_json::Value;
     let Some(sidebar) = fields.get_mut("sidebar").and_then(Value::as_object_mut) else { return };
@@ -120,9 +140,6 @@ fn one_conversations_section(fields: &mut serde_json::Map<String, serde_json::Va
     }
     // The chat shows where Threads was the section; otherwise the bot of the Bots side, if any.
     let chat_shown = section == "threads";
-    if chat_shown {
-        sidebar.insert("bot_worker".into(), Value::Null);
-    }
     if let Some(scroll) = fields.get_mut("scroll").and_then(Value::as_object_mut) {
         scroll.remove("sidebar:threads");
         scroll.remove("sidebar:bots");
@@ -499,8 +516,6 @@ impl SidebarSection {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SidebarGroup {
-    /// A bot's task threads, under its row.
-    Bot(String),
     /// A repo's files, under its row in Repos.
     Repo(PathBuf),
     /// A folder of a repo's files in Repos: the repo, and the folder's path in it.
@@ -633,8 +648,6 @@ pub struct SidebarState {
     pub expanded: BTreeSet<SidebarGroup>,
     pub history_open: bool,
     pub history_query: String,
-    /// The bot's task thread open in its place: its repo and id.
-    pub bot_worker: Option<(PathBuf, String)>,
     /// What Repos shows in the main area, once a repo or file was opened.
     pub repo_page: Option<RepoPage>,
     /// The tabs open in each repo in Repos. A repo with none but a file in
@@ -668,7 +681,6 @@ impl Default for SidebarState {
             expanded: BTreeSet::new(),
             history_open: false,
             history_query: String::new(),
-            bot_worker: None,
             repo_page: None,
             repo_tabs: BTreeMap::new(),
             document: None,
@@ -1080,7 +1092,6 @@ mod tests {
             visible: false,
             searches: [(SidebarSection::Tasks, "export".into())].into(),
             expanded: [
-                SidebarGroup::Bot("scout".into()),
                 SidebarGroup::Repo(repo.clone()),
                 SidebarGroup::RepoFolder(repo.clone(), "src".into()),
                 SidebarGroup::DocFolder(2),
@@ -1089,7 +1100,6 @@ mod tests {
             .into(),
             history_open: true,
             history_query: "export".into(),
-            bot_worker: Some((repo.clone(), "t1".into())),
             repo_page: Some(RepoPage { repo: repo.clone(), file: Some("src/main.rs".into()) }),
             repo_tabs: [(
                 repo,
@@ -1233,14 +1243,14 @@ mod tests {
                 TASKS.into(),
                 QuickFilters { items: vec![pinned.clone(), hidden.clone()], active: Some("pin-1".into()) },
             );
-            state.sidebar.expanded.insert(SidebarGroup::Bot("scout".into()));
+            state.sidebar.expanded.insert(SidebarGroup::DocsArchived);
         });
         store.flush().unwrap();
         let again = open(&path).get();
         assert_eq!(again.filters[TASKS_BOARD], board);
         let quick = &again.quick_filters[TASKS];
         assert_eq!((quick.items.clone(), quick.active.as_deref()), (vec![pinned, hidden], Some("pin-1")));
-        assert!(again.sidebar.expanded.contains(&SidebarGroup::Bot("scout".into())));
+        assert!(again.sidebar.expanded.contains(&SidebarGroup::DocsArchived));
     }
 
     #[test]
@@ -1291,10 +1301,26 @@ mod tests {
         let regular = &state.pane_widths[&WindowSizeClass::Regular];
         assert_eq!(regular.keys().copied().collect::<Vec<_>>(), [Pane::ChatPanel]);
         assert_eq!(state.hidden_panes.iter().copied().collect::<Vec<_>>(), [Pane::TaskProperties]);
-        // Bots' task threads start closed now: none is opened.
+        // Nothing that was collapsed is kept.
         assert!(state.sidebar.expanded.is_empty());
         assert_eq!(state.sidebar.section, SidebarSection::Conversations);
         assert!(state.filters.is_empty());
+    }
+
+    #[test]
+    fn version_10_drops_bots_task_threads_from_the_sidebar() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui-state.json");
+        std::fs::write(
+            &path,
+            r#"{"version": 9, "bot": "scout", "sidebar": {"section": "reviews", "bot_worker": ["/work/app", "t9"],
+                "expanded": [{"bot": "scout"}, {"doc_folder": 2}]}}"#,
+        )
+        .unwrap();
+        let state = open(&path).get();
+        assert_eq!((state.version, state.bot.as_deref()), (VERSION, Some("scout")));
+        assert_eq!(state.sidebar.section, SidebarSection::Reviews);
+        assert_eq!(state.sidebar.expanded, [SidebarGroup::DocFolder(2)].into());
     }
 
     #[test]
@@ -1349,23 +1375,19 @@ mod tests {
         assert_eq!(state.sidebar.searches.get(&SidebarSection::Conversations), None);
         assert_eq!(state.sidebar.searches.get(&SidebarSection::Tasks).map(String::as_str), Some("board"));
         assert!(state.sidebar.expanded.is_empty() && !state.sidebar.history_open);
-        assert_eq!(
-            (state.bot.as_deref(), state.bot_settings_open, state.sidebar.bot_worker.clone()),
-            (None, false, None)
-        );
+        assert_eq!((state.bot.as_deref(), state.bot_settings_open), (None, false));
         // Each repo's open thread is still there, for the chat open last.
         assert_eq!(state.repos[Path::new("/work/app")].thread.as_deref(), Some("t1"));
         assert_eq!(state.chat, None);
         assert!(!state.scroll.contains_key("sidebar:threads") && state.scroll.contains_key("chat:t1"));
 
-        // Last on Bots: the bot and its task thread show.
+        // Last on Bots: the bot shows.
         let hub = Arc::new(Hub::in_memory().unwrap());
         sections::put_rows::<UiState>(&hub, rows_before_conversations("bots"));
         let state = hub.read(read).unwrap();
         assert_eq!(state.sidebar.section, SidebarSection::Conversations);
         assert_eq!(state.sidebar.searches.get(&SidebarSection::Conversations), None);
         assert_eq!((state.bot.as_deref(), state.bot_settings_open), (Some("scout"), true));
-        assert_eq!(state.sidebar.bot_worker, Some((PathBuf::from("/work/app"), "t9".into())));
 
         // Elsewhere, such as on Tasks: the section stays, and so does the bot.
         let hub = Arc::new(Hub::in_memory().unwrap());

@@ -22,6 +22,7 @@ use gpui_component::{ActiveTheme as _, h_flex};
 
 pub use screen::{ReviewScreen, ScreenEvent};
 
+use super::thread_route::Route;
 use super::workspace::WorkspaceView;
 use crate::reviews::ReviewEvent;
 use crate::runner::ThreadRunner;
@@ -120,9 +121,26 @@ impl WorkspaceView {
         reviews.update(cx, |reviews, cx| reviews.sync(self.tasks.tasks(), cx));
         let beside: Vec<_> = self.chats.values().filter_map(|chat| chat.read(cx).review().cloned()).collect();
         for screen in self.review_screen.iter().cloned().chain(beside) {
-            let (names, parties) = (self.review_names(screen.read(cx).id), self.review_parties());
-            screen.update(cx, |screen, cx| screen.set_names(names, parties, cx));
+            let id = screen.read(cx).id;
+            let (names, parties) = (self.review_names(id), self.review_parties());
+            let thread = self.review_thread(id, cx);
+            screen.update(cx, |screen, cx| {
+                screen.thread = thread;
+                screen.set_names(names, parties, cx);
+            });
         }
+    }
+
+    /// The thread that asked for review `id`, with its title, for its screen to open: a bot's own
+    /// chat by the bot's name, and none for a bot's worker.
+    fn review_thread(&self, id: ReviewId, cx: &App) -> Option<(ThreadRef, String)> {
+        let thread = self.tasks.tasks().requester(id)?;
+        let title = match self.thread_route(&thread, cx)? {
+            Route::Ticket(_) => return None,
+            Route::Bot(bot) => self.bot_name(&bot),
+            Route::Thread => self.workspace.thread(&thread.repo, &thread.id)?.title.clone(),
+        };
+        Some((thread, title))
     }
 
     /// Who can review, in words: the operator, the bots and the people.
@@ -637,10 +655,6 @@ impl WorkspaceView {
         let id = review.id;
         let thread = tasks.requester(id);
         let repo = review.repo.clone();
-        let title = thread
-            .as_ref()
-            .and_then(|thread| self.workspace.thread(&thread.repo, &thread.id))
-            .map(|meta| meta.title.clone());
         let folder = match (&thread, repo) {
             (_, Some(repo)) if review.remote.is_some() => repo,
             (Some(thread), _) => self.thread_folder(thread, cx),
@@ -648,7 +662,7 @@ impl WorkspaceView {
             (None, None) => return None,
         };
         let folder = self.folder(&folder, cx);
-        let thread = thread.map(|thread| (thread, title.unwrap_or_else(|| "The thread".to_owned())));
+        let thread = self.review_thread(id, cx);
         let reviews = self.reviews.clone();
         let (names, parties) = (self.review_names(id), self.review_parties());
         Some(cx.new(|cx| {
@@ -662,8 +676,7 @@ impl WorkspaceView {
     pub(crate) fn follow_review_event(&mut self, event: &ScreenEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             ScreenEvent::OpenThread(thread) => {
-                self.show_rail(super::board::Rail::Conversations, cx);
-                self.open_thread(&thread.repo, &thread.id, window, cx);
+                self.open_linked_thread(thread, window, cx);
             }
             ScreenEvent::OpenTask(task) => self.follow_task(*task, window, cx),
             ScreenEvent::Close | ScreenEvent::OpenFull => {}

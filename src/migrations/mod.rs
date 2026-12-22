@@ -74,6 +74,8 @@ mod reviews_without_filters;
 mod routing_without_kinds;
 #[path = "2026_12_14_settings_tab_without_repos.rs"]
 mod settings_tab_without_repos;
+#[path = "2026_12_22_sidebar_without_bot_threads.rs"]
+mod sidebar_without_bot_threads;
 #[path = "2026_12_04_split_task_assignments.rs"]
 mod split_task_assignments;
 #[path = "2026_12_11_task_external_as_remote.rs"]
@@ -148,6 +150,8 @@ pub const SCRIPTS: &[Script] = &[
     task_external_as_remote::SCRIPT,
     person_external_as_accounts::SCRIPT,
     projects_rail_into_tickets::SCRIPT,
+    // Raw UI state: before anything reads it typed, which fails on a bot unfolded in the sidebar.
+    sidebar_without_bot_threads::SCRIPT,
     linear_local_status_choices::SCRIPT,
     // Last: reads plan records and tickets as stored now.
     done_ticket_plans_archived::SCRIPT,

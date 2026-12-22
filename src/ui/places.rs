@@ -13,7 +13,7 @@ use super::tickets_sidebar::TicketsPage;
 use super::tickets_view::TicketScope;
 use super::workspace::WorkspaceView;
 use ar_store::ui_state::{self, BoardState, UiState, UiStore};
-use ar_tasks::{ProjectId, TaskId};
+use ar_tasks::{ProjectId, TaskId, ThreadRef};
 
 /// The scroll key of the list of every project.
 const PROJECTS_LIST_VIEW: &str = "projects-list";
@@ -54,7 +54,6 @@ impl WorkspaceView {
         });
         let new_task = self.board.new_task.as_ref().and_then(|form| form.draft(cx));
         let mut sidebar = self.sidebar.clone();
-        sidebar.bot_worker = self.open_worker.as_ref().map(|thread| (thread.repo.clone(), thread.id.clone()));
         self.note_repos(&mut sidebar, cx);
         self.documents.read(cx).note(&mut sidebar, cx);
         store().update_debounced(|state| {
@@ -99,14 +98,16 @@ impl WorkspaceView {
     }
 
     /// The thread to open in `repo`: the chat open when the app last
-    /// closed, if it's of `repo` and still there. Before the open chat
+    /// closed, if it's of `repo`, still there and not a bot's now. Before the open chat
     /// was kept for all repos, each kept its own.
-    pub(super) fn saved_thread(&self, repo: &Path) -> Option<String> {
+    pub(super) fn saved_thread(&self, repo: &Path, cx: &App) -> Option<String> {
         let id = store().read(|state| match &state.chat {
             Some((chat_repo, id)) => (chat_repo == repo).then(|| id.clone()),
             None => state.repos.get(repo)?.thread.clone(),
         })?;
-        self.workspace.thread(repo, &id).map(|thread| thread.id.clone())
+        let thread = ThreadRef { repo: repo.to_path_buf(), id };
+        self.workspace.thread(repo, &thread.id)?;
+        self.threads_bot(&thread, cx).is_none().then_some(thread.id)
     }
 
     /// Test hooks for screenshots of a restart, which can't type or click

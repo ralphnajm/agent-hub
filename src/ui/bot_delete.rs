@@ -20,9 +20,9 @@ use ar_store::bots::{Bot, TRASH_DAYS};
 use ar_tasks::{Assignee, Role, Status, ThreadRef};
 
 impl WorkspaceView {
-    /// The bot the Bots side shows, unless one of its workers' chats is open.
+    /// The bot the Bots side shows.
     pub(super) fn selected_bot(&self) -> Option<String> {
-        if self.bot_form.is_some() || self.open_worker.is_some() {
+        if self.bot_form.is_some() {
             return None;
         }
         self.open_bot_id.clone().filter(|id| self.bots.iter().any(|bot| bot.id == *id))
@@ -165,7 +165,6 @@ impl WorkspaceView {
         self.deleted_bots = self.bot_store.deleted(now());
         if self.open_bot_id.as_deref() == Some(bot.id.as_str()) {
             self.open_bot_id = None;
-            self.open_worker = None;
             self.bot_settings = None;
             self.automation_form = None;
         }

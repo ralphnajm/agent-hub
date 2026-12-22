@@ -15,7 +15,7 @@ use super::ChatView;
 use super::links::{chat_links, link_markdown};
 use crate::ui::assets::agent_icon;
 use crate::ui::avatar::BotAvatar;
-use crate::ui::hover_card::{Target, hover_link};
+use crate::ui::hover_card::hover_link;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::delivery::{MessageCard, Origin};
@@ -176,9 +176,13 @@ pub(super) fn render(
             None => icon(IconName::Sparkles, IconSize::Sm).flex_none().into_any_element(),
         };
         let label = h_flex().min_w_0().gap_2().child(mark).child(div().min_w_0().truncate().child(title.clone()));
-        let header = if let (Some(source), Some(workspace)) = (&card.source, workspace.clone()) {
+        // Where its source leads: a bot's worker to its ticket; plain text when nowhere.
+        let link = card.source.as_ref().zip(workspace.clone()).and_then(|(source, workspace)| {
             let source = ThreadRef { repo: source.repo.clone(), id: source.thread.clone() };
-            let target = Target::Thread(source.clone());
+            let target = workspace.upgrade()?.read(cx).thread_target(&source, cx)?;
+            Some((source, target, workspace))
+        });
+        let header = if let Some((source, target, workspace)) = link {
             let button = Button::new(("update-source", number))
                 .link()
                 .small()
@@ -187,8 +191,7 @@ pub(super) fn render(
                 .accessibility_label(title)
                 .child(label)
                 .on_click(move |_, window, cx| {
-                    let _ =
-                        workspace.update(cx, |workspace, cx| workspace.open_linked_thread(source.clone(), window, cx));
+                    let _ = workspace.update(cx, |workspace, cx| workspace.open_linked_thread(&source, window, cx));
                 });
             hover_link(("update-source-card", number), target, button).max_w_full().into_any_element()
         } else {

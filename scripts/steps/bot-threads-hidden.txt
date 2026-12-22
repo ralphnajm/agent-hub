@@ -1,0 +1,134 @@
+# The operator never comes across a bot's worker thread: with one at work, it's
+# not in Conversations, History, the global search, @ or the board's filters.
+# The pill's row and an update's card open its ticket, and only the ticket's
+# menu opens the thread, to read. A ticket handed to a bot takes its thread
+# away from the operator, also where it's the chat on screen; handed back, it returns.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click Conversations
+text Start a chat
+click Watcher
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
+click Message Claude Code
+type hello watcher
+key Return
+item OK: hello watcher
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Sort the index\", \"purpose\": \"Stay busy until stopped.\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
+entity thread "title=Task AH-1: Sort the index" state=running
+
+# Not in Conversations: no row under the bot, and nothing to open one with.
+text 1 task running
+notext Task AH-1: Sort the index
+notext Show task threads
+shot conversations
+# The pill's row opens the ticket, beside the chat.
+click 1 task running
+click Open AH-1 · Sort the index
+text Leave a comment…
+notext Works for Watcher
+shot pill-ticket
+click Close ticket
+notext Leave a comment…
+
+# An update about a worker that stopped: its card opens the ticket too.
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Quick look\", \"purpose\": \"Say hello.\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}'
+within 28 text 1 update: AH-2
+click 1 update: AH-2
+click AH-2 · Quick look
+text Leave a comment…
+notext Works for Watcher
+shot card-ticket
+click Close ticket
+notext Leave a comment…
+
+# Not in History, once it's done.
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "done"}'
+entity thread "title=Task AH-2: Quick look" state=done
+click History, 0
+text No conversations in history
+notext Task AH-2: Quick look
+shot history
+
+# The global search finds the ticket, and no conversation.
+key ctrl+p
+text Search Files
+key Tab
+text Search Tickets
+type Sort the index
+text AH-1 Sort the index · demo
+shot quick-open
+click Search Conversations
+text No matches
+notext AH-1 Sort the index · demo
+notext Task AH-1: Sort the index
+notext Task AH-1: Sort the index · demo
+shot quick-open-conversations
+key Escape
+notext Search Tickets
+
+# The board's filters: a ticket has a thread, but no name of the bot's threads is there to pick.
+click Tickets
+text Search tickets
+click All tickets
+text AH-1 Sort the index
+key f
+click Linked thread
+text Linked thread: Has a thread
+notext Linked thread: Task AH-1: Sort the index
+shot filter
+key Escape Escape
+notext Linked thread: Has a thread
+
+# Only the ticket's menu opens the thread, to read.
+click AH-1 Sort the index
+text Leave a comment…
+notext Open thread Task AH-1: Sort the index
+click Ticket options
+click View worker thread
+text Works for Watcher
+notext Message Claude Code
+shot read-only
+click Back
+text Leave a comment…
+
+# The operator's own ticket has its thread on it, which opens as a chat.
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Name the parts\", \"purpose\": \"Say hello.\", \"repo\": \"$REPO\", \"assignee\": \"operator\", \"agent\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t3", "status": "in_development"}'
+entity task "title=Name the parts" status=in_development idle=true
+key Escape
+text Search tickets
+click AH-3 Name the parts
+click Open thread Task AH-3: Name the parts
+text Message Claude Code
+sql SELECT count(*) FROM entities AS ui JOIN entities AS chat ON chat.id = json_extract(ui.body, '$.value[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'chat' AND chat.kind = 'thread' AND json_extract(chat.body, '$.title') = 'Task AH-3: Name the parts' => 1
+shot own-worker
+# @ there offers the repo's other threads, but none of the bot's. Its rows aren't in the
+# accessibility tree, and the matches are computed in the background: see the shot.
+click Message Claude Code
+type see @index
+wait 600
+shot mention
+key Escape ctrl+a BackSpace
+# Handed to the bot while it's on screen: another chat takes its place.
+sh python3 scripts/mcp-call.py "hello watcher" task_assign '{"id": "t3", "assignee": "bot:watcher"}'
+sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-3: Name the parts' => [{"bot":"watcher"}]
+sql SELECT count(*) FROM entities AS ui JOIN entities AS chat ON chat.id = json_extract(ui.body, '$.value[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'chat' AND chat.kind = 'thread' AND json_extract(chat.body, '$.title') = 'Task AH-3: Name the parts' => 0
+text Message Claude Code
+notext Works for Watcher
+notext Task AH-3: Name the parts
+shot handed-over
+restart
+text Start a chat
+text Message Claude Code
+notext Works for Watcher
+notext Task AH-3: Name the parts
+click Tickets
+text Leave a comment…
+notext Open thread Task AH-3: Name the parts
+# Handed back, its row is there again and opens it to write in.
+sh python3 scripts/mcp-call.py "hello watcher" task_assign '{"id": "t3", "assignee": "operator"}'
+click Open thread Task AH-3: Name the parts
+text Message Claude Code
+notext Works for Watcher
+shot handed-back

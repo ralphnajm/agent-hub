@@ -17,9 +17,14 @@ sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Review t
 sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t1", "status": "in_development"}'
 entity thread "title=Task AH-1: Review the index" state=running
 item slowly: step 1.
-# The worker's conversation, under the bot.
-click Show task threads
-click Task AH-1: Review the index
+# The worker's conversation, from its ticket.
+click Tickets
+text Search tickets
+click All tickets            # the bot's ticket isn't the operator's
+click AH-1 Review the index
+click Ticket options
+click View worker thread
+text Works for Hubie
 sh python3 scripts/mcp-call.py "hello hubie" thread_stop '{"thread": "@Task AH-1: Review the index", "reason": "pausing all work"}' "Stopped thread"
 item {"type":"notice","text":"Stopped by Hubie: pausing all work"}
 entity thread "title=Task AH-1: Review the index" state=idle
@@ -45,7 +50,9 @@ entity thread "title=Task AH-1: Review the index" state=paused
 noitem Are you there?
 shot paused
 # The ticket's card shows the pause, quietly.
-click Tickets
+click Back
+text Leave a comment…
+key Escape
 text Search tickets
 shot board
 # Resumed, it carries on where it left off, then gets what waited.

@@ -34,6 +34,7 @@ use super::assets::agent_icon;
 use super::avatar::party_avatar;
 use super::icons::{IconName, icon};
 use super::sizes::{IconSize, SizeExt as _, Text};
+use super::thread_route::Route;
 use super::workspace::WorkspaceView;
 use ar_agents::AgentKind;
 use ar_repo::files::FileChange;
@@ -312,7 +313,7 @@ pub fn open(target: &Target, window: &mut Window, cx: &mut App) {
     }
     workspace.update(cx, |workspace, cx| {
         if let Target::Thread(thread) = target {
-            workspace.open_linked_thread(thread.clone(), window, cx);
+            workspace.open_linked_thread(thread, window, cx);
         }
     });
 }
@@ -817,7 +818,11 @@ impl WorkspaceView {
                     found.as_ref().map(|(title, place, archived)| (title.as_str(), place.as_str(), *archived)),
                 )
             }
-            Target::Thread(thread) => thread_card(self.thread_facts(thread, cx).as_ref(), now),
+            // A bot's thread is its ticket to the operator.
+            Target::Thread(thread) => match self.thread_route(thread, cx) {
+                Some(Route::Ticket(id)) => ticket_card(id, tasks, &names, now),
+                _ => thread_card(self.thread_facts(thread, cx).as_ref(), now),
+            },
             Target::File { folder, path, line } => {
                 let folder = self.folders.get(folder).map(|folder| folder.read(cx));
                 let change = folder.and_then(|folder| folder.changes.files.iter().find(|file| file.path == *path));

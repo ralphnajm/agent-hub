@@ -1,5 +1,5 @@
 # A bot with tasks running shows how many above its message box; the pill
-# opens a panel of them, and a row opens that task's thread.
+# opens a panel of them, and a row opens that task's ticket, beside the chat.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click Conversations
 text Start a chat
@@ -17,28 +17,32 @@ text 2 tasks running
 shot two-running
 # The pill opens the panel of them.
 click 2 tasks running
-text Open task thread AH-2 · Busy task 2
+text Open AH-2 · Busy task 2
 shot panel
 # Escape closes it; from the message box, Shift+Tab focuses the pill and Enter opens it.
 key Escape
-notext Open task thread AH-2 · Busy task 2
+notext Open AH-2 · Busy task 2
 click Message Claude Code
 key shift+Tab Return
-text Open task thread AH-2 · Busy task 2
-# Down moves to the second row, and Enter opens its worker.
+text Open AH-2 · Busy task 2
+# Down moves to the second row, and Enter opens its ticket beside the chat.
 key Down Return
-sql SELECT count(*) FROM entities AS ui JOIN entities AS worker ON worker.id = json_extract(ui.body, '$.value.bot_worker[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'sidebar' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task AH-2: Busy task 2' => 1
-shot worker
-# Back in the bot's thread, clicking the first row opens its worker.
-click Watcher
-entity ui_state key=sidebar value.bot_worker=null
+text Leave a comment…
+text Message Claude Code
+notext Works for Watcher
+shot ticket
+click Close ticket
+notext Leave a comment…
+# Clicking the first row opens its ticket.
 click 2 tasks running
-click Open task thread AH-1 · Busy task 1
-sql SELECT count(*) FROM entities AS ui JOIN entities AS worker ON worker.id = json_extract(ui.body, '$.value.bot_worker[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'sidebar' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task AH-1: Busy task 1' => 1
-shot worker-click
-# Back in the bot's thread, the pill follows the tasks as they end, and goes with the last.
-click Watcher
-entity ui_state key=sidebar value.bot_worker=null
+click Open AH-1 · Busy task 1
+text Leave a comment…
+text Message Claude Code
+notext Works for Watcher
+shot ticket-click
+click Close ticket
+notext Leave a comment…
+# The pill follows the tasks as they end, and goes with the last.
 text 2 tasks running
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "cancelled"}'
 text 1 task running

@@ -173,7 +173,9 @@ impl ChatView {
         self.refresh_find(restart, cx);
     }
 
-    fn refresh_find(&mut self, restart: bool, cx: &mut Context<Self>) {
+    pub(super) fn refresh_find(&mut self, restart: bool, cx: &mut Context<Self>) {
+        // An error's hint is for whoever can act on it: a bot's thread shows none.
+        let hints = !self.read_only(cx);
         let Some(find) = &mut self.find else { return };
         let previous = find.matches.get(find.current).cloned();
         find.matches.clear();
@@ -202,7 +204,7 @@ impl ChatView {
                     Item::Thinking { text, .. } => add(Part::Text, text.trim()),
                     Item::Error { text, hint } => {
                         add(Part::Text, text);
-                        if let Some(hint) = hint {
+                        if let Some(hint) = hint.as_ref().filter(|_| hints) {
                             add(Part::Hint, hint);
                         }
                     }

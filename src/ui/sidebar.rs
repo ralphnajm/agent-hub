@@ -18,7 +18,7 @@ use super::{OpenSettings, ToggleSidebar};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, NAV_BUTTON_SIZE, NAV_RAIL_WIDTH, SizeExt as _, TITLE_BAR_CONTROL_SIZE, Text};
 use ar_store::settings::schema::Tab;
-use ar_store::ui_state::{SidebarGroup, SidebarState};
+use ar_store::ui_state::SidebarState;
 
 /// The searches of the sections that have one: Tickets, on its board.
 pub(super) fn search_inputs(
@@ -120,18 +120,6 @@ impl WorkspaceView {
 
     pub(super) fn section_query(&self, section: Rail) -> String {
         self.sidebar.searches.get(&section).map_or_else(String::new, |query| query.trim().to_lowercase())
-    }
-
-    pub(super) fn group_open(&self, group: &SidebarGroup) -> bool {
-        self.sidebar.expanded.contains(group)
-    }
-
-    pub(super) fn toggle_group(&mut self, group: &SidebarGroup, cx: &mut Context<Self>) {
-        if !self.sidebar.expanded.remove(group) {
-            self.sidebar.expanded.insert(group.clone());
-        }
-        self.save_settings();
-        cx.notify();
     }
 
     pub(super) fn sidebar_visible(&self) -> bool {

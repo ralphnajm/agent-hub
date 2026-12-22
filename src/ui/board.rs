@@ -341,7 +341,8 @@ impl WorkspaceView {
                 let place =
                     meta.and_then(|meta| meta.branch.clone().or_else(|| meta.workspace.as_deref().map(path_name)));
                 let title = meta.map_or_default(|meta| meta.title.clone());
-                threads.insert(thread.clone(), ThreadFacts { title, place });
+                let bots = self.threads_bot(thread, cx).is_some();
+                threads.insert(thread.clone(), ThreadFacts { title, place, bots });
             }
         }
         Facts::new(tasks, waiting, threads)

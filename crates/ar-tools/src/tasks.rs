@@ -2580,7 +2580,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "task_pause",
-        "description": "Pauses the work on a task: its thread's agent is stopped now, mid-turn, its running tools killed (as thread_stop does), and it doesn't go on, whatever is sent to it or however the task moves, until task_resume, the user's Resume, or the time you give. The task stays in its status; its card shows it paused. Nothing is lost: the worktree, commits and conversation stay. Use it when the user asks to pause or hold work (\"pause everything\"), rather than a message, which only reaches a thread after its turn ends. A usage limit's pause gives way to it.",
+        "description": "Pauses the work on a task: its thread's agent is stopped now, mid-turn, its running tools killed (as thread_stop does), and it doesn't go on, whatever is sent to it or however the task moves, until task_resume, the user's Resume on the ticket's page, or the time you give. The task stays in its status; its card shows it paused. Nothing is lost: the worktree, commits and conversation stay. Use it when the user asks to pause or hold work (\"pause everything\"), rather than a message, which only reaches a thread after its turn ends. A usage limit's pause gives way to it.",
         "inputSchema": {
             "type": "object",
             "properties": {

@@ -510,7 +510,7 @@ fn render_content(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity
                             .min_w_0()
                             .gap_1()
                             .child(find::text(("error", index), error, index, Part::Text, view, cx))
-                            .when_some(hint.as_deref(), |this, hint| {
+                            .when_some(hint.as_deref().filter(|_| !view.read(cx).read_only(cx)), |this, hint| {
                                 this.child(div().text_color(theme.muted_foreground).child(find::text(
                                     ("error-hint", index),
                                     hint,

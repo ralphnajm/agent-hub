@@ -273,8 +273,6 @@ pub struct WorkspaceView {
     pub(super) root_focus: gpui::FocusHandle,
     /// The bot shown on the Bots side.
     pub(super) open_bot_id: Option<String>,
-    /// The bot worker whose chat is open in the main area.
-    pub(super) open_worker: Option<ar_tasks::ThreadRef>,
     /// The panel of the open bot's running tasks, above its message box.
     pub(super) running: super::running_tasks::RunningPanel,
     /// A bot being made.
@@ -591,7 +589,6 @@ impl WorkspaceView {
             bot_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
             open_bot_id: None,
-            open_worker: None,
             running: super::running_tasks::RunningPanel::new(cx),
             bot_form: None,
             bot_settings: None,
@@ -641,11 +638,6 @@ impl WorkspaceView {
         // The bot shown in the chat's place, if one was.
         if let Some(id) = places::store().read(|state| state.bot.clone()) {
             this.restore_bot(&id, window, cx);
-            if this.open_bot_id.is_some()
-                && let Some((repo, id)) = this.sidebar.bot_worker.clone()
-            {
-                this.restore_worker(ar_tasks::ThreadRef { repo, id }, window, cx);
-            }
         }
         #[cfg(debug_assertions)]
         this.test_bot_delete(window, cx);
@@ -905,7 +897,7 @@ impl WorkspaceView {
         }
         if !self.open.contains_key(repo) {
             // The thread open when the app last closed, or a new one.
-            if let Some(id) = self.saved_thread(repo) {
+            if let Some(id) = self.saved_thread(repo, cx) {
                 self.place_thread(repo, &id, window, cx);
             }
             if !self.open.contains_key(repo) {
@@ -1136,16 +1128,19 @@ impl WorkspaceView {
                 }
             }
         });
-        if self.open_worker.as_ref() == Some(thread) {
-            self.open_worker = None;
-        }
+        self.close_thread(thread, window, cx);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Opens another chat of its repo where `thread` is open, when that's the repo shown.
+    pub(super) fn close_thread(&mut self, thread: &ar_tasks::ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
+        let ar_tasks::ThreadRef { repo, id } = thread;
         if self.workspace.active() == Some(repo) {
             self.replace_open_thread(repo, id, window, cx);
         } else if self.open.get(repo) == Some(id) {
             self.open.remove(repo);
         }
-        cx.notify();
-        Ok(())
     }
 
     fn replace_open_thread(&mut self, repo: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1165,8 +1160,14 @@ impl WorkspaceView {
         }
     }
 
-    /// Opens the thread `id` of `repo` in Conversations, from where it was left.
+    /// Opens the thread `id` of `repo`, the operator's, in Conversations, from where it was
+    /// left; a bot's opens what a link to it does.
     pub(super) fn open_thread(&mut self, repo: &Path, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let thread = ar_tasks::ThreadRef { repo: repo.to_path_buf(), id: id.to_owned() };
+        if self.threads_bot(&thread, cx).is_some() {
+            self.open_linked_thread(&thread, window, cx);
+            return;
+        }
         self.leave_bots(cx);
         self.show_rail(Rail::Conversations, cx);
         if self.workspace.active() != Some(repo) {
@@ -1598,9 +1599,6 @@ impl WorkspaceView {
         let edits = self.board.views_mut().flat_map(|view| view.edits.values_mut());
         for edits in edits.filter(|edits| edits.has("repo", &path)) {
             edits.toggle("repo", &path);
-        }
-        if self.open_worker.as_ref().is_some_and(|thread| thread.repo == repo) {
-            self.open_worker = None;
         }
         self.runners.retain(|_, runner| runner.read(cx).cwd() != repo);
         self.chats.retain(|id, _| self.runners.contains_key(id));

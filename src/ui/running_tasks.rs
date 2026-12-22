@@ -3,7 +3,7 @@
 //! running · 1 paused") and opens a panel of them. Each row shows the task,
 //! its agent, what its thread is doing and for how long, the working ones
 //! first. Clicking a row or pressing Enter on the highlighted row opens its
-//! thread.
+//! ticket beside the chat.
 
 use gpui::{
     AnyElement, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
@@ -26,7 +26,7 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::AgentKind;
 use ar_orbs::{OrbSize, OrbState};
 use ar_store::threads::ThreadState;
-use ar_tasks::{TaskId, ThreadRef};
+use ar_tasks::TaskId;
 
 /// The panel of a bot's running tasks: whether it's open, the row the keys
 /// are on, and where they go while it's open.
@@ -48,7 +48,6 @@ struct Row {
     /// What shows of it: its key on its host if it's hosted, else `AH-N`.
     key: String,
     title: String,
-    thread: ThreadRef,
     agent: AgentKind,
     model: String,
     doing: WorkState,
@@ -95,7 +94,7 @@ impl WorkspaceView {
             .bot_running_tasks(bot)
             .into_iter()
             .filter_map(|task| {
-                let thread = task.threads.executing.clone()?;
+                let thread = task.threads.executing.as_ref()?;
                 let meta = self.workspace.thread(&thread.repo, &thread.id);
                 let runner = self.runners.get(&thread.id).map(|runner| runner.read(cx));
                 let agent = runner.and_then(crate::runner::ThreadRunner::agent_kind).or(meta.map(|meta| meta.agent))?;
@@ -106,16 +105,7 @@ impl WorkspaceView {
                     .unwrap_or_else(|| agent.name().into());
                 let doing = self.work_state(task, cx)?;
                 let since = meta.map_or(task.updated, |meta| meta.created);
-                Some(Row {
-                    id: task.id,
-                    key: task.key(),
-                    title: task.title.clone(),
-                    thread,
-                    agent,
-                    model,
-                    doing,
-                    since,
-                })
+                Some(Row { id: task.id, key: task.key(), title: task.title.clone(), agent, model, doing, since })
             })
             .collect();
         rows.sort_by_key(|row| row.doing.standing());
@@ -184,7 +174,7 @@ impl WorkspaceView {
         let rows = self.running_rows(bot, cx);
         self.running.highlighted = self.running.highlighted.min(rows.len().saturating_sub(1));
         let elements: Vec<AnyElement> =
-            rows.into_iter().enumerate().map(|(index, row)| self.render_running_row(bot, index, row, cx)).collect();
+            rows.into_iter().enumerate().map(|(index, row)| self.render_running_row(index, row, cx)).collect();
         let bot = bot.to_owned();
         v_flex()
             .id("running-tasks-list")
@@ -203,7 +193,7 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// Up and Down move between the rows, Enter opens the highlighted one's thread.
+    /// Up and Down move between the rows, Enter opens the highlighted one's ticket.
     fn running_key(&mut self, bot: &str, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if event.keystroke.modifiers != gpui::Modifiers::default() {
             return false;
@@ -213,9 +203,9 @@ impl WorkspaceView {
             "up" => self.running.highlighted = self.running.highlighted.saturating_sub(1),
             "down" => self.running.highlighted = (self.running.highlighted + 1).min(count.saturating_sub(1)),
             "enter" => {
-                let thread = self.running_rows(bot, cx).into_iter().nth(self.running.highlighted).map(|row| row.thread);
-                if let Some(thread) = thread {
-                    self.open_running_thread(bot, thread, window, cx);
+                let task = self.running_rows(bot, cx).get(self.running.highlighted).map(|row| row.id);
+                if let Some(id) = task {
+                    self.open_running_task(id, window, cx);
                 }
             }
             _ => return false,
@@ -224,12 +214,13 @@ impl WorkspaceView {
         true
     }
 
-    fn open_running_thread(&mut self, bot: &str, thread: ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_running_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         self.running.open = false;
-        self.open_bot_worker(bot, thread, window, cx);
+        Self::open_ticket_here(id, window, cx);
+        cx.notify();
     }
 
-    fn render_running_row(&self, bot: &str, index: usize, row: Row, cx: &mut Context<Self>) -> AnyElement {
+    fn render_running_row(&self, index: usize, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let (mark, color) = self.work_mark(format!("running-orb-{}", row.id), &row.doing, IconSize::Sm, cx);
         // Who paused it and why, which its page has in a tooltip.
@@ -237,19 +228,19 @@ impl WorkspaceView {
             WorkState::Paused(Some(pause)) => pause.label().into(),
             state => state.word(now()),
         };
-        let (bot, thread) = (bot.to_owned(), row.thread);
+        let id = row.id;
         let highlighted = index == self.running.highlighted;
         h_flex()
             .id(("running-task", index))
             .role(gpui::Role::Button)
-            .aria_label(format!("Open task thread {} · {}", row.key, row.title))
-            .hover_card(Link::Thread(thread.clone()))
+            .aria_label(format!("Open {} · {}", row.key, row.title))
+            .hover_card(Link::Ticket(id))
             .px_2()
             .py_1p5()
             .gap_2()
             .rounded_md()
             .cursor_pointer()
-            .tooltip(|window, cx| Tooltip::new("Open thread").build(window, cx))
+            .tooltip(|window, cx| Tooltip::new("Open ticket").build(window, cx))
             .when(highlighted, |row| row.bg(theme.accent))
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
                 if this.running.highlighted != index {
@@ -258,7 +249,7 @@ impl WorkspaceView {
                 }
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_running_thread(&bot, thread.clone(), window, cx);
+                this.open_running_task(id, window, cx);
             }))
             .child(div().flex_none().w(IconSize::Md.px()).flex().justify_center().child(mark))
             .child(

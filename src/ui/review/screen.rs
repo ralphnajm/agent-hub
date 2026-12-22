@@ -634,8 +634,9 @@ struct ScrollSelection {
 
 pub struct ReviewScreen {
     pub id: ReviewId,
-    /// The thread that asked, and its title.
-    thread: Option<(ThreadRef, String)>,
+    /// The thread that asked, and its title; none for a bot's worker, which the operator
+    /// doesn't come across.
+    pub(super) thread: Option<(ThreadRef, String)>,
     reviews: Entity<Reviews>,
     /// The repository's top, which the files' paths start from.
     root: PathBuf,

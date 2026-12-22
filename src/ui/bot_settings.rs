@@ -31,7 +31,6 @@ use ar_profiles::picture::read_square_png;
 use ar_store::automations::{Action, Automation, describe_trigger};
 use ar_store::bots::{Bot, MEMORY_CAP};
 use ar_store::threads::relative_time;
-use ar_tasks::{Actor, Assignee, Task};
 use ar_tools::bot_settings::{self, Call};
 use ar_tools::ipc::Response;
 
@@ -72,18 +71,11 @@ struct MemoryEditor {
     text: Entity<TextareaState>,
 }
 
-impl BotSettings {
-    pub fn bot(&self) -> &str {
-        &self.bot
-    }
-}
-
 impl WorkspaceView {
     /// Opens the settings of the bot `id` in the main area.
     pub(super) fn open_bot_settings(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bot) = self.bots.iter().find(|bot| bot.id == id).cloned() else { return };
         self.bot_form = None;
-        self.open_worker = None;
         self.open_bot_id = Some(bot.id.clone());
         self.automation_form = None;
         let name = cx.new(|cx| {
@@ -426,21 +418,6 @@ impl WorkspaceView {
                     .children(history)
             })
             .into_any_element()
-    }
-
-    /// The tasks the bot made or owns, open ones first.
-    pub(super) fn bot_tasks(&self, bot: &Bot) -> Vec<Task> {
-        let actor = Actor::Bot { id: bot.id.clone() };
-        let assignee = Assignee::Bot { id: bot.id.clone() };
-        let mut tasks: Vec<Task> = self
-            .tasks
-            .tasks()
-            .all()
-            .filter(|task| task.created_by == actor || task.works_for() == assignee)
-            .cloned()
-            .collect();
-        tasks.sort_by_key(|task| (!task.is_open(), std::cmp::Reverse(task.updated)));
-        tasks
     }
 
     /// The open bot's settings, in the main area.

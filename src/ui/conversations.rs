@@ -5,7 +5,7 @@
 use std::{
     cell::Cell,
     cmp::Reverse,
-    collections::{BTreeSet, HashSet},
+    collections::HashSet,
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -24,8 +24,8 @@ use gpui_component::{
     ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, tooltip::Tooltip, v_flex, v_virtual_list,
 };
 
-use super::board::{Rail, status_icon};
-use super::sidebar::{chevron, path_name};
+use super::board::Rail;
+use super::sidebar::path_name;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::chat::activity_orb;
@@ -35,14 +35,13 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_orbs::{OrbSize, OrbState};
 use ar_repo::worktree::Removal;
 use ar_store::bots::Bot;
-use ar_store::threads::{Participant, Participants, Pause, ThreadMeta, ThreadState, TitleSource, relative_time};
-use ar_store::ui_state::SidebarGroup;
-use ar_tasks::{Assignee, TaskId, Tasks, ThreadRef};
+use ar_store::threads::{Participants, Pause, ThreadMeta, ThreadState, TitleSource, relative_time};
+use ar_tasks::{Tasks, ThreadRef, participants};
 
-/// Which threads the list of chats shows: chats the
-/// operator started, not the threads tasks run or are planned in (done or
-/// trashed ones too) nor bots' homes. Holds the threads left out; thread IDs are unique across
-/// repos.
+/// Which threads the list of chats shows: chats the operator started, not a
+/// bot's threads, the threads tasks run or are planned in (done or trashed
+/// ones too) nor bots' homes. Holds the threads left out by id, which is
+/// unique across repos.
 pub(super) struct UserChats<'a>(HashSet<&'a str>);
 
 impl<'a> UserChats<'a> {
@@ -55,7 +54,7 @@ impl<'a> UserChats<'a> {
     /// from before them and not migrated) counts as the operator's, as it
     /// does for whom its agent asks.
     pub(super) fn contains(&self, id: &str, participants: &Participants) -> bool {
-        !matches!(participants.starter(), Some(Participant::Bot(_))) && !self.0.contains(id)
+        participants::bot_of(participants, false).is_none() && !self.0.contains(id)
     }
 }
 
@@ -66,12 +65,6 @@ enum Row {
     Heading(Heading),
     /// A bot, by id: it opens the bot's conversation.
     Bot(String),
-    /// A thread one of a bot's tasks runs in, under the bot.
-    Worker {
-        bot: String,
-        thread: ThreadRef,
-        task: TaskId,
-    },
     /// The new chat being written, not sent yet.
     Draft,
     Chat(ChatAt),
@@ -117,7 +110,6 @@ impl Row {
             Self::Chat(at) if at.repo != no_repo => Text::Sm.px(cx) * 1.5 + Text::Xs.px(cx) * 1.5 + px(12.),
             Self::Heading(_) => px(30.),
             Self::Bot(_) | Self::Draft | Self::Chat(_) => px(36.),
-            Self::Worker { .. } => px(32.),
         }
     }
 }
@@ -131,20 +123,6 @@ struct ChatKey {
     finished: i64,
 }
 
-/// A bot as the list shows it, with its task threads.
-#[derive(Debug, Clone)]
-struct BotKey {
-    id: String,
-    workers: Vec<(ThreadRef, TaskId)>,
-}
-
-/// What shapes the list besides its items.
-struct Listing<'a> {
-    /// Whether a new chat is being written, shown at the top of the chats.
-    draft: bool,
-    expanded: &'a BTreeSet<SidebarGroup>,
-}
-
 /// The chats under way, most recent first across repos, and the done ones,
 /// most recently finished first.
 fn sort_chats(chats: Vec<ChatKey>) -> (Vec<ChatKey>, Vec<ChatKey>) {
@@ -154,23 +132,13 @@ fn sort_chats(chats: Vec<ChatKey>) -> (Vec<ChatKey>, Vec<ChatKey>) {
     (active, done)
 }
 
-/// The list's rows: the bots, each with its task threads while it's opened,
-/// then the chats.
-fn list_rows(bots: Vec<BotKey>, chats: Vec<ChatKey>, listing: &Listing<'_>) -> Vec<Row> {
+/// The list's rows: the `bots`, by id, then the chats, a new one being
+/// written (`draft`) at their top.
+fn list_rows(bots: Vec<String>, chats: Vec<ChatKey>, draft: bool) -> Vec<Row> {
     let mut rows = vec![Row::Heading(Heading::Bots)];
-    for bot in bots {
-        let open = listing.expanded.contains(&SidebarGroup::Bot(bot.id.clone()));
-        rows.push(Row::Bot(bot.id.clone()));
-        if open {
-            rows.extend(bot.workers.into_iter().map(|(thread, task)| Row::Worker {
-                bot: bot.id.clone(),
-                thread,
-                task,
-            }));
-        }
-    }
+    rows.extend(bots.into_iter().map(Row::Bot));
     rows.push(Row::Heading(Heading::Chats));
-    if listing.draft {
+    if draft {
         rows.push(Row::Draft);
     }
     let (active, _) = sort_chats(chats);
@@ -484,69 +452,23 @@ impl WorkspaceView {
         pause.and_then(|pause| pause.until).filter(|until| *until > now())
     }
 
-    /// What bot `bot` and its task threads are at, for its row's mark.
-    fn bot_activity(&self, bot: &Bot, workers: &[(ThreadRef, TaskId, String)], cx: &App) -> BotActivity {
-        let home = self.bot_store.home(&bot.id);
-        let threads = std::iter::once((home.as_path(), bot.thread.as_str()))
-            .chain(workers.iter().map(|(thread, _, _)| (thread.repo.as_path(), thread.id.as_str())));
-        let mut activity = BotActivity { asks: self.bot_asks(bot, cx), ..BotActivity::default() };
-        let mut resumes = None::<i64>;
-        for (index, (repo, id)) in threads.enumerate() {
-            let meta = self.workspace.thread(repo, id);
-            let state = match self.runners.get(id) {
-                Some(runner) => Some(runner.read(cx).state()),
-                None => meta.map(|meta| self.thread_state(meta, cx)),
-            };
-            activity.unread |= self.thread_unread_for_user(repo, id, cx);
-            let working = state == Some(ThreadState::Running) || self.thread_in_background(id, cx);
-            match state {
-                _ if working && index == 0 => activity.working = true,
-                _ if working => activity.tasks_working += 1,
-                Some(ThreadState::Paused) => {
-                    activity.paused = true;
-                    if let Some(until) = self.paused_until(meta, id, cx) {
-                        resumes = Some(resumes.map_or(until, |first| first.min(until)));
-                    }
-                }
-                _ => {}
-            }
+    /// What bot `bot` is at in its own chat, for its row's mark.
+    fn bot_activity(&self, bot: &Bot, cx: &App) -> BotActivity {
+        let (home, id) = (self.bot_store.home(&bot.id), bot.thread.as_str());
+        let meta = self.workspace.thread(&home, id);
+        let state = match self.runners.get(id) {
+            Some(runner) => Some(runner.read(cx).state()),
+            None => meta.map(|meta| self.thread_state(meta, cx)),
+        };
+        let paused = state == Some(ThreadState::Paused);
+        let until = self.paused_until(meta, id, cx).filter(|_| paused);
+        BotActivity {
+            asks: self.bot_asks(bot, cx),
+            unread: self.thread_unread_for_user(&home, id, cx),
+            working: state == Some(ThreadState::Running) || self.thread_in_background(id, cx),
+            paused,
+            resumes: until.map(|until| crate::usage::clock_time(until, now())),
         }
-        activity.resumes = resumes.map(|until| crate::usage::clock_time(until, now()));
-        activity
-    }
-
-    /// The threads a bot's open tasks run in, once each: a finished task's
-    /// thread leaves the list, which is for following work still going on.
-    /// Only the tasks assigned to the bot: a task it made for another bot runs
-    /// under that bot, and shows there alone.
-    fn bot_workers(&self, bot: &Bot) -> Vec<(ThreadRef, TaskId, String)> {
-        let mut seen = HashSet::new();
-        let assignee = Assignee::Bot { id: bot.id.clone() };
-        self.bot_tasks(bot)
-            .into_iter()
-            .filter(|task| task.is_open() && task.works_for() == assignee)
-            .filter_map(|task| {
-                let thread = task.threads.executing.clone()?;
-                if !seen.insert((thread.repo.clone(), thread.id.clone())) {
-                    return None;
-                }
-                let title = self
-                    .workspace
-                    .thread(&thread.repo, &thread.id)
-                    .map_or(task.title.clone(), |meta| meta.title.clone());
-                Some((thread, task.id, title))
-            })
-            .collect()
-    }
-
-    fn bot_keys(&self) -> Vec<BotKey> {
-        self.bots
-            .iter()
-            .map(|bot| {
-                let workers = self.bot_workers(bot).into_iter().map(|(thread, task, _)| (thread, task)).collect();
-                BotKey { id: bot.id.clone(), workers }
-            })
-            .collect()
     }
 
     fn thread_checkout(&self, repo: &Path, thread: &ThreadMeta, cx: &App) -> Checkout {
@@ -607,11 +529,9 @@ impl WorkspaceView {
 
     /// The bots, then the chats.
     pub(super) fn render_conversations(&self, cx: &mut Context<Self>) -> AnyElement {
-        let listing = Listing {
-            draft: !self.sidebar.history_open && !self.bot_side() && self.new_chat_place(cx).is_some(),
-            expanded: &self.sidebar.expanded,
-        };
-        let rows = list_rows(self.bot_keys(), self.chat_keys(cx), &listing);
+        let draft = !self.sidebar.history_open && !self.bot_side() && self.new_chat_place(cx).is_some();
+        let bots = self.bots.iter().map(|bot| bot.id.clone()).collect();
+        let rows = list_rows(bots, self.chat_keys(cx), draft);
         let no_repo = self.workspace.no_repo().to_path_buf();
         let sizes = Rc::new(rows.iter().map(|row| size(px(0.), row.height(&no_repo, cx))).collect());
         let scroll = self.sidebar_scroll[&Rail::Conversations].clone().into();
@@ -635,7 +555,6 @@ impl WorkspaceView {
                 .iter()
                 .find(|bot| bot.id == *id)
                 .map_or_else(|| div().into_any_element(), |bot| self.render_bot_row(bot, cx)),
-            Row::Worker { bot, thread, task } => self.render_worker_row(bot, thread, *task, cx),
             Row::Draft => self.render_draft_row(cx),
             Row::Chat(at) => {
                 let Some(thread) = self.workspace.threads(&at.repo).get(at.index) else {
@@ -676,31 +595,13 @@ impl WorkspaceView {
 
     fn render_bot_row(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let workers = self.bot_workers(bot);
-        let activity = self.bot_activity(bot, &workers, cx);
+        let activity = self.bot_activity(bot, cx);
         let status = self.bot_status(bot, activity.asks.clone(), cx);
         let mark = BotMark::of(activity).render(&bot.id, cx);
-        let group = SidebarGroup::Bot(bot.id.clone());
-        let open = self.group_open(&group);
-        let settings_open = self.bot_settings.as_ref().is_some_and(|settings| settings.bot() == bot.id);
-        let selected = !self.sidebar.history_open
-            && self.bot_side()
-            && self.open_bot_id.as_deref() == Some(bot.id.as_str())
-            && (self.open_worker.is_none() || settings_open);
+        let selected =
+            !self.sidebar.history_open && self.bot_side() && self.open_bot_id.as_deref() == Some(bot.id.as_str());
         let (bot_id, menu_id, view) = (bot.id.clone(), bot.id.clone(), cx.weak_entity());
         let home = bot.thread.clone();
-        let toggle = (!workers.is_empty()).then(|| {
-            Button::new("bot-threads-toggle")
-                .icon(icon(chevron(open), IconSize::Sm))
-                .ghost()
-                .small()
-                .accessibility_label(if open { "Hide task threads" } else { "Show task threads" })
-                .tooltip(if open { "Hide task threads" } else { "Show task threads" })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.toggle_group(&group, cx);
-                }))
-        });
         h_flex()
             .id(SharedString::from(format!("bot-{}", bot.id)))
             .role(gpui::Role::ListItem)
@@ -734,7 +635,6 @@ impl WorkspaceView {
                     .child(SharedString::from(bot.name.clone())),
             )
             .children(mark)
-            .children(toggle)
             .context_menu(move |menu, _, _| {
                 let (view, id) = (view.clone(), menu_id.clone());
                 let (delete_view, delete_id) = (view.clone(), id.clone());
@@ -755,41 +655,6 @@ impl WorkspaceView {
                         },
                     ))
             })
-            .into_any_element()
-    }
-
-    fn render_worker_row(&self, bot: &str, thread: &ThreadRef, task: TaskId, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let Some(task) = self.tasks.tasks().get(task) else { return div().into_any_element() };
-        let name =
-            self.workspace.thread(&thread.repo, &thread.id).map_or(task.title.clone(), |meta| meta.title.clone());
-        let selected = !self.sidebar.history_open
-            && self.bot_side()
-            && self.bot_settings.is_none()
-            && self.open_worker.as_ref() == Some(thread);
-        let unread = self.thread_unread_for_user(&thread.repo, &thread.id, cx);
-        let (glyph, color) = status_icon(task.status, cx);
-        let (id, open) = (bot.to_owned(), thread.clone());
-        h_flex()
-            .id(SharedString::from(format!("worker-{}", thread.id)))
-            .role(gpui::Role::ListItem)
-            .aria_label(name.clone())
-            .mx_1()
-            .h_full()
-            .pl_10()
-            .pr_2()
-            .gap_2()
-            .rounded_md()
-            .tab_index(0)
-            .cursor_pointer()
-            .when(selected, |row| row.bg(theme.sidebar_accent))
-            .hover(|style| style.bg(theme.sidebar_accent))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_bot_worker(&id, open.clone(), window, cx);
-            }))
-            .child(icon(glyph, IconSize::Sm).text_color(color))
-            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(name)))
-            .when(unread, |row| row.child(super::notifications::unread_dot(cx)))
             .into_any_element()
     }
 
@@ -1054,20 +919,18 @@ fn needs_you_pill(id: &'static str, cx: &App) -> impl IntoElement {
         .child("Needs you")
 }
 
-/// What a bot and its task threads are at, for the one mark its row shows.
+/// What a bot is at in its own chat, for the one mark its row shows. How its
+/// tickets go is on them, and in the pill above its message box.
 #[derive(Debug, Default)]
 struct BotActivity {
-    /// What the bot's own thread asks the operator.
+    /// What it needs the operator for.
     asks: Option<String>,
-    /// Whether the bot's thread or one of its task threads has replies the operator hasn't read.
+    /// Whether it has replies the operator hasn't read.
     unread: bool,
-    /// Whether the bot's own thread is working.
     working: bool,
-    /// How many of its task threads are working.
-    tasks_working: usize,
-    /// Whether a usage limit holds the bot's thread or one of its task threads.
+    /// Whether a usage limit holds it.
     paused: bool,
-    /// When the first of those goes on, as a clock time, when known.
+    /// When it goes on, as a clock time, when known.
     resumes: Option<String>,
 }
 
@@ -1075,11 +938,14 @@ struct BotActivity {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum BotMark {
     /// Something waits on the operator: what the bot asks them, or else replies unread.
-    NeedsYou { asks: bool },
-    /// The bot or its task threads work: how many of those.
-    Running { tasks: usize },
-    /// A usage limit holds its work, until a clock time when known.
-    Paused { until: Option<String> },
+    NeedsYou {
+        asks: bool,
+    },
+    Running,
+    /// A usage limit holds it, until a clock time when known.
+    Paused {
+        until: Option<String>,
+    },
     /// Nothing going on: no mark.
     Idle,
 }
@@ -1088,8 +954,8 @@ impl BotMark {
     fn of(activity: BotActivity) -> Self {
         if activity.asks.is_some() || activity.unread {
             Self::NeedsYou { asks: activity.asks.is_some() }
-        } else if activity.working || activity.tasks_working > 0 {
-            Self::Running { tasks: activity.tasks_working }
+        } else if activity.working {
+            Self::Running
         } else if activity.paused {
             Self::Paused { until: activity.resumes }
         } else {
@@ -1102,9 +968,7 @@ impl BotMark {
         match self {
             Self::NeedsYou { asks: true } => "Needs you".into(),
             Self::NeedsYou { asks: false } => "Needs you: unread replies".into(),
-            Self::Running { tasks: 0 } => "Running".into(),
-            Self::Running { tasks: 1 } => "Running: 1 task".into(),
-            Self::Running { tasks } => format!("Running: {tasks} tasks"),
+            Self::Running => "Running".into(),
             Self::Paused { until: Some(until) } => format!("Paused until {until}"),
             Self::Paused { until: None } => "Paused: usage limit".into(),
             Self::Idle => String::new(),
@@ -1120,11 +984,9 @@ impl BotMark {
             Self::Idle => return None,
             Self::NeedsYou { asks: true } => return Some(needs_you_pill("bot-needs-you", cx).into_any_element()),
             Self::NeedsYou { asks: false } => super::notifications::unread_dot(cx).into_any_element(),
-            Self::Running { .. } => {
-                orb(SharedString::from(format!("bot-orb-{bot}")), OrbState::Working, OrbSize::Small)
-                    .tint(theme.primary)
-                    .into_any_element()
-            }
+            Self::Running => orb(SharedString::from(format!("bot-orb-{bot}")), OrbState::Working, OrbSize::Small)
+                .tint(theme.primary)
+                .into_any_element(),
             Self::Paused { .. } => {
                 let (glyph, color, _) = state_mark(ThreadState::Paused, cx);
                 icon(glyph, IconSize::Sm).text_color(color).into_any_element()
@@ -1147,6 +1009,7 @@ impl BotMark {
 
 #[cfg(test)]
 mod tests {
+    use ar_store::threads::Participant;
     use ar_tasks::{NewTask, Op, Role};
 
     use super::*;
@@ -1189,22 +1052,12 @@ mod tests {
         ChatKey { at: ChatAt { repo: PathBuf::from(repo), index, done }, id: id.into(), updated, finished: updated }
     }
 
-    fn bot(id: &str, workers: &[&str]) -> BotKey {
-        let workers = workers
-            .iter()
-            .enumerate()
-            .map(|(n, id)| (ThreadRef { repo: PathBuf::from("/work/app"), id: (*id).into() }, TaskId(n as u64 + 1)))
-            .collect();
-        BotKey { id: id.into(), workers }
-    }
-
-    /// The rows as short names: `h:Bots`, `bot:scout`, `worker:t9`, `chat:id`, `done:2`…
+    /// The rows as short names: `h:Bots`, `bot:scout`, `draft`, `chat:id`.
     fn names(rows: &[Row], chats: &[ChatKey]) -> Vec<String> {
         rows.iter()
             .map(|row| match row {
                 Row::Heading(heading) => format!("h:{}", heading.name()),
                 Row::Bot(id) => format!("bot:{id}"),
-                Row::Worker { thread, .. } => format!("worker:{}", thread.id),
                 Row::Draft => "draft".into(),
                 Row::Chat(at) => {
                     let chat = chats.iter().find(|chat| chat.at == *at).unwrap();
@@ -1223,46 +1076,33 @@ mod tests {
             chat("/work/site", 1, "site-done", 40, true),
             chat("/work/app", 2, "app-done", 20, true),
         ];
-        let expanded = BTreeSet::new();
-        let mut listing = Listing { draft: false, expanded: &expanded };
-        let rows = list_rows(Vec::new(), chats.clone(), &listing);
+        let rows = list_rows(Vec::new(), chats.clone(), false);
         assert_eq!(names(&rows, &chats), ["h:Bots", "h:Chats", "chat:app-new", "chat:site", "chat:app-old"]);
 
-        listing.draft = true;
-        let rows = list_rows(Vec::new(), chats.clone(), &listing);
+        let rows = list_rows(Vec::new(), chats.clone(), true);
         assert_eq!(names(&rows, &chats), ["h:Bots", "h:Chats", "draft", "chat:app-new", "chat:site", "chat:app-old"]);
         let (_, done) = sort_chats(chats);
         assert_eq!(done.iter().map(|chat| chat.id.as_str()).collect::<Vec<_>>(), ["site-done", "app-done"]);
     }
 
     #[test]
-    fn bots_come_first_with_their_task_threads_closed_until_opened() {
+    fn bots_come_first_a_row_each() {
         let chats = vec![chat("/work/app", 0, "mine", 5, false)];
-        let bots = vec![bot("scout", &["t9"]), bot("keeper", &[])];
-        let mut expanded = BTreeSet::new();
-        let listing = Listing { draft: false, expanded: &expanded };
-        let rows = list_rows(bots.clone(), chats.clone(), &listing);
+        let rows = list_rows(vec!["scout".into(), "keeper".into()], chats.clone(), false);
         assert_eq!(names(&rows, &chats), ["h:Bots", "bot:scout", "bot:keeper", "h:Chats", "chat:mine"]);
-
-        expanded.insert(SidebarGroup::Bot("scout".into()));
-        let listing = Listing { draft: false, expanded: &expanded };
-        let rows = list_rows(bots, chats.clone(), &listing);
-        assert_eq!(names(&rows, &chats), ["h:Bots", "bot:scout", "worker:t9", "bot:keeper", "h:Chats", "chat:mine"]);
     }
 
     #[test]
     fn a_bot_row_shows_the_most_urgent_of_what_it_is_at() {
         let paused = || BotActivity { paused: true, resumes: Some("13:27".into()), ..BotActivity::default() };
-        let running = || BotActivity { tasks_working: 2, ..paused() };
+        let running = || BotActivity { working: true, ..paused() };
         // What it asks wins over anything else, unread replies too.
-        let asking = BotActivity { asks: Some("Genie asks: which?".into()), working: true, ..running() };
+        let asking = BotActivity { asks: Some("Genie asks: which?".into()), unread: true, ..running() };
         assert_eq!(BotMark::of(asking), BotMark::NeedsYou { asks: true });
         let unread = BotActivity { unread: true, ..running() };
         assert_eq!(BotMark::of(unread), BotMark::NeedsYou { asks: false });
-        // Work going on wins over work a usage limit holds.
-        assert_eq!(BotMark::of(running()), BotMark::Running { tasks: 2 });
-        let own = BotActivity { working: true, ..paused() };
-        assert_eq!(BotMark::of(own), BotMark::Running { tasks: 0 });
+        // Work going on wins over a usage limit.
+        assert_eq!(BotMark::of(running()), BotMark::Running);
         assert_eq!(BotMark::of(paused()), BotMark::Paused { until: Some("13:27".into()) });
         assert_eq!(BotMark::of(BotActivity::default()), BotMark::Idle);
     }
@@ -1270,17 +1110,14 @@ mod tests {
     #[test]
     fn a_bot_mark_names_its_state() {
         assert_eq!(BotMark::NeedsYou { asks: true }.label(), "Needs you");
-        assert_eq!(BotMark::Running { tasks: 0 }.label(), "Running");
-        assert_eq!(BotMark::Running { tasks: 1 }.label(), "Running: 1 task");
-        assert_eq!(BotMark::Running { tasks: 2 }.label(), "Running: 2 tasks");
+        assert_eq!(BotMark::Running.label(), "Running");
         assert_eq!(BotMark::Paused { until: Some("13:27".into()) }.label(), "Paused until 13:27");
         assert_eq!(BotMark::Paused { until: None }.label(), "Paused: usage limit");
     }
 
     #[test]
     fn both_headings_show_with_nothing_under_them() {
-        let expanded = BTreeSet::new();
-        let rows = list_rows(Vec::new(), Vec::new(), &Listing { draft: false, expanded: &expanded });
+        let rows = list_rows(Vec::new(), Vec::new(), false);
         assert_eq!(names(&rows, &[]), ["h:Bots", "h:Chats"]);
     }
 }

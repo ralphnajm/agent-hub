@@ -168,6 +168,7 @@ impl WorkspaceView {
         for runner in runners {
             self.follow_task_party(&runner, cx);
         }
+        self.leave_bots_threads(cx);
     }
 
     pub(super) fn follow_task_party(&mut self, runner: &Entity<ThreadRunner>, cx: &mut Context<Self>) {

@@ -1,5 +1,5 @@
-//! The bots' side of Conversations: a form to make one, a bot's thread and
-//! its task threads, and its settings (`bot_settings.rs`). The bots are
+//! The bots' side of Conversations: a form to make one, a bot's thread,
+//! and its settings (`bot_settings.rs`). The bots are
 //! listed with the chats (`conversations.rs`).
 
 use super::notifications::toast;
@@ -24,7 +24,7 @@ use crate::ui::sizes::{BOT_AVATAR_LARGE, IconSize, SizeExt as _, Text};
 use ar_store::bots::{Bot, NewBot, became_bot_prompt};
 use ar_store::thread_data::ThreadAction;
 use ar_store::threads::{Participant, new_thread_id};
-use ar_store::ui_state::{Pane, SidebarGroup};
+use ar_store::ui_state::Pane;
 use ar_tasks::{Assignee, Role, Status, Task, ThreadRef};
 
 /// A bot being made.
@@ -57,27 +57,6 @@ impl WorkspaceView {
         tasks
     }
 
-    /// The bot that thread `thread` of `repo` works for.
-    pub(super) fn bot_starting(&self, repo: &std::path::Path, thread: &str) -> Option<&Bot> {
-        let id = self.thread_bot_id(repo, thread)?;
-        self.bots.iter().find(|bot| bot.id == id)
-    }
-
-    /// The bot that owns the thread’s task, or its participant for other threads.
-    pub(super) fn thread_bot_id(&self, repo: &std::path::Path, thread: &str) -> Option<&str> {
-        let thread_ref = ThreadRef { repo: repo.into(), id: thread.into() };
-        if let Some(task) = self.tasks.tasks().executed_by(&thread_ref) {
-            return match task.works_for() {
-                Assignee::Bot { id } => self.bots.iter().find(|bot| bot.id == id).map(|bot| bot.id.as_str()),
-                _ => None,
-            };
-        }
-        match self.workspace.thread(repo, thread)?.participants.starter()? {
-            Participant::Bot(id) => Some(id),
-            Participant::Operator => None,
-        }
-    }
-
     /// Whether bot `id` is there, and not deleted.
     pub(crate) fn has_bot(&self, id: &str) -> bool {
         self.bots.iter().any(|bot| bot.id == id)
@@ -88,8 +67,7 @@ impl WorkspaceView {
         self.bots.iter().find(|bot| bot.thread == thread)
     }
 
-    /// Whether Conversations shows a bot (its thread, a task thread of its,
-    /// or its settings) or the bot form, in the operator's chat's place.
+    /// Whether Conversations shows a bot (its thread or its settings) or the bot form, in the operator's chat's place.
     pub(super) fn bot_side(&self) -> bool {
         self.bot_form.is_some() || self.bot_settings.is_some() || self.open_bot_id.is_some()
     }
@@ -99,12 +77,10 @@ impl WorkspaceView {
         self.bot_form = None;
         self.close_bot_settings(cx);
         self.open_bot_id = None;
-        self.open_worker = None;
     }
 
     /// Opens the bot `id`: its thread, with the bot's role and memory.
     pub(super) fn open_bot(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_worker = None;
         self.repo_settings = None;
         self.close_bot_settings(cx);
         self.restore_bot(id, window, cx);
@@ -191,7 +167,6 @@ impl WorkspaceView {
             Some(BotForm { name, instructions, agent, from_chat, error: None, look: None, _name_events: name_events });
         self.bot_settings = None;
         self.open_bot_id = None;
-        self.open_worker = None;
         self.repo_settings = None;
         self.show_rail(Rail::Conversations, cx);
         self.save_settings();
@@ -344,41 +319,8 @@ impl WorkspaceView {
         }
     }
 
-    pub(super) fn restore_worker(&mut self, thread: ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
-        if self.loaded_chat(&thread, window, cx).is_none() {
-            return;
-        }
-        self.open_worker = Some(thread);
-        cx.notify();
-    }
-
-    pub(super) fn open_bot_worker(
-        &mut self,
-        bot: &str,
-        thread: ThreadRef,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.close_bot_settings(cx);
-        self.repo_settings = None;
-        self.restore_bot(bot, window, cx);
-        self.restore_worker(thread, window, cx);
-        // Its row shows, under the bot, whichever way it was opened.
-        self.sidebar.expanded.insert(SidebarGroup::Bot(bot.to_string()));
-        self.show_rail(Rail::Conversations, cx);
-        self.save_settings();
-    }
-
     /// The bot side's part of the title bar.
     pub(super) fn render_bots_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(chat) = self.open_worker.as_ref().and_then(|thread| self.chats.get(&thread.id)).cloned() {
-            return h_flex()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(chat.update(cx, crate::ui::chat::ChatView::render_header))
-                .into_any_element();
-        }
         let theme = cx.theme().clone();
         let bot = self.open_bot_id.as_ref().and_then(|id| self.bots.iter().find(|bot| &bot.id == id));
         // Its thread is shown, with a column beside it to hide.
@@ -436,11 +378,8 @@ impl WorkspaceView {
         }
         let bot = self.open_bot_id.as_ref().and_then(|id| self.bots.iter().find(|bot| &bot.id == id));
         if let Some(bot) = bot
-            && let Some(chat) = self.chats.get(self.open_worker.as_ref().map_or(&bot.thread, |thread| &thread.id))
+            && let Some(chat) = self.chats.get(&bot.thread)
         {
-            if self.open_worker.is_some() {
-                return div().flex_1().min_w_0().h_full().child(chat.clone()).into_any_element();
-            }
             return self.render_bot_thread(bot, chat.clone(), window, cx);
         }
         v_flex()

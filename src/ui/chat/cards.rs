@@ -434,9 +434,20 @@ impl Cards<'_> {
         }
     }
 
-    /// Whether `action` is the operator's to take here: they don't reply in a bot's thread.
+    /// Whether `action` is the operator's to take here: they don't reply in a bot's thread,
+    /// and a thread that leads nowhere has nothing to open.
     fn offers(&self, action: &Action, cx: &App) -> bool {
-        !(matches!(action.kind, ActionKind::Reply(_)) && self.view.read(cx).read_only(cx))
+        match &action.kind {
+            ActionKind::Reply(_) => !self.view.read(cx).read_only(cx),
+            ActionKind::Open(Open::Thread(id)) => {
+                let workspace = self.view.read(cx).workspace.as_ref().and_then(gpui::WeakEntity::upgrade);
+                workspace.is_some_and(|workspace| {
+                    let workspace = workspace.read(cx);
+                    workspace.message_thread(id).is_some_and(|thread| workspace.thread_route(&thread, cx).is_some())
+                })
+            }
+            _ => true,
+        }
     }
 
     /// An action's button; once it's done, what it did instead. `primary`
@@ -550,7 +561,7 @@ fn open(view: &Entity<ChatView>, target: &Open, window: &mut Window, cx: &mut Ap
         }
         Open::Thread(id) => workspace.update(cx, |workspace, cx| {
             if let Some(thread) = workspace.message_thread(id) {
-                workspace.open_linked_thread(thread, window, cx);
+                workspace.open_linked_thread(&thread, window, cx);
             }
         }),
     }

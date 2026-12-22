@@ -255,6 +255,13 @@ impl Task {
             || (self.status == Status::Blocked && self.unblocks_to == Some(Status::Planning))
     }
 
+    /// The thread its work goes on in: its planner's while its plan is being made, else its
+    /// worker's; the other when it has only that one.
+    pub fn work_thread(&self) -> Option<&ThreadRef> {
+        let (worker, planner) = (self.threads.executing.as_ref(), self.threads.planner.as_ref());
+        if self.in_plan_flow() { planner.or(worker) } else { worker.or(planner) }
+    }
+
     /// Who owns it, and so decides its plan: the party it works for, or the operator when it has none.
     pub fn owner(&self) -> Party {
         self.works_for().party().unwrap_or_else(Party::operator)
@@ -1478,6 +1485,26 @@ mod tests {
         }
         assert_eq!(serde_json::to_string(&TaskId(3)).unwrap(), "\"t3\"");
         assert_eq!(serde_json::from_str::<TaskId>("\"t3\"").unwrap(), TaskId(3));
+    }
+
+    #[test]
+    fn the_work_goes_on_in_the_planners_thread_only_while_the_plan_is_made() {
+        let thread = |id: &str| ThreadRef { repo: "/work/demo".into(), id: id.into() };
+        let task = |status, planner: Option<&str>, worker: Option<&str>| {
+            let mut tasks = crate::Tasks::default();
+            let new = crate::NewTask { title: "Fix".into(), ..crate::NewTask::default() };
+            let id = tasks.apply(&crate::Role::Operator, crate::Op::Create(new), 1).unwrap().created.unwrap();
+            let mut task = tasks.get(id).unwrap().clone();
+            task.status = status;
+            (task.threads.planner, task.threads.executing) = (planner.map(thread), worker.map(thread));
+            task.work_thread().map(|thread| thread.id.clone())
+        };
+        assert_eq!(task(Status::ToDo, None, None), None);
+        assert_eq!(task(Status::Planning, Some("plan"), Some("work")).as_deref(), Some("plan"));
+        assert_eq!(task(Status::InDevelopment, Some("plan"), Some("work")).as_deref(), Some("work"));
+        // Its plan approved and nothing started on it yet: the planner's is the one it has.
+        assert_eq!(task(Status::ToDo, Some("plan"), None).as_deref(), Some("plan"));
+        assert_eq!(task(Status::Planning, None, Some("work")).as_deref(), Some("work"));
     }
 
     #[test]

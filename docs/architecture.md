@@ -1133,7 +1133,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `thread_list`, `thread_read` | List the other threads the caller may reach (bots and agents alike: those of every repo and every bot's own thread, which the thread tools also take as `bot:<id>` or the bot's name in any case) with their state, task and participants, and read a thread's conversation, or the caller's own when no thread is given (all of it, back past fresh sessions and compaction): numbered messages with their turn's time, the newest page, `before` to page back, `query` for the messages holding each word, and marks where a session ended or the context was summarized (`ar_tools::conversation`, bounded per message and per answer). |
 | `thread_stop` | Stops the turn another thread's agent is in, as the user's Stop does (`ThreadRunner::stop_for`): the turn ends, its running tools are killed, and the thread's line says who stopped it and why ("Stopped by Hubie: pausing all work"). What waits stays held, as after Stop, until a message from another thread or the user. Open to every thread the caller can reach. |
 | `thread_rename` | Renames a chat, the caller's own or one it reaches, to a title (`ThreadAction::Rename` with source `agent`). The name stands: the app's automatic naming never replaces it. |
-| `task_pause`, `task_resume` | Pause a ticket's work: stop its executing thread's turn and hold the thread, whatever is sent to it or however the ticket moves, until it's resumed (or the time given, `until` or `minutes`); resuming tells its agent to carry on where it left off when the pause cut off a turn, then sends what waited. The pause is the thread's `Pause`, the same one a usage limit sets, with `by` saying who paused it and why (see [Usage limits](#usage-limits)). |
+| `task_pause`, `task_resume` | Pause a ticket's work: stop its executing thread's turn (its planner's while the plan is being made) and hold the thread, whatever is sent to it or however the ticket moves, until it's resumed (or the time given, `until` or `minutes`); resuming tells its agent to carry on where it left off when the pause cut off a turn, then sends what waited. The pause is the thread's `Pause`, the same one a usage limit sets, with `by` saying who paused it and why (see [Usage limits](#usage-limits)). |
 | `thread_send` | Delivers a message to another thread as from the caller's thread (`Origin::Thread`); unless `reply` is false, a one-time watch sends the caller that thread's reply when its turn ends. |
 | `thread_watch` | Tells the caller when another thread ends a turn, asks the user something, fails, pauses or is marked done, until it's done or the caller stops. |
 | `thread_answer`, `thread_permit` | Decide what another thread's agent waits on, by its request id: answer its questions (the labels picked for each, or an answer in its own words), or allow or deny a tool (with a reason it gets as a message). Only the thread's bot, or the agent that started its task, may; a request answered or gone is refused (see [Requests a thread waits on](#requests-a-thread-waits-on)). |
@@ -1433,8 +1433,8 @@ Existing tickets have no plan; nothing was converted.
   [`routing::offer`](../crates/ar-tasks/src/routing.rs) checks whether the other
   enabled agent has room. An alternative is offered when it is below 85% of each
   plan window and isn't limited. `WorkspaceView::limit_pause` uses the thread's
-  reported limit to describe the pause. The banner and ticket page can show
-  "Claude Code hit its 5-hour limit (resets 14:30)." with **Continue with Codex**.
+  reported limit to describe the pause: "Claude Code hit its 5-hour limit (resets
+  14:30).", in the thread's banner and the tooltip of the ticket's Work row.
   The ticket's bot receives the same offer with `thread_continue_with`. Continuing
   keeps the folder and uses a handoff containing the ticket, plan, conversation and
   Git state. `Op::Continue` gives the ticket the new agent. Paid extra usage stays off.
@@ -1698,10 +1698,13 @@ server that shows up in an agent's file and isn't there is offered as a row to i
 A thread has one notion of paused, saved with it (`ThreadMeta::paused`, an
 [`ar_store::threads::Pause`](../crates/ar-store/src/threads.rs)) and acted on by its runner: its
 agent's usage limit pauses it, or someone does (`task_pause`, `Pause::by` naming them and why).
-Either way its turn stops, what's sent to it waits, it shows as Paused (the ticket's card too),
-and it goes on when the pause ends. A usage limit's pause ends when the limit resets, as below;
-someone's pause only when it's resumed (`task_resume`, the thread's Resume, or the user's own
-message) or its `until` comes, and a usage limit doesn't replace it.
+The operator does it from the ticket's Work row (`PausedBy::operator`, "you" on screen and "the
+operator" to agents), and the ticket's bot gets a notice of the pause and of the resume, so it
+doesn't undo them unknowingly. Either way its turn stops, what's sent to it waits, it shows as
+Paused (the ticket's card too), and it goes on when the pause ends. A usage limit's pause ends when
+the limit resets, as below; someone's pause only when it's resumed (`task_resume`, the ticket's or
+the thread's Resume, or the user's own message) or its `until` comes, and a usage limit doesn't
+replace it.
 
 Each adapter reads its agent's plan usage from the CLI, never from a web page, as
 agent-neutral [`UsageUpdate`](../crates/ar-agents/src/usage.rs)s:
@@ -1866,6 +1869,13 @@ scroll); Overview, its name, description and latest update; and Updates. Its pro
 beside every tab. The board's filters have a Project field. Which page shows, the project open, the tab each project
 was left on (`ui_state::ProjectTab`) and the list's tab and search are in the saved sidebar state
 (`ui_state::TicketsPage`).
+
+What a ticket's work is at has one reading, `WorkspaceView::work_state` (`src/ui/work_state.rs`): the
+state of `Task::work_thread` (its planner's thread while the plan is being made, else its worker's),
+from the runner when it's loaded, else the saved record. The pill above a bot's message box, the
+board's card and the page's Work row all show it. The row is there while the ticket is open and has a
+thread, so a state takes the last one's place without moving the rows below; details are in its
+tooltip, and its end holds Pause or Resume, disabled with the reason when neither applies.
 
 A ticket's page belongs to the tickets view it's open in, so its breadcrumb and going back follow where it was opened
 from: a project's view leads back to the project's tab, All tickets' to its board or list, and each view keeps its

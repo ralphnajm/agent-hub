@@ -1,0 +1,73 @@
+# A bot's ticket says how its work is going in one row of its properties: working,
+# paused by the operator (its button becomes Resume), resumed, waiting on its bot,
+# failed. Each state takes the last one's place: the rows below don't move. The bot
+# hears of the pause and of the resume. The ticket's menu opens its worker's thread.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan the work.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+click Conversations
+text Start a chat
+click Hubie
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => hubie
+click Message Claude Code
+type hello hubie
+key Return
+item OK: hello hubie
+sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Review the index\", \"purpose\": \"Work slowly.\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t1", "status": "in_development"}'
+entity thread "title=Task AH-1: Review the index" state=running
+click Tickets
+text Search tickets
+click All tickets            # the bot's ticket isn't the operator's
+click AH-1 Review the index
+text Leave a comment…
+# Working: the word follows what the agent is at.
+textmatch Work: (Working|Starting|Thinking|Writing)
+enabled Pause work
+item slowly: step 1.
+shot working
+# Paused: the turn stops, and Resume takes Pause's place.
+click Pause work
+text Work: Paused · Paused by you
+enabled Resume work
+notext Pause work
+entity thread "title=Task AH-1: Review the index" state=paused paused.by.operator=true
+item {"type":"notice","text":"Stopped"}
+# What the bot sends waits, and it's told who paused it.
+sh python3 scripts/mcp-call.py "hello hubie" thread_send '{"thread": "@Task AH-1: Review the index", "message": "Are you there?", "reply": false}' "It's paused (Paused by the operator)"
+within 40 item The operator paused the work on AH-1 (Review the index).
+text Work: Paused · Paused by you
+mark
+shot paused
+# Resumed, it carries on, then gets what waited.
+click Resume work
+within 20 item OK: Your work was paused before you finished
+within 20 item Are you there?
+within 20 text Work: Idle
+disabled Pause work
+unchanged 1022 312 264 290
+shot idle
+within 40 item The operator resumed the work on AH-1 (Review the index).
+# It asks something: its bot's to answer.
+sh python3 scripts/mcp-call.py "hello hubie" thread_send '{"thread": "@Task AH-1: Review the index", "message": "Ask a question.", "reply": false}' "Sent to thread"
+within 20 text Work: Waiting on Hubie
+enabled Pause work
+unchanged 1022 312 264 290
+shot waiting
+sh python3 scripts/mcp-call.py "hello hubie" thread_answer '{"thread": "@Task AH-1: Review the index", "request": "1bd08049-be87-4284-b584-b8c32526d752", "answers": [["Blue"]]}' 'Answered: request 1bd08049'
+within 20 text Work: Idle
+# It fails: nothing to pause, and the error is in the row's tooltip.
+sh python3 scripts/mcp-call.py "hello hubie" thread_send '{"thread": "@Task AH-1: Review the index", "message": "End with an error.", "reply": false}' "Sent to thread"
+within 20 textmatch Work: Failed · .+
+disabled Pause work
+unchanged 1022 312 264 290
+shot failed
+# The menu has the ticket's own actions, and opens its worker's thread.
+click Ticket options
+text View worker thread
+text Delete
+notext View planner thread
+shot menu
+click View worker thread
+text Message Claude Code
+notext Leave a comment…
+item End with an error.
+shot worker

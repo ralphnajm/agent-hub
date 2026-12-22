@@ -1515,11 +1515,13 @@ impl ThreadRunner {
     /// sent to it until it's resumed ([`Self::resume_pause`]) or `until`
     /// comes. It takes the place of a usage limit's pause.
     pub fn pause_for(&mut self, by: PausedBy, until: Option<i64>, cx: &mut Context<Self>) {
-        // Cut off before: a turn the app's restart is to pick up again (which stopping drops), or a usage pause's.
+        // Cut off before: a turn the app's restart is to pick up again or a failed one waiting for its
+        // next try (stopping drops both), or a usage pause's.
         let cut_off = self.interrupted
             || self.restart_message.is_some()
+            || self.retry.is_some()
             || self.pause.as_ref().is_some_and(|pause| pause.interrupted);
-        let interrupted = self.stop_for(&by.name, by.reason.as_deref(), cx) || cut_off;
+        let interrupted = self.stop_by(&by, cx) || cut_off;
         self.end_pause(cx);
         tracing::info!(thread = %self.id, ?until, by = %by.name, "Paused");
         let until = until.filter(|until| *until > now());
@@ -1695,7 +1697,7 @@ impl ThreadRunner {
         let now = now();
         if !pause.is_limit() {
             // Someone paused it: it waits to be resumed, whoever sends it something.
-            return GoOn::Held { label: pause.label(), until: pause.until.filter(|until| *until > now) };
+            return GoOn::Held { label: pause.label_for_agents(), until: pause.until.filter(|until| *until > now) };
         }
         let status = UsageBook::global(cx)
             .and_then(|book| self.agent_kind().and_then(|kind| book.read(cx).status(kind).cloned()))
@@ -2729,7 +2731,7 @@ impl ThreadRunner {
             match self.pause.as_ref().and_then(|pause| pause.by.clone()) {
                 // Someone paused it: a turn it starts by itself (its background work ended) stops too.
                 Some(by) => {
-                    self.stop_for(&by.name, by.reason.as_deref(), cx);
+                    self.stop_by(&by, cx);
                 }
                 // Working again, by itself: no usage limit holds it.
                 None => self.end_pause(cx),
@@ -3135,7 +3137,7 @@ impl ThreadRunner {
         if let Some(pause) = self.pause.as_ref().filter(|pause| !pause.is_limit()) {
             return Err(format!(
                 "The thread is paused ({}): resume it first (task_resume, or Resume in the thread)",
-                pause.label()
+                pause.label_for_agents()
             ));
         }
         let name = to.agent.name();
@@ -3486,6 +3488,17 @@ impl ThreadRunner {
         };
         self.stop_with(Some(note), cx);
         running
+    }
+
+    /// Stops the turn for `by`'s pause, as they would: the operator with a plain Stop. Returns
+    /// whether one ran.
+    fn stop_by(&mut self, by: &PausedBy, cx: &mut Context<Self>) -> bool {
+        if by.operator {
+            let running = self.transcript.busy && self.session.is_some();
+            self.stop_with(None, cx);
+            return running;
+        }
+        self.stop_for(&by.name, by.reason.as_deref(), cx)
     }
 
     fn stop_with(&mut self, note: Option<String>, cx: &mut Context<Self>) {
@@ -5357,7 +5370,7 @@ mod continue_tests {
         let mut bench = Bench::new(AgentKind::Claude, "");
         bench.send(&format!("run the background job until {}", bench.folder.join("never").display()));
         bench.wait("the turn to end with the job running", |runner| answered(runner, "Started the job."));
-        let by = PausedBy { name: "Keeper".into(), reason: None };
+        let by = PausedBy { name: "Keeper".into(), reason: None, operator: false };
         bench.runner.update(&mut bench.cx, |runner, cx| runner.pause_for(by, None, cx));
         assert!(!bench.meta().background);
     }
@@ -5482,7 +5495,7 @@ mod continue_tests {
     }
 
     fn hubie(reason: &str) -> PausedBy {
-        PausedBy { name: "Hubie".into(), reason: Some(reason.into()) }
+        PausedBy { name: "Hubie".into(), reason: Some(reason.into()), operator: false }
     }
 
     #[test]
@@ -5575,6 +5588,37 @@ mod continue_tests {
         );
         // Nothing to resume now.
         assert!(!bench.runner.update(&mut bench.cx, ThreadRunner::resume_pause));
+    }
+
+    #[test]
+    fn a_turn_paused_and_resumed_at_once_carries_on() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        bench.send("go slow");
+        bench.wait("the slow turn", |runner| runner.transcript.busy && runner.transcript.session_id.is_some());
+        // Resumed before the agent has taken the stop.
+        bench.runner.update(&mut bench.cx, |runner, cx| {
+            runner.pause_for(PausedBy::operator(), None, cx);
+            assert!(runner.resume_pause(cx));
+        });
+        bench.wait("the agent to carry on", |runner| answered(runner, "OK: Your work was paused"));
+        // The operator's pause stops it as their Stop does.
+        let stopped = |item: &Item| matches!(item, Item::Notice { text } if text == "Stopped");
+        assert!(bench.read(|runner| runner.transcript.items.iter().any(stopped)));
+        assert!(bench.read(|runner| runner.pause().is_none()));
+    }
+
+    #[test]
+    fn a_failed_turn_paused_while_it_waits_for_its_next_try_carries_on_when_resumed() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        bench.send("write the notes");
+        bench.wait("the reply", |runner| answered(runner, "OK: write the notes"));
+        bench.runner.update(&mut bench.cx, |runner, cx| {
+            runner.retry = Some(Retry { attempt: 1, at: now() + 3600 });
+            runner.pause_for(PausedBy::operator(), None, cx);
+            assert_eq!(runner.state(), ThreadState::Paused);
+            assert!(runner.resume_pause(cx));
+        });
+        bench.wait("the agent to carry on", |runner| answered(runner, "OK: Your work was paused"));
     }
 
     #[test]

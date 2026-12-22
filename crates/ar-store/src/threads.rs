@@ -240,6 +240,16 @@ pub struct PausedBy {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// It was the operator, whom `name` calls "you".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub operator: bool,
+}
+
+impl PausedBy {
+    /// The operator, from a ticket's page.
+    pub fn operator() -> Self {
+        Self { name: "you".into(), reason: None, operator: true }
+    }
 }
 
 fn paused_turn() -> bool {
@@ -262,9 +272,14 @@ impl Pause {
     pub fn label(&self) -> String {
         match &self.by {
             None => "Paused: usage limit".to_owned(),
-            Some(PausedBy { name, reason: Some(reason) }) => format!("Paused by {name}: {reason}"),
-            Some(PausedBy { name, reason: None }) => format!("Paused by {name}"),
+            Some(PausedBy { name, reason: Some(reason), .. }) => format!("Paused by {name}: {reason}"),
+            Some(PausedBy { name, reason: None, .. }) => format!("Paused by {name}"),
         }
+    }
+
+    /// [`Self::label`] as an agent reads it, to whom "you" would be itself.
+    pub fn label_for_agents(&self) -> String {
+        if self.by.as_ref().is_some_and(|by| by.operator) { "Paused by the operator".to_owned() } else { self.label() }
     }
 }
 
@@ -696,7 +711,7 @@ mod tests {
 
     #[test]
     fn someones_pause_holds_until_resumed_or_its_time_whatever_the_usage() {
-        let by = PausedBy { name: "Hubie".into(), reason: Some("pausing all work".into()) };
+        let by = PausedBy { name: "Hubie".into(), reason: Some("pausing all work".into()), operator: false };
         let pause = Pause { since: 100, until: None, interrupted: true, by: Some(by) };
         assert_eq!(pause.label(), "Paused by Hubie: pausing all work");
         let paused = ThreadMeta { state: ThreadState::Paused, paused: Some(pause.clone()), ..meta("p", 100) };
@@ -710,6 +725,15 @@ mod tests {
         let saved: Pause = serde_json::from_str(r#"{"since":5,"interrupted":false}"#).unwrap();
         assert!(saved.is_limit());
         assert_eq!(saved.label(), "Paused: usage limit");
+        // Without the operator's mark, as older records have it.
+        let saved: PausedBy = serde_json::from_str(r#"{"name":"Hubie"}"#).unwrap();
+        assert!(!saved.operator);
+        // The operator is "you" on screen, and not to an agent.
+        let yours = Pause { by: Some(PausedBy::operator()), ..pause.clone() };
+        assert_eq!(yours.label(), "Paused by you");
+        assert_eq!(yours.label_for_agents(), "Paused by the operator");
+        assert_eq!(pause.label_for_agents(), pause.label());
+        assert_eq!(serde_json::from_value::<Pause>(serde_json::to_value(&yours).unwrap()).unwrap(), yours);
     }
 
     #[test]

@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
@@ -29,15 +29,14 @@ use super::task_filters::{self, Facts, Known, ThreadFacts, shows_cancelled};
 use super::task_picker::{priority_label, priority_mark};
 use super::tickets_sidebar::TicketsPage;
 use super::tickets_view::{TicketScope, TicketsView};
+use super::work_state::{Standing, WorkState};
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::assets::agent_icon;
 use crate::ui::host_mark::ticket_key;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::orb::orb;
 use crate::ui::places;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_orbs::{OrbSize, OrbState};
 use ar_store::threads::ThreadState;
 use ar_store::ui_state::Pane;
 use ar_tasks::{
@@ -194,7 +193,7 @@ pub enum PageHost {
 
 /// A ticket page beside a chat.
 pub struct SidePage {
-    pub chat: gpui::WeakEntity<super::chat::ChatView>,
+    pub chat: WeakEntity<super::chat::ChatView>,
     pub page: TaskPage,
 }
 
@@ -597,12 +596,14 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn task_context_menu(
+    /// A ticket's menu, on its card or row and in its page's header (`threads`), where it also
+    /// opens the threads of a bot's ticket.
+    pub(super) fn task_menu(
         id: TaskId,
         deleted: bool,
-        cx: &Context<Self>,
+        threads: bool,
+        view: WeakEntity<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
-        let view = cx.weak_entity();
         move |menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>| {
             let view = view.clone();
             let label = if deleted { "Delete forever" } else { "Delete" };
@@ -615,6 +616,20 @@ impl WorkspaceView {
                 .ok()
                 .flatten();
             let mut menu = menu;
+            let opened = view.read_with(cx, |this, _| this.bot_threads(id).filter(|_| threads)).ok().flatten();
+            for (label, thread) in opened.into_iter().flatten() {
+                let view = view.clone();
+                menu =
+                    menu.item(PopupMenuItem::new(label).icon(icon(IconName::MessagesSquare, IconSize::Sm)).on_click(
+                        move |_, window, cx| {
+                            // After the menu dismisses and restores focus.
+                            let (view, thread) = (view.clone(), thread.clone());
+                            window.defer(cx, move |window, cx| {
+                                let _ = view.update(cx, |this, cx| this.open_task_thread(&thread, window, cx));
+                            });
+                        },
+                    ));
+            }
             if let Some((None, teams)) = moves {
                 let several = teams.len() > 1;
                 for team in teams {
@@ -643,6 +658,25 @@ impl WorkspaceView {
                 },
             ))
         }
+    }
+
+    /// The threads of ticket `id` by the label that opens each, when it's a bot's.
+    fn bot_threads(&self, id: TaskId) -> Option<Vec<(&'static str, ThreadRef)>> {
+        let task = self.tasks.tasks().get(id).filter(|task| matches!(task.works_for(), Assignee::Bot { .. }))?;
+        let worker = task.threads.executing.clone().map(|thread| ("View worker thread", thread));
+        let planner = task.threads.planner.clone().map(|thread| ("View planner thread", thread));
+        Some(worker.into_iter().chain(planner).collect())
+    }
+
+    /// The button in the header of ticket `id`'s page that opens its menu.
+    pub(super) fn task_menu_button(id: TaskId, view: WeakEntity<Self>) -> impl IntoElement + use<> {
+        Button::new("ticket-menu")
+            .icon(icon(IconName::Ellipsis, IconSize::Md))
+            .ghost()
+            .small()
+            .accessibility_label("Ticket options")
+            .tooltip("Ticket options")
+            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, Self::task_menu(id, false, true, view))
     }
 
     /// Fixtures for the headless screenshot script, using the real keyboard paths.
@@ -1224,7 +1258,7 @@ impl WorkspaceView {
                             })),
                     ),
             )
-            .context_menu(Self::task_context_menu(id, true, cx))
+            .context_menu(Self::task_menu(id, true, false, cx.weak_entity()))
             .into_any_element()
     }
 
@@ -1478,15 +1512,9 @@ impl WorkspaceView {
     /// when, if it says), who paused it and why in its tooltip. A usage
     /// limit's pause shows the same way.
     pub(super) fn paused_mark(&self, task: &Task, cx: &App) -> Option<AnyElement> {
-        let thread = task.threads.executing.as_ref().filter(|_| task.is_open())?;
-        let meta = self.workspace.thread(&thread.repo, &thread.id);
-        let pause = self.thread_pause(meta, &thread.id, cx)?;
-        let now = now();
-        let until = pause.until.filter(|until| *until > now);
-        let word = until.map_or_else(
-            || SharedString::from("Paused"),
-            |until| format!("Paused until {}", crate::usage::clock_time(until, now)).into(),
-        );
+        let state = self.work_state(task, cx)?;
+        let word = state.word(now());
+        let WorkState::Paused(Some(pause)) = state else { return None };
         let tip = SharedString::from(pause.label());
         Some(
             h_flex()
@@ -1529,11 +1557,7 @@ impl WorkspaceView {
         let id = task.id;
         let selected = self.board.view().page.selected == Some(id);
         let (done, total) = self.tasks.tasks().progress(id);
-        let running =
-            task.threads.executing.as_ref().and_then(|thread| self.runners.get(&thread.id)).is_some_and(|runner| {
-                let runner = runner.read(cx);
-                runner.is_busy() || runner.in_background()
-            });
+        let working = self.work_state(task, cx).filter(|state| state.standing() == Standing::Running);
         let review = self.tasks.tasks().open_review_of(id).cloned();
         let dragged = DraggedTask { id, title: SharedString::from(task.title.clone()) };
         v_flex()
@@ -1562,12 +1586,10 @@ impl WorkspaceView {
                     // Level with the title's first line.
                     .children(self.status_beside(task, cx).map(|mark| div().mt_1().flex_none().child(mark)))
                     .child(div().flex_1().min_w_0().child(SharedString::from(task.title.clone())))
-                    .when(running, |this| {
-                        this.child(
-                            orb(SharedString::from(format!("card-orb-{id}")), OrbState::Working, OrbSize::Small)
-                                .tint(theme.primary),
-                        )
-                    })
+                    .children(working.map(|state| {
+                        // The orb of what it's at; a retry's own mark.
+                        self.work_mark(format!("card-orb-{id}"), &state, IconSize::Sm, cx).0
+                    }))
                     .when_some(task.agent.as_ref(), |this, spec| {
                         this.child(agent_icon(spec.kind).size(IconSize::Sm.px()))
                     })
@@ -1608,7 +1630,7 @@ impl WorkspaceView {
                     ),
             )
             .children(self.project_chip(task, cx).map(|chip| h_flex().min_w_0().child(chip)))
-            .context_menu(Self::task_context_menu(id, false, cx))
+            .context_menu(Self::task_menu(id, false, false, cx.weak_entity()))
             .into_any_element()
     }
 
@@ -1774,7 +1796,7 @@ impl WorkspaceView {
                         .child(SharedString::from(ar_store::threads::relative_time(now(), task.updated))),
                 )
             })
-            .context_menu(Self::task_context_menu(id, false, cx))
+            .context_menu(Self::task_menu(id, false, false, cx.weak_entity()))
             .into_any_element()
     }
 }

@@ -19,6 +19,17 @@ within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000b-1-0' AND
 # Nothing waits on the operator.
 nolog Desktop notification: AH-1
 sql SELECT count(*) FROM entities WHERE kind = 'task' AND id = 't1' AND json_extract(body, '$.asked') LIKE '%operator%' => 0
+# The ticket's Work row is its planner's while the plan is being made, and its menu opens that thread.
+click Tickets
+text Search tickets
+click All tickets
+click AH-1 Fix the typo
+text Work: Idle
+disabled Pause work
+click Ticket options
+text View planner thread
+notext View worker thread
+key Escape
 # Hubie sends it back: its planner hears it and writes version 2.
 sh python3 scripts/mcp-call.py "hello hubie" task_plan '{"id": "t1", "decision": "reject", "note": "Cover the tests"}' "Sent back"
 within 30 entity task_plan task=t1 versions.0.state=rejected versions.1.state=proposed

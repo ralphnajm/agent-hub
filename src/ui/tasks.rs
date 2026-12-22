@@ -774,7 +774,9 @@ impl WorkspaceView {
             None => tasks.executed_by(caller).ok_or("This conversation works on no task: give the task's id")?,
         };
         let id = task.id;
-        let thread = task.threads.executing.clone().ok_or(format!(
+        // While its plan is being made, that's its planner's.
+        let working = if task.in_plan_flow() { task.work_thread() } else { task.threads.executing.as_ref() };
+        let thread = working.cloned().ok_or(format!(
             "No thread works on task {id}: there's no work to pause or resume. To keep it from starting, leave it \
              in todo or backlog."
         ))?;
@@ -798,9 +800,8 @@ impl WorkspaceView {
         if thread == *caller {
             return Err("That's your own task: end your turn instead of pausing it".into());
         }
-        let by = ar_store::threads::PausedBy { name: self.caller_name(caller), reason };
-        runner.update(cx, |runner, cx| runner.pause_for(by, until, cx));
-        tracing::info!(task = %id, thread = %thread.id, by = %caller.id, ?until, "Paused a task's work");
+        let by = ar_store::threads::PausedBy { name: self.caller_name(caller), reason, operator: false };
+        Self::hold_work(id, &runner, by, until, cx);
         let at = now();
         let until = until.map_or_else(
             || "until task_resume (or the user's Resume)".to_owned(),
@@ -828,10 +829,9 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         let (id, thread, runner) = self.task_worker(caller, id, cx)?;
-        if !runner.update(cx, ThreadRunner::resume_pause) {
+        if !Self::release_work(id, &runner, &self.caller_name(caller), cx) {
             return Ok(format!("Task {}'s work isn't paused.", self.tasks.tasks().known_key(id)));
         }
-        tracing::info!(task = %id, thread = %thread.id, by = %caller.id, "Resumed a task's work");
         let key = self.tasks.tasks().known_key(id);
         Ok(format!("Resumed task {key}: its thread {} carries on where it left off.", thread.id))
     }

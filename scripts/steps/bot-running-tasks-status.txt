@@ -75,3 +75,19 @@ mark
 click 835 746
 changed 625 500 425 230
 shot some-running
+# Each ticket's page says the same of its own work.
+key Escape
+click Tickets
+text Search tickets
+click All tickets
+click AH-5 Busy task 5
+textmatch Work: (Running|Working)
+enabled Pause work
+click Back to tickets
+click AH-3 Limited task 3
+textmatch Work: Paused.* · Codex .+
+enabled Resume work
+click Back to tickets
+click AH-6 Quick task 6
+text Work: Idle
+disabled Pause work

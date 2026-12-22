@@ -6,7 +6,7 @@
 //! thread.
 
 use gpui::{
-    AnyElement, Context, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
+    AnyElement, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
@@ -17,9 +17,9 @@ use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, tooltip::Tooltip, v
 use super::assets::agent_icon;
 use super::conversations::state_mark;
 use super::hover_card::{HoverCardExt as _, Target as Link};
+use super::work_state::{Standing, WorkState};
 use super::workspace::WorkspaceView;
 use crate::clock::now;
-use crate::ui::chat::activity_orb;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -51,51 +51,9 @@ struct Row {
     thread: ThreadRef,
     agent: AgentKind,
     model: String,
-    doing: Doing,
+    doing: WorkState,
     /// When its thread started, in Unix seconds.
     since: i64,
-}
-
-/// What a running task's thread is doing now.
-enum Doing {
-    /// The agent works: the orb and the word for what it's at.
-    Working(OrbState, &'static str),
-    /// Its turn ended with work running in the background.
-    Background,
-    /// It waits on the bot, named, to answer what it asked.
-    OnBot(String),
-    /// It waits on the user: a question when `question`, else a permission.
-    OnYou { question: bool },
-    /// Anything else, such as paused by a usage limit.
-    Other(ThreadState),
-}
-
-impl Doing {
-    fn standing(&self) -> Standing {
-        match self {
-            Self::Working(..) | Self::Background | Self::Other(ThreadState::Running | ThreadState::Retrying) => {
-                Standing::Running
-            }
-            Self::OnBot(_) | Self::OnYou { .. } => Standing::Waiting,
-            Self::Other(ThreadState::Paused) => Standing::Paused,
-            Self::Other(state) if state.needs_user() => Standing::Waiting,
-            Self::Other(_) => Standing::Idle,
-        }
-    }
-}
-
-/// Where a task's thread stands, for the pill's summary and the panel's
-/// order: the ones that matter most first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Standing {
-    /// Its agent works.
-    Running,
-    /// It waits on someone: the user or a bot.
-    Waiting,
-    /// A usage limit paused it.
-    Paused,
-    /// Its agent is stopped and waits on nobody.
-    Idle,
 }
 
 impl Standing {
@@ -146,31 +104,7 @@ impl WorkspaceView {
                     .map(|model| model.name)
                     .or_else(|| meta.and_then(|meta| meta.model.clone()))
                     .unwrap_or_else(|| agent.name().into());
-                // The thread's live state, as everywhere else shows it.
-                let state = match (meta, runner) {
-                    (Some(meta), _) => self.thread_state(meta, cx),
-                    (None, Some(runner)) => runner.state(),
-                    (None, None) => ThreadState::Idle,
-                };
-                let doing = match runner {
-                    Some(runner) => {
-                        let asking =
-                            runner.transcript.requests().find(|request| runner.waiting_on(&request.id).is_none());
-                        if let Some(request) = asking {
-                            Doing::OnYou { question: request.prompt.is_some() }
-                        } else if let Some(bot) = runner.waiting_on_bot() {
-                            Doing::OnBot(bot.to_owned())
-                        } else if state == ThreadState::Running {
-                            let (orb, word) = runner.activity().map_or((OrbState::Working, "Working"), activity_orb);
-                            Doing::Working(orb, word)
-                        } else if runner.in_background() {
-                            Doing::Background
-                        } else {
-                            Doing::Other(state)
-                        }
-                    }
-                    None => Doing::Other(state),
-                };
+                let doing = self.work_state(task, cx)?;
                 let since = meta.map_or(task.updated, |meta| meta.created);
                 Some(Row {
                     id: task.id,
@@ -297,48 +231,11 @@ impl WorkspaceView {
 
     fn render_running_row(&self, bot: &str, index: usize, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let (mark, word, color): (AnyElement, SharedString, Hsla) = match row.doing {
-            Doing::Working(state, word) => (
-                orb(SharedString::from(format!("running-orb-{}", row.id)), state, OrbSize::Small)
-                    .tint(theme.primary)
-                    .into_any_element(),
-                word.into(),
-                theme.muted_foreground,
-            ),
-            Doing::Background => (
-                orb(SharedString::from(format!("running-orb-{}", row.id)), OrbState::Working, OrbSize::Small)
-                    .tint(theme.primary)
-                    .into_any_element(),
-                "Running in background".into(),
-                theme.muted_foreground,
-            ),
-            Doing::OnBot(name) => (
-                {
-                    // The thread names the bot it waits on.
-                    let id = self
-                        .bots
-                        .iter()
-                        .find(|bot| bot.name == name)
-                        .map_or_else(|| name.clone(), |bot| bot.id.clone());
-                    crate::ui::avatar::BotAvatar::new(id, IconSize::Md.px()).into_any_element()
-                },
-                format!("Waiting on {name}").into(),
-                theme.muted_foreground,
-            ),
-            Doing::OnYou { question } => (
-                icon(IconName::CircleAlert, IconSize::Sm).text_color(theme.warning).into_any_element(),
-                if question { "Asks you" } else { "Asks your permission" }.into(),
-                theme.warning,
-            ),
-            Doing::Other(state) => {
-                let (glyph, color, word) = state_mark(state, cx);
-                let meta = self.workspace.thread(&row.thread.repo, &row.thread.id);
-                let word: SharedString = match self.thread_pause(meta, &row.thread.id, cx) {
-                    Some(pause) if state == ThreadState::Paused => pause.label().into(),
-                    _ => word.into(),
-                };
-                (icon(glyph, IconSize::Sm).text_color(color).into_any_element(), word, color)
-            }
+        let (mark, color) = self.work_mark(format!("running-orb-{}", row.id), &row.doing, IconSize::Sm, cx);
+        // Who paused it and why, which its page has in a tooltip.
+        let word = match &row.doing {
+            WorkState::Paused(Some(pause)) => pause.label().into(),
+            state => state.word(now()),
         };
         let (bot, thread) = (bot.to_owned(), row.thread);
         let highlighted = index == self.running.highlighted;

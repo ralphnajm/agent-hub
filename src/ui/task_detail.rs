@@ -1,7 +1,7 @@
 //! A task's page, in the main area as in Linear: its title and description
 //! (edited in place), subtasks, threads and activity with a comment box, and
 //! a column of its properties, each a chip that opens a picker. The title bar
-//! holds the breadcrumb and the properties pane toggle.
+//! holds the breadcrumb, the ticket's menu and the properties pane toggle.
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -516,7 +516,7 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn open_task_thread(&mut self, thread: &ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_task_thread(&mut self, thread: &ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
         self.show_rail(Rail::Conversations, cx);
         self.open_thread(&thread.repo, &thread.id, window, cx);
     }
@@ -637,7 +637,11 @@ impl WorkspaceView {
                         )
                 })
                 .when(!deleted, |header| {
-                    header.child(pane_toggle(Pane::TaskProperties, Side::Right, "ticket properties"))
+                    header.child(Self::task_menu_button(id, cx.weak_entity())).child(pane_toggle(
+                        Pane::TaskProperties,
+                        Side::Right,
+                        "ticket properties",
+                    ))
                 })
                 .into_any_element(),
         )
@@ -803,8 +807,6 @@ impl WorkspaceView {
                     .gap_3()
                     .child(title)
                     .when(task.idle_for_operator(), |this| this.child(idle_mark(cx)))
-                    .children(self.paused_mark(&task, cx))
-                    .children(self.limit_offer(&task, cx))
                     .children(self.waiting_mark(&task, cx))
                     .children(review)
                     .child(purpose),
@@ -905,26 +907,6 @@ impl WorkspaceView {
                     )
                     .child(split.handle(window, cx, None))
                 })
-                .into_any_element(),
-        )
-    }
-
-    /// While a usage limit pauses `task`'s thread: why its agent is out, as a
-    /// status line. Going on with another agent is done in the thread's
-    /// message box.
-    fn limit_offer(&self, task: &Task, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let thread = task.threads.executing.clone().filter(|_| task.is_open())?;
-        let limit = self.limit_pause(&thread, cx)?;
-        let why = SharedString::from(format!("{}.", limit.reason));
-        Some(
-            h_flex()
-                .id("limit-offer")
-                .gap_2()
-                .text(Text::Sm, cx)
-                .text_color(cx.theme().muted_foreground)
-                .child(
-                    div().id("limit-offer-why").role(gpui::Role::Status).aria_label(why.clone()).min_w_0().child(why),
-                )
                 .into_any_element(),
         )
     }
@@ -1602,6 +1584,7 @@ impl WorkspaceView {
                 cx,
             )
         });
+        let work = self.render_work_row(task, cx);
         let watchers = self.watcher_rows(task, cx);
         let blockers: Vec<Task> =
             task.blocked_by.iter().filter_map(|by| self.tasks.tasks().get(*by).cloned()).collect();
@@ -1650,6 +1633,7 @@ impl WorkspaceView {
                     .child(assignee)
                     .child(agent)
                     .children(self.ran_line(task, cx))
+                    .children(work)
                     .child(repo)
                     .child(in_project)
                     .children(milestone),

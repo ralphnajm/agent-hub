@@ -238,6 +238,15 @@ impl ChatView {
                 div().flex_1().min_h_0().flex().child(pane.clone()).into_any_element(),
             ),
         };
+        // The ticket's menu, as in its own page's header.
+        let menu = match (side, &self.workspace) {
+            (Side::Ticket(ticket), Some(workspace)) => {
+                let id = ticket.read(cx).id;
+                let exists = workspace.upgrade().is_some_and(|view| view.read(cx).tasks.tasks().get(id).is_some());
+                exists.then(|| WorkspaceView::task_menu_button(id, workspace.clone()))
+            }
+            _ => None,
+        };
         v_flex()
             .id("chat-side")
             .track_focus(&self.side_focus)
@@ -267,6 +276,7 @@ impl ChatView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(SharedString::from(key)),
                     )
+                    .children(menu)
                     .child(
                         Button::new("side-open-full")
                             .icon(icon(IconName::Maximize2, IconSize::Md))

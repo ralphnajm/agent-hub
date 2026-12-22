@@ -630,7 +630,7 @@ fn link(thread: &ThreadRef) -> Thread {
 }
 
 /// `text`, cut to [`MESSAGE_MOST`] characters.
-fn shortened(text: &str) -> String {
+pub(super) fn shortened(text: &str) -> String {
     let text = text.trim();
     match text.char_indices().nth(MESSAGE_MOST) {
         Some((at, _)) => format!("{}…", &text[..at]),

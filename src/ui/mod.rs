@@ -80,6 +80,7 @@ mod tickets_view;
 mod title_bar;
 mod upcoming;
 mod usage_resets;
+mod work_state;
 pub(crate) mod workspace;
 mod worktrees;
 

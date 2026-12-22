@@ -33,3 +33,10 @@ notext Open full
 click 567 395                 # AH-1
 text Open review
 notext Filter files
+# Beside the chat it has the menu of its own page. It isn't a bot's: its thread is in the page.
+click Ticket options
+text Delete
+notext View worker thread
+shot side-menu
+key Escape
+notext Delete

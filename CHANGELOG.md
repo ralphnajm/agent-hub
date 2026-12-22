@@ -12,6 +12,8 @@ notes of its GitHub release.
 - Bots' automations can wait for broader events, narrowed with filters: `on thread finished`, `on ticket status`, `on review answered`, `on review waiting`, `on files changed` and `on app started`, with filters such as `author:me`, `by:operator`, `assignee:`, `project:`, `repo:` or `to:done`. `on ticket status to:done project:"New site"` hears of every ticket of that project, whoever made it. A bot is told what happened, and a script gets it as JSON in `AGENT_HUB_EVENTS`.
 - Bots' automations can run when Agent Hub starts (`on app started`), for work that waits on a restart. The bot is told whether it's a new build, and a script reads that from `AGENT_HUB_UPDATED`.
 - An experimental agent of Agent Hub's own, Hub, can be turned on in Settings > Agents. It's off by default and has no model to run on yet: this release brings the program behind it. It will always have full access, whatever the permission mode. Turning it on backs up your data first, and earlier versions can't open the data after that.
+- A ticket's properties show how its work is going (working, waiting on its bot, paused, failed and so on), with Pause and Resume beside it. Pausing stops the agent and holds the work until you resume it, and the ticket's bot is told. Hover the row for the error, the usage limit or who paused it.
+- A ticket's page has a menu with its actions, which opens the worker's and planner's threads of a bot's ticket.
 - Tickets can be grouped by project, assignee or priority, and by milestone inside a project, as well as by status. Each view keeps its own choice. Dragging a card to another column changes what the columns stand for, and a column's + starts a ticket with it.
 - Cards and rows show their ticket's project, which opens it.
 - Images and files go into a review's text boxes as they do into a ticket's comments: paste, drop or pick them with the + button on a line comment, a reply, the overall comment, the summary and a comment you're editing. They show inline once posted, and the agent gets paths it can open.
@@ -39,6 +41,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- Work paused while it waited to try again after a sign-in error carries on when it's resumed, instead of staying idle.
 - A wide image in a line comment or reply shrinks to its card in the side-by-side diff instead of running over its edge.
 - A bot's worker keeps asking its bot for answers and permissions after you've written in its thread, instead of asking you from then on. Retry on a turn that a ticket, another thread or the app started sends that message again as theirs, not as one you wrote.
 - When Codex runs out of included 5-hour or weekly usage on a workspace plan, Agent Hub names the limit and its reset time. Paused chats pick up when the window resets.

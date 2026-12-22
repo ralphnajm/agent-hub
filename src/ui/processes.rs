@@ -49,7 +49,7 @@ impl ProcessesSection {
     /// Thread `thread`'s processes; `in_column` for a bot's thread, whose
     /// column beside it lists them under its Upcoming.
     pub fn new(thread: String, in_column: bool, cx: &mut Context<Self>) -> Self {
-        let live = Live::new(processes::KINDS, move |read| processes::of_thread(read, &thread), cx);
+        let live = Live::new(processes::KINDS, move |read| processes::listed(read, &thread), cx);
         let observed = cx.observe(&live, |_, _, cx| cx.notify());
         let running = |this: &Self, cx: &App| this.live.read(cx).get().iter().any(|p| p.status == Status::Running);
         Self { live, in_column, _live: observed, _tick: tick(running, cx) }

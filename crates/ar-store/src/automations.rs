@@ -1728,7 +1728,11 @@ mod tests {
         assert_eq!((automation.runs, automation.last_run), (1, Some(100)));
         assert_eq!(runs(&hub)[0].outcome, "Running");
         started(&hub, &id, 1);
+        // Listed beside the bot while it runs, and no longer.
+        let listed = || hub.read(|read| processes::listed(read, "bob-thread")).unwrap().len();
+        assert_eq!(listed(), 1);
         exited(&hub, &id, 1, Some(0), &["all good"]);
+        assert_eq!(listed(), 0);
         let run = runs(&hub).remove(0);
         assert_eq!((run.outcome.as_str(), run.running, run.notice), ("Exit 0", false, None));
         assert_eq!(run.output, ["all good"]);

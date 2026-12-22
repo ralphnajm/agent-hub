@@ -29,6 +29,15 @@ shot upcoming-popover
 key Escape
 notext Check the release notes and tag 1.4
 shot upcoming
+# The title bar's button hides the column, also after a restart, and brings it back.
+click Hide automations and processes
+notext Upcoming
+shot hidden
+restart
+text Show automations and processes
+notext Upcoming
+click Show automations and processes
+text Upcoming
 # A loop's details count its runs.
 click Check in
 textmatch 2 so far · 4 left · last 3[0-9]m ago

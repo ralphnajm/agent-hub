@@ -340,7 +340,8 @@ leading a session and process group of its own ([`ar_pty::run`](../crates/ar-pty
   isn't removed by the app (`git_data::still_wanted`), and a removal waits (retried) while the
   processes there are stopping.
 - **Views.** A thread's right panel lists its processes under its files (a bot's thread, which has
-  no files, lists them under its Upcoming in the column beside it), following the entities: a dot
+  no files, lists them under its Upcoming in the column beside it; its scripts' runs only while they
+  run, `processes::listed`), following the entities: a dot
   for where each stands, how long it has run, its address (which opens in the browser), Stop and
   Restart
   ([`ui::processes`](../src/ui/processes.rs)). A row opens it in the conversation's place, as a

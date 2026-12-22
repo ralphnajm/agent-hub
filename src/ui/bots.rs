@@ -19,11 +19,12 @@ use crate::clock::{now, now_millis};
 use crate::runner::{BotLink, ContinueWith, ThreadInit, ThreadRunner};
 use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::resize_handle::{Side, pane_toggle};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::bots::{Bot, NewBot, became_bot_prompt};
 use ar_store::thread_data::ThreadAction;
 use ar_store::threads::{Participant, new_thread_id};
-use ar_store::ui_state::SidebarGroup;
+use ar_store::ui_state::{Pane, SidebarGroup};
 use ar_tasks::{Assignee, Role, Status, Task, ThreadRef};
 
 /// A bot being made.
@@ -349,6 +350,11 @@ impl WorkspaceView {
         }
         let theme = cx.theme().clone();
         let bot = self.open_bot_id.as_ref().and_then(|id| self.bots.iter().find(|bot| &bot.id == id));
+        // Its thread is shown, with a column beside it to hide.
+        let column = self.bot_form.is_none()
+            && self.bot_settings.is_none()
+            && bot
+                .is_some_and(|bot| self.chats.get(&bot.thread).is_some_and(|chat| self.has_bot_column(bot, chat, cx)));
         h_flex()
             .flex_1()
             .min_w_0()
@@ -374,6 +380,13 @@ impl WorkspaceView {
                         .text_color(theme.muted_foreground)
                         .child(SharedString::from(bot.purpose.clone())),
                 )
+            })
+            .when(column, |this| {
+                this.child(div().flex_1()).child(pane_toggle(
+                    Pane::BotUpcoming,
+                    Side::Right,
+                    "automations and processes",
+                ))
             })
             .into_any_element()
     }

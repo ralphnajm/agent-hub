@@ -5,6 +5,15 @@ All notable changes to Agent Hub are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each version's section becomes the
 notes of its GitHub release.
 
+## [Unreleased]
+
+### Changed
+
+- A bot's Processes list shows a scheduled script only while it runs, instead of a row for every past run. Click the automation in Upcoming to see its recent runs and their output.
+- A bot's updates read as a snapshot of where its work stands, a line for each piece of work with its state, instead of a follow-up to its last message.
+- Bots no longer end or open their replies by saying that nothing is waiting on you: they mention what needs you only when something does.
+- The column beside a bot's chat (Upcoming and Processes) can be hidden with a button in the title bar, or by dragging it narrow, and it stays hidden after a restart.
+
 ## [2.0.0-alpha.2] - 2026-12-22
 
 Linear and GitHub now work in both directions: tickets, projects, milestones, blockers and estimates sync with Linear, and you can review, comment on and merge GitHub pull requests from Agent Hub. Repos can have required checks that hold a merge, Claude Code and Codex keep themselves up to date, and a bot's chat shows one current update instead of a pile of them.

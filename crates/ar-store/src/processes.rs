@@ -268,6 +268,14 @@ pub fn of_thread(read: &Reader<'_>, thread: &str) -> Result<Vec<Process>, Error>
     Ok(found)
 }
 
+/// The processes to list beside `thread`: its own, but for the runs of a
+/// bot's scripts that ended, which the automation's recent runs tell of.
+pub fn listed(read: &Reader<'_>, thread: &str) -> Result<Vec<Process>, Error> {
+    let mut found = of_thread(read, thread)?;
+    found.retain(|process| process.script.is_none() || process.status.is_live());
+    Ok(found)
+}
+
 /// The processes that run (or are starting, or ending) in `folder` or a
 /// folder within it, which keep it in use.
 pub fn live_in(read: &Reader<'_>, folder: &Path) -> Result<Vec<Process>, Error> {

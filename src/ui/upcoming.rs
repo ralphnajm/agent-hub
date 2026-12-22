@@ -27,7 +27,7 @@ use super::repo_settings::badge;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::resize_handle::{Split, workspace_width};
+use crate::ui::resize_handle::{Split, pane_visible, workspace_width};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::automations::{Action, Automation, Run, Trigger, Upcoming, event_words, schedule_words, upcoming_held};
 use ar_store::bots::Bot;
@@ -46,6 +46,13 @@ impl WorkspaceView {
         upcoming_held(mine, now(), &TimeZone::system(), held)
     }
 
+    /// Whether `bot`'s thread has something for the column beside it: automations or processes.
+    pub(super) fn has_bot_column(&self, bot: &Bot, chat: &Entity<ChatView>, cx: &App) -> bool {
+        let chat = chat.read(cx);
+        // A review beside the chat takes the right side, which the chat keeps to itself.
+        chat.review().is_none() && !(self.upcoming_of(&bot.id, cx).is_empty() && chat.processes().read(cx).is_empty(cx))
+    }
+
     /// The bot's own thread, with its Upcoming beside it when it has
     /// automations to come, and the processes its thread started under it.
     pub(super) fn render_bot_thread(
@@ -55,13 +62,12 @@ impl WorkspaceView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let shown = pane_visible(Pane::BotUpcoming) && self.has_bot_column(bot, &chat, cx);
         let list = self.upcoming_of(&bot.id, cx);
         let processes = chat.read(cx).processes().clone();
         let has_processes = !processes.read(cx).is_empty(cx);
-        // A review beside the chat takes the right side, which the chat keeps to itself.
-        let reading = chat.read(cx).review().is_some();
         let thread = div().flex_1().min_w_0().h_full().child(chat);
-        if reading || (list.is_empty() && !has_processes) {
+        if !shown {
             return thread.into_any_element();
         }
         let theme = cx.theme().clone();

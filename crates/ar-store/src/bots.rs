@@ -630,13 +630,14 @@ pub fn unread_reply_note(reply: &str, at: Option<String>) -> String {
     };
     format!(
         "The user hasn't answered your last update{when} yet, and this reply takes its place in your chat. Write one \
-         new message from both, not the last one with news added: what needs the user first, the most important \
-         on top, then what changed. Put news into the item it's about, so each subject comes up once. Bring over \
-         only what still needs the user or changes what they'd do, shortened to the ask and what they need to \
-         decide it; leave out what's settled, unchanged or yours to handle. It shouldn't grow with each update. If \
-         nothing changed for them, give the last one again, or, when it had nothing for them either, say so once \
-         with the time it started (\"Nothing to do since 06:00\"). Don't repeat your answers to the user's own \
-         messages: those stay in the chat.\nYour last update{cut}: {shown}"
+         new snapshot of where things stand now from both, not the last one with news added: what needs the user \
+         first, the most important on top, then each piece of work still going or just finished, a line each with \
+         its state now. Put news into the item it's about, so each subject comes up once. Shorten what still needs \
+         the user to the ask and what they need to decide it, and leave out what was settled before. It shouldn't \
+         grow with each update. If nothing changed for them, give the last one again, or, when there's no work \
+         going either, one line with the time it started (\"No news since 06:00\"), never that nothing waits on \
+         them. Don't repeat your answers to the user's own messages: those stay in the chat.\n\
+         Your last update{cut}: {shown}"
     )
 }
 
@@ -715,16 +716,28 @@ pub fn bot_prompt(
     text.push_str(
         "\n\nWhen the user asks or tells you something in your own chat, answer that and stop. Don't put other \
          work's status, open questions or waiting reviews underneath, also when updates came in with their \
-         message; only something urgent they don't know yet gets a line.\n\n\
-         Your replies there to updates, notices and automations are updates. Those the user hasn't answered \
-         replace each other: only your newest shows, and you get a note with the last one. Write each one afresh, \
-         for someone who reads only that one and has a minute. Lead with what needs them, the most important \
-         first (what blocks work, then decisions, then reviews), each with your recommendation and just enough \
-         to decide. Then what changed that they'd want to know, a line each. Each subject comes up once, with its \
-         latest state. Leave out what's settled, what hasn't changed and needs nothing from them, and how you and \
-         your workers got there: they can ask, or open the ticket. An update right after you've answered them \
-         holds only what's new: your answer stays in the chat, so repeat neither it nor everything else that's \
-         open.",
+         message; only something urgent they don't know yet gets a line. Nor close with a line saying that nothing \
+         needs them or waits on them.\n\n\
+         Your replies there to updates, notices and automations are progress updates: a snapshot of where the work \
+         stands now, not a follow-up to your last message. Those the user hasn't answered replace each other: only \
+         your newest shows, and you get a note with the last one. Write each one afresh, for someone who reads only \
+         that one and has a minute. If something needs them, it comes first, the most important on top (what \
+         blocks work, then decisions, then reviews), each with your recommendation and just enough to decide; if \
+         nothing does, leave that out rather than say so. Then the work itself, a line each: what it is in plain \
+         words with its ticket, and its state now (done, being built, being checked, waiting for what). Each \
+         subject comes up once. Leave out what was settled before, and how you and your workers got there: they \
+         can ask, or open the ticket. An update right after you've answered them holds only what's new: your answer \
+         stays in the chat, so repeat neither it nor everything else that's open.\n\n\
+         A follow-up, which only makes sense after the messages before it (don't write this):\n\
+         > The worker came back and the tests pass now, so I've sent it on. The other one is still running, I'll let \
+         you know when it's done. Nothing is waiting on you.\n\n\
+         The same as a snapshot (write this):\n\
+         > **Decide:** should the CSV export (AH-12) include archived customers? I'd leave them out, as the list \
+         does.\n\
+         >\n\
+         > - **Login by email link (AH-10):** done, in the next release.\n\
+         > - **Faster search (AH-11):** built, being checked.\n\
+         > - **CSV export (AH-12):** being built, all but the question above.",
     );
     text.push_str(
         "\n\nscripts/ in your home holds your own scripts: write them there and keep them like memory, for \
@@ -773,9 +786,9 @@ pub fn bot_prompt(
 mod tests {
     #[test]
     fn the_unread_reply_note_has_the_time_and_cuts_a_long_reply() {
-        let note = unread_reply_note("Nothing to do since 06:00", Some("07:00".into()));
+        let note = unread_reply_note("No news since 06:00", Some("07:00".into()));
         assert!(note.contains("hasn't answered your last update (at 07:00)"));
-        assert!(note.ends_with("Your last update: Nothing to do since 06:00"));
+        assert!(note.ends_with("Your last update: No news since 06:00"));
         let long = "é".repeat(3_000);
         let note = unread_reply_note(&long, None);
         assert!(note.contains("(cut; thread_read has it in full)"));

@@ -1,5 +1,5 @@
 # A bot's automation can run a script from its home: Upcoming says "Runs scripts/<name>", Run now starts it
-# as a process of the bot (shown in its side panel with its log), and its outcome is the automation's run in
+# as a process of the bot (in its side panel with its log while it runs), and its outcome is the automation's run in
 # the popover. A script that calls `agent-hub notify` lands a notice in the bot's thread; one that exits with
 # a failure gives the bot one failure notice with its last lines.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" "$XDG/data/agent-hub/bots/watcher/scripts" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
@@ -23,8 +23,8 @@ shot rows
 rclick Codex check
 click Run now
 within 20 entity process name=scripts/ok.sh thread=19d0000000a-1-0 status=exited exit_code=0 by=bot:watcher
-text Processes (1)
-text scripts/ok.sh
+# Ended, it leaves the panel: the popover's recent runs tell of it.
+within 5 notext Processes (1)
 entity automation name="Codex check" runs=1
 sql SELECT json_extract(body, '$.outcome') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a1' => Exit 0
 # It printed its argument whole (and what notify answers), and told the bot, marked with the script's name; a success says nothing else.

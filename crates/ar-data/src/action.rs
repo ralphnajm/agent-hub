@@ -1,8 +1,8 @@
 //! Actions: the only way anything is written.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension as _, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -108,6 +108,21 @@ pub struct Applied {
     pub effects: Vec<Effect>,
 }
 
+/// An entity an action wrote or removed, as [`crate::Hub::observe`]'s observer sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Touched {
+    pub kind: &'static str,
+    pub id: String,
+    before: Option<String>,
+}
+
+impl Touched {
+    /// It as it was before the action, if there was one. What it is now is the transaction's to read.
+    pub fn before<T: Entity>(&self) -> Result<Option<T>, Error> {
+        self.before.as_deref().map(|body| crate::entity::parse(body, &self.id)).transpose()
+    }
+}
+
 /// An action's transaction: reads and writes, recorded for the change log.
 pub struct Tx<'a> {
     pub(crate) tx: Transaction<'a>,
@@ -117,6 +132,9 @@ pub struct Tx<'a> {
     pub(crate) actor: &'a Actor,
     pub(crate) now: i64,
     pub(crate) error: Option<Error>,
+    /// The kinds the observer wants, whose rows are kept in `touched` as they were before their first write.
+    pub(crate) observed: &'static [&'static str],
+    pub(crate) touched: BTreeMap<(&'static str, String), Option<String>>,
 }
 
 impl std::fmt::Debug for Tx<'_> {
@@ -146,7 +164,39 @@ impl Tx<'_> {
         self.put_entity(T::KIND, entity.id(), entity);
     }
 
+    /// [`Self::put`], for something from before that's only now brought in, such as by a first import: the
+    /// observer doesn't hear of it, as it's no news.
+    pub fn put_unobserved<T: Entity>(&mut self, entity: &T) {
+        self.put(entity);
+        self.touched.remove(&(T::KIND, entity.id()));
+    }
+
+    /// Keeps entity `id` as it is, before the action's first write to it, when the observer wants its kind.
+    fn touch(&mut self, kind: &'static str, id: &str) {
+        if !self.observed.contains(&kind) || self.touched.contains_key(&(kind, id.to_owned())) {
+            return;
+        }
+        let before = self
+            .tx
+            .query_row("SELECT body FROM entities WHERE kind = ?1 AND id = ?2", params![kind, id], |row| row.get(0))
+            .optional();
+        match before {
+            Ok(before) => {
+                self.touched.insert((kind, id.to_owned()), before);
+            }
+            Err(err) => self.fail(err.into()),
+        }
+    }
+
+    /// What the action wrote of the kinds the observer wants; from here on nothing more is noted.
+    pub(crate) fn take_touched(&mut self) -> Vec<Touched> {
+        self.observed = &[];
+        let touched = std::mem::take(&mut self.touched);
+        touched.into_iter().map(|((kind, id), before)| Touched { kind, id, before }).collect()
+    }
+
     pub(crate) fn put_entity(&mut self, kind: &'static str, id: String, entity: &impl Serialize) {
+        self.touch(kind, &id);
         let written = serde_json::to_string(entity).map_err(|err| Error::Corrupt(err.to_string())).and_then(|body| {
             self.tx
                 .execute(
@@ -168,6 +218,7 @@ impl Tx<'_> {
     }
 
     pub(crate) fn delete_entity(&mut self, kind: &'static str, id: &str) {
+        self.touch(kind, id);
         match self.tx.execute("DELETE FROM entities WHERE kind = ?1 AND id = ?2", params![kind, id]) {
             Ok(0) => {}
             Ok(_) => self.changes.push(Change { kind, id: id.to_owned(), op: Op::Delete }),

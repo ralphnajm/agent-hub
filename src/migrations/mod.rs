@@ -56,6 +56,8 @@ mod repo_storage_names;
 mod review_pins_and_claims_numbered;
 #[path = "2026_12_09_review_request_versions.rs"]
 mod review_request_versions;
+#[path = "2026_12_22_review_waiting_row.rs"]
+mod review_waiting_row;
 #[path = "2026_12_08_reviews_as_branch_pairs.rs"]
 mod reviews_as_branch_pairs;
 #[path = "2026_12_08_reviews_as_their_own_entities.rs"]
@@ -163,6 +165,7 @@ pub const SCRIPTS: &[Script] = &[
     mcp_sign_in_by_the_app::SCRIPT,
     // Raw automation rows: after the script that moves their folders from `project` to `repo`.
     automation_events_with_filters::SCRIPT,
+    review_waiting_row::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed.

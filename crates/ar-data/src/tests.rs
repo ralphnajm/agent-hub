@@ -484,3 +484,86 @@ fn pruning_never_passes_what_the_subscribers_havent_heard() {
     // Heard, it can go.
     assert_eq!(hub.prune_at(now).unwrap(), 1);
 }
+
+/// Counts the notes each commit changed, as `<id>: <before> -> <now>`, in a note of its own kind.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Seen {
+    n: usize,
+    lines: Vec<String>,
+}
+
+impl Entity for Seen {
+    const KIND: &'static str = "seen";
+    fn id(&self) -> String {
+        self.n.to_string()
+    }
+}
+
+fn observed(fail: &'static str) -> Hub {
+    let hub = Hub::in_memory().unwrap();
+    hub.observe(&["note"], move |tx, touched| {
+        let mut lines = Vec::new();
+        for touched in touched {
+            let text = |note: Option<Note>| note.map_or("-".to_owned(), |note| note.text);
+            let before = text(touched.before::<Note>().map_err(|err| Refused::Invalid(err.to_string()))?);
+            let now = text(tx.read().get::<Note>(&touched.id).map_err(|err| Refused::Invalid(err.to_string()))?);
+            lines.push(format!("{}: {before} -> {now}", touched.id));
+        }
+        let failing = lines.iter().any(|line| line.ends_with(fail));
+        let n = tx.read().count::<Seen>().unwrap();
+        tx.put(&Seen { n, lines });
+        tx.effect("sync", "seen", serde_json::json!({}));
+        if failing { Err(Refused::Invalid("no".into())) } else { Ok(()) }
+    });
+    hub
+}
+
+fn seen(hub: &Hub) -> Vec<Vec<String>> {
+    hub.read(|read| read.all::<Seen>()).unwrap().into_iter().map(|seen| seen.lines).collect()
+}
+
+#[test]
+fn the_observer_sees_each_row_from_before_the_actions_first_write() {
+    let hub = observed("never");
+    // Written twice in one action: seen once, as it was and as it ends.
+    let applied = hub.apply(&Actor::Operator, &Write(vec![note("a", "one"), note("a", "two")])).unwrap();
+    assert!(applied.changes.touches("seen"), "what it writes is part of the commit");
+    assert_eq!(applied.effects.len(), 1);
+    hub.apply(&Actor::Operator, &Write(vec![note("a", "three"), note("b", "new")])).unwrap();
+    hub.apply(&Actor::Operator, &Remove("a")).unwrap();
+    assert_eq!(seen(&hub), [vec!["a: - -> two"], vec!["a: two -> three", "b: - -> new"], vec!["a: three -> -"]]);
+    // A refused action raises nothing, nor does one that writes other kinds or none.
+    hub.apply(&Actor::Operator, &Write(vec![note("c", "one"), note("d", "")])).unwrap_err();
+    hub.apply(&Actor::Operator, &Write(Vec::new())).unwrap();
+    assert_eq!(seen(&hub).len(), 3);
+}
+
+#[test]
+fn an_observer_that_fails_keeps_nothing_and_stops_nothing() {
+    let hub = observed("bad");
+    let applied = hub.apply(&Actor::Operator, &Write(vec![note("a", "bad")])).unwrap();
+    assert!(!applied.changes.touches("seen") && applied.effects.is_empty());
+    assert_eq!(hub.read(|read| read.get::<Note>("a")).unwrap(), Some(note("a", "bad")));
+    assert!(seen(&hub).is_empty() && hub.pending_effects("sync").unwrap().is_empty());
+    hub.apply(&Actor::Operator, &Write(vec![note("a", "good")])).unwrap();
+    assert_eq!(seen(&hub), [["a: bad -> good"]]);
+}
+
+#[test]
+fn what_is_only_brought_in_isnt_observed() {
+    struct BringIn;
+    impl Action for BringIn {
+        fn name(&self) -> &'static str {
+            "note.bring_in"
+        }
+        fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+            tx.put_unobserved(&note("old", "one"));
+            tx.put(&note("new", "one"));
+            Ok(())
+        }
+    }
+    let hub = observed("never");
+    hub.apply(&Actor::App, &BringIn).unwrap();
+    assert_eq!(seen(&hub), [["new: - -> one"]]);
+    assert_eq!(hub.read(|read| read.count::<Note>()).unwrap(), 2);
+}

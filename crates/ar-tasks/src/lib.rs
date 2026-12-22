@@ -66,7 +66,6 @@ pub mod routing_history;
 pub mod sync;
 pub mod tasks;
 pub mod trash;
-pub mod waiting;
 pub mod widgets;
 
 #[cfg(test)]

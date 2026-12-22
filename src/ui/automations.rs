@@ -21,7 +21,6 @@ use ar_store::automations::{
 };
 use ar_store::bots::Bot;
 use ar_tasks::events::Known;
-use ar_tasks::waiting::{self, NoticeWaiting};
 use ar_tasks::{Applied, NewTask, Op, Role, ThreadRef};
 
 /// Which bots just got paused and which resumed, going from `before` to `now`.
@@ -138,7 +137,7 @@ impl WorkspaceView {
 
     /// Whether any automation waits for an event of the kind `event`, so that it's worth making.
     fn awaited(event: &str) -> bool {
-        crate::data::database().read(|read| pending::awaited(read, event)).unwrap_or_else(|err| {
+        crate::data::database().read(|read| pending::awaited(read, &[event])).unwrap_or_else(|err| {
             tracing::error!("Could not read which events are waited for: {err}");
             false
         })
@@ -171,11 +170,13 @@ impl WorkspaceView {
         {
             return tracing::error!("Could not keep an event for the automations: {err}");
         }
+        // Sooner than the workspace hears that something waits.
         self.time_events(cx);
     }
 
-    /// Has the automations run whose events are ready next, without waiting for the scheduler.
-    fn time_events(&mut self, cx: &mut Context<Self>) {
+    /// Has the automations run whose events are ready next, without waiting for the scheduler. Called as what
+    /// waits changes, whoever's change raised it.
+    pub(super) fn time_events(&mut self, cx: &mut Context<Self>) {
         let at = now();
         let waiting = crate::data::database().read(pending::waiting).unwrap_or_else(|err| {
             tracing::error!("Could not read the events that wait: {err}");
@@ -252,53 +253,17 @@ impl WorkspaceView {
         self.tell_limit(&bot.id, "Your automation hit a limit", &text, cx);
     }
 
-    /// The automation events in what changed in the tasks: tickets that moved and reviews answered.
+    /// The automation events in what changed in the tasks here: tickets that moved. Those of reviews come with
+    /// the change itself (`ar_tasks::events::observe`).
     pub(super) fn automation_events_from(&mut self, applied: &Applied, cx: &mut Context<Self>) {
         use ar_tasks::history::Change;
-        use ar_tasks::review::ReviewNews;
 
-        let mut happened = Vec::new();
         let moved = applied.entries.iter().any(|(_, entry)| matches!(entry.change, Change::Status { .. }));
-        if moved && Self::awaited(events::TICKET_STATUS) {
-            let known = self.known();
-            happened.extend(applied.entries.iter().filter_map(|(id, entry)| known.ticket_status(*id, entry)));
-        }
-        let answered: Vec<_> = applied
-            .reviews
-            .iter()
-            .filter_map(|(id, by, news)| match news {
-                ReviewNews::Answered { verdict } => Some((*id, by, verdict)),
-                _ => None,
-            })
-            .collect();
-        if !answered.is_empty() && Self::awaited(events::REVIEW_ANSWERED) {
-            let (known, at) = (self.known(), now());
-            happened.extend(
-                answered.into_iter().filter_map(|(id, by, verdict)| known.review_answered(id, by, verdict, at)),
-            );
-        }
-        self.raise_events(happened, cx);
-    }
-
-    /// Raises an event for each review that just started waiting on the operator, once, whether it
-    /// changed here or a pull brought it.
-    pub(super) fn notice_waiting_reviews(&mut self, cx: &mut Context<Self>) {
-        // Tasks that couldn't be imported aren't all here yet: nothing is noted of them.
-        if self.tasks.import_problem().is_some() {
+        if !moved || !Self::awaited(events::TICKET_STATUS) {
             return;
         }
-        let hub = self.tasks.hub();
-        match hub.read(|read| waiting::changed(read, self.tasks.tasks())) {
-            Ok(false) => return,
-            Ok(true) => {}
-            Err(err) => return tracing::error!("Could not read which reviews wait: {err}"),
-        }
-        let action = NoticeWaiting::default();
-        if let Err(err) = hub.apply(&ar_data::Actor::App, &action) {
-            return tracing::error!("Could not note which reviews wait: {err}");
-        }
-        let (known, at) = (self.known(), now());
-        let happened = action.take().into_iter().filter_map(|id| known.review_waiting(id, at)).collect();
+        let known = self.known();
+        let happened = applied.entries.iter().filter_map(|(id, entry)| known.ticket_status(*id, entry)).collect();
         self.raise_events(happened, cx);
     }
 

@@ -1,15 +1,16 @@
 //! The database: one writer connection, read connections, and the
 //! subscribers that hear each commit.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_channel::{Receiver, Sender};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 
-use crate::action::{Action, Actor, Applied, Change, Changes, Op, Refused, Tx};
+use crate::action::{Action, Actor, Applied, Change, Changes, Op, Refused, Touched, Tx};
 use crate::entity::Reader;
 use crate::migrate;
 
@@ -70,6 +71,14 @@ struct Subscriber {
     wake: Option<Waker>,
 }
 
+type Observe = Box<dyn Fn(&mut Tx<'_>, &[Touched]) -> Result<(), Refused> + Send + Sync>;
+
+/// See [`Hub::observe`].
+struct Observer {
+    kinds: &'static [&'static str],
+    run: Observe,
+}
+
 /// The data layer: open once, shared by the app.
 pub struct Hub {
     path: Option<PathBuf>,
@@ -77,6 +86,7 @@ pub struct Hub {
     /// The database in memory, for tests: reads go through the writer.
     in_memory: bool,
     subscribers: Mutex<Vec<Subscriber>>,
+    observer: OnceLock<Observer>,
     pub(crate) sync_active: AtomicBool,
     /// The last commit the subscribers heard of (its `seq`).
     published: AtomicI64,
@@ -114,6 +124,7 @@ impl Hub {
             writer: Mutex::new(conn),
             in_memory: false,
             subscribers: Mutex::new(Vec::new()),
+            observer: OnceLock::new(),
             sync_active: AtomicBool::new(false),
             published: AtomicI64::new(published),
             watch: Mutex::new(None),
@@ -143,6 +154,7 @@ impl Hub {
             writer: Mutex::new(conn),
             in_memory: true,
             subscribers: Mutex::new(Vec::new()),
+            observer: OnceLock::new(),
             sync_active: AtomicBool::new(false),
             published: AtomicI64::new(0),
             watch: Mutex::new(None),
@@ -189,12 +201,22 @@ impl Hub {
         let applied = {
             let mut conn = self.writer();
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let mut tx =
-                Tx { tx, changes: Vec::new(), effects: Vec::new(), fields: Vec::new(), actor, now, error: None };
+            let mut tx = Tx {
+                tx,
+                changes: Vec::new(),
+                effects: Vec::new(),
+                fields: Vec::new(),
+                actor,
+                now,
+                error: None,
+                observed: self.observer.get().map_or(&[], |observer| observer.kinds),
+                touched: BTreeMap::new(),
+            };
             action.apply(&mut tx).map_err(Error::Refused)?;
             if let Some(err) = tx.error.take() {
                 return Err(err);
             }
+            self.run_observer(&mut tx, action.name())?;
             let Tx { tx, mut changes, mut effects, fields, .. } = tx;
             let actor_json = serde_json::to_string(actor).map_err(|err| Error::Corrupt(err.to_string()))?;
             tx.execute(
@@ -232,6 +254,41 @@ impl Hub {
             applied
         };
         Ok(applied)
+    }
+
+    /// Has `observer` see, from now on, what each action wrote or removed of `kinds`: after the action, in its
+    /// transaction, so what it writes commits with it. An observer that fails is logged and what it wrote is
+    /// undone, while the action's own changes still commit. One a hub: the first stays.
+    pub fn observe(
+        &self,
+        kinds: &'static [&'static str],
+        observer: impl Fn(&mut Tx<'_>, &[Touched]) -> Result<(), Refused> + Send + Sync + 'static,
+    ) {
+        if self.observer.set(Observer { kinds, run: Box::new(observer) }).is_err() {
+            tracing::error!("The data layer has an observer already");
+        }
+    }
+
+    /// Runs the observer on what `tx`'s action, called `action`, wrote.
+    fn run_observer(&self, tx: &mut Tx<'_>, action: &str) -> Result<(), Error> {
+        let Some(observer) = self.observer.get() else { return Ok(()) };
+        let touched = tx.take_touched();
+        if touched.is_empty() {
+            return Ok(());
+        }
+        let (changes, effects, fields) = (tx.changes.len(), tx.effects.len(), tx.fields.len());
+        tx.tx.execute_batch("SAVEPOINT observer")?;
+        let ran = (observer.run)(tx, &touched).map_err(Error::Refused);
+        let failed = tx.error.take();
+        if let Err(err) = ran.and_then(|()| failed.map_or(Ok(()), Err)) {
+            tracing::error!("What follows from {action} couldn't be worked out: {err}");
+            tx.tx.execute_batch("ROLLBACK TO observer")?;
+            tx.changes.truncate(changes);
+            tx.effects.truncate(effects);
+            tx.fields.truncate(fields);
+        }
+        tx.tx.execute_batch("RELEASE observer")?;
+        Ok(())
     }
 
     /// Reads with `read`, over a read connection: never waiting on a write.

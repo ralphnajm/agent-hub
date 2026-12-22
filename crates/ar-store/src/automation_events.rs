@@ -19,8 +19,16 @@ pub type Filters = BTreeMap<String, String>;
 
 pub const THREAD_FINISHED: &str = "thread.finished";
 pub const TICKET_STATUS: &str = "ticket.status";
+pub const REVIEW_OPENED: &str = "review.opened";
+pub const REVIEW_UPDATED: &str = "review.updated";
+pub const REVIEW_COMMENTED: &str = "review.commented";
 pub const REVIEW_ANSWERED: &str = "review.answered";
 pub const REVIEW_WAITING: &str = "review.waiting";
+pub const REVIEW_MERGED: &str = "review.merged";
+pub const REVIEW_CLOSED: &str = "review.closed";
+/// Every event about a review.
+pub const REVIEW_EVENTS: &[&str] =
+    &[REVIEW_OPENED, REVIEW_UPDATED, REVIEW_COMMENTED, REVIEW_ANSWERED, REVIEW_WAITING, REVIEW_MERGED, REVIEW_CLOSED];
 pub const FILES_CHANGED: &str = "files.changed";
 pub const APP_STARTED: &str = "app.started";
 
@@ -31,6 +39,9 @@ pub struct Kind {
     pub filters: &'static [&'static str],
 }
 
+/// The filters every event about a review takes.
+const ON_A_REVIEW: &[&str] = &["by", "author", "reviewer", "assignee", "repo", "project", "host", "ticket", "review"];
+
 /// Every event an automation can wait for.
 pub const KINDS: &[Kind] = &[
     Kind { name: THREAD_FINISHED, filters: &["by", "author", "assignee", "repo", "project", "ticket"] },
@@ -38,6 +49,9 @@ pub const KINDS: &[Kind] = &[
         name: TICKET_STATUS,
         filters: &["from", "to", "by", "author", "assignee", "repo", "project", "host", "ticket"],
     },
+    Kind { name: REVIEW_OPENED, filters: ON_A_REVIEW },
+    Kind { name: REVIEW_UPDATED, filters: ON_A_REVIEW },
+    Kind { name: REVIEW_COMMENTED, filters: ON_A_REVIEW },
     Kind {
         name: REVIEW_ANSWERED,
         filters: &["to", "by", "author", "reviewer", "assignee", "repo", "project", "host", "ticket", "review"],
@@ -46,6 +60,8 @@ pub const KINDS: &[Kind] = &[
         name: REVIEW_WAITING,
         filters: &["waiting_on", "by", "author", "reviewer", "assignee", "repo", "project", "host", "ticket", "review"],
     },
+    Kind { name: REVIEW_MERGED, filters: ON_A_REVIEW },
+    Kind { name: REVIEW_CLOSED, filters: ON_A_REVIEW },
     Kind { name: FILES_CHANGED, filters: &["repo", "path"] },
     Kind { name: APP_STARTED, filters: &[] },
 ];
@@ -95,8 +111,6 @@ pub fn check(event: &str, filters: &Filters) -> Result<(), String> {
             ("from" | "to", TICKET_STATUS) => STATUSES,
             ("to", REVIEW_ANSWERED) => VERDICTS,
             ("host", _) => HOSTS,
-            // Only when a review starts waiting on the operator is noted so far.
-            ("waiting_on", _) => &["operator"],
             ("repo", _) if !Path::new(value).is_absolute() => {
                 return Err(format!("repo:{value} isn't a repo's folder: give its whole path"));
             }
@@ -492,7 +506,12 @@ pub fn event_words(event: &str, filters: &Filters, names: Names<'_>) -> String {
         (REVIEW_ANSWERED, _, Some("closed")) => " is closed".into(),
         (REVIEW_ANSWERED, _, Some("chose")) => " has a choice made".into(),
         (REVIEW_ANSWERED, ..) => " is answered".into(),
-        (REVIEW_WAITING, ..) => format!(" waits on {}", get("waiting_on").map_or_else(|| "you".into(), name)),
+        (REVIEW_OPENED, ..) => " is opened".into(),
+        (REVIEW_UPDATED, ..) => " is updated".into(),
+        (REVIEW_COMMENTED, ..) => " is commented on".into(),
+        (REVIEW_WAITING, ..) => format!(" waits on {}", get("waiting_on").map_or_else(|| "someone".into(), name)),
+        (REVIEW_MERGED, ..) => " is merged".into(),
+        (REVIEW_CLOSED, ..) => " is closed without a merge".into(),
         _ => String::new(),
     };
     words.push_str(&happens);
@@ -557,6 +576,9 @@ mod tests {
             "on ticket status from:in_review to:done author:me",
             "on review answered to:changes_requested reviewer:person:ivan host:github",
             "on review waiting waiting_on:operator by:anyone",
+            "on review waiting waiting_on:me",
+            "on review opened author:me repo:/work/demo",
+            "on review commented by:operator ticket:AH-3",
             "on review answered project:\"New \\\"big\\\" site\" review:demo#19",
             "on files changed repo:/work/demo path:src/**/*.rs",
             "on files changed repo:\"/my work/a\\\\b\" path:**",
@@ -573,7 +595,7 @@ mod tests {
         // The lines before events had filters aren't read, but the error says what is.
         for old in ["worker finished", "task done", "review", ""] {
             let err = parse(old).unwrap_err();
-            assert!(err.contains("on thread finished, on ticket status, on review answered"), "{old}: {err}");
+            assert!(err.contains("on thread finished, on ticket status, on review opened"), "{old}: {err}");
         }
         for (line, says) in [
             ("files changed /p src/**", "takes repo:, path:"),
@@ -582,7 +604,8 @@ mod tests {
             ("app started by:me", "takes no filters"),
             ("review answered waiting_on:operator", "has no filter waiting_on"),
             ("review answered to:done", "approved, changes_requested"),
-            ("review waiting waiting_on:me", "use operator"),
+            ("review opened to:approved", "has no filter to"),
+            ("review merged waiting_on:me", "has no filter waiting_on"),
             ("ticket status to:finished", "in_development"),
             ("ticket status to:done to:blocked", "given twice"),
             ("ticket status author:", "needs a value"),
@@ -722,6 +745,13 @@ mod tests {
             ("review answered to:approved by:person:ivan", "When a review is approved, done by Ivan"),
             ("review answered ticket:AH-3 host:github", "When a review on AH-3 is answered on GitHub"),
             ("review waiting waiting_on:operator by:anyone", "When a review waits on you"),
+            ("review waiting", "When a review waits on someone"),
+            ("review waiting waiting_on:me", "When a review waits on the bot"),
+            ("review opened author:me repo:/work/demo", "When a review by the bot is opened in demo"),
+            ("review updated host:github", "When a review is updated on GitHub"),
+            ("review commented ticket:AH-3", "When a review on AH-3 is commented on"),
+            ("review merged", "When a review is merged"),
+            ("review closed review:demo#19", "When demo#19 is closed without a merge"),
             ("files changed repo:/work/demo path:docs/**", "When files change in demo (docs/**)"),
             ("files changed repo:/work/demo path:**", "When files change in demo"),
             ("app started", "When Agent Hub starts"),

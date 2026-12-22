@@ -1,19 +1,26 @@
 //! What happens to tickets, reviews and threads as the events bots' automations wait for
-//! (`ar_store::automation_events`), and the names in a trigger's filters as the ids those are matched by.
+//! (`ar_store::automation_events`), found from the changes to reviews as they're written ([`observe`]), and the names in a trigger's filters as the ids those are matched by.
 
-use ar_store::automation_events::{
-    Event, PEOPLE, REVIEW_ANSWERED, REVIEW_WAITING, THREAD_FINISHED, TICKET_STATUS, capitalised, one_line, quoted,
-};
+mod reviews;
+
+use ar_data::{Entity as _, Hub};
+use ar_store::automation_events::{Event, PEOPLE, THREAD_FINISHED, TICKET_STATUS, capitalised, one_line, quoted};
 use ar_store::automations::Trigger;
 use ar_store::bots::Bot;
 
 use crate::history::{Change, Entry};
-use crate::model::{ReviewChange, Verdict};
+use crate::model::Verdict;
 use crate::people::Person;
 use crate::projects::{Project, ProjectId};
 use crate::remote::Remote;
-use crate::review::{CodeReview, ReviewId};
+use crate::review::CodeReview;
 use crate::{Actor, Party, Status, Task, TaskId, Tasks, ThreadRef};
+
+/// Has every change to the reviews in `hub`, whoever makes it, raise its events with it. Once, after what
+/// converts or imports data from before: none of that is news.
+pub fn observe(hub: &Hub) {
+    hub.observe(&[CodeReview::KIND], reviews::observe);
+}
 
 /// What events and triggers name, as the app knows it.
 #[derive(Debug, Clone, Copy)]
@@ -128,56 +135,6 @@ impl Known<'_> {
         })
     }
 
-    fn review(&self, name: &str, at: i64, actor: Option<&Actor>, review: &CodeReview) -> Event {
-        let on = self.event(name, at, actor, review.ticket().and_then(|ticket| self.tasks.get(ticket)));
-        Event {
-            item: format!("review:{}", review.id),
-            repo: review.repo.clone().or_else(|| on.repo.clone()),
-            review: Some(review.key()),
-            review_keys: review_keys(review),
-            author: Some(who(&review.created_by)),
-            reviewers: review.reviewers.iter().map(|reviewer| party(&reviewer.party)).collect(),
-            host: Some(host(review.remote.as_ref())),
-            title: Some(review.title.clone()),
-            url: review.remote.as_ref().and_then(|remote| remote.url.clone()),
-            ..on
-        }
-    }
-
-    /// The review `id` was answered by `actor` with `answer`, at `at`.
-    pub fn review_answered(&self, id: ReviewId, actor: &Actor, answer: &Verdict, at: i64) -> Option<Event> {
-        let review = self.tasks.review(id)?;
-        let (by, of) = (capitalised(&self.name(actor)), review_named(review));
-        let text = match answer {
-            Verdict::Approved => format!("{by} approved {of}."),
-            Verdict::ChangesRequested => format!("{by} requested changes on {of}."),
-            Verdict::Commented => format!("{by} commented on {of}."),
-            Verdict::Merge => format!("{by} asked to merge {of} without a review."),
-            Verdict::Closed => format!("{by} closed {of}."),
-            Verdict::Chose(choice) => format!("{by} chose {} on {of}.", quoted(choice)),
-        };
-        let comment = review.request.timeline.iter().rev().find_map(|event| match &event.what {
-            ReviewChange::Submitted { comment, .. } => Some(comment.clone()),
-            _ => None,
-        });
-        Some(Event {
-            text,
-            to: Some(verdict(answer).into()),
-            comment: comment.flatten(),
-            ..self.review(REVIEW_ANSWERED, at, Some(actor), review)
-        })
-    }
-
-    /// The review `id` started waiting on the operator.
-    pub fn review_waiting(&self, id: ReviewId, at: i64) -> Option<Event> {
-        let review = self.tasks.review(id)?;
-        Some(Event {
-            text: format!("{} is waiting on the user.", review_named(review)),
-            waiting_on: Some(party(&Party::operator())),
-            ..self.review(REVIEW_WAITING, at, None, review)
-        })
-    }
-
     /// The agent of `thread`, called `title`, ended its turn. Its ticket is the one it works on, not one it plans.
     pub fn thread_finished(&self, thread: &ThreadRef, title: Option<&str>, at: i64) -> Event {
         let actor = match self.bots.iter().find(|bot| bot.thread == thread.id) {
@@ -199,13 +156,6 @@ impl Known<'_> {
             ..event
         }
     }
-}
-
-/// A review by its key, with the id the review tools take when that differs.
-fn review_named(review: &CodeReview) -> String {
-    let (key, id) = (review.key(), review.id.to_string());
-    let id = if key == id { String::new() } else { format!("review {id}, ") };
-    format!("{key} ({id}{})", quoted(&review.title))
 }
 
 /// `trigger` with the people, bots, projects, tickets and reviews its filters name, as people write them, by the
@@ -301,10 +251,9 @@ mod tests {
     use jiff::tz::TimeZone;
 
     use super::*;
-    use crate::model::{Assignee, ReviewAnswer};
+    use crate::model::Assignee;
     use crate::remote::{Account, Host};
-    use crate::review::ReviewNews;
-    use crate::{Applied, NewReview, NewTask, Op, Role, TaskAction};
+    use crate::{Applied, NewTask, Op, Role, TaskAction};
 
     struct Bench {
         hub: Hub,
@@ -387,46 +336,6 @@ mod tests {
         let applied = bench.apply(Role::Operator, Op::SetStatus { id, status: Status::Done, comment: None });
         let event = applied.entries.iter().find_map(|(id, entry)| bench.known().ticket_status(*id, entry)).unwrap();
         assert!(!hears(old, &event, "hubie") && hears("on ticket status assignee:me", &event, "hubie"));
-    }
-
-    #[test]
-    fn an_answer_and_a_wait_are_of_their_review() {
-        let mut bench = Bench::new();
-        let ticket = bench.ticket(hubie());
-        let review = NewReview { title: "Look".into(), ticket: Some(ticket), ..NewReview::default() };
-        let request = Op::RequestReview { review, texts: std::collections::BTreeMap::new() };
-        let id = bench.apply(hubie(), request).review.unwrap();
-        let waits = bench.known().review_waiting(id, 5).unwrap();
-        assert_eq!(waits.text, "CR-1 (\"Look\") is waiting on the user.");
-        assert_eq!(waits.review_id(), Some("CR-1"));
-        assert!(hears("on review waiting waiting_on:operator by:anyone", &waits, "flagship"), "whoever asked");
-
-        let answer = ReviewAnswer {
-            verdict: Verdict::ChangesRequested,
-            comment: Some("Not yet".into()),
-            line_comments: Vec::new(),
-            replies: Vec::new(),
-        };
-        let applied = bench.apply(Role::Operator, Op::Answer { id, answer });
-        let (id, actor, answer) = applied
-            .reviews
-            .iter()
-            .find_map(|(id, actor, news)| match news {
-                ReviewNews::Answered { verdict } => Some((*id, actor.clone(), verdict.clone())),
-                _ => None,
-            })
-            .unwrap();
-        let event = bench.known().review_answered(id, &actor, &answer, 7).unwrap();
-        assert_eq!(event.text, "The user requested changes on CR-1 (\"Look\").");
-        assert_eq!((event.comment.as_deref(), event.ticket.as_deref()), (Some("Not yet"), Some("AH-1")));
-        assert_eq!((event.repo.as_deref(), event.reviewers.len()), (Some("/work/demo".as_ref()), 1));
-        let old = "on review answered author:me by:anyone";
-        assert!(hears(old, &event, "hubie") && !hears(old, &event, "flagship"));
-        assert!(hears("on review answered to:changes_requested by:operator review:CR-1", &event, "flagship"));
-        // Someone else's name is theirs to choose, and stays on one line.
-        let ivan = Actor::Person { id: "p-ivan".into() };
-        let event = bench.known().review_answered(id, &ivan, &Verdict::Approved, 7).unwrap();
-        assert_eq!(event.text, "Ivan Petrov approved CR-1 (\"Look\").");
     }
 
     #[test]

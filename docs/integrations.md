@@ -505,9 +505,10 @@ needs stored ones corrected, the list doesn't say so (their rows are the same), 
 cursor carries the version it reads with (`READING` in `ar-github`), and raising it reads the
 open pull requests waiting on their author once more.
 
-**A review that starts waiting** on the operator sets off `on review waiting`
-automations (see [Architecture](architecture.md#automations)). A repo's first listing marks what
-it imports (`PulledReviews::backfill`), so what already waited then sets nothing off.
+**What a pull brings sets automations off** (`on review opened`, `commented`, `waiting` and the rest, see
+[Architecture](architecture.md#events-that-set-automations-off)), told apart by comparing the review before and after.
+A repo's first listing marks what it imports (`PulledReviews::backfill`), so none of it does, and what's dated more
+than a day ago doesn't either.
 
 **The ticket of a pull request**, first match:
 

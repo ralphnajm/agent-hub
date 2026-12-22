@@ -387,7 +387,12 @@ impl WorkspaceView {
             ar_store::automation_pending::limited,
             cx,
         );
-        cx.observe(&limited_automations, |_: &mut Self, _, cx| cx.notify()).detach();
+        // An event came for an automation, such as with a pull, or one ran.
+        cx.observe(&limited_automations, |this: &mut Self, _, cx| {
+            this.time_events(cx);
+            cx.notify();
+        })
+        .detach();
         let people = follow_people(cx);
         cx.observe(&automations, |this: &mut Self, _, cx| this.bots_changed(cx)).detach();
         // An agent updated while the app is open, by it or by hand.
@@ -658,8 +663,6 @@ impl WorkspaceView {
         this.tell_script_failures(cx);
         this.resume_interrupted(cx);
         this.receive_review_feedback(&review_feedback.read(cx).get().clone(), cx);
-        // Noted before any pull, so what one brings in is told apart from what already waited.
-        this.notice_waiting_reviews(cx);
         // Bots' automations run while the app is open.
         Self::start_scheduler(cx);
         // The data is loaded, the bots have their keys and the app listens for their calls.

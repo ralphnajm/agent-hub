@@ -113,8 +113,8 @@ pub struct PulledReviews {
     pub people: Vec<PulledPerson>,
     pub reviews: Vec<PulledReview>,
     pub missing: Vec<ReviewId>,
-    /// Whether this is a repo's first import: a review it adds that waits on the operator
-    /// didn't just start to ([`crate::waiting`]).
+    /// Whether this is a repo's first import: a review it adds is an old one, and raises no
+    /// events ([`crate::events`]).
     pub backfill: bool,
     /// The time a read started, for requests it answers.
     pub asked_at: i64,
@@ -277,9 +277,10 @@ fn store_review(
     if stored.is_open() {
         super::images::want(tx, super::images::review_texts(&stored))?;
     }
-    tx.put(&stored);
-    if pulled.backfill && kept.is_none() && stored.awaits_operator() {
-        crate::waiting::imported(tx, id)?;
+    if pulled.backfill && kept.is_none() {
+        tx.put_unobserved(&stored);
+    } else {
+        tx.put(&stored);
     }
     if kept.is_none_or(|old| {
         old.repo != stored.repo || old.request.snapshot != stored.request.snapshot || old.request.hosted.is_none()

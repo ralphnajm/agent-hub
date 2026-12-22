@@ -80,6 +80,8 @@ pub fn open() -> Result<(), Error> {
     }
     // Data kept in an older shape takes the current one.
     crate::migrations::run(&hub);
+    // From here on a change to a review raises its events: neither the imports nor the migrations did.
+    ar_tasks::events::observe(&hub);
     if let Err(err) = ar_tasks::trash::purge_expired(&hub, &ar_tasks::FileStore::of_hub(&hub), crate::clock::now()) {
         tracing::error!("Could not purge expired tasks: {err}");
     }

@@ -134,7 +134,7 @@ impl Reader<'_> {
     }
 }
 
-fn parse<T: Entity>(body: &str, id: &str) -> Result<T, Error> {
+pub(crate) fn parse<T: Entity>(body: &str, id: &str) -> Result<T, Error> {
     serde_json::from_str(body).map_err(|err| Error::Corrupt(format!("{} {id}: {err}", T::KIND)))
 }
 

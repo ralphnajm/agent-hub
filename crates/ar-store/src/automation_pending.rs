@@ -1,5 +1,6 @@
-//! The events waiting to set an automation off: added by [`RaiseEvent`] as they happen, and taken by
-//! [`RunEvents`] in the same transaction that records the run, so none is lost at a restart or told twice.
+//! The events waiting to set an automation off: added by [`raise`] with the change they come from, or by
+//! [`RaiseEvent`] when there's none, and taken by [`RunEvents`] in the same transaction that records the run, so
+//! none is lost at a restart or told twice.
 //!
 //! Events that come together run it once: it waits [`GATHER`] seconds after the last, [`GATHER_MOST`] after the
 //! first at most. Then it runs once in [`PAUSE`] seconds and [`MOST_AN_HOUR`] times an hour at most, so automations
@@ -146,17 +147,38 @@ fn listening(read: &Reader<'_>) -> Result<Vec<StoredAutomation>, Error> {
     Ok(found)
 }
 
-/// Whether any automation waits for an event of the kind `event`: whether raising one is worth it.
+/// Whether any automation waits for one of the kinds `events`: whether raising one is worth it.
 ///
 /// # Errors
 /// The automations can't be read.
-pub fn awaited(read: &Reader<'_>, event: &str) -> Result<bool, Error> {
-    Ok(listening(read)?
-        .iter()
-        .any(|stored| matches!(&stored.automation.trigger, Trigger::On { event: wanted, .. } if wanted == event)))
+pub fn awaited(read: &Reader<'_>, events: &[&str]) -> Result<bool, Error> {
+    Ok(listening(read)?.iter().any(|stored| {
+        matches!(&stored.automation.trigger, Trigger::On { event: wanted, .. } if events.contains(&wanted.as_str()))
+    }))
 }
 
-/// Something happened in the app: each event is kept for the automations it matches.
+/// Keeps each of `events` for the automations it matches, in the transaction of the change it comes from.
+///
+/// # Errors
+/// The automations, or what waits for them, can't be read.
+pub fn raise(tx: &mut Tx<'_>, events: &[Event], at: i64) -> Result<(), Refused> {
+    if events.is_empty() {
+        return Ok(());
+    }
+    for stored in listening(&tx.read()).map_err(invalid)? {
+        let Trigger::On { event: wanted, filters } = &stored.automation.trigger else { continue };
+        let mut matching = events.iter().filter(|event| event.matches(wanted, filters, &stored.bot)).peekable();
+        if matching.peek().is_none() {
+            continue;
+        }
+        let mut pending = of(tx, &stored.bot, &stored.automation.id)?;
+        matching.for_each(|event| pending.add(event.clone(), at));
+        tx.put(&pending);
+    }
+    Ok(())
+}
+
+/// Something happened that isn't a change to the data, such as a turn's end: each event is kept for the automations it matches.
 #[derive(Debug)]
 pub struct RaiseEvent {
     pub events: Vec<Event>,
@@ -170,18 +192,7 @@ impl ar_data::Action for RaiseEvent {
 
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
         app_only(tx)?;
-        for stored in listening(&tx.read()).map_err(invalid)? {
-            let Trigger::On { event: wanted, filters } = &stored.automation.trigger else { continue };
-            let mut matching =
-                self.events.iter().filter(|event| event.matches(wanted, filters, &stored.bot)).peekable();
-            if matching.peek().is_none() {
-                continue;
-            }
-            let mut pending = of(tx, &stored.bot, &stored.automation.id)?;
-            matching.for_each(|event| pending.add(event.clone(), self.at));
-            tx.put(&pending);
-        }
-        Ok(())
+        raise(tx, &self.events, self.at)
     }
 }
 
@@ -615,8 +626,8 @@ mod tests {
         let bot = Actor::Bot { id: "bob".into() };
         assert!(hub.apply(&bot, &RaiseEvent { events: vec![file("a")], at: 1 }).is_err());
         assert!(hub.apply(&bot, &RunEvents::new("bob", "a1", 1, "t", "/h".into())).is_err());
-        assert!(hub.read(|read| awaited(read, "files.changed")).unwrap());
-        assert!(!hub.read(|read| awaited(read, "app.started")).unwrap());
+        assert!(hub.read(|read| awaited(read, &["files.changed"])).unwrap());
+        assert!(!hub.read(|read| awaited(read, &["app.started"])).unwrap());
     }
 
     #[test]

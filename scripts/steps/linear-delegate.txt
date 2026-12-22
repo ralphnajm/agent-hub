@@ -34,6 +34,12 @@ within 60 entity task "title=Made by Hubie" remote.key=WW-77 delegate.id=hubie
 sh grep -q IssueCreate "$XDG/state/linear-mutations.jsonl"
 sql SELECT count(*) FROM outbox WHERE instr(payload, 'hubie') > 0 => 0
 # What the bot says stays in Agent Hub: no comment is queued and none reaches Linear.
+# Blockers are named by their Linear keys too, when changed as when created.
+sh python3 scripts/mcp-call.py "hello hubie" task_create '{"title": "Waits on it"}' "AH-2"
+sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "AH-2", "add_blocked_by": ["WW-1"]}'
+sql SELECT json_extract(body, '$.blocked_by') FROM entities WHERE kind = 'task' AND id = 't2' => ["h1"]
+sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "AH-2", "remove_blocked_by": ["WW-1"]}'
+sql SELECT coalesce(json_extract(body, '$.blocked_by'), '[]') FROM entities WHERE kind = 'task' AND id = 't2' => []
 sh python3 scripts/mcp-call.py "hello hubie" task_comment '{"id": "h1", "text": "Bot note stays here"}'
 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.text') = 'Bot note stays here' AND json_extract(body, '$.actor.type') = 'bot' AND json_extract(body, '$.change.remote') IS NULL => 1
 sql SELECT count(*) FROM outbox WHERE kind = 'comment.create' => 0

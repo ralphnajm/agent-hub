@@ -2265,16 +2265,21 @@ impl ThreadRunner {
         cx.emit(SaveThread);
     }
 
-    /// The note a bot's turn starts with when its last reply is still unread:
-    /// its chat shows only the newest reply, so the next should say the whole
+    /// The note a bot's turn starts with when its last update is still unread:
+    /// its chat shows only the newest one, so the next should say the whole
     /// current state. Only for what isn't the user's (updates, notices,
-    /// automations, replies from threads), in the bot's own thread.
+    /// automations, replies from threads, a fresh session's handoff), in the
+    /// bot's own thread.
     fn latest_note(&self, message: &Queued) -> Option<String> {
         self.bot.as_ref()?;
         let from_app = matches!(
             message.origin,
             Origin::Task | Origin::Worker | Origin::Thread | Origin::App | Origin::ReviewRound
         );
+        // A handoff starts a fresh session, or tells a chat it's now a bot, which goes on from its own words.
+        let from_app = from_app
+            || (message.origin == Origin::Handoff
+                && matches!(self.transcript.items.last(), Some(Item::FreshSession { .. })));
         if !from_app || (message.origin == Origin::App && message.text.starts_with(RESTART_MESSAGE)) {
             return None;
         }
@@ -4403,19 +4408,35 @@ mod handoff_tests {
         let mut bench = Bench::new();
         bench.send("hello");
         bench.wait("the first reply", |runner| answered(runner, "OK: hello"));
-        // An update after a reply the user hasn't answered: the session is told, the chat isn't.
+        // The answer to the user stays, so an update after it needn't repeat it.
         bench.update(|runner, cx| runner.deliver("tick".into(), Origin::App, cx));
-        bench.wait("the second reply", |runner| answered(runner, "hasn't answered"));
+        bench.wait("the second reply", |runner| answered(runner, "OK: tick"));
+        // The update after that one replaces it: the session is told, the chat isn't.
+        bench.update(|runner, cx| runner.deliver("tock".into(), Origin::App, cx));
+        bench.wait("the third reply", |runner| answered(runner, "hasn't answered"));
         let replies = replies_of(&bench);
-        assert!(replies[1].contains("Your last reply: OK: hello"), "{replies:?}");
-        assert!(replies[1].ends_with("tick"), "{replies:?}");
-        assert_eq!(bench.lines()[2], "App: tick");
+        assert!(replies[2].contains("Your last update: OK: tick"), "{replies:?}");
+        assert!(replies[2].ends_with("tock"), "{replies:?}");
+        assert_eq!(bench.lines()[4], "App: tock");
         // The user's own message gets none, and its reply is the first of a new run.
         bench.send("thanks");
-        bench.wait("the third reply", |runner| answered(runner, "OK: thanks"));
-        assert!(!replies_of(&bench)[2].contains("hasn't answered"));
+        bench.wait("the fourth reply", |runner| answered(runner, "OK: thanks"));
+        assert!(!replies_of(&bench)[3].contains("hasn't answered"));
         bench.update(|runner, cx| runner.deliver("done".into(), Origin::Task, cx));
-        bench.wait("the fourth reply", |runner| answered(runner, "Your last reply: OK: thanks"));
+        bench.wait("the fifth reply", |runner| answered(runner, "OK: done"));
+        assert!(!replies_of(&bench)[4].contains("hasn't answered"));
+    }
+
+    #[test]
+    fn a_fresh_session_is_told_of_the_update_the_user_hasnt_answered() {
+        let mut bench = Bench::new();
+        bench.send("hello");
+        bench.wait("the answer", |runner| answered(runner, "OK: hello"));
+        bench.update(|runner, cx| runner.deliver("the cache fills".into(), Origin::App, cx));
+        bench.wait("the fresh session's reply", |runner| answered(runner, "this is a fresh session"));
+        let replies = replies_of(&bench);
+        let last = replies.last().unwrap();
+        assert!(last.contains("Your last update: OK: the cache fills"), "{replies:?}");
     }
 
     #[test]
@@ -4735,9 +4756,9 @@ mod handoff_tests {
         assert_eq!(after[0], "Thread: The checker is ready");
         assert_eq!(after[1], "Agent: OK: The checker is ready");
         assert!(after[2].starts_with("Task: Updates"), "{lines:#?}");
-        // The bot's last reply was unread, so the batch comes with the note for it too.
-        assert!(after[3].starts_with("Agent: Reset noted with: The user hasn't answered"), "{lines:#?}");
-        assert!(after[3].contains("Your last reply: OK: The checker is ready"), "{lines:#?}");
+        // The reply before it is the first since the user wrote, which stays, so nothing says it's replaced.
+        assert!(after[3].starts_with("Agent: Reset noted with: "), "{lines:#?}");
+        assert!(!after[3].contains("hasn't answered"), "{lines:#?}");
         for notice in notices {
             assert!(after[2..].iter().all(|line| line.matches(notice).count() == 1), "{lines:#?}");
         }

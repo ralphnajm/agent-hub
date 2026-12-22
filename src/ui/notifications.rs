@@ -76,6 +76,12 @@ pub(super) fn new_requests(
     now.difference(before).copied().filter(|id| !by_operator(*id)).collect()
 }
 
+/// The open tasks assigned to the operator: one that comes to wait on them for
+/// no other reason than being theirs is news only when it wasn't already.
+pub(super) fn operator_assigned(tasks: &Tasks) -> BTreeSet<TaskId> {
+    tasks.all().filter(|task| task.is_open() && task.is_operators()).map(|task| task.id).collect()
+}
+
 /// Why `task` waits on the operator, in its notification.
 fn task_reason(task: &Task) -> &'static str {
     let asked = task.asked.contains(&Party::operator());
@@ -85,9 +91,12 @@ fn task_reason(task: &Task) -> &'static str {
         Status::Blocked if asked => "Blocked: waiting on you",
         _ if asked => "Mentioned you",
         Status::InReview => "Waiting for your review",
-        _ => "Assigned to you",
+        _ => ASSIGNED,
     }
 }
+
+/// The reason of a task that waits on the operator only because it's theirs.
+const ASSIGNED: &str = "Assigned to you";
 
 /// What the agent asks in a prompt, in its notification.
 fn prompt_reason(prompt: Option<&Prompt>) -> &'static str {
@@ -247,7 +256,7 @@ impl WorkspaceView {
         if let Some(task) = self.tasks.tasks().get(id)
             && !self.task_visible(id)
         {
-            self.desktop_notify(format!("{id}: {}", task.title), reason.into(), Opens::Task(id), cx);
+            self.desktop_notify(format!("{}: {}", task.key(), task.title), reason.into(), Opens::Task(id), cx);
         }
     }
 
@@ -258,7 +267,7 @@ impl WorkspaceView {
         if let Some(review) = self.tasks.tasks().review(id)
             && !shown
         {
-            let title = format!("Review {id}: {}", review.title);
+            let title = format!("Review {}: {}", review.key(), review.title);
             self.desktop_notify(title, reason.into(), Opens::Review(id), cx);
         }
     }
@@ -312,6 +321,8 @@ impl WorkspaceView {
                 self.notify_review(id, reason, cx);
             }
         }
+        let assigned = operator_assigned(self.tasks.tasks());
+        let already_theirs = std::mem::replace(&mut self.operator_assigned, assigned);
         let now = operator_requests(self.tasks.tasks());
         if now == self.operator_requests {
             return;
@@ -326,9 +337,11 @@ impl WorkspaceView {
                 continue;
             }
             let Some(task) = self.tasks.tasks().get(id) else { continue };
-            let title = format!("{id}: {}", task.title);
+            let title = format!("{}: {}", task.key(), task.title);
             let reason = match self.open_review_of(id) {
                 Some(review) => self.asked_to_review(review).unwrap_or_else(|| "Review requested".to_owned()),
+                // Theirs all along, and only moved between statuses.
+                None if task_reason(task) == ASSIGNED && already_theirs.contains(&id) => continue,
                 None => task_reason(task).to_owned(),
             };
             self.desktop_notify(title, reason, Opens::Task(id), cx);

@@ -140,9 +140,9 @@ impl Tasks {
             .filter(|task| task.is_open())
             .filter(|task| {
                 // Theirs, or nobody's: unassigned work comes back to them too.
-                let mine = task.works_for().is_operator() || task.works_for() == Assignee::Unassigned;
+                let mine = task.is_operators() || task.works_for() == Assignee::Unassigned;
                 let at_work = task.status == Status::InDevelopment && task.threads.executing.is_some();
-                let theirs = task.works_for().is_operator()
+                let theirs = task.is_operators()
                     && !matches!(task.status, Status::Backlog | Status::Planning | Status::InReview | Status::Blocked)
                     && !at_work
                     && (!task.has_agent() || task.idle || task.status == Status::ToDo);
@@ -172,7 +172,7 @@ impl Tasks {
     /// waits on nobody here), or it's their work in review and its agent
     /// asked for no review, which would be what's waiting.
     fn awaits_operator_review(&self, task: &Task) -> bool {
-        let mine = task.works_for().is_operator() || task.works_for() == Assignee::Unassigned;
+        let mine = task.is_operators() || task.works_for() == Assignee::Unassigned;
         match self.open_review_of(task.id) {
             Some(review) => review.awaits_operator(),
             None => task.status == Status::InReview && mine,

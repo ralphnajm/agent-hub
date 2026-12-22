@@ -1,5 +1,5 @@
 # In a bot's own chat the replies the user hasn't answered replace each other:
-# only the newest shows, and the earlier ones fold into "N earlier updates",
+# only the newest shows (an answer to the user always does), and the earlier ones fold into "N earlier updates",
 # which opens to them. The bot is told with a note (it reaches the session, not
 # the conversation); an operator message starts a new run.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
@@ -21,9 +21,9 @@ click Run now
 entity automation name="Check in" runs=3
 within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%OK:%' => 3
 # The first reply has no note; the next two do, with the reply before them.
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%hasn''t answered your last reply%' => 2
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%hasn''t answered your last update%' => 2
 # The note is not part of what the conversation shows as the automation's message.
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body NOT LIKE '%"agent"%' AND body LIKE '%answered your last reply%' => 0
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body NOT LIKE '%"agent"%' AND body LIKE '%answered your last update%' => 0
 text 2 earlier updates
 shot collapsed
 # The header opens the earlier replies and closes them again.
@@ -44,12 +44,17 @@ key Return
 within 20 item OK: thanks
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%OK: thanks%' => 1
 notext 1 earlier update
-textcount 1 2 earlier updates
 rclick Check in
 click Run now
 entity automation name="Check in" runs=4
 within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%OK:%' => 5
-# After the reply to the user, the bot is told about what's unread again.
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%Your last reply: OK: thanks%' => 1
+# The answer to the user stays, above the update after it, which needn't repeat it.
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%Your last update: OK: thanks%' => 0
+notext 1 earlier update
+# The next update replaces the one before, and the answer still stays.
+rclick Check in
+click Run now
+entity automation name="Check in" runs=5
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%OK:%' => 6
 text 1 earlier update
 shot new-run

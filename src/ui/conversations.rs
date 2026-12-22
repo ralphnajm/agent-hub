@@ -40,14 +40,15 @@ use ar_store::ui_state::SidebarGroup;
 use ar_tasks::{Assignee, TaskId, Tasks, ThreadRef};
 
 /// Which threads the list of chats shows: chats the
-/// operator started, not the threads tasks run in (done or trashed ones too)
-/// nor bots' homes. Holds the threads left out; thread IDs are unique across
+/// operator started, not the threads tasks run or are planned in (done or
+/// trashed ones too) nor bots' homes. Holds the threads left out; thread IDs are unique across
 /// repos.
 pub(super) struct UserChats<'a>(HashSet<&'a str>);
 
 impl<'a> UserChats<'a> {
     fn new(tasks: &'a Tasks, bot_homes: impl Iterator<Item = &'a str>) -> Self {
-        Self(bot_homes.chain(tasks.executing_threads().map(|thread| thread.id.as_str())).collect())
+        let working = tasks.executing_threads().chain(tasks.planner_threads()).map(|thread| thread.id.as_str());
+        Self(bot_homes.chain(working).collect())
     }
 
     /// Whether thread `id` is one. A thread without participants yet (kept
@@ -1181,7 +1182,11 @@ mod tests {
             tasks.apply(&Role::App, Op::Attach { id: task, thread, executing }, 2).unwrap();
         }
 
+        let planner = ThreadRef { repo: repo.clone(), id: "planner".into() };
+        tasks.apply(&Role::App, Op::StartPlanning { id: task, thread: planner }, 2).unwrap();
+
         let chats = UserChats::new(&tasks, ["bot-home"].into_iter());
+        assert!(!chats.contains("planner", &Participants::started_by(Participant::Operator)));
         let operator = Participants::started_by(Participant::Operator);
         let mut bot = Participants::started_by(Participant::Bot("watcher".into()));
         bot.join(Participant::Operator);

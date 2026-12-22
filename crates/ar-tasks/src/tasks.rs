@@ -772,6 +772,11 @@ impl Tasks {
         self.records().filter_map(|task| task.threads.executing.as_ref())
     }
 
+    /// Threads that plan tasks, or did, those of completed tasks and tasks in the trash too.
+    pub fn planner_threads(&self) -> impl Iterator<Item = &ThreadRef> {
+        self.records().filter_map(|task| task.threads.planner.as_ref())
+    }
+
     /// Every review there is to see, oldest first. Hosted reviews remain visible
     /// while a linked ticket is in the trash.
     pub fn reviews(&self) -> impl Iterator<Item = &CodeReview> {
@@ -2201,11 +2206,13 @@ impl Run<'_> {
 
     /// Whether moving `task` into development should start its agent: it's
     /// work for an agent, moved by someone other than the agent already on
-    /// it or the app following that agent's thread.
+    /// it or the app following that agent's thread. A hosted ticket moves for
+    /// people who work on it elsewhere too: it starts once it has a repo here,
+    /// which only work done here needs.
     fn starts_agent(&self, task: &Task) -> bool {
         let by_executor =
             task.threads.executing.as_ref().is_some_and(|thread| self.actor == Actor::Agent { thread: thread.clone() });
-        task.remote.is_none() && self.actor != Actor::App && !by_executor
+        (task.remote.is_none() || task.repo.is_some()) && self.actor != Actor::App && !by_executor
     }
 
     fn set_parent(&mut self, id: TaskId, parent: Option<TaskId>) -> Result<(), Refused> {

@@ -1150,7 +1150,11 @@ pub fn resolve_keys(read: &ar_data::Reader<'_>, tool: &str, arguments: &Value) -
     let review_tool = tool.starts_with("review_");
     for (name, value) in object.iter_mut() {
         let is_review = name == "review" || (name == "id" && review_tool);
-        let is_task = !is_review && matches!(name.as_str(), "id" | "parent" | "ticket" | "blocked_by");
+        let is_task = !is_review
+            && matches!(
+                name.as_str(),
+                "id" | "parent" | "ticket" | "blocked_by" | "add_blocked_by" | "remove_blocked_by"
+            );
         if !is_review && !is_task {
             continue;
         }

@@ -45,8 +45,8 @@ text Show less
 shot expanded
 click Show less
 text Show more
-# The bot's answer to the message above the card folds as "1 earlier update", so the card sits higher.
-text 1 earlier update
-click 570 443                 # The card's source link
+# The bot's answer to the message above the card stays whole.
+notext 1 earlier update
+click 570 543                 # The card's source link
 sql SELECT count(*) FROM entities AS ui JOIN entities AS worker ON worker.id = json_extract(ui.body, '$.value.bot_worker[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'sidebar' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task AH-1: Check the index' => 1
 shot source

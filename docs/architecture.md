@@ -779,17 +779,19 @@ not asked again, since a later turn or restart no longer holds exactly the first
 ### A bot's latest reply
 
 In a bot's own thread with the operator, the replies the operator hasn't answered replace each other. The rule
-is one pure function in `ar_agents::transcript` (`reply_segments`, `unanswered_run`, `unanswered_reply`), used
+is one pure function in `ar_agents::transcript` (`unanswered_run`, `updates_in`, `unanswered_reply`), used
 by the runner and the chat: a *run* is the items between two messages the operator wrote (`Origin::User` or
 `Review`; a `Quiet` one doesn't count, it isn't shown), and a *reply* is the agent's last words before the next
-message that isn't theirs, or before the end once the turn is over. Words in the middle of a turn, and a turn
-still running, aren't replies.
+message that isn't theirs, before its session gives way to a fresh one, or before the end once the turn is
+over. Words in the middle of a turn, and a turn still running, aren't replies. The first reply after the
+operator's message answers it: it always shows, and only the ones after it (*updates*) replace each other.
 
 - **The bot is told.** `ThreadRunner::latest_note` puts `ar_store::bots::unread_reply_note` (the last reply,
   cut at about 2,000 characters, and when it came) in front of a message from a task, a worker, another thread,
-  the app (automations, scripts) or a review round, when the bot's last reply has no operator message after it.
+  the app (automations, scripts), a review round or a fresh session's handoff, when the bot's last update has no
+  operator message after it.
   It is sent, not kept: the transcript, `thread_read`, history and export show the message as it was. Restart
-  recovery, handoffs, quiet and steered messages, and every thread that isn't a bot's own get none. `bot_prompt`
+  recovery, quiet and steered messages, and every thread that isn't a bot's own get none. `bot_prompt`
   explains the rule to the bot.
 - **The view folds.** `ui::chat::latest` renders every reply of a run but the newest folded under one row
   ("3 earlier updates"; it opens to them) in a bot's own chat, for every run. It is a view over the items: nothing

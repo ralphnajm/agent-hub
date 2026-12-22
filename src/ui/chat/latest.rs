@@ -1,6 +1,7 @@
-//! In a bot's own chat, the replies the user hasn't answered replace each
+//! In a bot's own chat, the updates the user hasn't answered replace each
 //! other: only the newest shows, and the earlier ones fold into one row
-//! ("3 earlier updates") that opens to them.
+//! ("3 earlier updates") that opens to them. The first reply after the user's
+//! message answers it, so it isn't an update and never folds.
 
 use std::ops::Range;
 
@@ -13,7 +14,7 @@ use gpui_component::{ActiveTheme as _, h_flex};
 use super::ChatView;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_agents::transcript::{Item, reply_segments, unanswered_run};
+use ar_agents::transcript::{Item, unanswered_run, updates_in};
 
 /// The earlier replies of a run, which fold.
 #[derive(Debug, PartialEq, Eq)]
@@ -25,15 +26,15 @@ pub(super) struct Earlier {
 }
 
 /// The folded replies the item at `index` is among, if it is among some:
-/// every reply of its run (from the operator's message to the next) but the
-/// newest. `busy` is whether a turn is running, whose words aren't a reply yet.
+/// every update of its run (from the operator's message to the next, after the
+/// reply that answers it) but the newest. `busy` is whether a turn is running, whose words aren't a reply yet.
 pub(super) fn earlier_at(items: &[Item], index: usize, busy: bool) -> Option<Earlier> {
     let run = unanswered_run(items, index)?;
     let live = busy && run.end == items.len();
-    let segments = reply_segments(&items[run.clone()], live);
+    let segments = updates_in(items, run, live);
     let (_, earlier) = segments.split_last()?;
     let (first, last) = (earlier.first()?, earlier.last()?);
-    let range = run.start + first.start..run.start + last.end;
+    let range = first.start..last.end;
     range.contains(&index).then_some(Earlier { range, replies: earlier.len() })
 }
 
@@ -131,23 +132,27 @@ mod tests {
             agent(),            // 3
             user(Origin::App),  // 4
             agent(),            // 5
-            user(Origin::User), // 6
+            user(Origin::App),  // 6
             agent(),            // 7
+            user(Origin::User), // 8
+            agent(),            // 9
         ];
-        assert_eq!(earlier_at(&items, 2, false), Some(Earlier { range: 1..4, replies: 2 }));
-        assert_eq!(earlier_at(&items, 1, false), Some(Earlier { range: 1..4, replies: 2 }));
+        assert_eq!(earlier_at(&items, 2, false), Some(Earlier { range: 2..6, replies: 2 }));
+        assert_eq!(earlier_at(&items, 5, false), Some(Earlier { range: 2..6, replies: 2 }));
+        // The answer to the operator's message stays.
+        assert_eq!(earlier_at(&items, 1, false), None);
         // The newest reply and the operator's messages show; a run of one has nothing earlier.
-        assert_eq!(earlier_at(&items, 4, false), None);
-        assert_eq!(earlier_at(&items, 5, false), None);
         assert_eq!(earlier_at(&items, 6, false), None);
         assert_eq!(earlier_at(&items, 7, false), None);
+        assert_eq!(earlier_at(&items, 8, false), None);
+        assert_eq!(earlier_at(&items, 9, false), None);
         // While a turn runs, the last reply stays whole and the turn shows below it.
-        let mut running = items[..6].to_vec();
+        let mut running = items[..8].to_vec();
         running.push(user(Origin::App));
         running.push(agent());
-        assert_eq!(earlier_at(&running, 2, true), Some(Earlier { range: 1..4, replies: 2 }));
-        assert_eq!(earlier_at(&running, 4, true), None);
-        assert_eq!(earlier_at(&running, 7, true), None);
+        assert_eq!(earlier_at(&running, 2, true), Some(Earlier { range: 2..6, replies: 2 }));
+        assert_eq!(earlier_at(&running, 6, true), None);
+        assert_eq!(earlier_at(&running, 9, true), None);
         assert_eq!(label(1), "1 earlier update");
         assert_eq!(label(3), "3 earlier updates");
     }

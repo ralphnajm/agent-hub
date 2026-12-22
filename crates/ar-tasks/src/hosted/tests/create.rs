@@ -355,6 +355,48 @@ fn finished_work_on_a_teammates_ticket_waits_on_the_operator_or_the_delegate() {
 }
 
 #[test]
+fn a_teammates_ticket_waits_on_the_operator_only_when_an_agent_works_on_it_here() {
+    let hub = connected();
+    let mut theirs = ticket("i-1", "WW-1", "s-todo");
+    theirs.assignee = Some("u-grace".into());
+    store(&hub, page(vec![theirs]));
+    let mut task = task_of(&hub, "i-1");
+    let waiting = |task: &Task| {
+        let tasks = crate::Tasks::new([task.clone()], 1);
+        (tasks.waiting_on_operator(|_| false).len(), tasks.to_review_by_operator().len())
+    };
+    assert_eq!(waiting(&task), (0, 0));
+    task.status = Status::InReview;
+    assert_eq!(waiting(&task), (0, 0));
+    task.agent = Some(crate::AgentSpec { kind: ar_agents::AgentKind::Claude, model: None, effort: None });
+    assert_eq!(waiting(&task), (1, 1));
+    // Their own tickets wait on them as ever.
+    task.agent = None;
+    task.assignee = Assignee::operator();
+    assert_eq!(waiting(&task), (1, 1));
+    task.status = Status::ToDo;
+    assert_eq!(waiting(&task), (1, 0));
+}
+
+#[test]
+fn a_hosted_ticket_with_a_repo_starts_its_agent_when_it_moves_into_development() {
+    let hub = connected();
+    store(&hub, page(vec![ticket("i-1", "WW-1", "s-todo")]));
+    let id = task_of(&hub, "i-1").id;
+    let start = |status| {
+        let action = TaskAction::new(Role::Operator, Op::SetStatus { id, status, comment: None });
+        hub.apply(&DataActor::Operator, &action).unwrap();
+        action.take().unwrap().0.start
+    };
+    // Someone works on it elsewhere: moving it starts nothing.
+    assert_eq!(start(Status::InDevelopment), []);
+    start(Status::ToDo);
+    let edit = crate::Edit { repo: Some(Some("/repo".into())), ..crate::Edit::default() };
+    run(&hub, Op::Edit { id, edit }).unwrap();
+    assert_eq!(start(Status::InDevelopment), [id]);
+}
+
+#[test]
 fn deleting_a_hosted_ticket_archives_it_and_restoring_unarchives_it_and_a_pull_between_changes_nothing() {
     let hub = connected();
     store(&hub, page(vec![ticket("i-1", "WW-1", "s-todo")]));

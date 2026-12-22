@@ -159,6 +159,8 @@ pub struct WorkspaceView {
     /// The tasks waiting on the operator for a request of their own, as last
     /// told: a task new among them gets a desktop notification.
     pub(super) operator_requests: std::collections::BTreeSet<ar_tasks::TaskId>,
+    /// The open tasks that were the operator's when last looked at.
+    pub(super) operator_assigned: std::collections::BTreeSet<ar_tasks::TaskId>,
     /// The tickets assigned to bots as last seen, to tell a bot of those newly assigned to it.
     pub(super) bot_assignments: BTreeMap<ar_tasks::TaskId, String>,
     /// The reviews on no ticket waiting on the operator, as last told.
@@ -493,6 +495,7 @@ impl WorkspaceView {
             store: ThreadStore::new(settings::threads_dir()),
             // Those already waiting as the app starts were told of before.
             operator_requests: super::notifications::operator_requests(tasks.tasks()),
+            operator_assigned: super::notifications::operator_assigned(tasks.tasks()),
             bot_assignments: ar_tasks::sync::bot_assignments(tasks.tasks()),
             operator_reviews: super::notifications::operator_reviews(tasks.tasks()),
             tasks,

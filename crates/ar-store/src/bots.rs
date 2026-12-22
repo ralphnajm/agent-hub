@@ -664,10 +664,10 @@ fn backup(folders: &[&Path], data_dir: &Path) -> std::io::Result<()> {
 /// How much of the bot's last reply the note quotes, in characters.
 const NOTE_REPLY_CHARS: usize = 2_000;
 
-/// The note put in front of an update, notice or automation message for a bot
-/// whose last reply the user hasn't answered: its chat shows only the newest
-/// reply, so the next one should say the whole current state. `at` is when
-/// the last reply came, as the user reads the time.
+/// The note put in front of an update, notice, automation message or handoff
+/// for a bot whose last update the user hasn't answered: its chat shows only
+/// the newest one, so the next should say the whole current state. `at` is
+/// when the last one came, as the user reads the time.
 pub fn unread_reply_note(reply: &str, at: Option<String>) -> String {
     let reply = reply.trim();
     let when = at.map_or_else(String::new, |at| format!(" (at {at})"));
@@ -676,10 +676,12 @@ pub fn unread_reply_note(reply: &str, at: Option<String>) -> String {
         None => (reply, ""),
     };
     format!(
-        "The user hasn't answered your last reply{when} yet, and your chat shows only your newest reply. Write \
-         this reply as the full current state: keep what still matters from the last one, add what's new, and \
-         drop what's stale. If nothing changed, say so once with the time it started (\"Nothing to do since \
-         06:00\").\nYour last reply{cut}: {shown}"
+        "The user hasn't answered your last update{when} yet, and this reply takes its place in your chat: they \
+         won't see the last one. Write this one as the full current state: keep everything that still matters \
+         from the last one, above all what waits on the user, add what's new, and drop what's stale. If nothing \
+         changed, give the last one again, or, when it had nothing for the user either, say so once with the \
+         time it started (\"Nothing to do since 06:00\"). Don't repeat your answers to the user's own messages: \
+         those stay in the chat.\nYour last update{cut}: {shown}"
     )
 }
 
@@ -759,7 +761,7 @@ pub fn bot_prompt(
         "\n\nIn your own chat with the user, your replies to updates, notices and automations that the user \
          hasn't answered replace each other: only your newest shows. So write each one as the current state of \
          things, keeping what still matters from the last and leaving out what's stale. You get a note when this \
-         is the case.",
+         is the case. Your answer to a message of the user's stays, so don't repeat it in an update.",
     );
     text.push_str(
         "\n\nscripts/ in your home holds your own scripts: write them there and keep them like memory, for \
@@ -810,8 +812,8 @@ mod tests {
     #[test]
     fn the_unread_reply_note_has_the_time_and_cuts_a_long_reply() {
         let note = unread_reply_note("Nothing to do since 06:00", Some("07:00".into()));
-        assert!(note.contains("hasn't answered your last reply (at 07:00)"));
-        assert!(note.ends_with("Your last reply: Nothing to do since 06:00"));
+        assert!(note.contains("hasn't answered your last update (at 07:00)"));
+        assert!(note.ends_with("Your last update: Nothing to do since 06:00"));
         let long = "é".repeat(3_000);
         let note = unread_reply_note(&long, None);
         assert!(note.contains("(cut; thread_read has it in full)"));

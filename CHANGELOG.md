@@ -51,6 +51,11 @@ notes of its GitHub release.
 
 ### Fixed
 
+- A teammate's Linear ticket no longer notifies you as "Assigned to you", nor counts as waiting on you or for your review, unless an agent works on it here. A ticket of yours that only moves between statuses isn't announced as assigned again, and notifications name Linear tickets and GitHub pull requests by their keys (`WW-9514`).
+- Moving a Linear ticket that has a repo to In development starts its agent, as on a local ticket. One without a repo only changes status, since someone may be working on it elsewhere.
+- A ticket's planner no longer shows in Chats: it's reached from its ticket.
+- A bot's answer to your message always stays in its chat: an update that came right after it no longer folds it under "1 earlier update". When a bot's session gives way to a fresh one, the fresh one knows which update you haven't answered and replaces it, instead of adding a second one below.
+- Agents and bots can name Linear tickets by their keys when they change what a ticket is blocked by (`add_blocked_by` and `remove_blocked_by` on `task_update`), not only when they create one.
 - Chats in the sidebar are evenly spaced: a chat without a repo no longer leaves an empty line under its name, and names line up whether or not a chat is running.
 - A thread whose agent ended its turn to wait on its own background command no longer looks idle: the pill above a bot's message box says it's running (its row says "Running in background"), its marks in the sidebar and on its ticket's card stay at work, its hover card says "Running in background", and `thread_list` tells agents the same. A question, permission, usage pause, or failed or stopped turn still shows first.
 - After Claude Code or Codex is updated, by Agent Hub or by hand, its new version and models show without restarting the app (an update made by hand is noticed by the hourly check). New chats and those not started yet use it; running ones keep their own.

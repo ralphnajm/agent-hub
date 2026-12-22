@@ -272,6 +272,12 @@ impl Task {
         }
     }
 
+    /// Whether it's the operator's to do or look at: it works for them, and
+    /// it isn't a teammate's ticket that nobody works on here.
+    pub fn is_operators(&self) -> bool {
+        self.works_for().is_operator() && (self.remote.is_none() || self.assignee.is_operator() || self.has_agent())
+    }
+
     /// Who it waits on while it's blocked: the parties asked, in the order
     /// they were, until one of them answers ([`Task::answered`]).
     pub fn waiting_on(&self) -> &[Party] {

@@ -820,6 +820,7 @@ mod tests {
                 "src/tasks.rs",
                 "src/ui/tasks.rs",
                 "src/ui/board.rs",
+                "src/ui/tickets_view.rs",
                 "src/ui/hover_card.rs",
                 "src/ui/task_detail.rs",
                 "src/ui/lightbox.rs",

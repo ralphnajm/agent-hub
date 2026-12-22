@@ -96,7 +96,7 @@ impl WorkspaceView {
 
     /// The one value the board is filtered on for `field`, if it's filtered on just one.
     fn board_only(&self, field: &str) -> Option<String> {
-        let filters = self.task_filters();
+        let filters = self.board.view().filters();
         filters
             .clause(field)
             .filter(|clause| !clause.negate && clause.values.len() == 1)

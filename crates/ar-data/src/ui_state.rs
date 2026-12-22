@@ -297,6 +297,22 @@ pub fn task_view_filters(view: &str) -> String {
     format!("tasks.view.{view}")
 }
 
+/// Where the views of the tickets view of one project (such as `p3`) are kept, in
+/// [`UiState::quick_filters`].
+pub fn project_views(project: &str) -> String {
+    format!("tasks.project.{project}")
+}
+
+/// [`task_view_filters`] for a project's tickets view.
+pub fn project_view_filters(project: &str, view: &str) -> String {
+    format!("{}.view.{view}", project_views(project))
+}
+
+/// The scroll key of a project's [`BOARD_VIEW`] or [`TASK_LIST_VIEW`].
+pub fn project_scroll(view: &str, project: &str) -> String {
+    format!("{view}:{project}")
+}
+
 /// A list's filters: an item is listed when it matches every clause.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

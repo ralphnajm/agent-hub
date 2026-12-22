@@ -72,6 +72,7 @@ mod tasks;
 mod terminal;
 mod theme;
 mod thread_links;
+mod tickets_view;
 mod title_bar;
 mod upcoming;
 mod usage_resets;

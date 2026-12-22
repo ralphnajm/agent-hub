@@ -20,7 +20,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt
 use jiff::tz::TimeZone;
 
 use super::attachments;
-use super::board::{Editing, PageHost, Rail, Scope, idle_mark, status_icon};
+use super::board::{Editing, PageHost, Rail, Showing, idle_mark, status_icon};
 use super::copy_button::CopyFeedback;
 use super::hover_card::{self, HoverCardExt as _, Target as Link};
 use super::mentions::PickerBox;
@@ -184,22 +184,23 @@ impl WorkspaceView {
 
     /// Whether a task's page fills the main area.
     pub(super) fn task_page_open(&self) -> Option<TaskId> {
-        self.board.page.selected.filter(|id| {
+        self.board.view().page.selected.filter(|id| {
             self.tasks
                 .tasks()
                 .get_including_deleted(*id)
-                .is_some_and(|task| task.deleted == (self.board.scope == Scope::Deleted))
+                .is_some_and(|task| task.deleted == (self.board.showing == Showing::Deleted))
         })
     }
 
     pub(super) fn clear_task_page(&mut self) {
-        self.board.page.select(None);
-        self.board.page.editing = None;
-        self.board.page.comment = None;
-        self.board.page.subtask = None;
         self.board.picker = None;
-        self.board.page.mention_picker = None;
-        self.board.page.blocking = None;
+        let page = &mut self.board.view_mut().page;
+        page.select(None);
+        page.editing = None;
+        page.comment = None;
+        page.subtask = None;
+        page.mention_picker = None;
+        page.blocking = None;
     }
 
     /// Opens ticket `id` where the page at `host` is: its own page in the main area, or beside
@@ -503,7 +504,7 @@ impl WorkspaceView {
                 self.close_task_page(window, cx);
                 return true;
             }
-            _ if self.board.scope == Scope::Deleted => return false,
+            _ if self.board.showing == Showing::Deleted => return false,
             "s" => Field::Status,
             "p" => Field::Priority,
             "a" => Field::Assignee,

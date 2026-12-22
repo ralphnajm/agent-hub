@@ -38,6 +38,7 @@ use crate::ui::repo_settings::RepoSettingsView;
 use crate::ui::settings::{self as app_settings, Change, PageEvent, SettingsPage};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::status_bar::StatusBar;
+use crate::ui::tickets_view::TicketScope;
 use crate::ui::title_bar::{self, TitleBar};
 use crate::ui::{
     FocusComposer, NewThread, NextReview, NextThread, OpenSettings, OpenThread1, OpenThread2, OpenThread3, OpenThread4,
@@ -570,7 +571,7 @@ impl WorkspaceView {
             reviews_page: super::reviews_page::ReviewsPage::new(&review_history_query, window, cx),
             projects_page: super::projects_page::ProjectsPage::new(),
         };
-        this.board.filter_menu = Some(Self::task_filter_menu(window, cx));
+        this.show_tickets(TicketScope::All, window, cx);
         this.tasks_changed(cx);
         // What the git connector found while the app was closed.
         let book = this.review_git.read(cx).get().clone();
@@ -1563,7 +1564,8 @@ impl WorkspaceView {
         self.open.remove(repo);
         // Filters on its tasks would find nothing.
         let path = repo.display().to_string();
-        for edits in self.board.edits.values_mut().filter(|edits| edits.has("repo", &path)) {
+        let edits = self.board.views_mut().flat_map(|view| view.edits.values_mut());
+        for edits in edits.filter(|edits| edits.has("repo", &path)) {
             edits.toggle("repo", &path);
         }
         if self.open_worker.as_ref().is_some_and(|thread| thread.repo == repo) {
@@ -2049,7 +2051,7 @@ impl Render for WorkspaceView {
                 } else if key == "n"
                     && !modifiers.modified()
                     && !window.has_focused_input(cx)
-                    && this.board.scope != super::board::Scope::Deleted
+                    && this.board.showing != super::board::Showing::Deleted
                 {
                     // Also when the board itself hasn't the focus, such as after its filter menu closed.
                     cx.stop_propagation();

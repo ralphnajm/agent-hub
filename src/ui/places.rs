@@ -8,11 +8,11 @@ use std::sync::OnceLock;
 
 use gpui::{App, Context, Entity, Global, Subscription};
 
-use super::board::{Board, Scope};
-use super::task_filters::first_quick_filters;
+use super::board::{Board, Showing};
+use super::tickets_view::TicketScope;
 use super::workspace::WorkspaceView;
-use ar_store::ui_state::{self, BoardState, TASKS, UiState, UiStore};
-use ar_tasks::TaskId;
+use ar_store::ui_state::{self, BoardState, UiState, UiStore};
+use ar_tasks::{ProjectId, TaskId};
 
 /// The app's UI state.
 pub fn store() -> &'static UiStore {
@@ -64,7 +64,7 @@ impl WorkspaceView {
             state
                 .repos
                 .retain(|repo, entry| self.workspace.has_chats(repo) && *entry != ui_state::RepoState::default());
-            state.task = self.board.page.selected.map(|id| id.0);
+            state.task = self.board.view().page.selected.map(|id| id.0);
             state.bot.clone_from(&self.open_bot_id);
             state.bot_settings_open = self.bot_settings.is_some();
             note_board(&self.board, state);
@@ -72,10 +72,11 @@ impl WorkspaceView {
             state.board_drafts.new_task = new_task;
         });
         // Where the board and the list are scrolled to; at the start, nothing is kept.
-        let board = self.board.board_scroll.offset().x;
-        let list = self.board.list_scroll.offset().y;
-        for (key, offset) in [(ui_state::BOARD_VIEW, board), (ui_state::TASK_LIST_VIEW, list)] {
-            store().scrolled(key.to_owned(), ui_state::Anchor { item: 0, offset: -f32::from(offset) });
+        for view in self.board.views() {
+            let offsets = [view.board_scroll.offset().x, view.list_scroll.offset().y];
+            for (key, offset) in view.scope.scroll_keys().into_iter().zip(offsets) {
+                store().scrolled(key, ui_state::Anchor { item: 0, offset: -f32::from(offset) });
+            }
         }
         if self.sidebar_visible() {
             let section = self.rail();
@@ -130,6 +131,7 @@ impl WorkspaceView {
         if let Some(id) = state.task.map(TaskId)
             && self.tasks.tasks().get_including_deleted(id).is_some()
         {
+            self.show_tickets(TicketScope::All, window, cx);
             self.open_task_detail(id, window, cx);
         }
         if let Some(bot) = state.bot.filter(|bot| self.bots.iter().any(|known| known.id == *bot)) {
@@ -141,56 +143,74 @@ impl WorkspaceView {
                 self.open_bot_id = Some(bot);
             }
         }
-        // Where the board and the list were scrolled to.
-        for (key, handle, horizontal) in [
-            (ui_state::BOARD_VIEW, self.board.board_scroll.clone(), true),
-            (ui_state::TASK_LIST_VIEW, self.board.list_scroll.clone(), false),
-        ] {
-            if let Some(anchor) = state.scroll.get(key) {
-                let offset = gpui::px(-anchor.offset);
-                handle.set_offset(if horizontal {
-                    gpui::point(offset, gpui::px(0.))
-                } else {
-                    gpui::point(gpui::px(0.), offset)
-                });
+        // Where the boards and the lists were scrolled to.
+        for view in self.board.views() {
+            let [board, list] = view.scope.scroll_keys();
+            if let Some(anchor) = state.scroll.get(&board) {
+                view.board_scroll.set_offset(gpui::point(gpui::px(-anchor.offset), gpui::px(0.)));
+            }
+            if let Some(anchor) = state.scroll.get(&list) {
+                view.list_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-anchor.offset)));
             }
         }
         cx.notify();
     }
 }
 
-/// The prefix of the keys the views' unsaved filters are kept under.
-fn edits_prefix() -> String {
-    ui_state::task_view_filters("")
+/// Whether a key of the saved filters or views is one of a tickets view.
+fn is_tickets_key(key: &str) -> bool {
+    key == TicketScope::All.views_key()
+        || key.starts_with(&TicketScope::All.edits_key(""))
+        || key.starts_with(&ui_state::project_views(""))
 }
 
-/// Notes the board's scope, the views (with their layouts) and each view's unsaved filters in `state`.
+/// The projects with something saved of their view.
+fn saved_projects(state: &UiState) -> std::collections::BTreeSet<ProjectId> {
+    let prefix = ui_state::project_views("");
+    let views = state.quick_filters.keys().chain(state.filters.keys()).filter_map(|key| key.strip_prefix(&prefix));
+    let scrolls = [ui_state::BOARD_VIEW, ui_state::TASK_LIST_VIEW].map(|view| ui_state::project_scroll(view, ""));
+    let scrolled = state.scroll.keys().filter_map(|key| scrolls.iter().find_map(|prefix| key.strip_prefix(prefix)));
+    views.filter_map(|rest| rest.split('.').next()).chain(scrolled).filter_map(ProjectId::named).collect()
+}
+
+/// Notes whether Recently deleted is shown, and each tickets view's views (with their layouts) and
+/// unsaved filters in `state`.
 fn note_board(board: &Board, state: &mut UiState) {
-    state.board = BoardState { list: false, deleted: board.scope == Scope::Deleted };
-    let prefix = edits_prefix();
-    state.filters.retain(|key, _| !key.starts_with(&prefix));
-    for (view, edits) in board.edits.iter().filter(|(_, edits)| !edits.is_empty()) {
-        state.filters.insert(ui_state::task_view_filters(view), edits.clone());
-    }
-    // Untouched, it's not saved: the board opens on Kanban until the
-    // operator picks another view or changes the views.
-    if board.quick == first_quick_filters() {
-        state.quick_filters.remove(TASKS);
-    } else {
-        state.quick_filters.insert(TASKS.to_owned(), board.quick.clone());
+    state.board = BoardState { list: false, deleted: board.showing == Showing::Deleted };
+    state.filters.retain(|key, _| !is_tickets_key(key));
+    state.quick_filters.retain(|key, _| !is_tickets_key(key));
+    for view in board.views() {
+        for (id, edits) in view.edits.iter().filter(|(_, edits)| !edits.is_empty()) {
+            state.filters.insert(view.scope.edits_key(id), edits.clone());
+        }
+        // Untouched, it's not saved: a view opens as it first does until the operator picks
+        // another tab or changes the views.
+        if view.quick != view.scope.first_quick_filters() {
+            state.quick_filters.insert(view.scope.views_key(), view.quick.clone());
+        }
     }
 }
 
 /// Puts the board back as `state` noted it.
 fn apply_board(board: &mut Board, state: &UiState) {
-    board.scope = if state.board.deleted { Scope::Deleted } else { Scope::Tasks };
-    let prefix = edits_prefix();
-    board.edits = state
-        .filters
-        .iter()
-        .filter_map(|(key, set)| Some((key.strip_prefix(&prefix)?.to_owned(), set.clone())))
-        .collect();
-    board.quick = state.quick_filters.get(TASKS).cloned().unwrap_or_else(first_quick_filters);
+    board.showing = if state.board.deleted { Showing::Deleted } else { Showing::Tickets };
+    // Views not opened in this run are made too, so the next save keeps them.
+    for project in saved_projects(state) {
+        board.view_in_mut(TicketScope::Project(project));
+    }
+    for view in board.views_mut() {
+        let prefix = view.scope.edits_key("");
+        view.edits = state
+            .filters
+            .iter()
+            .filter_map(|(key, set)| Some((key.strip_prefix(&prefix)?.to_owned(), set.clone())))
+            .collect();
+        view.quick = state
+            .quick_filters
+            .get(&view.scope.views_key())
+            .cloned()
+            .unwrap_or_else(|| view.scope.first_quick_filters());
+    }
 }
 
 #[cfg(test)]
@@ -202,28 +222,29 @@ mod tests {
     fn the_board_comes_back_as_it_was() {
         use crate::ui::filter::quick::{self, QuickEdit};
         use crate::ui::task_filters::{KANBAN, default_views};
-        let mut board = Board::default();
-        board.scope = Scope::Deleted;
+        let mut board = Board::new();
+        board.showing = Showing::Deleted;
         let mut main = ui_state::FilterSet::default();
         main.set("created", Some("7d"));
         main.toggle("status", "cancelled");
         main.negate("status");
         let defaults = default_views();
-        quick::pin(&mut board.quick, &defaults, "Fresh".into(), main.clone(), Layout::List);
-        quick::edit(&mut board.quick, &defaults, KANBAN, &QuickEdit::SetLayout("backlog".into(), Layout::Board));
-        board.edits.insert("pin-1".into(), main.clone());
-        board.edits.insert("review".into(), ui_state::FilterSet::default());
+        let all = board.view_mut();
+        quick::pin(&mut all.quick, &defaults, "Fresh".into(), main.clone(), Layout::List);
+        quick::edit(&mut all.quick, &defaults, KANBAN, &QuickEdit::SetLayout("backlog".into(), Layout::Board));
+        all.edits.insert("pin-1".into(), main.clone());
+        all.edits.insert("review".into(), ui_state::FilterSet::default());
 
         let store = UiStore::in_memory();
         store.update(|state| note_board(&board, state));
-        let mut again = Board::default();
+        let mut again = Board::new();
         apply_board(&mut again, &store.get());
-        assert_eq!(again.scope, Scope::Deleted);
+        assert_eq!(again.showing, Showing::Deleted);
         // Views changed in no way leave nothing of their own.
-        assert_eq!(again.edits, std::collections::BTreeMap::from([("pin-1".to_owned(), main)]));
-        assert_eq!(again.quick, board.quick);
-        assert_eq!(again.quick.active.as_deref(), Some("pin-1"));
-        let saved = quick::merged(&again.quick, &defaults);
+        assert_eq!(again.view().edits, std::collections::BTreeMap::from([("pin-1".to_owned(), main)]));
+        assert_eq!(again.view().quick, board.view().quick);
+        assert_eq!(again.view().quick.active.as_deref(), Some("pin-1"));
+        let saved = quick::merged(&again.view().quick, &defaults);
         assert_eq!(saved.iter().find(|view| view.id == "backlog").map(|view| view.layout), Some(Layout::Board));
 
         // Untouched views and no changes to filters leave nothing behind.
@@ -235,13 +256,53 @@ mod tests {
     #[test]
     fn the_board_opens_on_kanban_until_another_view_is_picked() {
         let store = UiStore::in_memory();
-        let mut board = Board::default();
+        let mut board = Board::new();
         apply_board(&mut board, &store.get());
-        assert_eq!(board.quick.active.as_deref(), Some("kanban"));
-        board.quick.active = Some("all".into());
+        assert_eq!(board.view().quick.active.as_deref(), Some("kanban"));
+        board.view_mut().quick.active = Some("all".into());
         store.update(|state| note_board(&board, state));
-        let mut again = Board::default();
+        let mut again = Board::new();
         apply_board(&mut again, &store.get());
-        assert_eq!(again.quick.active.as_deref(), Some("all"));
+        assert_eq!(again.view().quick.active.as_deref(), Some("all"));
+    }
+
+    #[test]
+    fn each_projects_view_comes_back_with_its_own_filters_and_layout() {
+        let [one, two, three] = [1, 2, 3].map(|id| TicketScope::Project(ProjectId(id)));
+        let set = |field: &str, value: &str| {
+            let mut set = ui_state::FilterSet::default();
+            set.toggle(field, value);
+            set
+        };
+        let mut board = Board::new();
+        board.view_mut().edits.insert("kanban".into(), set("priority", "low"));
+        board.view_in_mut(one).edits.insert("all".into(), set("priority", "urgent"));
+        board.view_in_mut(one).set_layout(Layout::List);
+        board.view_in_mut(two).edits.insert("all".into(), set("priority", "high"));
+        // Opened and left as it was.
+        board.view_in_mut(three);
+
+        let store = UiStore::in_memory();
+        store.update(|state| note_board(&board, state));
+        let state = store.get();
+        assert_eq!(
+            state.filters.keys().collect::<Vec<_>>(),
+            ["tasks.project.p1.view.all", "tasks.project.p2.view.all", "tasks.view.kanban"]
+        );
+        assert_eq!(state.quick_filters.keys().collect::<Vec<_>>(), ["tasks.project.p1"]);
+
+        let mut again = Board::new();
+        apply_board(&mut again, &state);
+        assert_eq!(again.view().view_edits(), set("priority", "low"));
+        for (scope, priority, layout) in [(one, "urgent", Layout::List), (two, "high", Layout::Board)] {
+            let view = again.view_in(scope).unwrap();
+            assert_eq!((view.view_edits(), view.layout()), (set("priority", priority), layout));
+        }
+        assert!(again.view_in(three).is_none());
+
+        // Saved again without either having been opened.
+        store.update(|state| note_board(&again, state));
+        let kept = store.get();
+        assert_eq!((kept.filters, kept.quick_filters), (state.filters, state.quick_filters));
     }
 }

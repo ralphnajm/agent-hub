@@ -1,0 +1,27 @@
+# A bot sets its own avatar with bot_settings_set: the next generated one, a picture in its
+# home, and the default again. The user is told, and a path out of its home is refused.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: python3 "$ROOT/scripts/write-face.py" "$XDG/data/agent-hub/bots/watcher/me.png" && python3 "$ROOT/scripts/write-face.py" "$XDG/outside.png" && ln -s "$XDG/outside.png" "$XDG/data/agent-hub/bots/watcher/link.png"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/watcher" 19d0000000a-1-0 "Watcher chat"
+text Watcher
+click Watcher
+text Message Claude Code
+sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" bot_settings_get '{}' '{"avatar":"default"}'
+sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" bot_settings_set '{"id":"avatar","value":"shuffle"}' "Changed your avatar"
+log A bot changed its avatar
+shot toast                    # "Watcher changed its avatar"
+entity bot id=watcher avatar.type=generated avatar.variant=1
+sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" bot_settings_get '{}' '{"avatar":"generated"}'
+shot shuffled
+sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" bot_settings_set '{"id":"avatar","value":{"image":"me.png"}}' "Changed your avatar"
+entity bot id=watcher avatar.type=picture
+file data/agent-hub/bots/watcher/avatar/*.png PNG
+sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" bot_settings_get '{}' '{"avatar":"image"}'
+shot picture
+sh ! env MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" bot_settings_set '{"id":"avatar","value":{"image":"../../outside.png"}}'
+sh ! env MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" bot_settings_set '{"id":"avatar","value":{"image":"link.png"}}'
+sh ! env MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" bot_settings_set '{"id":"avatar","value":{"image":"missing.png"}}'
+entity bot id=watcher avatar.type=picture
+sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" bot_settings_set '{"id":"avatar","value":"default"}' "Changed your avatar"
+sql SELECT json_type(body, '$.avatar') IS NULL FROM entities WHERE kind = 'bot' AND id = 'watcher' => 1
+nofile data/agent-hub/bots/watcher/avatar/*.png

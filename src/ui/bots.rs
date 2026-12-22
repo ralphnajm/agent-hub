@@ -5,10 +5,10 @@
 use super::notifications::toast;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::notification::Notification;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
@@ -20,7 +20,7 @@ use crate::runner::{BotLink, ContinueWith, ThreadInit, ThreadRunner};
 use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::resize_handle::{Side, pane_toggle};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{BOT_AVATAR_LARGE, IconSize, SizeExt as _, Text};
 use ar_store::bots::{Bot, NewBot, became_bot_prompt};
 use ar_store::thread_data::ThreadAction;
 use ar_store::threads::{Participant, new_thread_id};
@@ -36,6 +36,9 @@ pub struct BotForm {
     /// The chat the bot is made from: it becomes the bot's thread.
     from_chat: Option<ThreadRef>,
     error: Option<String>,
+    /// The id the name would get, and the variant of its look: the avatar previewed.
+    look: Option<(String, u32)>,
+    _name_events: Subscription,
 }
 
 impl WorkspaceView {
@@ -163,7 +166,22 @@ impl WorkspaceView {
         let chat_agent =
             from_chat.as_ref().and_then(|chat| self.workspace.thread(&chat.repo, &chat.id)).map(|meta| meta.agent);
         let agent = chat_agent.or_else(|| self.agents.first().map(|agent| agent.kind));
-        self.bot_form = Some(BotForm { name, instructions, agent, from_chat, error: None });
+        let name_events = cx.subscribe(&name, |this: &mut Self, name, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let name = name.read(cx).value().trim().to_owned();
+                let look = (!name.is_empty()).then(|| {
+                    let id = this.bot_store.free_id(&name);
+                    let variant = ar_store::bot_avatar::variant(this.bot_store.default_avatar(&id).as_ref());
+                    (id, variant)
+                });
+                if let Some(form) = &mut this.bot_form {
+                    form.look = look;
+                    cx.notify();
+                }
+            }
+        });
+        self.bot_form =
+            Some(BotForm { name, instructions, agent, from_chat, error: None, look: None, _name_events: name_events });
         self.bot_settings = None;
         self.open_bot_id = None;
         self.open_worker = None;
@@ -363,7 +381,10 @@ impl WorkspaceView {
             .pr_2()
             .gap_2()
             .text(Text::Sm, cx)
-            .child(icon(IconName::Bot, IconSize::Sm).text_color(theme.muted_foreground))
+            .child(match bot.filter(|_| self.bot_form.is_none()) {
+                Some(bot) => crate::ui::avatar::BotAvatar::new(bot.id.clone(), IconSize::Md.px()).into_any_element(),
+                None => icon(IconName::Bot, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
+            })
             .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(bot.map_or_else(
                 || if self.bot_form.is_some() { "New bot" } else { "Bots" }.to_owned(),
                 |bot| bot.name.clone(),
@@ -453,6 +474,23 @@ impl WorkspaceView {
                     .into_any_element()
             })
             .collect();
+        // The avatar the bot would get, in a slot that's there before it has a name.
+        let avatar = match &form.look {
+            Some((id, variant)) => {
+                crate::ui::avatar::tile(ar_store::bot_avatar::look(id, *variant), None, BOT_AVATAR_LARGE, cx)
+            }
+            None => div()
+                .flex_none()
+                .size(BOT_AVATAR_LARGE)
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(crate::ui::avatar::tile_radius(BOT_AVATAR_LARGE))
+                .bg(theme.sidebar_accent)
+                .text_color(theme.sidebar_accent_foreground)
+                .child(icon(IconName::Bot, IconSize::Lg))
+                .into_any_element(),
+        };
         div()
             .id("bot-form")
             .flex_1()
@@ -470,7 +508,7 @@ impl WorkspaceView {
                     .gap_4()
                     .text(Text::Sm, cx)
                     .child(div().text(Text::Xl, cx).font_weight(FontWeight::SEMIBOLD).child("New bot"))
-                    .child(Input::new(&form.name))
+                    .child(h_flex().gap_3().child(avatar).child(div().flex_1().min_w_0().child(Input::new(&form.name))))
                     .child(Textarea::new(&form.instructions))
                     .when(self.agents.len() > 1, |this| {
                         this.child(div().text_color(theme.muted_foreground).child("Agent"))

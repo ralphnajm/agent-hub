@@ -14,6 +14,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v
 
 use super::page::{PageEvent, SettingsPage};
 use super::store;
+use crate::ui::avatar::BotAvatar;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::mcp_servers::McpServersView;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -75,7 +76,9 @@ impl SettingsPage {
                     cx.emit(PageEvent::RestoreBot(id.clone()));
                     cx.notify();
                 }));
-            rows.push(column(row(&bot.name, &description, restore.into_any_element(), cx)).into_any_element());
+            let avatar = BotAvatar::new(bot.id.clone(), IconSize::Xl.px());
+            let row = div().flex_1().min_w_0().child(row(&bot.name, &description, restore.into_any_element(), cx));
+            rows.push(column(h_flex().pl_3().child(avatar).child(row)).into_any_element());
         }
         rows
     }

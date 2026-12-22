@@ -199,9 +199,8 @@ enum Pick {
 enum Mark {
     Icon(IconName, Hsla),
     Agent(AgentKind),
-    Operator,
-    /// Someone's picture or initials.
-    Person(ar_tasks::people::Person),
+    /// A person's or bot's face.
+    Party(Party),
     Host(ar_tasks::Host),
 }
 
@@ -363,40 +362,9 @@ impl WorkspaceView {
         }
     }
 
-    /// The mark of a person or bot: your avatar, another person's, or a bot.
+    /// The face of a person or bot, as you are in the open repo.
     pub(super) fn party_mark(&self, party: &Party, size: IconSize, cx: &App) -> AnyElement {
-        match party {
-            Party::Person { .. } if party.is_operator() => self.operator_face(size, cx),
-            Party::Person { id } => match self.tasks.people().iter().find(|person| person.id == *id) {
-                Some(person) => crate::ui::avatar::person_face(person, size, cx),
-                None => crate::ui::avatar::avatar(None, size, cx),
-            },
-            Party::Bot { .. } => icon(IconName::Bot, size).text_color(cx.theme().muted_foreground).into_any_element(),
-        }
-    }
-
-    /// A person or bot as a round face at `size`, to stack: a bot's icon on a disc.
-    pub(super) fn party_face(&self, party: &Party, size: IconSize, cx: &App) -> AnyElement {
-        let theme = cx.theme();
-        match party {
-            Party::Bot { .. } => div()
-                .size(size.px())
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(theme.sidebar_accent)
-                .text_color(theme.sidebar_accent_foreground)
-                .child(icon(IconName::Bot, IconSize::Sm))
-                .into_any_element(),
-            Party::Person { .. } => self.party_mark(party, size, cx),
-        }
-    }
-
-    /// Your face, as you are in the open repo.
-    pub(super) fn operator_face(&self, size: IconSize, cx: &App) -> AnyElement {
-        crate::ui::avatar::avatar(crate::ui::avatar::operator(self.workspace.active(), cx).as_ref(), size, cx)
+        crate::ui::avatar::party_avatar(party, self.workspace.active(), size, cx)
     }
 
     /// How many open tasks each assignee has.
@@ -567,7 +535,7 @@ impl WorkspaceView {
             Field::Host => self.host_choices(&props, cx),
             Field::BlockedBy | Field::Blocking => self.relation_choices(picker, &props, cx),
             Field::Watchers => match picker.target {
-                Target::Task(id) => self.watcher_choices(id, cx),
+                Target::Task(id) => self.watcher_choices(id),
                 Target::Draft => Vec::new(),
             },
         };
@@ -615,7 +583,7 @@ impl WorkspaceView {
             let assignee = Assignee::from(party.clone());
             let choice = Choice::new(
                 self.party_name(&party),
-                self.party_choice_mark(&party, cx),
+                Mark::Party(party.clone()),
                 *current == assignee,
                 Pick::Assignee(assignee.clone()),
             )
@@ -731,19 +699,8 @@ impl WorkspaceView {
         people.chain(bots).collect()
     }
 
-    fn party_choice_mark(&self, party: &Party, cx: &App) -> Mark {
-        match party {
-            Party::Person { .. } if party.is_operator() => Mark::Operator,
-            Party::Person { id } => self.tasks.people().iter().find(|person| person.id == *id).map_or_else(
-                || Mark::Icon(IconName::CircleUser, cx.theme().muted_foreground),
-                |person| Mark::Person(person.clone()),
-            ),
-            Party::Bot { .. } => Mark::Icon(IconName::Bot, cx.theme().muted_foreground),
-        }
-    }
-
     /// The people and bots, each checked when it watches task `id`.
-    fn watcher_choices(&self, id: TaskId, cx: &App) -> Vec<Choice> {
+    fn watcher_choices(&self, id: TaskId) -> Vec<Choice> {
         let Some(task) = self.tasks.tasks().get(id) else { return Vec::new() };
         // Whoever already watches stays, so they can be taken off.
         let mut parties = self.people_and_bots();
@@ -753,7 +710,7 @@ impl WorkspaceView {
             .map(|party| {
                 let choice = Choice::new(
                     self.party_name(&party),
-                    self.party_choice_mark(&party, cx),
+                    Mark::Party(party.clone()),
                     task.watchers.contains(&party),
                     Pick::Watcher(party.clone()),
                 );
@@ -1119,8 +1076,7 @@ impl WorkspaceView {
                 let mark = match choice.mark {
                     Mark::Icon(glyph, color) => icon(glyph, IconSize::Md).text_color(color).into_any_element(),
                     Mark::Agent(kind) => agent_icon(kind).size(IconSize::Md.px()).into_any_element(),
-                    Mark::Operator => self.operator_face(IconSize::Md, cx),
-                    Mark::Person(person) => crate::ui::avatar::person_face(&person, IconSize::Md, cx),
+                    Mark::Party(party) => self.party_mark(&party, IconSize::Md, cx),
                     Mark::Host(host) => crate::ui::assets::host_icon(host).size(IconSize::Md.px()).into_any_element(),
                 };
                 let (hover, chosen) = (view.clone(), view.clone());

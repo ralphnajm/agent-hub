@@ -7,7 +7,7 @@ It runs the app's tool server (`agent-hub --mcp-tools`) for the thread with that
 title, against the headless app the steps drive (found by its XDG data folder,
 `$XDG`), and prints the tool's answer. In the arguments, "@<title>" stands for the
 id of the thread with that title. Fails when the call fails or its answer doesn't
-hold the text.
+hold the text. The tools are an agent's; `MCP_ROLE=bot` gives a bot's.
 """
 
 import json
@@ -68,6 +68,8 @@ def main():
     repo, thread_id = thread(title)
     binary = pathlib.Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target") / "debug/agent-hub"
     command = [str(binary), "--mcp-tools", "--workspace", repo, "--thread", thread_id, "--app", app_socket()]
+    if role := os.environ.get("MCP_ROLE"):
+        command += ["--role", role]
     requests = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call",

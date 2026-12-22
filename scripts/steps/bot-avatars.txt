@@ -1,0 +1,125 @@
+# Each bot has an avatar, drawn from its id: its settings page shuffles it, takes a dropped
+# picture and goes back to the default, and it shows wherever the bot does: the chat list, the
+# bot's chat, a ticket's assignee, watchers, comments and history, pickers, a hover card, a
+# review and the New bot form.
+# setup: for bot in watcher:Watcher:19d0000000a-1-0 docs-keeper:Keeper:19d0000000b-1-0; do id=${bot%%:*}; rest=${bot#*:}; name=${rest%%:*}; thread=${rest#*:}; mkdir -p "$XDG/data/agent-hub/bots/$id/memory" && printf '{"version":3,"id":"%s","name":"%s","agent":"claude","access":"all","thread":"%s","created":0}' "$id" "$name" "$thread" > "$XDG/data/agent-hub/bots/$id/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/$id/instructions.md"; done
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/watcher" 19d0000000a-1-0 "Watcher chat" "" idle "The demo is being checked."
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/docs-keeper" 19d0000000b-1-0 "Keeper chat"
+# setup: python3 "$ROOT/scripts/write-face.py" "$XDG/face.png"
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
+text Watcher
+shot list
+# Settings: the avatar is a button, at the same place and size.
+rclick Watcher
+text Delete
+click Settings
+text Change avatar
+settled
+mark
+click Change avatar
+text Use default
+shot menu
+click Shuffle
+entity bot id=watcher avatar.type=generated avatar.variant=1
+settled
+changed 492 72 40 40
+shot shuffled
+drop 512 92 $XDG/face.png
+entity bot id=watcher avatar.type=picture
+file data/agent-hub/bots/watcher/avatar/*.png PNG
+settled
+shot picture
+click Change avatar
+text Use default
+click Use default
+sql SELECT json_type(body, '$.avatar') IS NULL FROM entities WHERE kind = 'bot' AND id = 'watcher' => 1
+nofile data/agent-hub/bots/watcher/avatar/*.png
+settled
+restored 492 72 40 40
+# A picture again, for the rest.
+drop 512 92 $XDG/face.png
+entity bot id=watcher avatar.type=picture
+# The bot's own chat: its reply says whose it is.
+click Watcher
+item The demo is being checked.
+settled
+shot bot-chat
+# A ticket of the bot's, with another bot watching and the bot's comment mentioning it.
+click Start a chat
+sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" task_create "{\"title\": \"Check the demo\", \"assignee\": \"bot:watcher\", \"repo\": \"$REPO\"}"
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "Watcher chat" task_comment '{"id":"t1","text":"Please check the wording, @docs-keeper."}'
+# Another bot asks about the ticket's work, so the review waits on the bot the ticket is for.
+sh python3 scripts/mcp-call.py "review the demo" thread_send '{"thread":"@Keeper chat","message":"Look at the demo ticket."}'
+within 30 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000b-1-0' AND body LIKE '%Look at the demo ticket.%' => 1
+sh python3 scripts/mcp-call.py "Keeper chat" request_review "{\"ticket\": \"t1\", \"repo\": \"$REPO\", \"branch\": \"work\", \"target\": \"main\", \"title\": \"Check the demo\", \"summary\": \"Says more.\"}" "Review CR-1 is open for the bot watcher on AH-1"
+type See AH-1 and Review r1
+key Return
+item OK: See AH-1 and Review r1
+settled
+shot chat-links
+move 556 679                  # the ticket link
+text Ticket AH-1 Check the demo · In development
+shot hover-ticket
+key Escape
+move 650 679                  # the review link
+text Review CR-1 Check the demo · Review requested
+shot hover-review
+key Escape
+click 25 105                  # Tasks
+text Search tickets
+click All tickets
+text AH-1 Check the demo
+settled
+shot board
+click AH-1 Check the demo
+text Leave a comment…
+settled
+shot ticket
+# The watchers' picker, then the other bot watching.
+click 1105 415                # No watchers
+settled
+shot picker
+click 1072 582                # Keeper
+sql SELECT json_extract(body, '$.watchers') FROM entities WHERE kind = 'task' AND id = 't1' => [{"type":"bot","id":"docs-keeper"}]
+key Escape
+settled
+shot watching
+# The review: its bot author and reviewer.
+click 531 131                 # the review's row
+text Reviewer Watcher
+# The review is the fixture's repo's, never one around the fixture.
+sh git -C "$REPO" for-each-ref refs/agent-hub/reviews/r1 | grep -q head
+settled
+shot review
+# The filters name each bot with its face.
+click 25 105                  # back to the ticket
+text Leave a comment…
+click 421 19                  # Tickets
+text Search tickets
+click 1175 61                 # Filters
+settled
+click Assignee
+settled
+shot filter
+key Escape Escape
+# A project's lead is drawn the same way.
+sh python3 scripts/mcp-call.py "review the demo" project_create '{"name":"Demo day","lead":"bot:watcher"}'
+click All projects
+text Demo day
+settled
+shot projects
+# The New bot form shows the avatar the name would get, beside it.
+click 25 65                   # Conversations
+click Add a bot
+text Make bot
+settled
+mark
+type Docs Writer
+settled
+shot new-bot

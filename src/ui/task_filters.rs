@@ -281,7 +281,7 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
         ];
         list.extend(bots.iter().map(|(id, name)| Choice {
             nested: true,
-            ..Choice::new(format!("bot:{id}"), name.clone(), icon(IconName::Bot, Tone::Muted))
+            ..Choice::new(format!("bot:{id}"), name.clone(), Mark::Bot(id.clone()))
         }));
         list.push(Choice::new("agents", "Any agent", icon(IconName::Sparkles, Tone::Muted)));
         list
@@ -635,6 +635,10 @@ mod tests {
         assert!(choices["agent"].iter().any(|choice| choice.value == "claude/opus" && choice.nested));
         // A bot no longer configured still shows, by its id.
         assert!(choices["assignee"].iter().any(|choice| choice.value == "bot:nightly" && choice.label == "nightly"));
+        // Each bot's choice is drawn with its own avatar; "Any bot" with none's.
+        let mark = |value: &str| choices["assignee"].iter().find(|choice| choice.value == value).unwrap().mark.clone();
+        assert_eq!(mark("bot:nightly"), Mark::Bot("nightly".into()));
+        assert!(matches!(mark("bots"), Mark::Icon(IconName::Bot, _)));
         assert!(choices["agent"].iter().any(|choice| choice.value == "codex"));
         assert_eq!(pin_name(&set(&[("assignee", "me"), ("waiting", ON)]), &choices), "Me, Waiting on me");
     }

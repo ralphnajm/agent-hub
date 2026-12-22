@@ -743,6 +743,11 @@ impl ThreadRunner {
         self.bot.is_some()
     }
 
+    /// The bot whose own chat this is.
+    pub fn bot_id(&self) -> Option<&str> {
+        self.bot.as_ref().map(|bot| bot.id.as_str())
+    }
+
     pub fn has_session(&self) -> bool {
         self.session.is_some()
     }

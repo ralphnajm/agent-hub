@@ -108,9 +108,21 @@ lines show plain.
 ## Shape and elevation
 
 - Radius: 6 for controls (buttons, inputs, chips), 10 for cards and the message box, 14 for
-  dialogs, full for icon buttons, avatars and agent marks.
+  dialogs, full for icon buttons, people's avatars and agent marks. A bot's avatar is a rounded
+  square, its corners a quarter of its size.
 - Borders are 1px hairlines. A focused or selected element gets the accent as its border
   instead of a thicker one.
+
+## Bot avatars
+
+A bot is told from a person by its shape, and from other bots by its tile: a rounded square
+(corners ¼ of its size) filled with one of the theme's blue, green, yellow, magenta, cyan or
+red, with a 3×3 pattern of square cells in the background color, the left and right columns
+mirrored and 4 to 7 cells filled. No border or shadow. The cells are whole device pixels with
+equal margins (at 16px: 4px cells, 2px margin). Never smaller than 16px; 24px in the chat
+list, 40px on its settings page. A picture takes the same shape. This small solid fill says who,
+and carries no status. One component draws every party (`ui::avatar::party_avatar`); the robot
+icon stands only where no particular bot is meant.
 
 ## Icons
 

@@ -313,7 +313,15 @@ impl WorkspaceView {
                 theme.muted_foreground,
             ),
             Doing::OnBot(name) => (
-                icon(IconName::Bot, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
+                {
+                    // The thread names the bot it waits on.
+                    let id = self
+                        .bots
+                        .iter()
+                        .find(|bot| bot.name == name)
+                        .map_or_else(|| name.clone(), |bot| bot.id.clone());
+                    crate::ui::avatar::BotAvatar::new(id, IconSize::Md.px()).into_any_element()
+                },
                 format!("Waiting on {name}").into(),
                 theme.muted_foreground,
             ),

@@ -19,6 +19,7 @@ use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_
 use super::chips::OnEdit;
 use super::{Choice, DATE_PRESETS, Edit, Field, FilterSet, Kind, Mark, ON, Tone, custom_days, custom_range};
 use crate::ui::assets::agent_icon;
+use crate::ui::avatar::BotAvatar;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 
@@ -391,7 +392,7 @@ impl FilterMenu {
             }
             Row::Choice { field, choice, found } => {
                 let label = if *found { format!("{} · {}", field.label, choice.label) } else { choice.label.clone() };
-                let mark = mark(choice.mark, cx);
+                let mark = mark(choice.mark.clone(), cx);
                 let lead = h_flex()
                     .gap_2()
                     .when(choice.nested && !found, gpui::Styled::pl_4)
@@ -653,6 +654,7 @@ pub fn mark(mark: Mark, cx: &App) -> Option<AnyElement> {
     let theme = cx.theme();
     match mark {
         Mark::None => None,
+        Mark::Bot(id) => Some(BotAvatar::new(id, IconSize::Md.px()).into_any_element()),
         Mark::Agent(kind) => Some(agent_icon(kind).size(IconSize::Md.px()).into_any_element()),
         Mark::Host(host) => Some(
             crate::ui::assets::host_icon(host)

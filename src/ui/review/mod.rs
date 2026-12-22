@@ -114,6 +114,8 @@ fn resolve_head(
 impl WorkspaceView {
     /// The tasks changed: the reviews follow.
     pub(crate) fn tasks_changed(&mut self, cx: &mut Context<Self>) {
+        let people = self.tasks.people().iter().map(|person| (person.id.clone(), person.clone())).collect();
+        cx.default_global::<crate::ui::avatar::People>().by_id = people;
         let reviews = self.reviews.clone();
         reviews.update(cx, |reviews, cx| reviews.sync(self.tasks.tasks(), cx));
         let beside: Vec<_> = self.chats.values().filter_map(|chat| chat.read(cx).review().cloned()).collect();

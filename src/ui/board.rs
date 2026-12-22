@@ -294,24 +294,9 @@ fn priority_icon(priority: Priority, cx: &App) -> Option<(IconName, gpui::Hsla)>
     }
 }
 
-/// Who a task is for, as a mark: the agent's logo, a bot, or the user.
-pub fn assignee_mark(
-    assignee: &Assignee,
-    repo: Option<&Path>,
-    people: &[ar_tasks::people::Person],
-    cx: &App,
-) -> Option<AnyElement> {
-    match assignee {
-        Assignee::Unassigned => None,
-        Assignee::Person { .. } if assignee.is_operator() => {
-            Some(crate::ui::avatar::avatar(crate::ui::avatar::operator(repo, cx).as_ref(), IconSize::Md, cx))
-        }
-        Assignee::Person { id } => Some(match people.iter().find(|person| person.id == *id) {
-            Some(person) => crate::ui::avatar::person_face(person, IconSize::Md, cx),
-            None => crate::ui::avatar::avatar(None, IconSize::Md, cx),
-        }),
-        Assignee::Bot { .. } => Some(icon(IconName::Bot, IconSize::Sm).into_any_element()),
-    }
+/// Who a task is for, as their face.
+pub fn assignee_mark(assignee: &Assignee, repo: Option<&Path>, cx: &App) -> Option<AnyElement> {
+    assignee.party().map(|party| crate::ui::avatar::party_avatar(&party, repo, IconSize::Md, cx))
 }
 
 impl WorkspaceView {
@@ -1387,7 +1372,7 @@ impl WorkspaceView {
                         this.child(agent_icon(spec.kind).size(IconSize::Sm.px()))
                     })
                     .children(
-                        assignee_mark(&task.handler(), task.repo.as_deref(), self.tasks.people(), cx)
+                        assignee_mark(&task.handler(), task.repo.as_deref(), cx)
                             .map(|mark| div().flex_none().text_color(theme.muted_foreground).child(mark)),
                     ),
             )
@@ -1522,7 +1507,7 @@ impl WorkspaceView {
                     .flex_none()
                     .gap_1p5()
                     .text_color(theme.muted_foreground)
-                    .children(assignee_mark(&task.handler(), task.repo.as_deref(), self.tasks.people(), cx))
+                    .children(assignee_mark(&task.handler(), task.repo.as_deref(), cx))
                     .child(div().min_w_0().truncate().child(self.assignment_label(task, cx))),
             )
             .child(

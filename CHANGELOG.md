@@ -7,6 +7,10 @@ notes of its GitHub release.
 
 ## [Unreleased]
 
+### Added
+
+- Bots have avatars: a colored tile drawn from each bot's id, shown everywhere the bot appears. On a bot's settings page, click it (or drop an image on it) to shuffle it, choose a picture or go back to the default, and a bot can change its own.
+
 ### Changed
 
 - Tickets and projects are one section, Tickets, in place of the Tasks and Projects rail entries. Its sidebar lists All tickets, the projects in progress and All projects, which lists every project with tabs for active, planned, all and archived ones and a search. Its + makes a ticket or a project, and N on a project's page makes a ticket in that project without leaving the page.

@@ -65,9 +65,11 @@ impl Choice {
 }
 
 /// What a choice is drawn with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mark {
     None,
+    /// A bot's avatar, by its id.
+    Bot(String),
     Icon(IconName, Tone),
     Agent(AgentKind),
     /// A host's logo.

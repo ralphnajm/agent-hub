@@ -31,6 +31,7 @@ use gpui::{
 use gpui_component::{ActiveTheme as _, ThemeStyled as _, h_flex, v_flex};
 
 use super::assets::agent_icon;
+use super::avatar::party_avatar;
 use super::icons::{IconName, icon};
 use super::sizes::{IconSize, SizeExt as _, Text};
 use super::workspace::WorkspaceView;
@@ -39,7 +40,7 @@ use ar_repo::files::FileChange;
 use ar_store::threads::{ThreadState, relative_time};
 use ar_tasks::documents::DocId;
 use ar_tasks::model::ReviewState;
-use ar_tasks::{AgentSpec, Assignee, Priority, ReviewOn, ReviewRef, Status, TaskId, Tasks, ThreadRef};
+use ar_tasks::{AgentSpec, Assignee, Party, Priority, ReviewOn, ReviewRef, Status, TaskId, Tasks, ThreadRef};
 
 /// How long the pointer rests on a link before its card opens.
 pub const OPEN_DELAY: Duration = Duration::from_millis(350);
@@ -452,6 +453,8 @@ pub enum Tone {
 pub struct Fact {
     pub label: &'static str,
     pub value: String,
+    /// The people and bots the value names, whose faces come before it.
+    pub parties: Vec<Party>,
 }
 
 impl Card {
@@ -487,7 +490,13 @@ impl Card {
 }
 
 fn fact(label: &'static str, value: impl Into<String>) -> Fact {
-    Fact { label, value: value.into() }
+    Fact { label, value: value.into(), parties: Vec::new() }
+}
+
+impl Fact {
+    fn naming(self, parties: impl IntoIterator<Item = Party>) -> Self {
+        Self { parties: parties.into_iter().collect(), ..self }
+    }
 }
 
 fn state(label: impl Into<String>, tone: Tone) -> State {
@@ -549,10 +558,11 @@ pub fn ticket_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, now: i64) -> Ca
     if task.deleted {
         return deleted(Kind::Ticket, Some(task.key()), Some(&task.title));
     }
-    let mut facts =
-        vec![fact("Priority", priority_name(task.priority)), fact("Assignee", (names.assignee)(&task.assignee))];
+    let assignee = fact("Assignee", (names.assignee)(&task.assignee)).naming(task.assignee.party());
+    let mut facts = vec![fact("Priority", priority_name(task.priority)), assignee];
     if let Some(delegate) = &task.delegate {
-        facts.push(fact("Delegate", (names.assignee)(&Assignee::from(delegate.clone()))));
+        let value = (names.assignee)(&Assignee::from(delegate.clone()));
+        facts.push(fact("Delegate", value).naming([delegate.clone()]));
     }
     if let Some(agent) = &task.agent {
         facts.push(fact("Agent", (names.agent)(agent)));
@@ -626,22 +636,18 @@ pub fn review_card(name: ReviewRef, tasks: &Tasks, names: &Names<'_>, facts: &Re
         lines.push(fact("Threads", format!("{open_threads} open")));
     }
     let waiting = match review_state {
-        ReviewState::WaitingOnReviewer => Some(
-            review
-                .reviewers
-                .iter()
-                .map(|reviewer| (names.assignee)(&Assignee::from(reviewer.party.clone())))
-                .collect::<Vec<_>>()
-                .join(", "),
-        ),
-        ReviewState::ChangesRequested => facts.requester.clone(),
+        ReviewState::WaitingOnReviewer => {
+            let parties: Vec<Party> = review.reviewers.iter().map(|reviewer| reviewer.party.clone()).collect();
+            let whom: Vec<String> =
+                parties.iter().map(|party| (names.assignee)(&Assignee::from(party.clone()))).collect();
+            Some(fact("Waiting on", whom.join(", ")).naming(parties))
+        }
+        ReviewState::ChangesRequested => facts.requester.clone().map(|requester| fact("Waiting on", requester)),
         _ => None,
     };
-    if let Some(waiting) = waiting {
-        lines.push(fact("Waiting on", waiting));
-    }
+    lines.extend(waiting);
     // What whoever asked the operator to review it told them.
-    if let Some(note) = review.reviewer(&ar_tasks::Party::operator()).and_then(|reviewer| reviewer.note.clone()) {
+    if let Some(note) = review.reviewer(&Party::operator()).and_then(|reviewer| reviewer.note.clone()) {
         lines.push(fact("Note", note));
     }
     let updated = request.last_activity().unwrap_or(review.created);
@@ -926,6 +932,12 @@ fn render_card(card: &Card, window: &Window, cx: &App) -> AnyElement {
                     .gap_2()
                     .items_start()
                     .child(div().w(px(76.)).flex_none().text_color(theme.muted_foreground).child(fact.label))
+                    // Down to the middle of the line of text beside them.
+                    .children(
+                        fact.parties
+                            .iter()
+                            .map(|party| div().pt_0p5().child(party_avatar(party, None, IconSize::Md, cx))),
+                    )
                     .child(div().flex_1().min_w_0().truncate().child(SharedString::from(fact.value.clone())))
             })))
         })
@@ -1006,6 +1018,8 @@ mod tests {
         assert_eq!(card.state, Some(state("To do", Tone::Muted)));
         assert_eq!(fact_of(&card, "Priority"), Some("High"));
         assert_eq!(fact_of(&card, "Assignee"), Some("You"));
+        let assignee = card.facts.iter().find(|fact| fact.label == "Assignee").unwrap();
+        assert_eq!(assignee.parties, [Party::operator()]);
         assert_eq!(fact_of(&card, "Agent"), Some("Claude Code · opus"));
         assert_eq!(fact_of(&card, "Repo"), Some("app"));
         assert_eq!(fact_of(&card, "Parent"), Some("AH-1 Ship hover cards"));

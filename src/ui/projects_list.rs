@@ -209,7 +209,12 @@ impl WorkspaceView {
                     .children(health_mark)
                     .children(health.map(|health| div().min_w_0().truncate().child(health.label()))),
             )
-            .child(cell(LEAD).children(project.lead.as_ref().map(|lead| SharedString::from(self.party_name(lead)))))
+            .child(cell(LEAD).children(project.lead.as_ref().map(|lead| {
+                h_flex()
+                    .gap_1p5()
+                    .child(self.party_mark(lead, IconSize::Md, cx))
+                    .child(div().min_w_0().truncate().child(SharedString::from(self.party_name(lead))))
+            })))
             .child(cell(TARGET).children(project.target.map(|date| SharedString::from(date.to_string()))))
             .child(cell(TICKETS).children((all > 0).then(|| SharedString::from(format!("{done}/{all}")))))
             .child(cell(STATUS).text_color(theme.muted_foreground).child(project.status.label()))

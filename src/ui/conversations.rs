@@ -724,18 +724,7 @@ impl WorkspaceView {
                     this.show_operator_request(&thread, cx);
                 }
             }))
-            .child(
-                div()
-                    .flex_none()
-                    .size(IconSize::Xl.px())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_md()
-                    .bg(theme.sidebar_accent)
-                    .text_color(theme.sidebar_accent_foreground)
-                    .child(icon(IconName::Bot, IconSize::Sm)),
-            )
+            .child(crate::ui::avatar::BotAvatar::new(bot.id.clone(), IconSize::Xl.px()))
             .child(
                 div()
                     .flex_1()

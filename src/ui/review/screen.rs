@@ -36,7 +36,7 @@ use gpui_component::diff::{
     DiffAnnotation, DiffDecoration, DiffEvent, DiffFile, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState,
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::menu::DropdownMenu as _;
 use gpui_component::notification::Notification;
 use gpui_component::scroll::{ScrollableElement as _, Scrollbar};
 use gpui_component::text::TextView;
@@ -2751,12 +2751,12 @@ impl ReviewScreen {
         let theme = cx.theme().clone();
         let rows = review.reviewers.iter().enumerate().map(|(index, reviewer)| {
             let name = self.party_name(&reviewer.party);
-            let glyph = if matches!(reviewer.party, Party::Bot { .. }) { IconName::Bot } else { IconName::CircleUser };
             let added = reviewer.added_by.as_ref().map(|by| format!("added by {}", self.name(by)));
             let label =
                 added.as_ref().map_or_else(|| format!("Reviewer {name}"), |added| format!("Reviewer {name}, {added}"));
             // The note is the timeline's: it says it where they were added.
-            property_row(icon(glyph, IconSize::Md).text_color(theme.muted_foreground), cx)
+            let mark = crate::ui::avatar::party_avatar(&reviewer.party, Some(&self.repo), IconSize::Md, cx);
+            property_row(mark, cx)
                 .id(("review-reviewer", index))
                 .role(gpui::Role::ListItem)
                 .aria_label(SharedString::from(label))
@@ -2771,7 +2771,7 @@ impl ReviewScreen {
         });
         let candidates: Vec<(Party, String)> =
             self.parties.iter().filter(|(party, _)| !review.has_reviewer(party)).cloned().collect();
-        let (id, reviews) = (self.id, self.reviews.clone());
+        let (id, reviews, repo) = (self.id, self.reviews.clone(), self.repo.clone());
         let add = (self.open(cx) && !candidates.is_empty()).then(|| {
             Button::new("review-add-reviewer")
                 .icon(icon(IconName::UserPlus, IconSize::Sm))
@@ -2781,7 +2781,8 @@ impl ReviewScreen {
                 .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |mut menu, _, _| {
                     for (party, name) in &candidates {
                         let (party, reviews) = (party.clone(), reviews.clone());
-                        menu = menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
+                        let item = crate::ui::avatar::party_menu_item(party.clone(), name.clone(), Some(repo.clone()));
+                        menu = menu.item(item.on_click(move |_, _, cx| {
                             reviews.update(cx, |_, cx| Reviews::add_reviewer(id, party.clone(), cx));
                         }));
                     }
@@ -3344,11 +3345,11 @@ fn small_row(id: SharedString, glyph: IconName, line: &str, at: i64, now: i64, c
         .into_any_element()
 }
 
-/// Who did something, as their face at `size`: the operator's picture, or
-/// the mark of an agent, a bot or the app on a circle.
+/// Who did something, as their face at `size`: a person's or bot's own, or
+/// the mark of an agent or the app on a circle.
 fn face(actor: &Actor, repo: &Path, size: IconSize, cx: &App) -> AnyElement {
-    if *actor == Actor::Operator {
-        return crate::ui::avatar::avatar(crate::ui::avatar::operator(Some(repo), cx).as_ref(), size, cx);
+    if let Some(party) = actor.party() {
+        return crate::ui::avatar::party_avatar(&party, Some(repo), size, cx);
     }
     let mark = if size == IconSize::Xl { IconSize::Md } else { IconSize::Sm };
     let theme = cx.theme();

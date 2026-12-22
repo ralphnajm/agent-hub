@@ -4,6 +4,7 @@ mod cache;
 mod commands;
 pub mod data;
 mod github;
+pub mod picture;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};

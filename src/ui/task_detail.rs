@@ -1076,16 +1076,14 @@ impl WorkspaceView {
     fn actor_avatar(&self, actor: &Actor, cx: &App) -> AnyElement {
         let theme = cx.theme();
         match actor {
-            Actor::Operator => self.operator_face(IconSize::Md, cx),
+            Actor::Operator => self.party_mark(&ar_tasks::Party::operator(), IconSize::Md, cx),
             Actor::Agent { thread } => self.workspace.thread(&thread.repo, &thread.id).map_or_else(
                 || icon(IconName::Bot, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
                 |meta| agent_icon(meta.agent).size(IconSize::Md.px()).into_any_element(),
             ),
-            Actor::Bot { .. } => {
-                icon(IconName::Bot, IconSize::Md).text_color(theme.muted_foreground).into_any_element()
-            }
+            Actor::Bot { id } => self.party_mark(&ar_tasks::Party::Bot { id: id.clone() }, IconSize::Md, cx),
             Actor::App => app_mark().size(IconSize::Md.px()).text_color(theme.muted_foreground).into_any_element(),
-            Actor::Person { id } => self.party_face(&ar_tasks::Party::Person { id: id.clone() }, IconSize::Md, cx),
+            Actor::Person { id } => self.party_mark(&ar_tasks::Party::Person { id: id.clone() }, IconSize::Md, cx),
             Actor::Host { host } => {
                 host_icon(*host).size(IconSize::Md.px()).text_color(theme.muted_foreground).into_any_element()
             }
@@ -1441,7 +1439,7 @@ impl WorkspaceView {
             .iter()
             .enumerate()
             .map(|(index, party)| {
-                property_row(self.party_face(party, IconSize::Md, cx), cx)
+                property_row(self.party_mark(party, IconSize::Md, cx), cx)
                     .id(("task-watcher", index))
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.secondary))

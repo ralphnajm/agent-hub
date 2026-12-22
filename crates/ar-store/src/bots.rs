@@ -26,6 +26,7 @@ use std::sync::Arc;
 use ar_data::usage::Imported;
 use ar_data::{Action, Actor, Entity, Hub, Reader, Refused, Tx};
 
+use crate::bot_avatar::{self, BotAvatar, PICTURE_DIR};
 use crate::durable;
 use crate::thread_data::ImportError;
 
@@ -132,6 +133,9 @@ pub struct Bot {
     /// When it was deleted (Unix seconds), while it waits in the trash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted: Option<i64>,
+    /// The avatar chosen for it; none is the look drawn from its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<BotAvatar>,
 }
 
 impl Bot {
@@ -173,6 +177,8 @@ pub enum BotAction {
     Create(Bot),
     /// The bot as it is now: its name, purpose, agent or session.
     Save(Bot),
+    /// The bot `id`'s avatar, which it may set itself.
+    SetAvatar { id: String, avatar: Option<BotAvatar> },
     /// The bot `id` deleted at `at`: it waits in the trash.
     Delete { id: String, at: i64 },
     /// The deleted bot `id` back, with its automations paused.
@@ -186,6 +192,7 @@ impl Action for BotAction {
         match self {
             Self::Create(_) => "bot.create",
             Self::Save(_) => "bot.save",
+            Self::SetAvatar { .. } => "bot.set_avatar",
             Self::Delete { .. } => "bot.delete",
             Self::Restore { .. } => "bot.restore",
             Self::Purge { .. } => "bot.purge",
@@ -193,7 +200,8 @@ impl Action for BotAction {
     }
 
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
-        if !matches!(tx.actor(), Actor::Operator | Actor::App) {
+        let own = matches!((self, tx.actor()), (Self::SetAvatar { id, .. }, Actor::Bot { id: bot }) if id == bot);
+        if !own && !matches!(tx.actor(), Actor::Operator | Actor::App) {
             return Err(Refused::NotAllowed("Only the user makes, changes and deletes bots".into()));
         }
         let get = |tx: &Tx<'_>, id: &str| tx.read().get::<Bot>(id).map_err(invalid);
@@ -206,9 +214,21 @@ impl Action for BotAction {
             }
             Self::Save(bot) => {
                 let Some(known) = get(tx, &bot.id)? else { return Err(not_found(&bot.id)) };
-                // Deleting and restoring have their own actions.
-                let bot = Bot { deleted: known.deleted, ..bot.clone() };
+                // Deleting, restoring and the avatar have their own actions.
+                let bot = Bot { deleted: known.deleted, avatar: known.avatar.clone(), ..bot.clone() };
                 if bot != known {
+                    tx.put(&bot);
+                }
+            }
+            Self::SetAvatar { id, avatar } => {
+                let mut bot = get(tx, id)?.filter(|bot| bot.deleted.is_none()).ok_or_else(|| not_found(id))?;
+                if let Some(BotAvatar::Picture { file }) = avatar
+                    && !is_file_name(file)
+                {
+                    return Err(Refused::Invalid(format!("{file} isn't a file name")));
+                }
+                if bot.avatar != *avatar {
+                    bot.avatar.clone_from(avatar);
                     tx.put(&bot);
                 }
             }
@@ -231,6 +251,17 @@ impl Action for BotAction {
         }
         Ok(())
     }
+}
+
+/// Whether `name` is one [`BotStore::set_picture`] gives a file: 16 hex digits, then `.png`.
+fn is_picture_name(name: &str) -> bool {
+    name.strip_suffix(".png").is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// Whether `name` is a file's name alone, with no folder in it.
+fn is_file_name(name: &str) -> bool {
+    let mut components = Path::new(name).components();
+    matches!(components.next(), Some(Component::Normal(file)) if file == name) && components.next().is_none()
 }
 
 fn not_found(id: &str) -> Refused {
@@ -277,7 +308,11 @@ impl BotStore {
     }
 
     fn apply(&self, action: &BotAction) -> std::io::Result<()> {
-        self.hub.apply(&Actor::Operator, action).map(drop).map_err(std::io::Error::other)
+        self.apply_as(&Actor::Operator, action)
+    }
+
+    fn apply_as(&self, actor: &Actor, action: &BotAction) -> std::io::Result<()> {
+        self.hub.apply(actor, action).map(drop).map_err(std::io::Error::other)
     }
 
     /// Every bot, by name.
@@ -353,6 +388,7 @@ impl BotStore {
     /// then its definition.
     pub fn create(&self, new: &NewBot, agent: AgentKind, thread: String, now: i64) -> std::io::Result<Bot> {
         let id = self.free_id(&new.name);
+        let avatar = self.default_avatar(&id);
         let bot = Bot {
             version: VERSION,
             id,
@@ -365,6 +401,7 @@ impl BotStore {
             created: now,
             session_started: None,
             deleted: None,
+            avatar,
         };
         let home = self.home(&bot.id);
         std::fs::create_dir_all(home.join("memory"))?;
@@ -385,6 +422,83 @@ impl BotStore {
     /// The automations of the bot `id`.
     pub fn automations(&self, id: &str) -> crate::automations::AutomationStore {
         crate::automations::AutomationStore::new(self.hub.clone(), id)
+    }
+
+    /// The avatar the bot `id` has when none is chosen: none, for the look
+    /// drawn from its id, unless another bot (in use or in the trash) has that
+    /// look, then the first variant no bot has.
+    pub fn default_avatar(&self, id: &str) -> Option<BotAvatar> {
+        let taken: Vec<u32> = self
+            .all()
+            .iter()
+            .filter(|bot| bot.id != id && !matches!(bot.avatar, Some(BotAvatar::Picture { .. })))
+            .map(|bot| bot_avatar::index(&bot.id, bot_avatar::variant(bot.avatar.as_ref())))
+            .collect();
+        let variant = bot_avatar::free_variant(id, &taken);
+        (variant != 0).then_some(BotAvatar::Generated { variant })
+    }
+
+    /// Whether `bot` shows the avatar it has when none is chosen.
+    pub fn has_default_avatar(&self, bot: &Bot) -> bool {
+        !matches!(bot.avatar, Some(BotAvatar::Picture { .. }))
+            && bot_avatar::variant(bot.avatar.as_ref()) == bot_avatar::variant(self.default_avatar(&bot.id).as_ref())
+    }
+
+    /// Gives the bot `id` the next generated look after the one it shows, for `actor`.
+    pub fn shuffle_avatar(&self, actor: &Actor, id: &str) -> std::io::Result<()> {
+        let bot = self.get(id).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "No such bot"))?;
+        let variant = bot_avatar::next_variant(bot.avatar.as_ref());
+        self.set_avatar(actor, id, Some(BotAvatar::Generated { variant }))
+    }
+
+    /// Gives the bot `id` the generated avatar `avatar` (none for its own look), for `actor`, and
+    /// removes the picture it had.
+    pub fn set_avatar(&self, actor: &Actor, id: &str, avatar: Option<BotAvatar>) -> std::io::Result<()> {
+        self.apply_as(actor, &BotAction::SetAvatar { id: id.to_owned(), avatar })?;
+        self.remove_pictures(id, None);
+        Ok(())
+    }
+
+    /// Makes `png` (a square picture, already small) the avatar of the bot `id`, for `actor`.
+    pub fn set_picture(&self, actor: &Actor, id: &str, png: &[u8]) -> std::io::Result<()> {
+        let folder = self.home(id).join(PICTURE_DIR);
+        // Named by its content, so a new picture is a new path to whatever cached the old one.
+        let file = format!("{:016x}.png", bot_avatar::fnv1a(png));
+        let path = folder.join(&file);
+        let existed = path.is_file();
+        std::fs::create_dir_all(&folder)?;
+        durable::write_atomic(&path, png)?;
+        let avatar = Some(BotAvatar::Picture { file: file.clone() });
+        if let Err(err) = self.apply_as(actor, &BotAction::SetAvatar { id: id.to_owned(), avatar }) {
+            if !existed {
+                let _ = std::fs::remove_file(&path);
+            }
+            return Err(err);
+        }
+        self.remove_pictures(id, Some(&file));
+        Ok(())
+    }
+
+    fn remove_pictures(&self, id: &str, keep: Option<&str>) {
+        let Ok(files) = std::fs::read_dir(self.home(id).join(PICTURE_DIR)) else { return };
+        for file in files.flatten() {
+            let name = file.file_name();
+            // Only what was written here: the bot may keep files of its own in the folder.
+            if !name.to_str().is_some_and(|name| is_picture_name(name) && Some(name) != keep) {
+                continue;
+            }
+            if let Err(err) = std::fs::remove_file(file.path()) {
+                tracing::warn!("Couldn't remove {}: {err}", file.path().display());
+            }
+        }
+    }
+
+    /// The file of `bot`'s picture, if it has one that's there: in its home, or
+    /// in the trash for a deleted bot.
+    pub fn avatar_file(&self, bot: &Bot) -> Option<PathBuf> {
+        let Some(BotAvatar::Picture { file }) = &bot.avatar else { return None };
+        let home = if bot.deleted.is_some() { self.trash.join(&bot.id) } else { self.home(&bot.id) };
+        Some(home.join(PICTURE_DIR).join(file)).filter(|path| is_file_name(file) && path.is_file())
     }
 
     /// The bot's folder: where its session works.
@@ -469,8 +583,8 @@ impl BotStore {
         files
     }
 
-    /// An id from `name` no other bot has, deleted ones included.
-    fn free_id(&self, name: &str) -> String {
+    /// The id a bot named `name` would get: one no other bot has, deleted ones included.
+    pub fn free_id(&self, name: &str) -> String {
         let base: String = name
             .split(|c: char| !c.is_ascii_alphanumeric())
             .filter(|word| !word.is_empty())
@@ -1050,6 +1164,103 @@ mod tests {
         std::fs::write(newer.join("x/bot.json"), r#"{"version":4,"id":"x"}"#).unwrap();
         let fresh = Hub::in_memory().unwrap();
         assert!(matches!(import(&fresh, &newer, &trash, dir.path(), 0), Err(ImportError::Newer { found: 4, .. })));
+    }
+
+    fn store(dir: &Path) -> BotStore {
+        BotStore::new(Arc::new(Hub::in_memory().unwrap()), dir.join("bots"), dir.join("trash"))
+    }
+
+    #[test]
+    fn a_bot_from_before_avatars_reads_and_writes_back_unchanged() {
+        let old = r#"{"version":3,"id":"a","name":"A","purpose":"","agent":"claude","model":null,"effort":null,"thread":"a","created":1,"session_started":null}"#;
+        let bot: Bot = serde_json::from_str(old).unwrap();
+        assert_eq!(bot.avatar, None);
+        assert_eq!(serde_json::to_string(&bot).unwrap(), old);
+    }
+
+    #[test]
+    fn renaming_and_saving_an_old_copy_keep_the_avatar() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let bot = store.create(&new("Keeper"), AgentKind::Claude, "t".into(), 0).unwrap();
+        let chosen = Some(BotAvatar::Generated { variant: 7 });
+        store.set_avatar(&Actor::Operator, &bot.id, chosen.clone()).unwrap();
+        // The copy read before the change, renamed.
+        store.save(&Bot { name: "Renamed".into(), ..bot.clone() }).unwrap();
+        let saved = store.get(&bot.id).unwrap();
+        assert_eq!((saved.name.as_str(), saved.id.as_str(), saved.avatar), ("Renamed", "keeper", chosen));
+    }
+
+    #[test]
+    fn a_bot_sets_only_its_own_avatar() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let a = store.create(&new("A"), AgentKind::Claude, "t1".into(), 0).unwrap();
+        let b = store.create(&new("B"), AgentKind::Claude, "t2".into(), 0).unwrap();
+        let chosen = Some(BotAvatar::Generated { variant: 3 });
+        let as_a = Actor::Bot { id: a.id.clone() };
+        store.set_avatar(&as_a, &a.id, chosen.clone()).unwrap();
+        assert!(store.set_avatar(&as_a, &b.id, chosen.clone()).is_err());
+        assert!(store.set_picture(&as_a, &b.id, b"png").is_err());
+        assert!(!store.home(&b.id).join(PICTURE_DIR).join(format!("{:016x}.png", bot_avatar::fnv1a(b"png"))).exists());
+        let agent = Actor::Agent { thread: "t1".into() };
+        assert!(store.set_avatar(&agent, &a.id, None).is_err());
+        assert_eq!(store.get(&a.id).unwrap().avatar, chosen);
+        assert_eq!(store.get(&b.id).unwrap().avatar, b.avatar);
+        let outside = Some(BotAvatar::Picture { file: "../x.png".into() });
+        assert!(store.set_avatar(&Actor::Operator, &a.id, outside).is_err());
+    }
+
+    #[test]
+    fn a_new_bot_whose_look_is_taken_gets_the_first_free_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let first = store.create(&new("First"), AgentKind::Claude, "t1".into(), 0).unwrap();
+        assert_eq!(first.avatar, None);
+        // The first takes the look the next would have.
+        let wanted = bot_avatar::index("second", 0);
+        let variant = (0..bot_avatar::LOOKS).find(|v| bot_avatar::index("first", *v) == wanted).unwrap();
+        store.set_avatar(&Actor::Operator, "first", Some(BotAvatar::Generated { variant })).unwrap();
+        store.delete("first", 1).unwrap();
+        let second = store.create(&new("Second"), AgentKind::Claude, "t2".into(), 0).unwrap();
+        assert_eq!(second.avatar, Some(BotAvatar::Generated { variant: 1 }));
+        assert_eq!(store.default_avatar("second"), second.avatar);
+    }
+
+    #[test]
+    fn a_picture_replaces_the_last_and_goes_with_the_bot_to_the_trash_and_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let bot = store.create(&new("Keeper"), AgentKind::Claude, "t".into(), 0).unwrap();
+        store.set_picture(&Actor::Operator, &bot.id, b"one").unwrap();
+        let first = store.avatar_file(&store.get(&bot.id).unwrap()).unwrap();
+        let own = store.home(&bot.id).join(PICTURE_DIR).join("me.png");
+        std::fs::write(&own, b"the bot's own").unwrap();
+        store.set_picture(&Actor::Operator, &bot.id, b"two").unwrap();
+        let second = store.avatar_file(&store.get(&bot.id).unwrap()).unwrap();
+        assert!(!first.exists() && second.exists() && own.exists());
+        store.delete(&bot.id, 1).unwrap();
+        let trashed = store.avatar_file(&store.deleted(1)[0]).unwrap();
+        assert!(trashed.starts_with(dir.path().join("trash")));
+        let restored = store.restore(&bot.id).unwrap();
+        assert_eq!(store.avatar_file(&restored), Some(second.clone()));
+        store.set_avatar(&Actor::Operator, &bot.id, None).unwrap();
+        assert!(!second.exists());
+        assert_eq!(store.avatar_file(&store.get(&bot.id).unwrap()), None);
+    }
+
+    #[test]
+    fn shuffling_leaves_the_default_and_going_back_returns_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let bot = store.create(&new("Keeper"), AgentKind::Claude, "t".into(), 0).unwrap();
+        assert!(store.has_default_avatar(&bot));
+        store.shuffle_avatar(&Actor::Operator, &bot.id).unwrap();
+        let shuffled = store.get(&bot.id).unwrap();
+        assert_eq!(shuffled.avatar, Some(BotAvatar::Generated { variant: 1 }));
+        assert!(!store.has_default_avatar(&shuffled));
+        store.set_avatar(&Actor::Operator, &bot.id, store.default_avatar(&bot.id)).unwrap();
+        assert!(store.has_default_avatar(&store.get(&bot.id).unwrap()));
     }
 
     #[test]

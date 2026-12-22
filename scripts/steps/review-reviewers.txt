@@ -15,7 +15,8 @@ sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","execut
 # The worker has no request_review; another bot asks about the ticket's work, so it waits on the bot the ticket is for.
 sh python3 scripts/mcp-call.py "review the demo" thread_send '{"thread":"@Helper chat","message":"Look at the demo ticket."}'
 within 30 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000b-1-0' AND body LIKE '%Look at the demo ticket.%' => 1
-sh python3 scripts/mcp-call.py "Helper chat" request_review '{"ticket":"t1","target":"main","title":"Check the demo","summary":"Says more."}' "Review CR-1 is open for the bot watcher on AH-1"
+# Its repo is named: the bot's home is inside this checkout, which git would find from there.
+sh python3 scripts/mcp-call.py "Helper chat" request_review "{\"ticket\": \"t1\", \"repo\": \"$REPO\", \"branch\": \"work\", \"target\": \"main\", \"title\": \"Check the demo\", \"summary\": \"Says more.\"}" "Review CR-1 is open for the bot watcher on AH-1"
 entity review id=r1 reviewers.0.party.id=watcher
 # The bot hears it's ready (with its ticket's news, in one message).
 within 28 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%Review CR-1 (Check the demo) is ready for you.%' => 1

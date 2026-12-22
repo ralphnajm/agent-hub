@@ -224,6 +224,16 @@ and `author_profile` entities; it also looks every known operator up again each 
 workspace follows both through `Live` queries into the people every view draws
 (`ui::avatar::People`); the pictures stay files in the cache, which the profiles name.
 
+A bot's avatar is its own: a tile drawn from its id ([`ar_store::bot_avatar`](../crates/ar-store/src/bot_avatar.rs):
+one of 240 looks, from an FNV-1a hash of the id, so renaming keeps it), another of those looks,
+or a picture. The `bot` entity holds only the choice, as an optional `avatar`
+(`BotAction::SetAvatar`, which a bot may apply to itself only); `Save` keeps it. A new bot whose
+look is taken, by a bot in use or in the trash, is stored with the first free variant. A picture
+is cropped to a 128px square PNG ([`ar_profiles::picture`](../crates/ar-profiles/src/picture.rs))
+in `avatar/` of the bot's home, so it goes to the trash and back with it. The workspace follows
+the bots, deleted ones too, into `ui::avatar`, from which `party_avatar` draws every person
+and bot.
+
 ## Git state
 
 The views never run git. A workspace folder's branch, base, changes (with their diffs) and
@@ -1029,6 +1039,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `process_start` | Starts a command that keeps running after the turn (a dev server, a watcher, a stack) as a process the app owns, in the caller's folder or one it names, with an optional name and environment; answers with its id. See [Processes](#processes). |
 | `process_list`, `process_logs` | List the caller's thread's processes (or everyone's, `all`) with where each stands and its address, and read a process's output as plain text: its last lines, or what came since a cursor an earlier call gave. |
 | `process_stop` | Stops a process and what it started (SIGTERM, SIGKILL after 5 seconds): an agent its own thread's, a bot any. |
+| `bot_settings_get`, `bot_settings_set` | A bot only, and only its own settings: `avatar` reads `default`, `generated` or `image`, and is set to `"default"`, `"shuffle"` (the next generated look) or `{"image": "<path in its home>"}`. The user is told of a change. A picture is read in the background, so the call answers once it's kept. |
 | `usage_status` | Every agent's plan usage from the app's local copy: each window's share used and reset time, whether the agent is limited and until when, credits. Every role has it. |
 
 [`ar-tools`](../crates/ar-tools/src/tasks.rs) also defines the
@@ -1610,7 +1621,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/reviewed/drafts/t<id>.json` | The comments written on an open review and not sent yet, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/reviewed/<repo-hash>.jsonl` | Reviewed marks (which versions of each repo's files the operator reviewed), as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/reviewed/blobs/` | The contents of each file version reviewed or asked to be reviewed, by git blob id, to show what changed since | Content-addressed |
-| `~/.local/share/agent-hub/bots/<id>/` | A bot's home: `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with, `checkpoint.md` (its last handoff to a fresh session). Its definition is a `bot` entity in `hub.db` (changed by `BotAction`s); `bot.json` from before the data layer is imported once and no longer written. Its thread works in the bot's home folder. A bot isn't tied to repos: it works in any and keeps the repos it looks after in its memory; the data migration `2026_12_08_bots_without_access` drops the `access` older bots kept | 3 |
+| `~/.local/share/agent-hub/bots/<id>/` | A bot's home: `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with, `checkpoint.md` (its last handoff to a fresh session), `avatar/` (the picture chosen for it, if any). Its definition is a `bot` entity in `hub.db` (changed by `BotAction`s); `bot.json` from before the data layer is imported once and no longer written. Its thread works in the bot's home folder. A bot isn't tied to repos: it works in any and keeps the repos it looks after in its memory; the data migration `2026_12_08_bots_without_access` drops the `access` older bots kept | 3 |
 | `~/.local/share/agent-hub/trash/bots/<id>/` | A deleted bot's home, moved here whole; its entity is stamped `deleted` (Unix seconds). Restoring moves it back with its automations paused; it's removed (home and entity) at startup 30 days after its deletion. Its id stays taken meanwhile, so the move back never collides | 3 |
 | `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations and their run history, as Agent Hub kept them before the data layer: imported once into `hub.db` (`automation` entities changed by `AutomationAction`s, the runs a sequence per bot; the scheduler reads them there) and no longer written | 1 |
 | `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, the threads' records, drafts and waiting messages, their conversations (in `sequences`, a row per item), the always-allow rules, the bots and their automations, the MCP servers (without their secret values), git state, the processes agents start (not their output) and profiles; other domains move in one at a time | [Database migrations](../crates/ar-data/src/migrate.rs), [data migrations](../src/migrations) |

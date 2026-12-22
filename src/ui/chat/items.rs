@@ -11,6 +11,7 @@ use super::tool::{Place, place, render_tool};
 use super::worked;
 use super::{COLUMN, ChatView, TOOL_RADIUS};
 use crate::runner::{AppPrompt, ThreadRunner};
+use crate::ui::avatar::BotAvatar;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -184,6 +185,17 @@ pub(super) fn hidden(item: &Item) -> bool {
 /// The agent's message, with its copy button below it on hover; beside its
 /// last line instead when `amid` its turn's work, so the message sits as close
 /// to the work after it as to the work before.
+/// The bot's face and name, above its reply, mirroring the user's above theirs.
+fn render_bot_byline(bot: &str, cx: &App) -> impl IntoElement + use<> {
+    h_flex()
+        .pb_1()
+        .gap_2()
+        .text(Text::Sm, cx)
+        .text_color(cx.theme().muted_foreground)
+        .child(BotAvatar::new(bot.to_owned(), IconSize::Lg.px()))
+        .child(SharedString::from(crate::ui::avatar::bot_name(bot, cx)))
+}
+
 pub(super) fn render_agent(
     text: &str,
     index: usize,
@@ -434,7 +446,13 @@ fn render_content(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity
         Item::Agent { text, .. } if worked::leads_to_work(&transcript.items, index, transcript.busy) => {
             row.pb_3().child(render_agent(text, index, true, view, cx)).into_any_element()
         }
-        Item::Agent { text, .. } => row.child(render_agent(text, index, false, view, cx)).into_any_element(),
+        // In a bot's own chat, the reply that closes a turn says whose it is, from its first word.
+        Item::Agent { text, .. } => {
+            let bot = view.read(cx).thread(cx).bot_id().map(str::to_owned);
+            row.when_some(bot, |row, bot| row.child(render_bot_byline(&bot, cx)))
+                .child(render_agent(text, index, false, view, cx))
+                .into_any_element()
+        }
         Item::Tool(tool) => match render_call(tool, index, cwd, cx, view) {
             Some(call) => row.child(call).into_any_element(),
             None => div().into_any_element(),

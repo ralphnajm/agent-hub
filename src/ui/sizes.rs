@@ -8,6 +8,8 @@ use gpui_component::ActiveTheme as _;
 pub const NAV_RAIL_WIDTH: Pixels = px(52.);
 pub const NAV_BUTTON_SIZE: Pixels = px(36.);
 pub const CHIP_THUMBNAIL: Pixels = px(20.);
+/// A bot's avatar on its settings page and the New bot form.
+pub const BOT_AVATAR_LARGE: Pixels = px(40.);
 pub const TITLE_BAR_HEIGHT: Pixels = px(40.);
 pub const TITLE_BAR_CONTROL_SIZE: Pixels = px(32.);
 

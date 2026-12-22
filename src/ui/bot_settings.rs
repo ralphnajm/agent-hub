@@ -2,30 +2,48 @@
 //! memory, and deleting it. Its workers are its threads in the
 //! sidebar.
 
+use std::path::{Path, PathBuf};
+
 use super::notifications::toast;
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
-    px,
+    AnyElement, AppContext as _, Context, Entity, ExternalPaths, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::notification::Notification;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use jiff::tz::TimeZone;
+use serde_json::Value;
 
 use super::board::Rail;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::assets::agent_icon;
+use crate::ui::avatar::BotAvatar;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{BOT_AVATAR_LARGE, IconSize, SizeExt as _, Text};
+use ar_profiles::picture::read_square_png;
 use ar_store::automations::{Action, Automation, describe_trigger, parse_trigger};
 use ar_store::bots::{Bot, MEMORY_CAP};
 use ar_store::threads::relative_time;
 use ar_tasks::{Actor, Assignee, Task};
+use ar_tools::bot_settings::{self, Call};
+use ar_tools::ipc::Response;
+
+/// The picture at `path` in the bot's home `home`, as an avatar; refused when it leads outside.
+fn read_in_home(home: &Path, path: &str) -> Result<Vec<u8>, String> {
+    let found = |err: std::io::Error| format!("There's no file {path} in your home: {err}");
+    let file = home.join(path).canonicalize().map_err(found)?;
+    if !file.starts_with(home.canonicalize().map_err(found)?) {
+        return Err(format!("{path} leads outside your home"));
+    }
+    read_square_png(&file).map_err(|err| err.to_string())
+}
 
 /// The memory file that sessions read first.
 const MEMORY_INDEX: &str = "MEMORY.md";
@@ -434,16 +452,7 @@ impl WorkspaceView {
         let section = |title: &'static str| {
             div().pt_4().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(title)
         };
-        let avatar = div()
-            .flex_none()
-            .size_10()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_md()
-            .bg(theme.sidebar_accent)
-            .text_color(theme.sidebar_accent_foreground)
-            .child(icon(IconName::Bot, IconSize::Lg));
+        let avatar = self.render_bot_avatar_button(&bot, cx);
         div()
             .id("bot-settings")
             .flex_1()
@@ -493,6 +502,178 @@ impl WorkspaceView {
                     ),
             )
             .into_any_element()
+    }
+
+    /// The settings page's avatar: a button to change it, which also takes a dropped image.
+    fn render_bot_avatar_button(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.weak_entity();
+        let id = bot.id.clone();
+        let default = self.bot_store.has_default_avatar(bot);
+        let dropped = id.clone();
+        let button = Button::new("bot-avatar")
+            .ghost()
+            .p_0()
+            .size(BOT_AVATAR_LARGE)
+            .accessibility_label("Change avatar")
+            .tooltip("Change avatar")
+            .child(BotAvatar::new(id.clone(), BOT_AVATAR_LARGE))
+            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |menu, _, _| {
+                let (shuffle, choose, reset) = (view.clone(), view.clone(), view.clone());
+                let (shuffled, chosen, defaulted) = (id.clone(), id.clone(), id.clone());
+                menu.item(PopupMenuItem::new("Shuffle").icon(icon(IconName::Shuffle, IconSize::Sm)).on_click(
+                    move |_, _, cx| {
+                        let _ = shuffle.update(cx, |this, cx| this.shuffle_bot_avatar(&shuffled, cx));
+                    },
+                ))
+                .item(PopupMenuItem::new("Choose image…").icon(icon(IconName::Image, IconSize::Sm)).on_click(
+                    move |_, _, cx| {
+                        let _ = choose.update(cx, |_, cx| Self::choose_bot_picture(chosen.clone(), cx));
+                    },
+                ))
+                .item(
+                    PopupMenuItem::new("Use default")
+                        .icon(icon(IconName::RotateCcw, IconSize::Sm))
+                        .disabled(default)
+                        .on_click(move |_, _, cx| {
+                            let _ = reset.update(cx, |this, cx| this.reset_bot_avatar(&defaulted, cx));
+                        }),
+                )
+            });
+        div()
+            .id("bot-avatar-drop")
+            .flex_none()
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.opacity(0.5))
+            .on_drop(cx.listener(move |_, paths: &ExternalPaths, _, cx| {
+                if let Some(path) = paths.paths().first() {
+                    Self::set_bot_picture(dropped.clone(), path.clone(), cx);
+                }
+            }))
+            .child(button)
+            .into_any_element()
+    }
+
+    /// The bots changed here: their rows and faces follow at once.
+    fn avatar_changed(&mut self, result: std::io::Result<()>, cx: &mut Context<Self>) {
+        match result {
+            Ok(()) => {
+                let all = crate::data::hub(cx).read(ar_store::bots::all).unwrap_or_default();
+                crate::ui::avatar::follow_bots(&all, &self.bot_store, cx);
+                self.bots = ar_store::bots::in_use(&all);
+                cx.notify();
+            }
+            Err(err) => toast(Notification::error(format!("Couldn't change the avatar: {err}")), cx),
+        }
+    }
+
+    fn shuffle_bot_avatar(&mut self, id: &str, cx: &mut Context<Self>) {
+        let result = self.bot_store.shuffle_avatar(&ar_data::Actor::Operator, id);
+        self.avatar_changed(result, cx);
+    }
+
+    fn reset_bot_avatar(&mut self, id: &str, cx: &mut Context<Self>) {
+        let avatar = self.bot_store.default_avatar(id);
+        let result = self.bot_store.set_avatar(&ar_data::Actor::Operator, id, avatar);
+        self.avatar_changed(result, cx);
+    }
+
+    fn choose_bot_picture(id: String, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |_, cx| Self::set_bot_picture(id, path, cx));
+        })
+        .detach();
+    }
+
+    /// Makes the image at `path` the avatar of the bot `id`.
+    fn set_bot_picture(id: String, path: PathBuf, cx: &mut Context<Self>) {
+        let read = cx.background_spawn(async move { read_square_png(&path) });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |this, cx| match read {
+                Ok(png) => {
+                    let result = this.bot_store.set_picture(&ar_data::Actor::Operator, &id, &png);
+                    this.avatar_changed(result, cx);
+                }
+                Err(err) => toast(Notification::error(err.to_string()), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// A bot's call of one of its settings tools: `bot_settings_get`, or `bot_settings_set`, which
+    /// tells the user what the bot changed. Answered now, or through `answer` once a picture is read.
+    pub(super) fn bot_settings_tool(
+        &mut self,
+        thread: &str,
+        tool: &str,
+        arguments: &Value,
+        answer: &async_channel::Sender<Response>,
+        cx: &mut Context<Self>,
+    ) -> Option<Response> {
+        let error = |message: String| Some(Response::Error { message });
+        let Some(bot) = self.bot_of_thread(thread).cloned() else {
+            return error("Only a bot has settings of its own".into());
+        };
+        let actor = ar_data::Actor::Bot { id: bot.id.clone() };
+        let call = match bot_settings::parse(tool, arguments) {
+            Ok(call) => call,
+            Err(err) => return error(format!("{err:#}")),
+        };
+        let result = match call {
+            Call::Get => {
+                let avatar = if matches!(bot.avatar, Some(ar_store::bot_avatar::BotAvatar::Picture { .. })) {
+                    "image"
+                } else if self.bot_store.has_default_avatar(&bot) {
+                    "default"
+                } else {
+                    "generated"
+                };
+                return Some(Response::Text { text: bot_settings::get(avatar) });
+            }
+            Call::DefaultAvatar if self.bot_store.has_default_avatar(&bot) => {
+                return Some(Response::Text { text: "Your avatar is already the default: nothing changed".into() });
+            }
+            Call::DefaultAvatar => self.bot_store.set_avatar(&actor, &bot.id, self.bot_store.default_avatar(&bot.id)),
+            Call::Shuffle => self.bot_store.shuffle_avatar(&actor, &bot.id),
+            Call::Image(path) => {
+                let (home, answer) = (self.bot_store.home(&bot.id), answer.clone());
+                let read = cx.background_spawn(async move { read_in_home(&home, &path) });
+                cx.spawn(async move |this, cx| {
+                    let read = read.await;
+                    let _ = this.update(cx, |this, cx| {
+                        let done = read.and_then(|png| {
+                            this.bot_store.set_picture(&actor, &bot.id, &png).map_err(|err| err.to_string())
+                        });
+                        let response = match done {
+                            Ok(()) => this.bot_changed_avatar(&bot, cx),
+                            Err(message) => Response::Error { message },
+                        };
+                        let _ = answer.try_send(response);
+                    });
+                })
+                .detach();
+                return None;
+            }
+        };
+        match result {
+            Ok(()) => Some(self.bot_changed_avatar(&bot, cx)),
+            Err(err) => error(format!("Couldn't change the avatar: {err}")),
+        }
+    }
+
+    /// Tells the user that `bot` changed its avatar, and the bot that it did.
+    fn bot_changed_avatar(&mut self, bot: &Bot, cx: &mut Context<Self>) -> Response {
+        self.avatar_changed(Ok(()), cx);
+        tracing::info!(bot = %bot.id, "A bot changed its avatar");
+        toast(Notification::info(format!("{} changed its avatar", bot.name)), cx);
+        Response::Text { text: "Changed your avatar".into() }
     }
 
     /// The memory folder's files, and the open one in an editor.

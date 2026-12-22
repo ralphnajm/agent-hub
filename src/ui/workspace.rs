@@ -365,11 +365,15 @@ impl WorkspaceView {
         // list, its settings, the Workers and automations views follow.
         let bots = Live::new(&[<Bot as ar_data::Entity>::KIND], ar_store::bots::all, cx);
         crate::bot_keys::sync(&ar_store::bots::in_use(bots.read(cx).get()));
+        let faces = BotStore::new(data::hub(cx), settings::bots_dir(), settings::bots_trash_dir());
+        let known = bots.read(cx).get().clone();
+        crate::ui::avatar::follow_bots(&known, &faces, cx);
         cx.observe(&bots, |this: &mut Self, bots, cx| {
-            let all = bots.read(cx).get();
-            this.bots = ar_store::bots::in_use(all);
+            let all = bots.read(cx).get().clone();
+            crate::ui::avatar::follow_bots(&all, &this.bot_store, cx);
+            this.bots = ar_store::bots::in_use(&all);
             crate::bot_keys::sync(&this.bots);
-            this.deleted_bots = ar_store::bots::in_trash(all);
+            this.deleted_bots = ar_store::bots::in_trash(&all);
             this.bots_changed(cx);
         })
         .detach();
@@ -754,6 +758,10 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Option<ipc::Response> {
         if let ipc::Request::Task { thread, tool, arguments } = &request {
+            // A bot's own settings, which may answer later: a picture is read in the background.
+            if ar_tools::bot_settings::NAMES.contains(&tool.as_str()) {
+                return self.bot_settings_tool(thread, tool, arguments, answer, cx);
+            }
             let result = self.task_tool(thread, tool, arguments, cx);
             if let (Ok(checking), Some(claim)) = (&result, self.claimed.take()) {
                 self.wait_for_merge_check(claim, checking.clone(), answer.clone(), cx);

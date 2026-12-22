@@ -114,6 +114,11 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "task_resume" => shown("Resumed a task's work", None),
         "task_start" => shown("Started a task", None),
         "automation_create" => shown("Made an automation", None),
+        "bot_settings_get" => shown("Read its own settings", None),
+        "bot_settings_set" if input.get("id").and_then(Value::as_str) == Some("avatar") => {
+            shown("Changed its avatar", None)
+        }
+        "bot_settings_set" => shown("Changed its own settings", None),
         "automation_list" => shown("Listed the automations", None),
         "automation_update" => shown("Changed an automation", None),
         "automation_pause" => shown("Paused or resumed an automation", None),

@@ -18,6 +18,13 @@ text Delete
 shot bot-menu
 click Settings
 shot settings
+# Its avatar is a button: what can be done with it.
+click Change avatar
+text Shuffle
+text Choose image…
+text Use default
+key Escape
+notext Shuffle
 # Rename: the name saves on Enter.
 click 800 91
 key ctrl+a

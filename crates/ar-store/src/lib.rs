@@ -4,6 +4,7 @@
 //! agents' plan usage.
 
 pub mod automations;
+pub mod bot_avatar;
 pub mod bots;
 pub mod durable;
 pub mod git_content;

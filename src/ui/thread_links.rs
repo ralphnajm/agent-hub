@@ -687,6 +687,7 @@ mod tests {
             created: 0,
             session_started: None,
             deleted: None,
+            avatar: None,
         }
     }
 

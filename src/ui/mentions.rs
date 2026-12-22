@@ -26,6 +26,7 @@ use markdown::mdast;
 
 use super::board::PageHost;
 use super::workspace::WorkspaceView;
+use crate::ui::avatar::BotAvatar;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_repo::fuzzy;
@@ -106,7 +107,7 @@ pub fn render_token(token: &InlineTokenContext, cx: &App) -> impl IntoElement + 
 /// A mention's face: an `@` and the party's name, in the accent's tint.
 fn chip(id: &str, label: &SharedString, height: gpui::Pixels, selected: bool, cx: &App) -> gpui::Div {
     let theme = cx.theme();
-    let bot = id.contains("bot/");
+    let bot = id.split_once("bot/").map(|(_, id)| id.to_owned());
     h_flex()
         .gap_0p5()
         .px_1()
@@ -116,11 +117,10 @@ fn chip(id: &str, label: &SharedString, height: gpui::Pixels, selected: bool, cx
         .border_color(if selected { theme.ring } else { theme.primary.opacity(0.35) })
         .bg(if selected { theme.selection } else { theme.primary.opacity(0.12) })
         .text_color(theme.foreground)
-        .child(
-            icon(if bot { IconName::Bot } else { IconName::AtSign }, IconSize::Sm)
-                .flex_none()
-                .text_color(theme.primary),
-        )
+        .child(match bot {
+            Some(bot) => BotAvatar::new(bot, IconSize::Md.px()).into_any_element(),
+            None => icon(IconName::AtSign, IconSize::Sm).flex_none().text_color(theme.primary).into_any_element(),
+        })
         .child(div().min_w_0().truncate().child(SharedString::from(label.trim_start_matches('@').to_owned())))
 }
 

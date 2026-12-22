@@ -5,7 +5,7 @@
 // Each request is added to the file AGENT_HUB_PI_FAKE_LOG names, if it's set:
 // the messages as a real provider would be sent them.
 import { appendFileSync } from "node:fs";
-import type { Message } from "@earendil-works/pi-ai";
+import type { JsonObject, Message } from "@earendil-works/pi-ai";
 import { transformMessages } from "@earendil-works/pi-ai/api/transform-messages";
 import {
   type FauxContentBlock,
@@ -50,8 +50,11 @@ export function fakeProvider() {
     }
     // The tool the message asked for has run: say what came of it.
     if (last.role === "toolResult") return fauxAssistantMessage(`Done: ${text(last).trim()}`);
-    const use = (name: string, args: Record<string, string>, ...before: FauxContentBlock[]) =>
+    const use = (name: string, args: JsonObject, ...before: FauxContentBlock[]) =>
       fauxAssistantMessage([...before, fauxToolCall(name, args)], { stopReason: "toolUse" });
+    // Any tool, as `call <name> <JSON arguments>`.
+    const [, name, args] = /^call (\S+)(?: (.+))?$/.exec(said) ?? [];
+    if (name) return use(name, JSON.parse(args ?? "{}"));
     const command = /`(.+)`/.exec(said)?.[1];
     if (command) return use("bash", { command });
     const file = /^read (\S+)$/.exec(said)?.[1];

@@ -324,3 +324,50 @@ fn a_deleted_branch_is_made_again_from_the_base_when_its_worktree_is() {
     assert!(tree.join("a.txt").exists());
     assert_eq!(git_out(&tree, &["branch", "--show-current"]).as_deref().map(str::trim), Some("work"));
 }
+
+#[test]
+fn a_worktree_of_the_apps_own_agent_is_made_finished_removed_and_made_again() {
+    let (_dir, main, _) = setup();
+    let main = main.canonicalize().unwrap();
+    std::fs::create_dir_all(main.join("sub")).unwrap();
+    let excludes = main.join(".git/info/exclude");
+    std::fs::write(&excludes, "*.log").unwrap();
+    // Started from a folder within, it's the repository's all the same.
+    let tree = create(&main.join("sub"), "fix-it-1a2b").unwrap();
+    assert_eq!(tree, main.join(".agent-hub/worktrees/fix-it-1a2b"));
+    assert_eq!(git_out(&tree, &["branch", "--show-current"]).unwrap().trim(), "hub-fix-it-1a2b");
+    assert_eq!(git_out(&tree, &["rev-parse", "HEAD"]), git_out(&main, &["rev-parse", "HEAD"]));
+    // The main checkout doesn't show it, and the user's own excludes stay.
+    assert_eq!(git_out(&main, &["status", "--porcelain"]).unwrap(), "");
+    assert_eq!(std::fs::read_to_string(&excludes).unwrap(), "*.log\n.agent-hub/worktrees/\n");
+    assert!(is_agents(&main, &tree) && agent_worktrees(&main).iter().any(|listed| listed.folder == tree));
+    // Asked for again, it's the same one, with what's in it; another adds no second line.
+    std::fs::write(tree.join("b.txt"), "b\n").unwrap();
+    assert_eq!(create(&main, "fix-it-1a2b").unwrap(), tree);
+    assert!(tree.join("b.txt").exists());
+    create(&tree, "other").unwrap();
+    assert!(main.join(".agent-hub/worktrees/other").is_dir(), "one made from a worktree is the main checkout's");
+    assert_eq!(std::fs::read_to_string(&excludes).unwrap().lines().count(), 2);
+
+    // Unfinished it stays; merged it goes, with its branch.
+    assert_eq!(clean_up(&tree, None, Rule::Landed, &[]), Err(NotRemoved::Kept(Kept::Uncommitted(1))));
+    commit(&tree, "b.txt", "b\n", "b");
+    run(&main, &["merge", "-q", "hub-fix-it-1a2b"]);
+    let cleaned = clean_up(&tree, None, Rule::Landed, &[]).unwrap();
+    assert_eq!(cleaned.branch.as_deref(), Some("hub-fix-it-1a2b"));
+    assert!(!tree.exists());
+    restore(&main, &tree, "hub-fix-it-1a2b").unwrap();
+    assert!(tree.join("b.txt").exists());
+    assert_eq!(git_out(&main, &["status", "--porcelain"]).unwrap(), "");
+}
+
+#[test]
+fn a_worktree_that_cant_be_made_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(create(dir.path(), "a").is_err(), "no repository");
+    run(dir.path(), &["init", "-q", "-b", "main"]);
+    commit(dir.path(), "a.txt", "a\n", "a");
+    run(dir.path(), &["branch", "hub-a"]);
+    let error = create(dir.path(), "a").unwrap_err().to_string();
+    assert!(error.contains("hub-a"), "{error}");
+}

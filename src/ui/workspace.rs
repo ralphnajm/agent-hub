@@ -232,6 +232,8 @@ pub struct WorkspaceView {
     pub(super) no_page: super::board::TaskPage,
     /// Where the agents' tool server reaches the app, while it listens.
     app_socket: Option<(PathBuf, ipc::Listener)>,
+    /// Where the app's own requests go, answered as those from the socket are.
+    app_requests: Option<async_channel::Sender<ipc::Incoming>>,
     /// The bots whose thread is paused now: their scripts stopped, and script automations wait.
     pub(super) paused_bots: HashSet<String>,
     /// Script runs asked for while their bot was paused, as (bot, automation): they start on resume.
@@ -566,6 +568,7 @@ impl WorkspaceView {
             side_pages: HashMap::new(),
             no_page: super::board::TaskPage::default(),
             app_socket: None,
+            app_requests: None,
             paused_bots: HashSet::new(),
             held_runs: Vec::new(),
             events_timer: None,
@@ -688,14 +691,12 @@ impl WorkspaceView {
     /// Answers the agents' tool server: where a thread works, and showing files.
     fn listen(&mut self, cx: &mut Context<Self>) {
         let path = ipc::socket_path();
-        let (listener, requests) = match ipc::listen(&path) {
-            Ok(listening) => listening,
-            Err(err) => {
-                tracing::warn!("The agents can't reach the app: {err:#}");
-                return;
-            }
-        };
-        self.app_socket = Some((path, listener));
+        let (sender, requests) = async_channel::unbounded();
+        self.app_requests = Some(sender.clone());
+        match ipc::listen(&path, sender) {
+            Ok(listener) => self.app_socket = Some((path, listener)),
+            Err(err) => tracing::warn!("The agents can't reach the app: {err:#}"),
+        }
         cx.spawn(async move |this, cx| {
             while let Ok((envelope, answer)) = requests.recv().await {
                 // A request with a bot's key is that bot's, in its own thread, whatever it says.
@@ -1249,6 +1250,7 @@ impl WorkspaceView {
             agents,
             catalog: self.catalog.clone(),
             app_socket: self.app_socket.as_ref().map(|(path, _)| path.clone()),
+            app_requests: self.app_requests.clone(),
             store: self.store.clone(),
             policies: self.policies.clone(),
             reviews: self.reviews.clone(),

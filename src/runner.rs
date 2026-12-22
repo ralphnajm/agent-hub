@@ -32,8 +32,8 @@ use ar_agents::title::TitleRequest;
 use ar_agents::transcript::{Activity, Continued, Item, Rewind, ToolStatus, Transcript};
 use ar_agents::usage::UsageUpdate;
 use ar_agents::{
-    AgentKind, Attachment, DetectedAgent, Event, Image, ModelOption, PermissionMode, PlanStep, PromptAnswer, Session,
-    StartOptions,
+    AgentKind, AppToolCall, Attachment, DetectedAgent, Event, Image, ModelOption, PermissionMode, PlanStep,
+    PromptAnswer, Session, StartOptions,
 };
 use ar_data::Entity as _;
 use ar_repo::worktree::{Kept, Landed, Removal};
@@ -46,8 +46,8 @@ use ar_store::threads::{
     TitleSource, title_from, worktree_name,
 };
 use ar_tasks::sync::ThreadEvent;
-use ar_tools::mcp;
 use ar_tools::tasks::ToolRole;
+use ar_tools::{ipc, mcp};
 
 use crate::usage::UsageBook;
 
@@ -106,6 +106,8 @@ pub struct SharedContext {
     pub agents: Vec<DetectedAgent>,
     pub catalog: Entity<Catalog>,
     pub app_socket: Option<PathBuf>,
+    /// Where the app takes the same requests from within itself.
+    pub app_requests: Option<async_channel::Sender<ipc::Incoming>>,
     pub store: ThreadStore,
     pub policies: PolicyStore,
     pub reviews: Entity<Reviews>,
@@ -176,6 +178,11 @@ pub struct ThreadRunner {
     /// The reviews agents asked for, the thread's among them.
     pub reviews: Entity<Reviews>,
     app_socket: Option<PathBuf>,
+    app_requests: Option<async_channel::Sender<ipc::Incoming>>,
+    /// The tools of the thread's session: a bot's, its worker's or an agent's.
+    tool_role: ToolRole,
+    /// The calls of the app's tools the session waits on, by their ids.
+    app_calls: HashSet<String>,
     store: ThreadStore,
     policies: PolicyStore,
     /// The rules the repo's sessions answer permission requests with.
@@ -494,7 +501,7 @@ impl ThreadRunner {
         policy: ToolPolicy,
         cx: &mut Context<Self>,
     ) -> Self {
-        let SharedContext { agents, catalog, app_socket, store, policies, reviews } = app;
+        let SharedContext { agents, catalog, app_socket, app_requests, store, policies, reviews } = app;
         let meta = thread.meta;
         // A thread keeps its own agent; a new one starts with the first enabled.
         let kind = meta.as_ref().map(|meta| meta.agent);
@@ -574,6 +581,9 @@ impl ThreadRunner {
             catalog,
             reviews,
             app_socket,
+            app_requests,
+            tool_role: ToolRole::Agent,
+            app_calls: HashSet::new(),
             store,
             policies,
             policy,
@@ -2607,6 +2617,14 @@ impl ThreadRunner {
         {
             tracing::error!("Could not make the chat's folder {}: {err}", folder.display());
         }
+        // The app's own agent works where the app says, and nowhere else.
+        let own = agent.kind == AgentKind::Hub;
+        if own && let Err(error) = self.ready_own_folder(message, cx) {
+            let changed = self.push_error(error.clone());
+            self.changed(changed, cx);
+            cx.emit(ThreadEvent::Failed { error });
+            return false;
+        }
         let launch_in = self.session_folder.as_deref().filter(|folder| folder.is_dir()).unwrap_or(&self.cwd);
         // A bot's sessions get the bot's tools, and start knowing who it is; an agent working
         // for a bot gets none to ask for a review: it completes, and the bot opens the review.
@@ -2617,11 +2635,14 @@ impl ThreadRunner {
         } else {
             ToolRole::Agent
         };
+        self.tool_role = role;
+        self.app_calls.clear();
         // Its last handoff is the session's first message, or else part of what it starts knowing.
         let handed_over = self.transcript.began_with_handoff();
         let bot_prompt = self.bot.as_ref().and_then(|bot| bot.prompt(handed_over));
         // The app's tools for the agent: the workspace, its changes, and showing files.
-        let tools = std::env::current_exe().ok().map(|program| {
+        // The app runs its own agent's itself, without a server.
+        let tools = std::env::current_exe().ok().filter(|_| !own).map(|program| {
             let folder = restored.clone().unwrap_or_else(|| self.folder.read(cx).path().to_path_buf());
             mcp::server_command(&program, &folder, &self.id, role, self.app_socket.as_deref())
         });
@@ -2635,6 +2656,7 @@ impl ThreadRunner {
             effort: self.effort_choice.clone(),
             permission_mode: Some(permission_mode()),
             mcp_servers: tools.into_iter().collect(),
+            app_tools: if own { mcp::catalog(role) } else { Vec::new() },
             allowed_tools: mcp::tool_names(role)
                 .iter()
                 .map(|tool| format!("mcp__{}__{tool}", mcp::SERVER_NAME))
@@ -2646,14 +2668,17 @@ impl ThreadRunner {
                 let info = (!ar_store::settings::is_no_repo(&self.cwd)
                     && (folder.info.root.is_none() || folder.path() != path))
                     .then(|| ar_repo::files::WorkspaceInfo::of(path));
-                let context = mcp::session_prompt(info.as_ref().unwrap_or(&folder.info), &scratch, role);
+                let mut context = mcp::session_prompt(info.as_ref().unwrap_or(&folder.info), &scratch, role);
+                if own {
+                    let _ = write!(context, "\n\n{}", mcp::SEARCH_GUIDANCE);
+                }
                 bot_prompt.map_or(context.clone(), |bot| format!("{context}\n\n{bot}"))
             }),
             // A bot keeps its memory in its home, without asking each time.
             // The bot's own session, and no other (never a worker's or a chat's), gets the bot's key
             // and the shim on its PATH, to call the app from its shell (`agent-hub call`).
             env: crate::bot_keys::session_env(self.bot.as_ref().map(|bot| bot.id.as_str()), self.app_socket.as_deref()),
-            data_dir: (agent.kind == AgentKind::Hub).then(|| ar_store::settings::data_dir().join("pi")),
+            data_dir: own.then(|| ar_store::settings::data_dir().join("pi")),
             extra_dirs: std::iter::once(scratch).chain(self.bot.as_ref().map(|bot| bot.store.home(&bot.id))).collect(),
             worktree: (self.in_worktree && self.transcript.session_id.is_none())
                 .then(|| worktree_name(&self.id, message)),
@@ -2665,7 +2690,9 @@ impl ThreadRunner {
         };
         // Every MCP server of the user's that's on, as they are now, behind the app's
         // gateway: a change reaches a thread at its next session.
-        crate::mcp::for_thread(&mut options, &crate::data::hub(cx));
+        if !own {
+            crate::mcp::for_thread(&mut options, &crate::data::hub(cx));
+        }
         let Some(adapter) = agents::adapter(agent.kind) else {
             let changed = self.push_error(format!("Agent Hub can't run {} yet", agent.kind.name()));
             self.changed(changed, cx);
@@ -2707,6 +2734,62 @@ impl ThreadRunner {
                 false
             }
         }
+    }
+
+    /// Has the folder the app's own agent works in ready before its session
+    /// starts: a new thread's worktree made, and recorded with the thread at
+    /// once. An error rather than the main checkout when there's none.
+    fn ready_own_folder(&mut self, message: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.in_worktree && self.transcript.session_id.is_none() {
+            let folder = ar_repo::worktree::create(&self.cwd, &worktree_name(&self.id, message))
+                .map_err(|err| format!("Couldn't make a worktree for the thread: {err:#}"))?;
+            tracing::info!(thread = %self.id, folder = %folder.display(), "Made the thread's worktree");
+            self.in_worktree = false;
+            self.follow_folder(&folder, cx);
+            self.session_folder = Some(folder);
+            cx.emit(SaveThread);
+        }
+        match &self.session_folder {
+            Some(folder) if !folder.is_dir() => {
+                Err(format!("The folder this thread works in is gone: {}", folder.display()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Runs a tool of the app's for its own agent as the tool server would, on
+    /// a thread of its own: it asks the app, whose answers come from this one.
+    fn run_app_tool(&mut self, call: AppToolCall, cx: &mut Context<Self>) {
+        let host =
+            mcp::AppHost { app: self.app_requests.clone().map(ipc::App::Itself), thread: self.id.clone(), key: None };
+        let folder = self.folder.read(cx).path().to_path_buf();
+        let role = self.tool_role;
+        let AppToolCall { id, name, input } = call;
+        self.app_calls.insert(id.clone());
+        let (done, answered) = async_channel::bounded(1);
+        let spawned = std::thread::Builder::new().name("app-tool".into()).spawn(move || {
+            let tool = mcp::tool_of(&name).unwrap_or(&name);
+            let _ = done.send_blocking(mcp::call(host, folder, role, tool, &input));
+        });
+        if let Err(err) = spawned {
+            tracing::error!("Could not start a thread for a tool call: {err}");
+        }
+        cx.spawn(async move |this, cx| {
+            let (text, is_error) = answered.recv().await.map_or_else(
+                |_| ("Agent Hub couldn't run the tool".to_owned(), true),
+                |done| (done.text, done.is_error),
+            );
+            let _ = this.update(cx, |this, _| {
+                // A stop, or the session's end, may have come first.
+                if this.app_calls.remove(&id)
+                    && let Some(session) = &this.session
+                    && let Err(err) = session.answer_app_tool(&id, &text, is_error)
+                {
+                    tracing::warn!(thread = %this.id, "Could not answer the agent's tool call: {err:#}");
+                }
+            });
+        })
+        .detach();
     }
 
     fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
@@ -2761,6 +2844,15 @@ impl ThreadRunner {
             cx.emit(SaveThread);
             return;
         }
+        // Its card is the tool call's own; the app runs the tool and answers.
+        let event = match event {
+            Event::AppToolCall(call) => return self.run_app_tool(call, cx),
+            Event::AppToolCancelled { id } => {
+                self.app_calls.remove(&id);
+                return;
+            }
+            event => event,
+        };
         if matches!(event, Event::TurnFinished { .. }) {
             self.refresh_usage(cx);
         }
@@ -3154,6 +3246,7 @@ impl ThreadRunner {
         self.rollover_check = None;
         self.events_task = None;
         self.listening += 1;
+        self.app_calls.clear();
     }
 
     /// Saves the thread after [`STREAM_SAVE`], unless a save is already on its way.
@@ -4097,8 +4190,8 @@ fn held_note(decided: &[ar_agents::transcript::Asked]) -> String {
 }
 
 /// Opens what the user decided on questions that waited through a restart.
-const HELD_NOTE: &str = "\n\nWhile Agent Hub was closed, you asked the user these questions with AskUserQuestion, \
-     and they have been decided (the answer to each as picked and typed, or null when skipped). Don't ask them again:";
+const HELD_NOTE: &str = "\n\nWhile Agent Hub was closed, you asked the user these questions, and they have \
+     been decided (the answer to each as picked and typed, or null when skipped). Don't ask them again:";
 
 /// A message the app sends for the user to keep the agent going: the
 /// conversation shows it as a quiet line rather than a message.
@@ -4608,6 +4701,7 @@ mod handoff_tests {
                     agents: vec![DetectedAgent { kind: AgentKind::Claude, path: claude, version: None }],
                     catalog: cx.new(|_| Catalog::default()),
                     app_socket: None,
+                    app_requests: None,
                     store: ThreadStore::new(dir.path().join("threads")),
                     policies: PolicyStore::new(hub),
                     reviews: cx.new(Reviews::new),
@@ -5040,6 +5134,7 @@ mod handoff_tests {
                         agents: source.agents.clone(),
                         catalog: source.catalog.clone(),
                         app_socket: None,
+                        app_requests: None,
                         store: source.store.clone(),
                         policies: source.policies.clone(),
                         reviews: source.reviews.clone(),
@@ -5327,6 +5422,7 @@ mod continue_tests {
                     agents,
                     catalog: catalog.clone(),
                     app_socket: None,
+                    app_requests: None,
                     store: ThreadStore::new(dir.path().join("threads")),
                     policies: PolicyStore::new(hub),
                     reviews: cx.new(Reviews::new),
@@ -5448,6 +5544,181 @@ mod continue_tests {
         assert_eq!(bench.session_id().as_deref(), Some("hub-session"), "the conversation keeps its id");
     }
 
+    fn git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// The last start of Agent Hub's own agent in `folder`, as it was told.
+    fn started_in(folder: &Path) -> serde_json::Value {
+        let log = std::fs::read_to_string(folder.join("hub-prompts.jsonl")).unwrap();
+        serde_json::from_str(log.lines().last().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_apps_own_agent_works_in_a_worktree_the_app_makes() {
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        git(&bench.folder, &["init", "-q", "-b", "main"]);
+        git(&bench.folder, &["commit", "-q", "--allow-empty", "-m", "a"]);
+        let moved = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = moved.clone();
+        bench.cx.update(|cx| {
+            cx.subscribe(&bench.runner, move |_, MoveWorkspace(folder): &MoveWorkspace, _| {
+                heard.borrow_mut().push(folder.clone());
+            })
+            .detach();
+        });
+        bench.runner.update(&mut bench.cx, |runner, _| runner.in_worktree = true);
+        bench.send("Fix the login");
+        bench.wait("the reply", |runner| answered(runner, "OK: Fix the login"));
+        let tree = bench.meta().session_folder.expect("its worktree is kept with the thread");
+        let name = tree.file_name().unwrap().to_str().unwrap().to_owned();
+        assert!(tree.ends_with(Path::new(".agent-hub/worktrees").join(&name)) && name.starts_with("fix-the-login-"));
+        assert_eq!(*moved.borrow(), [Some(tree.clone())], "the thread's workspace follows");
+        // It starts there, knowing where it is, and nothing ran in the main checkout.
+        let started = started_in(&tree);
+        assert_eq!(Path::new(started["cwd"].as_str().unwrap()).canonicalize().unwrap(), tree.canonicalize().unwrap());
+        let system = started["system"].as_str().unwrap();
+        assert!(
+            system.contains("a git worktree of") && system.contains(&format!("on the branch hub-{name}")),
+            "{system}"
+        );
+        assert!(!bench.folder.join("hub-prompts.jsonl").exists());
+        // The next turn is in the same one.
+        bench.send("two");
+        bench.wait("the next reply", |runner| answered(runner, "OK: two"));
+        assert_eq!(started_in(&tree)["text"], "two");
+        assert_eq!(std::fs::read_dir(tree.parent().unwrap()).unwrap().count(), 1);
+        // Gone, the thread says so rather than going on in the main checkout.
+        std::fs::remove_dir_all(&tree).unwrap();
+        bench.runner.update(&mut bench.cx, |runner, cx| runner.send_user("three".into(), Vec::new(), Vec::new(), cx));
+        bench.wait("the error", |runner| {
+            matches!(runner.transcript.items.last(), Some(Item::Error { text, .. }) if text.contains("is gone"))
+        });
+        assert!(!bench.folder.join("hub-prompts.jsonl").exists());
+    }
+
+    #[test]
+    fn a_worktree_that_cant_be_made_stops_the_thread() {
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        bench.runner.update(&mut bench.cx, |runner, cx| {
+            runner.in_worktree = true;
+            runner.send_user("Fix it".into(), Vec::new(), Vec::new(), cx)
+        });
+        bench.wait("the error", |runner| {
+            let said = "Couldn't make a worktree for the thread";
+            matches!(runner.transcript.items.last(), Some(Item::Error { text, .. }) if text.contains(said))
+        });
+        assert!(bench.read(|runner| !runner.has_session() && runner.in_worktree), "it's tried again next time");
+        assert!(!bench.folder.join("hub-prompts.jsonl").exists(), "nothing ran in the repo");
+    }
+
+    /// Answers the app's requests as the workspace does: with the thread's folder, and tools
+    /// starting with `task_`; it says which it was asked for.
+    fn app_answers(bench: &mut Bench) -> std::sync::mpsc::Receiver<ipc::Request> {
+        let (sender, requests) = async_channel::unbounded::<ipc::Incoming>();
+        bench.runner.update(&mut bench.cx, |runner, _| runner.app_requests = Some(sender));
+        let (asked, hear) = std::sync::mpsc::channel();
+        let folder = bench.folder.clone();
+        std::thread::spawn(move || {
+            while let Ok((envelope, answer)) = requests.recv_blocking() {
+                let response = match &envelope.request {
+                    ipc::Request::Workspace { .. } => ipc::Response::Workspace { folder: folder.clone() },
+                    ipc::Request::Task { tool, .. } if tool == "task_get" => {
+                        ipc::Response::Text { text: "Fix it".into() }
+                    }
+                    _ => ipc::Response::Error { message: "Not yours".into() },
+                };
+                if !matches!(envelope.request, ipc::Request::Workspace { .. }) {
+                    let _ = asked.send(envelope.request);
+                }
+                let _ = answer.send_blocking(response);
+            }
+        });
+        hear
+    }
+
+    #[test]
+    fn the_app_runs_its_tools_for_its_own_agent() {
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        let asked = app_answers(&mut bench);
+        bench.send(r#"call mcp__agent-hub__task_get {"id": "AH-1"}"#);
+        bench.wait("the tool's answer", |runner| answered(runner, "Heard: Fix it"));
+        let thread = bench.read(|runner| runner.id().to_owned());
+        let arguments = serde_json::json!({"id": "AH-1"});
+        assert_eq!(asked.recv().unwrap(), ipc::Request::Task { thread, tool: "task_get".into(), arguments });
+        let started = started_in(&bench.folder);
+        assert!(started["system"].as_str().unwrap().ends_with(mcp::SEARCH_GUIDANCE));
+        let tools = started["tools"].as_array().unwrap();
+        assert!(tools.contains(&"mcp__agent-hub__request_review".into()) && tools.contains(&"ask_user".into()));
+        // What the app refuses, the agent hears.
+        bench.send("call mcp__agent-hub__task_delete {}");
+        bench.wait("the refusal", |runner| answered(runner, "Refused: Not yours"));
+        // One its role doesn't have is refused without asking the app.
+        bench.send("call mcp__agent-hub__automation_create {}");
+        bench.wait("the refusal", |runner| answered(runner, "Refused: Agent Hub has no tool"));
+        assert_eq!(asked.try_iter().count(), 1);
+        assert!(bench.read(|runner| runner.app_calls.is_empty()));
+    }
+
+    #[test]
+    fn an_agent_of_a_bots_ticket_isnt_given_the_tool_that_asks_for_a_review() {
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        bench
+            .runner
+            .update(&mut bench.cx, |runner, cx| runner.set_task_party(Some(Participant::Bot("hubie".into())), cx));
+        // The ticket's message: the operator can't write in a bot's thread.
+        bench.runner.update(&mut bench.cx, |runner, cx| runner.deliver("one".into(), Origin::Task, cx));
+        bench.wait("the reply", |runner| answered(runner, "OK: one"));
+        let tools = started_in(&bench.folder)["tools"].clone();
+        assert!(!tools.as_array().unwrap().contains(&"mcp__agent-hub__request_review".into()));
+    }
+
+    #[test]
+    fn a_stop_while_the_app_runs_a_tool_ends_the_turn() {
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        // An app that takes the request and doesn't answer.
+        let (sender, requests) = async_channel::unbounded::<ipc::Incoming>();
+        bench.runner.update(&mut bench.cx, |runner, _| runner.app_requests = Some(sender));
+        bench.send("call mcp__agent-hub__task_get {}");
+        bench.wait("the call", |runner| runner.app_calls.len() == 1);
+        bench.runner.update(&mut bench.cx, ThreadRunner::stop);
+        bench.wait("the end", |runner| !runner.transcript.busy && !runner.has_session());
+        assert!(bench.read(|runner| runner.app_calls.is_empty()));
+        drop(requests);
+        bench.send("after it");
+        bench.wait("the next reply", |runner| answered(runner, "OK: after it"));
+    }
+
+    #[test]
+    fn the_questions_of_the_apps_own_agent_wait_on_their_card() {
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        let ask = r#"call ask_user {"questions": [{"question": "Which color?", "options": [{"label": "Red"}, {"label": "Blue"}]}]}"#;
+        let waiting = |runner: &ThreadRunner| {
+            let asks = |item: &Item| matches!(item, Item::Tool(tool) if matches!(tool.status, ToolStatus::Asking(_)));
+            runner.transcript.items.iter().rposition(asks)
+        };
+        bench.send(ask);
+        bench.wait("the question", |runner| waiting(runner).is_some());
+        let at = bench.read(|runner| waiting(runner).unwrap());
+        let answer = PromptAnswer::Answers(vec![ar_agents::Answer::picked(["Blue"])]);
+        bench.runner.update(&mut bench.cx, |runner, cx| runner.answer_prompt(at, &answer, cx));
+        bench.wait("what it heard", |runner| answered(runner, "Heard: The user answered:\n- Which color? Blue"));
+        bench.send(ask);
+        bench.wait("the question again", |runner| waiting(runner).is_some());
+        let at = bench.read(|runner| waiting(runner).unwrap());
+        bench.runner.update(&mut bench.cx, |runner, cx| runner.answer(at, false, cx));
+        bench.wait("what it heard", |runner| answered(runner, "Refused: The user skipped the questions"));
+    }
+
     /// What Agent Hub's own agent was given with its last prompt: the messages of its stored
     /// conversation, and the prompt.
     fn given(bench: &Bench) -> (Vec<String>, String) {
@@ -5471,6 +5742,7 @@ mod continue_tests {
                     agents: old.agents.clone(),
                     catalog: old.catalog.clone(),
                     app_socket: None,
+                    app_requests: None,
                     store: old.store.clone(),
                     policies: old.policies.clone(),
                     reviews: old.reviews.clone(),
@@ -5743,6 +6015,7 @@ mod continue_tests {
                 agents: Vec::new(),
                 catalog: cx.new(|_| Catalog::default()),
                 app_socket: None,
+                app_requests: None,
                 store: ThreadStore::new(dir.path().join("threads")),
                 policies: PolicyStore::new(hub),
                 reviews: cx.new(Reviews::new),

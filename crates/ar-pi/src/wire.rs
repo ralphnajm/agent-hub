@@ -41,6 +41,8 @@ pub enum FromHelper {
     ToolCall {
         id: String,
         name: String,
+        #[serde(default)]
+        args: Value,
     },
     /// The answer to a `tool_call` isn't needed any more.
     ToolCancel {
@@ -101,6 +103,25 @@ pub struct EntryMessage {
 pub struct Kind {
     #[serde(rename = "type")]
     pub kind: String,
+}
+
+/// A question of the agent's `ask_user` tool.
+#[derive(Debug, Deserialize)]
+pub struct Asked {
+    pub question: String,
+    #[serde(default)]
+    pub header: String,
+    #[serde(default)]
+    pub options: Vec<AskedOption>,
+    #[serde(default)]
+    pub multiple: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AskedOption {
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
 }
 
 /// A model a turn can run on, as `--models` lists it too.

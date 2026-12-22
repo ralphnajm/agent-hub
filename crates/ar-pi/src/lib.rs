@@ -5,9 +5,12 @@
 //! Its conversation is the app's to keep: each entry it adds is passed on, and
 //! all of them come back with the next turn. It writes no session file and never reads the user's own pi files.
 //!
-//! It always has full access: it asks about nothing.
+//! The app runs the tools it's given besides its own (Agent Hub's), over the
+//! same pipe. It always has full access: it asks for no permission, only the
+//! user's answers to its questions ([`ASK`]).
 
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -18,9 +21,9 @@ pub mod wire;
 
 use ar_agents::delivery::Steering;
 use ar_agents::{
-    Adapter, AgentKind, Attachment, Compaction, ContextEntry, ContextUsage, Decoded, DetectedAgent, Event, FileEdit,
-    ModelOption, PermissionMode, PermissionRequest, Protocol, Readiness, Session, StartOptions, ToolCall, ToolKind,
-    WorkUsage,
+    Adapter, AgentKind, AppToolCall, Attachment, Choice, Compaction, ContextEntry, ContextUsage, Decoded,
+    DetectedAgent, Event, FileEdit, ModelOption, PermissionMode, PermissionRequest, Prompt, PromptAnswer, Protocol,
+    Question, Readiness, Session, StartOptions, ToolCall, ToolKind, WorkUsage,
 };
 use wire::FromHelper;
 
@@ -35,6 +38,75 @@ const WITHOUT_ENV: &[&str] =
 /// stored in the one before need a data migration (`src/migrations/`), tested
 /// with the recorded ones, or their threads start over from the chat.
 pub const ENTRY_FORMAT: u32 = 3;
+
+/// The tool it asks the user questions with, which the app shows as a card.
+const ASK: &str = "ask_user";
+
+/// [`ASK`], as the helper declares it to the model.
+fn ask_tool() -> Value {
+    json!({
+        "name": ASK,
+        "description": "Asks the user one or more questions, each with options to pick from, and waits for the \
+            answers. The user can always answer in their own words too, so don't add an option for that. Use it for a \
+            decision that's theirs and that you can't settle from the request, the code or sensible defaults, and \
+            to have an approach approved before you build it when they asked for that.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "questions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 4,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "question": {"type": "string", "description": "The whole question; it stands on its own."},
+                            "header": {"type": "string", "description": "A word or two naming it, such as Library."},
+                            "options": {
+                                "type": "array",
+                                "minItems": 2,
+                                "maxItems": 4,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "label": {"type": "string", "description": "A few words."},
+                                        "description": {"type": "string", "description": "What picking it means."},
+                                    },
+                                    "required": ["label"],
+                                },
+                            },
+                            "multiple": {"type": "boolean", "description": "Whether several can be picked."},
+                        },
+                        "required": ["question", "options"],
+                    },
+                },
+            },
+            "required": ["questions"],
+        },
+    })
+}
+
+/// The questions of a call of [`ASK`].
+fn questions(args: &Value) -> Option<Vec<Question>> {
+    let questions: Vec<wire::Asked> = serde_json::from_value(args["questions"].clone()).ok()?;
+    let read = |asked: wire::Asked| Question {
+        question: asked.question,
+        header: asked.header,
+        multiple: asked.multiple,
+        options: asked
+            .options
+            .into_iter()
+            .map(|option| Choice { label: option.label, description: option.description })
+            .collect(),
+    };
+    (!questions.is_empty()).then(|| questions.into_iter().map(read).collect())
+}
+
+/// The line that answers the call `id`.
+fn tool_result(id: &str, text: &str, is_error: bool) -> String {
+    json!({"type": "tool_result", "id": id, "content": [{"type": "text", "text": text}], "isError": is_error})
+        .to_string()
+}
 
 /// Who the agent is, ahead of what the app tells every session.
 fn system_prompt(context: Option<&str>) -> String {
@@ -54,6 +126,11 @@ pub struct PiAdapter;
 impl Adapter for PiAdapter {
     fn kind(&self) -> AgentKind {
         AgentKind::Hub
+    }
+
+    /// The app makes them for it (`ar_repo::worktree::create`).
+    fn worktrees(&self) -> bool {
+        true
     }
 
     fn protocol(&self) -> Box<dyn Protocol> {
@@ -209,13 +286,22 @@ impl Protocol for Pi {
     }
 
     fn handshake(&mut self) -> Vec<String> {
+        let tools: Vec<Value> = std::iter::once(ask_tool())
+            .chain(self.options.app_tools.iter().map(|tool| {
+                json!({
+                    "name": tool.name,
+                    "description": tool.description,
+                    "inputSchema": tool.input_schema,
+                    "searched": tool.searched,
+                })
+            }))
+            .collect();
         let mut open = json!({
             "type": "open",
             "cwd": self.folder.display().to_string(),
             "agentDir": self.options.data_dir.clone().unwrap_or_else(std::env::temp_dir).display().to_string(),
             "systemPrompt": system_prompt(self.options.system_prompt.as_deref()),
-            // The app's tools aren't given to it yet.
-            "tools": [],
+            "tools": tools,
         });
         let named =
             [("sessionId", &self.options.resume), ("model", &self.options.model), ("effort", &self.options.effort)];
@@ -232,9 +318,26 @@ impl Protocol for Pi {
         vec![json!({"type": "prompt", "text": text, "images": images}).to_string()]
     }
 
-    /// It asks about nothing.
-    fn answer(&mut self, _request: &PermissionRequest, _allow: bool) -> Vec<String> {
-        Vec::new()
+    /// It asks for no permission: what's declined is its questions, or allowed
+    /// without an answer to them.
+    fn answer(&mut self, request: &PermissionRequest, _allow: bool) -> Vec<String> {
+        self.answer_app_tool(&request.id, "The user skipped the questions without answering.", true)
+    }
+
+    fn answer_prompt(&mut self, request: &PermissionRequest, answer: &PromptAnswer) -> Vec<String> {
+        let PromptAnswer::Answers(answers) = answer;
+        let Some(Prompt::Questions { questions }) = &request.prompt else { return self.answer(request, false) };
+        let mut text = String::from("The user answered:");
+        for (at, question) in questions.iter().enumerate() {
+            let answer = answers.get(at).filter(|answer| !answer.is_empty());
+            let answer = answer.map_or_else(|| "(no answer)".to_owned(), ar_agents::Answer::text);
+            let _ = write!(text, "\n- {} {answer}", question.question);
+        }
+        self.answer_app_tool(&request.id, &text, false)
+    }
+
+    fn answer_app_tool(&mut self, id: &str, text: &str, is_error: bool) -> Vec<String> {
+        if self.settled { Vec::new() } else { vec![tool_result(id, text, is_error)] }
     }
 
     // The model and effort are picked with each turn's session.
@@ -302,19 +405,30 @@ impl Protocol for Pi {
             FromHelper::Thinking { delta } => events.push(Event::ThinkingDelta(delta)),
             FromHelper::ToolStart { id, name, args } => events.push(Event::ToolCall(tool_call(id, name, &args))),
             FromHelper::ToolEnd { id, output, is_error } => events.push(Event::ToolResult { id, output, is_error }),
-            FromHelper::ToolCall { id, name } => {
-                // It was given none of the app's tools, so this is one the app doesn't have.
-                let text = format!("Agent Hub has no tool {name}");
-                decoded.replies.push(
-                    json!({
-                        "type": "tool_result",
-                        "id": id,
-                        "content": [{"type": "text", "text": text}],
-                        "isError": true,
-                    })
-                    .to_string(),
-                );
+            FromHelper::ToolCall { id, name, args } if name == ASK => match questions(&args) {
+                Some(questions) => {
+                    let call = tool_call(id.clone(), name, &args);
+                    events.push(Event::PermissionRequest(PermissionRequest {
+                        tool_call_id: Some(id.clone()),
+                        id,
+                        tool: call.name,
+                        kind: call.kind,
+                        summary: call.summary,
+                        input: call.input,
+                        always: None,
+                        prompt: Some(Prompt::Questions { questions }),
+                    }));
+                }
+                None => decoded.replies.push(tool_result(&id, "There's no question to ask in that", true)),
+            },
+            FromHelper::ToolCall { id, name, args } => {
+                if self.options.app_tools.iter().any(|tool| tool.name == name) {
+                    events.push(Event::AppToolCall(AppToolCall { id, name, input: args }));
+                } else {
+                    decoded.replies.push(tool_result(&id, &format!("Agent Hub has no tool {name}"), true));
+                }
             }
+            FromHelper::ToolCancel { id } => events.push(Event::AppToolCancelled { id }),
             FromHelper::Steered { id, taken } => events.push(Event::Steered { id, taken }),
             FromHelper::Usage { tokens, cost_usd, context } => {
                 events.push(Event::WorkUsage(WorkUsage { tokens: Some(tokens), cost_usd_nanos: nanos(cost_usd) }));
@@ -332,7 +446,7 @@ impl Protocol for Pi {
             FromHelper::TokenNeeded { provider } => {
                 tracing::warn!(provider, "The helper asked for a sign-in the app doesn't have");
             }
-            FromHelper::ToolCancel { .. } | FromHelper::Unknown => {}
+            FromHelper::Unknown => {}
         }
         decoded
     }
@@ -347,6 +461,12 @@ fn nanos(cost_usd: f64) -> Option<u64> {
 /// A call of one of the agent's tools, as the thread shows it.
 fn tool_call(id: String, name: String, args: &Value) -> ToolCall {
     let arg = |key: &str| args[key].as_str().unwrap_or_default();
+    // The app's tools are named, and shown, as an MCP server's.
+    if let Some((server, tool)) = name.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
+        let (label, server) = (tool.to_owned(), Some(server.to_owned()));
+        let kind = ToolKind::Other;
+        return ToolCall { id, label, server, kind, summary: String::new(), input: args.to_string(), name };
+    }
     let (label, kind, summary) = match name.as_str() {
         "read" => ("Read", ToolKind::Read, arg("path")),
         "ls" => ("List", ToolKind::Read, arg("path")),
@@ -355,6 +475,8 @@ fn tool_call(id: String, name: String, args: &Value) -> ToolCall {
         "grep" => ("Grep", ToolKind::Search, arg("pattern")),
         "find" => ("Find", ToolKind::Search, arg("pattern")),
         "bash" => ("Bash", ToolKind::Run, arg("command")),
+        "tool_search" => ("Find tools", ToolKind::Search, arg("query")),
+        ASK => ("Ask", ToolKind::Other, args["questions"][0]["question"].as_str().unwrap_or_default()),
         _ => (name.as_str(), ToolKind::Other, ""),
     };
     let summary = summary.lines().next().unwrap_or_default().trim().to_owned();
@@ -364,7 +486,7 @@ fn tool_call(id: String, name: String, args: &Value) -> ToolCall {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ar_agents::Image;
+    use ar_agents::{AppTool, Image};
 
     fn sent(lines: &[String]) -> Value {
         assert_eq!(lines.len(), 1);
@@ -420,11 +542,72 @@ mod tests {
         assert_eq!(pi.decode(r#"{"type":"something_new","x":1}"#), Decoded::default());
         assert_eq!(pi.decode("not json"), Decoded::default());
         let decoded = pi.decode(r#"{"type":"tool_call","id":"t1","name":"set_plan","args":{}}"#);
+        assert_eq!(decoded.events, []);
         let reply = sent(&decoded.replies);
         assert_eq!(
             (&reply["type"], &reply["id"], &reply["isError"]),
             (&json!("tool_result"), &json!("t1"), &json!(true))
         );
+    }
+
+    #[test]
+    fn the_app_runs_its_tools_and_the_answer_goes_back() {
+        let name = "mcp__agent-hub__task_get";
+        let schema = json!({"type": "object", "properties": {"id": {"type": "string"}}});
+        let tool =
+            AppTool { name: name.into(), description: "Reads.".into(), input_schema: schema.clone(), searched: true };
+        let mut pi = Pi::new(StartOptions { app_tools: vec![tool], ..StartOptions::default() }, "/w".into());
+        let open = sent(&pi.handshake());
+        assert_eq!(open["tools"][0]["name"], ASK);
+        let declared = json!({"name": name, "description": "Reads.", "inputSchema": schema, "searched": true});
+        assert_eq!(open["tools"][1], declared);
+        // It's shown as a server's tool, and run by the app.
+        let shown = pi.decode(&format!(r#"{{"type":"tool_start","id":"t1","name":"{name}","args":{{"id":"AH-1"}}}}"#));
+        assert!(matches!(&shown.events[..], [Event::ToolCall(call)]
+            if call.label == "task_get" && call.server.as_deref() == Some("agent-hub") && call.name == name));
+        let decoded = pi.decode(&format!(r#"{{"type":"tool_call","id":"t1","name":"{name}","args":{{"id":"AH-1"}}}}"#));
+        let call = AppToolCall { id: "t1".into(), name: name.into(), input: json!({"id": "AH-1"}) };
+        assert_eq!((decoded.events, decoded.replies), (vec![Event::AppToolCall(call)], Vec::new()));
+        let content = json!([{"type": "text", "text": "Fix it"}]);
+        assert_eq!(
+            sent(&pi.answer_app_tool("t1", "Fix it", false)),
+            json!({"type": "tool_result", "id": "t1", "content": content, "isError": false})
+        );
+        let cancelled = pi.decode(r#"{"type":"tool_cancel","id":"t2"}"#);
+        assert_eq!(cancelled.events, [Event::AppToolCancelled { id: "t2".into() }]);
+        // An answer that comes after the turn goes nowhere.
+        pi.decode(r#"{"type":"settled"}"#);
+        assert_eq!(pi.answer_app_tool("t2", "late", false), Vec::<String>::new());
+    }
+
+    #[test]
+    fn its_questions_wait_for_the_users_answers() {
+        let mut pi = Pi::default();
+        let args = json!({"questions": [
+            {"question": "Which color?", "header": "Color", "options": [{"label": "Red", "description": "Warm"}, {"label": "Blue"}]},
+            {"question": "Which platforms?", "options": [{"label": "Linux"}, {"label": "macOS"}], "multiple": true},
+            {"question": "Which port?", "options": [{"label": "1"}, {"label": "2"}]},
+        ]});
+        let call = json!({"type": "tool_call", "id": "q1", "name": ASK, "args": args}).to_string();
+        let mut events = pi.decode(&call).events;
+        let Some(Event::PermissionRequest(request)) = events.pop() else { panic!("nothing is asked") };
+        assert_eq!((request.tool_call_id.as_deref(), request.summary.as_str()), (Some("q1"), "Which color?"));
+        let Some(Prompt::Questions { questions }) = &request.prompt else { panic!("{request:?}") };
+        assert_eq!((questions.len(), questions[0].header.as_str(), questions[1].multiple), (3, "Color", true));
+        assert_eq!(questions[0].options[0], Choice { label: "Red".into(), description: "Warm".into() });
+        let both = ar_agents::Answer { picked: vec!["Linux".into()], typed: "BSD".into() };
+        let answers = vec![ar_agents::Answer::picked(["Red"]), both, ar_agents::Answer::default()];
+        let answer = sent(&pi.answer_prompt(&request, &PromptAnswer::Answers(answers)));
+        assert_eq!(
+            answer["content"][0]["text"],
+            "The user answered:\n- Which color? Red\n- Which platforms? Linux, BSD\n- Which port? (no answer)"
+        );
+        assert_eq!((&answer["id"], &answer["isError"]), (&json!("q1"), &json!(false)));
+        let skipped = sent(&pi.answer(&request, false));
+        assert_eq!((&skipped["id"], &skipped["isError"]), (&json!("q1"), &json!(true)));
+        // What isn't a question is answered at once.
+        let decoded = pi.decode(&json!({"type": "tool_call", "id": "q2", "name": ASK, "args": {}}).to_string());
+        assert!(decoded.events.is_empty() && decoded.replies.len() == 1);
     }
 
     #[test]

@@ -1,0 +1,78 @@
+# Agent Hub's own agent, by its real helper on its fake model (no network), in a worktree the app makes for it: it calls
+# the app's own tools, finds one it wasn't told of, asks the user a question on its card, and knows the repo's
+# instructions with what they import. Done, its worktree is removed; written to again, it's made again.
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+# setup: printf '@docs/rules.md\n' > "$REPO/AGENTS.md" && mkdir -p "$REPO/docs" && printf 'Greet in French.\n' > "$REPO/docs/rules.md" && git -C "$REPO" add AGENTS.md docs && git -C "$REPO" commit -qm "Rules"
+# env: AGENT_HUB_PI_FAKE_MODEL=1
+# env: AGENT_HUB_PI_FAKE_LOG=$REPO/.git/requests.jsonl
+# env: AR_TEST_SETTINGS=agents
+text Search settings
+scroll 835 600 40
+settled
+click 1109 391
+within 20 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+click 25 66
+settled
+click 1085 484
+settled
+click 966 202
+text Message Hub
+key Escape
+click Choose workspace: demo · main
+text Search repos
+type demo
+key Down Return
+text Back to repos
+click demo · New worktree
+text Choose workspace: demo · New worktree
+click 835 444
+type call mcp__agent-hub__set_steps {"steps": [{"text": "Say bonjour", "status": "in_progress"}]}
+key Return
+item Done: The plan has 1 steps
+entity thread agent=hub state=idle
+sql SELECT json_extract(body, '$.plan[0].text') FROM entities WHERE kind = 'thread' => Say bonjour
+# It works in its worktree, which the main checkout doesn't show.
+sh test "$(git -C "$REPO/.agent-hub/worktrees/"* branch --show-current | cut -c1-4)" = hub-
+sql SELECT json_extract(body, '$.session_folder') LIKE '%/.agent-hub/worktrees/%' FROM entities WHERE kind = 'thread' => 1
+sh test -z "$(git -C "$REPO" status --porcelain -- .agent-hub)"
+sh grep -q "Greet in French." "$REPO/.git/requests.jsonl"
+shot steps
+# A tool it wasn't told of: found, then called.
+click 835 795
+type call tool_search {"query": "list projects"}
+key Return
+item mcp__agent-hub__project_list
+type call mcp__agent-hub__project_list
+key Return
+within 10 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.label') = 'project_list' AND json_extract(body, '$.status') = 'done' => 1
+entity thread state=idle
+shot searched
+# A question, on its card.
+type call ask_user {"questions": [{"question": "Which greeting?", "header": "Greeting", "options": [{"label": "Bonjour"}, {"label": "Salut"}]}]}
+key Return
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.status.asking.tool') = 'ask_user' => 1
+text Your own answer
+shot question
+key 2 Return
+item Which greeting? Salut
+entity thread state=idle
+sql SELECT json_extract(body, '$.asked.answers[0].picked[0]') FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.asked') IS NOT NULL => Salut
+shot answered
+# Done, its worktree goes; with a new message it's back, on its branch, and the conversation goes on there.
+sh ls "$REPO/.agent-hub/worktrees" > "$REPO/.git/tree"
+click Mark done
+entity thread state=done
+within 10 sql SELECT json_extract(body, '$.status') FROM entities WHERE kind = 'worktree_removal' => done
+sh test ! -d "$REPO/.agent-hub/worktrees/$(cat "$REPO/.git/tree")"
+shot removed
+click Reopen
+entity thread state=idle
+text Message Hub
+click 835 795
+type what did I say
+key Return
+item You said: call mcp__agent-hub__set_steps
+entity thread state=idle
+sh test "$(git -C "$REPO/.agent-hub/worktrees/$(cat "$REPO/.git/tree")" branch --show-current)" = "hub-$(cat "$REPO/.git/tree")"
+sql SELECT count(*) FROM entities WHERE kind = 'worktree_removal' => 0
+shot restored

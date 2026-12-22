@@ -19,6 +19,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+use crate::ipc::App;
 use crate::keys::{KEY_VARIABLE, Key, RUN_VARIABLE, SOCKET_VARIABLE};
 use crate::mcp::{self, AppHost, Host};
 use crate::tasks::ToolRole;
@@ -48,7 +49,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     run_with(
         args,
         &|name| std::env::var(name).ok(),
-        |socket, key| AppHost { socket, thread: String::new(), key },
+        |socket, key| AppHost { app: socket.map(App::Socket), thread: String::new(), key },
         out,
         err,
     )

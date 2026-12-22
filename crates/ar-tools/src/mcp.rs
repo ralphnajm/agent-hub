@@ -24,7 +24,7 @@ use crate::tasks::{self as task_tools, ToolRole};
 use crate::usage;
 use crate::{integrations, repo_checks, settings};
 use ar_agents::mcp::{Server as SessionServer, Transport};
-use ar_agents::{PlanStep, StepStatus};
+use ar_agents::{AppTool, PlanStep, StepStatus};
 use ar_repo::files::{self, WorkspaceInfo};
 
 /// The name the agent knows the server by; its tools are `mcp__agent-hub__<tool>`.
@@ -269,9 +269,9 @@ pub trait Host {
     }
 }
 
-/// The running app, over its socket.
+/// The running app: over its socket, or from within itself.
 pub struct AppHost {
-    pub socket: Option<PathBuf>,
+    pub app: Option<ipc::App>,
     pub thread: String,
     /// The key of the bot whose script calls: the app then takes the call as that bot's, whatever
     /// thread this says.
@@ -280,8 +280,8 @@ pub struct AppHost {
 
 impl Host for AppHost {
     fn workspace(&self) -> Option<PathBuf> {
-        let socket = self.socket.as_deref()?;
-        match ipc::ask_as(socket, self.key.as_ref(), &Request::Workspace { thread: self.thread.clone() }) {
+        let app = self.app.as_ref()?;
+        match app.ask(self.key.as_ref(), &Request::Workspace { thread: self.thread.clone() }) {
             Ok(Response::Workspace { folder }) => Some(folder),
             _ => None,
         }
@@ -342,8 +342,8 @@ impl Host for AppHost {
 impl AppHost {
     /// Asks the app; its text answer, if it gave one.
     fn ask(&self, request: &Request) -> Result<Option<String>> {
-        let socket = self.socket.as_deref().context("Agent Hub isn't running")?;
-        match ipc::ask_as(socket, self.key.as_ref(), request).context("Agent Hub isn't reachable")? {
+        let app = self.app.as_ref().context("Agent Hub isn't running")?;
+        match app.ask(self.key.as_ref(), request).context("Agent Hub isn't reachable")? {
             Response::Done | Response::Workspace { .. } | Response::Token { .. } | Response::NeedsSignIn => Ok(None),
             Response::Text { text } => Ok(Some(text)),
             Response::Error { message } => bail!(message),
@@ -384,7 +384,8 @@ pub fn parse_args(args: impl Iterator<Item = std::ffi::OsString>) -> Result<(Pat
         }
     }
     let workspace = workspace.context("--workspace is missing")?;
-    Ok((workspace, role, AppHost { socket, thread: thread.unwrap_or_default(), key: None }))
+    let app = socket.map(ipc::App::Socket);
+    Ok((workspace, role, AppHost { app, thread: thread.unwrap_or_default(), key: None }))
 }
 
 /// The server as a session is started with it: this app run again as the
@@ -424,6 +425,55 @@ pub fn definitions(role: ToolRole) -> Value {
         list.extend(repo_checks::definitions());
     }
     tools
+}
+
+/// The tools an agent whose tools the app runs itself is told of from the start:
+/// what a turn on a ticket or a chat usually needs. The others it finds by
+/// searching ([`catalog`]), so they cost its first request nothing.
+const EVERYDAY: [&str; 9] = [
+    "set_steps",
+    "task_get",
+    "task_plan",
+    "task_update",
+    "task_comment",
+    "task_complete",
+    "request_review",
+    "review_get",
+    "review_comment",
+];
+
+/// What an agent with the [`catalog`] is told of the tools it finds by
+/// searching, as nothing else says there are any.
+pub const SEARCH_GUIDANCE: &str = "\
+You're shown only the Agent Hub tools you need most. It has more, which tool_search finds and loads: the folder you \
+work in and its changes, showing the user a file, tickets (listing, making, assigning, pausing), reviews, other \
+threads and this conversation's earlier messages, processes that keep running after your turn, projects, documents, \
+repo checks, settings, integrations and the agents' usage. Search before you say something can't be done.";
+
+/// The tools of a session of `role` for an agent whose tools the app runs
+/// itself: those of [`definitions`], named as an MCP server's are.
+pub fn catalog(role: ToolRole) -> Vec<AppTool> {
+    let definitions = definitions(role);
+    let text = |tool: &Value, key: &str| tool[key].as_str().unwrap_or_default().to_owned();
+    definitions.as_array().map_or_default(|tools| {
+        tools
+            .iter()
+            .map(|tool| {
+                let name = text(tool, "name");
+                AppTool {
+                    searched: !EVERYDAY.contains(&name.as_str()),
+                    name: format!("mcp__{SERVER_NAME}__{name}"),
+                    description: text(tool, "description"),
+                    input_schema: tool["inputSchema"].clone(),
+                }
+            })
+            .collect()
+    })
+}
+
+/// The app's own name for its tool `name`, as an agent calls it (`mcp__agent-hub__<tool>`).
+pub fn tool_of(name: &str) -> Option<&str> {
+    name.strip_prefix("mcp__")?.strip_prefix(SERVER_NAME)?.strip_prefix("__")
 }
 
 /// What a tool answered: its text, and whether that's an error.
@@ -817,7 +867,8 @@ mod tests {
 
         // The app: each task request carried out for the agent of its thread.
         let socket = dir.path().join("app.sock");
-        let (listener, requests) = ipc::listen(&socket).unwrap();
+        let (sender, requests) = async_channel::unbounded();
+        let listener = ipc::listen(&socket, sender).unwrap();
         let app_hub = hub.clone();
         let app_repo = repo.clone();
         std::thread::spawn(move || {
@@ -847,7 +898,7 @@ mod tests {
         let server = Server {
             workspace: repo.clone(),
             role: ToolRole::Agent,
-            host: AppHost { socket: Some(socket), thread: session.id.clone(), key: None },
+            host: AppHost { app: Some(ipc::App::Socket(socket)), thread: session.id.clone(), key: None },
             version: "1.0".into(),
         };
         // Its own task, without an id.
@@ -895,6 +946,62 @@ mod tests {
         let history = hub.read(|read| data::history(read, TaskId(1))).unwrap();
         assert!(history.iter().any(|entry| entry.actor == ar_tasks::Actor::Agent { thread: session.clone() }));
         drop(listener);
+    }
+
+    /// An agent whose tools the app runs itself has the tools of its role's MCP
+    /// server, and hears the same answers and refusals.
+    #[cfg(unix)]
+    #[test]
+    fn the_app_runs_the_same_tools_with_the_same_answers_as_the_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("app.sock");
+        let (sender, requests) = async_channel::unbounded::<ipc::Incoming>();
+        let _listener = ipc::listen(&socket, sender.clone()).unwrap();
+        // The app: answers some, refuses others and fails the rest, saying what it was asked.
+        std::thread::spawn(move || {
+            while let Ok((envelope, answer)) = requests.recv_blocking() {
+                let message = format!("{envelope:?}");
+                let response = match envelope.request {
+                    Request::Task { tool, .. } if tool.starts_with("task_") => Response::Text { text: message },
+                    Request::Task { tool, .. } if tool.starts_with("review_") => Response::Refused { message },
+                    _ => Response::Error { message },
+                };
+                let _ = answer.send_blocking(response);
+            }
+        });
+        let every = tool_names(ToolRole::Bot).into_iter().chain(["nothing"]);
+        let calls: Vec<_> = every.filter(|tool| *tool != usage::TOOL).collect();
+        for role in [ToolRole::Agent, ToolRole::Worker, ToolRole::Bot] {
+            let host = |app| AppHost { app: Some(app), thread: "t1".into(), key: None };
+            let server = Server {
+                workspace: dir.path().into(),
+                role,
+                host: host(ipc::App::Socket(socket.clone())),
+                version: String::new(),
+            };
+            let listed = definitions(role);
+            let catalog = catalog(role);
+            assert_eq!(catalog.len(), listed.as_array().unwrap().len());
+            for (tool, listed) in catalog.iter().zip(listed.as_array().unwrap()) {
+                assert_eq!(tool.name, format!("mcp__agent-hub__{}", listed["name"].as_str().unwrap()));
+                assert_eq!(
+                    (&json!(tool.description), &tool.input_schema),
+                    (&listed["description"], &listed["inputSchema"])
+                );
+            }
+            for tool in &calls {
+                let arguments = json!({"path": "a.txt", "steps": [{"text": "One"}]});
+                let itself = host(ipc::App::Itself(sender.clone()));
+                let outcome = super::call(itself, dir.path().into(), role, tool, &arguments);
+                assert_eq!((outcome.text, outcome.is_error), call_on(&server, tool, &arguments), "{role:?} {tool}");
+            }
+        }
+        // An agent working for a bot isn't given, and is refused, what asks for a review.
+        let names = |role| catalog(role).into_iter().map(|tool| tool.name).collect::<Vec<_>>();
+        assert!(names(ToolRole::Agent).contains(&"mcp__agent-hub__request_review".to_owned()));
+        assert!(!names(ToolRole::Worker).contains(&"mcp__agent-hub__request_review".to_owned()));
+        // What it's told of at the start is there to call.
+        assert_eq!(catalog(ToolRole::Agent).iter().filter(|tool| !tool.searched).count(), EVERYDAY.len());
     }
 
     #[test]
@@ -1029,9 +1136,10 @@ mod tests {
         let args = ["--workspace", "/w", "--thread", "t1", "--role", "bot", "--app", "/run/a.sock"]
             .map(std::ffi::OsString::from);
         let (workspace, role, host) = parse_args(args.into_iter()).unwrap();
+        let Some(ipc::App::Socket(socket)) = host.app else { panic!("no socket") };
         assert_eq!(
-            (workspace, role, host.thread, host.socket),
-            (PathBuf::from("/w"), ToolRole::Bot, "t1".into(), Some(PathBuf::from("/run/a.sock")))
+            (workspace, role, host.thread, socket),
+            (PathBuf::from("/w"), ToolRole::Bot, "t1".into(), PathBuf::from("/run/a.sock"))
         );
         assert!(parse_args(["--thread", "t"].map(std::ffi::OsString::from).into_iter()).is_err());
         let command = server_command(Path::new("/bin/ar"), Path::new("/w"), "t1", ToolRole::Agent, None);

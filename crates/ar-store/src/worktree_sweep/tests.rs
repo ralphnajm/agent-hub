@@ -167,3 +167,17 @@ fn an_idle_thread_whose_ticket_is_settled_is_done_with_its_worktree() {
     let planned = plan(&main, |path: &Path| owners_among(&running, |_| true, path), later());
     assert_eq!(planned[0].verdict, Verdict::Keep(Reason::Working));
 }
+
+#[test]
+fn a_sweep_removes_the_done_worktrees_of_the_apps_own_agent_too() {
+    let (_dir, main) = repo(&[]);
+    let [working, done, orphan] = ["working", "done", "orphan"].map(|name| worktree::create(&main, name).unwrap());
+    let threads = vec![thread("w", "idle", &working), thread("d", "done", &done)];
+    let planned = plan(&main, |folder: &Path| owners_among(&threads, |_| false, folder), later());
+    let verdict = |folder: &Path| {
+        planned.iter().find(|planned| planned.worktree.folder == folder).map(|planned| planned.verdict.clone())
+    };
+    assert_eq!(verdict(&working), Some(Verdict::Keep(Reason::Working)));
+    assert_eq!(verdict(&done), Some(Verdict::Remove { thread: Some("d".into()), rule: Rule::Landed }));
+    assert_eq!(verdict(&orphan), Some(Verdict::Remove { thread: None, rule: Rule::Landed }));
+}

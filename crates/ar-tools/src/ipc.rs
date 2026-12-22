@@ -153,6 +153,30 @@ pub fn socket_path_of(pid: u32) -> PathBuf {
 /// A request the app received, with where its answer goes.
 pub type Incoming = (Envelope, async_channel::Sender<Response>);
 
+/// How the running app is reached.
+#[derive(Debug, Clone)]
+pub enum App {
+    /// Another process's way: the app listens there.
+    Socket(PathBuf),
+    /// The app's own: its requests, as those of the socket arrive.
+    Itself(async_channel::Sender<Incoming>),
+}
+
+impl App {
+    /// Asks the app, as the bot `key` belongs to when there's one. Blocks until it
+    /// answers, so within the app never call it on the UI thread, which answers.
+    pub fn ask(&self, key: Option<&Key>, request: &Request) -> Result<Response> {
+        match self {
+            Self::Socket(path) => ask_as(path, key, request),
+            Self::Itself(requests) => {
+                let (answer, answered) = async_channel::bounded(1);
+                requests.send_blocking((Envelope { key: key.cloned(), request: request.clone() }, answer))?;
+                Ok(answered.recv_blocking()?)
+            }
+        }
+    }
+}
+
 /// Listens on `path` until dropped, removing the socket then.
 pub struct Listener {
     path: PathBuf,
@@ -201,14 +225,13 @@ fn exchange<S: Read + Write>(mut stream: S, request: &Envelope) -> Result<Respon
 #[cfg(unix)]
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Starts listening on `path`; requests arrive on the returned channel.
+/// Starts listening on `path`; requests are sent on through `sender`.
 #[cfg(unix)]
-pub fn listen(path: &Path) -> Result<(Listener, async_channel::Receiver<Incoming>)> {
+pub fn listen(path: &Path, sender: async_channel::Sender<Incoming>) -> Result<Listener> {
     use std::os::unix::net::UnixListener;
 
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
-    let (sender, receiver) = async_channel::unbounded::<Incoming>();
     std::thread::Builder::new().name("app-socket".into()).spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
@@ -216,18 +239,17 @@ pub fn listen(path: &Path) -> Result<(Listener, async_channel::Receiver<Incoming
             std::thread::spawn(move || answer(stream, &sender));
         }
     })?;
-    Ok((Listener { path: path.to_path_buf() }, receiver))
+    Ok(Listener { path: path.to_path_buf() })
 }
 
-/// Starts listening on the named pipe `path`; requests arrive on the returned channel.
+/// Starts listening on the named pipe `path`; requests are sent on through `sender`.
 #[cfg(windows)]
-pub fn listen(path: &Path) -> Result<(Listener, async_channel::Receiver<Incoming>)> {
+pub fn listen(path: &Path, sender: async_channel::Sender<Incoming>) -> Result<Listener> {
     use interprocess::local_socket::prelude::*;
     use interprocess::local_socket::{GenericFilePath, ListenerOptions};
 
     let name = path.as_os_str().to_fs_name::<GenericFilePath>()?;
     let listener = ListenerOptions::new().name(name).create_sync()?;
-    let (sender, receiver) = async_channel::unbounded::<Incoming>();
     std::thread::Builder::new().name("app-pipe".into()).spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
@@ -235,11 +257,11 @@ pub fn listen(path: &Path) -> Result<(Listener, async_channel::Receiver<Incoming
             std::thread::spawn(move || answer(stream, &sender));
         }
     })?;
-    Ok((Listener { path: path.to_path_buf() }, receiver))
+    Ok(Listener { path: path.to_path_buf() })
 }
 
 #[cfg(not(any(unix, windows)))]
-pub fn listen(_path: &Path) -> Result<(Listener, async_channel::Receiver<Incoming>)> {
+pub fn listen(_path: &Path, _sender: async_channel::Sender<Incoming>) -> Result<Listener> {
     anyhow::bail!("The agents' tools can't reach the app on this system")
 }
 
@@ -287,7 +309,8 @@ mod tests {
         } else {
             dir.path().join("app.sock")
         };
-        let (listener, requests) = listen(&path).unwrap();
+        let (sender, requests) = async_channel::unbounded();
+        let listener = listen(&path, sender.clone()).unwrap();
         std::thread::spawn(move || {
             while let Ok((Envelope { key, request }, answer)) = requests.recv_blocking() {
                 let response = match request {
@@ -318,6 +341,10 @@ mod tests {
         assert_eq!(ask_as(&path, Some(&key), &notify).unwrap(), Response::Text { text: "hi true".into() });
         assert!(!serde_json::to_string(&Envelope { key: None, request: notify.clone() }).unwrap().contains("key"));
         assert!(serde_json::from_str::<Envelope>(r#"{"op":"workspace","thread":"t"}"#).unwrap().key.is_none());
+        // The app's own way gets the same answers, without the socket.
+        let app = App::Itself(sender);
+        assert_eq!(app.ask(None, &task).unwrap(), Response::Text { text: "task_get".into() });
+        assert_eq!(app.ask(Some(&key), &notify).unwrap(), Response::Text { text: "hi true".into() });
         drop(listener);
         // A socket goes with its listener; a named pipe with the process.
         if cfg!(unix) {

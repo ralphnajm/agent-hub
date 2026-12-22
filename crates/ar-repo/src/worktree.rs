@@ -1,4 +1,5 @@
-//! Removing a linked worktree once its work has landed: only when nothing
+//! Making a worktree for Agent Hub's own agent ([`create`]), and
+//! removing a linked worktree once its work has landed: only when nothing
 //! in it would be lost, its changes all committed and its commits in the
 //! base (merged, cherry-picked or squashed) or pushed. [`clean_up`] is the
 //! one way to take a finished worktree away with its branch; [`remove`]
@@ -16,8 +17,10 @@ use anyhow::{Context as _, Result, bail};
 use crate::git::{Repo, main_checkout};
 
 /// The folders of a repository the agents make their worktrees in: Claude
-/// Code's (`--worktree`) and the one the app makes Codex's in.
-pub const AGENT_FOLDERS: [&str; 2] = [".claude/worktrees", ".codex/worktrees"];
+/// Code's (`--worktree`), the one the app makes Codex's in, and the one of
+/// Agent Hub's own agent ([`create`]).
+pub const AGENT_FOLDERS: [&str; 3] = [".claude/worktrees", ".codex/worktrees", OWN_FOLDER];
+const OWN_FOLDER: &str = ".agent-hub/worktrees";
 
 /// Whether a worktree can go, and why.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -362,6 +365,52 @@ fn remove_checkout(folder: &Path, force: bool) -> Result<PathBuf> {
         bail!("git worktree remove failed: {}", String::from_utf8_lossy(&output.stderr).trim());
     }
     Ok(main)
+}
+
+/// Makes the worktree `name` for Agent Hub's own agent in the repository
+/// `repo` is in, on the new branch `hub-<name>` from the main checkout's
+/// `HEAD`: its folder, kept out of git status by the repository's local
+/// excludes. One made before under that name is given as it is, so a start
+/// cut off after making it can go on.
+pub fn create(repo: &Path, name: &str) -> Result<PathBuf> {
+    let main = main_checkout(repo).context("It isn't in a git repository")?;
+    let folder = main.join(OWN_FOLDER).join(name);
+    if folder.is_dir() && all_worktrees(&main).iter().any(|listed| listed.folder == folder) {
+        return Ok(folder);
+    }
+    // First, so the main checkout never shows it as new files.
+    exclude(&main, &format!("{OWN_FOLDER}/")).context("Could not add it to the local excludes")?;
+    let branch = format!("hub-{name}");
+    let output = git(&main, &["worktree", "add", "-b", &branch, "--"], Some(&folder)).context("Could not run git")?;
+    if !output.status.success() {
+        bail!("git worktree add failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(folder)
+}
+
+/// Adds `pattern` to the local excludes of the repository at `main`, unless it's there.
+fn exclude(main: &Path, pattern: &str) -> Result<()> {
+    let path = git_out(main, &["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"])
+        .context("Git doesn't say where they are")?;
+    let path = Path::new(path.trim_end_matches(['\r', '\n']));
+    let mut text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err.into()),
+    };
+    if text.lines().any(|line| line.trim().trim_start_matches('/') == pattern) {
+        return Ok(());
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(pattern);
+    text.push('\n');
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, text)?;
+    Ok(())
 }
 
 /// Makes the worktree at `folder` again, on `branch`, for a thread whose

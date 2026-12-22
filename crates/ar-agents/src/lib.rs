@@ -132,8 +132,9 @@ pub trait Adapter: Send + Sync {
         None
     }
 
-    /// Whether the agent can start a session in a new git worktree of its
-    /// own ([`StartOptions::worktree`]).
+    /// Whether the agent's sessions can start in a new git worktree of their
+    /// own: one its adapter sees to ([`StartOptions::worktree`]), or that the
+    /// app makes for its own agent.
     fn worktrees(&self) -> bool {
         false
     }
@@ -441,6 +442,13 @@ pub enum Event {
         output: String,
         is_error: bool,
     },
+    /// The agent called a tool the app runs for it ([`StartOptions::app_tools`]);
+    /// answer with [`Session::answer_app_tool`]. It's shown by its [`Event::ToolCall`].
+    AppToolCall(AppToolCall),
+    /// The answer to the [`Event::AppToolCall`] `id` isn't needed any more.
+    AppToolCancelled {
+        id: String,
+    },
     /// The agent asks whether it may call a tool; answer with [`Session::answer`].
     PermissionRequest(PermissionRequest),
     /// The agent finished its turn and waits for the next message.
@@ -645,6 +653,26 @@ pub struct ToolCall {
     pub input: String,
 }
 
+/// A tool the app runs for the agent over the session itself, without an MCP server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppTool {
+    /// As an MCP server's: `mcp__<server>__<tool>`, so it's shown and allowed as one.
+    pub name: String,
+    pub description: String,
+    /// The JSON schema of its input.
+    pub input_schema: serde_json::Value,
+    /// Whether the model isn't told of it at the start, and finds it by searching.
+    pub searched: bool,
+}
+
+/// A call of an [`AppTool`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppToolCall {
+    pub id: String,
+    pub name: String,
+    pub input: serde_json::Value,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionRequest {
     /// Identifies the request in the answer.
@@ -777,6 +805,10 @@ pub trait Protocol: Send {
     fn answer_prompt(&mut self, request: &PermissionRequest, _answer: &PromptAnswer) -> Vec<String> {
         self.answer(request, true)
     }
+    /// Answers the call `id` of one of the app's tools ([`Event::AppToolCall`]).
+    fn answer_app_tool(&mut self, _id: &str, _text: &str, _is_error: bool) -> Vec<String> {
+        Vec::new()
+    }
     /// Whether `rule` covers `request`. Without the agent's own rule
     /// language, only a rule for the whole tool does.
     fn allows(&self, rule: &policy::AllowRule, request: &PermissionRequest) -> bool {
@@ -823,6 +855,9 @@ pub struct StartOptions {
     /// The MCP servers the session gets: the app's own tools, and the user's
     /// that apply where it runs.
     pub mcp_servers: Vec<mcp::Server>,
+    /// The tools the app runs for the agent itself, for one that takes them
+    /// over the session: they're in place of `mcp_servers`.
+    pub app_tools: Vec<AppTool>,
     /// Whether the servers in the agent's own configuration files are left
     /// out, the app's list having taken them in. What else the agent has
     /// stays: its account's connectors, its plugins' servers.
@@ -1188,6 +1223,13 @@ impl Session {
     pub fn answer_prompt(&self, request: &PermissionRequest, answer: &PromptAnswer) -> Result<()> {
         let mut writer = self.writer.lock().unwrap();
         let lines = writer.protocol.answer_prompt(request, answer);
+        writer.write(&lines).context("Could not answer the agent")
+    }
+
+    /// Answers the agent's call `id` of one of the app's tools ([`Event::AppToolCall`]).
+    pub fn answer_app_tool(&self, id: &str, text: &str, is_error: bool) -> Result<()> {
+        let mut writer = self.writer.lock().unwrap();
+        let lines = writer.protocol.answer_app_tool(id, text, is_error);
         writer.write(&lines).context("Could not answer the agent")
     }
 

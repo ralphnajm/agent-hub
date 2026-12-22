@@ -10,6 +10,8 @@ export interface AppTool {
   description: string;
   /** A JSON schema. */
   inputSchema: Record<string, unknown>;
+  /** Not declared to the model until its `tool_search` finds it. */
+  searched?: boolean;
 }
 
 /** The access token of a provider's sign-in. The app keeps the refresh token. */

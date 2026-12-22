@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { ask, folder, open, Turn } from "./helper.ts";
@@ -77,6 +77,55 @@ test("the app runs its own tools", async () => {
   await turn.until("settled");
   expect(turn.text()).toBe("Done: AH-1");
   expect(turn.all("tool_end")).toEqual([{ type: "tool_end", id: call.id, output: "AH-1", isError: false }]);
+});
+
+const hidden = (name: string, description: string) => ({
+  name: `mcp__agent-hub__${name}`,
+  description,
+  inputSchema: { type: "object", properties: {} },
+  searched: true,
+});
+
+/** The tools the model was told of by the last request, in order. */
+function declared(log: string): string[] {
+  const { messages } = JSON.parse(readFileSync(log, "utf8").trim().split("\n").at(-1)!);
+  return messages.flatMap((message: { toolsAdded?: { name: string }[] }) => (message.toolsAdded ?? []).map((tool) => tool.name));
+}
+
+test("the model finds the tools it isn't told of, also in a later turn", async () => {
+  using dir = folder();
+  const log = join(dir.path, "requests.jsonl");
+  const env = { AGENT_HUB_PI_FAKE_LOG: log };
+  const tools = [TOOL, hidden("project_list", "Lists the projects."), hidden("doc_get", "Reads a document.")];
+  const first = await ask(dir.path, 'call tool_search {"query": "projects"}', { tools }, env);
+  expect(first.text()).toContain("mcp__agent-hub__project_list: Lists the projects.");
+  const known = ["read", "write", "edit", "grep", "find", "ls", "bash", "tool_search", TOOL.name];
+  expect(declared(log)).toEqual([...known, tools[1]!.name]);
+
+  // Loaded for good: the next process calls it at once. The other still isn't.
+  const entries = first.all("entry").map((said) => said.entry);
+  const { sessionId } = await first.until("ready");
+  const turn = new Turn(dir.path, env);
+  turn.send(open(dir.path, { tools, entries, sessionId }));
+  turn.send({ type: "prompt", text: `call ${tools[1]!.name}` });
+  const call = await turn.until("tool_call");
+  expect(call.name).toBe(tools[1]!.name);
+  turn.send({ type: "tool_result", id: call.id, content: [{ type: "text", text: "None" }] });
+  await turn.until("settled");
+  expect(turn.text()).toBe("Done: None");
+  expect(declared(log)).toEqual([...known, tools[1]!.name]);
+  const unknown = await ask(dir.path, `call ${tools[2]!.name}`, { tools }, env);
+  expect(unknown.all("tool_call")).toEqual([]);
+  expect(unknown.text()).toContain("not found");
+});
+
+test("a conversation from before a tool was there gets it", async () => {
+  using dir = folder();
+  const log = join(dir.path, "requests.jsonl");
+  const entries = (await ask(dir.path, "hello")).all("entry").map((said) => said.entry);
+  await ask(dir.path, "again", { entries, tools: [TOOL, hidden("doc_get", "Reads.")] }, { AGENT_HUB_PI_FAKE_LOG: log });
+  expect(declared(log)).toContain(TOOL.name);
+  expect(declared(log)).toContain("tool_search");
 });
 
 test("a stop ends the app's tool and the turn", async () => {

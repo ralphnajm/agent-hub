@@ -592,7 +592,9 @@ impl Transcript {
             | Event::PermissionMode(_)
             | Event::Steered { .. }
             | Event::ContextEntry(_)
-            | Event::BackgroundWork { .. } => None,
+            | Event::BackgroundWork { .. }
+            | Event::AppToolCall(_)
+            | Event::AppToolCancelled { .. } => None,
             Event::ThinkingStarted => {
                 self.thinking_since = Some(std::time::Instant::now());
                 Some(self.push(Item::Thinking { text: String::new(), seconds: None }))

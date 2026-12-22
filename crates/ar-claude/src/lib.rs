@@ -1548,6 +1548,7 @@ mod tests {
             }],
             without_own_mcp: true,
             mcp_launcher: None,
+            app_tools: Vec::new(),
             runtime_dir: None,
             data_dir: None,
             env: Vec::new(),

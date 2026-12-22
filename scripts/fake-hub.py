@@ -8,6 +8,7 @@ as `helper/src/protocol.ts` has it. A word in the message picks the turn:
 - `die`: ends without settling
 - `lost`, first in the message: ends before the message is in the conversation
 - `fail`: settles with an error
+- `call <name> <JSON arguments>`: calls that tool of the app's, and replies with what it answers
 - anything else: replies `OK: <message>`
 
 Its conversation is an entry each for the message and the reply, after a first one that's neither.
@@ -58,7 +59,9 @@ def turn():
     before = [entry["message"]["content"] for entry in entries if entry["type"] == "message"]
     with open(os.path.join(opened["cwd"], "hub-prompts.jsonl"), "a") as log:
         log.write(json.dumps({"text": text, "pid": os.getpid(), "session": opened.get("sessionId"),
-                              "model": opened.get("model"), "before": before}) + "\n")
+                              "model": opened.get("model"), "before": before, "cwd": os.getcwd(),
+                              "system": opened["systemPrompt"], "tools": [tool["name"] for tool in opened["tools"]],
+                              }) + "\n")
     models = [{"id": f"fake/{name.lower()}", "name": name, "efforts": []} for name in ("Echo", "Small")]
     say({"type": "ready", "sessionId": opened.get("sessionId", "hub-session"), "model": opened.get("model", "fake/echo"),
          "models": models})
@@ -71,7 +74,22 @@ def turn():
     picks = "" if text.startswith("Agent Hub: you're continuing") else text
     if "die" in picks:
         sys.exit(3)
-    if "fail" in picks:
+    if picks.startswith("call "):
+        _, name, args = picks.split(" ", 2)
+        call = {"id": "call-1", "name": name, "args": json.loads(args)}
+        say({"type": "tool_start", **call})
+        say({"type": "tool_call", **call})
+        while (message := hear()) and message["type"] not in ("tool_result", "abort"):
+            pass
+        if not message or message["type"] == "abort":
+            say({"type": "tool_cancel", "id": "call-1"})
+            say({"type": "settled", "error": "Stopped"})
+            return
+        said, failed = message["content"][0]["text"], message["isError"]
+        say({"type": "tool_end", "id": message["id"], "output": said, "isError": failed})
+        reply(("Refused: " if failed else "Heard: ") + said)
+        say({"type": "settled"})
+    elif "fail" in picks:
         say({"type": "settled", "error": "The fake model failed"})
     elif any(word in picks for word in ["race", "take", "slow"]):
         reply("Working on it")

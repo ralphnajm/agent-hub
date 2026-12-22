@@ -141,6 +141,7 @@ mod tests {
     fn only_the_worktrees_agents_made_go_by_themselves() {
         assert!(made_by_agent(Path::new("/work/demo/.claude/worktrees/fix-it")));
         assert!(made_by_agent(Path::new("/work/demo/.codex/worktrees/notes")));
+        assert!(made_by_agent(Path::new("/work/demo/.agent-hub/worktrees/notes")));
         // One the user picked, elsewhere, is theirs.
         assert!(!made_by_agent(Path::new("/work/worktrees/app-fix")));
         assert!(!made_by_agent(Path::new("/work/demo/.claude/worktrees")));

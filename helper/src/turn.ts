@@ -10,6 +10,7 @@ import {
   type AgentSessionEvent,
   createAgentSessionFromServices,
   createAgentSessionServices,
+  createToolSearchExtension,
   type ExtensionFactory,
   ModelRuntime,
   type SessionEntry,
@@ -20,10 +21,12 @@ import {
 import { AppCredentials } from "./credentials.ts";
 import { prepare } from "./environment.ts";
 import { FAKE_MODEL, fakeProvider } from "./fake.ts";
+import { skillFolders, withImports } from "./instructions.ts";
 import type { AppTool, Content, FromApp, FromHelper, Image, ModelInfo, Open } from "./protocol.ts";
 
 /** pi's own tools, always in this order: the provider's cache depends on it. */
 const TOOLS = ["read", "write", "edit", "grep", "find", "ls", "bash"];
+const SEARCH = "tool_search";
 const CLAUDE = "claude-code";
 const NO_MODEL = "Hub has no model to run on yet";
 
@@ -81,6 +84,9 @@ class AppTools {
       label: tool.name,
       description: tool.description,
       parameters: tool.inputSchema as ToolDefinition["parameters"],
+      exposure: tool.searched ? "deferred" : "direct",
+      // One after the other: what one changes, the next in the same reply may build on.
+      executionMode: "sequential",
       execute: async (id, args, signal, onUpdate) => {
         const { promise, resolve, reject } = Promise.withResolvers<Content[]>();
         const cancel = () => {
@@ -180,19 +186,30 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
   const extensionFactories: ExtensionFactory[] = claude
     ? [(await import("@earendil-works/pi-claude-code/src/index.ts")).default as ExtensionFactory]
     : [];
+  const search = open.tools.some((tool) => tool.searched);
+  if (search) extensionFactories.push(createToolSearchExtension());
   const services = await createAgentSessionServices({
     cwd: open.cwd,
     agentDir: open.agentDir,
     modelRuntime,
-    settingsManager: SettingsManager.inMemory({ steeringMode: "all" }),
+    // The tools are chosen here and not in the session's `tools`: with that, pi neither registers the ones to
+    // search for nor takes up the ones an earlier turn found.
+    settingsManager: SettingsManager.inMemory({
+      steeringMode: "all",
+      defaultTools: search ? [...TOOLS, SEARCH] : TOOLS,
+    }),
     // A repo's own `.pi` is never loaded.
     resourceLoaderOptions: {
       extensionFactories,
       noExtensions: true,
+      // pi's own places for them; ours are the agents' shared ones.
       noSkills: true,
+      additionalSkillPaths: skillFolders(open.cwd),
+      agentsFilesOverride: ({ agentsFiles }) => ({ agentsFiles: withImports(agentsFiles) }),
       noPromptTemplates: true,
       noThemes: true,
       systemPrompt: open.systemPrompt,
+      appendSystemPrompt: [],
     },
   });
   const models = offered(modelRuntime);
@@ -208,8 +225,9 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
     model,
     thinkingLevel: open.effort,
     customTools: open.tools.map((tool) => tools.define(tool)),
-    tools: [...TOOLS, ...open.tools.map((tool) => tool.name)],
   });
+  // A conversation from before there was something to search for goes on with the tools it had.
+  if (search) session.setActiveToolsByName([...session.getActiveToolNames(), SEARCH]);
   send({
     type: "ready",
     sessionId: sessionManager.getSessionId(),

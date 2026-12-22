@@ -226,7 +226,7 @@ The dependencies column lists direct dependencies within this workspace.
 
 | Crate | Owns | Depends on |
 | --- | --- | --- |
-| [`ar-repo`](../crates/ar-repo) | Git access, workspace and branch information, changes and diffs, file indexing and path matching, filesystem watching, and worktree inspection and removal. Git reads use `git --no-optional-locks`. | None |
+| [`ar-repo`](../crates/ar-repo) | Git access, workspace and branch information, changes and diffs, file indexing and path matching, filesystem watching, and making (for Agent Hub's own agent), inspecting and removing worktrees. Git reads use `git --no-optional-locks`. | None |
 | [`ar-agents`](../crates/ar-agents) | CLI detection, the `Adapter` and `Protocol` interfaces, process sessions and supervision, neutral events and transcripts, permission policy, message delivery, and the MCP servers a session is launched with (`mcp`). | None |
 | [`ar-claude`](../crates/ar-claude) | Claude Code readiness and repo history, reading Claude's own configuration (never writing it), a session's MCP configuration (`mcp`), typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
 | [`ar-codex`](../crates/ar-codex) | Codex readiness and repo history, reading Codex's own `config.toml` (never writing it), a thread's MCP settings (`mcp`), typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
@@ -321,7 +321,7 @@ landed, or commits on no branch); failed, the message. The user asks from a done
 menu's Remove worktree, which needs it landed, or a kept worktree's Remove, confirmed, which
 forces it). The app asks by itself (`How::Done`, `auto`) for a thread that is done, as the
 workspace follows the threads and tasks (`ui::worktrees`): only for a worktree an agent made
-(under `.claude/worktrees` or `.codex/worktrees`), once per time the thread is done, and again
+(under `.claude/worktrees`, `.codex/worktrees` or `.agent-hub/worktrees`), once per time the thread is done, and again
 when its ticket settles a worktree kept for unlanded commits. The connector carries an app's
 removal out only while its thread is still done and no other thread that isn't works there
 (`git_data::still_wanted`), and treats its work as settled if the ticket is done or cancelled by
@@ -907,10 +907,38 @@ repo's preload, with `agent-hub-pi --inert-mcp`). It gets no `ANTHROPIC_BASE_URL
 (`Protocol::env_remove`), and refuses to run with them. It downloads nothing: pinned `rg` and `fd` come beside it, in
 `libexec/agent-hub`.
 
+**Its worktree** is made by the app, not by an adapter: before a new thread's first session, the runner
+(`ThreadRunner::ready_own_folder`) calls `ar_repo::worktree::create`, which adds `.agent-hub/worktrees/<name>` on the
+branch `hub-<name>` from the main checkout's `HEAD` and lists the folder in the repo's local excludes, and records it
+as the thread's `session_folder`. If it can't be made, or is gone later and can't be made again, the thread stops with
+an error; it never falls back to the main checkout. The folder is one of `AGENT_FOLDERS`, so removing, restoring and
+sweeping it is the same as for the other agents' ([Git state](#git-state)).
+
+**Instructions and skills** ([`instructions.ts`](../helper/src/instructions.ts)). pi loads the `AGENTS.md`, else the
+`CLAUDE.md`, of the folder and of each one above it; a worktree's file replaces its main checkout's. pi doesn't follow
+`@path` imports, so the helper adds each imported file after the one that names it: outside code, up to five deep, each
+once, and only within the repo of the file that has the import, so a repo's text can't have a file from elsewhere sent
+to the model by itself. Skills come from `.agents/skills` and `.claude/skills`, in the repo and then in the home folder;
+the first of a name counts. The model sees their names and descriptions and reads the file of one it needs.
+
+**The app's tools run in the app.** There's no MCP server for this agent: `StartOptions::app_tools` holds the catalog
+(`ar_tools::mcp::catalog`), with the same tools per role, definitions, answers and refusals as the
+[MCP server](#app-mcp-tools-and-ipc). A call comes as `tool_call` (`Event::AppToolCall`); the runner runs
+`ar_tools::mcp::call` on a thread of its own, with a host that sends its requests straight to the workspace
+(`ipc::App::Itself`) instead of over the socket, and answers with `tool_result`. A stop sends `tool_cancel`: the answer
+is dropped, though a change already asked for is still made. Calls in one reply run one after the other.
+
+- The everyday tools (`EVERYDAY` in `ar_tools::mcp`: the ticket, its plan, comments and completion, the steps, reviews)
+  are declared from the start. The others are declared only once pi's `tool_search` finds them, and stay so in later
+  turns. `SEARCH_GUIDANCE`, in the system prompt, says what there is to search for.
+- Questions are the adapter's own tool, `ask_user`. It becomes a permission request with a `Prompt`, so it has the
+  same card, notification and routing to a bot as Claude Code's.
+- Plans are approved on the ticket, through `task_plan`, as for every agent; there's no plan mode in a chat.
+
 **Access.** It always has full access: no rules, no sandbox, no permission cards. The permission mode doesn't apply, and
 its row in Settings says so.
 
-**Not there yet:** it isn't given the app's tools or the user's MCP servers.
+**Not there yet:** it isn't given the user's MCP servers.
 
 pi has no event for an entry it saves, so the helper wraps the private `SessionManager._appendEntry`, and the build
 patches lines of two packages: each fails loudly, in the build or the tests, when an update changes what it relies on.
@@ -1157,7 +1185,8 @@ once nothing waits on that request.
 
 ## App MCP tools and IPC
 
-The runner registers the `agent-hub` MCP server in each supported session. The agent
+The runner registers the `agent-hub` MCP server in each supported session (Agent Hub's own agent has the same tools
+[without a server](#agent-hubs-own-agent)). The agent
 starts a second instance of the same executable in server mode, using
 `agent-hub --mcp-tools --workspace <folder> --thread <id> --role agent` and passing
 `--app <endpoint>` when IPC is available. The [server](../crates/ar-tools/src/mcp.rs)

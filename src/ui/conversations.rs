@@ -110,11 +110,12 @@ struct ChatAt {
 }
 
 impl Row {
-    fn height(&self, cx: &App) -> Pixels {
+    /// How tall the row is. A chat in `no_repo` has no repo to name under its title.
+    fn height(&self, no_repo: &Path, cx: &App) -> Pixels {
         match self {
-            Self::Chat(_) => Text::Sm.px(cx) * 1.5 + Text::Xs.px(cx) * 1.5 + px(12.),
+            Self::Chat(at) if at.repo != no_repo => Text::Sm.px(cx) * 1.5 + Text::Xs.px(cx) * 1.5 + px(12.),
             Self::Heading(_) => px(30.),
-            Self::Bot(_) | Self::Draft => px(36.),
+            Self::Bot(_) | Self::Draft | Self::Chat(_) => px(36.),
             Self::Worker { .. } => px(32.),
         }
     }
@@ -600,10 +601,14 @@ impl WorkspaceView {
             expanded: &self.sidebar.expanded,
         };
         let rows = list_rows(self.bot_keys(), self.chat_keys(cx), &listing);
-        let sizes = Rc::new(rows.iter().map(|row| size(px(0.), row.height(cx))).collect());
+        let no_repo = self.workspace.no_repo().to_path_buf();
+        let sizes = Rc::new(rows.iter().map(|row| size(px(0.), row.height(&no_repo, cx))).collect());
         let scroll = self.sidebar_scroll[&Rail::Conversations].clone().into();
         v_virtual_list(cx.entity(), "conversations", sizes, move |this, range, _, cx| {
-            rows[range].iter().map(|row| div().w_full().h(row.height(cx)).child(this.render_row(row, cx))).collect()
+            rows[range]
+                .iter()
+                .map(|row| div().w_full().h(row.height(&no_repo, cx)).child(this.render_row(row, cx)))
+                .collect()
         })
         .track_scroll(&scroll)
         .size_full()
@@ -805,7 +810,7 @@ impl WorkspaceView {
             .rounded_md()
             .bg(theme.sidebar_accent)
             .text_color(theme.sidebar_accent_foreground)
-            .child(icon(IconName::Circle, IconSize::Sm).text_color(theme.muted_foreground))
+            .child(row_mark(icon(IconName::Circle, IconSize::Sm).text_color(theme.muted_foreground)))
             .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child("New chat"))
             .children(repo_label.map(|repo| {
                 div()
@@ -869,8 +874,8 @@ impl WorkspaceView {
             .role(gpui::Role::ListItem)
             .aria_label(title.clone())
             .mx_1()
+            .h_full()
             .px_2()
-            .py_1()
             .gap_2()
             .rounded_md()
             .tab_index(0)
@@ -878,7 +883,7 @@ impl WorkspaceView {
             .when(selected, |row| row.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
             .hover(|style| style.bg(theme.sidebar_accent))
             .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&open_repo, &open_id, window, cx)))
-            .child(marker)
+            .child(row_mark(marker))
             .child(
                 v_flex()
                     .flex_1()
@@ -951,6 +956,12 @@ impl WorkspaceView {
             })
             .into_any_element()
     }
+}
+
+/// The space before a row's name, the same for every mark, so names line up
+/// under each other and with the bots' whatever a chat is at.
+fn row_mark(mark: impl IntoElement) -> impl IntoElement {
+    h_flex().flex_none().size(IconSize::Xl.px()).justify_center().child(mark)
 }
 
 fn show_chat_delete_dialog(

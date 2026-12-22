@@ -126,8 +126,10 @@ notext Task AH-3: Name the parts
 click Tickets
 text Leave a comment…
 notext Open thread Task AH-3: Name the parts
-# Handed back, its row is there again and opens it to write in.
-sh python3 scripts/mcp-call.py "hello watcher" task_assign '{"id": "t3", "assignee": "operator"}'
+# Handed back, its row is there again and opens it to write in. AH-1's worker calls, once the app has
+# resumed it, a moment after the start: the bot's own chat isn't loaded until something needs it.
+within 15 entity thread "title=Task AH-1: Sort the index" state=running
+sh python3 scripts/mcp-call.py "Task AH-1: Sort the index" task_assign '{"id": "t3", "assignee": "operator"}'
 click Open thread Task AH-3: Name the parts
 text Message Claude Code
 notext Works for Watcher

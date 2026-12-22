@@ -10,8 +10,8 @@ sh python3 scripts/mcp-call.py "review the release" task_attach '{"id":"t1","exe
 sh python3 scripts/mcp-call.py "review the release" request_review '{"title":"Check the release work","summary":"Updates the demo.","target":"release"}' "Review CR-1 is open for the operator on AH-1"
 entity review id=r1 request.snapshot.base_branch=release request.snapshot.branch=work
 sh test "$(git -C "$REPO" rev-parse release)" != "$(git -C "$REPO" rev-parse main)"
-click 26 105
-text Search tasks
+click Tickets
+text Search tickets
 click List
 sql SELECT json_extract(body, '$.value.tasks.items[0].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list
 textmatch Review CR-1 · .*

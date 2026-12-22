@@ -15,28 +15,28 @@ text Done
 click Sync Workgenius
 within 30 entity task remote.key=WW-4 deleted=true
 click Done
-click Tasks
-click New task
-text Task title
+click Tickets
+click New ticket
+text Ticket title
 type Made in Linear
 click 861 327             # the host chip
 click Linear · WW Workgenius
 shot host
 key ctrl+Return
-notext Task title
+notext Ticket title
 within 30 entity task "title=Made in Linear" remote.key=WW-77
 sh grep -q IssueCreate "$XDG/state/linear-mutations.jsonl"
 sql SELECT state FROM outbox WHERE kind = 'issue.create' => done
 # A refused create stays local and can be kept as a local ticket.
 sh printf reject > "$XDG/state/linear-send-mode"
-click 97 19                  # back to the board, the page's Tasks breadcrumb
-click New task
-text Task title
+click Back to tickets                  # back to the board, the page's Tasks breadcrumb
+click New ticket
+text Ticket title
 type Refused in Linear
 click 861 327             # the host chip
 click Linear · WW Workgenius
 key ctrl+Return
-notext Task title
+notext Ticket title
 within 30 sql SELECT state FROM outbox WHERE kind = 'issue.create' AND state != 'done' => failed
 shot refused
 click Keep as local

@@ -20,13 +20,13 @@ use crate::ui::sizes::{IconSize, NAV_BUTTON_SIZE, NAV_RAIL_WIDTH, SizeExt as _, 
 use ar_store::settings::schema::Tab;
 use ar_store::ui_state::{SidebarGroup, SidebarState};
 
-/// The searches of the sections that have one: Tasks, on its board.
+/// The searches of the sections that have one: Tickets, on its board.
 pub(super) fn search_inputs(
     sidebar: &SidebarState,
     window: &mut Window,
     cx: &mut Context<WorkspaceView>,
 ) -> BTreeMap<Rail, Entity<InputState>> {
-    [(Rail::Tasks, "Search tasks")]
+    [(Rail::Tasks, "Search tickets")]
         .into_iter()
         .map(|(section, placeholder)| {
             let query = sidebar.searches.get(&section).cloned().unwrap_or_default();
@@ -45,7 +45,7 @@ pub(super) fn search_inputs(
 }
 
 pub(super) fn scroll_handles() -> BTreeMap<Rail, ScrollHandle> {
-    [Rail::Conversations, Rail::Tasks, Rail::Projects, Rail::Reviews, Rail::Repos, Rail::Documents, Rail::Settings]
+    [Rail::Conversations, Rail::Tasks, Rail::Reviews, Rail::Repos, Rail::Documents, Rail::Settings]
         .into_iter()
         .map(|section| {
             let handle = ScrollHandle::new();
@@ -138,13 +138,8 @@ impl WorkspaceView {
         self.sidebar.visible
     }
 
-    /// Whether the section's sidebar is beside the main area: not for Tasks, whose views are tabs.
-    pub(super) fn shows_sidebar(&self) -> bool {
-        self.sidebar_visible() && self.rail() != Rail::Tasks
-    }
-
     pub(super) fn navigation_width(&self, window: &Window, cx: &App) -> Pixels {
-        NAV_RAIL_WIDTH + if self.shows_sidebar() { Split::section(window, cx).width } else { Pixels::ZERO }
+        NAV_RAIL_WIDTH + if self.sidebar_visible() { Split::section(window, cx).width } else { Pixels::ZERO }
     }
 
     pub(super) fn render_sidebar_handle(window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -197,7 +192,7 @@ impl WorkspaceView {
                             this.close_review(window, cx);
                             this.show_rail(section, cx);
                             // The board's keys (N, F, Delete…) work at once, nothing else having focus.
-                            if section == Rail::Tasks {
+                            if this.tickets_shown() {
                                 this.focus_board(window, cx);
                             } else if section == Rail::Reviews {
                                 this.focus_reviews(window, cx);
@@ -226,8 +221,14 @@ impl WorkspaceView {
                 self.conversation_rail_count(cx),
                 cx,
             ))
-            .child(entry("rail-tasks", IconName::SquareKanban, "Tasks", Rail::Tasks, self.waiting_on_me(cx).len(), cx))
-            .child(entry("rail-projects", IconName::Boxes, "Projects", Rail::Projects, 0, cx))
+            .child(entry(
+                "rail-tickets",
+                IconName::SquareKanban,
+                "Tickets",
+                Rail::Tasks,
+                self.waiting_on_me(cx).len(),
+                cx,
+            ))
             .child(entry(
                 "rail-reviews",
                 IconName::GitPullRequest,
@@ -268,12 +269,11 @@ impl WorkspaceView {
         let width = Split::section(window, cx).width;
         let input = match section {
             Rail::Settings => self.app_settings.as_ref().map(|page| page.read(cx).search_input().clone()),
-            Rail::Conversations | Rail::Tasks | Rail::Projects | Rail::Reviews | Rail::Repos | Rail::Documents => None,
+            Rail::Conversations | Rail::Tasks | Rail::Reviews | Rail::Repos | Rail::Documents => None,
         };
         let body = match section {
             Rail::Conversations => self.render_conversations(cx),
-            Rail::Tasks => div().into_any_element(),
-            Rail::Projects => self.render_projects_sidebar(cx),
+            Rail::Tasks => self.render_tickets_sidebar(cx),
             Rail::Reviews => self.render_reviews_sidebar(cx),
             Rail::Repos => self.render_repos_sidebar(cx),
             Rail::Documents => self.documents.update(cx, |documents, cx| documents.render_tree(cx)),

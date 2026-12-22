@@ -1706,8 +1706,11 @@ one may be written about). A delete sets `deleted` (the update stays stored, and
 read by `project_updates::health` and shown on the project's page and in the list. No stored shape
 changed, so no migration. Nothing is queued for a host yet.
 
-The Projects screen (rail entry under Tasks) lists the projects, the open one's page edits its fields in
-place and lists its tickets; the board's filters have a Project field. The tools `project_list`,
+Tickets and projects share the rail's Tickets section. Its sidebar
+([`src/ui/tickets_sidebar.rs`](../src/ui/tickets_sidebar.rs)) is one list: All tickets, the projects in progress and
+All projects, which lists every project by tab and name. A project's page edits its fields in place and lists its
+tickets; the board's filters have a Project field. Which page shows, the project open and the list's tab and search
+are in the saved sidebar state (`ui_state::TicketsPage`). The tools `project_list`,
 `project_get`, `project_create` and `project_update` take a project by its name or id, as do the
 `project` parameters of `task_create`, `task_update` (`null` takes a ticket out of its project) and
 `task_list`.

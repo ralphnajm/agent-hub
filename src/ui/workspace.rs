@@ -38,6 +38,7 @@ use crate::ui::repo_settings::RepoSettingsView;
 use crate::ui::settings::{self as app_settings, Change, PageEvent, SettingsPage};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::status_bar::StatusBar;
+use crate::ui::tickets_sidebar::TicketsPage;
 use crate::ui::tickets_view::TicketScope;
 use crate::ui::title_bar::{self, TitleBar};
 use crate::ui::{
@@ -263,7 +264,7 @@ pub struct WorkspaceView {
     /// The Bots side's main area, which takes Delete for the bot it shows.
     pub(super) bot_focus: gpui::FocusHandle,
     /// The window's content, which takes the keys when nothing on screen does.
-    root_focus: gpui::FocusHandle,
+    pub(super) root_focus: gpui::FocusHandle,
     /// The bot shown on the Bots side.
     pub(super) open_bot_id: Option<String>,
     /// The bot worker whose chat is open in the main area.
@@ -1858,11 +1859,14 @@ impl Render for WorkspaceView {
         let theme = cx.theme().clone();
         let app_settings = self.app_settings.clone();
         let section = self.rail();
-        let tasks = section == Rail::Tasks;
+        let tasks = self.tickets_shown();
         let repos = section == Rail::Repos;
         let documents = section == Rail::Documents;
         let reviews = section == Rail::Reviews;
-        let projects = section == Rail::Projects;
+        let projects = section == Rail::Tasks && !tasks;
+        if projects {
+            self.prepare_projects(window, cx);
+        }
         let history = section == Rail::Conversations && self.sidebar.history_open;
         let bots = section == Rail::Conversations && !history && self.bot_side();
         let threads = section == Rail::Conversations && !history && !bots;
@@ -1881,7 +1885,10 @@ impl Render for WorkspaceView {
                     .unwrap_or_else(|| self.render_tasks_header(cx)),
             ),
             _ if reviews => Some(self.render_reviews_header(cx)),
-            _ if projects => Some(self.render_projects_header(cx)),
+            _ if projects => Some(match self.tickets_page() {
+                TicketsPage::Project => self.render_projects_header(cx),
+                _ => self.render_projects_list_header(cx),
+            }),
             _ if repos => Some(self.render_repos_header(cx)),
             _ if documents => Some(self.render_documents_header(cx)),
             _ if history => Some(Self::render_history_header(cx)),
@@ -1890,13 +1897,10 @@ impl Render for WorkspaceView {
             None => chat.as_ref().map(|chat| chat.update(cx, ChatView::render_header)),
         };
         let leading = title_bar::leading(self.navigation_width(window, cx), cx)
-            .when(self.shows_sidebar(), |bar| {
+            .when(self.sidebar_visible(), |bar| {
                 bar.justify_between().pr_2().child(title_bar::brand(cx)).child(Self::sidebar_toggle(cx, true))
             })
-            // Tasks has no sidebar to show: its views are tabs.
-            .when(!self.shows_sidebar() && !tasks, |bar| {
-                bar.justify_center().px_0().child(Self::sidebar_toggle(cx, false))
-            });
+            .when(!self.sidebar_visible(), |bar| bar.justify_center().px_0().child(Self::sidebar_toggle(cx, false)));
         let title_bar = TitleBar::new().child(leading).children(header);
 
         let main = match (settings, chat) {
@@ -1906,7 +1910,8 @@ impl Render for WorkspaceView {
             }
             _ if tasks => self.render_tasks_main(window, cx),
             _ if reviews => self.render_reviews_main(cx),
-            _ if projects => self.render_projects_main(window, cx),
+            // The new ticket form, expanded, takes the page's place, as it does the board's.
+            _ if projects => self.render_new_task_page(cx).unwrap_or_else(|| self.render_projects_main(window, cx)),
             _ if repos => self.render_repos_main(window, cx),
             _ if documents => self.documents.update(cx, super::documents::Documents::render_main),
             _ if history => self.render_history(cx),
@@ -1938,7 +1943,7 @@ impl Render for WorkspaceView {
 
         let new_task = self.render_new_task_overlay(cx);
         // The review screen has its own list of files where the sidebar was.
-        let sidebar = self.shows_sidebar() && review.is_none();
+        let sidebar = self.sidebar_visible() && review.is_none();
         let content = v_flex()
             .size_full()
             .relative()
@@ -2036,6 +2041,17 @@ impl Render for WorkspaceView {
                 if find_key && let Some(chat) = this.visible_chat().cloned() {
                     cx.stop_propagation();
                     chat.update(cx, |chat, cx| chat.open_find(window, cx));
+                    return;
+                }
+                // N makes a ticket from anywhere in Tickets, in the project whose page is open.
+                if projects
+                    && key == "n"
+                    && !modifiers.modified()
+                    && !window.has_focused_input(cx)
+                    && this.review_screen.is_none()
+                {
+                    cx.stop_propagation();
+                    this.new_ticket_here(window, cx);
                     return;
                 }
                 if !tasks || this.review_screen.is_some() || this.board.new_task.as_ref().is_some_and(|form| form.open)

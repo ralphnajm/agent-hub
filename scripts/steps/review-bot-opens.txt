@@ -21,8 +21,8 @@ within 28 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND 
 sh python3 scripts/mcp-call.py "Watcher chat" request_review '{"ticket":"t1","target":"main","title":"Check the demo","summary":"Says more."}' "Review CR-1 is open for the operator on AH-1"
 entity review id=r1 on.ticket=t1 requester.id=19d0000000a-1-0 reviewers.0.party.id=operator
 noentity review id=r1 reviewers.1.party.id=watcher
-click 26 105
-text Search tasks
+click Tickets
+text Search tickets
 click All tickets
 click List
 textmatch Review CR-1 · .*

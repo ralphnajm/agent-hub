@@ -113,7 +113,7 @@ impl WorkspaceView {
 
     fn new_task_form(&self, draft: Option<&NewTaskDraft>, window: &mut Window, cx: &mut Context<Self>) -> NewTaskForm {
         let title = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("Task title");
+            let mut input = InputState::new(window, cx).placeholder("Ticket title");
             if let Some(draft) = draft {
                 input.set_value(draft.title.clone(), window, cx);
             }
@@ -175,7 +175,11 @@ impl WorkspaceView {
         if let Some(form) = &mut self.board.new_task {
             form.open = false;
         }
-        self.focus_board(window, cx);
+        if self.tickets_shown() {
+            self.focus_board(window, cx);
+        } else {
+            self.root_focus.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -435,7 +439,7 @@ impl WorkspaceView {
                             .child(SharedString::from(repo)),
                     )
                     .child(icon(IconName::ChevronRight, IconSize::Sm).text_color(theme.muted_foreground))
-                    .child(div().font_weight(FontWeight::MEDIUM).child("New task"))
+                    .child(div().font_weight(FontWeight::MEDIUM).child("New ticket"))
                     .child(div().flex_1())
                     .child(
                         Button::new("new-task-expand")
@@ -494,7 +498,7 @@ impl WorkspaceView {
                     ))
                     .child(
                         Button::new("new-task-create")
-                            .label("Create task")
+                            .label("Create ticket")
                             .primary()
                             .small()
                             .tooltip("Ctrl+Enter")

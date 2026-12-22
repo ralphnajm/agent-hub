@@ -21,7 +21,7 @@ sql SELECT json_extract(body, '$.milestone') IS NULL FROM entities WHERE kind = 
 sh python3 scripts/mcp-call.py "Milestone tools" task_update '{"id":"AH-1","project":"Website","milestone":"Launch","estimate":null}' AH-1
 sql SELECT json_extract(body, '$.estimate') IS NULL FROM entities WHERE kind = 'task' AND id = 't1' => 1
 # The sidebar shows the milestone.
-click Tasks
+click Tickets
 click All tickets
 click AH-1 Pricing page
 text put it in milestone Launch

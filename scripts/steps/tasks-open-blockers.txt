@@ -14,8 +14,8 @@ sh python3 scripts/mcp-call.py "blocker fixture" task_create '{"title": "Sign th
 sh python3 scripts/mcp-call.py "blocker fixture" task_update '{"id": "t3", "status": "done"}'
 entity task "title=Publish the release" status=to_do blocked_by='["t1"]'
 entity task "title=Obtain the signing key" status=done
-click 25 105
-text Search tasks
+click Tickets
+text Search tickets
 click All tickets
 click Board
 key f                        # the filter menu
@@ -28,17 +28,17 @@ key Escape                   # back to the fields
 click Save as new view
 text Blocked
 mark
-move 131 195                 # Blocker mark on the To do card
-changed 115 205 270 70        # The tooltip appears below the card
+move 451 195                 # Blocker mark on the To do card
+changed 435 205 270 70        # The tooltip appears below the card
 shot board
 click 1269 64              # close the "Saved the view" toast over the view buttons
 click List                # List
 shot list-before
 mark
-move 400 150                 # Blocker mark on the To do row
-changed 400 160 270 65        # The tooltip appears below the row
+move 720 150                 # Blocker mark on the To do row
+changed 720 160 270 65        # The tooltip appears below the row
 shot list
-move 480 230
+move 800 230
 mark
 sh python3 scripts/mcp-call.py "blocker fixture" task_update '{"id": "t1", "status": "cancelled"}'
 entity task "title=Approve the release" status=cancelled

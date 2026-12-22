@@ -19,7 +19,7 @@ sh python3 scripts/mcp-call.py "review the demo" review_answer "{\"review\":\"CR
 sh python3 scripts/mcp-call.py "review the demo" task_complete "{\"id\":\"AH-1\",\"commit\":\"$(git -C "$REPO" rev-parse HEAD)\"}" 2>&1 | grep -q "failed: Review CR-1 has no pinned diff"
 sql SELECT count(*) FROM entities WHERE kind = 'merge_claim' => 0
 sql SELECT json_extract(body, '$.status') != 'done' FROM entities WHERE kind = 'task' AND id = 't1' => 1
-click 26 105
+click Tickets
 click List
 click AH-1 Check the demo
 text Couldn't pin the diff

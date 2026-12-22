@@ -8,11 +8,14 @@ use std::sync::OnceLock;
 
 use gpui::{App, Context, Entity, Global, Subscription};
 
-use super::board::{Board, Showing};
+use super::board::{Board, Rail, Showing};
 use super::tickets_view::TicketScope;
 use super::workspace::WorkspaceView;
 use ar_store::ui_state::{self, BoardState, UiState, UiStore};
 use ar_tasks::{ProjectId, TaskId};
+
+/// The scroll key of the list of every project.
+const PROJECTS_LIST_VIEW: &str = "projects-list";
 
 /// The app's UI state.
 pub fn store() -> &'static UiStore {
@@ -78,6 +81,8 @@ impl WorkspaceView {
                 store().scrolled(key, ui_state::Anchor { item: 0, offset: -f32::from(offset) });
             }
         }
+        let list = self.projects_page.list_scroll.offset().y;
+        store().scrolled(PROJECTS_LIST_VIEW.to_owned(), ui_state::Anchor { item: 0, offset: -f32::from(list) });
         if self.sidebar_visible() {
             let section = self.rail();
             let offset = self.sidebar_scroll[&section].offset().y;
@@ -152,6 +157,13 @@ impl WorkspaceView {
             if let Some(anchor) = state.scroll.get(&list) {
                 view.list_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-anchor.offset)));
             }
+        }
+        if let Some(anchor) = state.scroll.get(PROJECTS_LIST_VIEW) {
+            self.projects_page.list_scroll.set_offset(gpui::point(gpui::px(0.), gpui::px(-anchor.offset)));
+        }
+        // The keys work on the section's other pages too, which the board's focus isn't on.
+        if self.rail() == Rail::Tasks && !self.tickets_shown() {
+            self.root_focus.focus(window, cx);
         }
         cx.notify();
     }

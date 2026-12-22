@@ -9,7 +9,7 @@ type hello hubie
 key Return
 within 15 item OK: hello hubie
 sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Tidy the README\", \"purpose\": \"Fix the intro.\\n\\n+++ Agent notes\\nSee the **hidden** details.\\n+++\\n\\nAfter the notes.\", \"repo\": \"$REPO\", \"agent\": \"claude\"}" "Made"
-click Tasks
+click Tickets
 click All tickets
 click AH-1 Tidy the README
 # Markdown text isn't in the accessibility tree, so the layout is read off the window: the row
@@ -18,9 +18,9 @@ click AH-1 Tidy the README
 settled
 shot collapsed
 mark
-click 260 163
+click 476 163
 settled
-changed 196 180 400 60
+changed 412 180 400 60
 shot open
-click 260 163
-restored 196 180 400 60
+click 476 163
+restored 412 180 400 60

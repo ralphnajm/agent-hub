@@ -646,7 +646,7 @@ impl WorkspaceView {
     pub(crate) fn close_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.review_screen.take().is_some() {
             self.review_events = None;
-            if self.rail() == super::board::Rail::Tasks && self.task_page_open().is_some() {
+            if self.tickets_shown() && self.task_page_open().is_some() {
                 self.focus_board(window, cx);
             }
             cx.notify();
@@ -742,7 +742,7 @@ impl WorkspaceView {
         // `AR_TEST_TASKS=1`: the Tasks view instead, with the ticket and its review marker on the board.
         if std::env::var_os("AR_TEST_TASKS").is_some() {
             self.close_review(window, cx);
-            self.show_rail(super::board::Rail::Tasks, cx);
+            self.show_ticket_board(cx);
         }
     }
 

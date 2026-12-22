@@ -16,7 +16,7 @@ click Sync Workgenius
 within 60 sql SELECT count(*) FROM entities WHERE kind = 'project_milestone' => 2
 entity project_milestone remote.id=ms-1 name="Document editor" target=2027-01-31
 click Done
-click Tasks
+click Tickets
 click All tickets
 click WW-1 Sync the board
 settled

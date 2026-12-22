@@ -537,7 +537,7 @@ impl WorkspaceView {
             self.show_review(review, window, cx);
             return;
         }
-        self.show_rail(Rail::Tasks, cx);
+        self.show_ticket_board(cx);
         self.show_tickets(TicketScope::All, window, cx);
         self.open_task_detail(id, window, cx);
     }
@@ -549,7 +549,7 @@ impl WorkspaceView {
         let Some(review) = self.tasks.tasks().review_named(name.into()) else { return };
         let (id, ticket) = (review.id, review.ticket());
         if let Some(ticket) = ticket {
-            self.show_rail(Rail::Tasks, cx);
+            self.show_ticket_board(cx);
             self.show_tickets(TicketScope::All, window, cx);
             self.open_task_detail(ticket, window, cx);
         }
@@ -713,7 +713,7 @@ impl WorkspaceView {
                 self.task_op(Op::SetStatus { id, status, comment: None }, cx);
             }
         }
-        self.show_rail(Rail::Tasks, cx);
+        self.show_ticket_board(cx);
         self.board.view_mut().edit(&QuickEdit::Apply("all".into()));
         self.board.view_mut().set_layout(Layout::List);
         self.board.view_mut().page.select(None);
@@ -768,7 +768,7 @@ impl WorkspaceView {
                 self.task_op(Op::Delete { id, with_subtasks }, cx);
             }
         }
-        self.show_rail(Rail::Tasks, cx);
+        self.show_ticket_board(cx);
         self.show_deleted(cx);
     }
 
@@ -910,8 +910,8 @@ impl WorkspaceView {
                     .icon(icon(IconName::Plus, IconSize::Md))
                     .ghost()
                     .small()
-                    .tooltip("New task (N)")
-                    .accessibility_label("New task")
+                    .tooltip("New ticket (N)")
+                    .accessibility_label("New ticket")
                     .on_click(cx.listener(|this, _, window, cx| this.open_new_task(None, window, cx))),
             )
             .into_any_element()
@@ -978,9 +978,9 @@ impl WorkspaceView {
                     .text(Text::Sm, cx)
                     .when(empty, |this| {
                         this.child(div().p_3().text_color(theme.muted_foreground).child(if query.is_empty() {
-                            "No deleted tasks"
+                            "No deleted tickets"
                         } else {
-                            "No matching tasks"
+                            "No matching tickets"
                         }))
                     })
                     .children(rows),
@@ -1156,13 +1156,13 @@ impl WorkspaceView {
         let newer = reason.contains("newer");
         let message = if newer {
             format!(
-                "Your tasks were written by a newer Agent Hub build ({reason}). Open the newer build, or roll \
-                 back with ~/Applications/AgentHub.previous.AppImage only if you know it's older. Tasks can't \
+                "Your tickets were written by a newer Agent Hub build ({reason}). Open the newer build, or roll \
+                 back with ~/Applications/AgentHub.previous.AppImage only if you know it's older. Tickets can't \
                  change here until then, so nothing collides with them."
             )
         } else {
             format!(
-                "Agent Hub couldn't bring in your tasks ({reason}). They're left as they were; tasks can't \
+                "Agent Hub couldn't bring in your tickets ({reason}). They're left as they were; tickets can't \
                  change until they're in. Agent Hub tries again when it starts."
             )
         };
@@ -1187,9 +1187,9 @@ impl WorkspaceView {
                             .gap_2()
                             .child(icon(IconName::TriangleAlert, IconSize::Lg).text_color(theme.warning))
                             .child(div().text(Text::Lg, cx).text_color(theme.foreground).child(if newer {
-                                "Your tasks are from a newer Agent Hub"
+                                "Your tickets are from a newer Agent Hub"
                             } else {
-                                "Your tasks aren't in"
+                                "Your tickets aren't in"
                             })),
                     )
                     .child(div().text(Text::Sm, cx).text_color(theme.foreground).child(SharedString::from(message)))
@@ -1271,7 +1271,7 @@ impl WorkspaceView {
                             .icon(icon(IconName::Plus, IconSize::Sm))
                             .ghost()
                             .small()
-                            .tooltip("New task")
+                            .tooltip("New ticket")
                             .on_click(
                                 cx.listener(move |this, _, window, cx| this.open_new_task(Some(status), window, cx)),
                             ),
@@ -1472,7 +1472,7 @@ impl WorkspaceView {
                     .p_4()
                     .gap_4()
                     .text(Text::Sm, cx)
-                    .when(empty, |this| this.child(div().p_3().text_color(theme.muted_foreground).child("No tasks")))
+                    .when(empty, |this| this.child(div().p_3().text_color(theme.muted_foreground).child("No tickets")))
                     .children(groups),
             )
             .into_any_element()

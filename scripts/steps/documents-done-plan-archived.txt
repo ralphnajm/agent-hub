@@ -18,7 +18,7 @@ notext AH-1 plan: Export the board
 notext Archived
 shot explorer
 # It opens from the ticket, still marked archived and with its Restore button.
-click Tasks
+click Tickets
 key ctrl+p
 key Tab
 text Search Tickets

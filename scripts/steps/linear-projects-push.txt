@@ -15,7 +15,8 @@ text Done
 click Sync Workgenius
 within 60 sql SELECT count(*) FROM entities WHERE kind = 'project_update' => 2
 click Done
-click Projects
+click Tickets
+click All projects
 click Website relaunch
 within 9 text Post update
 # The status is one field: Linear is sent its id for the type (the first status of it).

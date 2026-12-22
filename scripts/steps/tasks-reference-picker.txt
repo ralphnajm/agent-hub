@@ -1,24 +1,24 @@
 # On a ticket's page, # in the comment box offers the tickets and reviews by id or title:
 # Enter writes the picked one's id, and the sent comment shows it as a link. A # mid-word
 # offers nothing, and Escape closes the picker. The description does it too.
-click 25 105
-text Search tasks
-click New task                 # + in the title bar
-text Task title
+click Tickets
+text Search tickets
+click New ticket                 # + in the title bar
+text Ticket title
 type Login screen
 key ctrl+Return
 entity task "title=Login screen"
-notext Task title
+notext Ticket title
 # Its page opens
 text Leave a comment…
-click 97 19                  # back to the board
-text Search tasks
-click New task
-text Task title
+click Back to tickets                  # back to the board
+text Search tickets
+click New ticket
+text Ticket title
 type Release notes
 key ctrl+Return
 entity task "title=Release notes"
-notext Task title
+notext Ticket title
 # Its page opens
 text Leave a comment…
 notext AH-1 Login screen
@@ -43,11 +43,11 @@ type for the copy
 key ctrl+Return
 within 10 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.text') = 'See AH-1 for the copy' => 1
 shot sent
-click 254 370                 # AH-1 in the comment is a link to its ticket
+click 470 370                 # AH-1 in the comment is a link to its ticket
 # The description takes # too, and a click on a row picks it.
 mark
-click 262 129                 # Add description…
-changed 196 110 570 110       # Its editor opens
+click 478 129                 # Add description…
+changed 412 110 570 110       # Its editor opens
 type Copy from #rel
 text AH-2 Release notes
 click AH-2 Release notes       # A click picks it too

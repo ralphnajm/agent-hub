@@ -10,8 +10,8 @@ sh python3 scripts/mcp-call.py "Work in a worktree" task_create '{"title":"Updat
 sh python3 scripts/mcp-call.py "Work in a worktree" task_attach '{"id":"t1","executing":true}' in_development
 sh python3 scripts/mcp-call.py "Work in a worktree" task_complete "{\"id\":\"AH-1\",\"commit\":\"$(git -C "$REPO" rev-parse main)\"}" 2>&1 | grep -q "doesn't squash-merge"
 entity task id=t1 status=in_development
-click 26 105
-text Search tasks
+click Tickets
+text Search tickets
 click List
 sql SELECT json_extract(body, '$.value.tasks.items[0].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list
 click AH-1 Update the demo

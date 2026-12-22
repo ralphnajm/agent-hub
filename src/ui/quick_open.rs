@@ -649,6 +649,7 @@ impl WorkspaceView {
             Rail::Repos => self.sidebar.repo_page.as_ref().map(|page| page.repo.clone()),
             Rail::Tasks => self
                 .task_page_open()
+                .filter(|_| self.tickets_shown())
                 .and_then(|id| self.tasks.tasks().get_including_deleted(id))
                 .and_then(|task| task.repo.clone()),
             Rail::Reviews => self

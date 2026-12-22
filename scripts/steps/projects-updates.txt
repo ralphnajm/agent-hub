@@ -1,6 +1,7 @@
 # A project's page: no health until an update is posted; posting one with a health shows it on the
 # page and in the sidebar's row; editing, a newer update and deleting move it, each told in a toast.
-click Projects
+click Tickets
+click All projects
 click New project
 type Website
 key Return

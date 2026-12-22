@@ -23,7 +23,7 @@ sql SELECT json_extract(body, '$.active') IS NULL FROM entities WHERE kind = 'pe
 sh test -s "$XDG/cache/agent-hub/linear-avatars/"*.img
 sh test "$(grep -c '^https://example.test/grace.png$' "$XDG/state/fake-curl.log")" = 1
 click Done
-click Tasks
+click Tickets
 click All tickets
 text WW-3 Read comments from Linear
 shot board

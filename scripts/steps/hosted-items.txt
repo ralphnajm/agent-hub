@@ -5,7 +5,7 @@
 # with a header chip, and on the Reviews screen.
 sh python3 scripts/seed-hosted.py "$HUB" "$REPO"
 restart
-click Tasks
+click Tickets
 click All tickets
 text WW-9514 Hosted on Linear
 notext h1 Hosted on Linear
@@ -14,7 +14,7 @@ shot board
 click WW-9514 Hosted on Linear
 enabled WW-9514
 shot ticket
-click Back to tasks
+click Back to tickets
 # A ticket whose creation hasn't reached Linear has no key yet and no page.
 text Linear Waiting to reach Linear
 # Ctrl+P finds it by its key, and by the number it had here.

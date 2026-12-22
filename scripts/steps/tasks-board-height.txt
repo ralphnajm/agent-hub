@@ -1,10 +1,12 @@
 # The board fills the main area down to the status bar: a column with more
 # cards than fit scrolls on its own, down to its last card; the board scrolls
 # sideways when its columns don't fit across.
-click 25 105
-text Search tasks
-click New task                 # + in the title bar
-text Task title
+click Tickets
+# Room for the columns the drags and scrolls go across.
+click Hide sidebar
+text Search tickets
+click New ticket                 # + in the title bar
+text Ticket title
 click Create more
 click 600 199                 # back in the title
 type Card 01
@@ -56,7 +58,7 @@ type Card 16
 key ctrl+Return
 entity task "title=Card 16" status=to_do
 click 981 151                 # the dialog's close button
-notext Task title
+notext Ticket title
 shot board
 mark
 scroll 230 544 30             # To do, to its end

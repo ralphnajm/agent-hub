@@ -15,7 +15,8 @@ text Done
 click Sync Workgenius
 within 60 sql SELECT json_array_length(body, '$.project_statuses') FROM entities WHERE kind = 'connection' AND id = 'linear' => 6
 click Done
-click Projects
+click Tickets
+click All projects
 shot before
 click New project
 text Linear · WW
@@ -33,6 +34,7 @@ within 30 sql SELECT json_extract(body, '$.remote.url') LIKE 'https://linear.app
 text Linear
 shot made
 # The next is local again, and never sent.
+click Back to projects
 click New project
 click Local
 type Notes
@@ -41,6 +43,7 @@ within 9 entity project name=Notes
 sql SELECT json_extract(body, '$.remote') IS NULL FROM entities WHERE kind = 'project' AND json_extract(body, '$.name') = 'Notes' => 1
 sql SELECT count(*) FROM outbox WHERE kind = 'project.create' => 1
 # A name is taken once a project of the same host has it (a local one may share it with Linear's).
+click Back to projects
 click New project
 click Linear · WW
 type Billing

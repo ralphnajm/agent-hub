@@ -188,7 +188,7 @@ lines show plain.
   included); a repo opens its checkout and a new worktree where available in the same popover,
   with a back row. After sending, it opens the
   folder. A bot's conversation has none.
-- **Navigation rail** (Surface, 52px): Conversations and Tasks at the top, profile and Settings at
+- **Navigation rail** (Surface, 52px): Conversations and Tickets at the top, profile and Settings at
   the bottom; a badge counts what waits on you. Its section sidebar has a search on top (with
   **+** for what the section makes) and the list below.
 - **Conversations list**: a muted 12px heading per section, **Bots** then **Chats**. A bot row is

@@ -24,8 +24,8 @@ log Desktop notification: AH-1: Export the board: A plan waits on your approval
 sh python3 scripts/mcp-call.py "hello hubie" task_plan '{"id": "t1"}' "version 1: proposed (written by bot:hubie)"
 # Only the assignee approves it.
 sh python3 scripts/mcp-call.py "hello hubie" task_plan '{"id": "t1", "decision": "approve"}' 2>&1 | grep -q "the operator's"
-click Tasks
-text Search tasks
+click Tickets
+text Search tickets
 click AH-1 Export the board
 notext Plan v1
 text Documents
@@ -45,7 +45,7 @@ entity task_plan task=t1 versions.0.state=superseded versions.1.state=approved
 sql SELECT json_extract(body, '$.author.type') FROM entities WHERE kind = 'doc_version' AND id = 'DOC-1.0000000002' => operator
 text Version 1
 shot approved
-click Tasks
+click Tickets
 text approved version 1 of the plan
 text wrote version 2 of the plan
 sh python3 scripts/mcp-call.py "hello hubie" task_get '{"id": "t1"}' "Plan DOC-1: version 2: approved (written by the operator)"
@@ -64,9 +64,9 @@ notext Approve the plan
 shot sent-back
 # A ticket without a plan: New plan makes its document and opens it, with nothing to decide.
 sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Import the board\", \"purpose\": \"The way back.\", \"repo\": \"$REPO\", \"assignee\": \"operator\"}" "Made"
-click Tasks
-click Back to tasks
-text Search tasks
+click Tickets
+click Back to tickets
+text Search tickets
 click AH-2 Import the board
 click New plan
 entity task_plan task=t2 versions.0.state=approved

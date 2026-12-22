@@ -1,9 +1,9 @@
-//! The Projects screen: the projects in the sidebar, the selected one beside it on its own page,
-//! with its fields (name, status, lead, dates, description) edited in place and its tickets listed.
+//! A project's page in the Tickets section, with its fields (name, status, lead, dates,
+//! description) edited in place and its tickets listed; and making a project.
 //!
 //! Projects are read from the task snapshot (the local store) and changed only through
 //! [`ProjectAction`](ar_tasks::ProjectAction)s; a refusal is a toast. What's open is in the
-//! sidebar's saved state.
+//! sidebar's saved state (`tickets_sidebar.rs`).
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -20,15 +20,13 @@ use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_f
 use jiff::civil::Date;
 
 use super::board::{Rail, status_icon};
-use super::empty::empty_state;
 use super::host_mark::{host_chip, host_mark};
-use super::sidebar::chevron;
 use super::task_picker::mark_slot;
+use super::tickets_sidebar::TicketsPage;
 use super::workspace::WorkspaceView;
 use crate::ui::assets::host_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_store::ui_state::SidebarGroup;
 use ar_tasks::project_updates::{self, Health, ProjectUpdate, ProjectUpdateId};
 use ar_tasks::projects::{NewProject, Op, Project, ProjectEdit, ProjectId, ProjectStatus};
 use ar_tasks::{Host, NewHost, Party, Status, TaskId};
@@ -68,13 +66,18 @@ struct Composer {
     _events: Subscription,
 }
 
-/// The Projects screen's live state: what's being typed.
+/// The live state of the list of projects and of a project's page: what's being typed, and where
+/// they're scrolled to.
 pub struct ProjectsPage {
-    /// The name of a project being made, in the sidebar.
-    new: Option<(Entity<InputState>, Subscription)>,
+    /// The list's search box, once it was shown.
+    pub(super) search: Option<(Entity<InputState>, Subscription)>,
+    /// Where the list is scrolled to.
+    pub(super) list_scroll: ScrollHandle,
+    /// The name of a project being made, at the top of the list.
+    pub(super) new: Option<(Entity<InputState>, Subscription)>,
     /// The Linear team (its id) the project being made is for; none makes it local. Not
     /// remembered: the next one is local again.
-    new_team: Option<String>,
+    pub(super) new_team: Option<String>,
     /// The open project's name, while it's edited.
     name: Option<(Entity<InputState>, Subscription)>,
     /// A date being typed.
@@ -88,6 +91,8 @@ pub struct ProjectsPage {
 impl ProjectsPage {
     pub fn new() -> Self {
         Self {
+            search: None,
+            list_scroll: ScrollHandle::new(),
             new: None,
             new_team: None,
             name: None,
@@ -173,13 +178,13 @@ fn end_of_month(from: Date) -> Date {
 
 impl WorkspaceView {
     /// The project open, if it's still there.
-    fn open_project(&self) -> Option<&Project> {
+    pub(super) fn open_project(&self) -> Option<&Project> {
         let id: ProjectId = self.sidebar.project.as_deref()?.parse().ok()?;
         self.tasks.project(id)
     }
 
     /// The tickets in `id`: how many, and how many are done.
-    fn project_counts(&self, id: ProjectId) -> (usize, usize) {
+    pub(super) fn project_counts(&self, id: ProjectId) -> (usize, usize) {
         let tickets = self.tasks.tasks().all().filter(|task| task.project == Some(id));
         tickets.fold((0, 0), |(all, done), task| (all + 1, done + usize::from(task.status == Status::Done)))
     }
@@ -202,23 +207,15 @@ impl WorkspaceView {
         self.project_op(Op::Update { id, edit }, cx);
     }
 
-    pub(super) fn select_project(&mut self, id: ProjectId, cx: &mut Context<Self>) {
+    pub(super) fn select_project(&mut self, id: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_review(window, cx);
+        self.sidebar.tickets_page = TicketsPage::Project;
         self.sidebar.project = Some(id.key());
         self.projects_page.name = None;
         self.projects_page.date = None;
         self.projects_page.composer = None;
-        self.show_rail(Rail::Projects, cx);
-    }
-
-    /// Opens the new ticket form with the project already chosen.
-    fn new_ticket_in(&mut self, id: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_review(window, cx);
         self.show_rail(Rail::Tasks, cx);
-        self.open_new_task(None, window, cx);
-        if let Some(form) = &mut self.board.new_task {
-            form.props.in_project = Some(id);
-        }
-        cx.notify();
+        self.root_focus.focus(window, cx);
     }
 
     fn open_ticket(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
@@ -228,7 +225,8 @@ impl WorkspaceView {
     // ---- making a project ----
 
     /// Starts the name of a new project, for Linear's team `team` (an id) or local.
-    fn start_new_project(&mut self, team: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_new_project(&mut self, team: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_all_projects(window, cx);
         if let Some((input, _)) = &self.projects_page.new {
             self.projects_page.new_team = team;
             input.update(cx, |input, cx| input.focus(window, cx));
@@ -237,11 +235,12 @@ impl WorkspaceView {
         }
         self.projects_page.new_team = team;
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Project name"));
-        let events = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| match event {
-            InputEvent::PressEnter { .. } => this.commit_new_project(input, cx),
+        let events = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.commit_new_project(input, window, cx),
             InputEvent::Blur => {
                 this.projects_page.new = None;
                 this.projects_page.new_team = None;
+                cx.notify();
             }
             _ => {}
         });
@@ -250,7 +249,7 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn commit_new_project(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
+    fn commit_new_project(&mut self, input: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
         let name = input.read(cx).value().trim().to_owned();
         if name.is_empty() {
             return;
@@ -264,7 +263,7 @@ impl WorkspaceView {
         if let Some(id) = self.project_op(Op::Create(new), cx) {
             self.projects_page.new = None;
             self.projects_page.new_team = None;
-            self.select_project(id, cx);
+            self.select_project(id, window, cx);
             super::notifications::toast(Notification::success(format!("Made {id} {name}")), cx);
         }
     }
@@ -696,147 +695,44 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    // ---- the sidebar ----
+    // ---- a project's marks, in the sidebar and the list ----
 
-    fn archived_projects_open(&self) -> bool {
-        self.group_open(&SidebarGroup::ProjectsArchived)
+    pub(super) fn project_mark(project: &Project, cx: &gpui::App) -> AnyElement {
+        let (glyph, color) = project_icon(project.status, cx);
+        icon(glyph, IconSize::Sm).text_color(color).into_any_element()
     }
 
-    fn project_row(&self, project: &Project, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let id = project.id;
-        let selected = self.open_project().is_some_and(|open| open.id == id);
-        let (glyph, color) = project_icon(project.status, cx);
-        let (all, done) = self.project_counts(id);
-        // Where Linear is in play the mark's slot is always there, so a project made or moved there
-        // doesn't shift its row.
-        let host_slot = !self.linear_teams(cx).is_empty() || self.tasks.projects().iter().any(|p| p.remote.is_some());
+    /// The mark of the tracker a project is on. Where Linear is in play its slot is always there,
+    /// so a project made or moved there doesn't shift its row.
+    pub(super) fn project_host_slot(&self, project: &Project, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let slot = !self.linear_teams(cx).is_empty() || self.tasks.projects().iter().any(|p| p.remote.is_some());
         let mark = project.remote.as_ref().map(|remote| host_mark(remote.host, cx));
-        let health = self.tasks.project_health(id).map(|health| {
-            let (glyph, color) = health_icon(health, cx);
+        slot.then(|| mark_slot(div().children(mark)).into_any_element())
+    }
+
+    pub(super) fn project_health_mark(&self, id_prefix: &str, id: ProjectId, cx: &gpui::App) -> Option<AnyElement> {
+        let health = self.tasks.project_health(id)?;
+        let (glyph, color) = health_icon(health, cx);
+        Some(
             div()
-                .id(SharedString::from(format!("project-health-{}", id.key())))
+                .id(SharedString::from(format!("{id_prefix}-{}", id.key())))
                 .flex_none()
                 .role(gpui::Role::Image)
                 .aria_label(SharedString::from(format!("Project health: {}", health.label())))
                 .child(icon(glyph, IconSize::Sm).text_color(color))
-        });
-        h_flex()
-            .id(SharedString::from(format!("project-row-{}", id.key())))
-            .role(gpui::Role::ListItem)
-            .aria_label(SharedString::from(project.name.clone()))
-            .mx_1()
-            .px_2()
-            .min_h_8()
-            .gap_2()
-            .rounded_md()
-            .cursor_pointer()
-            .when(selected, |row| row.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
-            .hover(|style| style.bg(theme.sidebar_accent))
-            .on_click(cx.listener(move |this, _, _, cx| this.select_project(id, cx)))
-            .child(icon(glyph, IconSize::Sm).text_color(color))
-            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(project.name.clone())))
-            .when(host_slot, |row| row.child(mark_slot(div().children(mark))))
-            .children(health)
-            .when(all > 0, |row| {
-                row.child(
-                    div()
-                        .flex_none()
-                        .text(Text::Xs, cx)
-                        .text_color(theme.muted_foreground)
-                        .child(SharedString::from(format!("{done}/{all}"))),
-                )
-            })
-            .into_any_element()
+                .into_any_element(),
+        )
     }
 
-    /// The sidebar: the projects with a New project button, and the archived ones below.
-    pub(super) fn render_projects_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let (open, archived): (Vec<&Project>, Vec<&Project>) =
-            self.tasks.projects().iter().partition(|project| !project.archived);
-        let archived_open = self.archived_projects_open();
-        let mut list: Vec<AnyElement> = open.iter().map(|project| self.project_row(project, cx)).collect();
-        if !archived.is_empty() {
-            let heading = SharedString::from(format!("Archived · {}", archived.len()));
-            list.push(
-                h_flex()
-                    .id("projects-archived")
-                    .mx_1()
-                    .px_2()
-                    .h_7()
-                    .gap_1p5()
-                    .rounded_md()
-                    .tab_index(0)
-                    .cursor_pointer()
-                    .text(Text::Xs, cx)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
-                    .role(gpui::Role::Button)
-                    .aria_label(heading.clone())
-                    .hover(|style| style.bg(theme.sidebar_accent))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_group(&SidebarGroup::ProjectsArchived, cx)))
-                    .child(icon(chevron(archived_open), IconSize::Sm))
-                    .child(heading)
-                    .into_any_element(),
-            );
-            if archived_open {
-                list.extend(archived.iter().map(|project| self.project_row(project, cx)));
-            }
-        }
-        v_flex()
-            .size_full()
-            .gap_2()
-            .child(
-                h_flex()
-                    .pl_3()
-                    .pr_2()
-                    .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("Projects"))
-                    .child(self.new_project_button(cx)),
-            )
-            .when_some(self.projects_page.new.as_ref(), |sidebar, (input, _)| {
-                let team = self.projects_page.new_team.clone();
-                sidebar.child(
-                    h_flex()
-                        .px_2()
-                        .gap_1()
-                        .children(team.as_ref().map(|team| {
-                            div()
-                                .id("project-new-host")
-                                .flex_none()
-                                .role(gpui::Role::Image)
-                                .aria_label(SharedString::from(format!("Linear · {}", self.linear_team_key(team, cx))))
-                                .child(host_icon(Host::Linear).size(IconSize::Md.px()))
-                        }))
-                        .child(div().flex_1().min_w_0().child(Input::new(input).small())),
-                )
-            })
-            .child(
-                v_flex()
-                    .id("projects-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .gap_0p5()
-                    .overflow_y_scroll()
-                    .children(list)
-                    .when(open.is_empty() && archived.is_empty(), |list| {
-                        list.child(div().px_3().py_2().text_color(theme.muted_foreground).child("No projects"))
-                    }),
-            )
-            .into_any_element()
-    }
-
-    /// The `+` of the sidebar: with Linear connected, a menu of where the project is made.
-    fn new_project_button(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The list's New project: with Linear connected, a menu of where the project is made.
+    pub(super) fn new_project_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let teams = self.linear_teams(cx);
         let button = Button::new("projects-new")
             .icon(icon(IconName::Plus, IconSize::Sm))
+            .label("New project")
             .ghost()
             .small()
-            .accessibility_label("New project")
-            .tooltip("New project");
+            .accessibility_label("New project");
         if teams.is_empty() {
             return button
                 .on_click(cx.listener(|this, _, window, cx| this.start_new_project(None, window, cx)))
@@ -844,7 +740,7 @@ impl WorkspaceView {
         }
         let view = cx.weak_entity();
         button
-            .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
                 let local = view.clone();
                 let menu = menu.item(PopupMenuItem::new("Local").on_click(move |_, window, cx| {
                     let _ = local.update(cx, |this, cx| this.start_new_project(None, window, cx));
@@ -903,8 +799,17 @@ impl WorkspaceView {
             .pr_2()
             .gap_2()
             .text(Text::Sm, cx)
-            .child(icon(IconName::Boxes, IconSize::Sm).text_color(theme.muted_foreground))
-            .child(div().flex_none().text_color(theme.muted_foreground).child("Projects"))
+            .child(
+                Button::new("project-crumb-projects")
+                    .icon(icon(IconName::Boxes, IconSize::Sm))
+                    .label("Projects")
+                    .link()
+                    .text_color(theme.muted_foreground)
+                    .small()
+                    .min_h_7()
+                    .accessibility_label("Back to projects")
+                    .on_click(cx.listener(|this, _, window, cx| this.show_all_projects(window, cx))),
+            )
             .when_some(open.clone(), |bar, (name, _)| {
                 bar.child(icon(IconName::ChevronRight, IconSize::Sm).text_color(theme.muted_foreground))
                     .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
@@ -925,23 +830,11 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// The open project's page, or a prompt to open one.
+    /// The open project's page.
     pub(super) fn render_projects_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.sync_description(window, cx);
-        let Some(project) = self.open_project().cloned() else {
-            return div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(empty_state(
-                    IconName::Boxes,
-                    "No project open",
-                    "Pick one in the sidebar, or make one with +.",
-                    None,
-                    cx,
-                ))
-                .into_any_element();
-        };
+        let open = self.open_project().filter(|_| self.tickets_page() == TicketsPage::Project).cloned();
+        let Some(project) = open else { return self.render_projects_list(cx) };
         let theme = cx.theme().clone();
         let id = project.id;
         let title = match &self.projects_page.name {

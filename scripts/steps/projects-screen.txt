@@ -1,6 +1,12 @@
-# Projects: made from the sidebar, its fields set in place, a ticket made in it from its page,
-# archiving and restoring it, and the board's Project filter.
-click Projects
+# Projects, in the Tickets section: made from the list of them all, its fields set in place, a
+# ticket made in it from its page, the sidebar listing it while it's in progress, a restart
+# coming back to its page, the list's tabs, archiving and restoring it, and the board's Project
+# filter. The rail has no Projects entry.
+click Tickets
+notext Projects
+text Show all tickets
+notext Project Website
+click All projects
 click New project
 type Website
 key Return
@@ -11,6 +17,7 @@ shot made
 click Backlog
 click In progress
 entity project id=p1 status=started
+text Project Website
 click Lead
 click You
 entity project id=p1 lead.id=operator
@@ -25,29 +32,62 @@ entity project id=p1 start=2026-01-05
 shot fields
 # A ticket made from the page is in the project; it is listed there.
 click New ticket
-text Task title
+text Ticket title
 type Pricing page
 key ctrl+Return
 within 9 entity task "title=Pricing page" project=p1
-click Projects
+click Project Website
 text AH-1 Pricing page
 shot ticket
+# The rail returns to the page left, also after a restart.
+click Conversations
+click Tickets
+text Post update
+restart
+within 30 text Post update
+text AH-1 Pricing page
+# N on a project's page makes a ticket in it too, and so does the sidebar's +.
+key n
+text Ticket title
+text Post update
+shot dialog
+key Escape
+notext Ticket title
+click New ticket or project
+shot plusmenu
+key Escape
 # The ticket's own page names the project.
 click AH-1 Pricing page
 shot ticketpage
 # Archiving and restoring it, each told in a toast (not in the accessibility tree; the shot shows it).
-click Projects
+click Project Website
 click Archive project
 entity project id=p1 archived=true
+notext Project Website
 shot archived
+# The list's tabs: an archived project is on its own, and a search by name narrows the rest.
+click Back to projects
+notext Website
+click Archived
+click Website
 click Restore project
 sql SELECT coalesce(json_extract(body, '$.archived'), 0) FROM entities WHERE kind = 'project' AND id = 'p1' => 0
 sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.project') = 'p1' => 1
+click Back to projects
+click Active
+text Website
+click Planned
+notext Website
+click All
+text Website
+click Search projects
+type nothing like it
+within 9 notext Website
+shot list
 # The board filters on the project.
-click Tasks
-click 97 19                  # back from the ticket to the board
+click Show all tickets
 click All tickets
-within 9 text Search tasks
+within 9 text Search tickets
 key f
 click Project
 click Project: Website

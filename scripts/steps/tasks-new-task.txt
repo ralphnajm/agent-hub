@@ -1,9 +1,9 @@
 # The new task dialog (the + in the Tasks title bar): a title, a description and
 # a priority, created with Ctrl+Enter, land as a task on disk.
-click 25 105
-text Search tasks
-click New task                 # + in the title bar
-text Task title
+click Tickets
+text Search tickets
+click New ticket                 # + in the title bar
+text Ticket title
 type Write the release notes
 key Return                    # on to the description
 type Gather what changed
@@ -14,13 +14,13 @@ click 443 427                 # High
 shot filled
 key ctrl+Return
 entity task "title=Write the release notes" "purpose=Gather what changed" priority=high status=to_do deleted=false
-notext Task title
+notext Ticket title
 shot created
 mark
-click 97 19                  # back to the board
+click Back to tickets                  # back to the board
 changed 694 106 155 45
 key n                         # N opens the dialog too
-text Task title
+text Ticket title
 shot n-key
 type Plan the next release
 key ctrl+Return

@@ -25,8 +25,8 @@ entity task "title=Tidy the readme" status=in_development idle=true
 unchanged 52 111 262 650
 shot user-chats
 # Open the worker from the task page, then return to the user chat via its row.
-click 25 105
-text Search tasks
+click Tickets
+text Search tickets
 click All tickets            # the bot's ticket
 click AH-1 Tidy the readme
 text Leave a comment…

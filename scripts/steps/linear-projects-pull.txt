@@ -31,7 +31,8 @@ sql SELECT json_extract(p.body, '$.remote.id') FROM entities t JOIN entities p O
 sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.host') = 'linear' AND json_extract(body, '$.project') IS NOT NULL => 1
 # On the Projects screen they carry Linear's mark, and the open one has its host chip and its updates.
 click Done
-click Projects
+click Tickets
+click All projects
 text Website relaunch
 shot projects
 click Website relaunch

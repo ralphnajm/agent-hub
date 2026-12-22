@@ -64,7 +64,7 @@ impl WorkspaceView {
         let (heading, title, action) = if forever {
             (format!("Delete {id} for good?").into(), "This can't be undone.".into(), "Delete forever")
         } else {
-            (SharedString::from("Delete task?"), SharedString::from(task.title.clone()), "Delete")
+            (SharedString::from("Delete ticket?"), SharedString::from(task.title.clone()), "Delete")
         };
         let has_subtasks = !forever && tasks.children(id).next().is_some();
         // A ticket in Linear is archived there too, and restoring it unarchives it.
@@ -130,10 +130,10 @@ impl WorkspaceView {
                                     "It will also be archived in {host}. You can restore it from Tasks › \
                                          Recently deleted, which unarchives it."
                                 ),
-                                None => "You can restore it from Tasks › Recently deleted.".to_owned(),
+                                None => "You can restore it from Tickets › Recently deleted.".to_owned(),
                             }))
                             .child(div().text_color(theme.muted_foreground).child(
-                                "Linked threads are kept and unlinked from deleted tasks. Running threads continue.",
+                                "Linked threads are kept and unlinked from deleted tickets. Running threads continue.",
                             ))
                         })
                         .when(has_subtasks, |this| {
@@ -152,7 +152,7 @@ impl WorkspaceView {
                                     .child(div().text_color(theme.muted_foreground).child(if include_subtasks.get() {
                                         "All subtasks will also be deleted."
                                     } else {
-                                        "Subtasks will stay on the board as separate tasks."
+                                        "Subtasks will stay on the board as separate tickets."
                                     })),
                             )
                         })
@@ -281,7 +281,7 @@ impl WorkspaceView {
             return;
         }
         let title = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("Task title");
+            let mut input = InputState::new(window, cx).placeholder("Ticket title");
             input.set_value(task.title.clone(), window, cx);
             input
         });
@@ -539,13 +539,17 @@ impl WorkspaceView {
                         .child(
                             Button::new("task-crumb-tasks")
                                 .icon(icon(IconName::SquareKanban, IconSize::Sm))
-                                .label(if deleted { "Recently deleted" } else { "Tasks" })
+                                .label(if deleted { "Recently deleted" } else { "Tickets" })
                                 .link()
                                 .text_color(theme.muted_foreground)
                                 .small()
                                 .min_h_7()
-                                .accessibility_label(if deleted { "Back to Recently deleted" } else { "Back to tasks" })
-                                .tooltip("Back to tasks (Esc)")
+                                .accessibility_label(if deleted {
+                                    "Back to Recently deleted"
+                                } else {
+                                    "Back to tickets"
+                                })
+                                .tooltip("Back to tickets (Esc)")
                                 .on_click(cx.listener(move |this, _, window, cx| this.close_task_page(window, cx))),
                         )
                         .child(icon(IconName::ChevronRight, IconSize::Sm))
@@ -588,7 +592,7 @@ impl WorkspaceView {
                         )
                 })
                 .when(!deleted, |header| {
-                    header.child(pane_toggle(Pane::TaskProperties, Side::Right, "task properties"))
+                    header.child(pane_toggle(Pane::TaskProperties, Side::Right, "ticket properties"))
                 })
                 .into_any_element(),
         )
@@ -1633,7 +1637,7 @@ impl WorkspaceView {
                             .w_full()
                             .h_8()
                             .px_2()
-                            .accessibility_label("Delete task")
+                            .accessibility_label("Delete ticket")
                             .when_some(task.remote.as_ref(), |button, remote| {
                                 button.tooltip(format!(
                                     "Delete this ticket here and archive it in {}",
@@ -1652,7 +1656,7 @@ impl WorkspaceView {
                                     .w_full()
                                     .gap_2()
                                     .child(mark_slot(icon(IconName::Trash, IconSize::Md)))
-                                    .child(div().font_weight(FontWeight::NORMAL).child("Delete task")),
+                                    .child(div().font_weight(FontWeight::NORMAL).child("Delete ticket")),
                             )
                             .on_click(
                                 cx.listener(move |this, _, window, cx| this.confirm_task_delete(id, false, window, cx)),
@@ -1717,7 +1721,7 @@ impl WorkspaceView {
         let edit = Edit { priority: Some(ar_tasks::Priority::High), ..Edit::default() };
         self.task_op(Op::Edit { id, edit }, cx);
         self.task_op(Op::Comment { id, text: "Keep the columns in the board's order.".into() }, cx);
-        self.show_rail(Rail::Tasks, cx);
+        self.show_ticket_board(cx);
         if scene == "new" {
             self.open_new_task(None, window, cx);
             if let Some(form) = &mut self.board.new_task {
@@ -1787,7 +1791,7 @@ fn describe_with(change: &Change, shown: &dyn Fn(&str) -> String) -> String {
     use ar_tasks::history::Field;
     use serde_json::Value;
     match change {
-        Change::Created => "created the task".into(),
+        Change::Created => "created the ticket".into(),
         Change::Deleted => "deleted it".into(),
         Change::Restored => "restored it".into(),
         Change::Set { field, from, to } => match (field, to) {
@@ -1810,7 +1814,7 @@ fn describe_with(change: &Change, shown: &dyn Fn(&str) -> String) -> String {
             (Field::Priority, Value::String(priority)) => format!("set the priority to {priority}"),
             (Field::Priority, _) => "changed the priority".into(),
             (Field::Parent, Value::String(parent)) => format!("made it a subtask of {}", shown(parent)),
-            (Field::Parent, _) => "made it a task of its own".into(),
+            (Field::Parent, _) => "made it a ticket of its own".into(),
             (Field::BlockedBy, _) => {
                 let ids = |value: &Value| -> Vec<String> {
                     value.as_array().map_or_default(|ids| ids.iter().filter_map(Value::as_str).map(shown).collect())
@@ -1918,6 +1922,6 @@ mod tests {
             to: serde_json::json!(["t1"]),
         };
         assert_eq!(describe(&blocked), "marked it blocked by AH-1");
-        assert_eq!(describe(&Change::Created), "created the task");
+        assert_eq!(describe(&Change::Created), "created the ticket");
     }
 }

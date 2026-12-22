@@ -382,7 +382,7 @@ impl WorkspaceView {
 
     /// Whether the user is looking at task `id`'s page.
     fn task_visible(&self, id: TaskId) -> bool {
-        self.rail() == Rail::Tasks && self.task_page_open() == Some(id)
+        self.tickets_shown() && self.task_page_open() == Some(id)
     }
 
     /// Shows a desktop notification, if the settings have them, which opens

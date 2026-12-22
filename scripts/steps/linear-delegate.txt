@@ -50,7 +50,7 @@ within 30 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_e
 sh test "$(grep -c CommentCreate "$XDG/state/linear-mutations.jsonl")" = 1
 sh grep -q 'Posted for you' "$XDG/state/linear-mutations.jsonl"
 sh ! grep -q 'Bot note stays here' "$XDG/state/linear-mutations.jsonl"
-click Tasks
+click Tickets
 click All tickets
 click WW-1 Sync the board
 settled

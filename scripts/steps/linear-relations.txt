@@ -16,14 +16,14 @@ text Done
 click Sync Workgenius
 within 30 entity task remote.key=WW-4 deleted=true
 click Done
-click Tasks
-click New task
-text Task title
+click Tickets
+click New ticket
+text Ticket title
 type Made here
 key ctrl+Return
-notext Task title
+notext Ticket title
 entity task "title=Made here" status=to_do
-click 97 19                  # the breadcrumb, back to the board
+click Back to tickets                  # the breadcrumb, back to the board
 shot board
 click All tickets
 click WW-1 Sync the board

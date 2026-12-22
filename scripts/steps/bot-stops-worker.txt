@@ -45,8 +45,8 @@ entity thread "title=Task AH-1: Review the index" state=paused
 noitem Are you there?
 shot paused
 # The ticket's card shows the pause, quietly.
-click 25 105
-text Search tasks
+click Tickets
+text Search tickets
 shot board
 # Resumed, it carries on where it left off, then gets what waited.
 sh python3 scripts/mcp-call.py "hello hubie" task_resume '{"id": "t1"}' "Resumed task AH-1"

@@ -9,6 +9,7 @@ notes of its GitHub release.
 
 ### Changed
 
+- Tickets and projects are one section, Tickets, in place of the Tasks and Projects rail entries. Its sidebar lists All tickets, the projects in progress and All projects, which lists every project with tabs for active, planned, all and archived ones and a search. Its + makes a ticket or a project, and N on a project's page makes a ticket in that project without leaving the page.
 - A bot's Processes list shows a scheduled script only while it runs, instead of a row for every past run. Click the automation in Upcoming to see its recent runs and their output.
 - A bot's updates read as a snapshot of where its work stands, a line for each piece of work with its state, instead of a follow-up to its last message.
 - Bots no longer end or open their replies by saying that nothing is waiting on you: they mention what needs you only when something does.

@@ -2,17 +2,17 @@
 # Watching, and its picker adds and removes people and bots. The
 # operator watches the work they make.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
-click 25 105
-text Search tasks
-click New task                 # + in the title bar
-text Task title
+click Tickets
+text Search tickets
+click New ticket                 # + in the title bar
+text Ticket title
 type Check the watchers
 key ctrl+Return
 entity task "title=Check the watchers"
 sql SELECT json_extract(body, '$.watchers') FROM entities WHERE kind = 'task' AND id = 't1' => [{"type":"person","id":"operator"}]
-notext Task title
+notext Ticket title
 mark
-click 97 19                  # back to the board
+click Back to tickets                  # back to the board
 changed 694 106 155 45
 click AH-1 Check the watchers                 # its card opens its page
 text Leave a comment…

@@ -16,8 +16,8 @@ log 2026_12_08_reviews_as_branch_pairs
 nolog Could not migrate data
 sh test "$(ls "$XDG"/data/agent-hub/hub.db.v*.bak | wc -l)" -eq 1
 sql SELECT json_extract(body, '$.request.snapshot.base') = json_extract(body, '$.request.snapshot.head') FROM entities WHERE kind = 'review' AND id = 'r1' => 0
-click 26 105
-text Search tasks
+click Tickets
+text Search tickets
 click List
 sql SELECT json_extract(body, '$.value.tasks.items[0].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list
 textmatch Review CR-1 · .*

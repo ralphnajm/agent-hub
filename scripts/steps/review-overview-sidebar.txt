@@ -60,7 +60,7 @@ click Show review properties
 text Author Claude Code
 # The ticket opens from its row.
 click Ticket AH-1: Check the greeting, In development
-text Back to tasks
+text Back to tickets
 key Escape
 # A GitHub pull request: the same column, with its author and no Close button.
 click Reviews

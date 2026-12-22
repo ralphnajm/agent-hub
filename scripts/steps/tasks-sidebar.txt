@@ -2,7 +2,7 @@
 # sections alike, every mark and label on one left edge, every row one height.
 # env: AR_TEST_TASK_PAGE=page
 text Leave a comment…
-text Delete task
+text Delete ticket
 shot sidebar
 # A row's hover fills its width, as on the task rows under Relations.
 mark

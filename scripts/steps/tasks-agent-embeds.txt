@@ -15,13 +15,13 @@ file data/agent-hub/tasks/t1/files/*/after.png PNG
 sh python3 scripts/mcp-call.py "Fix the header" task_comment '{"text":"Also ![gone](shots/gone.png)"}' 2>&1 | grep -q "shots/gone.png (.*) doesn't exist; nothing was changed"
 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.task') = 't1' AND json_extract(body, '$.change.text') LIKE 'Also%' => 0
 noentity task id=t1 files.3.name=gone.png
-click 26 105
-text Search tasks
+click Tickets
+text Search tickets
 shot board
 click AH-1 Fix the header      # its card opens its page
 text Leave a comment…
 shot description
-click 370 270
+click 586 270
 text Image preview
 text 1 of 3
 text 480 × 200
@@ -30,7 +30,7 @@ key Right
 text 2 of 3
 key Escape
 notext Image preview
-click 230 518
+click 446 518
 text Image preview
 text 2 of 3
 shot preview-attachment
@@ -38,7 +38,7 @@ click 20 430
 notext Image preview
 scroll 700 500 10
 shot comment
-click 371 446
+click 587 446
 text Image preview
 text 2 of 3
 shot preview-comment

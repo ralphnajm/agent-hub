@@ -9,8 +9,8 @@ item OK: review the demo
 sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
 sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"An old design"}' "Review CR-1 is open for the operator on AH-1"
-click 26 105
-text Search tasks
+click Tickets
+text Search tickets
 click List
 sql SELECT json_extract(body, '$.value.tasks.items[0].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list
 entity review id=r1 on.ticket=t1

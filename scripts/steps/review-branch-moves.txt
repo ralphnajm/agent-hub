@@ -10,7 +10,7 @@ sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check th
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
 sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more.","target":"main"}' "Agent Hub is pinning the diff of work"
 entity review id=r1 request.snapshot.branch=work
-click 26 105
+click Tickets
 click List
 click AH-1 Check the demo
 text Open review

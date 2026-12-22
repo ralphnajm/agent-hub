@@ -14,12 +14,12 @@ text Done
 click Sync Workgenius
 within 30 entity task remote.key=WW-4 deleted=true
 click Done
-click Tasks
-click New task
-text Task title
+click Tickets
+click New ticket
+text Ticket title
 type Started on this machine
 key ctrl+Return
-notext Task title
+notext Ticket title
 entity task "title=Started on this machine" status=to_do
 text Move to Linear…
 click Leave a comment…

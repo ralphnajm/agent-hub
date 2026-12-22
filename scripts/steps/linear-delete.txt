@@ -14,13 +14,13 @@ text Done
 click Sync Workgenius
 within 30 entity task remote.key=WW-4 deleted=true
 click Done
-click Tasks
+click Tickets
 click All tickets
 click WW-1 Sync the board
 settled
-enabled Delete task
-click Delete task
-text Delete task?
+enabled Delete ticket
+click Delete ticket
+text Delete ticket?
 # The shot shows its note that Linear archives it too (plain text isn't in the accessibility tree).
 shot confirm
 # Nothing is sent before it is confirmed.

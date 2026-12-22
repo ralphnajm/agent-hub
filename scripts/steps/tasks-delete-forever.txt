@@ -4,22 +4,22 @@
 # setup: printf '%s\n' '{"version":2,"next":2,"tasks":[{"id":"t1","title":"Expired trash","status":"to_do","created_by":{"type":"operator"},"created":1,"updated":2,"deleted":true}]}' > "$XDG/data/agent-hub/tasks/index.json"
 noentity task id=t1
 sh test ! -e "$XDG/data/agent-hub/tasks/t1"
-click 25 105
-text Search tasks
-click New task
-text Task title
+click Tickets
+text Search tickets
+click New ticket
+text Ticket title
 type Remove the obsolete ticket
 key ctrl+Return
 entity task "title=Remove the obsolete ticket" deleted=false
-text Delete task
+text Delete ticket
 key Delete
-text Delete task?
+text Delete ticket?
 click 825 532
 entity task "title=Remove the obsolete ticket" deleted=true
 click More options
 click Recently deleted
 text Restore
-rclick 300 118
+rclick 620 118
 text Delete forever
 key Down Return
 text Delete AH-2 for good?
@@ -28,7 +28,7 @@ text Cancel
 key Escape
 notext Delete AH-2 for good?
 entity task id=t2 deleted=true
-click 300 118
+click 620 118
 text Delete forever
 shot deleted-page
 click 1130 19
@@ -37,8 +37,8 @@ shot confirm
 key Tab Return
 noentity task id=t2
 noentity task_entry task=t2
-text Search tasks
+text Search tickets
 restart
-text Search tasks
+text Search tickets
 noentity task id=t2
 noentity task_entry task=t2

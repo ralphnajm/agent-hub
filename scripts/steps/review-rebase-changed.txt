@@ -15,8 +15,8 @@ sh printf '\nAnd one more line.\n' >> "$REPO/README.md" && scripts/commit-work.s
 sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Rebased and added a line."}' "is updated"
 sql SELECT count(*) FROM entities, json_each(json_extract(body, '$.request.timeline')) WHERE entities.kind = 'review' AND entities.id = 'r1' AND json_extract(value, '$.event') = 'updated' => 1
 sql SELECT count(*) FROM entities, json_each(json_extract(body, '$.request.timeline')) WHERE entities.kind = 'review' AND entities.id = 'r1' AND json_extract(value, '$.event') = 'rebased' => 0
-click 26 105
-text Search tasks
+click Tickets
+text Search tickets
 click List
 click AH-1 Check the demo
 text Open review

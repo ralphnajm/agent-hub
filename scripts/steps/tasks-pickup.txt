@@ -15,8 +15,8 @@ sh python3 scripts/mcp-call.py "Investigate the layout" task_complete '{"outcome
 entity task "title=Fix the layout" status=in_review "outcome=Fixed the layout in this conversation."
 entity thread "title=Investigate the layout" state=idle
 sql SELECT count(*) FROM entities WHERE kind = 'thread' => 1
-click 26 105
-text Search tasks
+click Tickets
+text Search tickets
 click List                 # switch to the task list
 sql SELECT json_extract(body, '$.value.tasks.items[0].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list
 click AH-1 Fix the layout                 # open the ticket

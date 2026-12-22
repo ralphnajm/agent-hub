@@ -1,4 +1,4 @@
-# The Tasks screen has no sidebar: its views are tabs above the board (Kanban, To review,
+# All tickets, beside the section's sidebar: its views are tabs above the board (Kanban, To review,
 # Waiting on me, Backlog, All tickets), and the filter, layout and more buttons are on the
 # right of the same row. Kanban is where it opens first: the open tickets the operator is
 # assigned or watching, as a board. Each view keeps its own layout, the last one shown is
@@ -20,17 +20,17 @@ sh python3 scripts/mcp-call.py "views fixture" task_update '{"id": "t4", "status
 entity task "title=Pick a logo" status=done
 entity task "title=Check the greeting" status=in_review
 entity task "title=Check the greeting" assignee.type=person
-click 25 105
-text Search tasks
-# The five views, no sidebar and no counts; Recently deleted is under More options.
+click Tickets
+text Search tickets
+# The five views, no counts; Recently deleted is under More options.
 text Kanban
 text To review
 text Waiting on me
 text Backlog
 text All tickets
 notext Recently deleted
-notext Hide sidebar
-notext Show sidebar
+text Show all tickets
+text All projects
 # Kanban first: a board of the operator's open tickets, the one in review too.
 text AH-1 Write the notes
 text AH-3 Check the greeting
@@ -84,6 +84,7 @@ text AH-2 Pick a logo
 notext AH-1 Write the notes
 sql SELECT json_extract(body, '$.value.tasks.active') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => pin-1
 shot saved-view
+click 1269 65                # close the "Saved the view" toast over the tabs
 # The other views are as they were.
 click All tickets
 text AH-1 Write the notes
@@ -92,8 +93,8 @@ text AH-2 Pick a logo
 notext AH-1 Write the notes
 # The view last shown is where the board opens next time, saved views included.
 restart
-click 25 105
-text Search tasks
+click Tickets
+text Search tickets
 text Done
 text AH-2 Pick a logo
 notext AH-1 Write the notes

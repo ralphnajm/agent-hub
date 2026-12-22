@@ -15,7 +15,8 @@ text Done
 click Sync Workgenius
 within 60 sql SELECT count(*) FROM entities WHERE kind = 'project_update' => 2
 click Done
-click Projects
+click Tickets
+click All projects
 click New project
 click Local
 type Roadmap
@@ -28,7 +29,7 @@ click Post
 within 9 sql SELECT count(*) FROM entities WHERE kind = 'project_update' AND "body" LIKE '%Kick-off done%' => 1
 sql SELECT count(*) FROM outbox WHERE kind LIKE 'project%' => 0
 # Linear's WW-3 is put in it here.
-click Tasks
+click Show all tickets
 click All tickets
 click WW-3 Read comments from Linear
 settled
@@ -38,7 +39,7 @@ click Roadmap
 within 9 sql SELECT json_extract(body, '$.project') IS NOT NULL FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.key') = 'WW-3' => 1
 sql SELECT count(*) FROM outbox WHERE kind = 'issue.update' => 0
 # Moving the project sends it, then its update, and the ticket is in it there.
-click Projects
+click All projects
 click Roadmap
 click Move to Linear…
 text WW · Workgenius

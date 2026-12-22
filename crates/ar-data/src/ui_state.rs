@@ -455,9 +455,8 @@ pub enum SidebarSection {
     /// The operator's chats and the bots.
     #[default]
     Conversations,
+    /// Tickets and the projects they're grouped in: see [`TicketsPage`]. Saved as `tasks`.
     Tasks,
-    /// The projects tickets are grouped in, each with its own page.
-    Projects,
     /// Every code review, those waiting on the operator first.
     Reviews,
     /// The repos added, each opening onto its files.
@@ -472,7 +471,6 @@ impl SidebarSection {
         match self {
             Self::Conversations => "sidebar:conversations",
             Self::Tasks => "sidebar:tasks",
-            Self::Projects => "sidebar:projects",
             Self::Reviews => "sidebar:reviews",
             Self::Repos => "sidebar:repos",
             Self::Documents => "sidebar:documents",
@@ -495,8 +493,33 @@ pub enum SidebarGroup {
     DocFolder(u64),
     /// The archived documents, at the foot of Documents.
     DocsArchived,
-    /// The archived projects, at the foot of Projects.
-    ProjectsArchived,
+}
+
+/// What the Tickets section shows in the main area.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TicketsPage {
+    /// The tickets view of all tickets.
+    #[default]
+    All,
+    /// The list of every project.
+    Projects,
+    /// The page of [`SidebarState::project`].
+    Project,
+}
+
+/// A tab of the list of every project.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectsTab {
+    /// In progress and paused.
+    Active,
+    /// Not started yet.
+    Planned,
+    /// Every project that isn't archived.
+    #[default]
+    All,
+    Archived,
 }
 
 /// What Repos shows in the main area: a repo's overview, or one of its files.
@@ -573,7 +596,7 @@ pub struct SidebarState {
     pub section: SidebarSection,
     /// Whether the section sidebar shows beside the rail.
     pub visible: bool,
-    /// Each section's search: only Tasks has one.
+    /// Each section's search: only Tickets has one.
     pub searches: BTreeMap<SidebarSection, String>,
     /// The groups opened; they start closed.
     pub expanded: BTreeSet<SidebarGroup>,
@@ -588,8 +611,14 @@ pub struct SidebarState {
     pub repo_tabs: BTreeMap<PathBuf, RepoTabs>,
     /// The document open in Documents, by its key (such as `DOC-3`).
     pub document: Option<String>,
-    /// The project open in Projects, by its key (such as `p3`).
+    /// What Tickets shows.
+    pub tickets_page: TicketsPage,
+    /// The project open in Tickets, by its key (such as `p3`).
     pub project: Option<String>,
+    /// The tab shown in the list of every project.
+    pub projects_tab: ProjectsTab,
+    /// What that list is searched for.
+    pub projects_query: String,
     /// The review open in Reviews, by its number.
     pub review: Option<u64>,
     /// Whether Reviews shows its history page, the done reviews, in place of a review.
@@ -610,7 +639,10 @@ impl Default for SidebarState {
             repo_page: None,
             repo_tabs: BTreeMap::new(),
             document: None,
+            tickets_page: TicketsPage::default(),
             project: None,
+            projects_tab: ProjectsTab::default(),
+            projects_query: String::new(),
             review: None,
             review_history_open: false,
             review_history_query: String::new(),
@@ -1019,7 +1051,6 @@ mod tests {
                 SidebarGroup::RepoFolder(repo.clone(), "src".into()),
                 SidebarGroup::DocFolder(2),
                 SidebarGroup::DocsArchived,
-                SidebarGroup::ProjectsArchived,
             ]
             .into(),
             history_open: true,
@@ -1040,6 +1071,9 @@ mod tests {
             .into(),
             document: Some("DOC-3".into()),
             project: Some("p3".into()),
+            tickets_page: TicketsPage::Project,
+            projects_tab: ProjectsTab::Archived,
+            projects_query: "web".into(),
             review: Some(3),
             review_history_open: true,
             review_history_query: "fix".into(),

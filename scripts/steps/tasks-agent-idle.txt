@@ -1,15 +1,15 @@
 # A task's agent ending its turn without completing it leaves the task In
 # development, its outcome unset, marked "Agent idle" on its page and card.
-click 25 105
-text Search tasks
-click New task                 # + in the title bar
-text Task title
+click Tickets
+text Search tickets
+click New ticket                 # + in the title bar
+text Ticket title
 type Tidy the readme
 key ctrl+Return
 entity task "title=Tidy the readme"
-notext Task title
+notext Ticket title
 mark
-click 97 19                  # back to the board
+click Back to tickets                  # back to the board
 changed 694 106 155 45
 click AH-1 Tidy the readme                 # its card opens its page
 text Leave a comment…
@@ -29,5 +29,5 @@ key Return                    # In development: its agent starts on it
 item OK: Task AH-1: Tidy the readme
 entity task "title=Tidy the readme" status=in_development idle=true outcome=null
 shot idle
-click 97 19                  # back to the board: its card is marked too
+click Back to tickets                  # back to the board: its card is marked too
 shot board

@@ -44,6 +44,8 @@ mod plans_as_documents;
 mod project_as_repo;
 #[path = "2026_12_11_project_history_as_repo.rs"]
 mod project_history_as_repo;
+#[path = "2026_12_22_projects_rail_into_tickets.rs"]
+mod projects_rail_into_tickets;
 #[path = "2026_12_08_queued_usage_limit_notices.rs"]
 mod queued_usage_limit_notices;
 #[path = "2026_12_11_repo_storage_names.rs"]
@@ -139,6 +141,7 @@ pub const SCRIPTS: &[Script] = &[
     // Raw rows: a ticket's and a person's link to a tracker, in the shape the domain code reads.
     task_external_as_remote::SCRIPT,
     person_external_as_accounts::SCRIPT,
+    projects_rail_into_tickets::SCRIPT,
     linear_local_status_choices::SCRIPT,
     // Last: reads plan records and tickets as stored now.
     done_ticket_plans_archived::SCRIPT,

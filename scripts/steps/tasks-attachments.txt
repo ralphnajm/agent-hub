@@ -5,10 +5,10 @@
 # setup: mkdir -p "$REPO/../inbox" "$REPO/../bin" && magick -size 480x270 gradient:'#2f5fd0-#8a4fe0' -gravity center -fill white -pointsize 40 -annotate 0 'Login button' "$REPO/../inbox/shot.png" && magick -size 300x200 xc:white "$REPO/../inbox/report.pdf"
 # setup: printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "%s/../opened.txt"\n' "$REPO" > "$REPO/../bin/xdg-open" && chmod +x "$REPO/../bin/xdg-open"
 # env: PATH=$REPO/../bin:$PATH
-click 25 105
-text Search tasks
-click New task                 # + in the title bar
-text Task title
+click Tickets
+text Search tickets
+click New ticket                 # + in the title bar
+text Ticket title
 type Fix the login page
 key Return                    # on to the description
 type The button sits too low:
@@ -19,10 +19,10 @@ shot pasted
 file data/agent-hub/tasks/drafts/new/files/*/Screenshot* PNG
 key ctrl+Return
 entity task "title=Fix the login page" files.0.media_type=image/png
-notext Task title
+notext Ticket title
 sh rm "$REPO/../inbox/shot.png"
 mark
-click 97 19                  # back to the board
+click Back to tickets                  # back to the board
 changed 694 106 155 45
 click AH-1 Fix the login page                 # its card opens its page
 text Leave a comment…
@@ -40,12 +40,12 @@ entity task "title=Fix the login page" files.1.name=report.pdf files.1.media_typ
 shot commented
 scroll 700 600 10             # down to the comment
 shot comment
-click 285 660                 # its chip opens the PDF
+click 501 660                 # its chip opens the PDF
 file $REPO/../opened.txt tasks/t1/files/
 file $REPO/../opened.txt /report.pdf
 mark
-click 855 342                 # remove the PDF from the Attachments section
-changed 215 322 640 40
+click 958 342                 # remove the PDF from the Attachments section
+changed 431 322 640 40
 noentity task "title=Fix the login page" files.1.name=report.pdf
 entity task "title=Fix the login page" files.0.media_type=image/png
 nofile data/agent-hub/tasks/t1/files/*/report.pdf

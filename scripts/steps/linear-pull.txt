@@ -38,12 +38,12 @@ sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(bod
 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.remote.id') = 'cm-1' AND json_extract(body, '$.actor.type') = 'person' => 1
 # On the board and ticket page they carry Linear's mark.
 click Done
-click Tasks
+click Tickets
 click All tickets
 text WW-1 Sync the board
 shot board
 click WW-1 Sync the board
-enabled Delete task
+enabled Delete ticket
 enabled Add subtask
 shot ticket
 # While it's on screen it follows Linear: WW-1 moves to QA there, and a comment comes in.

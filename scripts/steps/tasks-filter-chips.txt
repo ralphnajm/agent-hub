@@ -2,16 +2,16 @@
 # as a chip under the header, filters the board and is saved (hub.db, kind
 # ui_state); clicking "is" flips it to "is not"; × removes it. Last, F opens
 # the menu too, right after coming to the Tasks side.
-click 25 105
-text Search tasks
-click New task                 # + : one task, To do
-text Task title
+click Tickets
+text Search tickets
+click New ticket                 # + : one task, To do
+text Ticket title
 type Check the filters
 key ctrl+Return
 entity task "title=Check the filters"
-notext Task title
+notext Ticket title
 mark
-click 97 19                  # back to the board
+click Back to tickets                  # back to the board
 text AH-1 Check the filters
 mark
 click 1176 61                # the filter button
@@ -24,19 +24,19 @@ sql select json_extract(body, '$.value."tasks.view.kanban".clauses[0].values') f
 sql select coalesce(json_extract(body, '$.value."tasks.view.kanban".clauses[0].negate'), 0) from entities where kind = 'ui_state' and id = 'filters' => 0
 shot chip
 mark
-click 148 107                 # "is" on the chip
+click 468 107                 # "is" on the chip
 sql select json_extract(body, '$.value."tasks.view.kanban".clauses[0].negate') from entities where kind = 'ui_state' and id = 'filters' => 1
 notext AH-1 Check the filters
 shot negated
 mark
-click 238 107                 # × on the chip
+click 558 107                 # × on the chip
 sql select coalesce(json_array_length(body, '$.value."tasks.view.kanban".clauses'), 0) from entities where kind = 'ui_state' and id = 'filters' => 0
 text AH-1 Check the filters
 shot removed
 click 25 65                   # Conversations, and back to Tasks
 text Start a chat
-click 25 105
-text Search tasks
+click Tickets
+text Search tickets
 mark
 key f                         # F opens the filter menu
 text Status

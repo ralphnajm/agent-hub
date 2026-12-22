@@ -1,17 +1,17 @@
 # A task without subtasks still asks before deleting from its page.
 # Confirming moves it to Recently deleted, and Restore brings it back.
-click 25 105
-text Search tasks
-click New task                 # + in the title bar
-text Task title
+click Tickets
+text Search tickets
+click New ticket                 # + in the title bar
+text Ticket title
 type Remove the old logs
 key ctrl+Return
 entity task "title=Remove the old logs"
-notext Task title
-text Delete task
+notext Ticket title
+text Delete ticket
 shot sidebar-delete
 click 1081 834                # Delete task at the foot of the sidebar
-text Delete task?
+text Delete ticket?
 text Cancel
 notext Delete with subtasks
 shot confirm
@@ -30,20 +30,20 @@ click Kanban             # back on the board
 text AH-1 Remove the old logs
 click AH-1 Remove the old logs   # its card opens its page, selecting it
 key Delete                    # asks again
-text Delete task?
+text Delete ticket?
 shot confirm-key
 click 751 532                 # Cancel
-notext Delete task?
+notext Delete ticket?
 entity task "title=Remove the old logs" deleted=false
 shot kept
 # The board's context menu also asks first.
-click 97 19                  # Tasks breadcrumb
-text Search tasks
+click Back to tickets                  # Tasks breadcrumb
+text Search tickets
 mark
 rclick AH-1 Remove the old logs
 text Delete
 click Delete
-text Delete task?
+text Delete ticket?
 click 751 532                 # Cancel
-notext Delete task?
+notext Delete ticket?
 entity task "title=Remove the old logs" deleted=false

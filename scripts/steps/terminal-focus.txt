@@ -2,17 +2,17 @@
 # gives the keys back to the screen: Ctrl+` twice leaves the board's keys
 # (N for a new task) working, and Ctrl+` opens the terminal again.
 # env: SHELL=/bin/bash
-click Tasks
-text Search tasks
+click Tickets
+text Search tickets
 key ctrl+grave
 text bash in demo
 textmatch .*\$
 key ctrl+grave
 notext bash in demo
 key n
-text Task title
+text Ticket title
 key Escape
-notext Task title
+notext Ticket title
 key ctrl+grave
 text bash in demo
 textmatch .*\$

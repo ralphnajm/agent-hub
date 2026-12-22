@@ -20,8 +20,8 @@ entity task "title=Sign the release" status=in_development
 sh python3 scripts/mcp-call.py "Task AH-1: Sign the release" task_update '{"status": "blocked", "comment": "Which signing key should it use, @hubie?"}' "waiting on @hubie"
 entity task "title=Sign the release" status=blocked unblocks_to=in_development
 within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000b-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%is blocked waiting on you%Which signing key should it use, @hubie?%' => 1
-click 25 105
-text Search tasks
+click Tickets
+text Search tickets
 click All tickets           # Hubie's ticket isn't the operator's
 text Waiting on @Hubie
 shot card
@@ -41,8 +41,8 @@ sh python3 scripts/mcp-call.py "Task AH-1: Sign the release" task_update '{"stat
 entity task "title=Sign the release" status=in_development
 notext @Hubie answered
 # Blocking on the operator: a notification (not while on the page) and Waiting on me.
-click 97 19                  # Back to the board
-text Search tasks
+click Back to tickets                  # Back to the board
+text Search tickets
 sh python3 scripts/mcp-call.py "hello hubie" task_create '{"title": "Rotate the key", "assignee": "bot:hubie"}'
 sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t2", "status": "blocked", "comment": "Can you rotate it in the vault, @you?"}' "waiting on @operator"
 entity task "title=Rotate the key" status=blocked unblocks_to=to_do
@@ -65,7 +65,7 @@ within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000b-1-0' AND
 sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t2", "status": "to_do"}'
 entity task "title=Rotate the key" status=to_do
 notext You answered
-click 97 19                 # Tasks
+click Back to tickets                 # Tasks
 mark
 click All tickets
 text AH-1 Sign the release

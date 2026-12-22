@@ -1,10 +1,12 @@
 # Dragging a card to another board column changes the task's status on disk;
 # Moving a ticket without an agent to In development starts the default agent.
 # Three tasks made through the dialog with "Create more" first.
-click Tasks
-text Search tasks
+click Tickets
+# Room for the columns the drags and scrolls go across.
+click Hide sidebar
+text Search tickets
 key n
-text Task title
+text Ticket title
 click Create more
 click 600 199                 # back in the title
 type Draft the plan
@@ -17,7 +19,7 @@ type Tell the team
 key ctrl+Return
 entity task "title=Tell the team" status=to_do
 key Escape
-notext Task title
+notext Ticket title
 shot board
 drag 208 259 1056 300         # Ship the build: To do -> In development
 entity task "title=Ship the build" status=in_development agent.kind=claude

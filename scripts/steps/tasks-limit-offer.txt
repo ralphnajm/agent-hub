@@ -25,8 +25,8 @@ entity thread "title=Task AH-1: Port the parser" agent=claude state=paused
 sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.agent') = 'codex' => 0
 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.task') = 't1' AND json_extract(body, '$.change.type') IN ('comment', 'continued') => 0
 # The ticket's page says why Claude Code is out; it has no button to go on elsewhere.
-click Tasks
-text Search tasks
+click Tickets
+text Search tickets
 click All tickets            # the bot's ticket isn't the operator's
 click AH-1 Port the parser
 text Leave a comment…

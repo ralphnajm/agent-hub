@@ -1256,18 +1256,18 @@ from the names people write.
 | Event | Raised from | Reaches |
 | --- | --- | --- |
 | `thread finished` | `thread_finished`, as a thread's turn ends | Every thread; its ticket is the one it executes |
-| `ticket status` | `automation_events_from`, from the history a change made here added | Changes made here, not yet what Linear pulls |
+| `ticket created`, `status`, `assigned`, `commented`, `planned`, `updated` | `ar_tasks::events::observe`, in the transaction that adds to the ticket's history | Changes made here, by agents and bots, and what Linear pulls |
 | `review opened`, `updated`, `commented`, `answered`, `waiting`, `merged`, `closed` | `ar_tasks::events::observe`, in the transaction that changes the review | Changes made here, by agents and bots, and what GitHub pulls |
 | `files changed` | `watch_files`, on the scheduler's tick | The repos automations name |
 | `app started` | `app_started`, once per process as the workspace is made | An automation made later waits for the next start |
 
 - **With the change.** `Hub::observe` (`ar-data`) takes one observer, installed by `data::open` after the imports and
-  migrations: after an action applies and before it commits, it sees each review the action wrote with the row from
-  before. `ar_tasks::events` compares the two and raises what happened in that transaction, so no event is lost or
-  told twice. It stops after one query when no automation waits for a review's event, and one that fails is logged
+  migrations: after an action applies and before it commits, it sees each review and history entry the action wrote with
+  the row from before. `ar_tasks::events` finds what happened and raises it in that transaction, so no event is lost
+  or told twice. It stops after one query when no automation waits for such an event, and one that fails is logged
   and undone (a savepoint) while the change still commits.
 - **One way in.** `ar_tasks::events` makes the events (`ar_store` those of files and the app). What isn't in the data
-  (a turn's end, files, the app's start) and tickets' moves the app applies as one `RaiseEvent`. Either way
+  (a turn's end, files, the app's start) the app applies as one `RaiseEvent`. Either way
   `automation_pending::raise` adds each to the `automation_pending` row (`ar_store::automation_pending`)
   of every automation it matches: on, with runs left, of a bot in use.
 - **What the bot did itself** (`Actor::Bot`: its tools and its scripts) doesn't match without a `by:` filter, so an
@@ -1286,6 +1286,13 @@ from the names people write.
 - **Other people's words.** A comment, title or name can come from anyone on a public repo. Titles and names are
   put on one line (titles in quotes too), and a comment is only ever shown under its writer's name, every line after
   `>`, with a note that it isn't an instruction. A script gets it as data (`comment`).
+- **What's new on a ticket** (`ar_tasks::events::tickets`) is the new rows of its history (`task_entry`), which changes
+  made here and Linear's pulls both write, one a change. A row written again is no event: a comment that was edited,
+  or sent to Linear and pulled back. `ticket updated` names the `field`, one event for each; an assignee and delegate
+  that change together are one `ticket assigned`, a plan's version is `ticket planned` alone, and a new ticket is only
+  `ticket created`, whoever it's assigned to. Watching, linked threads, a plan's answer, deleting and restoring say
+  nothing. Linear doesn't say who changed an issue, so that's done by `host:linear`; a new issue and a comment have
+  their person.
 - **What's new on a review** (`ar_tasks::events::reviews`). A pull writes the whole conversation again, so comments,
   answers and updates are told apart by comparing: by their id on GitHub, or, while only here, by who said it when, so
   an edit is no event. One new from GitHub that says the same as one that was only here and now isn't is that one,
@@ -1293,7 +1300,8 @@ from the names people write.
   `review commented`, with its line comments in them. GitHub doesn't say who pushed or whether it was a rebase, so any
   push to a pull request is `review updated`; a local review's plain rebase says nothing.
 - **Old news.** What happened more than 24 hours ago (`NEWS_FOR`) is dropped when it's first seen, and a repo's first
-  import raises nothing (`PulledReviews::backfill`, `Tx::put_unobserved`). `review waiting` is about now: it's raised for
+  import raises nothing (`PulledReviews::backfill`, `Tx::put_unobserved`), nor does any page of Linear's imports
+  (`Pulled::backfill`, `Tx::unobserved`). `review waiting` is about now: it's raised for
   each person or bot a review starts waiting on (`CodeReview::awaits`), however old the review is.
 - **A new build.** `app started` says whether the app is another build than the last: the executable's size and
   modification time (`build_of`, which in an AppImage are those it was packaged with) against the `last_build`

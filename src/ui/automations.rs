@@ -21,7 +21,7 @@ use ar_store::automations::{
 };
 use ar_store::bots::Bot;
 use ar_tasks::events::Known;
-use ar_tasks::{Applied, NewTask, Op, Role, ThreadRef};
+use ar_tasks::{NewTask, Op, Role, ThreadRef};
 
 /// Which bots just got paused and which resumed, going from `before` to `now`.
 fn pause_changes(before: &HashSet<String>, now: &HashSet<String>) -> (Vec<String>, Vec<String>) {
@@ -251,20 +251,6 @@ impl WorkspaceView {
              comes waits until there's room. If it sets itself off, narrow its trigger or pause it."
         );
         self.tell_limit(&bot.id, "Your automation hit a limit", &text, cx);
-    }
-
-    /// The automation events in what changed in the tasks here: tickets that moved. Those of reviews come with
-    /// the change itself (`ar_tasks::events::observe`).
-    pub(super) fn automation_events_from(&mut self, applied: &Applied, cx: &mut Context<Self>) {
-        use ar_tasks::history::Change;
-
-        let moved = applied.entries.iter().any(|(_, entry)| matches!(entry.change, Change::Status { .. }));
-        if !moved || !Self::awaited(events::TICKET_STATUS) {
-            return;
-        }
-        let known = self.known();
-        let happened = applied.entries.iter().filter_map(|(id, entry)| known.ticket_status(*id, entry)).collect();
-        self.raise_events(happened, cx);
     }
 
     /// The agent of `thread` ended its turn.

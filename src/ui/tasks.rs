@@ -71,10 +71,9 @@ impl WorkspaceView {
         Ok(applied)
     }
 
-    /// What follows a change to the tasks made here: the views, automations, and the threads.
+    /// What follows a change to the tasks made here: the views and the threads.
     pub(crate) fn applied_task(&mut self, applied: &Applied, cx: &mut Context<Self>) {
         let effects = sync::effects(self.tasks.tasks(), applied);
-        self.automation_events_from(applied, cx);
         self.tasks_followed(cx);
         self.run_effects(effects, cx);
     }
@@ -139,7 +138,6 @@ impl WorkspaceView {
             match self.tasks.apply(&Role::App, op) {
                 Ok(applied) => {
                     effects.extend(sync::effects(self.tasks.tasks(), &applied));
-                    self.automation_events_from(&applied, cx);
                 }
                 Err(err) => tracing::warn!("Couldn't follow thread {} in its task: {err}", thread.id),
             }

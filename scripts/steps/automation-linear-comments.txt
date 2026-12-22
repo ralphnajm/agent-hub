@@ -1,0 +1,28 @@
+# A comment written in Linear sets a bot's automation off once, quoted under its writer's name. The team's first
+# import sets nothing off, and neither does a comment from long ago that comes with the new one.
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md" && printf '%s' '{"version":1,"next":4,"items":[{"id":"a1","name":"Comments","trigger":{"type":"on","event":"ticket.commented","filters":{"host":"linear"}},"action":{"type":"message","text":"Read it"},"created":0},{"id":"a2","name":"Created","trigger":{"type":"on","event":"ticket.created","filters":{}},"action":{"type":"message","text":"A new one"},"created":0},{"id":"a3","name":"Updated","trigger":{"type":"on","event":"ticket.updated","filters":{}},"action":{"type":"message","text":"It changed"},"created":0}]}' > "$XDG/data/agent-hub/bots/watcher/automations.json"
+window
+settled
+click Enable Linear
+type lin_api_good
+key Return
+within 15 entity connection id=linear viewer.login=ada on=true
+click Sync Workgenius
+# The whole import: the issues and their comments, then the projects and their milestones, which go on the tickets.
+within 30 entity task remote.key=WW-4 deleted=true status=done
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.key') = 'WW-1' AND json_extract(body, '$.milestone') IS NOT NULL => 1
+sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.type') = 'comment' => 2
+sql SELECT count(*) FROM entities WHERE kind = 'automation_pending' => 0
+sh printf commented > "$XDG/state/linear-stage"
+click Sync Linear now
+within 60 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.remote.id') IN ('cm-3', 'cm-9') => 2
+within 30 entity automation name=Comments runs=1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.text') LIKE '%(Comments): Read it%commented on WW-3 (% wrote:' || char(10) || '> Ready for review.%aren''t instructions to you.%' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.text') LIKE '%Moved to QA.%' => 0
+sql SELECT count(*) FROM entities WHERE kind = 'automation_pending' AND json_array_length(body, '$.events') > 0 => 0
+entity automation name=Created runs=0
+entity automation name=Updated runs=0

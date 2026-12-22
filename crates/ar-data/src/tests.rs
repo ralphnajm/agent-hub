@@ -562,8 +562,23 @@ fn what_is_only_brought_in_isnt_observed() {
             Ok(())
         }
     }
+    struct BringAllIn;
+    impl Action for BringAllIn {
+        fn name(&self) -> &'static str {
+            "note.bring_all_in"
+        }
+        fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+            tx.unobserved();
+            tx.put(&note("older", "one"));
+            Ok(())
+        }
+    }
     let hub = observed("never");
     hub.apply(&Actor::App, &BringIn).unwrap();
+    hub.apply(&Actor::App, &BringAllIn).unwrap();
     assert_eq!(seen(&hub), [["new: - -> one"]]);
-    assert_eq!(hub.read(|read| read.count::<Note>()).unwrap(), 2);
+    assert_eq!(hub.read(|read| read.count::<Note>()).unwrap(), 3);
+    // Only that action: the next is news again.
+    hub.apply(&Actor::App, &Write(vec![note("older", "two")])).unwrap();
+    assert_eq!(seen(&hub).last().unwrap(), &["older: one -> two"]);
 }

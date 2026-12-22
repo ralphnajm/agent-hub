@@ -171,6 +171,12 @@ impl Tx<'_> {
         self.touched.remove(&(T::KIND, entity.id()));
     }
 
+    /// From here on, nothing this action writes is news to the observer: all of it is brought in from before, such
+    /// as by a first import.
+    pub fn unobserved(&mut self) {
+        self.observed = &[];
+    }
+
     /// Keeps entity `id` as it is, before the action's first write to it, when the observer wants its kind.
     fn touch(&mut self, kind: &'static str, id: &str) {
         if !self.observed.contains(&kind) || self.touched.contains_key(&(kind, id.to_owned())) {

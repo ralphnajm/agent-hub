@@ -18,7 +18,15 @@ use crate::automations::glob_matches;
 pub type Filters = BTreeMap<String, String>;
 
 pub const THREAD_FINISHED: &str = "thread.finished";
+pub const TICKET_CREATED: &str = "ticket.created";
 pub const TICKET_STATUS: &str = "ticket.status";
+pub const TICKET_ASSIGNED: &str = "ticket.assigned";
+pub const TICKET_COMMENTED: &str = "ticket.commented";
+pub const TICKET_PLANNED: &str = "ticket.planned";
+pub const TICKET_UPDATED: &str = "ticket.updated";
+/// Every event about a ticket.
+pub const TICKET_EVENTS: &[&str] =
+    &[TICKET_CREATED, TICKET_STATUS, TICKET_ASSIGNED, TICKET_COMMENTED, TICKET_PLANNED, TICKET_UPDATED];
 pub const REVIEW_OPENED: &str = "review.opened";
 pub const REVIEW_UPDATED: &str = "review.updated";
 pub const REVIEW_COMMENTED: &str = "review.commented";
@@ -42,13 +50,21 @@ pub struct Kind {
 /// The filters every event about a review takes.
 const ON_A_REVIEW: &[&str] = &["by", "author", "reviewer", "assignee", "repo", "project", "host", "ticket", "review"];
 
+/// The filters every event about a ticket takes.
+const ON_A_TICKET: &[&str] = &["by", "author", "assignee", "repo", "project", "host", "ticket"];
+
 /// Every event an automation can wait for.
 pub const KINDS: &[Kind] = &[
     Kind { name: THREAD_FINISHED, filters: &["by", "author", "assignee", "repo", "project", "ticket"] },
+    Kind { name: TICKET_CREATED, filters: ON_A_TICKET },
     Kind {
         name: TICKET_STATUS,
         filters: &["from", "to", "by", "author", "assignee", "repo", "project", "host", "ticket"],
     },
+    Kind { name: TICKET_ASSIGNED, filters: ON_A_TICKET },
+    Kind { name: TICKET_COMMENTED, filters: ON_A_TICKET },
+    Kind { name: TICKET_PLANNED, filters: ON_A_TICKET },
+    Kind { name: TICKET_UPDATED, filters: ON_A_TICKET },
     Kind { name: REVIEW_OPENED, filters: ON_A_REVIEW },
     Kind { name: REVIEW_UPDATED, filters: ON_A_REVIEW },
     Kind { name: REVIEW_COMMENTED, filters: ON_A_REVIEW },
@@ -252,6 +268,8 @@ pub struct Event {
     pub waiting_on: Option<String>,
     pub from: Option<String>,
     pub to: Option<String>,
+    /// The field of the ticket that changed, as its history names it (`priority`, `blocked_by`).
+    pub field: Option<String>,
     /// The file that changed, within `repo`.
     pub path: Option<String>,
     /// Whether the app that started is another build than the one before.
@@ -349,7 +367,9 @@ impl Event {
             "title": self.title, "url": self.url, "author": self.author, "reviewers": self.reviewers,
             "assignee": self.assignee, "from": self.from, "to": self.to, "comment": self.comment,
         });
-        for (name, value) in [("thread", &self.thread), ("waiting_on", &self.waiting_on), ("path", &self.path)] {
+        let some =
+            [("thread", &self.thread), ("waiting_on", &self.waiting_on), ("field", &self.field), ("path", &self.path)];
+        for (name, value) in some {
             if let Some(value) = value {
                 given[name] = json!(value);
             }
@@ -481,7 +501,8 @@ pub fn event_words(event: &str, filters: &Filters, names: Names<'_>) -> String {
     } else if let Some(author) = get("author").filter(|author| *author != "me") {
         let _ = write!(words, " on a ticket by {}", name(author));
     }
-    if let Some(assignee) = get("assignee") {
+    // Whom it's assigned to is what happens, there.
+    if let Some(assignee) = get("assignee").filter(|_| event != TICKET_ASSIGNED) {
         let _ = write!(words, " assigned to {}", name(assignee));
     }
     if let Some(reviewer) = get("reviewer") {
@@ -494,6 +515,13 @@ pub fn event_words(event: &str, filters: &Filters, names: Names<'_>) -> String {
     }
     let happens = match (event, get("from"), get("to")) {
         (THREAD_FINISHED, ..) => " finishes".to_owned(),
+        (TICKET_CREATED, ..) => " is created".into(),
+        (TICKET_ASSIGNED, ..) => match get("assignee") {
+            Some(assignee) => format!(" is assigned to {}", name(assignee)),
+            None => " is assigned".into(),
+        },
+        (TICKET_COMMENTED, ..) => " gets a comment".into(),
+        (TICKET_PLANNED, ..) => " gets a plan".into(),
         (TICKET_STATUS, None, Some(to @ ("done" | "cancelled" | "blocked"))) => format!(" is {to}"),
         (TICKET_STATUS, None, Some(to)) => format!(" moves to {}", label(to)),
         (TICKET_STATUS, Some(from), Some(to)) => format!(" moves from {} to {}", label(from), label(to)),
@@ -507,7 +535,7 @@ pub fn event_words(event: &str, filters: &Filters, names: Names<'_>) -> String {
         (REVIEW_ANSWERED, _, Some("chose")) => " has a choice made".into(),
         (REVIEW_ANSWERED, ..) => " is answered".into(),
         (REVIEW_OPENED, ..) => " is opened".into(),
-        (REVIEW_UPDATED, ..) => " is updated".into(),
+        (TICKET_UPDATED | REVIEW_UPDATED, ..) => " is updated".into(),
         (REVIEW_COMMENTED, ..) => " is commented on".into(),
         (REVIEW_WAITING, ..) => format!(" waits on {}", get("waiting_on").map_or_else(|| "someone".into(), name)),
         (REVIEW_MERGED, ..) => " is merged".into(),
@@ -574,6 +602,11 @@ mod tests {
             "on thread finished",
             "on thread finished by:anyone author:me",
             "on ticket status from:in_review to:done author:me",
+            "on ticket created by:operator project:p3",
+            "on ticket assigned assignee:me",
+            "on ticket commented author:me host:linear",
+            "on ticket planned ticket:AH-3",
+            "on ticket updated repo:/work/demo",
             "on review answered to:changes_requested reviewer:person:ivan host:github",
             "on review waiting waiting_on:operator by:anyone",
             "on review waiting waiting_on:me",
@@ -595,7 +628,10 @@ mod tests {
         // The lines before events had filters aren't read, but the error says what is.
         for old in ["worker finished", "task done", "review", ""] {
             let err = parse(old).unwrap_err();
-            assert!(err.contains("on thread finished, on ticket status, on review opened"), "{old}: {err}");
+            assert!(
+                err.contains("on thread finished, on ticket created, on ticket status, on ticket assigned"),
+                "{old}: {err}"
+            );
         }
         for (line, says) in [
             ("files changed /p src/**", "takes repo:, path:"),
@@ -607,6 +643,8 @@ mod tests {
             ("review opened to:approved", "has no filter to"),
             ("review merged waiting_on:me", "has no filter waiting_on"),
             ("ticket status to:finished", "in_development"),
+            ("ticket created to:done", "has no filter to"),
+            ("ticket commented reviewer:me", "has no filter reviewer"),
             ("ticket status to:done to:blocked", "given twice"),
             ("ticket status author:", "needs a value"),
             ("ticket status project:\"New", "isn't closed"),
@@ -741,6 +779,12 @@ mod tests {
             ("ticket status to:in_review", "When a ticket moves to in review"),
             ("ticket status ticket:AH-3", "When AH-3 changes status"),
             ("ticket status from:blocked project:p3", "When a ticket leaves blocked in New site"),
+            ("ticket created project:p3 by:operator", "When a ticket is created in New site, done by you"),
+            ("ticket assigned assignee:me", "When a ticket is assigned to the bot"),
+            ("ticket assigned author:me", "When a ticket by the bot is assigned"),
+            ("ticket commented assignee:me host:linear", "When a ticket assigned to the bot gets a comment on Linear"),
+            ("ticket planned", "When a ticket gets a plan"),
+            ("ticket updated ticket:AH-3", "When AH-3 is updated"),
             ("review answered author:operator repo:/work/demo", "When a review by you is answered in demo"),
             ("review answered to:approved by:person:ivan", "When a review is approved, done by Ivan"),
             ("review answered ticket:AH-3 host:github", "When a review on AH-3 is answered on GitHub"),

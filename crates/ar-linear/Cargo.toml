@@ -18,6 +18,7 @@ serde_json.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+ar-store = { path = "../ar-store" }
 tempfile.workspace = true
 
 [lints]

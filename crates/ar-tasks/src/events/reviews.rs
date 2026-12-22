@@ -10,16 +10,12 @@ use ar_store::automation_events::{
 };
 use ar_store::automation_pending::{awaited, raise};
 
-use super::{Known, host, party, review_keys, who};
+use super::{Known, NEWS_FOR, host, party, review_keys, who};
 use crate::data::invalid;
 use crate::model::{ReviewChange, ReviewState, Verdict};
 use crate::remote::RemoteId;
 use crate::review::CodeReview;
 use crate::{Actor, Party, Task, Tasks};
-
-/// Something that happened longer ago than this isn't news when it's first seen, such as what an old pull request
-/// that now involves the user has been through. In seconds.
-const NEWS_FOR: i64 = 24 * 3600;
 
 /// Raises the events of the reviews among `touched`, if any automation waits for one.
 pub(super) fn observe(tx: &mut Tx<'_>, touched: &[Touched]) -> Result<(), Refused> {
@@ -349,14 +345,6 @@ impl Known<'_> {
                 }
             })
             .collect()
-    }
-
-    fn party_name(&self, party: &Party) -> String {
-        self.name(&match party {
-            Party::Person { .. } if party.is_operator() => Actor::Operator,
-            Party::Person { id } => Actor::Person { id: id.clone() },
-            Party::Bot { id } => Actor::Bot { id: id.clone() },
-        })
     }
 }
 

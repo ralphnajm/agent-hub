@@ -369,6 +369,7 @@ version = "0.1.0"
 dependencies = [
  "ar-data",
  "ar-http",
+ "ar-store",
  "ar-tasks",
  "jiff",
  "serde",

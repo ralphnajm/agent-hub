@@ -277,6 +277,11 @@ app midway loses at most a page, and that page is fetched again. Storing is an u
 `remote.id`, so a page pulled twice changes nothing: that's the "replayable" the engine asks for.
 How far back the import goes is an open question (question 1).
 
+An import's pages, of issues, comments, projects and milestones, are marked (`Pulled::backfill`), so none of them sets
+an [automation](architecture.md#events-that-set-automations-off) off. That's also so when every issue is read again after
+an upgrade (`ISSUE_FIELDS_VERSION`): a change that first arrives that way is missed. What the pulls after it bring does,
+unless it's dated more than a day ago.
+
 **Cursors.** The connector's cursor is one JSON value with a part per resource:
 
 ```json

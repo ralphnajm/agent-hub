@@ -1,25 +1,34 @@
 //! What happens to tickets, reviews and threads as the events bots' automations wait for
-//! (`ar_store::automation_events`), found from the changes to reviews as they're written ([`observe`]), and the names in a trigger's filters as the ids those are matched by.
+//! (`ar_store::automation_events`), found from the changes to tickets and reviews as they're written
+//! ([`observe`]), and the names in a trigger's filters as the ids those are matched by.
 
 mod reviews;
+mod tickets;
 
 use ar_data::{Entity as _, Hub};
-use ar_store::automation_events::{Event, PEOPLE, THREAD_FINISHED, TICKET_STATUS, capitalised, one_line, quoted};
+use ar_store::automation_events::{Event, PEOPLE, THREAD_FINISHED, one_line, quoted};
 use ar_store::automations::Trigger;
 use ar_store::bots::Bot;
 
-use crate::history::{Change, Entry};
+use crate::data::HistoryEntry;
 use crate::model::Verdict;
 use crate::people::Person;
 use crate::projects::{Project, ProjectId};
 use crate::remote::Remote;
 use crate::review::CodeReview;
-use crate::{Actor, Party, Status, Task, TaskId, Tasks, ThreadRef};
+use crate::{Actor, Party, Status, Task, Tasks, ThreadRef};
 
-/// Has every change to the reviews in `hub`, whoever makes it, raise its events with it. Once, after what
+/// Something that happened longer ago than this isn't news when it's first seen, such as what an old pull request
+/// that now involves the user has been through. In seconds.
+const NEWS_FOR: i64 = 24 * 3600;
+
+/// Has every change to the tickets and reviews in `hub`, whoever makes it, raise its events with it. Once, after what
 /// converts or imports data from before: none of that is news.
 pub fn observe(hub: &Hub) {
-    hub.observe(&[CodeReview::KIND], reviews::observe);
+    hub.observe(&[HistoryEntry::KIND, CodeReview::KIND], |tx, touched| {
+        tickets::observe(tx, touched)?;
+        reviews::observe(tx, touched)
+    });
 }
 
 /// What events and triggers name, as the app knows it.
@@ -116,22 +125,11 @@ impl Known<'_> {
         }
     }
 
-    /// The ticket `id` moved, as `entry` of its history says; none for any other change.
-    pub fn ticket_status(&self, id: TaskId, entry: &Entry) -> Option<Event> {
-        let Change::Status { from, to, .. } = &entry.change else { return None };
-        let task = self.tasks.get(id)?;
-        let key = task.known_key();
-        let by = capitalised(&self.name(&entry.actor));
-        Some(Event {
-            item: format!("ticket:{id}"),
-            text: format!("{by} moved {key} ({}) from {} to {}.", quoted(&task.title), from.label(), to.label()),
-            from: Some(status(*from)),
-            to: Some(status(*to)),
-            author: Some(who(&task.created_by)),
-            host: Some(host(task.remote.as_ref())),
-            title: Some(task.title.clone()),
-            url: task.remote.as_ref().and_then(|remote| remote.url.clone()),
-            ..self.event(TICKET_STATUS, entry.at, Some(&entry.actor), Some(task))
+    fn party_name(&self, party: &Party) -> String {
+        self.name(&match party {
+            Party::Person { .. } if party.is_operator() => Actor::Operator,
+            Party::Person { id } => Actor::Person { id: id.clone() },
+            Party::Bot { id } => Actor::Bot { id: id.clone() },
         })
     }
 
@@ -253,7 +251,7 @@ mod tests {
     use super::*;
     use crate::model::Assignee;
     use crate::remote::{Account, Host};
-    use crate::{Applied, NewTask, Op, Role, TaskAction};
+    use crate::{Applied, NewTask, Op, Role, TaskAction, TaskId};
 
     struct Bench {
         hub: Hub,
@@ -313,29 +311,6 @@ mod tests {
     fn hears(line: &str, event: &Event, me: &str) -> bool {
         let Trigger::On { event: wanted, filters } = on(line) else { return false };
         event.matches(&wanted, &filters, me)
-    }
-
-    #[test]
-    fn a_tickets_move_is_its_makers_whoever_moves_it_and_whoever_its_for() {
-        let mut bench = Bench::new();
-        let id = bench.ticket(hubie());
-        let applied = bench.apply(hubie(), Op::SetStatus { id, status: Status::Done, comment: None });
-        let event = applied.entries.iter().find_map(|(id, entry)| bench.known().ticket_status(*id, entry)).unwrap();
-        assert_eq!(event.text, "Hubie moved AH-1 (\"Fix 'it' now\") from Backlog to Done.");
-        assert_eq!((event.from.as_deref(), event.to.as_deref()), (Some("backlog"), Some("done")));
-        assert_eq!((event.author.as_deref(), event.assignee.as_deref()), (Some("bot:hubie"), Some("operator")));
-        // What `on task done` became: the maker's, its own move too, and no other bot's.
-        let old = "on ticket status to:done author:me by:anyone";
-        assert!(hears(old, &event, "hubie") && !hears(old, &event, "flagship"));
-        assert!(!hears("on ticket status author:me", &event, "hubie"), "its own doing");
-        assert!(hears("on ticket status host:local repo:/work/demo ticket:ah-1", &event, "flagship"));
-        // A ticket assigned to it but made by the user never was one of its own.
-        let id = bench.ticket(Role::Operator);
-        let party = Assignee::Bot { id: "hubie".into() };
-        bench.apply(Role::Operator, Op::Assign { id, assignee: Some(party), agent: crate::AgentChange::Keep });
-        let applied = bench.apply(Role::Operator, Op::SetStatus { id, status: Status::Done, comment: None });
-        let event = applied.entries.iter().find_map(|(id, entry)| bench.known().ticket_status(*id, entry)).unwrap();
-        assert!(!hears(old, &event, "hubie") && hears("on ticket status assignee:me", &event, "hubie"));
     }
 
     #[test]

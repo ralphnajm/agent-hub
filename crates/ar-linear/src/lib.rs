@@ -498,7 +498,7 @@ pub fn run(net: &Net<'_>, env: &mut Env<'_>) -> Result<Vec<Box<dyn Action>>, Fai
         let page = wire::issues(&net.call(&request)?);
         let newest = page.tickets.iter().map(|ticket| ticket.updated).max().unwrap_or(0);
         env.cursor.issues_newest = env.cursor.issues_newest.max(newest);
-        let referred = store_page(net, env, &teams, &mut actions, page.tickets)?;
+        let referred = store_page(net, env, &teams, &mut actions, page.tickets, false)?;
         if !referred.is_empty() {
             // Issues a ticket refers to come without their comments, which the changes don't bring.
             let comments = net.comments(&referred, COMMENT_PAGES)?;
@@ -600,12 +600,12 @@ fn projects_step(
             updates.after.as_deref(),
             net.key,
         ))?);
-        actions.push(Box::new(HostedAction::store(pulled_projects(Vec::new(), page.updates))));
+        actions.push(Box::new(HostedAction::store(pulled_projects(Vec::new(), page.updates).imported())));
         step.updates = page.next.map(|next| UpdatesStep { projects: updates.projects, after: Some(next) });
     } else {
         let page = wire::projects(&net.call(&queries::import_projects(teams, step.after.as_deref(), net.key))?);
         let ids: Vec<String> = page.projects.iter().map(|project| project.id.clone()).collect();
-        actions.push(Box::new(HostedAction::store(pulled_projects(page.projects, Vec::new()))));
+        actions.push(Box::new(HostedAction::store(pulled_projects(page.projects, Vec::new()).imported())));
         step.updates = (!ids.is_empty()).then_some(UpdatesStep { projects: ids, after: None });
         match page.next {
             Some(more) => step.after = Some(more),
@@ -633,7 +633,7 @@ fn milestones_step(
     let mut step = env.cursor.milestones_import.take().unwrap_or(MilestonesStep { started: env.now, after: None });
     let page =
         wire::project_milestones(&net.call(&queries::import_milestones(teams, step.after.as_deref(), net.key))?);
-    actions.push(Box::new(HostedAction::store(pulled_milestones(page.milestones))));
+    actions.push(Box::new(HostedAction::store(pulled_milestones(page.milestones).imported())));
     match page.next {
         Some(more) => {
             step.after = Some(more);
@@ -705,13 +705,13 @@ fn import_step(
 ) -> Result<(), Failure> {
     if let Some(step) = import.comments.take() {
         let page = wire::comments(&net.call(&queries::issue_comments(&step.issues, step.after.as_deref(), net.key))?);
-        actions.push(Box::new(HostedAction::store(pulled(Vec::new(), page.comments))));
+        actions.push(Box::new(HostedAction::store(pulled(Vec::new(), page.comments).imported())));
         import.comments = page.next.map(|next| CommentsStep { issues: step.issues, after: Some(next) });
     } else {
         let request = queries::import_page(&import.teams, &wire::iso(import.since), import.after.as_deref(), net.key);
         let page = wire::issues(&net.call(&request)?);
         let mut issues: Vec<String> = page.tickets.iter().map(|ticket| ticket.id.clone()).collect();
-        issues.extend(store_page(net, env, teams, actions, page.tickets)?);
+        issues.extend(store_page(net, env, teams, actions, page.tickets, true)?);
         import.comments = (!issues.is_empty()).then_some(CommentsStep { issues, after: None });
         match page.next {
             Some(more) => import.after = Some(more),
@@ -781,14 +781,16 @@ fn read_reference(net: &Net<'_>) -> Result<HostedAction, Failure> {
 
 /// Adds a page of issues to `actions`, after the issues it refers to (parents and blockers not
 /// stored yet, of the chosen teams), which a ticket can only point at once they're stored. The
-/// ids of the issues it referred to are returned.
+/// ids of the issues it referred to are returned. `backfill`: the page is an import's.
 fn store_page(
     net: &Net<'_>,
     env: &Env<'_>,
     teams: &[String],
     actions: &mut Vec<Box<dyn Action>>,
     tickets: Vec<PulledTicket>,
+    backfill: bool,
 ) -> Result<Vec<String>, Failure> {
+    let store = |page: Pulled| HostedAction::store(Pulled { backfill, ..page });
     let here: BTreeSet<&str> = tickets.iter().map(|ticket| ticket.id.as_str()).collect();
     let mut missing: BTreeSet<String> = BTreeSet::new();
     for ticket in &tickets {
@@ -808,16 +810,16 @@ fn store_page(
     if !missing_projects.is_empty() {
         let ids: Vec<String> = missing_projects.into_iter().collect();
         let found = wire::projects(&net.call(&queries::projects_by_id(&ids, net.key))?);
-        actions.push(Box::new(HostedAction::store(pulled_projects(found.projects, Vec::new()))));
+        actions.push(Box::new(store(pulled_projects(found.projects, Vec::new()))));
     }
     let mut referred_ids = Vec::new();
     if !missing.is_empty() {
         let ids: Vec<String> = missing.into_iter().take(queries::IDS_PER_REQUEST).collect();
         let referred = wire::issues(&net.call(&queries::issues_by_id(&ids, Some(teams), net.key))?);
         referred_ids = referred.tickets.iter().map(|ticket| ticket.id.clone()).collect();
-        actions.push(Box::new(HostedAction::store(pulled(referred.tickets, Vec::new()))));
+        actions.push(Box::new(store(pulled(referred.tickets, Vec::new()))));
     }
-    actions.push(Box::new(HostedAction::store(pulled(tickets, Vec::new()))));
+    actions.push(Box::new(store(pulled(tickets, Vec::new()))));
     Ok(referred_ids)
 }
 

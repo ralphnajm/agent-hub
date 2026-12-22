@@ -206,6 +206,8 @@ pub struct Pulled {
     pub asked_at: Option<i64>,
     /// The remote ids that read asked for: only the refresh requests for these are answered by it.
     pub asked: Vec<String>,
+    /// It's part of an import, not of following what changes: none of it is news to the automations.
+    pub backfill: bool,
 }
 
 impl Pulled {
@@ -227,7 +229,14 @@ impl Pulled {
             missing: Vec::new(),
             asked_at: None,
             asked: Vec::new(),
+            backfill: false,
         }
+    }
+
+    /// The page as part of an import ([`Self::backfill`]).
+    #[must_use]
+    pub fn imported(self) -> Self {
+        Self { backfill: true, ..self }
     }
 }
 
@@ -357,6 +366,9 @@ fn store(tx: &mut Tx<'_>, host: Host, pulled: &Pulled) -> Result<(), Refused> {
     let Some(mut conn) = connection(&tx.read(), host).map_err(invalid)?.filter(|conn| conn.on) else {
         return Ok(());
     };
+    if pulled.backfill {
+        tx.unobserved();
+    }
     let before = conn.clone();
     learn_states(&mut conn, pulled);
     if !pulled.project_statuses.is_empty() {

@@ -127,7 +127,14 @@ linear() {
             fi | python3 "$root/scripts/fake-linear-relations.py" "$XDG_STATE_HOME" |
                 python3 "$here/fake-linear-overlay.py" "$XDG_STATE_HOME/linear-issue-overlay.json"
             ;;
-        Comments) if [ "$stage" = updated ]; then answer ar-linear comments.json 200; else answer ar-linear comments_empty.json 200; fi ;;
+        Comments)
+            case "$stage" in
+                updated) answer ar-linear comments.json 200 ;;
+                # The same, with WW-3's (cm-9) written just now.
+                commented) answer ar-linear comments.json 200 | sed "s/2026-12-12T09:00:00/$(date -u +%Y-%m-%dT%H:%M:%S)/g" ;;
+                *) answer ar-linear comments_empty.json 200 ;;
+            esac
+            ;;
         Issues)
             if grep -q completedAt <<< "$config"; then
                 # The import, a page at a time.

@@ -874,6 +874,68 @@ fn the_teams_scales_and_the_issues_estimate_and_milestone_are_read_from_their_an
     assert_eq!(wire::milestone_ids(&data("milestone_ids.json")), (vec!["ms-1".to_owned(), "ms-2".to_owned()], false));
 }
 
+/// [`linear`], with all it says dated today.
+fn linear_today(dir: &Path, stage: &str, now: i64) -> Http {
+    linear(dir, stage);
+    let day = jiff::Timestamp::from_second(now).unwrap().strftime("%Y-%m-%d").to_string();
+    let (inner, program) = (dir.join("curl-recorded"), dir.join("curl"));
+    std::fs::rename(&program, &inner).unwrap();
+    let script =
+        format!("#!/bin/sh\n'{}' \"$@\" | sed -E 's/\"2026-[0-9]{{2}}-[0-9]{{2}}T/\"{day}T/g'\n", inner.display());
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Http::with_curl(program)
+}
+
+#[test]
+fn an_import_sets_no_automation_off_and_what_changes_after_it_does() {
+    use ar_store::automation_events::TICKET_EVENTS;
+    use ar_store::automations::{Action as Does, AutomationStore, parse_trigger};
+
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Arc::new(connected());
+    let bot = serde_json::from_value(serde_json::json!({
+        "version": 3, "id": "hubie", "name": "Hubie", "agent": "claude", "access": "all", "thread": "t", "created": 0
+    }));
+    hub.apply(&Actor::App, &StoreBot(bot.unwrap())).unwrap();
+    for event in TICKET_EVENTS {
+        let trigger = parse_trigger(&format!("on {}", event.replace('.', " ")), &jiff::tz::TimeZone::UTC).unwrap();
+        let does = Does::Message { text: "Look".into() };
+        AutomationStore::new(hub.clone(), "hubie").add(event, trigger, does, None, 1).unwrap();
+    }
+    ar_tasks::events::observe(&hub);
+    let told = || -> Vec<String> {
+        let waiting = hub.read(ar_store::automation_pending::waiting).unwrap();
+        waiting.into_iter().flat_map(|pending| pending.events).map(|event| event.text).collect()
+    };
+    let now = hub.now();
+    let http = linear_today(dir.path(), "", now);
+    let mut cursor = Cursor::default();
+    for step in 0..9 {
+        cursor = pull(&hub, &http, cursor, now + step, Vec::new()).unwrap();
+        assert_eq!(told(), [""; 0], "pull {step} of the import");
+    }
+    assert!(cursor.import.is_none() && cursor.projects_import.is_none() && cursor.milestones_after.is_some());
+    let http = linear_today(dir.path(), "updated", now);
+    pull(&hub, &http, cursor, now + 60, Vec::new()).unwrap();
+    let told = told();
+    let commented = |key: &str| told.iter().filter(|text| text.contains(&format!(" commented on {key} "))).count();
+    assert_eq!((commented("WW-1"), commented("WW-3")), (1, 1), "{told:?}");
+}
+
+struct StoreBot(ar_store::bots::Bot);
+
+impl Action for StoreBot {
+    fn name(&self) -> &'static str {
+        "test.store_bot"
+    }
+
+    fn apply(&self, tx: &mut ar_data::Tx<'_>) -> Result<(), ar_data::Refused> {
+        tx.put(&self.0);
+        Ok(())
+    }
+}
+
 #[test]
 fn a_cursor_from_before_milestones_reads_every_milestone_once_and_imports_the_issues_again_once() {
     let dir = tempfile::tempdir().unwrap();

@@ -128,6 +128,8 @@ struct World {
     engine: Option<Engine>,
     dir: tempfile::TempDir,
     review: ReviewId,
+    /// The repo folders the connector finds, for a test that reads.
+    repos: Vec<PathBuf>,
 }
 
 fn connector_actor() -> Actor {
@@ -165,11 +167,12 @@ impl World {
             people: Vec::new(),
             reviews: vec![pulled()],
             missing: Vec::new(),
+            backfill: false,
             asked_at: 3,
         };
         hub.apply(&connector_actor(), &HostedAction::StoreReviews(Box::new(page))).unwrap();
         let review = hub.read(|read| Ok(read.all::<CodeReview>()?[0].id)).unwrap();
-        Self { hub, engine: None, dir, review }
+        Self { hub, engine: None, dir, review, repos: Vec::new() }
     }
 
     /// Starts sending; `nonce` is put where the marked fixtures have theirs.
@@ -177,11 +180,12 @@ impl World {
         let mut with_user = vec![("/user", &["user.json"][..], 200)];
         with_user.extend_from_slice(answers);
         let http = fake_curl(self.dir.path(), &with_user, nonce);
+        let repos = self.repos.clone();
         let sources = Sources {
             saved: Arc::new(|| Some("ghp_secret".into())),
             cli_allowed: Arc::new(|| true),
             cli: Arc::new(|| None),
-            repos: Arc::new(Vec::new),
+            repos: Arc::new(move || repos.clone()),
         };
         let connector = GithubConnector::new(sources).with_http(http);
         // Nothing else to wait out between requests.
@@ -514,6 +518,7 @@ impl World {
             people: Vec::new(),
             reviews: vec![review],
             missing: Vec::new(),
+            backfill: false,
             asked_at: 10,
         };
         self.hub.apply(&connector_actor(), &HostedAction::StoreReviews(Box::new(page))).unwrap();
@@ -592,4 +597,54 @@ fn the_operators_comments_are_rewritten_and_deleted_on_github_by_their_kind() {
     world.say(Role::Operator, edit("a13", None));
     assert_eq!(world.drained().len(), 0);
     assert_eq!(world.ops().last().map(String::as_str), Some("RewriteReviewNote"));
+}
+
+#[test]
+fn a_stored_pull_request_waiting_on_its_author_is_read_again_and_a_re_request_corrects_it() {
+    let mut world = World::new();
+    // Stored as it was before a re-request was told apart from a standing request for changes.
+    let mut stale = pulled();
+    stale.id = "PR_demo_19".into();
+    stale.number = 19;
+    stale.reviewers = Vec::new();
+    stale.changes_requested = true;
+    stale.threads = Vec::new();
+    let page = PulledReviews {
+        repo: "/demo".into(),
+        scope: "fixture/demo".into(),
+        selection: PullRequests::InvolvingMe,
+        viewer: viewer(),
+        people: Vec::new(),
+        reviews: vec![stale],
+        missing: Vec::new(),
+        backfill: false,
+        asked_at: 3,
+    };
+    world.hub.apply(&connector_actor(), &HostedAction::StoreReviews(Box::new(page))).unwrap();
+    let id = world
+        .hub
+        .read(|read| Ok(read.all::<CodeReview>()?.into_iter().find(|review| review.key() == "demo#19").unwrap().id))
+        .unwrap();
+    world.review = id;
+    assert!(!world.review().awaits_operator());
+    let repo = world.dir.path().join("demo");
+    for args in [&["init", "-q"][..], &["remote", "add", "origin", "https://github.com/fixture/demo.git"]] {
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
+    }
+    world.repos = vec![repo];
+    // The list shows nothing changed, so only the one-time re-read gets it.
+    world.start(
+        &[
+            ("/pulls?", &["pulls_empty.json"], 200),
+            ("/repos/fixture/demo", &["user.json"], 200),
+            ("PullRequest", &["pull_19_rerequested.json"], 200),
+        ],
+        None,
+    );
+    let until = Instant::now() + Duration::from_secs(20);
+    while !world.review().awaits_operator() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(world.review().awaits_operator(), "{:?}", world.ops());
 }

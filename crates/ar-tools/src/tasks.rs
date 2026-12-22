@@ -2707,7 +2707,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
 /// The bot's tools for its automations: what makes it act without being asked.
 fn automation_definitions() -> Vec<Value> {
     let text = |what: &str| json!({ "type": "string", "description": what });
-    let trigger = "When it runs, as one line: every 30m, every 2h or every 1d; cron <minute> <hour> <day> <month> <weekday> in the user's time zone (cron 0 9 * * 1-5 is weekdays at 9:00); at 2026-12-02 09:00 for once; or on an event: on worker finished (a thread working on one of your tasks ended its turn), on task <status> (one of your tasks moved to it, such as on task done), on review answered, on files changed <repo folder> <glob>.";
+    let trigger = "When it runs, as one line: every 30m, every 2h or every 1d; cron <minute> <hour> <day> <month> <weekday> in the user's time zone (cron 0 9 * * 1-5 is weekdays at 9:00); at 2026-12-02 09:00 for once; or on an event: on worker finished (a thread working on one of your tasks ended its turn), on task <status> (one of your tasks moved to it, such as on task done), on review answered (one you asked for), on review waiting (any review, local or a pull request, starts waiting on the user: asked, asked again, or added as a reviewer; you're told which review, and a script has its id in AGENT_HUB_REVIEW), on files changed <repo folder> <glob>.";
     let what = json!({
         "message": text("What you're told when it runs: a reminder of what to do then."),
         "task": {

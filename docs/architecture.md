@@ -1023,6 +1023,15 @@ thread (its runner has a `BotLink`) starts its sessions with `--role bot` and th
 bot's instructions and memory index in the system prompt; other threads use the
 agent role. The app derives the caller's role from the thread for each task request.
 
+An automation can wait for an `AppEvent` instead of a time. Most are about the bot's own work
+and go to that bot; `on review waiting` goes to every bot that has one. The app notes which
+reviews wait on the operator (`ar_tasks::waiting`, the `review_waiting` entity) whenever the
+tasks change, wherever the change came from, and `NoticeWaiting` hands out each review that's
+newly there, once: a restart notes the same set, and the first note and a repo's first import
+of pull requests only record. It's also the one event not held to once a minute
+(`EVENT_PAUSE`), since two reviews often start waiting together. The run says which review:
+a sentence after the message, and `AGENT_HUB_REVIEW` for a script.
+
 A task starts when it moves into In development (`in_development`, written
 `in_progress` before it was renamed), whoever moves it: the board, a status picker,
 or `task_update` from an agent or bot. For an agent's work the rules

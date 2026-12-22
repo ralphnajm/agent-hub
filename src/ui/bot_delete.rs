@@ -146,7 +146,7 @@ impl WorkspaceView {
         crate::bot_keys::end(&bot.id);
         Self::stop_scripts(&bot.id, ar_store::processes::Stopped::BotDeleted);
         self.paused_bots.remove(&bot.id);
-        self.held_runs.retain(|(of, _)| *of != bot.id);
+        self.held_runs.retain(|(of, ..)| *of != bot.id);
         let mut stopping = vec![bot.thread.clone()];
         if !let_workers_finish {
             stopping.extend(workers.into_iter().map(|thread| thread.id));

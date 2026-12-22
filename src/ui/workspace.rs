@@ -231,7 +231,7 @@ pub struct WorkspaceView {
     /// The bots whose thread is paused now: their scripts stopped, and script automations wait.
     pub(super) paused_bots: HashSet<String>,
     /// Script runs that came while their bot was paused, as (bot, automation): they start on resume.
-    pub(super) held_runs: Vec<(String, String)>,
+    pub(super) held_runs: Vec<(String, String, Option<String>)>,
     /// What each thread and chat is listened to with, by thread id.
     pub(super) subscriptions: HashMap<String, Vec<Subscription>>,
     /// A repo's settings, shown instead of its thread while open.
@@ -637,6 +637,8 @@ impl WorkspaceView {
         this.tell_script_failures(cx);
         this.resume_interrupted(cx);
         this.receive_review_feedback(&review_feedback.read(cx).get().clone(), cx);
+        // Noted before any pull, so what one brings in is told apart from what already waited.
+        this.notice_waiting_reviews(cx);
         // Bots' automations run while the app is open.
         Self::start_scheduler(cx);
         this.save_settings();

@@ -91,6 +91,7 @@ fn store(hub: &Hub, review: PulledReview, asked_at: i64) {
         people: Vec::new(),
         reviews: vec![review],
         missing: Vec::new(),
+        backfill: false,
         asked_at,
     };
     hub.apply(&connector(), &HostedAction::StoreReviews(Box::new(page))).unwrap();

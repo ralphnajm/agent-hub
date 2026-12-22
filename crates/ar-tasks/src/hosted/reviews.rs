@@ -113,6 +113,9 @@ pub struct PulledReviews {
     pub people: Vec<PulledPerson>,
     pub reviews: Vec<PulledReview>,
     pub missing: Vec<ReviewId>,
+    /// Whether this is a repo's first import: a review it adds that waits on the operator
+    /// didn't just start to ([`crate::waiting`]).
+    pub backfill: bool,
     /// The time a read started, for requests it answers.
     pub asked_at: i64,
 }
@@ -272,6 +275,9 @@ fn store_review(
         remote.synced = Some(tx.now());
     }
     tx.put(&stored);
+    if pulled.backfill && kept.is_none() && stored.awaits_operator() {
+        crate::waiting::imported(tx, id)?;
+    }
     if kept.is_none_or(|old| {
         old.repo != stored.repo || old.request.snapshot != stored.request.snapshot || old.request.hosted.is_none()
     }) {
@@ -898,6 +904,7 @@ mod tests {
             people: Vec::new(),
             reviews: vec![fresh],
             missing: Vec::new(),
+            backfill: false,
             asked_at: 3,
         };
         let store = || hub.apply(&connector(), &crate::HostedAction::StoreReviews(Box::new(page.clone()))).unwrap();
@@ -996,6 +1003,7 @@ mod tests {
             people: Vec::new(),
             reviews: vec![fresh],
             missing: Vec::new(),
+            backfill: false,
             asked_at: 3,
         };
         let store = |page: &PulledReviews| {
@@ -1109,6 +1117,7 @@ mod tests {
                 people: Vec::new(),
                 reviews,
                 missing: Vec::new(),
+                backfill: false,
                 asked_at: 3,
             };
             hub.apply(&connector(), &crate::HostedAction::StoreReviews(Box::new(page))).unwrap();

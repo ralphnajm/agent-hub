@@ -205,7 +205,7 @@ impl WorkspaceView {
                 menu.when(!paused, |menu| {
                     menu.item(PopupMenuItem::new("Run now").icon(icon(IconName::FastForward, IconSize::Sm)).on_click(
                         move |_, _, cx| {
-                            let _ = view.update(cx, |this, cx| this.run_automation(&run_bot, &run, None, cx));
+                            let _ = view.update(cx, |this, cx| this.run_automation(&run_bot, &run, None, None, cx));
                         },
                     ))
                 })

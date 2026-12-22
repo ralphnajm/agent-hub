@@ -87,6 +87,7 @@ impl WorkspaceView {
         self.tasks_changed(cx);
         self.notify_task_requests(cx);
         self.notify_bot_assignments(cx);
+        self.notice_waiting_reviews(cx);
         cx.notify();
     }
 

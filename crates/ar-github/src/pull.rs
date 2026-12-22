@@ -11,6 +11,7 @@ use ar_http::Request;
 use ar_tasks::connection::{Connection, HostedRepo, PullRequests, connection, repo_sync_off};
 use ar_tasks::hosted::PulledPerson;
 use ar_tasks::hosted::reviews::{PulledReviews, by_repo, refresh_requests};
+use ar_tasks::model::WaitingOn;
 use ar_tasks::{Account, CodeReview, ConnectionAction, Host, HostedAction, ReviewId};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -21,6 +22,9 @@ use crate::{API, CHECK_EVERY, Failure, GithubConnector};
 pub const POLL_EVERY: Duration = Duration::from_mins(1);
 pub const SCREEN_EVERY: Duration = Duration::from_secs(15);
 const PAGE_SIZE: usize = 10;
+/// Raised when a pull request is read differently: the stored ones it changes are read again,
+/// though they didn't change on GitHub. 1: a re-request ends the wait on the author.
+const READING: u32 = 1;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Cursor {
@@ -36,6 +40,8 @@ struct Cursor {
     reference: Option<Reference>,
     #[serde(default)]
     jobs: VecDeque<Job>,
+    #[serde(default)]
+    reading: u32,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -47,9 +53,21 @@ struct Reference {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Job {
-    List { repo: String, page: usize },
-    Read { repo: String, number: u64 },
-    Missing { repo: String, ids: Vec<(ReviewId, String)> },
+    List {
+        repo: String,
+        page: usize,
+    },
+    /// `backfill`: queued by a repo's first listing, so a review it adds is an old one coming in.
+    Read {
+        repo: String,
+        number: u64,
+        #[serde(default)]
+        backfill: bool,
+    },
+    Missing {
+        repo: String,
+        ids: Vec<(ReviewId, String)>,
+    },
 }
 
 impl Job {
@@ -203,6 +221,18 @@ impl Pull<'_, '_> {
         cursor.repos.retain(|name, _| {
             connected.repos.iter().any(|repo| repo.name == *name && repo.reachable && !off.contains(&repo.path))
         });
+        if cursor.reading < READING {
+            // The ones waiting on their author may have been asked to be reviewed again.
+            for repo in connected.repos.iter().filter(|repo| repo.reachable && !off.contains(&repo.path)) {
+                let old = self.ctx.read(|read| by_repo(read, &repo.name)).map_err(failed)?;
+                let waiting = old.iter().filter(|r| r.is_open() && r.request.waiting_on == WaitingOn::Author);
+                cursor.jobs.extend(waiting.filter_map(|review| {
+                    let number = review.request.hosted.as_ref()?.number;
+                    Some(Job::Read { repo: repo.name.clone(), number, backfill: false })
+                }));
+            }
+            cursor.reading = READING;
+        }
         let queued = cursor.jobs.len();
         self.schedule(cursor, connected, &off)?;
         if cursor.jobs.len() > queued {
@@ -220,7 +250,7 @@ impl Pull<'_, '_> {
             // last durable queue, so this exact job is first on the next pull.
             return match job {
                 Job::List { page, .. } => self.list(repo, cursor, page),
-                Job::Read { number, .. } => self.store_review(repo, selection, number),
+                Job::Read { number, backfill, .. } => self.store_review(repo, selection, number, backfill),
                 Job::Missing { ids, .. } => self.check_missing(repo, selection, &ids),
             };
         }
@@ -254,7 +284,7 @@ impl Pull<'_, '_> {
                 continue;
             };
             if connected.repos.iter().any(|r| r.name == repo && r.reachable && !off.contains(&r.path)) {
-                let read = Job::Read { repo, number };
+                let read = Job::Read { repo, number, backfill: false };
                 if !cursor.jobs.contains(&read) {
                     cursor.jobs.push_front(read);
                 }
@@ -328,6 +358,7 @@ impl Pull<'_, '_> {
             people: Vec::new(),
             reviews: Vec::new(),
             missing: Vec::new(),
+            backfill: false,
             asked_at: jiff::Timestamp::now().as_second(),
         }
     }
@@ -337,8 +368,15 @@ impl Pull<'_, '_> {
         Ok(())
     }
 
-    fn store_review(&self, repo: &HostedRepo, selection: PullRequests, number: u64) -> Result<(), Failure> {
+    fn store_review(
+        &self,
+        repo: &HostedRepo,
+        selection: PullRequests,
+        number: u64,
+        backfill: bool,
+    ) -> Result<(), Failure> {
         let mut page = self.empty(repo, selection);
+        page.backfill = backfill;
         if let Some(pr) = self.read(repo, number)? {
             let (review, people) = pr.pulled(self.viewer);
             page.reviews.push(review);
@@ -359,9 +397,11 @@ impl Pull<'_, '_> {
         let known: BTreeMap<_, _> = old.iter().filter_map(|r| Some((r.request.hosted.as_ref()?.number, r))).collect();
         let seen_before: BTreeMap<_, _> =
             previous.pages.iter().rev().flat_map(|page| &page.rows).map(|row| (row.number, row)).collect();
+        // Its pages haven't all been listed yet, so what they hold isn't news.
+        let backfill = previous.checked_at == 0;
         for row in &page.rows {
             let old = known.get(&row.number).copied();
-            let read = Job::Read { repo: repo.name.clone(), number: row.number };
+            let read = Job::Read { repo: repo.name.clone(), number: row.number, backfill };
             if (row.state == "open" || old.is_some())
                 && (seen_before.get(&row.number) != Some(&row)
                     || old.is_some_and(|old| old.repo.as_ref() != Some(&repo.path)))

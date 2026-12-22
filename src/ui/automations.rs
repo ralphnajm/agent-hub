@@ -19,6 +19,7 @@ use ar_store::automations::{
 };
 use ar_store::bots::Bot;
 use ar_tasks::history::Change;
+use ar_tasks::waiting::{self, NoticeWaiting, Started};
 use ar_tasks::{Actor, Applied, NewTask, Op, Role, ThreadRef};
 
 /// Which bots just got paused and which resumed, going from `before` to `now`.
@@ -66,7 +67,7 @@ impl WorkspaceView {
                 }
                 // A time that came while the app was closed runs now, saying it's late.
                 if automation.due(at, &zone) {
-                    self.run_automation(&bot, &automation, automation.late(at, &zone), cx);
+                    self.run_automation(&bot, &automation, automation.late(at, &zone), None, cx);
                 }
             }
         }
@@ -98,7 +99,8 @@ impl WorkspaceView {
             // The first look only notes what's there.
             let Some(before) = before else { continue };
             for path in changed.iter().filter(|path| !before.contains(path)) {
-                self.automation_event(&AppEvent::FilesChanged { repo: repo.clone(), pattern: path.clone() }, None, cx);
+                let event = AppEvent::FilesChanged { repo: repo.clone(), pattern: path.clone() };
+                self.automation_event(&event, None, None, cx);
             }
         }
         // Folders no automation watches any more go once nothing else uses them.
@@ -106,7 +108,14 @@ impl WorkspaceView {
     }
 
     /// Sets off the automations `event` matches: those of the bot `of`, or of every bot.
-    pub(super) fn automation_event(&mut self, event: &AppEvent, of: Option<&str>, cx: &mut Context<Self>) {
+    /// `about` is the review the event is about, for those that tell which.
+    pub(super) fn automation_event(
+        &mut self,
+        event: &AppEvent,
+        of: Option<&str>,
+        about: Option<&Started>,
+        cx: &mut Context<Self>,
+    ) {
         let at = now();
         for bot in self.bots.clone() {
             if of.is_some_and(|of| of != bot.id) {
@@ -114,7 +123,7 @@ impl WorkspaceView {
             }
             for automation in self.automations_of(&bot).list() {
                 if automation.fires_on(event, at) {
-                    self.run_automation(&bot, &automation, None, cx);
+                    self.run_automation(&bot, &automation, None, about, cx);
                 }
             }
         }
@@ -140,7 +149,29 @@ impl WorkspaceView {
             }
         }
         for (event, bot) in events {
-            self.automation_event(&event, Some(&bot), cx);
+            self.automation_event(&event, Some(&bot), None, cx);
+        }
+    }
+
+    /// Sets off the automations that wait for a review to start waiting on the operator, once
+    /// for each that just did, whether it changed here or a pull brought it.
+    pub(super) fn notice_waiting_reviews(&mut self, cx: &mut Context<Self>) {
+        // Tasks that couldn't be imported aren't all here yet: nothing is noted of them.
+        if self.tasks.import_problem().is_some() {
+            return;
+        }
+        let hub = self.tasks.hub();
+        match hub.read(|read| waiting::changed(read, self.tasks.tasks())) {
+            Ok(false) => return,
+            Ok(true) => {}
+            Err(err) => return tracing::error!("Could not read which reviews wait: {err}"),
+        }
+        let action = NoticeWaiting::default();
+        if let Err(err) = hub.apply(&ar_data::Actor::App, &action) {
+            return tracing::error!("Could not note which reviews wait: {err}");
+        }
+        for review in action.take() {
+            self.automation_event(&AppEvent::ReviewWaiting, None, Some(&review), cx);
         }
     }
 
@@ -150,7 +181,7 @@ impl WorkspaceView {
             Some(Actor::Bot { id }) => id.clone(),
             _ => return,
         };
-        self.automation_event(&AppEvent::WorkerFinished, Some(&bot), cx);
+        self.automation_event(&AppEvent::WorkerFinished, Some(&bot), None, cx);
     }
 
     /// Runs `automation` of `bot` now, and notes the run; `late` is the
@@ -160,17 +191,19 @@ impl WorkspaceView {
         bot: &Bot,
         automation: &Automation,
         late: Option<i64>,
+        about: Option<&Started>,
         cx: &mut Context<Self>,
     ) {
         let (zone, at) = (TimeZone::system(), now());
         if matches!(automation.action, Action::RunScript { .. }) {
-            self.run_script(bot, automation, at, cx);
+            self.run_script(bot, automation, at, about.map(|review| review.id.to_string()), cx);
             return;
         }
+        let about = about.map_or_default(|review| format!("\n\n{}", review.note()));
         let mut outcome = match &automation.action {
             Action::Message { text } => {
                 let runner = self.bot_runner(bot, cx);
-                let message = automation.run_message(&format!(": {text}"), late, at, &zone);
+                let message = automation.run_message(&format!(": {text}{about}"), late, at, &zone);
                 runner.update(cx, |runner, cx| runner.deliver(message, Origin::App, cx));
                 "Sent".to_owned()
             }
@@ -188,7 +221,8 @@ impl WorkspaceView {
                     Ok(applied) => {
                         let made = applied.created.map_or_else(String::new, |id| id.to_string());
                         let runner = self.bot_runner(bot, cx);
-                        let message = automation.run_message(&format!(" made task {made}: {title}"), late, at, &zone);
+                        let what = format!(" made task {made}: {title}{about}");
+                        let message = automation.run_message(&what, late, at, &zone);
                         runner.update(cx, |runner, cx| runner.deliver(message, Origin::App, cx));
                         format!("Made {made}")
                     }
@@ -210,10 +244,17 @@ impl WorkspaceView {
     /// Starts the script of `automation` as a process of `bot`. The data layer counts the run and
     /// queues the start; the processes connector starts it (off this thread) and its end records how
     /// it went as the run, and for a failure tells the bot (`tell_script_failures`).
-    fn run_script(&mut self, bot: &Bot, automation: &Automation, at: i64, cx: &mut Context<Self>) {
+    fn run_script(
+        &mut self,
+        bot: &Bot,
+        automation: &Automation,
+        at: i64,
+        review: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         // A paused bot's scripts don't run: this one waits for it to resume, and isn't counted.
         if self.bot_paused(bot, cx) {
-            let held = (bot.id.clone(), automation.id.clone());
+            let held = (bot.id.clone(), automation.id.clone(), review);
             if !self.held_runs.contains(&held) {
                 tracing::info!(bot = %bot.id, automation = %automation.id, "Held a script run: its bot is paused");
                 self.held_runs.push(held);
@@ -227,6 +268,7 @@ impl WorkspaceView {
             at,
             thread: bot.thread.clone(),
             home: self.bot_store.home(&bot.id),
+            review,
         };
         match crate::data::database().apply(&ar_data::Actor::App, &action) {
             Ok(_) => tracing::info!(bot = %bot.id, automation = %automation.id, "Automation started a script"),
@@ -274,13 +316,13 @@ impl WorkspaceView {
             tracing::info!(bot, "A bot resumed: its held scripts start");
             crate::bot_keys::resume(&bot);
             let (mine, rest): (Vec<_>, Vec<_>) =
-                std::mem::take(&mut self.held_runs).into_iter().partition(|(of, _)| *of == bot);
+                std::mem::take(&mut self.held_runs).into_iter().partition(|(of, ..)| *of == bot);
             self.held_runs = rest;
             let Some(found) = self.bots.iter().find(|found| found.id == bot).cloned() else { continue };
             let at = now();
-            for (_, id) in mine {
+            for (_, id, review) in mine {
                 if let Some(automation) = self.automations_of(&found).list().into_iter().find(|a| a.id == id) {
-                    self.run_script(&found, &automation, at, cx);
+                    self.run_script(&found, &automation, at, review, cx);
                 }
             }
         }

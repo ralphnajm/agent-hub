@@ -153,6 +153,9 @@ github_pull() {
     case "$stage" in
         "") fixture=""; etag=empty ;;
         updated) fixture=pulls_updated; etag=updated ;;
+        # Pull request 19 alone: the viewer asked to review it, after they requested changes, and
+        # asked again.
+        asked | reviewed | rerequested) fixture="pulls_$stage"; etag=$stage ;;
     esac
     local headers=""
     local body=${config//\\/}
@@ -164,7 +167,7 @@ github_pull() {
             *) echo "fake-curl: unexpected GitHub page" >&2; exit 2 ;;
         esac
         local link=""
-        if [ -n "$stage" ] && [[ "$url" == *'&page=1' ]]; then
+        if [ -n "$stage" ] && [[ "$stage" != @(asked|reviewed|rerequested) ]] && [[ "$url" == *'&page=1' ]]; then
             link=',"link":["<https://api.github.com/repos/fixture/demo/pulls?per_page=10&page=2>; rel=\"next\""]'
         fi
         headers=$(printf '{"etag":[%s%s%s]%s}' '"\"' "$etag" '\""' "$link")
@@ -190,7 +193,12 @@ github_pull() {
         fi
         case "$number" in
             17) if [ "$stage" = updated ]; then fixture=pull_17_updated; else fixture=pull_17; fi ;;
-            18|19) fixture="pull_$number" ;;
+            18) fixture=pull_18 ;;
+            19) case "$stage" in
+                asked | rerequested) fixture=pull_19_rerequested ;;
+                reviewed) fixture=pull_19_reviewed ;;
+                *) fixture=pull_19 ;;
+            esac ;;
             *) echo "fake-curl: unexpected pull request" >&2; exit 2 ;;
         esac
         [ -z "$state" ] || printf '%s\n' "$number" >> "$state/fake-github.ops"

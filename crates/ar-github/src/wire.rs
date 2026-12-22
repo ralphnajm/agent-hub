@@ -97,15 +97,22 @@ pub struct PullRequest {
     status_check_rollup: Option<Rollup>,
     assignees: Option<Nodes<Person>>,
     review_requests: Option<Nodes<Requested>>,
-    latest_opinionated_reviews: Option<Nodes<State>>,
+    latest_opinionated_reviews: Option<Nodes<Opinion>>,
     reviews: Option<Nodes<Round>>,
     review_threads: Option<Nodes<Thread>>,
     comments: Option<Nodes<Comment>>,
 }
 
+/// A reviewer's latest review that approves or requests changes.
 #[derive(Debug, Deserialize)]
-struct State {
+struct Opinion {
     state: String,
+    author: Option<Login>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Login {
+    login: String,
 }
 
 /// The status checks of the head commit.
@@ -404,13 +411,18 @@ impl PullRequest {
     pub fn pulled(self, viewer: &Account) -> (PulledReview, Vec<PulledPerson>) {
         let mut people = People { viewer, others: BTreeMap::new() };
         let author = self.author.map(|person| people.add(person));
-        let reviewers: Vec<_> = nodes(self.review_requests)
+        let requested: Vec<_> = nodes(self.review_requests)
             .filter_map(|r| match r.requested_reviewer? {
                 RequestedReviewer::User(person) => Some(person),
                 RequestedReviewer::Other => None,
             })
-            .map(|person| people.add(person))
             .collect();
+        let changes_requested = changes_stand(
+            self.review_decision.as_deref(),
+            nodes(self.latest_opinionated_reviews).collect(),
+            &requested,
+        );
+        let reviewers: Vec<_> = requested.into_iter().map(|person| people.add(person)).collect();
         let assigned = nodes(self.assignees).map(|person| people.add(person)).collect::<Vec<_>>();
         let rounds: Vec<_> = nodes(self.reviews).filter_map(|round| round.pulled(&mut people)).collect();
         let threads: Vec<_> = nodes(self.review_threads).map(|thread| thread.pulled(&mut people)).collect();
@@ -425,11 +437,6 @@ impl PullRequest {
                     .chain(threads.iter().flat_map(|t| t.comments.iter().map(|c| c.body.as_str())))
                     .any(|body| mentions(body, login))
             });
-        let changes_requested = match self.review_decision.as_deref() {
-            Some("CHANGES_REQUESTED") => true,
-            Some("APPROVED") => false,
-            _ => nodes(self.latest_opinionated_reviews).any(|review| review.state == "CHANGES_REQUESTED"),
-        };
         let checks = match self.status_check_rollup.as_ref().map(|check| check.state.as_str()) {
             Some("SUCCESS") => ReviewChecks::Passing,
             Some("FAILURE" | "ERROR") => ReviewChecks::Failing,
@@ -472,6 +479,25 @@ impl PullRequest {
         };
         (review, people.others.into_values().collect())
     }
+}
+
+/// Whether a request for changes still makes the pull request wait on its author.
+///
+/// GitHub takes a reviewer off the requested ones when they submit a review, so one who
+/// requested changes and is requested again was asked to look at it again. GitHub's own
+/// decision stays "changes requested" then.
+fn changes_stand(decision: Option<&str>, latest: Vec<Opinion>, requested: &[Person]) -> bool {
+    if decision == Some("APPROVED") {
+        return false;
+    }
+    let mut blocking = latest.into_iter().filter(|review| review.state == "CHANGES_REQUESTED").peekable();
+    // A decision with no review listed for it is taken at its word.
+    if blocking.peek().is_none() {
+        return decision == Some("CHANGES_REQUESTED");
+    }
+    blocking.any(|review| {
+        review.author.is_none_or(|by| !requested.iter().any(|asked| asked.login.eq_ignore_ascii_case(&by.login)))
+    })
 }
 
 /// A GitHub user mention (GitHub logins are ASCII alphanumeric and hyphen).
@@ -656,6 +682,38 @@ mod tests {
         let other =
             r#"{"data":{"repository":{"pullRequest":null}},"errors":[{"type":"FORBIDDEN","path":["repository"]}]}"#;
         assert!(serde_json::from_str::<Graph>(other).unwrap().pull_request().is_err());
+    }
+
+    #[test]
+    fn a_reviewer_asked_again_no_longer_holds_the_pull_request_on_its_author() {
+        // Ada and Grace are what GitHub lists after a review and a re-request.
+        let changes = |asked: &[&str], latest: &[(&str, &str)]| {
+            let mut graph: serde_json::Value =
+                serde_json::from_str(include_str!("../tests/fixtures/pull_19_rerequested.json")).unwrap();
+            let pr = &mut graph["data"]["repository"]["pullRequest"];
+            pr["reviewRequests"]["nodes"] = asked
+                .iter()
+                .map(|login| {
+                    serde_json::json!({"requestedReviewer": {
+                        "__typename": "User", "login": login, "url": format!("https://github.com/{login}"),
+                    }})
+                })
+                .collect();
+            pr["latestOpinionatedReviews"]["nodes"] = latest
+                .iter()
+                .map(|(login, state)| serde_json::json!({"state": state, "author": {"login": login}}))
+                .collect();
+            pulled_from(&graph.to_string()).changes_requested
+        };
+        let recorded = pulled_from(include_str!("../tests/fixtures/pull_19_rerequested.json"));
+        assert!(!recorded.changes_requested);
+        assert_eq!(recorded.reviewers, ["583231"]);
+        let (ada, grace) = (("ada", "CHANGES_REQUESTED"), ("grace", "CHANGES_REQUESTED"));
+        assert!(changes(&[], &[ada]), "not asked again");
+        assert!(!changes(&["Ada"], &[ada]), "logins differ only in case");
+        assert!(changes(&["ada"], &[ada, grace]), "another's request for changes stands");
+        assert!(!changes(&["ada", "grace"], &[ada, grace]));
+        assert!(!changes(&["ada"], &[ada, ("grace", "APPROVED")]));
     }
 
     #[test]

@@ -26,7 +26,7 @@ query PullRequest($owner: String!, $repo: String!, $number: Int!) {
       }
       assignees(first: 25) { nodes { ...Person } }
       reviewRequests(first: 25) { nodes { requestedReviewer { __typename ... on User { ...Person } } } }
-      latestOpinionatedReviews(first: 100) { nodes { state } }
+      latestOpinionatedReviews(first: 100) { nodes { state author { login } } }
       reviews(first: 50, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) {
         nodes { id url body author { ...Person } submittedAt createdAt lastEditedAt state }
       }

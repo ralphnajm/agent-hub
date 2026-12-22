@@ -496,6 +496,19 @@ new `DocVersion` by the person who made it; saving here makes a version and queu
 viewer's own pull request with changes requested → the operator's side. That's what puts it under
 "Waiting on you" in the Reviews screen.
 
+**A re-request** ends the wait on the author. GitHub keeps `reviewDecision` at
+`CHANGES_REQUESTED` after one, but takes a reviewer off `reviewRequests` when they submit a
+review: a reviewer whose latest opinionated review requests changes and who is in
+`reviewRequests` was asked again, and their request no longer counts. Another reviewer's
+stands until they're asked again too. When a change like this to how a pull request is read
+needs stored ones corrected, the list doesn't say so (their rows are the same), so the pull's
+cursor carries the version it reads with (`READING` in `ar-github`), and raising it reads the
+open pull requests waiting on their author once more.
+
+**A review that starts waiting** on the operator sets off `on review waiting`
+automations (see [Architecture](architecture.md#automations)). A repo's first listing marks what
+it imports (`PulledReviews::backfill`), so what already waited then sets nothing off.
+
 **The ticket of a pull request**, first match:
 
 1. Its head branch is the branch of a ticket's executing thread, or the head of that ticket's

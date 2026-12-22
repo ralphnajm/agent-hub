@@ -16,7 +16,7 @@
 //! the user (in the bot's panel), as one short line:
 //! `every 30m`, `every 2h`, `cron 0 9 * * 1-5`, `at 2026-12-02 09:00`,
 //! `on worker finished`, `on task done`, `on review answered`,
-//! `on files changed <repo folder> <glob>`.
+//! `on review waiting`, `on files changed <repo folder> <glob>`.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -38,6 +38,8 @@ use crate::thread_data::ImportError;
 const VERSION: u64 = 1;
 /// The variable that tells a script which run it is (`ar_tools::keys::RUN_VARIABLE`).
 pub const RUN_VARIABLE: &str = "AGENT_HUB_RUN";
+/// The variable that tells a script which review set it off (`on review waiting`).
+pub const REVIEW_VARIABLE: &str = "AGENT_HUB_REVIEW";
 /// An event-triggered automation runs at most this often, in seconds, so
 /// automations can't set each other off in a loop.
 pub const EVENT_PAUSE: i64 = 60;
@@ -98,6 +100,8 @@ pub enum AppEvent {
     TaskStatus { status: String },
     /// A review the bot asked for was answered.
     ReviewAnswered,
+    /// A review started waiting on the operator, whoever asked for it.
+    ReviewWaiting,
     /// Files changed in `repo`, matching `pattern` (a glob; `*` and `**`).
     FilesChanged {
         #[serde(alias = "project")]
@@ -355,6 +359,8 @@ pub enum AutomationAction {
         at: i64,
         thread: String,
         home: PathBuf,
+        /// The review whose waiting set it off, given to the script as [`REVIEW_VARIABLE`].
+        review: Option<String>,
     },
     /// The bot was told of the failure of the script run `process` was.
     Noticed {
@@ -457,7 +463,7 @@ impl ar_data::Action for AutomationAction {
                 let run = Run { at: *at, automation: id.clone(), outcome: outcome.clone(), ..Run::default() };
                 tx.put_at(bot, index, &run);
             }
-            Self::RunScript { id, at, thread, home, .. } => {
+            Self::RunScript { id, at, thread, home, review, .. } => {
                 if !matches!(tx.actor(), ActorKind::Operator | ActorKind::App) {
                     return Err(Refused::NotAllowed("Only the app runs a bot's scripts".into()));
                 }
@@ -479,7 +485,9 @@ impl ar_data::Action for AutomationAction {
                     folder: home.clone(),
                     name: Some(label.clone()),
                     // The key and the rest of what a script has are added as it starts, never stored.
-                    env: vec![(RUN_VARIABLE.to_owned(), label)],
+                    env: std::iter::once((RUN_VARIABLE.to_owned(), label))
+                        .chain(review.iter().map(|review| (REVIEW_VARIABLE.to_owned(), review.clone())))
+                        .collect(),
                     by: format!("bot:{bot}"),
                     script: Some(ScriptRun {
                         bot: bot.to_owned(),
@@ -774,7 +782,8 @@ impl Automation {
         if !self.enabled || self.max_runs.is_some_and(|max| self.runs >= max) {
             return false;
         }
-        if self.last_run.is_some_and(|last| now - last < EVENT_PAUSE) {
+        // Each review starts waiting once, and two often do together: none is dropped.
+        if *event != AppEvent::ReviewWaiting && self.last_run.is_some_and(|last| now - last < EVENT_PAUSE) {
             return false;
         }
         match (wanted, event) {
@@ -906,12 +915,13 @@ fn parse_event(rest: &str) -> Result<AppEvent, String> {
     match words.as_slice() {
         ["worker", "finished"] => Ok(AppEvent::WorkerFinished),
         ["review", "answered"] => Ok(AppEvent::ReviewAnswered),
+        ["review", "waiting"] => Ok(AppEvent::ReviewWaiting),
         ["task", status] => Ok(AppEvent::TaskStatus { status: (*status).to_owned() }),
         ["files", "changed", repo, pattern] => {
             Ok(AppEvent::FilesChanged { repo: PathBuf::from(repo), pattern: (*pattern).to_owned() })
         }
         _ => Err(format!(
-            "'on {rest}' isn't an event: on worker finished, on task <status>, on review answered, or on files changed <repo folder> <glob>"
+            "'on {rest}' isn't an event: on worker finished, on task <status>, on review answered, on review waiting, or on files changed <repo folder> <glob>"
         )),
     }
 }
@@ -931,6 +941,7 @@ pub fn describe_trigger(trigger: &Trigger, zone: &TimeZone) -> String {
             AppEvent::WorkerFinished => "on worker finished".into(),
             AppEvent::TaskStatus { status } => format!("on task {status}"),
             AppEvent::ReviewAnswered => "on review answered".into(),
+            AppEvent::ReviewWaiting => "on review waiting".into(),
             AppEvent::FilesChanged { repo, pattern } => format!("on files changed {} {pattern}", repo.display()),
         },
     }
@@ -1094,6 +1105,7 @@ pub fn event_words(event: &AppEvent) -> String {
             status => format!("When a task moves to {}", status.replace('_', " ")),
         },
         AppEvent::ReviewAnswered => "When a review is answered".into(),
+        AppEvent::ReviewWaiting => "When a review waits on you".into(),
         AppEvent::FilesChanged { repo, pattern } => {
             let name =
                 repo.file_name().map_or_else(|| repo.display().to_string(), |name| name.to_string_lossy().into_owned());
@@ -1334,6 +1346,7 @@ mod tests {
             "on worker finished",
             "on task done",
             "on review answered",
+            "on review waiting",
             "on files changed /p src/**/*.rs",
         ] {
             let trigger = parse_trigger(spec, &utc()).unwrap();
@@ -1409,6 +1422,34 @@ mod tests {
         store.record_run(&docs.id, 100, "Sent").unwrap();
         assert!(!store.get(&docs.id).unwrap().fires_on(&changed("docs/a.md"), 120));
         assert!(store.get(&docs.id).unwrap().fires_on(&changed("docs/a.md"), 200));
+    }
+
+    #[test]
+    fn reviews_that_start_waiting_together_each_set_it_off() {
+        let store = AutomationStore::new(Arc::new(Hub::in_memory().unwrap()), "keeper");
+        let trigger = parse_trigger("on review waiting", &utc()).unwrap();
+        assert_eq!(describe_trigger(&trigger, &utc()), "on review waiting");
+        let watch = store.add("watch", trigger, Action::Message { text: "Look".into() }, None, 0).unwrap();
+        assert!(watch.fires_on(&AppEvent::ReviewWaiting, 100));
+        assert!(!watch.fires_on(&AppEvent::ReviewAnswered, 100));
+        store.record_run(&watch.id, 100, "Sent").unwrap();
+        assert!(store.get(&watch.id).unwrap().fires_on(&AppEvent::ReviewWaiting, 101));
+    }
+
+    #[test]
+    fn a_script_set_off_by_a_review_is_given_its_id() {
+        let hub = hub_with(Action::RunScript { script: "look.sh".into(), args: Vec::new(), timeout_minutes: None });
+        let action = AutomationAction::RunScript {
+            bot: "bob".into(),
+            id: "a1".into(),
+            at: 100,
+            thread: "bob-thread".into(),
+            home: PathBuf::from("/home/bob"),
+            review: Some("CR-3".into()),
+        };
+        hub.apply(&ActorKind::App, &action).unwrap();
+        let process = hub.read(processes::all).unwrap().pop().unwrap();
+        assert!(process.env.contains(&(REVIEW_VARIABLE.to_owned(), "CR-3".to_owned())), "{:?}", process.env);
     }
 
     #[test]
@@ -1546,6 +1587,7 @@ mod tests {
             at: 100,
             thread: "bob-thread".into(),
             home: PathBuf::from("/home/bob"),
+            review: None,
         };
         hub.apply(&ActorKind::App, &action).unwrap();
         hub.read(processes::all).unwrap().last().unwrap().id.clone()
@@ -1775,6 +1817,7 @@ mod tests {
             at: 1,
             thread: "t".into(),
             home: PathBuf::from("/h"),
+            review: None,
         };
         assert!(hub.apply(&ActorKind::Bot { id: "bob".into() }, &by_bot).is_err());
     }
@@ -1788,6 +1831,7 @@ mod tests {
             at: 200,
             thread: "bob-thread".into(),
             home: PathBuf::from("/home/bob"),
+            review: None,
         };
         let err = hub.apply(&ActorKind::App, &again).unwrap_err().to_string();
         assert!(err.contains("5 times at once"), "{err}");
@@ -1821,6 +1865,7 @@ mod tests {
             at: 100,
             thread: "amy-thread".into(),
             home: PathBuf::from("/home/amy"),
+            review: None,
         };
         hub.apply(&ActorKind::App, &other).unwrap();
         let stop = |why| ProcessAction::StopScripts { bot: "bob".into(), why };

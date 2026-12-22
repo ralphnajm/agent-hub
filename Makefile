@@ -8,6 +8,7 @@
 #                                      JOBS=n runs at a time, half the CPUs (up to 6) by default
 #   make check                         format, lint, test, validate data files and release notes,
 #                                      and reject conflict markers
+#   make helper                        build the Hub agent's helper (helper/) into target/helper
 #   make licenses                      regenerate the bundled third-party notices
 #   make check-cross                   compile-check installed Windows and macOS targets
 #   make install PREFIX=~/.local       install for the current user (shows up in app search)
@@ -27,6 +28,8 @@ CARGO_ABOUT_VERSION := 0.9.3
 
 BINDIR   := $(DESTDIR)$(PREFIX)/bin
 DATADIR  := $(DESTDIR)$(PREFIX)/share
+# rg and fd for the Hub agent's helper, which looks for them from its own folder.
+LIBEXECDIR := $(DESTDIR)$(PREFIX)/libexec/$(PROGRAM)
 
 # Checks and tests never reach the desktop's display.
 NO_DISPLAY := env -u DISPLAY -u WAYLAND_DISPLAY
@@ -40,15 +43,23 @@ define owner_only
 	fi
 endef
 
-.PHONY: all build release run dev hot screenshot check-ui test fmt fmt-check lint validate check-conflict-markers check-version install-cargo-about licenses check-licenses check check-cross install uninstall appimage install-appimage uninstall-appimage clean
+.PHONY: all build release helper check-helper run dev hot screenshot check-ui test fmt fmt-check lint validate check-conflict-markers check-version install-cargo-about licenses check-licenses check check-cross install uninstall uninstall-app appimage install-appimage uninstall-appimage clean
 
 all: release
 
-build:
+build: helper
 	$(CARGO) build
 
-release:
+release: helper
 	$(CARGO) build --release --locked
+
+# The Hub agent's helper: downloads its pinned tools the first time, and does nothing while
+# it's up to date. Where there's no pinned Bun, the app builds without it.
+helper:
+	scripts/build-helper.sh
+
+check-helper:
+	scripts/build-helper.sh --check
 
 run:
 	$(owner_only)
@@ -112,7 +123,7 @@ licenses:
 check-licenses:
 	scripts/licenses.sh $(CARGO_ABOUT_VERSION) --check
 
-check: check-conflict-markers check-licenses fmt-check lint test validate check-version
+check: check-conflict-markers check-licenses fmt-check lint check-helper test validate check-version
 
 check-cross:
 	@set -e; \
@@ -136,19 +147,29 @@ check-cross:
 
 install: release
 	install -Dm755 $(or $(CARGO_TARGET_DIR),target)/release/$(PROGRAM) $(BINDIR)/$(PROGRAM)
+	@if [ -x target/helper/bin/agent-hub-pi ]; then \
+		set -ex; \
+		install -Dm755 target/helper/bin/agent-hub-pi $(BINDIR)/agent-hub-pi; \
+		install -Dm755 -t $(LIBEXECDIR) target/helper/libexec/agent-hub/rg target/helper/libexec/agent-hub/fd; \
+	fi
 	install -Dm644 data/$(APP_ID).desktop $(DATADIR)/applications/$(APP_ID).desktop
 	install -Dm644 data/$(APP_ID).metainfo.xml $(DATADIR)/metainfo/$(APP_ID).metainfo.xml
 	install -Dm644 data/icons/hicolor/scalable/apps/$(APP_ID).svg $(DATADIR)/icons/hicolor/scalable/apps/$(APP_ID).svg
 	install -Dm644 data/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg $(DATADIR)/icons/hicolor/symbolic/apps/$(APP_ID)-symbolic.svg
 	install -Dm644 LICENSE $(DATADIR)/doc/$(PROGRAM)/LICENSE
 	install -Dm644 THIRD-PARTY-NOTICES.md $(DATADIR)/doc/$(PROGRAM)/THIRD-PARTY-NOTICES.md
-	$(MAKE) --no-print-directory uninstall APP_ID=$(OLD_APP_ID) PROGRAM=$(OLD_BIN)
+	$(MAKE) --no-print-directory uninstall-app APP_ID=$(OLD_APP_ID) PROGRAM=$(OLD_BIN)
 	@if [ -z "$(DESTDIR)" ]; then \
 		gtk-update-icon-cache -qtf $(DATADIR)/icons/hicolor 2>/dev/null || true; \
 		update-desktop-database -q $(DATADIR)/applications 2>/dev/null || true; \
 	fi
 
-uninstall:
+uninstall: uninstall-app
+	rm -f $(BINDIR)/agent-hub-pi $(LIBEXECDIR)/rg $(LIBEXECDIR)/fd
+	rmdir $(LIBEXECDIR) 2>/dev/null || true
+
+# The app alone, also under the name it had before.
+uninstall-app:
 	rm -f $(BINDIR)/$(PROGRAM)
 	rm -f $(DATADIR)/applications/$(APP_ID).desktop
 	rm -f $(DATADIR)/metainfo/$(APP_ID).metainfo.xml

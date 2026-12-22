@@ -12,9 +12,11 @@ use ar_agents::AgentKind;
 /// change it; the window and app icons in `data/icons` draw the same shape.
 const APP_MARK: (&str, &[u8]) = ("icons/app/mark.svg", include_bytes!("../../assets/icons/app/mark.svg"));
 
-const AGENT_LOGOS: [(&str, &[u8]); 2] = [
+const AGENT_LOGOS: [(&str, &[u8]); 3] = [
     ("icons/agents/claude.svg", include_bytes!("../../assets/icons/agents/claude.svg")),
     ("icons/agents/codex.svg", include_bytes!("../../assets/icons/agents/codex.svg")),
+    // Agent Hub's own agent wears the app's mark.
+    ("icons/agents/hub.svg", APP_MARK.1),
 ];
 
 /// The hosts' logos (Simple Icons, CC0), one color, drawn in the theme's colors.
@@ -166,7 +168,7 @@ pub fn agent_color(kind: AgentKind) -> Option<gpui::Hsla> {
     match kind {
         // Claude's terracotta.
         AgentKind::Claude => Some(gpui::rgb(0xD9_77_57).into()),
-        AgentKind::Codex => None,
+        AgentKind::Codex | AgentKind::Hub => None,
     }
 }
 
@@ -192,6 +194,7 @@ pub fn agent_logo(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => AGENT_LOGOS[0].0,
         AgentKind::Codex => AGENT_LOGOS[1].0,
+        AgentKind::Hub => AGENT_LOGOS[2].0,
     }
 }
 

@@ -120,7 +120,10 @@ mod tests {
         store.save(&usage).unwrap();
         let loaded = store.load();
         assert_eq!(loaded, usage);
-        assert_eq!(loaded.all().iter().map(|status| status.agent).collect::<Vec<_>>(), AgentKind::ALL);
+        assert_eq!(
+            loaded.all().iter().map(|status| status.agent).collect::<Vec<_>>(),
+            [AgentKind::Claude, AgentKind::Codex]
+        );
         let codex = loaded.get(AgentKind::Codex).unwrap();
         assert!(codex.is_limited(10));
         assert_eq!(codex.limited_until(10), Some(5000));

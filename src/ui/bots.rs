@@ -165,7 +165,9 @@ impl WorkspaceView {
         name.update(cx, |name, cx| name.focus(window, cx));
         let chat_agent =
             from_chat.as_ref().and_then(|chat| self.workspace.thread(&chat.repo, &chat.id)).map(|meta| meta.agent);
-        let agent = chat_agent.or_else(|| self.agents.first().map(|agent| agent.kind));
+        let agent = chat_agent
+            .filter(|kind| *kind != ar_agents::AgentKind::Hub)
+            .or_else(|| crate::agents::for_bots(&self.agents).next().map(|agent| agent.kind));
         let name_events = cx.subscribe(&name, |this: &mut Self, name, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let name = name.read(cx).value().trim().to_owned();
@@ -256,7 +258,8 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        let Some(agent) = form.agent.or_else(|| self.agents.first().map(|agent| agent.kind)) else {
+        let Some(agent) = form.agent.or_else(|| crate::agents::for_bots(&self.agents).next().map(|agent| agent.kind))
+        else {
             form.error = Some("Install an agent first.".into());
             cx.notify();
             return;
@@ -453,9 +456,7 @@ impl WorkspaceView {
 
     fn render_bot_form(&self, form: &BotForm, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let agents: Vec<AnyElement> = self
-            .agents
-            .iter()
+        let agents: Vec<AnyElement> = crate::agents::for_bots(&self.agents)
             .enumerate()
             .map(|(index, agent)| {
                 let kind = agent.kind;
@@ -509,7 +510,7 @@ impl WorkspaceView {
                     .child(div().text(Text::Xl, cx).font_weight(FontWeight::SEMIBOLD).child("New bot"))
                     .child(h_flex().gap_3().child(avatar).child(div().flex_1().min_w_0().child(Input::new(&form.name))))
                     .child(Textarea::new(&form.instructions))
-                    .when(self.agents.len() > 1, |this| {
+                    .when(agents.len() > 1, |this| {
                         this.child(div().text_color(theme.muted_foreground).child("Agent"))
                             .child(h_flex().gap_1().children(agents))
                     })

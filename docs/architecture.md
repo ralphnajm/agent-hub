@@ -36,6 +36,18 @@ migrated past this one's schema (`Error::Newer`), the app shows why on a screen 
 Quit (`ui::run_data_error`) and leaves the file alone: it never starts over with empty data,
 which would look like a first run.
 
+### A schema step that waits
+
+The last of `ar_data::migrate::STEPS` can wait: one that starts with `-- waits until` isn't run at start while it's the
+last, so the file stays one the release before opens. What it's for runs it when it's first turned on
+(`Hub::run_waiting_step`), after backing the file up like any step; from then on an earlier release shows its newer-data
+screen. Turning it off again doesn't undo it. Once a later release adds a step after it, both run at start as any do.
+
+Version 13 waits for [Agent Hub's own agent](#agent-hubs-own-agent): an earlier release can't read a row that names the
+agent `hub` and would lose the whole list it's in. So nothing writes that name before the step has run, and the data
+layer holds to it: `Reader::own_agent_allowed` is asked by the settings (`agents`, `agent_defaults`) and by the
+tickets' writes. `ar_data::settings::Store::set_agent` runs the step and then turns the agent on.
+
 ### Data migrations
 
 The schema (tables and indexes) changes through `ar_data::migrate::STEPS`, one version at a
@@ -218,6 +230,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-agents`](../crates/ar-agents) | CLI detection, the `Adapter` and `Protocol` interfaces, process sessions and supervision, neutral events and transcripts, permission policy, message delivery, and the MCP servers a session is launched with (`mcp`). | None |
 | [`ar-claude`](../crates/ar-claude) | Claude Code readiness and repo history, reading Claude's own configuration (never writing it), a session's MCP configuration (`mcp`), typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
 | [`ar-codex`](../crates/ar-codex) | Codex readiness and repo history, reading Codex's own `config.toml` (never writing it), a thread's MCP settings (`mcp`), typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
+| [`ar-pi`](../crates/ar-pi) | Agent Hub's own agent: the messages of its helper (`helper/`, see [Agent Hub's own agent](#agent-hubs-own-agent)), typed (`wire`), and their translation to and from `ar-agents`: one process per turn. | `ar-agents` |
 | [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, the gateway to the user's MCP servers and its MCP client (`gateway`), workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), the process tools' definitions and answers (`processes`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-pty`, `ar-repo`, `ar-store`, `ar-tasks` |
 | [`ar-pty`](../crates/ar-pty) | Long-running commands in a pseudo-terminal each (`run`: a process group of its own, output appended to a log file, SIGTERM then SIGKILL to the group, stopping them all at quit), reading a PTY's output into styled lines as a terminal shows them (`screen`: ANSI colours, carriage returns, erased lines), a log's last lines or what came since a cursor (`log`), the local address a server shows (`url`), the shells of the terminals the user opens (`session`), a terminal's screen and scrollback over `alacritty_terminal` (`terminal`), and what a key sends to a terminal's program (`keys`). | None |
 | [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes, versioned migrations that back the file up first, and the runner of the app's data migrations (`data_migrations`). Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
@@ -227,8 +240,8 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-syntax`](../crates/ar-syntax) | Syntax highlighting for every view that shows code: languages from file names, code fences, shebangs and commands; syntect's parse named with the theme's highlight names; a cache by content, parsing that carries on as a text grows, and diff rows with each hunk side parsed apart. The app colors it from the theme (`ui::syntax`). | None |
 | [`ar-doc`](../crates/ar-doc) | The document model behind the rich-text editor (`ui::doc_editor`): a document as a flat list of blocks (paragraphs, headings, list items, quotes, code, rules; tables, HTML and the rest ride along as source) with inline marks, read from Markdown (`parse`) and written back (`serialize`), and an `Editor`: a document with a selection, undo history, and the editing operations (typing, Markdown shortcuts, Enter, Backspace, marks, links, indent, copy and paste). | None |
 | [`ar-profiles`](../crates/ar-profiles) | Repo Git identities, GitHub commit author lookup and avatar caching. | `ar-store` |
-| [`ar-voice`](../crates/ar-voice) | Voice input: recording the microphone with the system's recorder command (`recorder`), WAV sizes and checks (`wav`), the `Transcriber` trait with a fake for tests, which transcriber the picked agent gets (`choose`: neither agent CLI offers speech-to-text to other apps, so it's OpenAI with the user's key), and OpenAI's transcription and cleanup through `curl`, the key on its standard input (`openai`). | `ar-agents` |
-| [`agent-hub`](../Cargo.toml) | Desktop startup, the processes connector (`src/processes.rs`), repo discovery, adapter selection, thread runners, the workspace and its GPUI views, the system keyring (`src/keyring.rs`), the MCP servers' secret values and import (`src/mcp.rs`), voice input's OpenAI key and recorder (`src/voice.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`), gateway (`--mcp-gateway`) and server launcher (`--mcp-env`). | `ar-agents`, `ar-claude`, `ar-codex`, `ar-orbs`, `ar-pty`, `ar-repo`, `ar-doc`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools`, `ar-voice` |
+| [`ar-voice`](../crates/ar-voice) | Voice input: recording the microphone with the system's recorder command (`recorder`), WAV sizes and checks (`wav`), the `Transcriber` trait with a fake for tests, which transcriber the picked agent gets (`choose`: no agent offers speech-to-text to other apps, so it's OpenAI with the user's key), and OpenAI's transcription and cleanup through `curl`, the key on its standard input (`openai`). | `ar-agents` |
+| [`agent-hub`](../Cargo.toml) | Desktop startup, the processes connector (`src/processes.rs`), repo discovery, adapter selection, thread runners, the workspace and its GPUI views, the system keyring (`src/keyring.rs`), the MCP servers' secret values and import (`src/mcp.rs`), voice input's OpenAI key and recorder (`src/voice.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`), gateway (`--mcp-gateway`) and server launcher (`--mcp-env`). | `ar-agents`, `ar-claude`, `ar-codex`, `ar-pi`, `ar-orbs`, `ar-pty`, `ar-repo`, `ar-doc`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools`, `ar-voice` |
 
 [`src/agents.rs`](../src/agents.rs) maps detected agents to adapters. The
 views in [`src/ui/`](../src/ui) consume agent-neutral events and transcript items.
@@ -826,6 +839,46 @@ restart message once.
 An agent's message can carry cards: a fenced `agent-hub-cards` block the chat draws as a widget,
 bound to the tickets and reviews it names when it's drawn. The format, and how its actions go
 through the app's own operations, are in [Cards in messages](message-cards.md).
+
+### Agent Hub's own agent
+
+`AgentKind::Hub` (stored as `hub`; its shown name comes only from `AgentKind::name`) is an agent the app brings along,
+built on [pi](https://github.com/earendil-works/pi). It's an experiment: off until the user turns it on in Settings ›
+Agents, missing from setup, and never the default agent, a planner or a bot's agent. It has no model of its own to run
+on yet, only the fake one of the tests.
+
+**The helper** ([`helper/`](../helper)) is a TypeScript program on pi's SDK, compiled by Bun into one executable,
+`agent-hub-pi`, which needs neither Node nor Bun. `program_path` finds it only beside the app (or in `target/helper/bin`
+in a checkout), never on `PATH`; without it only this agent is missing. `--version` prints pi's version and `--models`
+what it can run on; anything else is a turn. App and helper exchange one JSON object a line
+([`protocol.ts`](../helper/src/protocol.ts), [`ar_pi::wire`](../crates/ar-pi/src/wire.rs); change both together):
+
+- App to helper: `open` (folder, model, effort, system prompt, tools, stored entries), `prompt`, `steer`, `recall`,
+  `tool_progress`, `tool_result`, `token`, `abort`.
+- Helper to app: `ready`, the text, thinking and tool messages, `tool_call`, `tool_cancel`, `entry`, `steered`,
+  `token_needed`, `usage`, `compacted`, and last, always and once, `settled`.
+
+**One helper per turn.** `settled` ends the turn and the session in one step (`Protocol::ends_with_turn`). The delivery
+then has no session, so whatever waits starts a new helper rather than going to one that's exiting, and a message sent
+into the turn that wasn't taken in goes back to the queue; one that was taken in has been reported by then. So a message
+sent just as a turn ends arrives once. The runner (`ThreadRunner::end_with_turn`) stops listening and shuts the process
+down in the background, with anything the turn left running. Its exit isn't an event of the thread.
+
+**What it never does.** It keeps no session file; pi's folder is `pi/` in the app's data, and `~/.pi` is never read or
+written. Nothing of the repo's configures or runs in it: no `.pi` extensions, no `.env`, no `bunfig.toml` (Bun's own
+autoloading is off, and the build replaces pi-claude-code's launch of a script through `BUN_BE_BUN`, which would run a
+repo's preload, with `agent-hub-pi --inert-mcp`). It gets no `ANTHROPIC_BASE_URL` or `ANTHROPIC_AUTH_TOKEN`
+(`Protocol::env_remove`), and refuses to run with them. It downloads nothing: pinned `rg` and `fd` come beside it, in
+`libexec/agent-hub`.
+
+**Access.** It always has full access: no rules, no sandbox, no permission cards. The permission mode doesn't apply, and
+its row in Settings says so.
+
+**Not there yet:** the conversation's entries aren't stored, so each turn starts from its prompt alone, and it isn't
+given the app's tools or the user's MCP servers.
+
+pi has no event for an entry it saves, so the helper wraps the private `SessionManager._appendEntry`, and the build
+patches lines of two packages: each fails loudly, in the build or the tests, when an update changes what it relies on.
 
 ### Chat names
 

@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use ar_agents::AgentKind;
 use serde_json::Value;
 
 use super::Settings;
@@ -217,6 +218,22 @@ impl Store {
         Ok(())
     }
 
+    /// Turns `kind` on or off; the last agent on stays on. Turning Agent
+    /// Hub's own agent on first runs the schema step that lets it be named,
+    /// which copies the database: call it off the UI thread for that one.
+    pub fn set_agent(&self, kind: AgentKind, on: bool) -> std::io::Result<()> {
+        if on && kind == AgentKind::Hub {
+            self.hub.run_waiting_step().map_err(std::io::Error::other)?;
+        }
+        self.try_update(|settings| {
+            if on && !settings.agents.contains(&kind) {
+                settings.agents.push(kind);
+            } else if !on && !settings.is_last_agent(kind) {
+                settings.agents.retain(|agent| *agent != kind);
+            }
+        })
+    }
+
     fn notify(&self, change: &Change) {
         let listeners: Vec<Listener> = self.listeners().iter().map(|(_, listener)| listener.clone()).collect();
         for listener in listeners {
@@ -339,11 +356,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_apps_own_agent_is_stored_only_once_its_turned_on() {
+        let store = Store::in_memory(Settings { agents: vec![AgentKind::Claude], ..Settings::default() });
+        let stored = || serde_json::to_string(&store.settings()).unwrap();
+        assert!(!stored().contains("hub"), "nothing names it while it's off: {}", stored());
+        assert!(store.try_update(|settings| settings.agents.push(AgentKind::Hub)).is_err());
+        assert_eq!(store.settings().agents, [AgentKind::Claude]);
+
+        store.set_agent(AgentKind::Hub, true).unwrap();
+        assert_eq!(store.settings().agents, [AgentKind::Claude, AgentKind::Hub]);
+        // It's never the one the app falls back on, or counts on.
+        store.set_agent(AgentKind::Claude, false).unwrap();
+        assert_eq!(store.settings().agents, [AgentKind::Claude, AgentKind::Hub]);
+        store.set_agent(AgentKind::Codex, true).unwrap();
+        store.set_agent(AgentKind::Claude, false).unwrap();
+        assert_eq!(store.settings().agents, [AgentKind::Hub, AgentKind::Codex]);
+        assert_eq!(store.settings().default_agent(), AgentKind::Codex);
+        // Turned off, its schema step stays.
+        store.set_agent(AgentKind::Hub, false).unwrap();
+        assert_eq!(store.settings().agents, [AgentKind::Codex]);
+        store.try_update(|settings| settings.agents.push(AgentKind::Hub)).unwrap();
+    }
+
+    #[test]
     fn turning_an_agent_off_is_a_change() {
-        let on =
-            Settings { agents: vec![ar_agents::AgentKind::Claude, ar_agents::AgentKind::Codex], ..Settings::default() };
+        let on = Settings { agents: vec![AgentKind::Claude, AgentKind::Codex], ..Settings::default() };
         let mut off = on.clone();
-        off.agents.retain(|agent| *agent != ar_agents::AgentKind::Claude);
+        off.agents.retain(|agent| *agent != AgentKind::Claude);
         assert_eq!(changes(&on, &off), [Change::Setting("agents.claude.enabled".to_owned())]);
         assert_eq!(changes(&off, &off), []);
     }
@@ -412,7 +451,7 @@ mod tests {
         store.set("shortcuts.new_thread", "ctrl-shift-n".into()).unwrap();
         let settings = store.settings();
         assert_eq!(settings.permission_mode, ar_agents::PermissionMode::FullAccess);
-        assert_eq!(settings.agent_defaults(ar_agents::AgentKind::Codex).path, Some("/custom-codex".into()));
+        assert_eq!(settings.agent_defaults(AgentKind::Codex).path, Some("/custom-codex".into()));
         assert_eq!(settings.shortcuts.get("new_thread").map(String::as_str), Some("ctrl-shift-n"));
         assert!(matches!(store.set("shortcuts.fixed.open_thread", "ctrl-9".into()), Err(SetError::NotStored(_))));
 

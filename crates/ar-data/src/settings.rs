@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use ar_agents::{AgentKind, PermissionMode};
 
+use crate::Refused;
 use crate::sections::{self, Snapshot};
 use crate::{Error, Hub, Reader};
 
@@ -185,7 +186,8 @@ impl Default for Settings {
             general: General::default(),
             appearance: Appearance::default(),
             permission_mode: PermissionMode::default(),
-            agent_defaults: AgentKind::ALL.into_iter().map(|kind| (kind, AgentDefaults::default())).collect(),
+            // Agent Hub's own agent has no command to override.
+            agent_defaults: [AgentKind::Claude, AgentKind::Codex].map(|kind| (kind, AgentDefaults::default())).into(),
             shortcuts: BTreeMap::new(),
         }
     }
@@ -193,8 +195,15 @@ impl Default for Settings {
 
 impl Settings {
     /// The first agent enabled in Settings, or Claude Code before setup.
+    /// Never Agent Hub's own while that's an experiment.
     pub fn default_agent(&self) -> AgentKind {
-        self.agents.first().copied().unwrap_or(AgentKind::Claude)
+        self.agents.iter().copied().find(|kind| *kind != AgentKind::Hub).unwrap_or(AgentKind::Claude)
+    }
+
+    /// Whether `kind` is the last agent the app can count on, which stays on:
+    /// bots, planning and new threads need one besides Agent Hub's own.
+    pub fn is_last_agent(&self, kind: AgentKind) -> bool {
+        kind != AgentKind::Hub && !self.agents.iter().any(|agent| *agent != kind && *agent != AgentKind::Hub)
     }
 
     /// Whether the user has `kind` on.
@@ -243,6 +252,16 @@ impl Settings {
 
 impl Snapshot for Settings {
     const KIND: &str = "settings";
+
+    /// Agent Hub's own agent is named only once its schema step has run
+    /// ([`Hub::run_waiting_step`]), so an earlier version reads the settings until then.
+    fn check(&self, reader: &Reader<'_>) -> Result<(), Refused> {
+        let named = self.agents.contains(&AgentKind::Hub) || self.agent_defaults.contains_key(&AgentKind::Hub);
+        if named && !reader.own_agent_allowed().map_err(|err| Refused::Invalid(err.to_string()))? {
+            return Err(Refused::Invalid(format!("{} has to be turned on in Settings first", AgentKind::Hub.name())));
+        }
+        Ok(())
+    }
 }
 
 pub const KIND: &str = Settings::KIND;
@@ -424,7 +443,7 @@ mod tests {
                 Ok(())
             },
         );
-        assert!(matches!(refused, Err(Error::Refused(crate::Refused::NotAllowed(_)))));
+        assert!(matches!(refused, Err(Error::Refused(Refused::NotAllowed(_)))));
         assert!(!settings(&hub).setup_done);
     }
 

@@ -53,7 +53,7 @@ impl UsageBook {
     }
 
     /// The app's book, following the data layer, without the agents' connectors: for tests.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn init_without_connectors(cx: &mut App) -> Entity<Self> {
         Self::new_global(cx)
     }
@@ -96,9 +96,9 @@ impl UsageBook {
         self.usage.iter().find(|usage| usage.status.agent == agent)
     }
 
-    /// The agents whose usage the app keeps, in order.
+    /// The agents whose usage the app keeps, in order: not Agent Hub's own, which has no plan yet.
     pub fn agents(&self) -> impl Iterator<Item = AgentKind> + '_ {
-        self.agents.iter().map(|agent| agent.kind)
+        self.agents.iter().map(|agent| agent.kind).filter(|kind| *kind != AgentKind::Hub)
     }
 
     /// Whether the agent's CLI doesn't answer usage reads.

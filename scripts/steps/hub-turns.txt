@@ -1,0 +1,68 @@
+# Turns of Agent Hub's own agent, by its real helper on its fake model (no network): each runs in a process of its own,
+# which is gone once the turn is. A message sent while a tool runs goes into the turn; one sent as the turn ends arrives
+# once either way; Stop ends the turn, and what waited goes with the next message.
+# env: AGENT_HUB_PI_FAKE_MODEL=1
+# env: AR_TEST_SETTINGS=agents
+text Search settings
+scroll 835 600 40
+settled
+click 1109 391
+within 20 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["claude","hub"]
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+within 20 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+click 25 66
+settled
+click 1085 484
+settled
+click 966 202
+text Message Hub
+key Escape
+shot picked
+click 835 444
+type hello there
+key Return
+item OK: hello there
+entity thread "title=hello there" agent=hub state=idle
+# The process is gone with its turn.
+sh for n in $(seq 50); do for pid in $(pgrep -x agent-hub-pi); do readlink "/proc/$pid/cwd"; done | grep -qxF "$REPO" || exit 0; sleep 0.1; done; exit 1
+shot reply
+# Sent while its tool runs (3 s): taken into the turn, once.
+click 835 795
+type be slow
+key Return
+item One moment.
+type and this
+key Return
+within 15 item OK: and this
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"user"%"text":"and this"%' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' => 0
+entity thread "title=hello there" state=idle
+shot steered
+# Stopped during the tool: what was sent meanwhile waits, and nothing of the turn goes on.
+type slow again
+key Return
+within 10 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%One moment.%' => 2
+type wait for me
+key Return
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND body LIKE '%wait for me%' => 1
+click 1175 834
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%{"type":"notice","text":"Stopped"}%' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND body LIKE '%wait for me%' => 1
+shot stopped
+type go on
+key Return
+item OK: wait for me
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"user"%wait for me%' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' => 0
+# A turn that fails says why; the thread goes on with the next message.
+type fail please
+key Return
+item The fake model failed
+entity thread "title=hello there" state=failed
+type after it
+key Return
+item OK: after it
+entity thread "title=hello there" state=idle
+# Nothing was written to the home folder.
+sh ! test -e "$HOME/.pi"
+shot end

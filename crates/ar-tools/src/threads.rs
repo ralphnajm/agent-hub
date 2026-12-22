@@ -141,7 +141,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
         }
         "thread_continue_with" => Call::ContinueWith {
             thread: thread()?,
-            agent: crate::tasks::agent_kind(text("agent").context("agent is missing: claude or codex")?)?,
+            agent: crate::tasks::agent_kind(text("agent").context("agent is missing: claude, codex or hub")?)?,
             model: text("model").map(str::to_owned),
             effort: text("effort").map(str::to_owned),
             reason: text("reason").map(str::to_owned),
@@ -348,7 +348,7 @@ pub fn definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "thread": thread,
-                    "agent": { "type": "string", "enum": ["claude", "codex"], "description": "The agent that carries it on; the same one, with another model, works too." },
+                    "agent": { "type": "string", "enum": ["claude", "codex", "hub"], "description": "The agent that carries it on; the same one, with another model, works too. hub is Agent Hub's own, experimental, when it's on in Settings." },
                     "model": text("One of that agent's models, by id or name; its default when left out."),
                     "effort": text("The effort to work with (low, medium, high…), where the model takes one; its default when left out."),
                     "reason": text("Why, in a few words, for the thread and its task's history; by default what stopped it, such as its usage limit."),
@@ -445,8 +445,11 @@ mod tests {
         );
         let refused = |arguments: Value| parse("thread_continue_with", &arguments).unwrap_err().to_string();
         assert!(refused(json!({"agent": "claude"})).starts_with("thread is missing"));
-        assert_eq!(refused(json!({"thread": "w"})), "agent is missing: claude or codex");
-        assert_eq!(refused(json!({"thread": "w", "agent": "gemini"})), "gemini isn't an agent: use claude or codex");
+        assert_eq!(refused(json!({"thread": "w"})), "agent is missing: claude, codex or hub");
+        assert_eq!(
+            refused(json!({"thread": "w", "agent": "gemini"})),
+            "gemini isn't an agent: use claude, codex or hub"
+        );
     }
 
     #[test]

@@ -417,12 +417,18 @@ fn build() -> Vec<Def> {
     );
     for kind in AgentKind::ALL {
         let name = kind.name();
+        let own = kind == AgentKind::Hub;
         let key =
             serde_json::to_value(kind).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
         defs.extend(
             [
-                Def::new(format!("agents.{key}.enabled"), Agents, "Enabled", Kind::AgentSwitch(kind))
-                    .describe(format!("Use {name} in Agent Hub")),
+                Def::new(format!("agents.{key}.enabled"), Agents, "Enabled", Kind::AgentSwitch(kind)).describe(
+                    if own {
+                        "Experimental: Agent Hub's own agent. Once on, earlier versions can't open your data".to_owned()
+                    } else {
+                        format!("Use {name} in Agent Hub")
+                    },
+                ),
                 Def::new(
                     format!("agent_defaults.{key}.path"),
                     Agents,
@@ -430,10 +436,19 @@ fn build() -> Vec<Def> {
                     Kind::Path { placeholder: "Found on PATH" },
                 )
                 .describe(format!("The {name} CLI the app runs")),
+                Def::new(format!("agents.{key}.access"), Agents, "Permission mode", Kind::Info)
+                    .describe("Not set by the mode for all agents"),
                 Def::new(format!("agents.{key}.version"), Agents, "Version", Kind::Info),
-                Def::new(format!("agents.{key}.status"), Agents, "Sign-in", Kind::Info)
-                    .describe("Whether the CLI is signed in"),
+                Def::new(format!("agents.{key}.status"), Agents, "Sign-in", Kind::Info).describe(if own {
+                    "Whether it has a model to run on"
+                } else {
+                    "Whether the CLI is signed in"
+                }),
             ]
+            .into_iter()
+            // Agent Hub's own agent comes with the app, so there's no command to pick; the
+            // others follow the mode for all agents.
+            .filter(|def| !def.id.ends_with(if own { ".path" } else { ".access" }))
             .map(|def| def.group(name)),
         );
     }
@@ -550,6 +565,14 @@ mod tests {
             assert_eq!(switch.kind, Kind::AgentSwitch(kind));
             assert!(!switch.stored(), "the enabled agents are one list, not a field each");
         }
+    }
+
+    #[test]
+    fn the_apps_own_agent_is_experimental_and_takes_no_command() {
+        assert!(def("agents.hub.enabled").unwrap().description.starts_with("Experimental: "));
+        assert!(def("agent_defaults.hub.path").is_none());
+        assert_eq!(def("agents.hub.access").unwrap().kind, Kind::Info);
+        assert!(def("agents.claude.access").is_none());
     }
 
     #[test]

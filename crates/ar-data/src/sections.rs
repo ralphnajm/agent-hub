@@ -15,6 +15,11 @@ pub(crate) trait Snapshot: Serialize + DeserializeOwned {
     /// Brings rows an earlier version wrote to this one's shape, before
     /// they're read. The next edit writes back the rows it changed.
     fn upgrade(_fields: &mut Map<String, Value>) {}
+
+    /// Refuses a snapshot the file mustn't hold yet, before it's written.
+    fn check(&self, _reader: &Reader<'_>) -> Result<(), Refused> {
+        Ok(())
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -136,6 +141,7 @@ where
             let before = encode(&snapshot).map_err(refuse)?;
             let change = self.change.take().ok_or_else(|| Refused::Invalid("edit already applied".into()))?;
             change(&mut snapshot)?;
+            snapshot.check(&tx.read())?;
             let after = encode(&snapshot).map_err(refuse)?;
             for key in before.keys().filter(|key| !after.contains_key(*key)) {
                 // Explicit null also keeps an older file's value from being imported over a reset.

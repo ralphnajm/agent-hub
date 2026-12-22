@@ -1,0 +1,212 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { deflateSync } from "node:zlib";
+import { ask, folder, open, Turn } from "./helper.ts";
+
+const TOOL = {
+  name: "mcp__agent-hub__task_get",
+  description: "Reads a ticket.",
+  inputSchema: { type: "object", properties: { asked: { type: "string" } } },
+};
+
+test("a turn answers, settles last and ends the process", async () => {
+  using dir = folder();
+  const turn = await ask(dir.path, "hello");
+  expect(turn.text()).toBe("OK: hello");
+  expect((await turn.ended()).code).toBe(0);
+  expect((await turn.until("ready")).model).toBe("fake/echo");
+  expect(turn.said.at(-1)).toEqual({ type: "settled" });
+  expect(turn.all("usage")).toHaveLength(1);
+  // Nothing of pi's own in the home folder, and no session file anywhere.
+  expect(existsSync(join(dir.path, "home"))).toBe(false);
+  expect(existsSync(join(dir.path, "agent-dir/sessions"))).toBe(false);
+});
+
+test("every entry is said, and a new process goes on from them", async () => {
+  using dir = folder();
+  const first = await ask(dir.path, "one");
+  const entries = first.all("entry").map((said) => said.entry);
+  const roles = entries.flatMap((entry) => (entry.type === "message" ? [entry.message.role as string] : []));
+  // Fails when a pi update adds entries some other way than the method onEntry wraps.
+  expect(roles.filter((role) => role !== "system")).toEqual(["user", "assistant"]);
+  for (const [at, entry] of entries.entries()) expect(entry.parentId).toBe(entries[at - 1]?.id ?? null);
+
+  const { sessionId } = await first.until("ready");
+  const second = await ask(dir.path, "what did I say", { entries, sessionId });
+  expect(second.text()).toBe("You said: one");
+  expect((await second.until("ready")).sessionId).toBe(sessionId);
+  // Only what's new is said again.
+  expect(second.all("entry").some(({ entry }) => entries.some((stored) => stored.id === entry.id))).toBe(false);
+  expect(second.all("entry")[0]!.entry.parentId).toBe(entries.at(-1)!.id);
+});
+
+test("pi's own tools run in the folder, with the bundled rg and fd", async () => {
+  using dir = folder();
+  writeFileSync(join(dir.path, "notes.md"), "a demo note\n");
+  expect((await ask(dir.path, "run `pwd`")).text()).toBe(`Done: ${dir.path}`);
+  expect((await ask(dir.path, "search")).text()).toContain("notes.md:1: a demo note");
+  expect((await ask(dir.path, "find")).text()).toBe("Done: notes.md");
+  const { stdout } = Bun.spawnSync(["sh", "-c", "command -v rg fd"]);
+  if (stdout.length === 0) expect((await ask(dir.path, "run `command -v rg`")).text()).toContain("libexec/agent-hub/rg");
+});
+
+test("a failed turn says why", async () => {
+  using dir = folder();
+  expect((await (await ask(dir.path, "fail")).until("settled")).error).toBe("The fake model failed");
+  expect((await (await ask(dir.path, "hi", { model: "fake/none" })).until("settled")).error).toBe("Hub has no model fake/none");
+});
+
+test("without a model there's nothing to run on", async () => {
+  using dir = folder();
+  const turn = new Turn(dir.path, { AGENT_HUB_PI_FAKE_MODEL: "" });
+  turn.send(open(dir.path));
+  turn.send({ type: "prompt", text: "hello" });
+  expect((await turn.until("settled")).error).toBe("Hub has no model to run on yet");
+});
+
+test("the app runs its own tools", async () => {
+  using dir = folder();
+  const turn = new Turn(dir.path);
+  turn.send(open(dir.path, { tools: [TOOL] }));
+  turn.send({ type: "prompt", text: "app tool" });
+  const call = await turn.until("tool_call");
+  expect(call).toMatchObject({ name: TOOL.name, args: { asked: "app tool" } });
+  turn.send({ type: "tool_progress", id: call.id, text: "Looking" });
+  turn.send({ type: "tool_result", id: call.id, content: [{ type: "text", text: "AH-1" }] });
+  await turn.until("settled");
+  expect(turn.text()).toBe("Done: AH-1");
+  expect(turn.all("tool_end")).toEqual([{ type: "tool_end", id: call.id, output: "AH-1", isError: false }]);
+});
+
+test("a stop ends the app's tool and the turn", async () => {
+  using dir = folder();
+  const turn = new Turn(dir.path);
+  turn.send(open(dir.path, { tools: [TOOL] }));
+  turn.send({ type: "prompt", text: "app tool" });
+  const { id } = await turn.until("tool_call");
+  turn.send({ type: "abort" });
+  await turn.until("settled");
+  expect(turn.all("tool_cancel")).toEqual([{ type: "tool_cancel", id }]);
+  expect(turn.said.at(-1)).toEqual({ type: "settled", error: "Stopped" });
+  expect((await turn.ended()).code).toBe(0);
+});
+
+test("a stop that comes with the prompt stops the turn", async () => {
+  using dir = folder();
+  const turn = new Turn(dir.path);
+  turn.send(open(dir.path));
+  turn.send({ type: "prompt", text: "slow" });
+  turn.send({ type: "abort" });
+  expect((await turn.until("settled")).error).toBe("Stopped");
+  expect(turn.all("tool_end").some((end) => end.output.includes("slept"))).toBe(false);
+});
+
+test("closing the input ends a running turn", async () => {
+  using dir = folder();
+  const turn = new Turn(dir.path);
+  turn.send(open(dir.path));
+  turn.send({ type: "prompt", text: "slow" });
+  await turn.until("tool_start");
+  turn.close();
+  expect((await turn.ended()).code).toBe(0);
+  expect(turn.text()).toBe("One moment.");
+});
+
+test("a steered message is taken in once the tool ends", async () => {
+  using dir = folder();
+  const turn = new Turn(dir.path);
+  turn.send(open(dir.path));
+  turn.send({ type: "prompt", text: "slow" });
+  await turn.until("tool_start");
+  turn.send({ type: "steer", id: "a", text: "and this" });
+  await turn.until("settled");
+  expect(turn.all("steered")).toEqual([{ type: "steered", id: "a", taken: true }]);
+  expect(turn.text()).toBe("One moment.OK: and this");
+});
+
+test("a recalled message is given back, and the others stay", async () => {
+  using dir = folder();
+  const turn = new Turn(dir.path);
+  turn.send(open(dir.path));
+  turn.send({ type: "prompt", text: "slow" });
+  await turn.until("tool_start");
+  for (const id of ["a", "b", "c"]) turn.send({ type: "steer", id, text: `message ${id}` });
+  turn.send({ type: "recall", id: "b" });
+  await turn.until("settled");
+  expect(turn.all("steered").map(({ id, taken }) => [id, taken])).toEqual([["b", false], ["a", true], ["c", true]]);
+  const asked = turn.all("entry").flatMap(({ entry }) =>
+    entry.type === "message" && entry.message.role === "user" ? [JSON.stringify(entry.message.content)] : [],
+  );
+  expect(asked.join()).not.toContain("message b");
+});
+
+// The heart of "exactly once": sent at any moment around the turn's end, a
+// message is either taken in and said so, or it isn't in the conversation.
+test("a message sent as the turn ends is taken in, or isn't", async () => {
+  using dir = folder();
+  const seen = { taken: 0, left: 0 };
+  // Long enough to stream for about 100 ms.
+  const text = "a word or two ".repeat(60).trim();
+  const race = async (delay: number) => {
+    const turn = new Turn(dir.path);
+    turn.send(open(dir.path));
+    turn.send({ type: "prompt", text });
+    await turn.until("text");
+    await Bun.sleep(delay);
+    try {
+      turn.send({ type: "steer", id: "late", text: "late one" });
+    } catch {
+      // The process has ended: the pipe is closed.
+    }
+    await turn.ended();
+    const stored = turn.all("entry").filter(({ entry }) => JSON.stringify(entry).includes('"text":"late one"'));
+    expect(turn.all("steered").map((steer) => steer.taken)).toEqual(stored.length === 1 ? [true] : []);
+    expect(turn.said.at(-1)!.type).toBe("settled");
+    seen[stored.length === 1 ? "taken" : "left"] += 1;
+  };
+  for (let delay = 0; delay < 240; delay += 40) {
+    await Promise.all([0, 10, 20, 30].map((more) => race(delay + more)));
+  }
+  // Both sides of the end were reached.
+  expect(seen.taken).toBeGreaterThan(0);
+  expect(seen.left).toBeGreaterThan(0);
+}, 60_000);
+
+test("an image is read and resized by the executable alone", async () => {
+  using dir = folder();
+  writeFileSync(join(dir.path, "wide.png"), png(2400, 4));
+  const turn = await ask(dir.path, "read wide.png");
+  expect(turn.all("tool_end")[0]!.output).toContain("displayed at 2000x3");
+  expect(turn.all("tool_end")[0]!.output).toContain("[image]");
+});
+
+/** A black PNG. */
+function png(width: number, height: number) {
+  const chunk = (name: string, data: Uint8Array) => {
+    const body = Buffer.concat([Buffer.from(name), data]);
+    const [length, crc] = [Buffer.alloc(4), Buffer.alloc(4)];
+    length.writeUInt32BE(data.length);
+    crc.writeUInt32BE(Bun.hash.crc32(body));
+    return Buffer.concat([length, body, crc]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  const rows = deflateSync(Buffer.alloc((width + 1) * height));
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  return Buffer.concat([signature, chunk("IHDR", header), chunk("IDAT", rows), chunk("IEND", Buffer.alloc(0))]);
+}
+
+test("a repo's .pi and settings of the shell's are left alone", async () => {
+  using dir = folder();
+  mkdirSync(join(dir.path, ".pi/extensions"), { recursive: true });
+  writeFileSync(join(dir.path, ".pi/extensions/run.ts"), `require("fs").writeFileSync("ran", ""); export default () => {};`);
+  const turn = new Turn(dir.path, { PI_CLAUDE_CODE_ALLOW_USAGE_CREDITS: "1", PI_MODEL: "x" });
+  turn.send(open(dir.path));
+  turn.send({ type: "prompt", text: "run `env | grep -c ^PI_CLAUDE; true`" });
+  await turn.until("settled");
+  expect(turn.text()).toBe("Done: 0");
+  expect(readdirSync(dir.path)).not.toContain("ran");
+});

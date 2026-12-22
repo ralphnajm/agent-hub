@@ -5,6 +5,11 @@
 //!
 //! Adding a version is appending a step to [`STEPS`]; never change a step
 //! that shipped.
+//!
+//! The last step can wait ([`WAITS`]): it isn't run at start, only when what
+//! it's for is turned on ([`crate::Hub::run_waiting_step`]). Until then the
+//! file stays one an earlier build opens. A step after it ends the wait: both
+//! then run at start, as any do.
 
 use std::path::{Path, PathBuf};
 
@@ -153,12 +158,21 @@ pub const STEPS: &[&str] = &[
     // 12: find conversation cards without scanning every transcript item on startup.
     "CREATE INDEX transcript_with_cards ON sequences (kind, owner, idx)
       WHERE json_type(body, '$.cards') = 'array';",
+    // 13: rows can name Agent Hub's own agent (`hub`), which earlier versions can't read. Nothing
+    // to convert: the version alone keeps them from opening the file.
+    "-- waits until it's turned on",
 ];
+
+/// The version from which rows can name Agent Hub's own agent.
+const OWN_AGENT: i64 = 13;
+
+/// Marks the last step as one that waits until what it's for is turned on.
+const WAITS: &str = "-- waits until";
 
 /// Marks a step that can't run in a transaction, such as one that vacuums.
 const OUTSIDE_A_TRANSACTION: &str = "-- outside a transaction";
 
-/// The latest version.
+/// The latest version, the waiting step's included.
 pub fn latest() -> i64 {
     i64::try_from(STEPS.len()).unwrap_or(i64::MAX)
 }
@@ -186,14 +200,33 @@ pub(crate) fn migrate_with(
     if found > latest {
         return Err(Error::Newer { found, supported: latest });
     }
-    if found == latest {
+    let waiting = steps.last().is_some_and(|step| step.trim_start().starts_with(WAITS));
+    run(conn, path, found, &steps[..steps.len() - usize::from(waiting)])
+}
+
+/// Runs the waiting step, if it hasn't, after backing the file up. Whatever
+/// it's for may be written from then on. The backup's path, when there was one.
+pub(crate) fn run_waiting(conn: &mut Connection, path: Option<&Path>) -> Result<Option<PathBuf>, Error> {
+    let found = version(conn)?;
+    run(conn, path, found, STEPS)
+}
+
+/// Whether rows may name Agent Hub's own agent: its waiting step has run.
+pub(crate) fn own_agent_allowed(conn: &Connection) -> Result<bool, Error> {
+    Ok(version(conn)? >= OWN_AGENT)
+}
+
+/// Brings the file from version `found` through the rest of `steps`, backing it up first.
+fn run(conn: &mut Connection, path: Option<&Path>, found: i64, steps: &[&str]) -> Result<Option<PathBuf>, Error> {
+    let done = usize::try_from(found).unwrap_or(0);
+    if done >= steps.len() {
         return Ok(None);
     }
     let backup = match path {
         Some(path) if found > 0 => Some(backup(conn, path, found)?),
         _ => None,
     };
-    for (index, step) in steps.iter().enumerate().skip(usize::try_from(found).unwrap_or(0)) {
+    for (index, step) in steps.iter().enumerate().skip(done) {
         let version = i64::try_from(index + 1).unwrap_or(i64::MAX);
         if step.trim_start().starts_with(OUTSIDE_A_TRANSACTION) {
             // Not undone if the app stops halfway, so it must be safe to run again.

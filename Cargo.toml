@@ -18,6 +18,7 @@ semver = { version = "1.0.28", features = ["serde"] }
 ar-agents = { path = "crates/ar-agents" }
 ar-claude = { path = "crates/ar-claude" }
 ar-codex = { path = "crates/ar-codex" }
+ar-pi = { path = "crates/ar-pi" }
 ar-data = { path = "crates/ar-data" }
 ar-doc = { path = "crates/ar-doc" }
 ar-github = { path = "crates/ar-github" }

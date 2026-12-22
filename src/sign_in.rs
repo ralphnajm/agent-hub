@@ -51,7 +51,7 @@ impl SignInGate {
         expiry
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn set_source(cx: &mut App, source: fn(AgentKind) -> Option<i64>) {
         let gate = cx.default_global::<Self>();
         gate.source = Some(source);

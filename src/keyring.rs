@@ -7,7 +7,8 @@ use gpui::{App, Task};
 /// An entry the app keeps in the keyring.
 #[derive(Debug, Clone, Copy)]
 pub struct Item {
-    /// What the keyring shows for it.
+    /// What the keyring shows for it, where that's the Secret Service.
+    #[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
     pub label: &'static str,
     /// What tells it from the app's other entries.
     pub kind: &'static str,
@@ -38,7 +39,8 @@ mod system {
         })
     }
 
-    pub fn write(item: Item, bytes: Vec<u8>, cx: &App) -> Task<anyhow::Result<()>> {
+    pub fn write(item: Item, bytes: &[u8], cx: &App) -> Task<anyhow::Result<()>> {
+        let bytes = bytes.to_vec();
         cx.background_spawn(async move {
             let keyring = oo7::Keyring::new().await?;
             keyring.unlock().await?;
@@ -68,8 +70,8 @@ mod system {
         cx.background_spawn(async move { Ok(read.await?.map(|(_, bytes)| bytes)) })
     }
 
-    pub fn write(item: Item, bytes: Vec<u8>, cx: &App) -> Task<anyhow::Result<()>> {
-        cx.write_credentials(item.url, item.kind, &bytes)
+    pub fn write(item: Item, bytes: &[u8], cx: &App) -> Task<anyhow::Result<()>> {
+        cx.write_credentials(item.url, item.kind, bytes)
     }
 
     pub fn delete(item: Item, cx: &App) -> Task<anyhow::Result<()>> {
@@ -84,7 +86,7 @@ pub fn read(item: Item, cx: &App) -> Task<anyhow::Result<Option<Vec<u8>>>> {
 
 /// Gives `item` the value `bytes`, in place of the one it had.
 pub fn write(item: Item, bytes: &[u8], cx: &App) -> Task<anyhow::Result<()>> {
-    system::write(item, bytes.to_vec(), cx)
+    system::write(item, bytes, cx)
 }
 
 /// Removes `item` from the keyring.

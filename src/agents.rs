@@ -7,6 +7,7 @@ use ar_store::settings::Settings;
 
 static CLAUDE: ar_claude::ClaudeAdapter = ar_claude::ClaudeAdapter;
 static CODEX: ar_codex::CodexAdapter = ar_codex::CodexAdapter;
+static HUB: ar_pi::PiAdapter = ar_pi::PiAdapter;
 
 /// The adapter for `kind`; `None` for an agent the app can detect but not drive yet.
 #[expect(clippy::unnecessary_wraps, reason = "agents the app detects but can't drive yet have no adapter")]
@@ -14,6 +15,7 @@ pub fn adapter(kind: AgentKind) -> Option<&'static dyn Adapter> {
     match kind {
         AgentKind::Claude => Some(&CLAUDE),
         AgentKind::Codex => Some(&CODEX),
+        AgentKind::Hub => Some(&HUB),
     }
 }
 
@@ -23,6 +25,7 @@ pub fn label(kind: AgentKind, model: Option<&ar_agents::ModelOption>) -> String 
     let brand = match kind {
         AgentKind::Claude => "Claude",
         AgentKind::Codex => "Codex",
+        AgentKind::Hub => AgentKind::Hub.name(),
     };
     match model.map(|model| model.name.trim()) {
         Some(name) if name.is_empty() || name.to_lowercase().starts_with("default") => kind.name().to_owned(),
@@ -62,6 +65,11 @@ pub fn name_chat(agent: &DetectedAgent, request: &TitleRequest) -> Option<String
 /// Whether the app can drive `kind` yet; others are only detected.
 pub fn supported(kind: AgentKind) -> bool {
     adapter(kind).is_some()
+}
+
+/// The agents of `agents` a bot can run on: not Agent Hub's own yet.
+pub fn for_bots(agents: &[DetectedAgent]) -> impl Iterator<Item = &DetectedAgent> {
+    agents.iter().filter(|agent| agent.kind != AgentKind::Hub)
 }
 
 /// `detected`, with the commands the settings name in place of those found

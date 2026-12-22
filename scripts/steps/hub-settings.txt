@@ -1,0 +1,23 @@
+# Agent Hub's own agent is off, marked experimental, and named nowhere in the data, whose version stays the release
+# before's. Turning it on in Settings backs the data up, moves its version on and stores the agent; turning it off
+# again leaves the version. Its row says it always has full access, as the permission mode (Auto) doesn't apply.
+# env: AR_TEST_SETTINGS=agents
+text Search settings
+sql SELECT user_version FROM pragma_user_version => 12
+sql SELECT count(*) FROM entities WHERE body LIKE '%"hub"%' => 0
+sh ! ls "$(dirname "$HUB")"/*.bak 2> /dev/null
+shot off
+scroll 835 600 40
+settled
+shot row
+click 1109 391
+within 20 sql SELECT user_version FROM pragma_user_version => 13
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["claude","hub"]
+# One backup, of the version before, which a user going back can use.
+sh ls "$(dirname "$HUB")"/hub.db.v12-*.bak
+within 20 sql SELECT body LIKE '%"unknown":"Hub has no model to run on yet"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+shot on
+click 1109 391
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["claude"]
+sql SELECT user_version FROM pragma_user_version => 13
+sh test "$(ls "$(dirname "$HUB")"/*.bak | wc -l)" = 1

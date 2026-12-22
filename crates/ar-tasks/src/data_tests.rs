@@ -737,6 +737,7 @@ mod routing_evidence {
         let model = match agent {
             AgentKind::Claude => "claude-opus-5-5",
             AgentKind::Codex => "gpt-6.2-sol",
+            AgentKind::Hub => "fake/echo",
         };
         AgentSpec { kind: agent, model: Some(model.into()), effort: Some("medium".into()) }
     }

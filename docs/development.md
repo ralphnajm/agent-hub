@@ -17,7 +17,8 @@ sudo apt install git make build-essential libxkbcommon-dev libxkbcommon-x11-dev 
 ```
 
 Then build and check from the checkout, directly on the host. rustup installs the toolchain
-and components `rust-toolchain.toml` asks for on first use.
+and components `rust-toolchain.toml` asks for on first use. The first build also downloads the pinned
+tools of the Hub agent's helper into `target/helper-tools` (this needs `curl` and `unzip`).
 
 ```sh
 make build
@@ -26,13 +27,14 @@ make check
 
 | Command | What it does |
 | --- | --- |
-| `make build` | Compile the debug binary |
+| `make build` | Compile the debug binary and the Hub agent's helper |
+| `make helper`, `make check-helper` | Build the helper into `target/helper`, or also check its types and notices and run its tests |
 | `make`, `make all`, `make release` | Compile the locked, optimised release build (thin LTO and stripped) |
 | `make run ARGS=path/to/repo` | Open the debug app on your desktop |
 | `make dev ARGS=path/to/repo` | Rebuild and restart on saved changes with `watchexec` |
 | `make hot ARGS=path/to/repo` | Hot-patch changes with the Dioxus CLI (`dx`) |
 | `make screenshot NAME=thread ARGS=path/to/repo` | Capture the built app on a private headless display |
-| `make check` | Check third-party notices, formatting, lint, tests, desktop files and release metadata |
+| `make check` | Check third-party notices, formatting, lint, the helper, tests, desktop files and release metadata |
 | `make check-ui` | Run the headless UI flows in parallel against recorded agent sessions |
 | `make licenses` | Regenerate the bundled third-party notices |
 | `make fmt`, `make fmt-check` | Format Rust code or verify its formatting |
@@ -65,6 +67,23 @@ ImageMagick's `import`. It saves `target/headless/thread.png` and
 `target/headless/thread.log`, keeps app data under `target/headless/xdg`, and
 stops the app and display when it finishes. See [the script](../scripts/screenshot.sh)
 for options including `WAIT`, `SIZE` and `HEADLESS_XDG`.
+
+## The Hub agent's helper
+
+[`helper/`](../helper) is the program behind Agent Hub's own agent (see
+[Architecture](architecture.md#agent-hubs-own-agent)): TypeScript on pi's SDK, built by `scripts/build-helper.sh` into
+one executable that needs neither Node nor Bun. `scripts/helper-tools.sh` pins Bun, ripgrep and fd by SHA-256 for Linux
+and macOS; on other platforms the app builds without the helper, and only that agent is missing. The app finds it at
+`target/helper/bin/agent-hub-pi` when it runs from `target/debug` or `target/release`.
+
+- Versions are exact in `helper/package.json` and `helper/bun.lock`. pi-claude-code is pinned to a commit of its GitHub
+  repository. **The npm package named `pi-claude-code` is someone else's: never install it by that name.**
+- With `AGENT_HUB_PI_FAKE_MODEL=1` in its environment it has a model that answers without a network
+  ([`fake.ts`](../helper/src/fake.ts) says what each word in a message does). The tests and `scripts/steps/hub-*.txt`
+  use it.
+- After a pi update, record the adapter's fixtures again (`crates/ar-pi/tests/fixtures/README.md`).
+- `make appimage` ends by running turns of the packaged helper with nothing else on `PATH`
+  (`scripts/check-appimage-helper.sh`).
 
 ## Headless UI checks
 
@@ -136,7 +155,8 @@ name in Settings › Appearance › Theme file; it's used while the app is in th
 ## Third-party notices
 
 Run `make install-cargo-about` to install the pinned notice generator. Run `make licenses` whenever `Cargo.lock`,
-`about.toml`, or the bundled-asset notices in `about.hbs` change.
+`about.toml`, or the bundled-asset notices in `about.hbs` change, and when the helper's packages or tools do: their part is
+`helper/NOTICES.md`, written by `helper/licenses.ts`.
 
 ## Coming from Agent Review
 

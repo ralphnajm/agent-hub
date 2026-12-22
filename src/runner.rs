@@ -1340,7 +1340,7 @@ impl ThreadRunner {
 
     /// The messages waiting for the agent that can still be taken back, in
     /// the order they'll go: the user's joined into one.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn waiting(&self) -> Vec<Queued> {
         self.delivery.waiting()
     }
@@ -2486,6 +2486,7 @@ impl ThreadRunner {
             // The bot's own session, and no other (never a worker's or a chat's), gets the bot's key
             // and the shim on its PATH, to call the app from its shell (`agent-hub call`).
             env: crate::bot_keys::session_env(self.bot.as_ref().map(|bot| bot.id.as_str()), self.app_socket.as_deref()),
+            data_dir: (agent.kind == AgentKind::Hub).then(|| ar_store::settings::data_dir().join("pi")),
             extra_dirs: std::iter::once(scratch).chain(self.bot.as_ref().map(|bot| bot.store.home(&bot.id))).collect(),
             worktree: (self.in_worktree && self.transcript.session_id.is_none())
                 .then(|| worktree_name(&self.id, message)),
@@ -2508,6 +2509,7 @@ impl ThreadRunner {
                 session.follow_policy(self.policy.clone());
                 let events = session.events();
                 self.delivery.set_steering(session.steering());
+                self.delivery.set_one_turn(session.ends_with_turn());
                 self.session = Some(session);
                 self.session_mode = options.permission_mode;
                 self.listening += 1;
@@ -2638,6 +2640,9 @@ impl ThreadRunner {
             }));
         }
         let steps = self.delivery.observe(&event);
+        if matches!(event, Event::TurnFinished { .. }) {
+            self.end_with_turn(cx);
+        }
         let thread_event = match &event {
             Event::TurnFinished { .. } if self.stopping => Some(ThreadEvent::Interrupted),
             _ if retry_in.is_some() || swallow_exit => None,
@@ -2793,6 +2798,17 @@ impl ThreadRunner {
         if settled {
             self.check_rollover(cx);
         }
+    }
+
+    /// Lets go of the session if it's over with its turn
+    /// ([`Session::ends_with_turn`]): the process finishes in the background,
+    /// and is stopped with whatever it left running. Its exit isn't news, and
+    /// nothing it still says is the thread's: the next turn is another session's.
+    fn end_with_turn(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session.take_if(|session| session.ends_with_turn()) else { return };
+        self.stop_listening();
+        self.background_work = 0;
+        cx.background_spawn(async move { session.shutdown(SHUTDOWN_GRACE) }).detach();
     }
 
     /// Waits `delay` and then goes on in the same session, after a turn failed on a passing error.
@@ -4275,6 +4291,13 @@ mod tests {
 /// A bot's thread run against `scripts/fake-claude.py`, the stand-in for
 /// Claude Code that the UI checks use: a message with `fills` makes it
 /// report just over 150,000 tokens, so it hands over to a fresh session.
+/// Turns every agent on in the settings the tests share.
+#[cfg(all(test, unix))]
+fn all_agents_on() {
+    crate::data::settings().set_agent(AgentKind::Hub, true).unwrap();
+    crate::data::settings().update(|settings| settings.agents = AgentKind::ALL.to_vec());
+}
+
 #[cfg(all(test, unix))]
 mod handoff_tests {
 
@@ -4308,7 +4331,7 @@ mod handoff_tests {
             let dir = tempfile::tempdir().unwrap();
             // The bot is this test's own; the settings are every test's.
             let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
-            crate::data::settings().update(|settings| settings.agents = vec![AgentKind::Claude, AgentKind::Codex]);
+            all_agents_on();
             let bots = BotStore::new(hub.clone(), dir.path().join("bots"), dir.path().join("trash"));
             let new = NewBot { name: "Keeper".into(), ..NewBot::default() };
             let thread = ar_store::threads::new_thread_id(now_millis());
@@ -4945,7 +4968,7 @@ mod continue_tests {
             let dir = tempfile::tempdir().unwrap();
             let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
             // The settings are every test's: both agents are on in all of them.
-            crate::data::settings().update(|settings| settings.agents = vec![AgentKind::Claude, AgentKind::Codex]);
+            all_agents_on();
             let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
             let repo = dir.path().join("demo");
             let works_in = repo.join(inside);
@@ -4953,6 +4976,7 @@ mod continue_tests {
             let agents = vec![
                 DetectedAgent { kind: AgentKind::Claude, path: scripts.join("fake-claude.py"), version: None },
                 DetectedAgent { kind: AgentKind::Codex, path: scripts.join("fake-codex.py"), version: None },
+                DetectedAgent { kind: AgentKind::Hub, path: scripts.join("fake-hub.py"), version: None },
             ];
             let active = agents.iter().position(|agent| agent.kind == first).unwrap();
             let (runner, catalog) = cx.update(|cx| {
@@ -5046,6 +5070,102 @@ mod continue_tests {
 
     fn to(agent: AgentKind) -> ContinueWith {
         ContinueWith { agent, model: None, effort: None, reason: None }
+    }
+
+    /// The prompts Agent Hub's own agent was given in the bench's repo, with each one's process.
+    fn prompts(bench: &Bench) -> Vec<(String, u64)> {
+        let log = std::fs::read_to_string(bench.folder.join("hub-prompts.jsonl")).unwrap_or_default();
+        log.lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .map(|prompt| (prompt["text"].as_str().unwrap().to_owned(), prompt["pid"].as_u64().unwrap()))
+            .collect()
+    }
+
+    fn texts(bench: &Bench) -> Vec<String> {
+        prompts(bench).into_iter().map(|(text, _)| text).collect()
+    }
+
+    /// Whether the turn has said something and still runs.
+    fn working(runner: &ThreadRunner) -> bool {
+        runner.transcript.busy && matches!(runner.transcript.items.last(), Some(Item::Agent { .. }))
+    }
+
+    #[test]
+    fn the_apps_own_agent_runs_each_turn_in_a_process_of_its_own() {
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        for text in ["one", "two"] {
+            bench.send(text);
+            bench.wait("the reply", |runner| answered(runner, &format!("OK: {text}")));
+            // The session ended with the turn, which isn't an interruption.
+            assert!(bench.read(|runner| !runner.has_session() && !runner.is_interrupted() && !runner.is_busy()));
+            assert_eq!(bench.read(ThreadRunner::state), ThreadState::Idle);
+        }
+        assert_eq!(bench.lines(), ["User: one", "Agent: OK: one", "User: two", "Agent: OK: two"]);
+        let prompts = prompts(&bench);
+        assert_ne!(prompts[0].1, prompts[1].1);
+        assert_eq!(bench.session_id().as_deref(), Some("hub-session"), "the conversation keeps its id");
+    }
+
+    #[test]
+    fn a_message_sent_as_the_turn_ends_arrives_exactly_once() {
+        // The turn ends without having taken it in.
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        bench.send("race");
+        bench.wait("the turn to run", working);
+        bench.send("and this");
+        bench.wait("the next turn's reply", |runner| answered(runner, "OK: and this"));
+        assert_eq!(texts(&bench), ["race", "and this"]);
+        assert_eq!(bench.lines(), ["User: race", "Agent: Working on it", "User: and this", "Agent: OK: and this"]);
+        assert_eq!(bench.read(|runner| runner.delivery.pending().count()), 0);
+
+        // The turn took it in just before it ended.
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        bench.send("take");
+        bench.wait("the turn to run", working);
+        bench.send("and this");
+        bench.wait("the reply to both", |runner| answered(runner, "Took: and this"));
+        assert_eq!(texts(&bench), ["take"]);
+        assert_eq!(bench.lines(), ["User: take", "Agent: Working on it", "User: and this", "Agent: Took: and this"]);
+        assert_eq!(bench.read(|runner| runner.delivery.pending().count()), 0);
+    }
+
+    #[test]
+    fn a_stopped_or_failed_turn_of_the_apps_own_agent_holds_what_waits() {
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        bench.send("slow");
+        bench.wait("the turn to run", working);
+        bench.send("later");
+        bench.runner.update(&mut bench.cx, ThreadRunner::stop);
+        bench.wait("the stop", |runner| !runner.transcript.busy);
+        assert!(bench.read(|runner| !runner.has_session() && runner.delivery.is_paused()));
+        assert_eq!(texts(&bench), ["slow"]);
+        bench.runner.update(&mut bench.cx, ThreadRunner::resume);
+        bench.wait("the held message's reply", |runner| answered(runner, "OK: later"));
+        assert_eq!(texts(&bench), ["slow", "later"]);
+
+        bench.send("fail");
+        bench.wait("the failure", |runner| !runner.transcript.busy);
+        assert_eq!(bench.read(ThreadRunner::state), ThreadState::Failed);
+        bench.send("again");
+        bench.wait("the reply after it", |runner| answered(runner, "OK: again"));
+        // One that ends without settling was cut short, and can go on.
+        bench.send("die");
+        bench.wait("the end of its process", |runner| !runner.transcript.busy && !runner.has_session());
+        assert!(bench.read(ThreadRunner::is_interrupted));
+    }
+
+    #[test]
+    fn a_thread_goes_on_with_the_apps_own_agent_and_back() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        bench.send("write the notes");
+        bench.wait("Claude's reply", |runner| answered(runner, "OK: write the notes"));
+        bench.continue_with(&to(AgentKind::Hub), None).unwrap();
+        bench.wait("Hub's reply", |runner| answered(runner, "OK: Agent Hub: you're continuing"));
+        assert_eq!(bench.meta().agent, AgentKind::Hub);
+        bench.continue_with(&to(AgentKind::Claude), None).unwrap();
+        bench.wait("Claude's next reply", |runner| answered(runner, "Carrying on after Hub"));
+        // Claude Code's session stays up between turns, as before.
+        assert!(bench.read(ThreadRunner::has_session));
     }
 
     #[test]

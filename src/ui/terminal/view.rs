@@ -436,7 +436,9 @@ impl TerminalView {
         // A click without a drag selects nothing.
         if self.terminal.selected_text().is_none() {
             self.terminal.clear_selection();
-        } else if let Some(text) = self.terminal.selected_text() {
+        }
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if let Some(text) = self.terminal.selected_text() {
             cx.write_to_primary(ClipboardItem::new_string(text));
         }
         cx.notify();

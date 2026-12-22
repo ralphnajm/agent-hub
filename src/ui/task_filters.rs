@@ -72,6 +72,7 @@ fn agent_key(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "claude",
         AgentKind::Codex => "codex",
+        AgentKind::Hub => "hub",
     }
 }
 

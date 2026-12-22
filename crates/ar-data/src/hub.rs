@@ -162,6 +162,17 @@ impl Hub {
         Ok(Some(migrate::backup(&conn, path, migrate::version(&conn)?)?))
     }
 
+    /// Runs the schema step that waits until what it's for is turned on,
+    /// after backing the file up: from here on an earlier Agent Hub can't
+    /// open it. Nothing to do when it has run. Copies the file, so call it
+    /// off the UI thread.
+    pub fn run_waiting_step(&self) -> Result<(), Error> {
+        if let Some(backup) = migrate::run_waiting(&mut self.writer(), self.path.as_deref())? {
+            tracing::info!("Backed up the data layer as {}", backup.display());
+        }
+        Ok(())
+    }
+
     fn writer(&self) -> MutexGuard<'_, Connection> {
         self.writer.lock().unwrap_or_else(PoisonError::into_inner)
     }

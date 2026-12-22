@@ -35,21 +35,27 @@ use title::TitleRequest;
 pub enum AgentKind {
     Claude,
     Codex,
+    /// Agent Hub's own agent, run by the helper that comes with the app.
+    Hub,
 }
 
 impl AgentKind {
-    pub const ALL: [Self; 2] = [Self::Claude, Self::Codex];
+    pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::Hub];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex",
+            Self::Hub => "Hub",
         }
     }
 
-    /// Its id, as tools and settings name it (`claude`, `codex`).
+    /// Its id, as tools and settings name it (`claude`, `codex`, `hub`).
     pub fn id(self) -> &'static str {
-        self.program()
+        match self {
+            Self::Claude | Self::Codex => self.program(),
+            Self::Hub => "hub",
+        }
     }
 
     /// The name of the agent's command.
@@ -57,6 +63,7 @@ impl AgentKind {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Hub => "agent-hub-pi",
         }
     }
 
@@ -66,6 +73,7 @@ impl AgentKind {
         match self {
             Self::Claude => vec![home.join(".local/bin"), home.join(".claude/local")],
             Self::Codex => vec![home.join(".local/bin"), home.join(".npm-global/bin")],
+            Self::Hub => Vec::new(),
         }
     }
 }
@@ -215,8 +223,28 @@ pub fn detect() -> Vec<DetectedAgent> {
     AgentKind::ALL.into_iter().filter_map(|kind| detect_at(kind, &program_path(kind)?)).collect()
 }
 
+/// Names the helper to run as Agent Hub's own agent, for tests (debug builds).
+const HELPER_HOOK: &str = "AR_TEST_HUB_HELPER";
+
+/// The folders the app's own helper is looked for in, given the one the app
+/// runs from: beside the app, as it's installed; else where a build puts it
+/// (`target/helper/bin`, beside `target/debug`).
+fn helper_dirs(app: &Path) -> Vec<PathBuf> {
+    std::iter::once(app.to_path_buf()).chain(app.parent().map(|target| target.join("helper/bin"))).collect()
+}
+
 /// Where the CLI would be launched from, without running it.
 pub fn program_path(kind: AgentKind) -> Option<PathBuf> {
+    // The app's own helper is the one it came with, never another found on `PATH`.
+    if kind == AgentKind::Hub {
+        if cfg!(debug_assertions)
+            && let Some(path) = std::env::var_os(HELPER_HOOK)
+        {
+            return Some(PathBuf::from(path)).filter(|path| is_executable(path));
+        }
+        let app = std::env::current_exe().ok()?;
+        return find_program(kind.program(), None, &helper_dirs(app.parent()?));
+    }
     let extra = std::env::home_dir().as_deref().map_or_default(|home| kind.usual_locations(home));
     find_program(kind.program(), std::env::var_os("PATH").as_ref(), &extra)
 }
@@ -701,6 +729,16 @@ pub trait Protocol: Send {
     fn env(&self, _options: &StartOptions) -> Vec<(String, mcp::Secret)> {
         Vec::new()
     }
+    /// The app's own variables the agent's process goes without.
+    fn env_remove(&self) -> &'static [&'static str] {
+        &[]
+    }
+    /// Whether the agent's process runs one turn and ends with it: the
+    /// session is over at its [`Event::TurnFinished`], and the next message
+    /// starts another.
+    fn ends_with_turn(&self) -> bool {
+        false
+    }
     /// Lines to write as soon as the agent has started.
     fn handshake(&mut self) -> Vec<String>;
     fn user_message(&mut self, text: &str, attachments: &[Attachment]) -> Vec<String>;
@@ -766,6 +804,9 @@ pub struct StartOptions {
     /// A folder, the user's alone, for what a session's launch needs in a
     /// file; each file is removed with its session.
     pub runtime_dir: Option<PathBuf>,
+    /// A folder of the app's data for the agent's own files, for one that
+    /// keeps none of the user's.
+    pub data_dir: Option<PathBuf>,
     /// Variables the agent's process gets besides the app's own and its MCP servers': a bot's key,
     /// so its shell can call the app (never a worker's).
     pub env: Vec<(String, mcp::Secret)>,
@@ -882,6 +923,9 @@ impl Session {
         options: &StartOptions,
     ) -> Result<Self> {
         let mut command = Command::new(&agent.path);
+        for name in protocol.env_remove() {
+            command.env_remove(name);
+        }
         command
             .args(protocol.args(options))
             .envs(protocol.env(options).iter().map(|(name, value)| (name, value.expose())))
@@ -1039,6 +1083,11 @@ impl Session {
     /// How the agent takes a message sent while a turn runs.
     pub fn steering(&self) -> delivery::Steering {
         self.writer.lock().unwrap().protocol.steering()
+    }
+
+    /// Whether the session is over when its turn is ([`Protocol::ends_with_turn`]).
+    pub fn ends_with_turn(&self) -> bool {
+        self.writer.lock().unwrap().protocol.ends_with_turn()
     }
 
     /// Sends `text` into the running turn as the message `id`; the agent

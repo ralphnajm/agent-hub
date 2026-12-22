@@ -226,6 +226,8 @@ struct SendingNotices {
 pub struct Delivery {
     session: Session,
     steering: Steering,
+    /// The agent's process ends with its turn: each turn starts a session.
+    one_turn: bool,
     /// What waits with the delivery, in the order it goes.
     queue: VecDeque<Queued>,
     /// Sent into the running turn, oldest first, until the agent takes each in or gives it back.
@@ -254,6 +256,7 @@ impl Default for Delivery {
         Self {
             session: Session::None,
             steering: Steering::BetweenTurns,
+            one_turn: false,
             queue: VecDeque::new(),
             sent: Vec::new(),
             paused: false,
@@ -370,6 +373,12 @@ impl Delivery {
         self.steering = steering;
     }
 
+    /// Whether the session is over when its turn is, once it has started
+    /// ([`crate::Session::ends_with_turn`]).
+    pub fn set_one_turn(&mut self, one_turn: bool) {
+        self.one_turn = one_turn;
+    }
+
     /// Sends `message` as soon as it can; returns what to do now. The
     /// user's message joins the one of theirs still waiting, if any.
     pub fn deliver(&mut self, message: Queued) -> Vec<Step> {
@@ -426,7 +435,14 @@ impl Delivery {
                 }
                 if error.is_some() && !released {
                     self.paused = true;
-                    steps.extend(self.recall_where(|_| true, Recall::Hold));
+                    if !self.one_turn {
+                        steps.extend(self.recall_where(|_| true, Recall::Hold));
+                    }
+                }
+                // The session is over with its turn: what was sent into it and not taken in
+                // never will be, so it waits again, and the next turn starts a session.
+                if self.one_turn {
+                    self.ended();
                 }
             }
             Event::Exited { .. } => {
@@ -864,6 +880,72 @@ mod tests {
         assert_eq!(delivery.release(), [Step::Start, Step::Send(message("c"))]);
         delivery.ended();
         assert_eq!(delivery.deliver(message("d")), [Step::Start, Step::Send(message("d"))]);
+    }
+
+    /// A delivery to an agent whose process ends with its turn, in a turn started by "a".
+    fn one_turn() -> Delivery {
+        let mut delivery = Delivery::default();
+        assert_eq!(delivery.deliver(message("a")), [Step::Start, Step::Send(message("a"))]);
+        delivery.set_steering(Steering::NextPoint);
+        delivery.set_one_turn(true);
+        delivery
+    }
+
+    #[test]
+    fn a_session_of_one_turn_ends_with_it_and_the_next_message_starts_another() {
+        let mut delivery = one_turn();
+        assert_eq!(delivery.observe(&finished(None)), []);
+        assert!(!delivery.is_busy());
+        assert_eq!(delivery.deliver(message("b")), [Step::Start, Step::Send(message("b"))]);
+    }
+
+    #[test]
+    fn a_message_sent_as_a_session_of_one_turn_ends_goes_exactly_once() {
+        // Not taken in: it starts the next turn, ahead of what came after it.
+        let mut delivery = one_turn();
+        assert_eq!(delivery.deliver(from("t", Origin::Task)), [Step::Steer(from("t", Origin::Task))]);
+        assert_eq!(
+            delivery.observe(&finished(None)),
+            [Step::Start, Step::Send(from("t", Origin::Task))],
+            "no recall: there's no one to ask"
+        );
+        assert_eq!(delivery.observe(&steered("t", false)), [], "the old session has no more say");
+        assert_eq!(delivery.observe(&finished(None)), []);
+        // Taken in just before: it's in that turn, and doesn't go again.
+        let mut delivery = one_turn();
+        delivery.deliver(message("b"));
+        assert_eq!(delivery.observe(&steered("b", true)), [Step::Taken(message("b"))]);
+        assert_eq!(delivery.observe(&finished(None)), []);
+        assert_eq!(delivery.pending().count(), 0);
+        // Given back during the turn: it goes with the next.
+        let mut delivery = one_turn();
+        delivery.deliver(message("b"));
+        assert_eq!(delivery.observe(&steered("b", false)), []);
+        assert_eq!(delivery.observe(&finished(None)), [Step::Start, Step::Send(message("b"))]);
+        // Taken back by the user as the turn ended: gone.
+        let mut delivery = one_turn();
+        delivery.deliver(message("b"));
+        assert_eq!(delivery.take("b"), (Some(message("b")), vec![Step::Recall("b".into())]));
+        assert_eq!(delivery.observe(&finished(None)), []);
+        // Being joined by the user's next one: they go as one.
+        let mut delivery = one_turn();
+        delivery.deliver(message("b"));
+        assert_eq!(delivery.deliver(message("c")), [Step::Recall("b".into())]);
+        assert_eq!(delivery.observe(&finished(None)), [Step::Start, Step::Send(joined(&["b", "c"]))]);
+    }
+
+    #[test]
+    fn a_failed_or_stopped_session_of_one_turn_holds_what_it_hadnt_taken_in() {
+        let mut delivery = one_turn();
+        delivery.deliver(message("b"));
+        assert_eq!(delivery.observe(&finished(Some("Overloaded"))), []);
+        assert!(delivery.is_paused());
+        assert_eq!(delivery.release(), [Step::Start, Step::Send(message("b"))]);
+        // Stopped, then released before the turn ended: it goes on once it has.
+        delivery.deliver(message("c"));
+        assert_eq!(delivery.stopped(), [Step::Recall("c".into())]);
+        assert_eq!(delivery.release(), []);
+        assert_eq!(delivery.observe(&finished(Some("Stopped"))), [Step::Start, Step::Send(message("c"))]);
     }
 
     #[test]

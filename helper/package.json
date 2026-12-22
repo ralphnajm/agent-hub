@@ -1,0 +1,14 @@
+{
+  "name": "agent-hub-pi",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@earendil-works/pi-claude-code": "github:earendil-works/pi-claude-code#53f46bb5f05ac97c01f077b5bc7b6bb765ce415f"
+  },
+  "devDependencies": {
+    "@types/bun": "1.5.0",
+    "typescript": "5.9.3"
+  }
+}

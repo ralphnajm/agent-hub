@@ -43,9 +43,14 @@ build_env=(env -u DISPLAY -u WAYLAND_DISPLAY -u CARGO_TARGET_DIR -u LD_LIBRARY_P
 "${build_env[@]}" "$cargo" rustc --release --locked --bin agent-hub -- \
     '-Clink-arg=-Wl,--disable-new-dtags,-rpath,$ORIGIN/../lib'
 
+"${build_env[@]}" scripts/build-helper.sh
+
 appdir="$stage/AgentHub.AppDir"
 bin="$appdir/usr/bin/agent-hub"
 install -Dm755 target/release/agent-hub "$bin"
+# The Hub agent's helper, whole (its code is appended to the executable, so it's never stripped), and its tools.
+install -Dm755 target/helper/bin/agent-hub-pi "$appdir/usr/bin/agent-hub-pi"
+install -Dm755 -t "$appdir/usr/libexec/agent-hub" target/helper/libexec/agent-hub/{rg,fd}
 install -Dm644 "data/$app_id.desktop" "$appdir/$app_id.desktop"
 install -Dm644 "data/$app_id.desktop" "$appdir/usr/share/applications/$app_id.desktop"
 install -Dm644 "data/$app_id.metainfo.xml" "$appdir/usr/share/metainfo/$app_id.metainfo.xml"
@@ -87,5 +92,6 @@ fi
 
 ARCH=x86_64 "$cache/$packager" --appimage-extract-and-run --runtime-file "$cache/$runtime" \
     "$appdir" "$stage/AgentHub.AppImage"
+scripts/check-appimage-helper.sh "$stage/AgentHub.AppImage"
 mv -fT -- "$stage/AgentHub.AppImage" "$output"
 echo "$output"

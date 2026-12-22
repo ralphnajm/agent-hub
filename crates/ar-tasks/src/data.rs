@@ -502,6 +502,15 @@ fn write(
     for task in tasks.records() {
         let previous = before.get_including_deleted(task.id);
         if previous != Some(task) {
+            // Agent Hub's own agent is named only once it was turned on: an earlier version can't read it.
+            if task.agent.as_ref().is_some_and(|agent| agent.kind == ar_agents::AgentKind::Hub)
+                && !tx.read().own_agent_allowed().map_err(invalid)?
+            {
+                return Err(DataRefused::Invalid(format!(
+                    "{} isn't on: the user turns it on in Settings > Agents",
+                    ar_agents::AgentKind::Hub.name()
+                )));
+            }
             if let Some(previous) = previous {
                 crate::hosted::linear_edits::queue_issue(tx, previous, task)?;
             } else {

@@ -402,6 +402,8 @@ impl Installation {
             let (feed, method) = match kind {
                 AgentKind::Claude => (Feed::claude(&home), claude_method(&path, &home)),
                 AgentKind::Codex => (Feed::Codex, codex_method(&path)),
+                // It comes with Agent Hub, and is updated with it.
+                AgentKind::Hub => return Ok(None),
             };
             let mut command = Command::new(&path);
             command.current_dir(&home).arg("--version");

@@ -40,11 +40,11 @@ pub enum Choice {
 /// microphone to a private endpoint with the login it keeps, and has no
 /// command or stream-json message that takes audio. Codex's app-server has no
 /// transcription method; its experimental realtime API is a spoken
-/// conversation with the agent, which would act on what's said. Neither can
-/// transcribe a message for the app, so voice input needs an OpenAI key.
+/// conversation with the agent, which would act on what's said. Agent Hub's own agent
+/// takes text and images. None can transcribe a message for the app, so voice input needs an OpenAI key.
 pub fn agent_transcribes(agent: AgentKind) -> bool {
     match agent {
-        AgentKind::Claude | AgentKind::Codex => false,
+        AgentKind::Claude | AgentKind::Codex | AgentKind::Hub => false,
     }
 }
 
@@ -98,7 +98,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn neither_agent_transcribes_so_a_key_is_needed() {
+    fn no_agent_transcribes_so_a_key_is_needed() {
         for agent in AgentKind::ALL {
             assert_eq!(choose(agent, true), Choice::OpenAi, "{agent:?} with a key");
             let Choice::AddKey { hint } = choose(agent, false) else { panic!("{agent:?} transcribes without a key") };

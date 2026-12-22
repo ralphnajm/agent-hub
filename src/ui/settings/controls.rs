@@ -1,15 +1,17 @@
 //! Each kind of setting's control, and its row: the label and description
 //! on the left, the control and a reset button on the right.
 
+use ar_agents::AgentKind;
 use gpui::{
-    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _,
-    PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, Keystroke,
+    ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, Textarea};
 use gpui_component::kbd::Kbd;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::notification::Notification;
 use gpui_component::switch::Switch;
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, tooltip::Tooltip, v_flex,
@@ -296,27 +298,18 @@ impl SettingsPage {
                 .into_any_element(),
             Kind::AgentSwitch(kind) => {
                 let kind = *kind;
-                let (on, enabled) = store().read(|settings| (settings.agent_enabled(kind), settings.agents.len()));
+                let (on, last) = store().read(|settings| (settings.agent_enabled(kind), settings.is_last_agent(kind)));
                 let installed = self.detected.iter().any(|agent| agent.kind == kind);
                 // The last agent on stays on: the app needs one.
-                let last = on && enabled <= 1;
+                let last = on && last;
                 let switch = Switch::new(id("agent-switch"))
                     .checked(on)
                     .disabled(last || (!on && !installed))
-                    .on_click(move |checked, _, _| {
-                        let checked = *checked;
-                        store().update(|settings| {
-                            if checked && !settings.agents.contains(&kind) {
-                                settings.agents.push(kind);
-                            } else if !checked && settings.agents.len() > 1 {
-                                settings.agents.retain(|agent| *agent != kind);
-                            }
-                        });
-                    });
+                    .on_click(move |checked, _, cx| turn_agent(kind, *checked, cx));
                 let tip = if last {
                     Some("At least one agent stays on")
                 } else if !on && !installed {
-                    Some("Install it first")
+                    Some(if kind == AgentKind::Hub { "This build came without it" } else { "Install it first" })
                 } else {
                     None
                 };
@@ -572,6 +565,29 @@ impl SettingsPage {
             }
         }
     }
+}
+
+/// Turns `kind` on or off. Turning Agent Hub's own agent on for the first
+/// time copies the database, so that one happens in the background.
+fn turn_agent(kind: AgentKind, on: bool, cx: &mut App) {
+    let turn = move || store().set_agent(kind, on);
+    let failed = move |err: std::io::Error, cx: &mut App| {
+        tracing::error!("Could not turn {} on or off: {err}", kind.name());
+        crate::ui::notifications::toast(Notification::error(format!("Couldn't change {}: {err}", kind.name())), cx);
+    };
+    if kind != AgentKind::Hub {
+        if let Err(err) = turn() {
+            failed(err, cx);
+        }
+        return;
+    }
+    let turned = cx.background_spawn(async move { turn() });
+    cx.spawn(async move |cx| {
+        if let Err(err) = turned.await {
+            cx.update(|cx| failed(err, cx));
+        }
+    })
+    .detach();
 }
 
 /// `keys` drawn as keys; "First to ninth thread" stands for all nine.

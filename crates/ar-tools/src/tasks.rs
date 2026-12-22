@@ -1797,7 +1797,7 @@ pub(crate) fn agent_kind(name: &str) -> Result<AgentKind> {
         .find(|kind| {
             serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(str::to_owned)).as_deref() == Some(name)
         })
-        .with_context(|| format!("{name} isn't an agent: use claude or codex"))
+        .with_context(|| format!("{name} isn't an agent: use claude, codex or hub"))
 }
 
 /// Refuses `assignee` when they're a member their host has deactivated: they can't be given
@@ -1838,7 +1838,7 @@ fn assignment(args: &Args<'_>) -> Result<(Option<Assignee>, AgentChange)> {
     let mut agent = match args.0.get("agent") {
         None => AgentChange::Keep,
         Some(Value::Null) => AgentChange::Set(None),
-        Some(value) => match value.as_str().context("agent is claude, codex or null")? {
+        Some(value) => match value.as_str().context("agent is claude, codex, hub or null")? {
             "none" => AgentChange::Set(None),
             text => AgentChange::Set(Some(agent_spec(text)?)),
         },
@@ -1859,7 +1859,7 @@ fn assignment(args: &Args<'_>) -> Result<(Option<Assignee>, AgentChange)> {
             spec.effort = Some(effort.to_owned());
         }
     } else if args.text("model").is_some() || args.text("effort").is_some() {
-        bail!("Name an agent (claude or codex) with model or effort");
+        bail!("Name an agent (claude, codex or hub) with model or effort");
     }
     Ok((assignee, agent))
 }
@@ -2383,7 +2383,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     let assignee = "Who owns the task, and whom its finished work waits on in review: operator (the person using Agent Hub), bot:<id> (a bot's name works too) or unassigned.";
     let agent = json!({
         "type": ["string", "null"],
-        "description": "Agent working for the assignee: claude or codex. Omit on create, or set to null, to use the default agent at start."
+        "description": "Agent working for the assignee: claude, codex or hub (Agent Hub's own, experimental, when it's on in Settings). Omit on create, or set to null, to use the default agent at start."
     });
     let model = id(
         "Optional model for the agent, used as given. Left out, the agent runs its own defaults for a ticket: Claude Code runs Sonnet, and Codex its recommended model. A ticket's plan is written by its planner, always Claude Code on Opus, not by this agent.",
@@ -2411,7 +2411,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                 "properties": {
                     "status": { "type": "array", "items": { "type": "string", "enum": statuses }, "description": "Only these statuses." },
                     "assignee": id(assignee),
-                    "agent": id("Only tasks using this agent: claude or codex."),
+                    "agent": id("Only tasks using this agent: claude, codex or hub."),
                     "parent": id("Only the subtasks of this task."),
                     "text": id("Words that must all appear in the title or purpose."),
                     "repo": id("Only this repo's tasks, by its folder."),
@@ -2425,7 +2425,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
             "name": "task_create",
             "description": match role {
                 ToolRole::Agent | ToolRole::Worker => "Makes a task in Agent Hub's task list. Use it for a separate piece of work that should be done apart from yours (by another agent, or by the operator, such as a decision or an account only they have), as a subtask of your own task unless you give it another parent; or, when you have no task, for something you noticed that's out of your scope, such as a bug, for the operator to triage. Don't use it for the steps of your own work: that's set_steps.",
-                ToolRole::Bot => "Makes a task: one piece of work for the operator or a bot, with what to do and why, and for work an agent does, its agent (claude or codex, or omit it to use the default). Use it to plan work by giving subtasks a parent and recording dependencies with blocked_by. Move a task to in_development when it's ready to start.",
+                ToolRole::Bot => "Makes a task: one piece of work for the operator or a bot, with what to do and why, and for work an agent does, its agent (claude, codex or hub, or omit it to use the default). Use it to plan work by giving subtasks a parent and recording dependencies with blocked_by. Move a task to in_development when it's ready to start.",
             }.to_owned() + " " + &embeds("its purpose"),
             "inputSchema": {
                 "type": "object",
@@ -2742,7 +2742,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     tools.extend(crate::processes::definitions());
     tools.push(json!({
         "name": "task_assign",
-        "description": "Use it to change the assignee or the agent working for them. On a Linear ticket the assignee is who has it in Linear (a teammate, or the operator); a bot given there is stored as the ticket's delegate, kept here, while Linear shows the operator as the assignee. Omit a field to keep its current value. Name claude or codex, or set agent to null to use the default agent at start. A model or effort you give is used as it is.",
+        "description": "Use it to change the assignee or the agent working for them. On a Linear ticket the assignee is who has it in Linear (a teammate, or the operator); a bot given there is stored as the ticket's delegate, kept here, while Linear shows the operator as the assignee. Omit a field to keep its current value. Name claude, codex or hub, or set agent to null to use the default agent at start. A model or effort you give is used as it is.",
         "inputSchema": {
             "type": "object",
             "properties": { "id": id("The task's id."), "assignee": id(assignee), "agent": agent, "model": model, "effort": effort },

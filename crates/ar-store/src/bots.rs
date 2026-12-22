@@ -790,7 +790,8 @@ pub fn bot_prompt(
          context they need to decide, then pass on their answer to the thread.",
     );
     text.push_str(
-        "\n\nWhen you make work for an agent, name claude or codex, or leave the agent out to use the default. \
+        "\n\nWhen you make work for an agent, name claude or codex, or leave the agent out to use the default; \
+         hub, Agent Hub's own experimental agent, only when the user asks for it. \
          Leave out the model and effort to use that agent's defaults for a ticket. Work paused by a usage limit \
          waits for the reset. When another agent has room, decide whether to continue with it \
          (thread_continue_with) or wait. Ask for the strongest model only for work that's genuinely hard or ambiguous.",

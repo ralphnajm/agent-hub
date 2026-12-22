@@ -378,9 +378,11 @@ impl MainView {
         } else if set_up {
             Screen::Workspace(Self::workspace(&installed, settings.clone(), repo.clone(), window, cx))
         } else {
-            let view = cx.new(|_| {
-                setup::SetupView::new(installed.clone(), settings.agents.clone(), settings.repos.clone(), repo.clone())
-            });
+            // Agent Hub's own agent is an experiment, turned on in Settings only.
+            let offered: Vec<_> =
+                installed.iter().filter(|agent| agent.kind != ar_agents::AgentKind::Hub).cloned().collect();
+            let view = cx
+                .new(|_| setup::SetupView::new(offered, settings.agents.clone(), settings.repos.clone(), repo.clone()));
             let subscription = cx.subscribe_in(&view, window, |this, _, done: &setup::SetupDone, window, cx| {
                 this.finish_setup(done.clone(), window, cx);
             });

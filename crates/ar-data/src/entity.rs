@@ -38,6 +38,13 @@ impl Reader<'_> {
         Ok(self.conn.query_row(&query, params_from_iter(kinds), |row| row.get(0))?)
     }
 
+    /// Whether rows may name Agent Hub's own agent (`AgentKind::Hub`): from
+    /// when it was first turned on ([`crate::Hub::run_waiting_step`]). An
+    /// earlier version can't read them.
+    pub fn own_agent_allowed(&self) -> Result<bool, Error> {
+        crate::migrate::own_agent_allowed(self.conn)
+    }
+
     /// The entity `id` of kind `T`, if there is one.
     pub fn get<T: Entity>(&self, id: &str) -> Result<Option<T>, Error> {
         let body: Option<String> = self

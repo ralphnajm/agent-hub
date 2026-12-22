@@ -96,7 +96,7 @@ fn write(dir: &Path, file: &Path, bytes: &[u8]) -> bool {
     done.is_ok()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 

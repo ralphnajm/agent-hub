@@ -421,13 +421,16 @@ impl SettingsPage {
         let (kind, what) = id.strip_prefix("agents.")?.split_once('.')?;
         let kind = AgentKind::ALL.into_iter().find(|agent| serde_json::to_value(agent).is_ok_and(|v| v == kind))?;
         let agent = self.detected.iter().find(|agent| agent.kind == kind);
+        let own = kind == AgentKind::Hub;
         Some(match (what, agent) {
+            ("access", _) => "Always has full access".to_owned(),
             (_, None) => "Not installed".to_owned(),
             ("version", Some(agent)) => agent.version.clone().unwrap_or_else(|| "Unknown".to_owned()),
             (_, Some(_)) => match self.catalog.read(cx).readiness.get(&kind) {
-                Some(Readiness::Ready) => "Signed in".to_owned(),
+                Some(Readiness::Ready) => if own { "Ready" } else { "Signed in" }.to_owned(),
                 Some(Readiness::SignedOut { command }) => format!("Signed out: run {command}"),
                 Some(Readiness::Unsupported { minimum, .. }) => format!("Needs {minimum} or newer"),
+                Some(Readiness::Unknown(why)) if own => why.clone(),
                 Some(Readiness::Unknown(_)) => "Couldn't check".to_owned(),
                 None => "Not checked; enable it to use it".to_owned(),
             },

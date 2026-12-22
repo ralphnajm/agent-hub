@@ -14,7 +14,7 @@ fn window(id: &str, label: &str, used: f64, resets_in: i64) -> UsageWindow {
 fn vendor(agent: AgentKind, short: f64, weekly: f64, week_resets_in: i64) -> Vendor {
     let (short_id, weekly_id) = match agent {
         AgentKind::Claude => ("five_hour", "seven_day"),
-        AgentKind::Codex => ("primary", "secondary"),
+        AgentKind::Codex | AgentKind::Hub => ("primary", "secondary"),
     };
     let mut usage = UsageStatus::new(agent);
     usage.windows =

@@ -18,6 +18,9 @@ use crate::automations::glob_matches;
 pub type Filters = BTreeMap<String, String>;
 
 pub const THREAD_FINISHED: &str = "thread.finished";
+pub const THREAD_FAILED: &str = "thread.failed";
+pub const THREAD_PAUSED: &str = "thread.paused";
+pub const THREAD_ASKED: &str = "thread.asked";
 pub const TICKET_CREATED: &str = "ticket.created";
 pub const TICKET_STATUS: &str = "ticket.status";
 pub const TICKET_ASSIGNED: &str = "ticket.assigned";
@@ -61,10 +64,15 @@ const ON_A_TICKET: &[&str] = &["by", "author", "assignee", "repo", "project", "h
 
 /// The filters every event about a document takes.
 const ON_A_DOCUMENT: &[&str] = &["by", "author", "ticket"];
+/// The filters every event about a thread takes.
+const ON_A_THREAD: &[&str] = &["by", "author", "assignee", "repo", "project", "ticket"];
 
 /// Every event an automation can wait for.
 pub const KINDS: &[Kind] = &[
-    Kind { name: THREAD_FINISHED, filters: &["by", "author", "assignee", "repo", "project", "ticket"] },
+    Kind { name: THREAD_FINISHED, filters: ON_A_THREAD },
+    Kind { name: THREAD_FAILED, filters: ON_A_THREAD },
+    Kind { name: THREAD_PAUSED, filters: ON_A_THREAD },
+    Kind { name: THREAD_ASKED, filters: ON_A_THREAD },
     Kind { name: TICKET_CREATED, filters: ON_A_TICKET },
     Kind {
         name: TICKET_STATUS,
@@ -548,6 +556,9 @@ pub fn event_words(event: &str, filters: &Filters, names: Names<'_>) -> String {
     }
     let happens = match (event, get("from"), get("to")) {
         (THREAD_FINISHED, ..) => " finishes".to_owned(),
+        (THREAD_FAILED, ..) => " fails".into(),
+        (THREAD_PAUSED, ..) => " is paused by a usage limit".into(),
+        (THREAD_ASKED, ..) => " asks something".into(),
         (PROJECT_UPDATED, ..) => " is posted".into(),
         (DOCUMENT_CHANGED, ..) => " changes".into(),
         (TICKET_CREATED | DOCUMENT_CREATED, ..) => " is created".into(),
@@ -636,6 +647,9 @@ mod tests {
         for line in [
             "on thread finished",
             "on thread finished by:anyone author:me",
+            "on thread failed author:me",
+            "on thread paused repo:/work/demo",
+            "on thread asked ticket:AH-3",
             "on ticket status from:in_review to:done author:me",
             "on ticket created by:operator project:p3",
             "on ticket assigned assignee:me",
@@ -668,7 +682,9 @@ mod tests {
         for old in ["worker finished", "task done", "review", ""] {
             let err = parse(old).unwrap_err();
             assert!(
-                err.contains("on thread finished, on ticket created, on ticket status, on ticket assigned"),
+                err.contains(
+                    "on thread finished, on thread failed, on thread paused, on thread asked, on ticket created"
+                ),
                 "{old}: {err}"
             );
         }
@@ -681,6 +697,8 @@ mod tests {
             ("document changed repo:/p", "takes by:, author:, ticket:"),
             ("integration sign_in by:me", "takes host:"),
             ("integration sign_in host:local", "github, linear"),
+            ("thread failed to:done", "has no filter to"),
+            ("thread asked review:CR-1", "has no filter review"),
             ("review answered waiting_on:operator", "has no filter waiting_on"),
             ("review answered to:done", "approved, changes_requested"),
             ("review opened to:approved", "has no filter to"),
@@ -818,6 +836,9 @@ mod tests {
         for (line, words) in [
             ("thread finished author:me by:anyone", "When a worker finishes"),
             ("thread finished author:operator", "When a thread on a ticket by you finishes"),
+            ("thread failed author:me", "When a worker fails"),
+            ("thread paused", "When a thread is paused by a usage limit"),
+            ("thread asked ticket:AH-3", "When a thread on AH-3 asks something"),
             ("ticket status to:done author:me by:anyone", "When a ticket by the bot is done"),
             ("ticket status to:in_review", "When a ticket moves to in review"),
             ("ticket status ticket:AH-3", "When AH-3 changes status"),

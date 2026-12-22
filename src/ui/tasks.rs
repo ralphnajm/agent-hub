@@ -17,6 +17,7 @@ use crate::usage::clock_time;
 use ar_agents::AgentKind;
 use ar_agents::delivery::{BotNotice, LimitOffer, MessageCard, NoticeKind, Origin, PauseNotice};
 use ar_store::threads::new_thread_id;
+use ar_tasks::events::InThread;
 use ar_tasks::sync::{self, Effect, Notice, ThreadEvent};
 use ar_tasks::{Actor, Applied, FileStore, Op, ReviewId, Role, Status, TaskId, ThreadRef, participants::task_party};
 use ar_tools::tasks::{self as task_tools, Call};
@@ -142,8 +143,17 @@ impl WorkspaceView {
                 Err(err) => tracing::warn!("Couldn't follow thread {} in its task: {err}", thread.id),
             }
         }
-        if matches!(event, ThreadEvent::TurnEnded { .. }) {
-            self.thread_finished(thread, cx);
+        match event {
+            ThreadEvent::TurnEnded { .. } => self.thread_happened(thread, InThread::Finished, cx),
+            ThreadEvent::Failed { error } => self.thread_happened(thread, InThread::Failed(error), cx),
+            ThreadEvent::Paused { .. } => self.thread_happened(thread, InThread::Paused, cx),
+            // Its agent's process ended mid-turn, which left its error; a turn someone stopped didn't fail.
+            ThreadEvent::Interrupted => {
+                if let Some(error) = self.ended_in_error(thread, cx) {
+                    self.thread_happened(thread, InThread::Failed(&error), cx);
+                }
+            }
+            ThreadEvent::Running | ThreadEvent::Corresponding | ThreadEvent::MarkedDone => {}
         }
         // The operator marked it done: they needn't hear it.
         if matches!(event, ThreadEvent::MarkedDone) {

@@ -14,6 +14,7 @@ use ar_agents::Prompt;
 use ar_agents::delivery::{BotNotice, NoticeKind, Origin};
 use ar_agents::transcript::{Item, ToolStatus};
 use ar_store::threads::Participants;
+use ar_tasks::events::InThread;
 use ar_tasks::{Actor, Party, ReviewId, Status, Task, TaskId, Tasks, ThreadRef, sync::ThreadEvent};
 
 use super::board::Rail;
@@ -204,6 +205,14 @@ impl WorkspaceView {
         requests.insert(index, request.id.clone());
         let request = request.clone();
         let thread = ThreadRef { repo: runner.cwd().into(), id: runner.id().into() };
+        // Here, once per request: `tell_request` is called again as whom it asks changes.
+        let asks = match &request.prompt {
+            Some(Prompt::Questions { questions }) => {
+                InThread::Question(questions.first().map_or("", |first| first.question.as_str()))
+            }
+            None => InThread::Permission(&request.tool),
+        };
+        self.thread_happened(&thread, asks, cx);
         self.tell_request(entity, &thread, &request, cx);
     }
 
@@ -238,15 +247,20 @@ impl WorkspaceView {
         self.thread_asking(thread, bot_thread.as_deref(), cx);
     }
 
+    /// The error the conversation of `thread` ends in, if it does.
+    pub(super) fn ended_in_error(&self, thread: &ThreadRef, cx: &App) -> Option<String> {
+        match self.runners.get(&thread.id)?.read(cx).transcript.items.last()? {
+            Item::Error { text, .. } => Some(text.clone()),
+            _ => None,
+        }
+    }
+
     /// Marks `thread` unread when its turn ended, failed or stopped
     /// unexpectedly; that's no desktop notification.
     pub(super) fn thread_event_unread(&mut self, thread: &ThreadRef, event: &ThreadEvent, cx: &mut Context<Self>) {
         let unread = match event {
             ThreadEvent::TurnEnded { .. } | ThreadEvent::Failed { .. } => true,
-            ThreadEvent::Interrupted => self
-                .runners
-                .get(&thread.id)
-                .is_some_and(|runner| matches!(runner.read(cx).transcript.items.last(), Some(Item::Error { .. }))),
+            ThreadEvent::Interrupted => self.ended_in_error(thread, cx).is_some(),
             _ => false,
         };
         if unread {

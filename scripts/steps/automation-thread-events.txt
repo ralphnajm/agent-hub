@@ -1,0 +1,38 @@
+# Automations hear what happens in threads: a turn that fails, one a usage limit pauses, and a question and a
+# permission the agent asks, each told once, with what happened in words. A turn that failed, paused or waits on
+# an answer didn't finish. The automations run a script, so the bot's own thread takes no part.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" "$XDG/data/agent-hub/bots/watcher/scripts" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: printf '%s\n' '#!/usr/bin/env python3' 'import json, os, re' 'print(*(re.sub(r"^Thread \S+", "Thread", e["text"]) for e in json.loads(os.environ["AGENT_HUB_EVENTS"])))' > "$XDG/data/agent-hub/bots/watcher/scripts/tell.py" && chmod +x "$XDG/data/agent-hub/bots/watcher/scripts/tell.py"
+# setup: printf '%s' '{"version":1,"next":5,"items":[{"id":"a1","name":"Failed","trigger":{"type":"on","event":"thread.failed","filters":{}},"action":{"type":"run_script","script":"tell.py"},"created":0},{"id":"a2","name":"Paused","trigger":{"type":"on","event":"thread.paused","filters":{}},"action":{"type":"run_script","script":"tell.py"},"created":0},{"id":"a3","name":"Asked","trigger":{"type":"on","event":"thread.asked","filters":{}},"action":{"type":"run_script","script":"tell.py"},"created":0},{"id":"a4","name":"Finished","trigger":{"type":"on","event":"thread.finished","filters":{}},"action":{"type":"run_script","script":"tell.py"},"created":0}]}' > "$XDG/data/agent-hub/bots/watcher/automations.json"
+click 835 444
+type run into an error
+key Return
+within 30 sql SELECT json_extract(body, '$.output[0]') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a1' => Thread ("run into an error") failed: "There's an issue with the selected model (claude-nonexistent-9). It may not exist or you may not have access to it.".
+entity automation name=Finished runs=0
+click 835 795
+type ask me questions
+key Return
+within 30 sql SELECT json_extract(body, '$.output[0]') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a3' => Thread ("run into an error") has a question: "Which color should the theme use?".
+text Skip
+click 1109 834
+item Understood, I won't run it.
+click 835 795
+type run it with permission
+key Return
+# Within a minute of the question's run, the next request waits its turn.
+within 30 sql SELECT count(*) FROM entities, json_each(body, '$.events') AS e WHERE kind = 'automation_pending' AND json_extract(e.value, '$.text') LIKE 'Thread % ("run into an error") waits for permission to use "Bash".' => 1
+shot asked
+click Allow
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%{"type":"agent","text":"DONE"%' => 1
+click 835 795
+type hit the limit
+key Return
+within 30 sql SELECT json_extract(body, '$.output[0]') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a2' => Thread ("run into an error") is paused: its agent reached its usage limit.
+click 25 65
+text Start a chat
+click Watcher
+text When a thread fails
+text When a thread is paused by a usage limit
+text When a thread asks something
+text When a thread finishes
+shot upcoming

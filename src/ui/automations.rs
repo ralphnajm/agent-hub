@@ -20,7 +20,7 @@ use ar_store::automations::{
     describe_trigger, parse_trigger, script_path,
 };
 use ar_store::bots::Bot;
-use ar_tasks::events::Known;
+use ar_tasks::events::{InThread, Known};
 use ar_tasks::{NewTask, Op, Role, ThreadRef};
 
 /// Which bots just got paused and which resumed, going from `before` to `now`.
@@ -253,13 +253,19 @@ impl WorkspaceView {
         self.tell_limit(&bot.id, "Your automation hit a limit", &text, cx);
     }
 
-    /// The agent of `thread` ended its turn.
-    pub(super) fn thread_finished(&mut self, thread: &ThreadRef, cx: &mut Context<Self>) {
-        if !Self::awaited(events::THREAD_FINISHED) {
+    /// `what` happened in `thread`: sets off the automations that wait for it.
+    pub(super) fn thread_happened(&mut self, thread: &ThreadRef, what: InThread<'_>, cx: &mut Context<Self>) {
+        let kind = match what {
+            InThread::Finished => events::THREAD_FINISHED,
+            InThread::Failed(_) => events::THREAD_FAILED,
+            InThread::Paused => events::THREAD_PAUSED,
+            InThread::Question(_) | InThread::Permission(_) => events::THREAD_ASKED,
+        };
+        if !Self::awaited(kind) {
             return;
         }
         let title = self.workspace.thread(&thread.repo, &thread.id).map(|meta| meta.title.clone());
-        let event = self.known().thread_finished(thread, title.as_deref(), now());
+        let event = self.known().in_thread(thread, title.as_deref(), what, now());
         self.raise_events(vec![event], cx);
     }
 

@@ -11,7 +11,9 @@ mod sign_ins;
 mod tickets;
 
 use ar_data::{Entity as _, Hub};
-use ar_store::automation_events::{Event, PEOPLE, THREAD_FINISHED, one_line, quoted};
+use ar_store::automation_events::{
+    Event, PEOPLE, THREAD_ASKED, THREAD_FAILED, THREAD_FINISHED, THREAD_PAUSED, one_line, quoted,
+};
 use ar_store::automations::Trigger;
 use ar_store::bots::Bot;
 use ar_store::mcp::McpState;
@@ -45,6 +47,21 @@ pub fn observe(hub: &Hub) {
         documents::observe(tx, touched)?;
         sign_ins::observe(tx, touched)
     });
+}
+
+/// What happened in a thread. None of it is in the data layer, so the app says it as it happens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InThread<'a> {
+    /// Its agent ended a turn.
+    Finished,
+    /// Its turn failed, or its agent did, with this error.
+    Failed(&'a str),
+    /// The agent's usage limit paused it.
+    Paused,
+    /// Its agent asks this question.
+    Question(&'a str),
+    /// Its agent waits for permission to use this tool.
+    Permission(&'a str),
 }
 
 /// What events and triggers name, as the app knows it.
@@ -149,8 +166,9 @@ impl Known<'_> {
         })
     }
 
-    /// The agent of `thread`, called `title`, ended its turn. Its ticket is the one it works on, not one it plans.
-    pub fn thread_finished(&self, thread: &ThreadRef, title: Option<&str>, at: i64) -> Event {
+    /// `what` happened in `thread`, called `title`, by its agent. Its ticket is the one it works on, not one it
+    /// plans.
+    pub fn in_thread(&self, thread: &ThreadRef, title: Option<&str>, what: InThread<'_>, at: i64) -> Event {
         let actor = match self.bots.iter().find(|bot| bot.thread == thread.id) {
             Some(bot) => Actor::Bot { id: bot.id.clone() },
             None => Actor::Agent { thread: thread.clone() },
@@ -159,10 +177,25 @@ impl Known<'_> {
         let on = task.map_or_default(|task| format!(" on {} ({})", task.known_key(), quoted(&task.title)));
         let title = title.or(task.map(|task| task.title.as_str()));
         let called = title.filter(|_| task.is_none()).map_or_default(|title| format!(" ({})", quoted(title)));
-        let event = self.event(THREAD_FINISHED, at, Some(&actor), task);
+        let thread_called = format!("Thread {}{called}", thread.id);
+        // Errors, questions and tool names are the agent's: kept to one quoted line, as titles are.
+        let (name, text) = match what {
+            InThread::Finished => (THREAD_FINISHED, format!("{thread_called} finished a turn{on}.")),
+            InThread::Failed(error) => (THREAD_FAILED, format!("{thread_called} failed{on}: {}.", quoted(error))),
+            InThread::Paused => {
+                (THREAD_PAUSED, format!("{thread_called} is paused{on}: its agent reached its usage limit."))
+            }
+            InThread::Question(question) => {
+                (THREAD_ASKED, format!("{thread_called} has a question{on}: {}.", quoted(question)))
+            }
+            InThread::Permission(tool) => {
+                (THREAD_ASKED, format!("{thread_called} waits for permission to use {}{on}.", quoted(tool)))
+            }
+        };
+        let event = self.event(name, at, Some(&actor), task);
         Event {
             item: format!("thread:{}", thread.id),
-            text: format!("Thread {}{called} finished a turn{on}.", thread.id),
+            text,
             author: task.map(|task| who(&task.created_by)),
             title: title.map(str::to_owned),
             repo: event.repo.clone().or_else(|| Some(thread.repo.clone())),
@@ -330,24 +363,54 @@ mod tests {
     }
 
     #[test]
-    fn a_turns_end_is_of_the_maker_of_the_ticket_the_thread_works_on() {
+    fn what_happens_in_a_thread_is_of_the_maker_of_the_ticket_it_works_on() {
         let mut bench = Bench::new();
         let id = bench.ticket(hubie());
         let thread = ThreadRef { repo: PathBuf::from("/work/demo"), id: "t1".into() };
         let old = "on thread finished author:me by:anyone";
-        let chat = bench.known().thread_finished(&thread, Some("Chat"), 1);
+        let chat = bench.known().in_thread(&thread, Some("Chat"), InThread::Finished, 1);
         assert_eq!(chat.text, "Thread t1 (\"Chat\") finished a turn.");
         assert!(!hears(old, &chat, "hubie") && hears("on thread finished repo:/work/demo", &chat, "hubie"));
         bench.apply(Role::Operator, Op::SetStatus { id, status: Status::InDevelopment, comment: None });
         bench.apply(Role::App, Op::Start { id, thread: thread.clone() });
-        let work = bench.known().thread_finished(&thread, Some("Chat"), 1);
+        let work = bench.known().in_thread(&thread, Some("Chat"), InThread::Finished, 1);
         assert_eq!(work.text, "Thread t1 finished a turn on AH-1 (\"Fix 'it' now\").");
         assert!(hears(old, &work, "hubie") && !hears(old, &work, "flagship"));
         assert!(hears("on thread finished by:agent", &work, "flagship"));
         // The bot's own thread is the bot: it doesn't set itself off.
         let home = ThreadRef { repo: PathBuf::from("/h"), id: "hubie-home".into() };
-        let own = bench.known().thread_finished(&home, None, 1);
+        let own = bench.known().in_thread(&home, None, InThread::Finished, 1);
         assert!(!hears("on thread finished", &own, "hubie") && hears("on thread finished", &own, "flagship"));
+
+        for (what, line, says) in [
+            (
+                InThread::Failed("Boom\n\"now\""),
+                "on thread failed author:me",
+                "Thread t1 failed on AH-1 (\"Fix 'it' now\"): \"Boom 'now'\".",
+            ),
+            (
+                InThread::Paused,
+                "on thread paused author:me",
+                "Thread t1 is paused on AH-1 (\"Fix 'it' now\"): its agent reached its usage limit.",
+            ),
+            (
+                InThread::Question("Which\ncolor?"),
+                "on thread asked author:me",
+                "Thread t1 has a question on AH-1 (\"Fix 'it' now\"): \"Which color?\".",
+            ),
+            (
+                InThread::Permission("Bash"),
+                "on thread asked author:me",
+                "Thread t1 waits for permission to use \"Bash\" on AH-1 (\"Fix 'it' now\").",
+            ),
+        ] {
+            let event = bench.known().in_thread(&thread, Some("Chat"), what, 1);
+            assert_eq!(event.text, says);
+            assert!(hears(line, &event, "hubie") && !hears(line, &event, "flagship"), "{line}");
+            assert!(!hears("on thread finished", &event, "hubie"), "{line}");
+            let own = bench.known().in_thread(&home, None, what, 1);
+            assert!(!hears(line.trim_end_matches(" author:me"), &own, "hubie"), "{line}");
+        }
     }
 
     #[test]

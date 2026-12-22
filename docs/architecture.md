@@ -1291,7 +1291,8 @@ from the names people write.
 
 | Event | Raised from | Reaches |
 | --- | --- | --- |
-| `thread finished` | `thread_finished`, as a thread's turn ends | Every thread; its ticket is the one it executes |
+| `thread finished`, `failed`, `paused` | `follow_thread`, as the thread's runner says where it stands: a turn that went well; a turn or its agent that failed, not one someone stopped; a usage limit's pause, not someone's | Every thread; its ticket is the one it executes |
+| `thread asked` | `thread_prompt`, once as a question or a permission request appears, whomever it asks | As above |
 | `ticket created`, `status`, `assigned`, `commented`, `planned`, `updated` | `ar_tasks::events::observe`, in the transaction that adds to the ticket's history | Changes made here, by agents and bots, and what Linear pulls |
 | `review opened`, `updated`, `commented`, `answered`, `waiting`, `merged`, `closed` | `ar_tasks::events::observe`, in the transaction that changes the review | Changes made here, by agents and bots, and what GitHub pulls |
 | `project updated` | `ar_tasks::events::observe`, in the transaction that adds the update | Updates posted here, and what Linear pulls |

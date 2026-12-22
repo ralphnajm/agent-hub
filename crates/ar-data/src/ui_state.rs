@@ -508,6 +508,19 @@ pub enum TicketsPage {
     Project,
 }
 
+/// A tab of a project's page.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectTab {
+    /// Its board or list.
+    #[default]
+    Tickets,
+    /// Its name, description and latest update.
+    Overview,
+    /// Every update, and the box to write one.
+    Updates,
+}
+
 /// A tab of the list of every project.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -579,6 +592,8 @@ pub enum Pane {
     TaskProperties,
     /// A review's properties, beside its Overview.
     ReviewProperties,
+    /// A project's properties and milestones, beside its tabs.
+    ProjectProperties,
     DiffColumns,
     /// A bot's Upcoming, beside its thread.
     BotUpcoming,
@@ -615,6 +630,8 @@ pub struct SidebarState {
     pub tickets_page: TicketsPage,
     /// The project open in Tickets, by its key (such as `p3`).
     pub project: Option<String>,
+    /// The tab each project's page was left on, by its key; none for its tickets.
+    pub project_tabs: BTreeMap<String, ProjectTab>,
     /// The tab shown in the list of every project.
     pub projects_tab: ProjectsTab,
     /// What that list is searched for.
@@ -641,6 +658,7 @@ impl Default for SidebarState {
             document: None,
             tickets_page: TicketsPage::default(),
             project: None,
+            project_tabs: BTreeMap::new(),
             projects_tab: ProjectsTab::default(),
             projects_query: String::new(),
             review: None,
@@ -1072,6 +1090,7 @@ mod tests {
             document: Some("DOC-3".into()),
             project: Some("p3".into()),
             tickets_page: TicketsPage::Project,
+            project_tabs: BTreeMap::from([("p3".into(), ProjectTab::Updates)]),
             projects_tab: ProjectsTab::Archived,
             projects_query: "web".into(),
             review: Some(3),

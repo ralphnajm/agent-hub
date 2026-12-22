@@ -42,6 +42,7 @@ mod places;
 mod planner;
 mod process_tools;
 pub(crate) mod processes;
+mod project_milestones;
 mod projects_list;
 mod projects_page;
 mod quick_open;

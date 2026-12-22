@@ -12,6 +12,8 @@ type Website
 key Return
 entity project id=p1 name=Website status=backlog
 within 9 text New ticket
+# It opens on its tickets the first time.
+text Project tickets
 shot made
 # Status, lead and dates are chips with menus; a date can also be typed.
 click Backlog
@@ -30,7 +32,7 @@ type 2026-01-05
 key Return
 entity project id=p1 start=2026-01-05
 shot fields
-# A ticket made from the page is in the project; it is listed there.
+# A ticket made from the page is in the project; it is on its board.
 click New ticket
 text Ticket title
 type Pricing page
@@ -38,14 +40,37 @@ key ctrl+Return
 within 9 entity task "title=Pricing page" project=p1
 click Project Website
 text AH-1 Pricing page
-shot ticket
-# The rail returns to the page left, also after a restart.
+shot board
+# The board is the tickets view: a column's + makes one in the project, a card drags to another
+# column, and the list is one click away, kept for this project.
+click List
+sql SELECT json_extract(body, '$.value."tasks.project.p1".items[0].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list
+text AH-1 Pricing page
+shot list-layout
+click Board
+settled
+drag 523 180 809 300
+within 9 entity task "title=Pricing page" status=backlog
+settled
+drag 809 180 523 300
+within 9 entity task "title=Pricing page" status=to_do
+# Overview has the name and description, Updates the updates; the properties stay beside both.
+click Project overview
+text Edit project name
+notext AH-1 Pricing page
+text Properties
+shot overview
+click Project updates
+text Post update
+text Properties
+shot updates
+# The tab is kept per project, also over the rail and a restart.
 click Conversations
 click Tickets
 text Post update
 restart
 within 30 text Post update
-text AH-1 Pricing page
+text Properties
 # N on a project's page makes a ticket in it too, and so does the sidebar's +.
 key n
 text Ticket title
@@ -56,9 +81,61 @@ notext Ticket title
 click New ticket or project
 shot plusmenu
 key Escape
-# The ticket's own page names the project.
+# The ticket's own page opens over the board and names the project; the breadcrumb goes back to it.
+click Project tickets
 click AH-1 Pricing page
 shot ticketpage
+click Back to tickets
+text Project overview
+text AH-1 Pricing page
+# A column's + (the first, To do's) makes a ticket in the project.
+click Project Website
+settled
+click 636 122
+text Ticket title
+type Header
+key ctrl+Return
+within 9 entity task title=Header project=p1
+click Project Website
+# Milestones are made, renamed and removed in the properties column, each with how much is done;
+# removing one asks, and takes it out of its tickets.
+click Add milestone
+type Beta
+key Return
+entity project_milestone name=Beta project=p1
+text Milestone Beta 0%
+click Add milestone
+type Never made
+key Escape
+text Add milestone
+sql SELECT count(*) FROM entities WHERE kind = 'project_milestone' => 1
+click Milestone Beta 0%
+key ctrl+a
+type Launch
+key Return
+entity project_milestone name=Launch
+text Milestone Launch 0%
+# A ticket of the project goes into it on its page, and finishing it fills the milestone.
+click Project tickets
+click AH-1 Pricing page
+settled
+click 1108 336              # No milestone
+click Launch
+within 9 entity task "title=Pricing page" milestone=m1
+click 1083 112              # its status, To do
+click Done
+entity task "title=Pricing page" status=done
+click Back to tickets
+text Milestone Launch 100%
+shot milestones
+click Options for Launch
+click Remove…
+text Remove milestone?
+shot remove
+click Remove
+within 9 notext Milestone Launch 100%
+entity project_milestone name=Launch archived=true
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.milestone') IS NOT NULL => 0
 # Archiving and restoring it, each told in a toast (not in the accessibility tree; the shot shows it).
 click Project Website
 click Archive project
@@ -72,7 +149,7 @@ click Archived
 click Website
 click Restore project
 sql SELECT coalesce(json_extract(body, '$.archived'), 0) FROM entities WHERE kind = 'project' AND id = 'p1' => 0
-sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.project') = 'p1' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.project') = 'p1' => 2
 click Back to projects
 click Active
 text Website

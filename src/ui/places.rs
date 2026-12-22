@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use gpui::{App, Context, Entity, Global, Subscription};
 
 use super::board::{Board, Rail, Showing};
+use super::tickets_sidebar::TicketsPage;
 use super::tickets_view::TicketScope;
 use super::workspace::WorkspaceView;
 use ar_store::ui_state::{self, BoardState, UiState, UiStore};
@@ -83,6 +84,9 @@ impl WorkspaceView {
         }
         let list = self.projects_page.list_scroll.offset().y;
         store().scrolled(PROJECTS_LIST_VIEW.to_owned(), ui_state::Anchor { item: 0, offset: -f32::from(list) });
+        for (key, scroll) in &self.projects_page.scrolls {
+            store().scrolled(key.clone(), ui_state::Anchor { item: 0, offset: -f32::from(scroll.offset().y) });
+        }
         if self.sidebar_visible() {
             let section = self.rail();
             let offset = self.sidebar_scroll[&section].offset().y;
@@ -133,10 +137,16 @@ impl WorkspaceView {
             self.toggle_settings(&active, window, cx);
         }
         apply_board(&mut self.board, &state);
+        // A project's page shows its own view, with the ticket left open in it.
+        let project = self.open_project().filter(|_| self.tickets_page() == TicketsPage::Project);
+        let scope = project.map_or(TicketScope::All, |project| TicketScope::Project(project.id));
+        if scope != TicketScope::All {
+            self.show_tickets(scope, window, cx);
+        }
         if let Some(id) = state.task.map(TaskId)
             && self.tasks.tasks().get_including_deleted(id).is_some()
         {
-            self.show_tickets(TicketScope::All, window, cx);
+            self.show_tickets(scope, window, cx);
             self.open_task_detail(id, window, cx);
         }
         if let Some(bot) = state.bot.filter(|bot| self.bots.iter().any(|known| known.id == *bot)) {
@@ -164,6 +174,8 @@ impl WorkspaceView {
         // The keys work on the section's other pages too, which the board's focus isn't on.
         if self.rail() == Rail::Tasks && !self.tickets_shown() {
             self.root_focus.focus(window, cx);
+        } else if self.tickets_shown() && scope != TicketScope::All {
+            self.focus_board(window, cx);
         }
         cx.notify();
     }

@@ -23,6 +23,7 @@ type Roadmap
 key Return
 within 9 entity project name=Roadmap
 sql SELECT json_extract(body, '$.remote') IS NULL FROM entities WHERE kind = 'project' AND json_extract(body, '$.name') = 'Roadmap' => 1
+click Project updates
 click Post update
 type Kick-off done
 click Post

@@ -18,15 +18,16 @@ click Done
 click Tickets
 click All projects
 click Website relaunch
-within 9 text Post update
+within 9 text Project updates
 # The status is one field: Linear is sent its id for the type (the first status of it).
 click In progress
 click Paused
 entity project remote.id=proj-1 status=paused
 within 30 sql SELECT count(*) FROM outbox WHERE kind = 'project.update' AND state = 'done' => 1
 sh grep -q '"operation": "ProjectEdit".*"statusId": "ps-paused"' "$XDG/state/linear-mutations.jsonl"
-# The name too.
-click 580 88
+# The name too, on Overview.
+click Project overview
+click Edit project name
 key ctrl+a
 type Website relaunch 2
 key Return
@@ -35,6 +36,7 @@ within 30 sql SELECT count(*) FROM outbox WHERE kind = 'project.update' AND stat
 sh grep -q '"operation": "ProjectEdit".*"name": "Website relaunch 2"' "$XDG/state/linear-mutations.jsonl"
 shot edited
 # An update is posted under the connected account, and edited.
+click Project updates
 click Post update
 type Copy has landed
 click Update health: At risk

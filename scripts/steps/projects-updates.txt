@@ -6,7 +6,9 @@ click New project
 type Website
 key Return
 entity project id=p1 name=Website
-within 9 text Post update
+within 9 text Project updates
+click Project updates
+text Post update
 notext Project health: At risk
 shot none
 click Post update
@@ -55,4 +57,5 @@ within 9 notext On track update PU-2
 click Post update
 type Never sent
 key Escape
+notext Cancel
 sql SELECT count(*) FROM entities WHERE kind = 'project_update' => 2

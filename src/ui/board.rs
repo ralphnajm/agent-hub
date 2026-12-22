@@ -454,6 +454,19 @@ impl WorkspaceView {
 
     /// Shows the tickets view of `scope`.
     pub(super) fn show_tickets(&mut self, scope: TicketScope, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_tickets_scope(scope, cx);
+        if self.board.view_in_mut(scope).filter_menu.is_none() {
+            let menu = Self::task_filter_menu(scope, window, cx);
+            self.board.view_in_mut(scope).filter_menu = Some(menu);
+        }
+    }
+
+    /// Makes `scope`'s view the one shown.
+    pub(super) fn set_tickets_scope(&mut self, scope: TicketScope, cx: &mut Context<Self>) {
+        // Only All tickets has Recently deleted.
+        if scope != TicketScope::All {
+            self.board.showing = Showing::Tickets;
+        }
         if self.board.shown != scope {
             // Only a page that's shown is followed on its host.
             self.board.view_mut().page.on_screen = None;
@@ -462,10 +475,6 @@ impl WorkspaceView {
             let page = &mut self.board.view_mut().page;
             page.on_screen = page.selected.map(crate::connectors::OnScreenTask::new);
             cx.notify();
-        }
-        if self.board.view_in_mut(scope).filter_menu.is_none() {
-            let menu = Self::task_filter_menu(scope, window, cx);
-            self.board.view_in_mut(scope).filter_menu = Some(menu);
         }
     }
 
@@ -788,11 +797,18 @@ impl WorkspaceView {
         });
         let deleted = self.board.showing == Showing::Deleted;
         let active = self.board.view().active();
-        // A project has one view and no deleted list: only All tickets has tabs and more options.
+        // A project has one view and no deleted list, so its page's tabs take the views' place.
         let all = scope == TicketScope::All;
-        let items = if all { self.board.view().items() } else { Vec::new() };
-        let tabs: Vec<_> =
-            items.iter().map(|view| quick::tab("tasks", view, !deleted && view.id == active.id, &on, cx)).collect();
+        let tabs: Vec<AnyElement> = match scope {
+            TicketScope::All => self
+                .board
+                .view()
+                .items()
+                .iter()
+                .map(|view| quick::tab("tasks", view, !deleted && view.id == active.id, &on, cx))
+                .collect(),
+            TicketScope::Project(id) => self.project_tabs(id, cx),
+        };
         let layout = |id: &'static str, glyph, tip: &'static str, layout, cx: &mut Context<Self>| {
             let view = active.id.clone();
             Button::new(id)

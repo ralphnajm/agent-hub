@@ -37,6 +37,10 @@ text Website relaunch
 shot projects
 click Website relaunch
 within 9 text Linear
+# Its milestones are Linear's: listed, not changed here.
+text Project tickets
+notext Add milestone
+click Project updates
 text At risk update PU-2
 shot project
 # Nothing was written to Linear.

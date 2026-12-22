@@ -1,7 +1,7 @@
 //! Project milestones, as in Linear: a named step of a project that tickets of the project
 //! belong to ([`crate::Task::milestone`]). A milestone of a Linear project is pulled from there
-//! and managed there; one of a local project is made, renamed and removed here, through the
-//! tools only for now.
+//! and managed there; one of a local project is made, renamed and removed here, from the project's
+//! page or through the tools.
 
 use std::fmt;
 use std::str::FromStr;

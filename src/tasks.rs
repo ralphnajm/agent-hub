@@ -12,6 +12,7 @@ use ar_data::{Error, Hub, Reader};
 use ar_tasks::data::{self as stored, TaskAction};
 use ar_tasks::history::Entry;
 use ar_tasks::hosted_keys::HostedKeys;
+use ar_tasks::milestones::{self, MilestoneAction};
 use ar_tasks::model::ReviewAnswer;
 use ar_tasks::people::{self, Person};
 use ar_tasks::project_updates::{self, Health, ProjectUpdate, ProjectUpdateAction, ProjectUpdateId};
@@ -49,7 +50,7 @@ pub fn snapshot(read: &Reader<'_>) -> Result<Snapshot, Error> {
 /// Every milestone not removed, grouped by project, each project's in its order.
 fn milestones(read: &Reader<'_>) -> Result<Vec<ProjectMilestone>, Error> {
     let mut found = read.filter::<ProjectMilestone>("json_extract(body, '$.archived') IS NOT 1", &[])?;
-    ar_tasks::milestones::sort(&mut found);
+    milestones::sort(&mut found);
     found.sort_by_key(|milestone| milestone.project);
     Ok(found)
 }
@@ -260,6 +261,16 @@ impl TaskBook {
     /// Milestone `id`, if it's not removed.
     pub fn milestone(&self, id: ar_tasks::MilestoneId) -> Option<&ProjectMilestone> {
         self.snapshot.milestones.iter().find(|milestone| milestone.id == id)
+    }
+
+    /// Makes, renames or removes a milestone of a local project for the operator: committed
+    /// before it returns, the view refreshed. A removed one leaves its tickets.
+    pub fn apply_milestone(&mut self, op: milestones::Op) -> Result<(), TaskError> {
+        let action = MilestoneAction::new(Role::Operator, op);
+        self.hub.apply(&stored::actor(&Role::Operator), &action)?;
+        self.snapshot = self.hub.read(snapshot)?;
+        self.reindex();
+        Ok(())
     }
 
     /// The updates on project `id`, newest first.

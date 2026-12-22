@@ -1,5 +1,5 @@
-//! A project's page in the Tickets section, with its fields (name, status, lead, dates,
-//! description) edited in place and its tickets listed; and making a project.
+//! A project's page in the Tickets section: its Tickets (the project's tickets view), Overview and
+//! Updates tabs, with its properties and milestones beside each; and making a project.
 //!
 //! Projects are read from the task snapshot (the local store) and changed only through
 //! [`ProjectAction`](ar_tasks::ProjectAction)s; a refusal is a toast. What's open is in the
@@ -11,7 +11,7 @@ use gpui::{
     div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::notification::Notification;
 use gpui_component::text::TextView;
@@ -19,18 +19,22 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use jiff::civil::Date;
 
-use super::board::{Rail, status_icon};
+use super::board::Rail;
 use super::host_mark::{host_chip, host_mark};
+use super::resize_handle::{Side, Split, pane_toggle, pane_visible, workspace_width};
+use super::task_detail::property_heading;
 use super::task_picker::mark_slot;
-use super::tickets_sidebar::TicketsPage;
+use super::tickets_sidebar::{ProjectTab, TicketsPage};
+use super::tickets_view::TicketScope;
 use super::workspace::WorkspaceView;
 use crate::ui::assets::host_icon;
 use crate::ui::avatar::party_menu_item;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_store::ui_state::{Anchor, Pane};
 use ar_tasks::project_updates::{self, Health, ProjectUpdate, ProjectUpdateId};
 use ar_tasks::projects::{NewProject, Op, Project, ProjectEdit, ProjectId, ProjectStatus};
-use ar_tasks::{Host, NewHost, Party, Status, TaskId};
+use ar_tasks::{Host, NewHost, Party, Status};
 
 /// A date of a project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +71,9 @@ struct Composer {
     _events: Subscription,
 }
 
+/// The text column of Overview and Updates.
+const COLUMN_WIDTH: f32 = 720.;
+
 /// The live state of the list of projects and of a project's page: what's being typed, and where
 /// they're scrolled to.
 pub struct ProjectsPage {
@@ -86,7 +93,10 @@ pub struct ProjectsPage {
     description: Option<Description>,
     /// The update being written or edited on the open project.
     composer: Option<Composer>,
-    scroll: ScrollHandle,
+    /// The milestone being added or renamed.
+    pub(super) milestone: Option<super::project_milestones::MilestoneName>,
+    /// Where each project's Overview and Updates are scrolled to, by the key it's saved under.
+    pub(super) scrolls: std::collections::BTreeMap<String, ScrollHandle>,
 }
 
 impl ProjectsPage {
@@ -100,7 +110,8 @@ impl ProjectsPage {
             date: None,
             description: None,
             composer: None,
-            scroll: ScrollHandle::new(),
+            milestone: None,
+            scrolls: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -212,15 +223,82 @@ impl WorkspaceView {
         self.close_review(window, cx);
         self.sidebar.tickets_page = TicketsPage::Project;
         self.sidebar.project = Some(id.key());
-        self.projects_page.name = None;
-        self.projects_page.date = None;
         self.projects_page.composer = None;
         self.show_rail(Rail::Tasks, cx);
-        self.root_focus.focus(window, cx);
+        self.show_tickets(TicketScope::Project(id), window, cx);
+        // The project itself, with no ticket open over it.
+        self.clear_task_page();
+        self.enter_project_tab(window, cx);
     }
 
-    fn open_ticket(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_task(id, window, cx);
+    /// The tab the open project's page shows: the one it was left on, its tickets the first time.
+    pub(super) fn project_tab(&self) -> ProjectTab {
+        self.sidebar.project.as_ref().and_then(|key| self.sidebar.project_tabs.get(key)).copied().unwrap_or_default()
+    }
+
+    fn set_project_tab(&mut self, tab: ProjectTab, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.sidebar.project.clone() else { return };
+        if tab == ProjectTab::default() {
+            self.sidebar.project_tabs.remove(&key);
+        } else {
+            self.sidebar.project_tabs.insert(key, tab);
+        }
+        self.enter_project_tab(window, cx);
+    }
+
+    /// Drops what was being typed in place, and gives the keys to what the tab shows.
+    fn enter_project_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.projects_page.name = None;
+        self.projects_page.date = None;
+        self.projects_page.milestone = None;
+        if self.project_tab() == ProjectTab::Tickets {
+            self.focus_board(window, cx);
+        } else {
+            self.root_focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The project page's tabs, in the row above what they show.
+    pub(super) fn project_tabs(&self, id: ProjectId, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = cx.theme().clone();
+        let shown = self.project_tab();
+        let (tickets, _) = self.project_counts(id);
+        [
+            (ProjectTab::Tickets, "project-tab-tickets", "Tickets", "Project tickets", Some(tickets)),
+            (ProjectTab::Overview, "project-tab-overview", "Overview", "Project overview", None),
+            (ProjectTab::Updates, "project-tab-updates", "Updates", "Project updates", None),
+        ]
+        .into_iter()
+        .map(|(tab, element, label, name, count)| {
+            let selected = tab == shown;
+            h_flex()
+                .id(element)
+                .role(gpui::Role::Button)
+                .aria_label(name)
+                .flex_none()
+                .px_3()
+                .h_7()
+                .gap_1p5()
+                .rounded_full()
+                .border_1()
+                .border_color(if selected { theme.secondary } else { theme.border })
+                .tab_index(0)
+                .cursor_pointer()
+                .text(Text::Sm, cx)
+                .when(selected, |tab| tab.bg(theme.secondary).text_color(theme.secondary_foreground))
+                .when(!selected, |tab| tab.text_color(theme.muted_foreground).hover(|style| style.bg(theme.secondary)))
+                .on_click(cx.listener(move |this, _, window, cx| this.set_project_tab(tab, window, cx)))
+                .child(label)
+                .children(count.map(|count| {
+                    div()
+                        .text(Text::Xs, cx)
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(count.to_string()))
+                }))
+                .into_any_element()
+        })
+        .collect()
     }
 
     // ---- making a project ----
@@ -529,12 +607,10 @@ impl WorkspaceView {
             .rounded_lg()
             .border_1()
             .border_color(theme.border)
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    this.projects_page.composer = None;
-                    cx.notify();
-                }
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                cx.stop_propagation();
+                this.projects_page.composer = None;
+                cx.notify();
             }))
             .child(Textarea::new(&composer.input).appearance(false))
             .child(
@@ -785,13 +861,14 @@ impl WorkspaceView {
 
     // ---- the top bar and the page ----
 
-    /// The top bar: the screen's name, then the open project's, with Archive or Restore.
+    /// The top bar: the screen's name, then the open project's, with what's done to the project.
     pub(super) fn render_projects_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let open = self.open_project().map(|project| (project.name.clone(), project.archived));
+        let open = self.open_project().map(|project| (project.id, project.name.clone(), project.archived));
         // A hosted project is already there; a local one can move when Linear has a team on.
         let movable = self.open_project().filter(|project| project.remote.is_none() && !project.archived).map(|p| p.id);
         let movable = movable.filter(|_| !self.linear_teams(cx).is_empty());
+        let searching = self.project_tab() == ProjectTab::Tickets;
         h_flex()
             .flex_1()
             .min_w_0()
@@ -811,14 +888,33 @@ impl WorkspaceView {
                     .accessibility_label("Back to projects")
                     .on_click(cx.listener(|this, _, window, cx| this.show_all_projects(window, cx))),
             )
-            .when_some(open.clone(), |bar, (name, _)| {
+            .when_some(open.clone(), |bar, (_, name, _)| {
                 bar.child(icon(IconName::ChevronRight, IconSize::Sm).text_color(theme.muted_foreground))
                     .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
             })
             .child(div().flex_1())
-            .when_some(movable, |bar, id| bar.child(self.move_project_button(id, cx)))
-            .when_some(open, |bar, (_, archived)| {
+            .when(searching, |bar| {
                 bar.child(
+                    div().w(px(240.)).min_w_0().child(
+                        Input::new(&self.sidebar_search[&Rail::Tasks])
+                            .small()
+                            .cleanable(true)
+                            .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
+                    ),
+                )
+            })
+            .when_some(open, |bar, (id, _, archived)| {
+                bar.child(
+                    Button::new("project-new-ticket")
+                        .icon(icon(IconName::Plus, IconSize::Sm))
+                        .label("New ticket")
+                        .ghost()
+                        .small()
+                        .tooltip("New ticket (N)")
+                        .on_click(cx.listener(move |this, _, window, cx| this.new_ticket_in(id, window, cx))),
+                )
+                .children(movable.map(|id| self.move_project_button(id, cx)))
+                .child(
                     Button::new("project-archive")
                         .icon(icon(if archived { IconName::ArchiveRestore } else { IconName::Archive }, IconSize::Sm))
                         .ghost()
@@ -827,30 +923,125 @@ impl WorkspaceView {
                         .tooltip(if archived { "Restore project" } else { "Archive project" })
                         .on_click(cx.listener(move |this, _, _, cx| this.archive_project(!archived, cx))),
                 )
+                .child(pane_toggle(Pane::ProjectProperties, Side::Right, "project properties"))
             })
             .into_any_element()
     }
 
-    /// The open project's page.
+    /// The open project's page: the tab shown, with the properties beside it. A ticket open on
+    /// its Tickets tab, or the new ticket form expanded, takes the whole page.
     pub(super) fn render_projects_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.sync_description(window, cx);
         let open = self.open_project().filter(|_| self.tickets_page() == TicketsPage::Project).cloned();
-        let Some(project) = open else { return self.render_projects_list(cx) };
+        let Some(project) = open else {
+            return self.render_new_task_page(cx).unwrap_or_else(|| self.render_projects_list(cx));
+        };
+        let tab = self.project_tab();
+        if tab == ProjectTab::Tickets && self.task_page_open().is_some() {
+            return self.render_tasks_main(window, cx);
+        }
+        if let Some(page) = self.render_new_task_page(cx) {
+            return page;
+        }
+        let theme = cx.theme().clone();
+        let main = match tab {
+            ProjectTab::Tickets => self.render_tasks_main(window, cx),
+            ProjectTab::Overview => self.render_overview(&project, cx),
+            ProjectTab::Updates => {
+                let updates = self.render_updates(project.id, cx);
+                self.render_column_tab(project.id, tab, updates, cx)
+            }
+        };
+        let split = Split::panel(Pane::ProjectProperties, px(280.), workspace_width(window, cx), window, cx);
+        h_flex()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .items_start()
+            .child(h_flex().flex_1().min_w_0().h_full().child(main))
+            .when(pane_visible(Pane::ProjectProperties), |row| {
+                row.child(
+                    div()
+                        .id("project-properties")
+                        .w(split.width)
+                        .flex_none()
+                        .h_full()
+                        .overflow_y_scroll()
+                        .bg(theme.background)
+                        .border_l_1()
+                        .border_color(theme.border)
+                        .child(self.render_project_properties(&project, cx)),
+                )
+                .child(split.handle(window, cx, None))
+            })
+            .into_any_element()
+    }
+
+    /// Overview or Updates: the tabs, then `content` in one column, scrolled where it was left.
+    fn render_column_tab(
+        &mut self,
+        id: ProjectId,
+        tab: ProjectTab,
+        content: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tabs = self.project_tabs(id, cx);
+        let name = if tab == ProjectTab::Updates { "updates" } else { "overview" };
+        let key = format!("project-page:{name}:{}", id.key());
+        let scroll = self
+            .projects_page
+            .scrolls
+            .entry(key.clone())
+            .or_insert_with(|| {
+                let scroll = ScrollHandle::new();
+                let saved: Option<Anchor> = super::places::store().read(|state| state.scroll.get(&key).copied());
+                if let Some(anchor) = saved {
+                    scroll.set_offset(gpui::point(px(0.), px(-anchor.offset)));
+                }
+                scroll
+            })
+            .clone();
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(theme.background)
+            .child(h_flex().flex_none().h_11().px_4().gap_1p5().border_b_1().border_color(theme.border).children(tabs))
+            .child(
+                div().id(SharedString::from(key)).flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).child(
+                    v_flex()
+                        .w_full()
+                        .max_w(px(COLUMN_WIDTH))
+                        .mx_auto()
+                        .px_6()
+                        .py_8()
+                        .gap_6()
+                        .text(Text::Sm, cx)
+                        .child(content),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// The name and description, edited in place, and the latest update.
+    fn render_overview(&mut self, project: &Project, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = project.id;
         let title = match &self.projects_page.name {
             Some((input, _)) => div()
-                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                        this.projects_page.name = None;
-                        cx.notify();
-                    }
+                .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                    cx.stop_propagation();
+                    this.projects_page.name = None;
+                    cx.notify();
                 }))
                 .child(Input::new(input).large())
                 .into_any_element(),
             None => div()
                 .id("project-title")
+                .role(gpui::Role::Button)
+                .aria_label("Edit project name")
                 .h_9()
                 .truncate()
                 .text(Text::Xl, cx)
@@ -860,88 +1051,62 @@ impl WorkspaceView {
                 .child(SharedString::from(project.name.clone()))
                 .into_any_element(),
         };
-        let chips = h_flex()
-            .flex_wrap()
-            .gap_2()
-            .children(project.remote.as_ref().map(|remote| {
-                host_chip(SharedString::from(format!("project-host-{}", id.key())).into(), remote, remote.host.label())
-            }))
-            .child(Self::status_chip(&project, cx))
-            .children(self.tasks.project_health(id).map(|health| Self::health_chip(health, cx)))
-            .child(self.lead_chip(&project, cx))
-            .child(self.date_chip(DateField::Start, project.start, cx))
-            .child(self.date_chip(DateField::Target, project.target, cx));
         let description =
             self.projects_page.description.as_ref().map(|held| {
                 div().id("project-description").w_full().child(Textarea::new(&held.input).appearance(false))
             });
-        let mut tickets: Vec<_> = self.tasks.tasks().all().filter(|task| task.project == Some(id)).collect();
-        tickets.sort_by_key(|task| (!task.is_open(), std::cmp::Reverse(task.updated), task.id));
-        let count = tickets.len();
-        let rows: Vec<AnyElement> = tickets
-            .into_iter()
-            .map(|task| {
-                let (glyph, color) = status_icon(task.status, cx);
-                let task_id = task.id;
-                h_flex()
-                    .id(SharedString::from(format!("project-ticket-{}", task_id.0)))
-                    .role(gpui::Role::ListItem)
-                    .aria_label(SharedString::from(format!("{} {}", task.key(), task.title)))
-                    .min_h_8()
-                    .px_2()
-                    .gap_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.secondary))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_ticket(task_id, window, cx)))
-                    .child(icon(glyph, IconSize::Sm).text_color(color))
-                    .child(div().flex_none().text_color(theme.muted_foreground).child(SharedString::from(task.key())))
-                    .child(div().flex_1().min_w_0().truncate().child(SharedString::from(task.title.clone())))
-                    .into_any_element()
-            })
-            .collect();
-        let heading = SharedString::from(format!("Tickets · {count}"));
-        let ticket_section = v_flex()
-            .gap_1()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(heading))
-                    .child(
-                        Button::new("project-new-ticket")
-                            .icon(icon(IconName::Plus, IconSize::Sm))
-                            .label("New ticket")
-                            .ghost()
-                            .small()
-                            .on_click(cx.listener(move |this, _, window, cx| this.new_ticket_in(id, window, cx))),
-                    ),
-            )
-            .children(rows)
-            .when(count == 0, |section| {
-                section.child(div().px_2().text_color(theme.muted_foreground).child("No tickets"))
-            });
-        div()
-            .id("project-page")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.projects_page.scroll)
+        let latest = self.tasks.project_updates(id).next().map(|update| match &self.projects_page.composer {
+            Some(composer) if composer.editing == Some(update.id) => Self::render_composer(composer, cx),
+            _ => self.render_update(update, cx),
+        });
+        let none = latest.is_none();
+        let content = v_flex()
+            .gap_6()
+            .child(title)
+            .children(description)
             .child(
                 v_flex()
-                    .w_full()
-                    .max_w(px(720.))
-                    .mx_auto()
-                    .px_6()
-                    .py_8()
-                    .gap_6()
-                    .text(Text::Sm, cx)
-                    .child(title)
-                    .child(chips)
-                    .children(description)
-                    .child(self.render_updates(id, cx))
-                    .child(ticket_section),
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .child("Latest update"),
+                    )
+                    .children(latest)
+                    .when(none, |section| section.child(div().text_color(theme.muted_foreground).child("No updates"))),
             )
+            .into_any_element();
+        self.render_column_tab(id, ProjectTab::Overview, content, cx)
+    }
+
+    /// The column beside every tab: the project's properties, then its milestones.
+    fn render_project_properties(&self, project: &Project, cx: &mut Context<Self>) -> AnyElement {
+        let id = project.id;
+        let row = || h_flex().flex_none().min_h_8().items_center();
+        let host = project.remote.as_ref().map(|remote| {
+            row().px_2().child(host_chip(
+                SharedString::from(format!("project-host-{}", id.key())).into(),
+                remote,
+                remote.host.label(),
+            ))
+        });
+        v_flex()
+            .px_3()
+            .py_6()
+            .gap_6()
+            .text(Text::Sm, cx)
+            .child(
+                v_flex()
+                    .child(property_heading("Properties", cx))
+                    .children(host)
+                    .child(row().child(Self::status_chip(project, cx)))
+                    .child(row().child(Self::health_chip(self.tasks.project_health(id), cx)))
+                    .child(row().child(self.lead_chip(project, cx)))
+                    .child(row().child(self.date_chip(DateField::Start, project.start, cx)))
+                    .child(row().child(self.date_chip(DateField::Target, project.target, cx))),
+            )
+            .child(self.render_milestones(project, cx))
             .into_any_element()
     }
 
@@ -964,18 +1129,25 @@ impl WorkspaceView {
     }
 
     /// The project's health, as its latest update gave it: a mark and a label, nothing to open.
-    fn health_chip(health: Health, cx: &mut Context<Self>) -> AnyElement {
-        let (glyph, color) = health_icon(health, cx);
+    /// Its row is there before there's one, so posting the first update moves nothing.
+    fn health_chip(health: Option<Health>, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let (glyph, color) = health.map_or((IconName::CircleDashed, muted), |health| health_icon(health, cx));
         h_flex()
             .id("project-health")
-            .role(gpui::Role::Image)
-            .aria_label(SharedString::from(format!("Project health: {}", health.label())))
             .h_6()
             .items_center()
             .px_2()
             .gap_1p5()
+            .when_some(health, |chip, health| {
+                chip.role(gpui::Role::Image)
+                    .aria_label(SharedString::from(format!("Project health: {}", health.label())))
+            })
             .child(icon(glyph, IconSize::Sm).text_color(color))
-            .child(health.label())
+            .child(match health {
+                Some(health) => div().child(health.label()),
+                None => div().text_color(muted).child("No health"),
+            })
             .into_any_element()
     }
 
@@ -1053,17 +1225,15 @@ impl WorkspaceView {
     fn date_chip(&self, field: DateField, date: Option<Date>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         // The slot keeps its width while the date is typed, so nothing around it moves.
-        let slot = || div().w(px(160.)).flex_none();
+        let slot = || h_flex().w(px(160.)).flex_none();
         if let Some((typing, input, _)) = &self.projects_page.date
             && *typing == field
         {
             return slot()
-                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                        this.projects_page.date = None;
-                        cx.notify();
-                    }
+                .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                    cx.stop_propagation();
+                    this.projects_page.date = None;
+                    cx.notify();
                 }))
                 .child(Input::new(input).small())
                 .into_any_element();

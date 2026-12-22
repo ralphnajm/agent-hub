@@ -10,9 +10,11 @@ notes of its GitHub release.
 ### Added
 
 - Bots have avatars: a colored tile drawn from each bot's id, shown everywhere the bot appears. On a bot's settings page, click it (or drop an image on it) to shuffle it, choose a picture or go back to the default, and a bot can change its own.
+- A local project's milestones can be added, renamed and removed on its page, and every project's page shows its milestones with how much of each is done.
 
 ### Changed
 
+- A project's page has tabs. Tickets is the board or list you have for all tickets, limited to the project, with drag and drop, filters and layout; Overview has the name, description and latest update; Updates has the box to write one and all of them. The project's properties sit beside every tab, and it opens on the tab you last used there, on Tickets the first time. The plain list of tickets is gone.
 - Tickets and projects are one section, Tickets, in place of the Tasks and Projects rail entries. Its sidebar lists All tickets, the projects in progress and All projects, which lists every project with tabs for active, planned, all and archived ones and a search. Its + makes a ticket or a project, and N on a project's page makes a ticket in that project without leaving the page.
 - A bot's Processes list shows a scheduled script only while it runs, instead of a row for every past run. Click the automation in Upcoming to see its recent runs and their output.
 - A bot's updates read as a snapshot of where its work stands, a line for each piece of work with its state, instead of a follow-up to its last message.

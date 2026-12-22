@@ -1871,7 +1871,7 @@ impl Render for WorkspaceView {
         let repos = section == Rail::Repos;
         let documents = section == Rail::Documents;
         let reviews = section == Rail::Reviews;
-        let projects = section == Rail::Tasks && !tasks;
+        let projects = section == Rail::Tasks && self.tickets_page() != TicketsPage::All;
         if projects {
             self.prepare_projects(window, cx);
         }
@@ -1886,17 +1886,18 @@ impl Render for WorkspaceView {
                 review.as_ref().map(|review| review.update(cx, |review, cx| review.render_header(cx)))
             }
             _ if section == Rail::Settings => Some(SettingsPage::render_header(cx)),
-            _ if tasks => Some(
+            _ if section == Rail::Tasks => Some(
                 self.task_page_open()
+                    .filter(|_| tasks)
                     .filter(|_| !self.board.new_task.as_ref().is_some_and(|form| form.open && form.expanded))
                     .and_then(|id| self.render_task_page_header(id, cx))
-                    .unwrap_or_else(|| self.render_tasks_header(cx)),
+                    .unwrap_or_else(|| match self.tickets_page() {
+                        TicketsPage::All => self.render_tasks_header(cx),
+                        TicketsPage::Project => self.render_projects_header(cx),
+                        TicketsPage::Projects => self.render_projects_list_header(cx),
+                    }),
             ),
             _ if reviews => Some(self.render_reviews_header(cx)),
-            _ if projects => Some(match self.tickets_page() {
-                TicketsPage::Project => self.render_projects_header(cx),
-                _ => self.render_projects_list_header(cx),
-            }),
             _ if repos => Some(self.render_repos_header(cx)),
             _ if documents => Some(self.render_documents_header(cx)),
             _ if history => Some(Self::render_history_header(cx)),
@@ -1916,10 +1917,9 @@ impl Render for WorkspaceView {
             _ if section == Rail::Settings => {
                 div().flex_1().min_w_0().h_full().children(app_settings).into_any_element()
             }
-            _ if tasks => self.render_tasks_main(window, cx),
+            _ if section == Rail::Tasks && !projects => self.render_tasks_main(window, cx),
             _ if reviews => self.render_reviews_main(cx),
-            // The new ticket form, expanded, takes the page's place, as it does the board's.
-            _ if projects => self.render_new_task_page(cx).unwrap_or_else(|| self.render_projects_main(window, cx)),
+            _ if projects => self.render_projects_main(window, cx),
             _ if repos => self.render_repos_main(window, cx),
             _ if documents => self.documents.update(cx, super::documents::Documents::render_main),
             _ if history => self.render_history(cx),

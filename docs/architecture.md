@@ -1719,9 +1719,13 @@ changed, so no migration. Nothing is queued for a host yet.
 
 Tickets and projects share the rail's Tickets section. Its sidebar
 ([`src/ui/tickets_sidebar.rs`](../src/ui/tickets_sidebar.rs)) is one list: All tickets, the projects in progress and
-All projects, which lists every project by tab and name. A project's page edits its fields in place and lists its
-tickets; the board's filters have a Project field. Which page shows, the project open and the list's tab and search
-are in the saved sidebar state (`ui_state::TicketsPage`). The tools `project_list`,
+All projects, which lists every project by tab and name. A project's page
+([`src/ui/projects_page.rs`](../src/ui/projects_page.rs)) has tabs: Tickets, the project's tickets view
+(`tickets_view.rs`, the same board and list as All tickets, limited to the project, with its own filters, layout and
+scroll); Overview, its name, description and latest update; and Updates. Its properties and milestones are a column
+beside every tab. The board's filters have a Project field. Which page shows, the project open, the tab each project
+was left on (`ui_state::ProjectTab`) and the list's tab and search are in the saved sidebar state
+(`ui_state::TicketsPage`). The tools `project_list`,
 `project_get`, `project_create` and `project_update` take a project by its name or id, as do the
 `project` parameters of `task_create`, `task_update` (`null` takes a ticket out of its project) and
 `task_list`.

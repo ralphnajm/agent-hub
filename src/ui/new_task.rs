@@ -15,11 +15,13 @@ use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::attachments;
+use super::board::Rail;
 use super::board::status_icon;
 use super::places;
 use super::sidebar::path_name;
 use super::task_files::{self, Editor};
 use super::task_picker::{Field, Props, Target, priority_label, priority_mark};
+use super::tickets_sidebar::TicketsPage;
 use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -66,6 +68,11 @@ impl WorkspaceView {
             let draft = places::store().read(|state| state.board_drafts.new_task.clone());
             self.board.new_task = Some(self.new_task_form(draft.as_ref(), window, cx));
         }
+        // On a project's page the ticket is for that project.
+        let project = self
+            .open_project()
+            .filter(|_| self.rail() == Rail::Tasks && self.tickets_page() == TicketsPage::Project)
+            .map(|project| project.id);
         let repo = self.default_repo();
         let assignee = self.board_only("assignee").filter(|who| who == "me").map(|_| Assignee::operator());
         if let Some(form) = &mut self.board.new_task {
@@ -78,6 +85,9 @@ impl WorkspaceView {
             }
             if let Some(status) = status {
                 form.props.status = status;
+            }
+            if project.is_some() {
+                form.props.in_project = project;
             }
             form.open = true;
         }

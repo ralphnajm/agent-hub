@@ -10,12 +10,13 @@ use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::board::{Rail, Showing};
+use super::tickets_view::TicketScope;
 use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_tasks::projects::{Project, ProjectId, ProjectStatus};
 
-pub use ar_store::ui_state::TicketsPage;
+pub use ar_store::ui_state::{ProjectTab, TicketsPage};
 
 impl WorkspaceView {
     /// The page the Tickets section shows: a project that's gone leaves the list of them.
@@ -26,14 +27,21 @@ impl WorkspaceView {
         }
     }
 
-    /// Whether the tickets view of all tickets is on screen (or under a review).
+    /// Whether a tickets view is on screen (or under a review): all tickets, or a project's on
+    /// its Tickets tab.
     pub(super) fn tickets_shown(&self) -> bool {
-        self.rail() == Rail::Tasks && self.tickets_page() == TicketsPage::All
+        self.rail() == Rail::Tasks
+            && match self.tickets_page() {
+                TicketsPage::All => true,
+                TicketsPage::Project => self.project_tab() == ProjectTab::Tickets,
+                TicketsPage::Projects => false,
+            }
     }
 
     /// Shows the Tickets section on all tickets.
     pub(super) fn show_ticket_board(&mut self, cx: &mut Context<Self>) {
         self.sidebar.tickets_page = TicketsPage::All;
+        self.set_tickets_scope(TicketScope::All, cx);
         self.show_rail(Rail::Tasks, cx);
     }
 
@@ -49,6 +57,7 @@ impl WorkspaceView {
     pub(super) fn show_all_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_review(window, cx);
         self.sidebar.tickets_page = TicketsPage::Projects;
+        self.set_tickets_scope(TicketScope::All, cx);
         self.show_rail(Rail::Tasks, cx);
         // The keys (N) work at once: what had the focus may be gone.
         self.root_focus.focus(window, cx);

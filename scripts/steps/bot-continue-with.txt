@@ -3,7 +3,7 @@
 # with Claude: same thread, in the worktree Codex worked in, and the task's
 # agent follows, with an entry in its history. A thread the work isn't for is
 # refused. Codex is scripts/fake-codex.py, whose turn fails at the limit for a
-# message with `limit`.
+# message with `workspace credits`, and reports its full 5-hour window only when read.
 # setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 # An operator's chat in the repo, which the task isn't for.
@@ -18,12 +18,13 @@ type hello watcher
 key Return
 item OK: hello watcher
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Keep the notes\", \"purpose\": \"Reach the limit.\", \"repo\": \"$REPO\", \"assignee\": \"codex\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Keep the notes\", \"purpose\": \"Workspace credits.\", \"repo\": \"$REPO\", \"assignee\": \"codex\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 entity task "title=Keep the notes" agent.kind=codex
 within 20 entity thread "title=Task AH-1: Keep the notes" agent=codex state=paused
 # The bot hears of the pause, and how to go on sooner: with Claude Code, which has room.
-within 28 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%AH-1 (Keep the notes) is paused: Codex''s usage limit is reached. Codex hit its %limit%Claude Code has room%thread_continue_with%agent "claude".' => 1
+within 28 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%AH-1 (Keep the notes) is paused: Codex''s usage limit is reached. Codex hit its 5-hour limit (resets %)%Claude Code has room%thread_continue_with%agent "claude".' => 1
+sh python3 scripts/mcp-call.py "hello watcher" usage_status '{}' 'Codex hit its 5-hour limit (resets '
 # Not a thread the work isn't for.
 sh python3 scripts/mcp-call.py "plain chat" thread_continue_with '{"thread": "@Task AH-1: Keep the notes", "agent": "claude"}' 2>&1 | grep -q "doesn't work for you"
 entity thread "title=Task AH-1: Keep the notes" agent=codex state=paused

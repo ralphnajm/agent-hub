@@ -248,7 +248,9 @@ pub fn test_usage(cx: &mut App) {
         windows: vec![window("primary", "5-hour", 100., 47 * 60), window("secondary", "Weekly", 26., 5 * 86_400)],
         complete: true,
         limited: Some(true),
-        reason: Some("Your workspace is out of credits.".into()),
+        reason: Some(ar_agents::usage::limit_text(AgentKind::Codex, "5-hour", Some(now + 47 * 60), |at| {
+            clock_time(at, now)
+        })),
         ..UsageUpdate::default()
     };
     book.update(cx, |book, cx| {
@@ -258,23 +260,7 @@ pub fn test_usage(cx: &mut App) {
     });
 }
 
-/// When `at` (Unix seconds) is, in the user's time zone, as briefly as
-/// `now` allows: `16:40` today, `Thu 16:40` this week, `Dec 3 16:40` after.
-pub fn clock_time(at: i64, now: i64) -> String {
-    let zone = jiff::tz::TimeZone::system();
-    let (Ok(stamp), Ok(today)) = (jiff::Timestamp::from_second(at), jiff::Timestamp::from_second(now)) else {
-        return String::new();
-    };
-    let (stamp, today) = (stamp.to_zoned_datetime(zone.clone()), today.to_zoned_datetime(zone));
-    let format = if stamp.date() == today.date() {
-        "%H:%M"
-    } else if (at - now).abs() < 6 * 86_400 {
-        "%a %H:%M"
-    } else {
-        "%b %-d %H:%M"
-    };
-    stamp.strftime(format).to_string()
-}
+pub use ar_agents::usage::clock_time;
 
 /// A span of `seconds` in words: `2h 10m`, `3d 4h`, `5m`, `<1m`.
 pub fn span(seconds: i64) -> String {

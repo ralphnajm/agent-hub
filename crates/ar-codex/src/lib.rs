@@ -131,7 +131,10 @@ impl Adapter for CodexAdapter {
 
     fn hint(&self, error: &str) -> Option<String> {
         let error = error.to_lowercase();
-        let hint = if error.contains("usage limit") || error.contains("rate limit") || error.contains("out of credits")
+        let hint = if error.contains("usage limit")
+            || error.contains("rate limit")
+            || error.contains("out of credits")
+            || error.starts_with("codex hit its ")
         {
             "You've reached Codex's usage limit. The thread goes on by itself when it resets, or continue it with another agent."
         } else if error.contains("not logged in") || error.contains("unauthorized") || error.contains("sign in") {
@@ -216,6 +219,8 @@ pub struct Codex {
     /// interrupted as soon as it does.
     interrupt_pending: bool,
     reported_tokens: Option<u64>,
+    /// A workspace credit refusal waiting for its plan windows.
+    limit_error: Option<wire::TurnError>,
     /// Messages sent before the thread was open, to start turns with once it is.
     waiting: Vec<Vec<Value>>,
     /// The app's messages sent into the running turn, by the id of the request that sent each.
@@ -248,6 +253,7 @@ enum Asked {
     /// A message sent into the running turn (`turn/steer`).
     Steer,
     Skills,
+    RateLimits,
     Other,
 }
 
@@ -367,6 +373,13 @@ impl Codex {
             }
             return;
         }
+        if asked == Asked::RateLimits {
+            let read = line.result.and_then(|result| serde_json::from_value(result).ok());
+            if let Some(error) = self.limit_error.take() {
+                Self::finish_limited(usage::from_turn_error(&error, read.as_ref()), decoded);
+            }
+            return;
+        }
         if let Some(error) = line.error {
             match asked {
                 Asked::Thread | Asked::Turn | Asked::Initialize => {
@@ -374,7 +387,7 @@ impl Codex {
                     self.interrupt_pending = false;
                     decoded.events.push(Event::TurnFinished { error: Some(error.message) });
                 }
-                Asked::Models | Asked::Skills | Asked::Steer | Asked::Other => {
+                Asked::Models | Asked::Skills | Asked::Steer | Asked::RateLimits | Asked::Other => {
                     tracing::debug!("Codex refused a request: {}", error.message);
                 }
             }
@@ -449,7 +462,7 @@ impl Codex {
                     self.turn_started(started.turn.id, decoded);
                 }
             }
-            Asked::Steer | Asked::Other => {}
+            Asked::Steer | Asked::RateLimits | Asked::Other => {}
         }
     }
 
@@ -491,6 +504,12 @@ impl Codex {
         Capabilities { commands, subagents: Vec::new() }
     }
 
+    fn finish_limited(update: ar_agents::usage::UsageUpdate, decoded: &mut Decoded) {
+        let error = Some(update.reason.clone().unwrap_or_else(|| "The usage limit was reached.".into()));
+        decoded.events.push(Event::Usage(update));
+        decoded.events.push(Event::TurnFinished { error });
+    }
+
     /// The events of a notification.
     fn notified(&mut self, method: &str, params: Value, decoded: &mut Decoded) {
         let events = &mut decoded.events;
@@ -505,9 +524,17 @@ impl Codex {
                 let completed: wire::TurnEvent = serde_json::from_value(params).unwrap_or_default();
                 self.turn = None;
                 self.interrupt_pending = false;
-                // A turn the plan's limit refused: the app pauses the thread until it resets.
-                if let Some(limit) = completed.turn.error.as_ref().and_then(usage::from_turn_error) {
-                    events.push(Event::Usage(limit));
+                if let Some(error) = completed.turn.error.as_ref()
+                    && (error.is_usage_limit() || error.workspace_credits_depleted())
+                {
+                    let update = usage::from_turn_error(error, None);
+                    if error.workspace_credits_depleted() && update.windows.is_empty() {
+                        self.limit_error = completed.turn.error;
+                        decoded.replies.push(self.request(Asked::RateLimits, "account/rateLimits/read", &json!({})));
+                    } else {
+                        Self::finish_limited(update, decoded);
+                    }
+                    return;
                 }
                 let error = match completed.turn.status.as_str() {
                     "failed" => {

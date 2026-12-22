@@ -1,0 +1,28 @@
+# A workspace credit refusal has no windows in the failed turn. The account
+# read supplies its 5-hour reset for the chat and usage popover, and the turn
+# carries on after that reset.
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+key Escape
+text Message Claude Code
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
+mark
+click 1085 484
+changed 830 180 320 280
+click 1010 202
+text Message Codex
+key Escape
+click 835 444
+type workspace credits briefly
+key Return
+entity thread "title=workspace credits briefly" state=paused
+textmatch Codex hit its 5-hour limit \(resets .*\)\.
+notext Your workspace is out of credits.
+sql SELECT json_extract(body, '$.status.limited.reason') LIKE 'Codex hit its 5-hour limit (resets %)' FROM entities WHERE kind = 'usage' AND id = 'codex' => 1
+sql SELECT json_extract(thread.body, '$.paused.until') = json_extract(usage.body, '$.status.windows[0].resets_at') FROM entities AS thread, entities AS usage WHERE thread.kind = 'thread' AND json_extract(thread.body, '$.title') = 'workspace credits briefly' AND usage.kind = 'usage' AND usage.id = 'codex' => 1
+click Agent usage
+text Weekly
+textmatch Codex hit its 5-hour limit \(resets .*\)
+key Escape
+within 55 item Back at it.
+entity thread "title=workspace credits briefly" state=idle
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'app' AND json_extract(body, '$.text') LIKE 'Your last turn was cut short%Your usage limit has reset.%' => 1

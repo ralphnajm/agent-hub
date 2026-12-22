@@ -6,8 +6,10 @@ use std::ffi::OsString;
 
 use serde_json::{Value, json};
 
-use ar_agents::usage::{Credits, LimitReset, LimitResets, ResetRequest, UsageUpdate, UsageWindow, window_label};
-use ar_agents::{Attachment, Decoded, Event, PermissionRequest, Protocol, StartOptions};
+use ar_agents::usage::{
+    Credits, LimitReset, LimitResets, ResetRequest, UsageUpdate, UsageWindow, clock_time, limit_text, window_label,
+};
+use ar_agents::{AgentKind, Attachment, Decoded, Event, PermissionRequest, Protocol, StartOptions};
 
 use crate::wire;
 
@@ -86,7 +88,7 @@ pub(crate) fn from_read(read: &wire::RateLimitsRead) -> UsageUpdate {
             })
             .collect(),
     });
-    UsageUpdate {
+    let mut update = UsageUpdate {
         plan: own.and_then(|limits| limits.plan_type.clone()),
         windows: all.iter().flat_map(|limits| windows(limits)).collect(),
         complete: true,
@@ -94,7 +96,13 @@ pub(crate) fn from_read(read: &wire::RateLimitsRead) -> UsageUpdate {
         credits,
         limit_resets,
         ..UsageUpdate::default()
+    };
+    if limited == Some(true)
+        && own.is_some_and(|limits| limits.rate_limit_reached_type.as_deref() == Some(wire::WORKSPACE_CREDITS_DEPLETED))
+    {
+        explain_plan_limit(&mut update, now());
     }
+    update
 }
 
 /// The windows an `account/rateLimits/updated` names.
@@ -109,13 +117,37 @@ pub(crate) fn from_updated(updated: &wire::RateLimitsUpdated) -> UsageUpdate {
     }
 }
 
-/// The limit a failed turn ran into: `None` for other errors.
-pub(crate) fn from_turn_error(error: &wire::TurnError) -> Option<UsageUpdate> {
-    error.is_usage_limit().then(|| UsageUpdate {
-        limited: Some(true),
-        reason: Some(error.message.clone()).filter(|message| !message.is_empty()),
-        ..UsageUpdate::default()
-    })
+fn now() -> i64 {
+    i64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs()).unwrap_or(i64::MAX)
+}
+
+/// When several plan windows are full, work can resume after the last known reset.
+fn explain_plan_limit(update: &mut UsageUpdate, now: i64) {
+    let Some(window) = update
+        .windows
+        .iter()
+        .filter(|window| matches!(window.id.as_str(), "primary" | "secondary") && window.used_at(now) >= 100.0)
+        .max_by_key(|window| window.resets_at)
+    else {
+        return;
+    };
+    update.limited_until = window.resets_at;
+    update.reason = Some(limit_text(AgentKind::Codex, &window.label, window.resets_at, |at| clock_time(at, now)));
+}
+
+/// The limit a failed turn ran into. A workspace credit refusal can be the
+/// result of running out of included usage, which the plan windows explain.
+pub(crate) fn from_turn_error(error: &wire::TurnError, read: Option<&wire::RateLimitsRead>) -> UsageUpdate {
+    let mut update = read.map_or_else(UsageUpdate::default, from_read);
+    if read.is_none() {
+        update.windows = error.rate_limits.as_ref().map_or_else(Vec::new, windows);
+    }
+    update.limited = Some(true);
+    update.reason = Some(error.message.clone()).filter(|message| !message.is_empty());
+    if error.workspace_credits_depleted() {
+        explain_plan_limit(&mut update, now());
+    }
+    update
 }
 
 /// A server that only reads the account's rate limits: no thread, no turn.

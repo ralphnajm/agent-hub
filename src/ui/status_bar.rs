@@ -158,7 +158,17 @@ fn preview(
                 || "Limited until it resets".to_owned(),
                 |until| format!("Limited until {}", clock_time(until, now)),
             );
-            section.child(div().text_color(theme.danger).child(until))
+            let reason =
+                status.limited.as_ref().and_then(|limit| limit.reason.clone()).filter(|_| kind == AgentKind::Codex);
+            let reason = reason.unwrap_or(until);
+            section.child(
+                div()
+                    .id("usage-limit-reason")
+                    .role(Role::Status)
+                    .aria_label(reason.clone())
+                    .text_color(theme.danger)
+                    .child(reason),
+            )
         })
         .when(windows.is_empty(), |section| {
             let empty = if unsupported {

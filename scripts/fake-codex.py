@@ -34,6 +34,9 @@ message:
                     after an `account/rateLimits/updated` saying the 5-hour window
                     is used up for an hour; `account/rateLimits/read` says the same
                     from then on, in every session, until that hour is over
+    workspace credits   the same 5-hour limit, with a workspace credit error
+                    whose windows are only available from `account/rateLimits/read`;
+                    with "briefly", the window resets in 20 seconds
     slow            a reply streamed a word every 0.4 s, for Stop
     anything else   the reply "OK: <the message>"
 
@@ -337,6 +340,16 @@ class Server:
 
         if text.startswith(CONTINUATION):
             words, pause = carried_on(text).split(), 0.01
+        elif "Your usage limit has reset." in text:
+            words, pause = ["Back", "at", "it."], 0.01
+        elif "workspace credits" in lowered:
+            if self.limit_file:
+                seconds = 20 if "briefly" in lowered else 3600
+                self.limit_file.write_text(str(int(time.time()) + seconds))
+            # The refusal has no windows. They are only available through account/rateLimits/read.
+            return completed("failed", {
+                "message": "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.",
+                "codexErrorInfo": "usageLimitExceeded", "additionalDetails": None})
         elif "limit" in lowered:
             if self.limit_file and self.limited_until() is None:
                 self.limit_file.write_text(str(int(time.time()) + 3600))

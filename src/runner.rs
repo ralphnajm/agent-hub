@@ -3666,6 +3666,12 @@ fn render_pause_notices(mut message: Queued) -> Option<Queued> {
                 let when = until
                     .and_then(|until| jiff::Timestamp::from_second(until).ok())
                     .map_or_else(|| "when the limit resets".to_owned(), |until| format!("at {until}"));
+                let reason = (agent == AgentKind::Codex)
+                    .then(|| ar_data::usage::key(agent))
+                    .and_then(|key| read.get::<ar_data::usage::AgentUsage>(&key).ok().flatten())
+                    .and_then(|usage| usage.status.limited)
+                    .filter(|limit| limit.until == until)
+                    .and_then(|limit| limit.reason);
                 let agent = agent.name();
                 let mut labels: Vec<_> = notices.iter().map(|notice| notice.label.as_str()).collect();
                 let last = labels.pop().expect("each group starts with one notice");
@@ -3676,7 +3682,8 @@ fn render_pause_notices(mut message: Queued) -> Option<Queued> {
                 };
                 for notice in &notices {
                     let mut card = notice.card.clone();
-                    card.text = format!("{agent}'s usage limit is reached. Resumes {when}.");
+                    card.text =
+                        reason.clone().unwrap_or_else(|| format!("{agent}'s usage limit is reached. Resumes {when}."));
                     message.cards.push(card);
                 }
                 let resumes = if notices.len() == 1 { "It goes on by itself" } else { "They go on by themselves" };
@@ -3684,19 +3691,22 @@ fn render_pause_notices(mut message: Queued) -> Option<Queued> {
                     notices.iter().map(|notice| format!("\"{}\"", notice.thread)).collect::<Vec<_>>().join(", ");
                 // The agent with room as they paused, by routing's rules: offered, not taken.
                 let offer = notices.iter().find_map(|notice| notice.offer.as_ref());
-                match offer {
-                    Some(offer) => format!(
+                if let Some(offer) = offer {
+                    format!(
                         "{heading} {}. {resumes} {when}, and nothing moves unless you ask: {} has room, \
                          so to go on with it now, use thread_continue_with with a thread from {threads} \
                          and agent \"{}\".",
                         offer.reason,
                         offer.to.name(),
                         offer.to.id()
-                    ),
-                    None => format!(
-                        "{heading} {resumes} {when}. To go on sooner, use thread_continue_with with \
+                    )
+                } else {
+                    let detail =
+                        reason.map_or_else(String::new, |reason| format!(" {}.", reason.trim_end_matches('.')));
+                    format!(
+                        "{heading}{detail} {resumes} {when}. To go on sooner, use thread_continue_with with \
                          a thread from {threads} and an agent that has room (usage_status shows which)."
-                    ),
+                    )
                 }
             })
             .collect::<Vec<_>>())

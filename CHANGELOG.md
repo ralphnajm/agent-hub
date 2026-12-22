@@ -29,6 +29,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- When Codex runs out of included 5-hour or weekly usage on a workspace plan, Agent Hub names the limit and its reset time. Paused chats pick up when the window resets.
 - Escape closes a ticket's page and goes back to where you opened it from.
 - A board column stays scrolled where you left it after you open a ticket or restart.
 - A bot watching a ticket, or assigned to it, hears when its review is approved or otherwise answered, and bots check where a review stands before asking you for it again.

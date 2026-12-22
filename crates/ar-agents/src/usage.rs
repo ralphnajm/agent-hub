@@ -14,6 +14,31 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AgentKind, DetectedAgent, Event, Protocol, Session, StartOptions};
 
+/// When `at` (Unix seconds) is, in the user's time zone, as briefly as
+/// `now` allows: `16:40` today, `Thu 16:40` this week, `Dec 3 16:40` after.
+pub fn clock_time(at: i64, now: i64) -> String {
+    let zone = jiff::tz::TimeZone::system();
+    let (Ok(stamp), Ok(today)) = (jiff::Timestamp::from_second(at), jiff::Timestamp::from_second(now)) else {
+        return String::new();
+    };
+    let (stamp, today) = (stamp.to_zoned_datetime(zone.clone()), today.to_zoned_datetime(zone));
+    let format = if stamp.date() == today.date() {
+        "%H:%M"
+    } else if (at - now).abs() < 6 * 86_400 {
+        "%a %H:%M"
+    } else {
+        "%b %-d %H:%M"
+    };
+    stamp.strftime(format).to_string()
+}
+
+/// Describes the usage limit that stopped an agent.
+pub fn limit_text(agent: AgentKind, window: &str, until: Option<i64>, clock: impl Fn(i64) -> String) -> String {
+    let name = agent.name();
+    let reset = until.map_or_else(String::new, |until| format!(" (resets {})", clock(until)));
+    format!("{name} hit its {window} limit{reset}")
+}
+
 /// One of a plan's limits: a share of it used in a window of time, such as
 /// five hours or a week, which then starts again.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

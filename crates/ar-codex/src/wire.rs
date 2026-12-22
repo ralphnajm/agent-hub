@@ -104,9 +104,18 @@ pub struct TurnError {
     /// What kind of error, such as `usageLimitExceeded`: a name, or an object named by its one key.
     #[serde(default)]
     pub codex_error_info: Value,
+    #[serde(alias = "rate_limit_reached_type")]
+    pub rate_limit_reached_type: Option<String>,
+    #[serde(alias = "rate_limits")]
+    pub rate_limits: Option<RateLimits>,
 }
 
 impl TurnError {
+    pub fn workspace_credits_depleted(&self) -> bool {
+        self.rate_limit_reached_type.as_deref() == Some(WORKSPACE_CREDITS_DEPLETED)
+            || self.message.starts_with("Your workspace is out of credits.")
+    }
+
     /// Whether the plan's usage limit refused the turn.
     pub fn is_usage_limit(&self) -> bool {
         match &self.codex_error_info {
@@ -116,6 +125,8 @@ impl TurnError {
         }
     }
 }
+
+pub const WORKSPACE_CREDITS_DEPLETED: &str = "workspace_member_credits_depleted";
 
 /// The answer to `account/rateLimits/read`.
 #[derive(Debug, Default, Deserialize)]
@@ -180,6 +191,7 @@ pub struct RateLimits {
     pub secondary: Option<RateWindow>,
     pub credits: Option<CreditsSnapshot>,
     pub plan_type: Option<String>,
+    pub rate_limit_reached_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -218,20 +218,77 @@ fn the_probe_reads_the_accounts_windows() {
     assert_eq!(status.limited_until(1_796_131_652), Some(1_796_132_308));
 }
 
+const CREDITS_ERROR: &str =
+    "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.";
+
+fn workspace_credit_refusal(primary: f64, secondary: f64, full: Option<(&str, i64)>) {
+    let (mut codex, events, replies) = decode("limit");
+    assert!(!events.iter().any(|event| matches!(event, Event::TurnFinished { .. })));
+    let request: Value = serde_json::from_str(replies.last().unwrap()).unwrap();
+    assert_eq!(request["method"], "account/rateLimits/read");
+
+    let now = i64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap().as_secs()).unwrap();
+    let reply = serde_json::json!({"id": request["id"], "result": {
+        "ordinaryUsageAllowed": false,
+        "rateLimits": {
+            "limitId": "codex",
+            "planType": "team",
+            "rateLimitReachedType": "workspace_member_credits_depleted",
+            "primary": {"usedPercent": primary, "windowDurationMins": 300, "resetsAt": now + 3600},
+            "secondary": {"usedPercent": secondary, "windowDurationMins": 10080, "resetsAt": now + 86400}
+        }
+    }});
+    let decoded = codex.decode(&reply.to_string());
+    let [Event::Usage(update), Event::TurnFinished { error: Some(error) }] = decoded.events.as_slice() else {
+        panic!("expected usage before the failed turn: {:?}", decoded.events);
+    };
+    let reset = full.map(|(_, offset)| now + offset);
+    let status = UsageStatus::from_update(ar_agents::AgentKind::Codex, update.clone(), now);
+    assert!(status.is_limited(now));
+    assert_eq!(update.limited_until, reset);
+    assert_eq!(status.limited_until(now), reset);
+    assert_eq!(status.limited.unwrap().reason.as_deref(), Some(error.as_str()));
+    if let Some((label, offset)) = full {
+        let clock = ar_agents::usage::clock_time(now + offset, now);
+        assert_eq!(error, &format!("Codex hit its {label} limit (resets {clock})"));
+    } else {
+        assert_eq!(error, CREDITS_ERROR);
+    }
+}
+
 #[test]
-fn a_turn_the_limit_refused_pauses_with_codexs_words() {
-    let (_, events, _) = decode("limit");
-    let updates = usage_updates(&events);
-    let refused = updates.iter().find(|update| update.is_limited()).expect("the limit");
-    assert_eq!(
-        refused.reason.as_deref(),
-        Some("Your workspace is out of credits. Ask your workspace owner to refill in order to continue.")
-    );
-    // Another limit's update (no windows) changes nothing the app shows.
-    assert!(updates.iter().all(|update| update.windows.is_empty() && !update.complete));
-    assert!(
-        matches!(events.last(), Some(Event::TurnFinished { error: Some(error) }) if error.contains("out of credits"))
-    );
+fn workspace_credit_refusal_with_a_full_five_hour_window() {
+    workspace_credit_refusal(100.0, 31.0, Some(("5-hour", 3600)));
+}
+
+#[test]
+fn workspace_credit_refusal_with_a_full_weekly_window() {
+    workspace_credit_refusal(12.0, 100.0, Some(("Weekly", 86400)));
+}
+
+#[test]
+fn workspace_credit_refusal_without_a_full_window_keeps_codexs_message() {
+    workspace_credit_refusal(12.0, 31.0, None);
+}
+
+#[test]
+fn workspace_credit_refusal_with_windows_in_the_error_needs_no_read() {
+    let now = i64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap().as_secs()).unwrap();
+    let reset = now + 3600;
+    let mut codex = Codex::default();
+    let completed = serde_json::json!({"method": "turn/completed", "params": {"turn": {
+        "status": "failed",
+        "error": {
+            "message": CREDITS_ERROR,
+            "rate_limit_reached_type": "workspace_member_credits_depleted",
+            "rateLimits": {"primary": {"usedPercent": 100.0, "windowDurationMins": 300, "resetsAt": reset}}
+        }
+    }}});
+    let decoded = codex.decode(&completed.to_string());
+    assert_eq!(decoded.replies, Vec::<String>::new());
+    assert_eq!(usage_updates(&decoded.events)[0].limited_until, Some(reset));
+    assert!(matches!(decoded.events.last(), Some(Event::TurnFinished { error: Some(reason) })
+            if reason.starts_with("Codex hit its 5-hour limit (resets ")));
 }
 
 const ACCOUNT: &str = "00000000-0000-4000-8000-000000000001";

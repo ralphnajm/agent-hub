@@ -33,8 +33,13 @@ impl Vendor {
     /// The limit that paused this agent, if known.
     pub fn limit(&self, now: i64) -> Option<Limit> {
         let usage = self.usage.as_ref().filter(|usage| usage.is_limited(now))?;
-        let window = self.tightest(now).filter(|window| window.used_at(now) >= 100.0);
-        Some(Limit { window: window.map(|window| window.label.clone()), until: usage.limited_until(now) })
+        let until = usage.limited_until(now);
+        let window = self.windows().filter(|window| window.used_at(now) >= 100.0).max_by(|a, b| {
+            (a.resets_at == until).cmp(&(b.resets_at == until)).then_with(|| a.used_at(now).total_cmp(&b.used_at(now)))
+        });
+        let reason =
+            usage.limited.as_ref().and_then(|limit| limit.reason.clone()).filter(|_| self.agent == AgentKind::Codex);
+        Some(Limit { window: window.map(|window| window.label.clone()), until, reason })
     }
 
     fn has_room(&self, now: i64) -> bool {
@@ -47,15 +52,16 @@ impl Vendor {
 pub struct Limit {
     window: Option<String>,
     until: Option<i64>,
+    reason: Option<String>,
 }
 
 impl Limit {
     /// Describes the limit, including its reset time when known.
     pub fn text(&self, agent: AgentKind, clock: impl Fn(i64) -> String) -> String {
-        let name = agent.name();
-        let window = self.window.as_deref().unwrap_or("usage");
-        let reset = self.until.map_or_else(String::new, |until| format!(" (resets {})", clock(until)));
-        format!("{name} hit its {window} limit{reset}")
+        if let Some(reason) = self.reason.as_ref().filter(|_| self.window.is_none()) {
+            return reason.trim_end_matches('.').to_owned();
+        }
+        ar_agents::usage::limit_text(agent, self.window.as_deref().unwrap_or("usage"), self.until, clock)
     }
 }
 

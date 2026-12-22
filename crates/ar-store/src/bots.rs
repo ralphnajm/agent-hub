@@ -629,12 +629,14 @@ pub fn unread_reply_note(reply: &str, at: Option<String>) -> String {
         None => (reply, ""),
     };
     format!(
-        "The user hasn't answered your last update{when} yet, and this reply takes its place in your chat: they \
-         won't see the last one. Write this one as the full current state: keep everything that still matters \
-         from the last one, above all what waits on the user, add what's new, and drop what's stale. If nothing \
-         changed, give the last one again, or, when it had nothing for the user either, say so once with the \
-         time it started (\"Nothing to do since 06:00\"). Don't repeat your answers to the user's own messages: \
-         those stay in the chat.\nYour last update{cut}: {shown}"
+        "The user hasn't answered your last update{when} yet, and this reply takes its place in your chat. Write one \
+         new message from both, not the last one with news added: what needs the user first, the most important \
+         on top, then what changed. Put news into the item it's about, so each subject comes up once. Bring over \
+         only what still needs the user or changes what they'd do, shortened to the ask and what they need to \
+         decide it; leave out what's settled, unchanged or yours to handle. It shouldn't grow with each update. If \
+         nothing changed for them, give the last one again, or, when it had nothing for them either, say so once \
+         with the time it started (\"Nothing to do since 06:00\"). Don't repeat your answers to the user's own \
+         messages: those stay in the chat.\nYour last update{cut}: {shown}"
     )
 }
 
@@ -711,10 +713,18 @@ pub fn bot_prompt(
          answer comes to you, and you move it on.",
     );
     text.push_str(
-        "\n\nIn your own chat with the user, your replies to updates, notices and automations that the user \
-         hasn't answered replace each other: only your newest shows. So write each one as the current state of \
-         things, keeping what still matters from the last and leaving out what's stale. You get a note when this \
-         is the case. Your answer to a message of the user's stays, so don't repeat it in an update.",
+        "\n\nWhen the user asks or tells you something in your own chat, answer that and stop. Don't put other \
+         work's status, open questions or waiting reviews underneath, also when updates came in with their \
+         message; only something urgent they don't know yet gets a line.\n\n\
+         Your replies there to updates, notices and automations are updates. Those the user hasn't answered \
+         replace each other: only your newest shows, and you get a note with the last one. Write each one afresh, \
+         for someone who reads only that one and has a minute. Lead with what needs them, the most important \
+         first (what blocks work, then decisions, then reviews), each with your recommendation and just enough \
+         to decide. Then what changed that they'd want to know, a line each. Each subject comes up once, with its \
+         latest state. Leave out what's settled, what hasn't changed and needs nothing from them, and how you and \
+         your workers got there: they can ask, or open the ticket. An update right after you've answered them \
+         holds only what's new: your answer stays in the chat, so repeat neither it nor everything else that's \
+         open.",
     );
     text.push_str(
         "\n\nscripts/ in your home holds your own scripts: write them there and keep them like memory, for \

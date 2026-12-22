@@ -722,7 +722,9 @@ class Session:
         notice = LIMIT_RESET + "\n"
         reset = text.startswith(notice)
         text = text.removeprefix(notice)
-        lowered = text.lower()
+        # A bot's own last update, quoted in front of the message, isn't what it's asked.
+        asked = re.sub(r"^The user hasn't answered your last update.*?\nYour last update[^\n]*\n+", "", text, flags=re.S)
+        lowered = asked.lower()
         if re.match(r"Review (?:CR-|r)\d+: (?:changes requested|comments)\n\n", text):
             # Match fixture keywords in the review feedback, without the app's instructions at the end.
             lowered = text.rsplit("\n\n", 1)[0].lower()

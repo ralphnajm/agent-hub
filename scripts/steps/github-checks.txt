@@ -21,7 +21,7 @@ text demo#19 Bring the notes up to date
 key j
 key j
 key Return
-text Import the demo patch
+text demo#17 Import the demo patch
 text Approve
 # A failing required check: its row says GitHub and failed, the gate says why, and Merge waits.
 within 30 text CI / tests, failed

@@ -11,6 +11,7 @@ window
 within 15 entity connection id=github viewer.login=ada on=true
 noentity repo_sync github_pulls=false
 click Repos
+settled
 rclick 124 96
 click Settings
 text Clean up now

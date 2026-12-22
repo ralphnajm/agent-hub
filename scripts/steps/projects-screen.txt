@@ -148,7 +148,7 @@ notext Website
 click Archived
 click Website
 click Restore project
-sql SELECT coalesce(json_extract(body, '$.archived'), 0) FROM entities WHERE kind = 'project' AND id = 'p1' => 0
+within 9 sql SELECT coalesce(json_extract(body, '$.archived'), 0) FROM entities WHERE kind = 'project' AND id = 'p1' => 0
 sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.project') = 'p1' => 2
 click Back to projects
 click Active

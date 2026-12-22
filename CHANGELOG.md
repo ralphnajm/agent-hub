@@ -5,7 +5,9 @@ All notable changes to Agent Hub are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Each version's section becomes the
 notes of its GitHub release.
 
-## [Unreleased]
+## [2.0.0-alpha.2] - 2026-12-22
+
+Linear and GitHub now work in both directions: tickets, projects, milestones, blockers and estimates sync with Linear, and you can review, comment on and merge GitHub pull requests from Agent Hub. Repos can have required checks that hold a merge, Claude Code and Codex keep themselves up to date, and a bot's chat shows one current update instead of a pile of them.
 
 ### Added
 

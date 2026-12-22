@@ -1,6 +1,6 @@
 [package]
 name = "agent-hub"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 edition = "2024"
 rust-version = "1.100"
 description = "Orchestrate the coding agents installed on your machine and review their work"

@@ -1082,12 +1082,22 @@ bot's instructions and memory index in the system prompt; other threads use the
 agent role. The app derives the caller's role from the thread for each task request.
 
 An automation can wait for an `AppEvent` instead of a time. Most are about the bot's own work
-and go to that bot; `on review waiting` goes to every bot that has one. The app notes which
+and go to that bot; `on review waiting` and `on app started` go to every bot that has one.
+
+`on app started` is raised once per process, as the workspace is made (`app_started` in
+`src/ui/automations.rs`): after the data is loaded, the bots have keys and the app listens for
+`agent-hub call`. An automation made later waits for the next start. The run says whether the
+app is a new build: the executable's size and modification time (`build_of`, which in an
+AppImage are those it was packaged with) against the `last_build` entity, noted by `NoteBuild`
+at each start; a script gets `AGENT_HUB_UPDATED` (`1` or `0`).
+
+For reviews, the app notes which
 reviews wait on the operator (`ar_tasks::waiting`, the `review_waiting` entity) whenever the
 tasks change, wherever the change came from, and `NoticeWaiting` hands out each review that's
 newly there, once: a restart notes the same set, and the first note and a repo's first import
-of pull requests only record. It's also the one event not held to once a minute
-(`EVENT_PAUSE`), since two reviews often start waiting together. The run says which review:
+of pull requests only record. Neither it nor `on app started` is held to once a minute
+(`EVENT_PAUSE`): two reviews often start waiting together, and the app may restart that
+soon. The run says which review:
 a sentence after the message, and `AGENT_HUB_REVIEW` for a script.
 
 A task starts when it moves into In development (`in_development`, written

@@ -9,6 +9,7 @@ notes of its GitHub release.
 
 ### Added
 
+- Bots' automations can run when Agent Hub starts (`on app started`), for work that waits on a restart. The bot is told whether it's a new build, and a script reads that from `AGENT_HUB_UPDATED`.
 - Tickets can be grouped by project, assignee or priority, and by milestone inside a project, as well as by status. Each view keeps its own choice. Dragging a card to another column changes what the columns stand for, and a column's + starts a ticket with it.
 - Cards and rows show their ticket's project, which opens it.
 - Images and files go into a review's text boxes as they do into a ticket's comments: paste, drop or pick them with the + button on a line comment, a reply, the overall comment, the summary and a comment you're editing. They show inline once posted, and the agent gets paths it can open.

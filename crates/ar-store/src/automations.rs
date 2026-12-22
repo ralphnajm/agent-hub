@@ -16,7 +16,7 @@
 //! the user (in the bot's panel), as one short line:
 //! `every 30m`, `every 2h`, `cron 0 9 * * 1-5`, `at 2026-12-02 09:00`,
 //! `on worker finished`, `on task done`, `on review answered`,
-//! `on review waiting`, `on files changed <repo folder> <glob>`.
+//! `on review waiting`, `on app started`, `on files changed <repo folder> <glob>`.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -40,6 +40,9 @@ const VERSION: u64 = 1;
 pub const RUN_VARIABLE: &str = "AGENT_HUB_RUN";
 /// The variable that tells a script which review set it off (`on review waiting`).
 pub const REVIEW_VARIABLE: &str = "AGENT_HUB_REVIEW";
+/// The variable that tells a script whether the app is a different build from the one that ran
+/// last, `1` or `0` (`on app started`).
+pub const UPDATED_VARIABLE: &str = "AGENT_HUB_UPDATED";
 /// An event-triggered automation runs at most this often, in seconds, so
 /// automations can't set each other off in a loop.
 pub const EVENT_PAUSE: i64 = 60;
@@ -102,6 +105,8 @@ pub enum AppEvent {
     ReviewAnswered,
     /// A review started waiting on the operator, whoever asked for it.
     ReviewWaiting,
+    /// Agent Hub started.
+    AppStarted,
     /// Files changed in `repo`, matching `pattern` (a glob; `*` and `**`).
     FilesChanged {
         #[serde(alias = "project")]
@@ -214,6 +219,95 @@ impl Action {
 /// `text` as one word of a shell command line.
 pub fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// What an event that set a run off says beyond that it happened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cause {
+    /// Added to the bot's message.
+    pub note: String,
+    /// What a script is told in its environment.
+    pub variable: &'static str,
+    pub value: String,
+}
+
+impl Cause {
+    /// The review `id` started waiting, which `note` describes.
+    pub fn review(id: String, note: String) -> Self {
+        Self { note, variable: REVIEW_VARIABLE, value: id }
+    }
+
+    /// The app started, `updated` when it's a different build from the last one.
+    pub fn app_started(updated: bool) -> Self {
+        let build = if updated { "a different build from" } else { "the same build as" };
+        Self {
+            note: format!("Agent Hub started, on {build} the last run."),
+            variable: UPDATED_VARIABLE,
+            value: u8::from(updated).to_string(),
+        }
+    }
+}
+
+/// What identifies the build of the program at `exe`: its size and when it was written, which
+/// differ between builds that share a version number. None when it can't be read.
+pub fn build_of(exe: &Path) -> Option<String> {
+    let meta = std::fs::metadata(exe).ok()?;
+    let written = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{}-{}", meta.len(), written.as_nanos()))
+}
+
+/// The build that ran last (see [`build_of`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastBuild {
+    pub build: String,
+}
+
+/// The one [`LastBuild`].
+const LAST_BUILD: &str = "app";
+
+impl Entity for LastBuild {
+    const KIND: &'static str = "last_build";
+    fn id(&self) -> String {
+        LAST_BUILD.to_owned()
+    }
+}
+
+/// Notes the build that starts now; [`Self::updated`] then says whether it differs from the one
+/// noted before.
+#[derive(Debug)]
+pub struct NoteBuild {
+    build: String,
+    updated: Mutex<bool>,
+}
+
+impl NoteBuild {
+    pub fn new(build: String) -> Self {
+        Self { build, updated: Mutex::new(false) }
+    }
+
+    /// False for the first build ever noted.
+    pub fn updated(&self) -> bool {
+        *self.updated.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl ar_data::Action for NoteBuild {
+    fn name(&self) -> &'static str {
+        "app.note_build"
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        if !matches!(tx.actor(), ActorKind::App) {
+            return Err(Refused::NotAllowed("Only the app notes its build".into()));
+        }
+        let last = tx.read().get::<LastBuild>(LAST_BUILD).map_err(invalid)?;
+        let differs = last.as_ref().is_some_and(|last| last.build != self.build);
+        *self.updated.lock().unwrap_or_else(PoisonError::into_inner) = differs;
+        if last.is_none() || differs {
+            tx.put(&LastBuild { build: self.build.clone() });
+        }
+        Ok(())
+    }
 }
 
 /// One run of an automation.
@@ -359,8 +453,8 @@ pub enum AutomationAction {
         at: i64,
         thread: String,
         home: PathBuf,
-        /// The review whose waiting set it off, given to the script as [`REVIEW_VARIABLE`].
-        review: Option<String>,
+        /// What set it off, when the script is told of it.
+        cause: Option<Cause>,
     },
     /// The bot was told of the failure of the script run `process` was.
     Noticed {
@@ -463,7 +557,7 @@ impl ar_data::Action for AutomationAction {
                 let run = Run { at: *at, automation: id.clone(), outcome: outcome.clone(), ..Run::default() };
                 tx.put_at(bot, index, &run);
             }
-            Self::RunScript { id, at, thread, home, review, .. } => {
+            Self::RunScript { id, at, thread, home, cause, .. } => {
                 if !matches!(tx.actor(), ActorKind::Operator | ActorKind::App) {
                     return Err(Refused::NotAllowed("Only the app runs a bot's scripts".into()));
                 }
@@ -486,7 +580,7 @@ impl ar_data::Action for AutomationAction {
                     name: Some(label.clone()),
                     // The key and the rest of what a script has are added as it starts, never stored.
                     env: std::iter::once((RUN_VARIABLE.to_owned(), label))
-                        .chain(review.iter().map(|review| (REVIEW_VARIABLE.to_owned(), review.clone())))
+                        .chain(cause.iter().map(|cause| (cause.variable.to_owned(), cause.value.clone())))
                         .collect(),
                     by: format!("bot:{bot}"),
                     script: Some(ScriptRun {
@@ -782,8 +876,10 @@ impl Automation {
         if !self.enabled || self.max_runs.is_some_and(|max| self.runs >= max) {
             return false;
         }
-        // Each review starts waiting once, and two often do together: none is dropped.
-        if *event != AppEvent::ReviewWaiting && self.last_run.is_some_and(|last| now - last < EVENT_PAUSE) {
+        // Each review starts waiting once, and two often do together: none is dropped. A start of the
+        // app happens once too, however soon after the last one.
+        let unpaced = matches!(event, AppEvent::ReviewWaiting | AppEvent::AppStarted);
+        if !unpaced && self.last_run.is_some_and(|last| now - last < EVENT_PAUSE) {
             return false;
         }
         match (wanted, event) {
@@ -916,12 +1012,13 @@ fn parse_event(rest: &str) -> Result<AppEvent, String> {
         ["worker", "finished"] => Ok(AppEvent::WorkerFinished),
         ["review", "answered"] => Ok(AppEvent::ReviewAnswered),
         ["review", "waiting"] => Ok(AppEvent::ReviewWaiting),
+        ["app", "started"] => Ok(AppEvent::AppStarted),
         ["task", status] => Ok(AppEvent::TaskStatus { status: (*status).to_owned() }),
         ["files", "changed", repo, pattern] => {
             Ok(AppEvent::FilesChanged { repo: PathBuf::from(repo), pattern: (*pattern).to_owned() })
         }
         _ => Err(format!(
-            "'on {rest}' isn't an event: on worker finished, on task <status>, on review answered, on review waiting, or on files changed <repo folder> <glob>"
+            "'on {rest}' isn't an event: on worker finished, on task <status>, on review answered, on review waiting, on app started, or on files changed <repo folder> <glob>"
         )),
     }
 }
@@ -942,6 +1039,7 @@ pub fn describe_trigger(trigger: &Trigger, zone: &TimeZone) -> String {
             AppEvent::TaskStatus { status } => format!("on task {status}"),
             AppEvent::ReviewAnswered => "on review answered".into(),
             AppEvent::ReviewWaiting => "on review waiting".into(),
+            AppEvent::AppStarted => "on app started".into(),
             AppEvent::FilesChanged { repo, pattern } => format!("on files changed {} {pattern}", repo.display()),
         },
     }
@@ -1106,6 +1204,7 @@ pub fn event_words(event: &AppEvent) -> String {
         },
         AppEvent::ReviewAnswered => "When a review is answered".into(),
         AppEvent::ReviewWaiting => "When a review waits on you".into(),
+        AppEvent::AppStarted => "When Agent Hub starts".into(),
         AppEvent::FilesChanged { repo, pattern } => {
             let name =
                 repo.file_name().map_or_else(|| repo.display().to_string(), |name| name.to_string_lossy().into_owned());
@@ -1347,6 +1446,7 @@ mod tests {
             "on task done",
             "on review answered",
             "on review waiting",
+            "on app started",
             "on files changed /p src/**/*.rs",
         ] {
             let trigger = parse_trigger(spec, &utc()).unwrap();
@@ -1445,11 +1545,73 @@ mod tests {
             at: 100,
             thread: "bob-thread".into(),
             home: PathBuf::from("/home/bob"),
-            review: Some("CR-3".into()),
+            cause: Some(Cause::review("CR-3".into(), "CR-3 waits".into())),
         };
         hub.apply(&ActorKind::App, &action).unwrap();
         let process = hub.read(processes::all).unwrap().pop().unwrap();
         assert!(process.env.contains(&(REVIEW_VARIABLE.to_owned(), "CR-3".to_owned())), "{:?}", process.env);
+    }
+
+    #[test]
+    fn every_start_sets_it_off_however_soon_until_it_runs_out_or_is_paused() {
+        let store = AutomationStore::new(Arc::new(Hub::in_memory().unwrap()), "keeper");
+        let trigger = parse_trigger("on app started", &utc()).unwrap();
+        assert_eq!(event_words(&AppEvent::AppStarted), "When Agent Hub starts");
+        let action = Action::Message { text: "Test the build".into() };
+        let each = store.add("each", trigger.clone(), action.clone(), None, 0).unwrap();
+        let next = store.add("next", trigger, action, Some(1), 0).unwrap();
+        assert!(each.fires_on(&AppEvent::AppStarted, 100));
+        assert!(!each.fires_on(&AppEvent::ReviewAnswered, 100));
+        // A restart within the pause of the other events still counts.
+        store.record_run(&each.id, 100, "Sent").unwrap();
+        assert!(store.get(&each.id).unwrap().fires_on(&AppEvent::AppStarted, 101));
+        store.record_run(&next.id, 100, "Sent").unwrap();
+        assert!(!store.get(&next.id).unwrap().fires_on(&AppEvent::AppStarted, 500));
+        store.update(&each.id, |automation| automation.enabled = false).unwrap();
+        assert!(!store.get(&each.id).unwrap().fires_on(&AppEvent::AppStarted, 500));
+    }
+
+    #[test]
+    fn a_start_is_updated_when_the_build_differs_from_the_last() {
+        let hub = Hub::in_memory().unwrap();
+        let start = |build: &str| {
+            let note = NoteBuild::new(build.into());
+            hub.apply(&ActorKind::App, &note).unwrap();
+            note.updated()
+        };
+        // Nothing to differ from on the first.
+        assert!(!start("10-1"));
+        assert!(!start("10-1"));
+        assert!(start("10-2"));
+        assert!(!start("10-2"));
+        assert!(Cause::app_started(true).note.contains("different build"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("app");
+        std::fs::write(&exe, "one").unwrap();
+        let first = build_of(&exe).unwrap();
+        assert_eq!(build_of(&exe), Some(first.clone()));
+        std::fs::write(&exe, "another").unwrap();
+        assert_ne!(build_of(&exe), Some(first));
+        assert_eq!(build_of(&dir.path().join("gone")), None);
+    }
+
+    #[test]
+    fn a_script_set_off_by_a_start_is_told_whether_the_app_was_updated() {
+        for (updated, value) in [(true, "1"), (false, "0")] {
+            let hub = hub_with(Action::RunScript { script: "test.sh".into(), args: Vec::new(), timeout_minutes: None });
+            let action = AutomationAction::RunScript {
+                bot: "bob".into(),
+                id: "a1".into(),
+                at: 100,
+                thread: "bob-thread".into(),
+                home: PathBuf::from("/home/bob"),
+                cause: Some(Cause::app_started(updated)),
+            };
+            hub.apply(&ActorKind::App, &action).unwrap();
+            let process = hub.read(processes::all).unwrap().pop().unwrap();
+            assert!(process.env.contains(&(UPDATED_VARIABLE.to_owned(), value.to_owned())), "{:?}", process.env);
+        }
     }
 
     #[test]
@@ -1587,7 +1749,7 @@ mod tests {
             at: 100,
             thread: "bob-thread".into(),
             home: PathBuf::from("/home/bob"),
-            review: None,
+            cause: None,
         };
         hub.apply(&ActorKind::App, &action).unwrap();
         hub.read(processes::all).unwrap().last().unwrap().id.clone()
@@ -1821,7 +1983,7 @@ mod tests {
             at: 1,
             thread: "t".into(),
             home: PathBuf::from("/h"),
-            review: None,
+            cause: None,
         };
         assert!(hub.apply(&ActorKind::Bot { id: "bob".into() }, &by_bot).is_err());
     }
@@ -1835,7 +1997,7 @@ mod tests {
             at: 200,
             thread: "bob-thread".into(),
             home: PathBuf::from("/home/bob"),
-            review: None,
+            cause: None,
         };
         let err = hub.apply(&ActorKind::App, &again).unwrap_err().to_string();
         assert!(err.contains("5 times at once"), "{err}");
@@ -1869,7 +2031,7 @@ mod tests {
             at: 100,
             thread: "amy-thread".into(),
             home: PathBuf::from("/home/amy"),
-            review: None,
+            cause: None,
         };
         hub.apply(&ActorKind::App, &other).unwrap();
         let stop = |why| ProcessAction::StopScripts { bot: "bob".into(), why };

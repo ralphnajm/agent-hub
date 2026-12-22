@@ -1,0 +1,33 @@
+# `on app started` automations tell their bot once at each start of the app, and say whether it's a
+# new build. A script's run is told in AGENT_HUB_UPDATED and can use `agent-hub call` right away; an
+# automation made while the app runs first fires at the next start; `max_runs: 1` is the next start only.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" "$XDG/data/agent-hub/bots/watcher/scripts" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# The script makes another automation the first time it runs.
+# setup: printf '#!/bin/sh\necho "updated=$AGENT_HUB_UPDATED"\n[ -e made ] && exit 0\ntouch made\nagent-hub call automation_create %s >/dev/null\n' "'{\"name\":\"Later\",\"trigger\":\"on app started\",\"message\":\"Made while running\"}'" > "$XDG/data/agent-hub/bots/watcher/scripts/start.sh" && chmod +x "$XDG/data/agent-hub/bots/watcher/scripts/start.sh"
+# setup: printf '%s' '{"version":1,"next":3,"items":[{"id":"a1","name":"Test build","trigger":{"type":"on","event":{"type":"app_started"}},"action":{"type":"message","text":"Test the build"},"created":0},{"id":"a2","name":"Start check","trigger":{"type":"on","event":{"type":"app_started"}},"action":{"type":"run_script","script":"start.sh"},"created":0},{"id":"a3","name":"Just once","trigger":{"type":"on","event":{"type":"app_started"}},"action":{"type":"message","text":"Only the next start"},"max_runs":1,"created":0}]}' > "$XDG/data/agent-hub/bots/watcher/automations.json"
+within 20 sql SELECT json_extract(body, '$.outcome') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a2' => Exit 0
+sql SELECT json_extract(body, '$.output') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a2' => ["updated=0"]
+within 20 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%OK: Automation a1 (Test build): Test the build%the same build as the last run%' => 1
+entity automation name="Test build" runs=1
+entity automation name="Just once" runs=1
+# Made after the start: it waits for the next one.
+entity automation name=Later runs=0
+# The next start of the same build.
+restart
+within 20 sql SELECT count(*) FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a2' AND json_extract(body, '$.output') = '["updated=0"]' => 2
+entity automation name="Test build" runs=2
+entity automation name=Later runs=1
+entity automation name="Just once" runs=1
+# A new build: the one noted as running last is another's.
+sh python3 -c 'import sqlite3, sys; db = sqlite3.connect(sys.argv[1], timeout=10); print(db.execute("UPDATE entities SET body = json_set(body, \"$.build\", \"older\") WHERE kind = \"last_build\"").rowcount); db.commit()' "$XDG/data/agent-hub/hub.db" | grep -qx 1
+restart
+within 20 sql SELECT count(*) FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a2' AND json_extract(body, '$.output') = '["updated=1"]' => 1
+within 20 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'app' AND json_extract(body, '$.text') LIKE 'Automation a1 (Test build): Test the build%a different build from the last run.' => 1
+entity automation name="Test build" runs=3
+entity automation name="Just once" runs=1
+click 25 65
+text Start a chat
+click Watcher
+text Upcoming
+text When Agent Hub starts
+shot upcoming

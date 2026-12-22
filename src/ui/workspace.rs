@@ -235,7 +235,7 @@ pub struct WorkspaceView {
     /// The bots whose thread is paused now: their scripts stopped, and script automations wait.
     pub(super) paused_bots: HashSet<String>,
     /// Script runs that came while their bot was paused, as (bot, automation): they start on resume.
-    pub(super) held_runs: Vec<(String, String, Option<String>)>,
+    pub(super) held_runs: Vec<(String, String, Option<ar_store::automations::Cause>)>,
     /// What each thread and chat is listened to with, by thread id.
     pub(super) subscriptions: HashMap<String, Vec<Subscription>>,
     /// A repo's settings, shown instead of its thread while open.
@@ -650,6 +650,8 @@ impl WorkspaceView {
         this.notice_waiting_reviews(cx);
         // Bots' automations run while the app is open.
         Self::start_scheduler(cx);
+        // The data is loaded, the bots have their keys and the app listens for their calls.
+        this.app_started(cx);
         this.save_settings();
         if let Some(path) = to_add {
             cx.defer_in(window, move |_, window, cx| Self::repo_picked(path, Added::Open, window, cx));

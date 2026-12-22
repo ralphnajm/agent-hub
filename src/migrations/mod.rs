@@ -14,6 +14,8 @@
 use ar_data::Hub;
 use ar_data::data_migrations::{self, Script};
 
+#[path = "2026_12_22_automation_events_with_filters.rs"]
+mod automation_events_with_filters;
 #[path = "2026_12_14_bot_assignees_by_id.rs"]
 mod bot_assignees_by_id;
 #[path = "2026_12_08_bots_without_access.rs"]
@@ -159,6 +161,8 @@ pub const SCRIPTS: &[Script] = &[
     github_repo_sync_per_repo::SCRIPT,
     // Last: the agents' sign-ins and MCP status mean nothing to the app's own (`crate::mcp_probe`).
     mcp_sign_in_by_the_app::SCRIPT,
+    // Raw automation rows: after the script that moves their folders from `project` to `repo`.
+    automation_events_with_filters::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed.

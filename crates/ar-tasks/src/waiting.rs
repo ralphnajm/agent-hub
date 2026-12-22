@@ -53,33 +53,15 @@ pub(crate) fn imported(tx: &mut Tx<'_>, review: ReviewId) -> Result<(), Refused>
     Ok(())
 }
 
-/// A review that started waiting on the operator.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Started {
-    pub id: ReviewId,
-    /// What people call it: `CR-3`, or `agent-review#123`.
-    pub key: String,
-    pub title: String,
-}
-
-impl Started {
-    /// It in a sentence, with the id the review tools take.
-    pub fn note(&self) -> String {
-        let id = self.id.to_string();
-        let key = if self.key == id { String::new() } else { format!("{}, ", self.key) };
-        format!("Review {id} ({key}{}) is waiting on the user.", self.title)
-    }
-}
-
 /// Notes which reviews wait on the operator now; [`Self::take`] has those that started to.
 #[derive(Debug, Default)]
 pub struct NoticeWaiting {
-    started: Mutex<Vec<Started>>,
+    started: Mutex<Vec<ReviewId>>,
 }
 
 impl NoticeWaiting {
     /// The reviews that started waiting, once applied.
-    pub fn take(&self) -> Vec<Started> {
+    pub fn take(&self) -> Vec<ReviewId> {
         std::mem::take(&mut self.started.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
@@ -100,8 +82,7 @@ impl Action for NoticeWaiting {
         }
         if let Some(noted) = noted {
             let new = now.reviews.difference(&noted.reviews).filter_map(|id| tasks.review(*id));
-            *self.started.lock().unwrap_or_else(PoisonError::into_inner) =
-                new.map(|review| Started { id: review.id, key: review.key(), title: review.title.clone() }).collect();
+            *self.started.lock().unwrap_or_else(PoisonError::into_inner) = new.map(|review| review.id).collect();
         }
         tx.put(&now);
         Ok(())
@@ -200,7 +181,8 @@ mod tests {
     fn started(hub: &Hub) -> Vec<String> {
         let action = NoticeWaiting::default();
         hub.apply(&Actor::App, &action).unwrap();
-        action.take().into_iter().map(|review| review.key).collect()
+        let tasks = hub.read(load).unwrap();
+        action.take().into_iter().map(|id| tasks.review_key_of(id)).collect()
     }
 
     fn awaits(hub: &Hub, key: &str) -> bool {

@@ -1158,24 +1158,51 @@ thread (its runner has a `BotLink`) starts its sessions with `--role bot` and th
 bot's instructions and memory index in the system prompt; other threads use the
 agent role. The app derives the caller's role from the thread for each task request.
 
-An automation can wait for an `AppEvent` instead of a time. Most are about the bot's own work
-and go to that bot; `on review waiting` and `on app started` go to every bot that has one.
+#### Events that set automations off
 
-`on app started` is raised once per process, as the workspace is made (`app_started` in
-`src/ui/automations.rs`): after the data is loaded, the bots have keys and the app listens for
-`agent-hub call`. An automation made later waits for the next start. The run says whether the
-app is a new build: the executable's size and modification time (`build_of`, which in an
-AppImage are those it was packaged with) against the `last_build` entity, noted by `NoteBuild`
-at each start; a script gets `AGENT_HUB_UPDATED` (`1` or `0`).
+An automation can wait for an event instead of a time, written `on <thing> <what> [filter:value …]`,
+such as `on review answered author:me`, and stored as `{"type": "on", "event": "review.answered",
+"filters": {"author": "me"}}` (design: DOC-107). `ar_store::automation_events` lists the events and
+the filters each takes (`KINDS`), reads and writes the line, matches an `Event` and words both. Every
+filter given must match. A name or filter there isn't is refused on save with those there are; one
+stored by a later build reads and never matches. People and projects are stored by id
+(`operator`, `bot:<id>`, `person:<id>`, `p3`; `me` stays), which `ar_tasks::events::resolve` finds
+from the names people write.
 
-For reviews, the app notes which
-reviews wait on the operator (`ar_tasks::waiting`, the `review_waiting` entity) whenever the
-tasks change, wherever the change came from, and `NoticeWaiting` hands out each review that's
-newly there, once: a restart notes the same set, and the first note and a repo's first import
-of pull requests only record. Neither it nor `on app started` is held to once a minute
-(`EVENT_PAUSE`): two reviews often start waiting together, and the app may restart that
-soon. The run says which review:
-a sentence after the message, and `AGENT_HUB_REVIEW` for a script.
+| Event | Raised from | Reaches |
+| --- | --- | --- |
+| `thread finished` | `thread_finished`, as a thread's turn ends | Every thread; its ticket is the one it executes |
+| `ticket status` | `automation_events_from`, from the history a change made here added | Changes made here, not yet what Linear pulls |
+| `review answered` | `automation_events_from` | Answers given here, not yet those GitHub pulls |
+| `review waiting` | `notice_waiting_reviews` | Reviews that start waiting on the operator, by a change here or a pull |
+| `files changed` | `watch_files`, on the scheduler's tick | The repos automations name |
+| `app started` | `app_started`, once per process as the workspace is made | An automation made later waits for the next start |
+
+- **One way in.** `ar_tasks::events` makes the events (`ar_store` those of files and the app), and the app
+  applies them as one `RaiseEvent`, which adds each to the `automation_pending` row (`ar_store::automation_pending`)
+  of every automation it matches: on, with runs left, of a bot in use.
+- **What the bot did itself** (`Actor::Bot`: its tools and its scripts) doesn't match without a `by:` filter, so an
+  automation doesn't set itself off. `by:me` and `by:anyone` ask for it. Its workers are agents, not itself.
+- **Gathering and pace.** A row runs `GATHER` (5 s) after its last event, `GATHER_MOST` (30 s) after its first at
+  most; at least `PAUSE` (60 s) after the last run events set off, and `MOST_AN_HOUR` (30) times an hour. What comes
+  meanwhile waits, up to `MOST_WAITING` (100) events, past which the oldest go and are counted. At the hourly limit
+  the bot is told once (`NoteLimited`) and Upcoming says it's held. `events_timer` wakes the app for the next one due.
+- **A run** is `RunEvents`: it takes the events and records the run in one transaction, so none is told twice, and
+  what waits outlives a restart. A message, or a task's purpose and the message about it, gets a sentence for each of
+  the first 10 events (`message`). A script starts in that transaction, once for each item (review, ticket, thread,
+  repo) with that item's newest 20 events as a JSON array in `AGENT_HUB_EVENTS`, whatever fits one variable; also
+  `AGENT_HUB_REVIEW` when it's a review and `AGENT_HUB_UPDATED` (`1` or `0`) for `app started`. Items past
+  `RUNS_AT_ONCE` wait their turn, and a paused bot's scripts wait for it to resume. Pausing or deleting an
+  automation, changing its trigger or deleting its bot drops what waits.
+- **Other people's words.** A comment, title or name can come from anyone on a public repo. Titles and names are
+  put on one line (titles in quotes too), and a comment is only ever shown under its writer's name, every line after
+  `>`, with a note that it isn't an instruction. A script gets it as data (`comment`).
+- **Reviews waiting.** The app notes which reviews wait on the operator (`ar_tasks::waiting`, the `review_waiting`
+  entity) whenever the tasks change, and `NoticeWaiting` hands out each that's newly there, once: a restart notes the
+  same set, and the first note and a repo's first import of pull requests only record.
+- **A new build.** `app started` says whether the app is another build than the last: the executable's size and
+  modification time (`build_of`, which in an AppImage are those it was packaged with) against the `last_build`
+  entity, noted by `NoteBuild` at each start.
 
 A task starts when it moves into In development (`in_development`, written
 `in_progress` before it was renamed), whoever moves it: the board, a status picker,
@@ -1291,7 +1318,7 @@ bot's `scripts/` for any trigger (design: DOC-64 §2–4). Nothing runs on rende
   quoted path and args (`quote`), run by `sh -c` in the bot's home: `ar-pty` takes a command string,
   and the shebang decides the interpreter.
 - **Environment.** The stored process has only `AGENT_HUB_RUN=scripts/<name>` (which `notify` marks
-  its notices with). The processes connector adds the key, socket, bot and `PATH` with the shim
+  its notices with) and what set it off (`AGENT_HUB_EVENTS`, see above), so a restart has the same events. The processes connector adds the key, socket, bot and `PATH` with the shim
   (`bot_keys::script_env`) as it spawns, so a key is never stored. A bot with no key fails the start.
 - **Timeout.** After a successful spawn the connector watches the run on a thread of its own and says
   `ProcessAction::TimedOut` once it's over its time and still the same run that runs (a run that
@@ -1331,8 +1358,8 @@ the app bounds them.
   are refused with "Your bot is paused"; the key itself stays, so the bot's own long-lived session
   doesn't hold a dead one) and applies `ProcessAction::StopScripts`, which stops the bot's running
   scripts (only those, not its other processes) as `Stopped::BotPaused`. Script automations of a
-  paused bot don't run: one that comes due stays due, and a run asked for meanwhile (an event, Run
-  now) is kept in `held_runs`. Upcoming says "Held while its bot is paused" and doesn't call them
+  paused bot don't run: one that comes due stays due, its events stay in `automation_pending`, and a
+  Run now meanwhile is kept in `held_runs`. Upcoming says "Held while its bot is paused" and doesn't call them
   missed. On resume the key is reinstated, held runs start, and due ones start at the next tick. A
   stop for a pause is no failure, so it sends no failure notice.
 - **Delete.** Deleting a bot ends its key (`bot_keys::end`) and stops its scripts as
@@ -1735,7 +1762,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/reviewed/blobs/` | The contents of each file version reviewed or asked to be reviewed, by git blob id, to show what changed since | Content-addressed |
 | `~/.local/share/agent-hub/bots/<id>/` | A bot's home: `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with, `checkpoint.md` (its last handoff to a fresh session), `avatar/` (the picture chosen for it, if any). Its definition is a `bot` entity in `hub.db` (changed by `BotAction`s); `bot.json` from before the data layer is imported once and no longer written. Its thread works in the bot's home folder. A bot isn't tied to repos: it works in any and keeps the repos it looks after in its memory; the data migration `2026_12_08_bots_without_access` drops the `access` older bots kept | 3 |
 | `~/.local/share/agent-hub/trash/bots/<id>/` | A deleted bot's home, moved here whole; its entity is stamped `deleted` (Unix seconds). Restoring moves it back with its automations paused; it's removed (home and entity) at startup 30 days after its deletion. Its id stays taken meanwhile, so the move back never collides | 3 |
-| `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations and their run history, as Agent Hub kept them before the data layer: imported once into `hub.db` (`automation` entities changed by `AutomationAction`s, the runs a sequence per bot; the scheduler reads them there) and no longer written | 1 |
+| `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations and their run history, as Agent Hub kept them before the data layer: imported once into `hub.db` (`automation` entities changed by `AutomationAction`s, the runs a sequence per bot; the scheduler reads them there; the events waiting for each in `automation_pending`) and no longer written. Triggers from before events had filters are converted as they're read | 1 |
 | `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, the threads' records, drafts and waiting messages, their conversations (in `sequences`, a row per item), the always-allow rules, the bots and their automations, the MCP servers (without their secret values), git state, the processes agents start (not their output) and profiles; other domains move in one at a time | [Database migrations](../crates/ar-data/src/migrate.rs), [data migrations](../src/migrations) |
 | `~/.local/share/agent-hub/mcp-secrets.json` | The values of the MCP servers' environment variables and headers, only where there's no system keyring to keep them in; mode 0600 | Unversioned |
 | `$XDG_RUNTIME_DIR/agent-hub/mcp/` (the state folder's `run/` without one) | Each running Claude Code session's MCP configuration, naming variables rather than values; mode 0600, removed with the session and at startup | Unversioned |

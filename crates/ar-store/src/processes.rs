@@ -569,17 +569,27 @@ pub fn start_in(tx: &mut Tx<'_>, spec: StartSpec) -> Result<Process, Refused> {
     Ok(process)
 }
 
+/// How many runs of `bot`'s script `script` are live.
+pub(crate) fn live_runs(read: &Reader<'_>, bot: &str, script: &str) -> Result<usize, Error> {
+    Ok(live_runs_but(read, bot, script, None)?.count())
+}
+
+fn live_runs_but<'a>(
+    read: &Reader<'_>,
+    bot: &'a str,
+    script: &'a str,
+    except: Option<&'a str>,
+) -> Result<impl Iterator<Item = Process> + use<'a>, Error> {
+    Ok(all(read)?.into_iter().filter(move |other| {
+        other.status.is_live()
+            && except != Some(other.id.as_str())
+            && other.script.as_ref().is_some_and(|run| run.bot == bot && run.script == script)
+    }))
+}
+
 /// Refuses a run of `script` while [`RUNS_AT_ONCE`] of the same script (not `except`) are live.
 fn check_script_room(tx: &Tx<'_>, script: &ScriptRun, except: Option<&str>) -> Result<(), Refused> {
-    let running = all(&tx.read())
-        .map_err(invalid)?
-        .into_iter()
-        .filter(|other| {
-            other.status.is_live()
-                && except != Some(other.id.as_str())
-                && other.script.as_ref().is_some_and(|mine| mine.bot == script.bot && mine.script == script.script)
-        })
-        .count();
+    let running = live_runs_but(&tx.read(), &script.bot, &script.script, except).map_err(invalid)?.count();
     if running >= RUNS_AT_ONCE {
         return Err(Refused::Invalid(format!(
             "scripts/{} already runs {RUNS_AT_ONCE} times at once, the limit: this run was skipped",

@@ -1,0 +1,23 @@
+# Events set a bot's automations off by their filters: two tickets moved together come as one message with a
+# sentence for each, a script runs once for each ticket with its events in AGENT_HUB_EVENTS, and what the bot did
+# itself only counts for a trigger that asks for it. A line that names no event is refused with those there are.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" "$XDG/data/agent-hub/bots/watcher/scripts" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# As the app starts, the bot's script makes two tickets and finishes both, and tries an old trigger line.
+# setup: printf '%s\n' '#!/bin/sh' 'for name in One Two; do agent-hub call task_create "{\"title\":\"$name\"}" >/dev/null; done' 'for id in AH-1 AH-2; do agent-hub call task_update "{\"id\":\"$id\",\"status\":\"done\"}" >/dev/null; done' 'agent-hub call automation_create "{\"name\":\"Old\",\"trigger\":\"on task done\",\"message\":\"x\"}" 2>&1 | grep -o "use one of on thread finished"' > "$XDG/data/agent-hub/bots/watcher/scripts/kick.sh"
+# setup: printf '%s\n' '#!/usr/bin/env python3' 'import json, os' 'events = json.loads(os.environ["AGENT_HUB_EVENTS"])' 'print(*(" ".join([e["event"], e["ticket"], e["to"]]) for e in events))' > "$XDG/data/agent-hub/bots/watcher/scripts/tell.py" && chmod +x "$XDG/data/agent-hub/bots/watcher/scripts/kick.sh" "$XDG/data/agent-hub/bots/watcher/scripts/tell.py"
+# setup: printf '%s' '{"version":1,"next":4,"items":[{"id":"a1","name":"Kick","trigger":{"type":"on","event":{"type":"app_started"}},"action":{"type":"run_script","script":"kick.sh"},"created":0},{"id":"a2","name":"Done","trigger":{"type":"on","event":{"type":"task_status","status":"done"}},"action":{"type":"message","text":"Look at them"},"created":0},{"id":"a3","name":"Tell","trigger":{"type":"on","event":"ticket.status","filters":{"to":"done","by":"me"}},"action":{"type":"run_script","script":"tell.py"},"created":0},{"id":"a4","name":"Others","trigger":{"type":"on","event":"ticket.status","filters":{"to":"done"}},"action":{"type":"message","text":"Someone else did it"},"created":0}]}' > "$XDG/data/agent-hub/bots/watcher/automations.json"
+within 30 sql SELECT json_extract(body, '$.output') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a1' => ["use one of on thread finished"]
+# One message for both.
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'app' AND json_extract(body, '$.text') LIKE '%(Done): Look at them%Watcher moved AH-1 ("One") from % to Done.%Watcher moved AH-2 ("Two") from % to Done.%' => 1
+entity automation name=Done runs=1
+# A run of the script for each ticket.
+within 30 sql SELECT group_concat(line, ' | ') FROM (SELECT json_extract(body, '$.output[0]') AS line FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a3' ORDER BY line) => ticket.status AH-1 done | ticket.status AH-2 done
+# The bot did it itself.
+entity automation name=Others runs=0
+sql SELECT count(*) FROM entities WHERE kind = 'automation_pending' AND json_array_length(body, '$.events') > 0 => 0
+click 25 65
+text Start a chat
+click Watcher
+text When a ticket is done, done by the bot
+text When a ticket by the bot is done
+shot upcoming

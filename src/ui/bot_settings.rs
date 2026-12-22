@@ -28,7 +28,7 @@ use crate::ui::avatar::BotAvatar;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{BOT_AVATAR_LARGE, IconSize, SizeExt as _, Text};
 use ar_profiles::picture::read_square_png;
-use ar_store::automations::{Action, Automation, describe_trigger, parse_trigger};
+use ar_store::automations::{Action, Automation, describe_trigger};
 use ar_store::bots::{Bot, MEMORY_CAP};
 use ar_store::threads::relative_time;
 use ar_tasks::{Actor, Assignee, Task};
@@ -176,7 +176,7 @@ impl WorkspaceView {
         });
         let name = field("Name", editing.map_or_else(String::new, |automation| automation.name.clone()), window, cx);
         let trigger = field(
-            "every 30m · cron 0 9 * * 1-5 · at 2026-12-02 09:00 · on task done",
+            "every 30m · cron 0 9 * * 1-5 · at 2026-12-02 09:00 · on review waiting",
             editing.map_or_else(String::new, |automation| describe_trigger(&automation.trigger, &zone)),
             window,
             cx,
@@ -194,11 +194,12 @@ impl WorkspaceView {
     }
 
     fn save_automation(&mut self, bot: &Bot, cx: &mut Context<Self>) {
+        let Some(trigger) = self.automation_form.as_ref().map(|form| form.trigger.read(cx).value()) else { return };
+        let trigger = self.read_trigger(&trigger);
         let Some(form) = &mut self.automation_form else { return };
-        let zone = TimeZone::system();
         let name = form.name.read(cx).value().trim().to_owned();
         let message = form.message.read(cx).value().trim().to_owned();
-        let trigger = match parse_trigger(&form.trigger.read(cx).value(), &zone) {
+        let trigger = match trigger {
             Ok(trigger) => trigger,
             Err(err) => {
                 form.error = Some(err);
@@ -317,7 +318,7 @@ impl WorkspaceView {
                                     .small()
                                     .tooltip("Run now")
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.run_automation(&bot_run, &run, None, None, cx);
+                                        this.run_automation(&bot_run, &run, None, cx);
                                     })),
                             )
                             .child(

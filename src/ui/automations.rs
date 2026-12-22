@@ -13,14 +13,16 @@ use serde_json::Value;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use ar_agents::delivery::Origin;
+use ar_store::automation_events::{self as events, Event};
+use ar_store::automation_pending::{self as pending, MOST_AN_HOUR, Next, NoteLimited, RaiseEvent, RunEvents};
 use ar_store::automations::{
-    Action, AppEvent, Automation, AutomationAction, AutomationStore, Cause, NoteBuild, Trigger, build_of, check_action,
+    Action, Automation, AutomationAction, AutomationStore, NoteBuild, Trigger, build_of, check_action,
     describe_trigger, parse_trigger, script_path,
 };
 use ar_store::bots::Bot;
-use ar_tasks::history::Change;
+use ar_tasks::events::Known;
 use ar_tasks::waiting::{self, NoticeWaiting};
-use ar_tasks::{Actor, Applied, NewTask, Op, Role, ThreadRef};
+use ar_tasks::{Applied, NewTask, Op, Role, ThreadRef};
 
 /// Which bots just got paused and which resumed, going from `before` to `now`.
 fn pause_changes(before: &HashSet<String>, now: &HashSet<String>) -> (Vec<String>, Vec<String>) {
@@ -67,11 +69,13 @@ impl WorkspaceView {
                 }
                 // A time that came while the app was closed runs now, saying it's late.
                 if automation.due(at, &zone) {
-                    self.run_automation(&bot, &automation, automation.late(at, &zone), None, cx);
+                    self.run_automation(&bot, &automation, automation.late(at, &zone), cx);
                 }
             }
         }
         self.watch_files(cx);
+        // Those waiting for something other than a time: room for a script, their bot's pause to end.
+        self.run_waiting_events(cx);
         // An open bot's Upcoming says how long until each run.
         if self.open_bot_id.is_some() {
             cx.notify();
@@ -93,10 +97,11 @@ impl WorkspaceView {
                 }
             }
         });
-        self.automation_event(&AppEvent::AppStarted, None, Some(&Cause::app_started(updated)), cx);
-        // A paused bot's script was held: noted as paused now, so it starts when the bot resumes,
-        // even before the scheduler's first look.
+        self.raise_events(vec![Event::app_started(now(), updated)], cx);
+        // Noted as paused now, a bot's scripts start when it resumes, even before the scheduler's first look.
         self.sync_bot_pauses(cx);
+        // And what still waited as the app closed.
+        self.run_waiting_events(cx);
     }
 
     /// Sets off the automations that wait for files changing in their repo.
@@ -104,13 +109,17 @@ impl WorkspaceView {
         let mut watched: Vec<PathBuf> = Vec::new();
         for bot in &self.bots {
             for automation in self.automations_of(bot).list() {
-                if let Trigger::On { event: AppEvent::FilesChanged { repo, .. } } = &automation.trigger
-                    && !watched.contains(repo)
+                if let Trigger::On { event, filters } = &automation.trigger
+                    && event == events::FILES_CHANGED
+                    && let Some(repo) = filters.get("repo").map(PathBuf::from)
+                    && !watched.contains(&repo)
                 {
-                    watched.push(repo.clone());
+                    watched.push(repo);
                 }
             }
         }
+        let at = now();
+        let mut happened = Vec::new();
         let mut folders = Vec::with_capacity(watched.len());
         for repo in watched {
             let folder = self.folder(&repo, cx);
@@ -119,63 +128,160 @@ impl WorkspaceView {
             let before = self.seen_changes.insert(repo.clone(), changed.clone());
             // The first look only notes what's there.
             let Some(before) = before else { continue };
-            for path in changed.iter().filter(|path| !before.contains(path)) {
-                let event = AppEvent::FilesChanged { repo: repo.clone(), pattern: path.clone() };
-                self.automation_event(&event, None, None, cx);
-            }
+            let new = changed.iter().filter(|path| !before.contains(path));
+            happened.extend(new.map(|path| Event::file_changed(at, &repo, path)));
         }
+        self.raise_events(happened, cx);
         // Folders no automation watches any more go once nothing else uses them.
         self.watched_folders = folders;
     }
 
-    /// Sets off the automations `event` matches: those of the bot `of`, or of every bot.
-    /// `cause` is what the event says of itself, for those that say more.
-    pub(super) fn automation_event(
-        &mut self,
-        event: &AppEvent,
-        of: Option<&str>,
-        cause: Option<&Cause>,
-        cx: &mut Context<Self>,
-    ) {
+    /// Whether any automation waits for an event of the kind `event`, so that it's worth making.
+    fn awaited(event: &str) -> bool {
+        crate::data::database().read(|read| pending::awaited(read, event)).unwrap_or_else(|err| {
+            tracing::error!("Could not read which events are waited for: {err}");
+            false
+        })
+    }
+
+    /// Whom and what events name.
+    fn known(&self) -> Known<'_> {
+        Known { tasks: self.tasks.tasks(), people: self.tasks.people(), bots: &self.bots }
+    }
+
+    /// What people call the one an event's filter names by `id`.
+    pub(super) fn event_name(&self, id: &str) -> Option<String> {
+        if let Some(id) = id.strip_prefix("bot:") {
+            return self.bots.iter().find(|bot| bot.id == id).map(|bot| bot.name.clone());
+        }
+        if let Some(id) = id.strip_prefix("person:") {
+            return self.tasks.people().iter().find(|person| person.id == id).map(|person| person.name.clone());
+        }
+        let project = ar_tasks::ProjectId::named(id)?;
+        self.tasks.projects().iter().find(|found| found.id == project).map(|found| found.name.clone())
+    }
+
+    /// Keeps `happened` for the automations it matches, which run once what comes with it is in.
+    fn raise_events(&mut self, happened: Vec<Event>, cx: &mut Context<Self>) {
+        if happened.is_empty() {
+            return;
+        }
+        if let Err(err) =
+            crate::data::database().apply(&ar_data::Actor::App, &RaiseEvent { events: happened, at: now() })
+        {
+            return tracing::error!("Could not keep an event for the automations: {err}");
+        }
+        self.time_events(cx);
+    }
+
+    /// Has the automations run whose events are ready next, without waiting for the scheduler.
+    fn time_events(&mut self, cx: &mut Context<Self>) {
         let at = now();
-        for bot in self.bots.clone() {
-            if of.is_some_and(|of| of != bot.id) {
-                continue;
+        let waiting = crate::data::database().read(pending::waiting).unwrap_or_else(|err| {
+            tracing::error!("Could not read the events that wait: {err}");
+            Vec::new()
+        });
+        // One ready already waits for something else (`tick_automations` looks), or its bot is still to be told.
+        let next = waiting.iter().filter_map(|pending| match pending.next(at)? {
+            Next::At(due) if due <= at => None,
+            Next::Limited(_) if !pending.limited => Some(at + 1),
+            Next::At(due) | Next::Limited(due) => Some(due),
+        });
+        self.events_timer = next.min().map(|due| {
+            let wait = Duration::from_secs(u64::try_from(due - at).unwrap_or_default());
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, Self::run_waiting_events);
+            })
+        });
+    }
+
+    /// Runs the automations whose events are ready.
+    fn run_waiting_events(&mut self, cx: &mut Context<Self>) {
+        let at = now();
+        let waiting = crate::data::database().read(pending::waiting).unwrap_or_default();
+        for pending in waiting {
+            let Some(bot) = self.bots.iter().find(|bot| bot.id == pending.bot).cloned() else { continue };
+            match pending.next(at) {
+                Some(Next::At(due)) if due <= at => self.run_events(&bot, &pending.automation, at, cx),
+                Some(Next::Limited(_)) if !pending.limited => self.tell_events_held(&bot, &pending.automation, cx),
+                _ => {}
             }
-            for automation in self.automations_of(&bot).list() {
-                if automation.fires_on(event, at) {
-                    self.run_automation(&bot, &automation, None, cause, cx);
+        }
+        self.time_events(cx);
+    }
+
+    /// Runs automation `id` of `bot` on the events that wait for it.
+    fn run_events(&mut self, bot: &Bot, id: &str, at: i64, cx: &mut Context<Self>) {
+        let Some(automation) = self.automations_of(bot).get(id) else { return };
+        // A paused bot's scripts don't run: the events wait for it to resume.
+        if matches!(automation.action, Action::RunScript { .. }) && self.bot_paused(bot, cx) {
+            return;
+        }
+        let run = RunEvents::new(&bot.id, id, at, &bot.thread, self.bot_store.home(&bot.id));
+        if let Err(err) = crate::data::database().apply(&ar_data::Actor::App, &run) {
+            tracing::error!(bot = %bot.id, automation = %id, "Could not run an automation on its events: {err}");
+            return;
+        }
+        if let Some(taken) = run.take() {
+            let about = events::message(&taken.events, taken.dropped);
+            let outcome = self.carry_out(bot, &taken.automation, None, &about, at, cx);
+            if matches!(taken.automation.action, Action::CreateTask { .. }) {
+                let action = AutomationAction::Outcome { bot: bot.id.clone(), id: id.to_owned(), at, outcome };
+                if let Err(err) = crate::data::database().apply(&ar_data::Actor::App, &action) {
+                    tracing::error!("Could not note what came of {id}: {err}");
                 }
             }
+            tracing::info!(bot = %bot.id, automation = %id, events = taken.events.len(), "Automation ran on its events");
         }
+        cx.notify();
     }
 
-    /// The automation events in what changed in the tasks: the bots' tasks
-    /// moving, and the reviews they asked for being answered.
+    /// Tells `bot`, once, that its automation `id` ran as often as events may run one in an hour.
+    fn tell_events_held(&mut self, bot: &Bot, id: &str, cx: &mut Context<Self>) {
+        let note = NoteLimited { bot: bot.id.clone(), id: id.to_owned() };
+        if let Err(err) = crate::data::database().apply(&ar_data::Actor::App, &note) {
+            tracing::error!("Could not note that {id} is held: {err}");
+            return;
+        }
+        let name = self.automations_of(bot).get(id).map_or_default(|automation| automation.name);
+        let text = format!(
+            "Automation {id} ({name}) ran {MOST_AN_HOUR} times in an hour, the most events may run it: what \
+             comes waits until there's room. If it sets itself off, narrow its trigger or pause it."
+        );
+        self.tell_limit(&bot.id, "Your automation hit a limit", &text, cx);
+    }
+
+    /// The automation events in what changed in the tasks: tickets that moved and reviews answered.
     pub(super) fn automation_events_from(&mut self, applied: &Applied, cx: &mut Context<Self>) {
-        let mut events = Vec::new();
-        for (id, entry) in &applied.entries {
-            let Some(task) = self.tasks.tasks().get(*id) else { continue };
-            let Actor::Bot { id: bot } = &task.created_by else { continue };
-            if let Change::Status { to, .. } = &entry.change {
-                events
-                    .push((AppEvent::TaskStatus { status: ar_tools::tasks::status_name(*to).to_owned() }, bot.clone()));
-            }
+        use ar_tasks::history::Change;
+        use ar_tasks::review::ReviewNews;
+
+        let mut happened = Vec::new();
+        let moved = applied.entries.iter().any(|(_, entry)| matches!(entry.change, Change::Status { .. }));
+        if moved && Self::awaited(events::TICKET_STATUS) {
+            let known = self.known();
+            happened.extend(applied.entries.iter().filter_map(|(id, entry)| known.ticket_status(*id, entry)));
         }
-        for (id, _, news) in &applied.reviews {
-            let Some(review) = self.tasks.tasks().review(*id) else { continue };
-            if let (Actor::Bot { id: bot }, ar_tasks::review::ReviewNews::Answered { .. }) = (&review.created_by, news)
-            {
-                events.push((AppEvent::ReviewAnswered, bot.clone()));
-            }
+        let answered: Vec<_> = applied
+            .reviews
+            .iter()
+            .filter_map(|(id, by, news)| match news {
+                ReviewNews::Answered { verdict } => Some((*id, by, verdict)),
+                _ => None,
+            })
+            .collect();
+        if !answered.is_empty() && Self::awaited(events::REVIEW_ANSWERED) {
+            let (known, at) = (self.known(), now());
+            happened.extend(
+                answered.into_iter().filter_map(|(id, by, verdict)| known.review_answered(id, by, verdict, at)),
+            );
         }
-        for (event, bot) in events {
-            self.automation_event(&event, Some(&bot), None, cx);
-        }
+        self.raise_events(happened, cx);
     }
 
-    /// Sets off the automations that wait for a review to start waiting on the operator, once
-    /// for each that just did, whether it changed here or a pull brought it.
+    /// Raises an event for each review that just started waiting on the operator, once, whether it
+    /// changed here or a pull brought it.
     pub(super) fn notice_waiting_reviews(&mut self, cx: &mut Context<Self>) {
         // Tasks that couldn't be imported aren't all here yet: nothing is noted of them.
         if self.tasks.import_problem().is_some() {
@@ -191,19 +297,19 @@ impl WorkspaceView {
         if let Err(err) = hub.apply(&ar_data::Actor::App, &action) {
             return tracing::error!("Could not note which reviews wait: {err}");
         }
-        for review in action.take() {
-            let cause = Cause::review(review.id.to_string(), review.note());
-            self.automation_event(&AppEvent::ReviewWaiting, None, Some(&cause), cx);
-        }
+        let (known, at) = (self.known(), now());
+        let happened = action.take().into_iter().filter_map(|id| known.review_waiting(id, at)).collect();
+        self.raise_events(happened, cx);
     }
 
-    /// A thread working on a bot's task ended its turn.
-    pub(super) fn worker_finished(&mut self, thread: &ThreadRef, cx: &mut Context<Self>) {
-        let bot = match self.tasks.tasks().executed_by(thread).map(|task| &task.created_by) {
-            Some(Actor::Bot { id }) => id.clone(),
-            _ => return,
-        };
-        self.automation_event(&AppEvent::WorkerFinished, Some(&bot), None, cx);
+    /// The agent of `thread` ended its turn.
+    pub(super) fn thread_finished(&mut self, thread: &ThreadRef, cx: &mut Context<Self>) {
+        if !Self::awaited(events::THREAD_FINISHED) {
+            return;
+        }
+        let title = self.workspace.thread(&thread.repo, &thread.id).map(|meta| meta.title.clone());
+        let event = self.known().thread_finished(thread, title.as_deref(), now());
+        self.raise_events(vec![event], cx);
     }
 
     /// Runs `automation` of `bot` now, and notes the run; `late` is the
@@ -213,46 +319,14 @@ impl WorkspaceView {
         bot: &Bot,
         automation: &Automation,
         late: Option<i64>,
-        cause: Option<&Cause>,
         cx: &mut Context<Self>,
     ) {
-        let (zone, at) = (TimeZone::system(), now());
+        let at = now();
         if matches!(automation.action, Action::RunScript { .. }) {
-            self.run_script(bot, automation, at, cause.cloned(), cx);
+            self.run_script(bot, automation, at, cx);
             return;
         }
-        let about = cause.map_or_default(|cause| format!("\n\n{}", cause.note));
-        let mut outcome = match &automation.action {
-            Action::Message { text } => {
-                let runner = self.bot_runner(bot, cx);
-                let message = automation.run_message(&format!(": {text}{about}"), late, at, &zone);
-                runner.update(cx, |runner, cx| runner.deliver(message, Origin::App, cx));
-                "Sent".to_owned()
-            }
-            Action::CreateTask { title, purpose, repo } => {
-                let role = Role::Bot { id: bot.id.clone() };
-                let new = NewTask {
-                    title: title.clone(),
-                    purpose: purpose.clone(),
-                    // The repo the automation names; a bot belongs to none.
-                    repo: repo.clone(),
-                    ready: true,
-                    ..NewTask::default()
-                };
-                match self.apply_task(&role, Op::Create(new), cx) {
-                    Ok(applied) => {
-                        let made = applied.created.map_or_else(String::new, |id| id.to_string());
-                        let runner = self.bot_runner(bot, cx);
-                        let what = format!(" made task {made}: {title}{about}");
-                        let message = automation.run_message(&what, late, at, &zone);
-                        runner.update(cx, |runner, cx| runner.deliver(message, Origin::App, cx));
-                        format!("Made {made}")
-                    }
-                    Err(err) => format!("Couldn't make the task: {err}"),
-                }
-            }
-            Action::RunScript { .. } => unreachable!("a script's run is started by run_script"),
-        };
+        let mut outcome = self.carry_out(bot, automation, late, "", at, cx);
         if late.is_some() {
             outcome.push_str(", late");
         }
@@ -263,20 +337,54 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Starts the script of `automation` as a process of `bot`. The data layer counts the run and
-    /// queues the start; the processes connector starts it (off this thread) and its end records how
-    /// it went as the run, and for a failure tells the bot (`tell_script_failures`).
-    fn run_script(
+    /// Sends the message of `automation` to `bot`, or makes its task, with `about`: what set it off, in
+    /// words. What came of it.
+    fn carry_out(
         &mut self,
         bot: &Bot,
         automation: &Automation,
+        late: Option<i64>,
+        about: &str,
         at: i64,
-        cause: Option<Cause>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> String {
+        let after =
+            |text: &str| [text, about].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let (what, outcome) = match &automation.action {
+            Action::Message { text } => (format!(": {}", after(text)), "Sent".to_owned()),
+            Action::CreateTask { title, purpose, repo } => {
+                let role = Role::Bot { id: bot.id.clone() };
+                let new = NewTask {
+                    title: title.clone(),
+                    purpose: after(purpose),
+                    // The repo the automation names; a bot belongs to none.
+                    repo: repo.clone(),
+                    ready: true,
+                    ..NewTask::default()
+                };
+                match self.apply_task(&role, Op::Create(new), cx) {
+                    Ok(applied) => {
+                        let made = applied.created.map_or_else(String::new, |id| id.to_string());
+                        (after(&format!(" made task {made}: {title}")), format!("Made {made}"))
+                    }
+                    Err(err) => return format!("Couldn't make the task: {err}"),
+                }
+            }
+            Action::RunScript { .. } => unreachable!("a script is started in the data layer"),
+        };
+        let runner = self.bot_runner(bot, cx);
+        let message = automation.run_message(&what, late, at, &TimeZone::system());
+        runner.update(cx, |runner, cx| runner.deliver(message, Origin::App, cx));
+        outcome
+    }
+
+    /// Starts the script of `automation` as a process of `bot`. The data layer counts the run and
+    /// queues the start; the processes connector starts it (off this thread) and its end records how
+    /// it went as the run, and for a failure tells the bot (`tell_script_failures`).
+    fn run_script(&mut self, bot: &Bot, automation: &Automation, at: i64, cx: &mut Context<Self>) {
         // A paused bot's scripts don't run: this one waits for it to resume, and isn't counted.
         if self.bot_paused(bot, cx) {
-            let held = (bot.id.clone(), automation.id.clone(), cause);
+            let held = (bot.id.clone(), automation.id.clone());
             if !self.held_runs.contains(&held) {
                 tracing::info!(bot = %bot.id, automation = %automation.id, "Held a script run: its bot is paused");
                 self.held_runs.push(held);
@@ -290,7 +398,6 @@ impl WorkspaceView {
             at,
             thread: bot.thread.clone(),
             home: self.bot_store.home(&bot.id),
-            cause,
         };
         match crate::data::database().apply(&ar_data::Actor::App, &action) {
             Ok(_) => tracing::info!(bot = %bot.id, automation = %automation.id, "Automation started a script"),
@@ -299,7 +406,7 @@ impl WorkspaceView {
                 let outcome = format!("Couldn't start: {err}");
                 // Over the limit of runs at once: the bot hears of it once a minute, not each time.
                 if err.to_string().contains("at once") && crate::bot_keys::limit_notice_due(&bot.id) {
-                    self.tell_limit(&bot.id, &err.to_string(), cx);
+                    self.tell_limit(&bot.id, "Your scripts hit a limit", &err.to_string(), cx);
                 }
                 if let Err(err) = self.automations_of(bot).record_run(&automation.id, at, &outcome) {
                     tracing::error!("Could not note the run of {}: {err}", automation.id);
@@ -342,12 +449,14 @@ impl WorkspaceView {
             self.held_runs = rest;
             let Some(found) = self.bots.iter().find(|found| found.id == bot).cloned() else { continue };
             let at = now();
-            for (_, id, cause) in mine {
+            for (_, id) in mine {
                 if let Some(automation) = self.automations_of(&found).list().into_iter().find(|a| a.id == id) {
-                    self.run_script(&found, &automation, at, cause, cx);
+                    self.run_script(&found, &automation, at, cx);
                 }
             }
         }
+        // And the scripts whose events came meanwhile.
+        self.run_waiting_events(cx);
         cx.notify();
     }
 
@@ -359,17 +468,13 @@ impl WorkspaceView {
         }
     }
 
-    /// Tells `bot` it hit a limit of its scripts (the caller keeps this to once a minute).
-    pub(super) fn tell_limit(&mut self, bot: &str, text: &str, cx: &mut Context<Self>) {
+    /// Tells `bot` it hit a limit of its scripts or automations (the caller keeps this from repeating).
+    pub(super) fn tell_limit(&mut self, bot: &str, title: &str, text: &str, cx: &mut Context<Self>) {
         let notice = ar_agents::delivery::BotNotice {
             group: "script limits".into(),
             origin: Origin::App,
-            card: ar_agents::delivery::MessageCard {
-                title: "Your scripts hit a limit".into(),
-                text: text.to_owned(),
-                source: None,
-            },
-            kind: ar_agents::delivery::NoticeKind::Message(format!("Your scripts hit a limit: {text}")),
+            card: ar_agents::delivery::MessageCard { title: title.to_owned(), text: text.to_owned(), source: None },
+            kind: ar_agents::delivery::NoticeKind::Message(format!("{title}: {text}")),
         };
         self.queue_bot_notice(bot, notice, cx);
     }
@@ -398,6 +503,12 @@ impl WorkspaceView {
                 tracing::error!("Could not note a script's failure as told: {err}");
             }
         }
+    }
+
+    /// Reads a trigger as written, with whom and what it names as the ids events have.
+    pub(super) fn read_trigger(&self, spec: &str) -> Result<Trigger, String> {
+        let trigger = parse_trigger(spec, &TimeZone::system())?;
+        ar_tasks::events::resolve(trigger, self.known(), self.tasks.projects())
     }
 
     /// Carries out the automation tool `tool` for `bot`; what the tool answers.
@@ -453,7 +564,7 @@ impl WorkspaceView {
         match tool {
             "automation_create" => {
                 let name = text("name").ok_or("Give it a name")?;
-                let trigger = parse_trigger(text("trigger").ok_or("Say when it runs")?, &zone)?;
+                let trigger = self.read_trigger(text("trigger").ok_or("Say when it runs")?)?;
                 let action = action(None)?.ok_or("Say what it does: a message, a task or a script")?;
                 let made = store.add(name, trigger, action, max_runs, now()).map_err(failed)?;
                 cx.notify();
@@ -469,7 +580,7 @@ impl WorkspaceView {
             "automation_update" => {
                 let id = id()?;
                 let current = store.get(id).ok_or(format!("There's no automation {id}"))?;
-                let trigger = text("trigger").map(|spec| parse_trigger(spec, &zone)).transpose()?;
+                let trigger = text("trigger").map(|spec| self.read_trigger(spec)).transpose()?;
                 let action = action(Some(&current.action))?;
                 let name = text("name").map(str::to_owned);
                 store

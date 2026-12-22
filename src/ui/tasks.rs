@@ -146,7 +146,7 @@ impl WorkspaceView {
             }
         }
         if matches!(event, ThreadEvent::TurnEnded { .. }) {
-            self.worker_finished(thread, cx);
+            self.thread_finished(thread, cx);
         }
         // The operator marked it done: they needn't hear it.
         if matches!(event, ThreadEvent::MarkedDone) {

@@ -3,6 +3,8 @@
 //! calls it always allows, the file versions the operator reviewed and the
 //! agents' plan usage.
 
+pub mod automation_events;
+pub mod automation_pending;
 pub mod automations;
 pub mod bot_avatar;
 pub mod bots;

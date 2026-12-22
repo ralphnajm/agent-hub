@@ -14,6 +14,7 @@
 //! - [`mentions`]: the parties a comment mentions, asking them to respond.
 //! - [`people`]: the people tasks are for and watched by.
 //! - [`plan`]: a ticket's Plan, a document kept in versions and approved by its assignee.
+//! - [`events`]: what happens to them, as the events bots' automations wait for.
 //! - [`files`]: the files kept with tasks, and how their text embeds them.
 //! - [`projects`]: groups of tickets with a lead, a status and dates.
 //! - [`project_updates`]: a written update on a project with a health, the latest giving the project's.
@@ -34,6 +35,7 @@ pub mod connection;
 pub mod data;
 pub mod documents;
 pub mod estimates;
+pub mod events;
 pub mod files;
 pub mod history;
 pub mod hosted;

@@ -4,7 +4,7 @@
 //! Every thread opened keeps its own chat, and with it its agent's session,
 //! so switching threads or repos never stops or mixes conversations.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -160,13 +160,13 @@ pub struct WorkspaceView {
     pub(super) sending_back: Option<super::task_plan::SendingBack>,
     /// The tasks waiting on the operator for a request of their own, as last
     /// told: a task new among them gets a desktop notification.
-    pub(super) operator_requests: std::collections::BTreeSet<ar_tasks::TaskId>,
+    pub(super) operator_requests: BTreeSet<ar_tasks::TaskId>,
     /// The open tasks that were the operator's when last looked at.
-    pub(super) operator_assigned: std::collections::BTreeSet<ar_tasks::TaskId>,
+    pub(super) operator_assigned: BTreeSet<ar_tasks::TaskId>,
     /// The tickets assigned to bots as last seen, to tell a bot of those newly assigned to it.
     pub(super) bot_assignments: BTreeMap<ar_tasks::TaskId, String>,
     /// The reviews on no ticket waiting on the operator, as last told.
-    pub(super) operator_reviews: std::collections::BTreeSet<ar_tasks::ReviewId>,
+    pub(super) operator_reviews: BTreeSet<ar_tasks::ReviewId>,
     /// The change log's position the threads were last read at, or changed here.
     threads_seq: i64,
     _threads: Entity<Live<ThreadsSnapshot>>,
@@ -234,8 +234,12 @@ pub struct WorkspaceView {
     app_socket: Option<(PathBuf, ipc::Listener)>,
     /// The bots whose thread is paused now: their scripts stopped, and script automations wait.
     pub(super) paused_bots: HashSet<String>,
-    /// Script runs that came while their bot was paused, as (bot, automation): they start on resume.
-    pub(super) held_runs: Vec<(String, String, Option<ar_store::automations::Cause>)>,
+    /// Script runs asked for while their bot was paused, as (bot, automation): they start on resume.
+    pub(super) held_runs: Vec<(String, String)>,
+    /// Runs the automations whose events are ready next.
+    pub(super) events_timer: Option<gpui::Task<()>>,
+    /// The automations held at their limit of runs an hour, as `<bot>/<id>`.
+    pub(super) limited_automations: Entity<Live<BTreeSet<String>>>,
     /// What each thread and chat is listened to with, by thread id.
     pub(super) subscriptions: HashMap<String, Vec<Subscription>>,
     /// A repo's settings, shown instead of its thread while open.
@@ -378,6 +382,12 @@ impl WorkspaceView {
         })
         .detach();
         let automations = Live::new(ar_store::automations::KINDS, ar_store::automations::all, cx);
+        let limited_automations = Live::new(
+            &[<ar_store::automation_pending::Pending as ar_data::Entity>::KIND],
+            ar_store::automation_pending::limited,
+            cx,
+        );
+        cx.observe(&limited_automations, |_: &mut Self, _, cx| cx.notify()).detach();
         let people = follow_people(cx);
         cx.observe(&automations, |this: &mut Self, _, cx| this.bots_changed(cx)).detach();
         // An agent updated while the app is open, by it or by hand.
@@ -546,6 +556,8 @@ impl WorkspaceView {
             app_socket: None,
             paused_bots: HashSet::new(),
             held_runs: Vec::new(),
+            events_timer: None,
+            limited_automations,
             subscriptions: HashMap::new(),
             repo_settings: None,
             app_settings: None,
@@ -725,7 +737,7 @@ impl WorkspaceView {
             // The rate limit of the bot's key: over it the call is refused, and the bot told once a minute.
             if let Err(over) = crate::bot_keys::check_call(&bot.id) {
                 if over.tell_bot {
-                    self.tell_limit(&bot.id, &over.message, cx);
+                    self.tell_limit(&bot.id, "Your scripts hit a limit", &over.message, cx);
                 }
                 return Err(over.message);
             }

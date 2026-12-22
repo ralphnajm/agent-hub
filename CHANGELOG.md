@@ -9,6 +9,7 @@ notes of its GitHub release.
 
 ### Added
 
+- Bots' automations can wait for broader events, narrowed with filters: `on thread finished`, `on ticket status`, `on review answered`, `on review waiting`, `on files changed` and `on app started`, with filters such as `author:me`, `by:operator`, `assignee:`, `project:`, `repo:` or `to:done`. `on ticket status to:done project:"New site"` hears of every ticket of that project, whoever made it. A bot is told what happened, and a script gets it as JSON in `AGENT_HUB_EVENTS`.
 - Bots' automations can run when Agent Hub starts (`on app started`), for work that waits on a restart. The bot is told whether it's a new build, and a script reads that from `AGENT_HUB_UPDATED`.
 - An experimental agent of Agent Hub's own, Hub, can be turned on in Settings > Agents. It's off by default and has no model to run on yet: this release brings the program behind it. It will always have full access, whatever the permission mode. Turning it on backs up your data first, and earlier versions can't open the data after that.
 - Tickets can be grouped by project, assignee or priority, and by milestone inside a project, as well as by status. Each view keeps its own choice. Dragging a card to another column changes what the columns stand for, and a column's + starts a ticket with it.
@@ -23,6 +24,7 @@ notes of its GitHub release.
 
 ### Changed
 
+- Events that come together set a bot's automation off once, with one message that tells of them all, and events that come too soon after a run wait instead of being missed, also while Agent Hub is closed. An automation runs on events once a minute and 30 times an hour at most. What a bot did itself no longer sets off its own automations, unless the trigger says `by:me` or `by:anyone`. The automations you have keep running for what they ran for; their triggers are converted (`on task done` is now `on ticket status to:done author:me by:anyone`), and the old lines aren't accepted for new ones.
 - One Display options button replaces the board and list buttons: it picks Board or List, and what tickets are grouped by.
 - A ticket opened from a project says so in its breadcrumb (Projects > name > ticket) and goes back to that project's tab, with your filters and scroll position; opened from anywhere else it sits under All tickets.
 - Creating a ticket leaves you where you are, also on a project's page, and a short notice offers to open it.

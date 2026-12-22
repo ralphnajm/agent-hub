@@ -15,8 +15,9 @@
 //! A trigger is written the same way by the bot (through its tools) and by
 //! the user (in the bot's panel), as one short line:
 //! `every 30m`, `every 2h`, `cron 0 9 * * 1-5`, `at 2026-12-02 09:00`,
-//! `on worker finished`, `on task done`, `on review answered`,
-//! `on review waiting`, `on app started`, `on files changed <repo folder> <glob>`.
+//! or `on <event> [filter:value …]`, such as `on review answered author:me`
+//! (see [`crate::automation_events`]). What waits to set one off is kept by
+//! [`crate::automation_pending`].
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -30,6 +31,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ar_data::{Actor as ActorKind, Entity, Hub, Reader, Refused, SeqItem, Tx};
 
+use crate::automation_events::{self as events, Filters, Names, event_words};
+use crate::automation_pending as pending;
 use crate::bots::invalid;
 use crate::durable;
 use crate::processes::{self, Process, ScriptRun, StartSpec};
@@ -38,14 +41,6 @@ use crate::thread_data::ImportError;
 const VERSION: u64 = 1;
 /// The variable that tells a script which run it is (`ar_tools::keys::RUN_VARIABLE`).
 pub const RUN_VARIABLE: &str = "AGENT_HUB_RUN";
-/// The variable that tells a script which review set it off (`on review waiting`).
-pub const REVIEW_VARIABLE: &str = "AGENT_HUB_REVIEW";
-/// The variable that tells a script whether the app is a different build from the one that ran
-/// last, `1` or `0` (`on app started`).
-pub const UPDATED_VARIABLE: &str = "AGENT_HUB_UPDATED";
-/// An event-triggered automation runs at most this often, in seconds, so
-/// automations can't set each other off in a loop.
-pub const EVENT_PAUSE: i64 = 60;
 /// A run this many seconds past its time is late: the scheduler looks every
 /// 20 seconds while the app is open, so it came due while the app was closed.
 pub const LATE_AFTER: i64 = 120;
@@ -88,30 +83,13 @@ pub enum Trigger {
     Every {
         minutes: u32,
     },
+    /// When something happens in Agent Hub: an event by its name (see
+    /// [`crate::automation_events::KINDS`]; one this build doesn't know never
+    /// comes), of those its filters match.
     On {
-        event: AppEvent,
-    },
-}
-
-/// Something that happens in the app.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum AppEvent {
-    /// A thread working on one of the bot's tasks ended its turn.
-    WorkerFinished,
-    /// One of the bot's tasks moved to this status (as the task tools name it).
-    TaskStatus { status: String },
-    /// A review the bot asked for was answered.
-    ReviewAnswered,
-    /// A review started waiting on the operator, whoever asked for it.
-    ReviewWaiting,
-    /// Agent Hub started.
-    AppStarted,
-    /// Files changed in `repo`, matching `pattern` (a glob; `*` and `**`).
-    FilesChanged {
-        #[serde(alias = "project")]
-        repo: PathBuf,
-        pattern: String,
+        event: String,
+        #[serde(default)]
+        filters: Filters,
     },
 }
 
@@ -221,33 +199,6 @@ pub fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-/// What an event that set a run off says beyond that it happened.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Cause {
-    /// Added to the bot's message.
-    pub note: String,
-    /// What a script is told in its environment.
-    pub variable: &'static str,
-    pub value: String,
-}
-
-impl Cause {
-    /// The review `id` started waiting, which `note` describes.
-    pub fn review(id: String, note: String) -> Self {
-        Self { note, variable: REVIEW_VARIABLE, value: id }
-    }
-
-    /// The app started, `updated` when it's a different build from the last one.
-    pub fn app_started(updated: bool) -> Self {
-        let build = if updated { "a different build from" } else { "the same build as" };
-        Self {
-            note: format!("Agent Hub started, on {build} the last run."),
-            variable: UPDATED_VARIABLE,
-            value: u8::from(updated).to_string(),
-        }
-    }
-}
-
 /// What identifies the build of the program at `exe`: its size and when it was written, which
 /// differ between builds that share a version number. None when it can't be read.
 pub fn build_of(exe: &Path) -> Option<String> {
@@ -338,7 +289,7 @@ struct File {
     #[serde(default)]
     next: u32,
     #[serde(default)]
-    items: Vec<Automation>,
+    items: Vec<serde_json::Value>,
 }
 
 impl SeqItem for Run {
@@ -445,6 +396,13 @@ pub enum AutomationAction {
         at: i64,
         outcome: String,
     },
+    /// What came of the run at `at`, recorded as it started.
+    Outcome {
+        bot: String,
+        id: String,
+        at: i64,
+        outcome: String,
+    },
     /// A script automation runs at `at`: counted, and its script started as
     /// a process of the bot's thread `thread`, in the bot's home `home`.
     RunScript {
@@ -453,8 +411,6 @@ pub enum AutomationAction {
         at: i64,
         thread: String,
         home: PathBuf,
-        /// What set it off, when the script is told of it.
-        cause: Option<Cause>,
     },
     /// The bot was told of the failure of the script run `process` was.
     Noticed {
@@ -483,6 +439,7 @@ impl AutomationAction {
             | Self::Save { bot, .. }
             | Self::Remove { bot, .. }
             | Self::RecordRun { bot, .. }
+            | Self::Outcome { bot, .. }
             | Self::RunScript { bot, .. }
             | Self::Noticed { bot, .. } => bot,
         }
@@ -496,6 +453,7 @@ impl ar_data::Action for AutomationAction {
             Self::Save { .. } => "automation.save",
             Self::Remove { .. } => "automation.remove",
             Self::RecordRun { .. } => "automation.record_run",
+            Self::Outcome { .. } => "automation.outcome",
             Self::RunScript { .. } => "automation.run_script",
             Self::Noticed { .. } => "automation.noticed",
         }
@@ -514,7 +472,7 @@ impl ar_data::Action for AutomationAction {
         let get = |tx: &Tx<'_>, id: &str| tx.read().get::<StoredAutomation>(&format!("{bot}/{id}")).map_err(invalid);
         match self {
             Self::Add { name, trigger, action, max_runs, created, made, .. } => {
-                check_action(action).map_err(Refused::Invalid)?;
+                check_action(action).and_then(|()| check_trigger(trigger)).map_err(Refused::Invalid)?;
                 let next = tx.read().get::<AutomationCounter>(bot).map_err(invalid)?.map_or(0, |c| c.next) + 1;
                 tx.put(&AutomationCounter { bot: bot.to_owned(), next });
                 let automation = Automation {
@@ -534,6 +492,13 @@ impl ar_data::Action for AutomationAction {
             Self::Save { automation, .. } => {
                 check_action(&automation.action).map_err(Refused::Invalid)?;
                 let known = get(tx, &automation.id)?.ok_or_else(|| not_found(&automation.id))?;
+                // One this build doesn't know can still be paused or renamed.
+                if automation.trigger != known.automation.trigger {
+                    check_trigger(&automation.trigger).map_err(Refused::Invalid)?;
+                }
+                if !automation.enabled || automation.trigger != known.automation.trigger {
+                    pending::clear(tx, bot, &automation.id)?;
+                }
                 // Its runs are the scheduler's to count.
                 let automation = Automation {
                     runs: known.automation.runs,
@@ -547,54 +512,27 @@ impl ar_data::Action for AutomationAction {
             Self::Remove { id, .. } => {
                 get(tx, id)?.ok_or_else(|| not_found(id))?;
                 tx.delete::<StoredAutomation>(&format!("{bot}/{id}"));
+                pending::forget(tx, bot, id)?;
             }
             Self::RecordRun { id, at, outcome, .. } => {
                 let mut stored = get(tx, id)?.ok_or_else(|| not_found(id))?;
-                stored.automation.runs += 1;
-                stored.automation.last_run = Some(*at);
-                tx.put(&stored);
-                let index = tx.read().seq_len::<Run>(bot).map_err(invalid)?;
-                let run = Run { at: *at, automation: id.clone(), outcome: outcome.clone(), ..Run::default() };
-                tx.put_at(bot, index, &run);
+                append_run(tx, &mut stored, *at, outcome)?;
             }
-            Self::RunScript { id, at, thread, home, cause, .. } => {
+            Self::Outcome { id, at, outcome, .. } => {
+                let len = tx.read().seq_len::<Run>(bot).map_err(invalid)?;
+                let recent = tx.read().seq_range::<Run>(bot, len.saturating_sub(RECENT_RUNS)..len).map_err(invalid)?;
+                if let Some((index, run)) =
+                    recent.into_iter().rev().find(|(_, run)| run.automation == *id && run.at == *at)
+                {
+                    tx.put_at(bot, index, &Run { outcome: outcome.clone(), ..run });
+                }
+            }
+            Self::RunScript { id, at, thread, home, .. } => {
                 if !matches!(tx.actor(), ActorKind::Operator | ActorKind::App) {
                     return Err(Refused::NotAllowed("Only the app runs a bot's scripts".into()));
                 }
                 let mut stored = get(tx, id)?.ok_or_else(|| not_found(id))?;
-                let Action::RunScript { script, args, timeout_minutes } = stored.automation.action.clone() else {
-                    return Err(Refused::Invalid(format!("Automation {id} doesn't run a script")));
-                };
-                check_action(&stored.automation.action).map_err(Refused::Invalid)?;
-                let name = script_path(&script).map_err(Refused::Invalid)?;
-                let label = format!("scripts/{name}");
-                let command = std::iter::once(label.as_str())
-                    .chain(args.iter().map(String::as_str))
-                    .map(quote)
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let spec = StartSpec {
-                    thread: thread.clone(),
-                    command,
-                    folder: home.clone(),
-                    name: Some(label.clone()),
-                    // The key and the rest of what a script has are added as it starts, never stored.
-                    env: std::iter::once((RUN_VARIABLE.to_owned(), label))
-                        .chain(cause.iter().map(|cause| (cause.variable.to_owned(), cause.value.clone())))
-                        .collect(),
-                    by: format!("bot:{bot}"),
-                    script: Some(ScriptRun {
-                        bot: bot.to_owned(),
-                        automation: id.clone(),
-                        script: name,
-                        timeout_minutes: timeout_minutes.unwrap_or(DEFAULT_TIMEOUT),
-                    }),
-                };
-                let process = processes::start_in(tx, spec)?;
-                stored.automation.runs += 1;
-                stored.automation.last_run = Some(*at);
-                tx.put(&stored);
-                append_script_run(tx, bot, id, *at, &process.id)?;
+                start_script(tx, &mut stored, *at, thread, home, Vec::new())?;
             }
             Self::Noticed { process, .. } => {
                 let len = tx.read().seq_len::<Run>(bot).map_err(invalid)?;
@@ -610,6 +548,63 @@ impl ar_data::Action for AutomationAction {
         }
         Ok(())
     }
+}
+
+/// Counts a run of `stored` at `at`, and notes it in its bot's runs.
+pub(crate) fn append_run(
+    tx: &mut Tx<'_>,
+    stored: &mut StoredAutomation,
+    at: i64,
+    outcome: &str,
+) -> Result<(), Refused> {
+    stored.automation.runs += 1;
+    stored.automation.last_run = Some(at);
+    tx.put(stored);
+    let index = tx.read().seq_len::<Run>(&stored.bot).map_err(invalid)?;
+    let run = Run { at, automation: stored.automation.id.clone(), outcome: outcome.to_owned(), ..Run::default() };
+    tx.put_at(&stored.bot, index, &run);
+    Ok(())
+}
+
+/// Counts a run of `stored`, which runs a script, and starts it as a process of the bot's `thread` in its
+/// `home`, told of what set it off in `env`.
+pub(crate) fn start_script(
+    tx: &mut Tx<'_>,
+    stored: &mut StoredAutomation,
+    at: i64,
+    thread: &str,
+    home: &Path,
+    env: Vec<(String, String)>,
+) -> Result<(), Refused> {
+    let (bot, id) = (stored.bot.clone(), stored.automation.id.clone());
+    let Action::RunScript { script, args, timeout_minutes } = stored.automation.action.clone() else {
+        return Err(Refused::Invalid(format!("Automation {id} doesn't run a script")));
+    };
+    check_action(&stored.automation.action).map_err(Refused::Invalid)?;
+    let name = script_path(&script).map_err(Refused::Invalid)?;
+    let label = format!("scripts/{name}");
+    let command =
+        std::iter::once(label.as_str()).chain(args.iter().map(String::as_str)).map(quote).collect::<Vec<_>>().join(" ");
+    let spec = StartSpec {
+        thread: thread.to_owned(),
+        command,
+        folder: home.to_owned(),
+        name: Some(label.clone()),
+        // The key and the rest of what a script has are added as it starts, never stored.
+        env: std::iter::once((RUN_VARIABLE.to_owned(), label)).chain(env).collect(),
+        by: format!("bot:{bot}"),
+        script: Some(ScriptRun {
+            bot: bot.clone(),
+            automation: id.clone(),
+            script: name,
+            timeout_minutes: timeout_minutes.unwrap_or(DEFAULT_TIMEOUT),
+        }),
+    };
+    let process = processes::start_in(tx, spec)?;
+    stored.automation.runs += 1;
+    stored.automation.last_run = Some(at);
+    tx.put(stored);
+    append_script_run(tx, &bot, &id, at, &process.id)
 }
 
 /// Notes in the bot's runs that a script run as `process` started.
@@ -730,9 +725,18 @@ fn not_found(id: &str) -> Refused {
 /// a bot brought back from the trash).
 pub(crate) fn pause_all(tx: &mut Tx<'_>, bot: &str) -> Result<(), Refused> {
     for automation in of(&tx.read(), bot).map_err(invalid)? {
+        pending::clear(tx, bot, &automation.id)?;
         if automation.enabled {
             tx.put(&StoredAutomation { bot: bot.to_owned(), automation: Automation { enabled: false, ..automation } });
         }
+    }
+    Ok(())
+}
+
+/// Drops the events waiting for the automations of `bot`, which was deleted.
+pub(crate) fn drop_waiting(tx: &mut Tx<'_>, bot: &str) -> Result<(), Refused> {
+    for automation in of(&tx.read(), bot).map_err(invalid)? {
+        pending::clear(tx, bot, &automation.id)?;
     }
     Ok(())
 }
@@ -741,6 +745,7 @@ pub(crate) fn pause_all(tx: &mut Tx<'_>, bot: &str) -> Result<(), Refused> {
 pub(crate) fn forget(tx: &mut Tx<'_>, bot: &str) -> Result<(), Refused> {
     for automation in of(&tx.read(), bot).map_err(invalid)? {
         tx.delete::<StoredAutomation>(&format!("{bot}/{}", automation.id));
+        pending::forget(tx, bot, &automation.id)?;
     }
     tx.delete::<AutomationCounter>(bot);
     tx.truncate::<Run>(bot, 0);
@@ -768,7 +773,19 @@ pub fn read_legacy(home: &Path) -> Result<LegacyAutomations, ImportError> {
                     return Err(ImportError::Newer { path: file, found, supported: VERSION });
                 }
                 let read: File = serde_json::from_value(value).unwrap_or_default();
-                legacy.items = read.items;
+                // One that doesn't read is left out by itself, never the rest with it.
+                legacy.items = read
+                    .items
+                    .into_iter()
+                    .filter_map(|mut item| {
+                        if let Some(trigger) = item.get_mut("trigger") {
+                            events::convert_old_trigger(trigger);
+                        }
+                        serde_json::from_value(item)
+                            .inspect_err(|err| tracing::warn!("Skipped an automation of {}: {err}", file.display()))
+                            .ok()
+                    })
+                    .collect();
                 legacy.next = read.next;
             }
             Err(err) => tracing::warn!("Skipped the unreadable {}: {err}", file.display()),
@@ -869,26 +886,6 @@ impl Automation {
         let late = late.map_or_else(String::new, |at| format!("\n\n{}.", late_note(at, ran, zone)));
         format!("Automation {} ({}){what}{late}", self.id, self.name)
     }
-
-    /// Whether `event` sets it off at `now`.
-    pub fn fires_on(&self, event: &AppEvent, now: i64) -> bool {
-        let Trigger::On { event: wanted } = &self.trigger else { return false };
-        if !self.enabled || self.max_runs.is_some_and(|max| self.runs >= max) {
-            return false;
-        }
-        // Each review starts waiting once, and two often do together: none is dropped. A start of the
-        // app happens once too, however soon after the last one.
-        let unpaced = matches!(event, AppEvent::ReviewWaiting | AppEvent::AppStarted);
-        if !unpaced && self.last_run.is_some_and(|last| now - last < EVENT_PAUSE) {
-            return false;
-        }
-        match (wanted, event) {
-            (AppEvent::FilesChanged { repo, pattern }, AppEvent::FilesChanged { repo: changed, pattern: path }) => {
-                repo == changed && glob_matches(pattern, path)
-            }
-            (wanted, event) => wanted == event,
-        }
-    }
 }
 
 /// A bot's automations, in the app's data.
@@ -968,7 +965,7 @@ impl AutomationStore {
 }
 
 /// Reads a trigger as it's written: `every 30m`, `cron 0 9 * * 1-5`,
-/// `at 2026-12-02 09:00` (in `zone`), `on task done`, and so on.
+/// `at 2026-12-02 09:00` (in `zone`), `on ticket status to:done`, and so on.
 pub fn parse_trigger(spec: &str, zone: &TimeZone) -> Result<Trigger, String> {
     let spec = spec.trim();
     let (word, rest) = spec.split_once(char::is_whitespace).map_or((spec, ""), |(word, rest)| (word, rest.trim()));
@@ -1001,25 +998,19 @@ pub fn parse_trigger(spec: &str, zone: &TimeZone) -> Result<Trigger, String> {
             let zoned = civil.to_zoned_datetime(zone.clone()).map_err(|err| err.to_string())?;
             Ok(Trigger::Once { at: zoned.timestamp().as_second() })
         }
-        "on" => parse_event(rest).map(|event| Trigger::On { event }),
+        "on" => events::parse(rest).map(|(event, filters)| Trigger::On { event, filters }),
         _ => Err(format!("'{spec}' isn't a trigger: start it with every, cron, at or on")),
     }
 }
 
-fn parse_event(rest: &str) -> Result<AppEvent, String> {
-    let words: Vec<&str> = rest.split_whitespace().collect();
-    match words.as_slice() {
-        ["worker", "finished"] => Ok(AppEvent::WorkerFinished),
-        ["review", "answered"] => Ok(AppEvent::ReviewAnswered),
-        ["review", "waiting"] => Ok(AppEvent::ReviewWaiting),
-        ["app", "started"] => Ok(AppEvent::AppStarted),
-        ["task", status] => Ok(AppEvent::TaskStatus { status: (*status).to_owned() }),
-        ["files", "changed", repo, pattern] => {
-            Ok(AppEvent::FilesChanged { repo: PathBuf::from(repo), pattern: (*pattern).to_owned() })
-        }
-        _ => Err(format!(
-            "'on {rest}' isn't an event: on worker finished, on task <status>, on review answered, on review waiting, on app started, or on files changed <repo folder> <glob>"
-        )),
+/// Whether `trigger` can be saved: an event there is, with filters it takes.
+///
+/// # Errors
+/// What's wrong with it.
+pub fn check_trigger(trigger: &Trigger) -> Result<(), String> {
+    match trigger {
+        Trigger::On { event, filters } => events::check(event, filters),
+        _ => Ok(()),
     }
 }
 
@@ -1034,14 +1025,7 @@ pub fn describe_trigger(trigger: &Trigger, zone: &TimeZone) -> String {
             |_| "at ?".to_owned(),
             |at| format!("at {}", at.to_zoned_datetime(zone.clone()).strftime("%Y-%m-%d %H:%M")),
         ),
-        Trigger::On { event } => match event {
-            AppEvent::WorkerFinished => "on worker finished".into(),
-            AppEvent::TaskStatus { status } => format!("on task {status}"),
-            AppEvent::ReviewAnswered => "on review answered".into(),
-            AppEvent::ReviewWaiting => "on review waiting".into(),
-            AppEvent::AppStarted => "on app started".into(),
-            AppEvent::FilesChanged { repo, pattern } => format!("on files changed {} {pattern}", repo.display()),
-        },
+        Trigger::On { event, filters } => events::describe(event, filters),
     }
 }
 
@@ -1140,22 +1124,37 @@ pub struct Upcoming {
 /// ones on first, timed ones by their next run and then those waiting for
 /// an event, and the paused ones last.
 pub fn upcoming(automations: impl IntoIterator<Item = Automation>, now: i64, zone: &TimeZone) -> Vec<Upcoming> {
-    upcoming_held(automations, now, zone, false)
+    upcoming_held(automations, now, zone, &Holds { paused: false, limited: &|_| false, names: &|_| None })
 }
 
-/// [`upcoming`] for a bot that's `held` (paused): its script automations wait for it to resume,
-/// which the list says, and aren't missed.
+/// What holds a bot's automations back, and whom their events name.
+#[derive(Clone, Copy)]
+pub struct Holds<'a> {
+    /// The bot is paused: its script automations wait for it to resume.
+    pub paused: bool,
+    /// Whether events ran an automation, by its id, as often as they may in an hour.
+    pub limited: &'a dyn Fn(&str) -> bool,
+    pub names: Names<'a>,
+}
+
+impl std::fmt::Debug for Holds<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Holds").field("paused", &self.paused).finish_non_exhaustive()
+    }
+}
+
+/// [`upcoming`] with what `holds` a bot's automations back, which the list says: those aren't missed.
 pub fn upcoming_held(
     automations: impl IntoIterator<Item = Automation>,
     now: i64,
     zone: &TimeZone,
-    held: bool,
+    holds: &Holds<'_>,
 ) -> Vec<Upcoming> {
     let mut list: Vec<Upcoming> = automations
         .into_iter()
         .filter(|automation| !automation.finished())
         .map(|automation| {
-            let waiting = held && automation.enabled && matches!(automation.action, Action::RunScript { .. });
+            let waiting = holds.paused && automation.enabled && matches!(automation.action, Action::RunScript { .. });
             let missed = !waiting && automation.late(now, zone).is_some();
             let next = automation.next_run(now, zone);
             let schedule = match &automation.trigger {
@@ -1163,7 +1162,7 @@ pub fn upcoming_held(
                     format!("{} · {}", at_words(*at, now, zone), in_words(*at - now))
                 }
                 Trigger::Once { at } => at_words(*at, now, zone),
-                Trigger::On { event } => event_words(event),
+                Trigger::On { event, filters } => event_words(event, filters, holds.names),
                 trigger => {
                     let every = schedule_words(trigger, zone);
                     match next {
@@ -1174,6 +1173,8 @@ pub fn upcoming_held(
             };
             let when = if waiting {
                 format!("Held while its bot is paused · {schedule}")
+            } else if automation.enabled && (holds.limited)(&automation.id) {
+                format!("Held at {} runs an hour · {schedule}", pending::MOST_AN_HOUR)
             } else if missed {
                 "Missed, runs now".to_owned()
             } else if automation.enabled {
@@ -1192,29 +1193,6 @@ pub fn upcoming_held(
         })
     });
     list
-}
-
-/// The event a trigger waits for, in words: `When a worker finishes`.
-pub fn event_words(event: &AppEvent) -> String {
-    match event {
-        AppEvent::WorkerFinished => "When a worker finishes".into(),
-        AppEvent::TaskStatus { status } => match status.as_str() {
-            "done" | "cancelled" | "blocked" => format!("When a task is {status}"),
-            status => format!("When a task moves to {}", status.replace('_', " ")),
-        },
-        AppEvent::ReviewAnswered => "When a review is answered".into(),
-        AppEvent::ReviewWaiting => "When a review waits on you".into(),
-        AppEvent::AppStarted => "When Agent Hub starts".into(),
-        AppEvent::FilesChanged { repo, pattern } => {
-            let name =
-                repo.file_name().map_or_else(|| repo.display().to_string(), |name| name.to_string_lossy().into_owned());
-            if matches!(pattern.as_str(), "*" | "**") {
-                format!("When files change in {name}")
-            } else {
-                format!("When files change in {name} ({pattern})")
-            }
-        }
-    }
 }
 
 /// That a run was late: `Scheduled for 21:35, ran at 22:10`, with the days
@@ -1442,12 +1420,9 @@ mod tests {
             "every 1d",
             "cron 0 9 * * 1-5",
             "at 2026-12-02 09:00",
-            "on worker finished",
-            "on task done",
-            "on review answered",
-            "on review waiting",
+            "on thread finished by:anyone author:me",
             "on app started",
-            "on files changed /p src/**/*.rs",
+            "on files changed repo:/p path:src/**/*.rs",
         ] {
             let trigger = parse_trigger(spec, &utc()).unwrap();
             assert_eq!(describe_trigger(&trigger, &utc()), spec);
@@ -1455,6 +1430,7 @@ mod tests {
         assert!(parse_trigger("every", &utc()).is_err());
         assert!(parse_trigger("cron 61 * * * *", &utc()).is_err());
         assert!(parse_trigger("sometimes", &utc()).is_err());
+        assert!(parse_trigger("on worker finished", &utc()).is_err(), "only migrated");
     }
 
     #[test]
@@ -1512,63 +1488,39 @@ mod tests {
     }
 
     #[test]
-    fn events_set_off_their_automations_but_not_in_a_loop() {
+    fn a_trigger_is_stored_as_its_event_and_filters_and_an_unknown_one_still_reads() {
+        let trigger = parse_trigger("on review answered author:me", &utc()).unwrap();
+        let json = serde_json::to_value(&trigger).unwrap();
+        assert_eq!(json, serde_json::json!({"type": "on", "event": "review.answered", "filters": {"author": "me"}}));
+        // One of a later build: it's kept, and can be renamed or paused here, but not made.
+        let later: Trigger = serde_json::from_str(r#"{"type":"on","event":"moon.full"}"#).unwrap();
         let store = AutomationStore::new(Arc::new(Hub::in_memory().unwrap()), "keeper");
-        let trigger = parse_trigger("on files changed /p docs/**", &utc()).unwrap();
-        let docs = store.add("docs", trigger, Action::Message { text: "Docs changed".into() }, None, 0).unwrap();
-        let changed = |path: &str| AppEvent::FilesChanged { repo: "/p".into(), pattern: path.into() };
-        assert!(docs.fires_on(&changed("docs/guide/a.md"), 100));
-        assert!(!docs.fires_on(&changed("src/a.rs"), 100));
-        store.record_run(&docs.id, 100, "Sent").unwrap();
-        assert!(!store.get(&docs.id).unwrap().fires_on(&changed("docs/a.md"), 120));
-        assert!(store.get(&docs.id).unwrap().fires_on(&changed("docs/a.md"), 200));
+        let message = Action::Message { text: "Look".into() };
+        assert!(store.add("moon", later.clone(), message.clone(), None, 0).is_err());
+        let made = store.add("moon", trigger, message, None, 0).unwrap();
+        assert!(store.update(&made.id, |automation| automation.trigger = later).is_err());
     }
 
     #[test]
-    fn reviews_that_start_waiting_together_each_set_it_off() {
-        let store = AutomationStore::new(Arc::new(Hub::in_memory().unwrap()), "keeper");
-        let trigger = parse_trigger("on review waiting", &utc()).unwrap();
-        assert_eq!(describe_trigger(&trigger, &utc()), "on review waiting");
-        let watch = store.add("watch", trigger, Action::Message { text: "Look".into() }, None, 0).unwrap();
-        assert!(watch.fires_on(&AppEvent::ReviewWaiting, 100));
-        assert!(!watch.fires_on(&AppEvent::ReviewAnswered, 100));
-        store.record_run(&watch.id, 100, "Sent").unwrap();
-        assert!(store.get(&watch.id).unwrap().fires_on(&AppEvent::ReviewWaiting, 101));
-    }
-
-    #[test]
-    fn a_script_set_off_by_a_review_is_given_its_id() {
-        let hub = hub_with(Action::RunScript { script: "look.sh".into(), args: Vec::new(), timeout_minutes: None });
-        let action = AutomationAction::RunScript {
-            bot: "bob".into(),
-            id: "a1".into(),
-            at: 100,
-            thread: "bob-thread".into(),
-            home: PathBuf::from("/home/bob"),
-            cause: Some(Cause::review("CR-3".into(), "CR-3 waits".into())),
-        };
-        hub.apply(&ActorKind::App, &action).unwrap();
-        let process = hub.read(processes::all).unwrap().pop().unwrap();
-        assert!(process.env.contains(&(REVIEW_VARIABLE.to_owned(), "CR-3".to_owned())), "{:?}", process.env);
-    }
-
-    #[test]
-    fn every_start_sets_it_off_however_soon_until_it_runs_out_or_is_paused() {
-        let store = AutomationStore::new(Arc::new(Hub::in_memory().unwrap()), "keeper");
-        let trigger = parse_trigger("on app started", &utc()).unwrap();
-        assert_eq!(event_words(&AppEvent::AppStarted), "When Agent Hub starts");
-        let action = Action::Message { text: "Test the build".into() };
-        let each = store.add("each", trigger.clone(), action.clone(), None, 0).unwrap();
-        let next = store.add("next", trigger, action, Some(1), 0).unwrap();
-        assert!(each.fires_on(&AppEvent::AppStarted, 100));
-        assert!(!each.fires_on(&AppEvent::ReviewAnswered, 100));
-        // A restart within the pause of the other events still counts.
-        store.record_run(&each.id, 100, "Sent").unwrap();
-        assert!(store.get(&each.id).unwrap().fires_on(&AppEvent::AppStarted, 101));
-        store.record_run(&next.id, 100, "Sent").unwrap();
-        assert!(!store.get(&next.id).unwrap().fires_on(&AppEvent::AppStarted, 500));
-        store.update(&each.id, |automation| automation.enabled = false).unwrap();
-        assert!(!store.get(&each.id).unwrap().fires_on(&AppEvent::AppStarted, 500));
+    fn a_bots_old_file_keeps_its_automations() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = r#"{"version":1,"next":4,"items":[
+            {"id":"a1","name":"Done","trigger":{"type":"on","event":{"type":"task_status","status":"done"}},
+             "action":{"type":"message","text":"Next"},"created":1},
+            {"id":"a2","name":"Broken","trigger":{"type":"never"},"action":{"type":"message","text":"x"},"created":1},
+            {"id":"a3","name":"Docs","trigger":{"type":"on","event":{"type":"files_changed","project":"/p","pattern":"docs/**"}},
+             "action":{"type":"message","text":"Look"},"created":1},
+            {"id":"a4","name":"Loop","trigger":{"type":"every","minutes":5},"action":{"type":"message","text":"y"},"created":1}
+        ]}"#;
+        std::fs::write(dir.path().join("automations.json"), file).unwrap();
+        let legacy = read_legacy(dir.path()).unwrap();
+        let lines: Vec<String> =
+            legacy.items.iter().map(|automation| describe_trigger(&automation.trigger, &utc())).collect();
+        assert_eq!(
+            lines,
+            ["on ticket status to:done by:anyone author:me", "on files changed repo:/p path:docs/**", "every 5m"]
+        );
+        assert_eq!(legacy.next, 4);
     }
 
     #[test]
@@ -1584,7 +1536,6 @@ mod tests {
         assert!(!start("10-1"));
         assert!(start("10-2"));
         assert!(!start("10-2"));
-        assert!(Cause::app_started(true).note.contains("different build"));
 
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("app");
@@ -1594,24 +1545,6 @@ mod tests {
         std::fs::write(&exe, "another").unwrap();
         assert_ne!(build_of(&exe), Some(first));
         assert_eq!(build_of(&dir.path().join("gone")), None);
-    }
-
-    #[test]
-    fn a_script_set_off_by_a_start_is_told_whether_the_app_was_updated() {
-        for (updated, value) in [(true, "1"), (false, "0")] {
-            let hub = hub_with(Action::RunScript { script: "test.sh".into(), args: Vec::new(), timeout_minutes: None });
-            let action = AutomationAction::RunScript {
-                bot: "bob".into(),
-                id: "a1".into(),
-                at: 100,
-                thread: "bob-thread".into(),
-                home: PathBuf::from("/home/bob"),
-                cause: Some(Cause::app_started(updated)),
-            };
-            hub.apply(&ActorKind::App, &action).unwrap();
-            let process = hub.read(processes::all).unwrap().pop().unwrap();
-            assert!(process.env.contains(&(UPDATED_VARIABLE.to_owned(), value.to_owned())), "{:?}", process.env);
-        }
     }
 
     #[test]
@@ -1687,12 +1620,12 @@ mod tests {
         };
         let list = upcoming(
             [
-                automation("a1", "on worker finished", true),
+                automation("a1", "on thread finished author:me by:anyone", true),
                 automation("a2", "at 2026-12-08 21:35", true),
                 automation("a3", "every 2h", true),
                 automation("a4", "every 30m", false),
                 automation("a5", "at 2026-12-09 09:00", true),
-                automation("a6", "on task in_review", true),
+                automation("a6", "on ticket status to:in_review", true),
             ],
             now,
             &utc(),
@@ -1706,15 +1639,10 @@ mod tests {
                 ("a2", "Today 21:35 · in 3h"),
                 ("a5", "Tomorrow 09:00 · in 14h"),
                 ("a1", "When a worker finishes"),
-                ("a6", "When a task moves to in review"),
+                ("a6", "When a ticket moves to in review"),
                 ("a4", "Paused · Every 30 minutes"),
             ]
         );
-        assert_eq!(
-            event_words(&AppEvent::FilesChanged { repo: "/work/demo".into(), pattern: "docs/**".into() }),
-            "When files change in demo (docs/**)"
-        );
-        assert_eq!(event_words(&AppEvent::TaskStatus { status: "done".into() }), "When a task is done");
     }
 
     #[test]
@@ -1749,7 +1677,6 @@ mod tests {
             at: 100,
             thread: "bob-thread".into(),
             home: PathBuf::from("/home/bob"),
-            cause: None,
         };
         hub.apply(&ActorKind::App, &action).unwrap();
         hub.read(processes::all).unwrap().last().unwrap().id.clone()
@@ -1983,7 +1910,6 @@ mod tests {
             at: 1,
             thread: "t".into(),
             home: PathBuf::from("/h"),
-            cause: None,
         };
         assert!(hub.apply(&ActorKind::Bot { id: "bob".into() }, &by_bot).is_err());
     }
@@ -1997,7 +1923,6 @@ mod tests {
             at: 200,
             thread: "bob-thread".into(),
             home: PathBuf::from("/home/bob"),
-            cause: None,
         };
         let err = hub.apply(&ActorKind::App, &again).unwrap_err().to_string();
         assert!(err.contains("5 times at once"), "{err}");
@@ -2031,7 +1956,6 @@ mod tests {
             at: 100,
             thread: "amy-thread".into(),
             home: PathBuf::from("/home/amy"),
-            cause: None,
         };
         hub.apply(&ActorKind::App, &other).unwrap();
         let stop = |why| ProcessAction::StopScripts { bot: "bob".into(), why };
@@ -2075,12 +1999,20 @@ mod tests {
             created: 0,
         };
         let now = 3 * 3600;
-        assert_eq!(upcoming_held([due.clone()], now, &utc(), false)[0].when, "Missed, runs now");
-        let held = &upcoming_held([due.clone()], now, &utc(), true)[0];
+        let paused = Holds { paused: true, limited: &|_| false, names: &|_| None };
+        assert_eq!(upcoming([due.clone()], now, &utc())[0].when, "Missed, runs now");
+        let held = &upcoming_held([due.clone()], now, &utc(), &paused)[0];
         assert!(held.when.starts_with("Held while its bot is paused · Every 30 minutes"), "{}", held.when);
         assert!(!held.missed);
         // Only scripts wait: a message still shows as missed.
         due.action = Action::Message { text: "hi".into() };
-        assert!(upcoming_held([due], now, &utc(), true)[0].missed);
+        assert!(upcoming_held([due.clone()], now, &utc(), &paused)[0].missed);
+        // One whose events ran it as often as they may says so.
+        due.trigger = parse_trigger("on app started", &utc()).unwrap();
+        let limited = Holds { paused: false, limited: &|id| id == "a1", names: &|_| None };
+        assert_eq!(
+            upcoming_held([due], now, &utc(), &limited)[0].when,
+            "Held at 30 runs an hour · When Agent Hub starts"
+        );
     }
 }

@@ -29,7 +29,8 @@ use crate::clock::now;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::resize_handle::{Split, pane_visible, workspace_width};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_store::automations::{Action, Automation, Run, Trigger, Upcoming, event_words, schedule_words, upcoming_held};
+use ar_store::automation_events::event_words;
+use ar_store::automations::{Action, Automation, Holds, Run, Trigger, Upcoming, schedule_words, upcoming_held};
 use ar_store::bots::Bot;
 use ar_store::threads::relative_time;
 use ar_store::ui_state::Pane;
@@ -42,8 +43,13 @@ impl WorkspaceView {
     fn upcoming_of(&self, bot: &str, cx: &App) -> Vec<Upcoming> {
         let all = self.automations.read(cx).get();
         let mine = all.iter().filter(|stored| stored.bot == bot).map(|stored| stored.automation.clone());
-        let held = self.paused_bots.contains(bot);
-        upcoming_held(mine, now(), &TimeZone::system(), held)
+        let limited = self.limited_automations.read(cx).get();
+        let holds = Holds {
+            paused: self.paused_bots.contains(bot),
+            limited: &|id| limited.contains(&format!("{bot}/{id}")),
+            names: &|id| self.event_name(id),
+        };
+        upcoming_held(mine, now(), &TimeZone::system(), &holds)
     }
 
     /// Whether `bot`'s thread has something for the column beside it: automations or processes.
@@ -211,7 +217,7 @@ impl WorkspaceView {
                 menu.when(!paused, |menu| {
                     menu.item(PopupMenuItem::new("Run now").icon(icon(IconName::FastForward, IconSize::Sm)).on_click(
                         move |_, _, cx| {
-                            let _ = view.update(cx, |this, cx| this.run_automation(&run_bot, &run, None, None, cx));
+                            let _ = view.update(cx, |this, cx| this.run_automation(&run_bot, &run, None, cx));
                         },
                     ))
                 })
@@ -263,7 +269,7 @@ impl WorkspaceView {
             }
         };
         let schedule = match &automation.trigger {
-            Trigger::On { event } => event_words(event),
+            Trigger::On { event, filters } => event_words(event, filters, &|id| self.event_name(id)),
             // A one-off reads `at 2026-12-14 17:20`, as written.
             Trigger::Once { .. } => {
                 let words = schedule_words(&automation.trigger, &TimeZone::system());

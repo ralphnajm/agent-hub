@@ -236,6 +236,7 @@ impl Action for BotAction {
                 let mut bot = get(tx, id)?.filter(|bot| bot.deleted.is_none()).ok_or_else(|| not_found(id))?;
                 bot.deleted = Some(*at);
                 tx.put(&bot);
+                crate::automations::drop_waiting(tx, id)?;
             }
             Self::Restore { id } => {
                 let mut bot = get(tx, id)?.filter(|bot| bot.deleted.is_some()).ok_or_else(|| not_found(id))?;

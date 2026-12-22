@@ -81,7 +81,7 @@ export type FromHelper =
   /** The answer to `tool_call` isn't needed any more. */
   | { type: "tool_cancel"; id: string }
   /** An entry pi added to the conversation, to store and give back in `open`. */
-  | { type: "entry"; entry: SessionEntry }
+  | { type: "entry"; format: number; entry: SessionEntry }
   | { type: "steered"; id: string; taken: boolean }
   /** The provider's token is about to expire; answered with `token`. */
   | { type: "token_needed"; provider: string }

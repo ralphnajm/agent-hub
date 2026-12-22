@@ -875,6 +875,31 @@ into the turn that wasn't taken in goes back to the queue; one that was taken in
 sent just as a turn ends arrives once. The runner (`ThreadRunner::end_with_turn`) stops listening and shuts the process
 down in the background, with anything the turn left running. Its exit isn't an event of the thread.
 
+**Its conversation is stored in Agent Hub alone.** pi's conversation is a chain of entries (messages, tool results,
+model changes, summaries). The helper reports each as pi adds it, the app keeps it beside the chat's items
+(`context_entry`, see [Storage and versions](#storage-and-versions)), and the next helper is given them all in `open`:
+
+- An entry is kept as the exact text the helper sent, never parsed and written again, which could change what the
+  model is sent. It's a `ContextEntry` in the events, with its id, its parent's and the chat item it belongs to.
+- `settled` comes after the turn's last entry, and the runner saves the conversation before it starts a helper
+  (`ThreadRunner::save_conversation`). When it can't be saved or read, no turn starts and the thread says why.
+- After a kill, the turn goes on from the last entry stored. A half-written reply was never one, so the model isn't
+  sent it, though the chat shows it. A tool call without its result is sent with "No result provided".
+- pi stores a message only once it takes it in, which is after a summary it makes first. What the chat has and the
+  entries don't goes along with the next message (`Unheard`), marked as not having arrived.
+- A summary (compaction) is one more entry. The ones it stands for stay stored and aren't sent to the model.
+- Edit and resend cuts the chat's items and the entries at the same place, in one action.
+- Another model of the same agent takes the conversation up as it is, and summarizes first if it has less room.
+- A chain that starts anew (an entry without a parent, as after another agent had the thread) is the current one;
+  those before it stay stored and aren't sent.
+- When entries are missing, damaged or of another format, a new conversation starts from the chat through the handoff
+  text, and a line in the chat says so.
+
+`ar_pi::ENTRY_FORMAT` is the version of pi's entries that this build reads, and each stored entry has its own. An
+update of pi that changes the format needs a [data migration](#data-migrations) of the stored ones, tested with entries
+recorded before it; `tests/fixtures.rs` fails until the constant follows. The fake model writes what it's sent to the
+file `AGENT_HUB_PI_FAKE_LOG` names, which is how the checks compare it before and after a kill.
+
 **What it never does.** It keeps no session file; pi's folder is `pi/` in the app's data, and `~/.pi` is never read or
 written. Nothing of the repo's configures or runs in it: no `.pi` extensions, no `.env`, no `bunfig.toml` (Bun's own
 autoloading is off, and the build replaces pi-claude-code's launch of a script through `BUN_BE_BUN`, which would run a
@@ -885,8 +910,7 @@ repo's preload, with `agent-hub-pi --inert-mcp`). It gets no `ANTHROPIC_BASE_URL
 **Access.** It always has full access: no rules, no sandbox, no permission cards. The permission mode doesn't apply, and
 its row in Settings says so.
 
-**Not there yet:** the conversation's entries aren't stored, so each turn starts from its prompt alone, and it isn't
-given the app's tools or the user's MCP servers.
+**Not there yet:** it isn't given the app's tools or the user's MCP servers.
 
 pi has no event for an entry it saves, so the helper wraps the private `SessionManager._appendEntry`, and the build
 patches lines of two packages: each fails loudly, in the build or the tests, when an update changes what it relies on.
@@ -974,6 +998,10 @@ take, from the usage book) or with the `thread_continue_with` tool. It's refused
 turn, before the thread's first message, on a thread marked done, on a thread someone paused
 (`task_pause`: it waits to be resumed, and another agent doesn't go on in its place), and for
 an agent that isn't on or a model it doesn't have.
+
+Agent Hub's own agent needs none of what follows to go on with another of its models: its
+conversation is stored here, so the next turn is given it as it is
+(`ThreadRunner::keeps_conversation`), and a line marks the change. Otherwise:
 
 1. The runner builds the handoff
    ([`ar_agents::handoff::continuation_prompt`](../crates/ar-agents/src/handoff.rs)): that the
@@ -1822,7 +1850,10 @@ and `Reader::seq_range` read a window of them without the rest; a commit is hear
 the owner, however many items it wrote. Each item of a conversation is an `ar_agents::transcript::Item`
 there (`transcript_item`), written by `TranscriptAction`s: the items a turn changed, as the
 thread's agent's connector (`Actor::Connector`), saved as they change and, while a reply streams,
-once a second; and taking a message back (edit and resend) truncates from it, as the operator. A
+once a second; and taking a message back (edit and resend) truncates from it, as the operator.
+What Agent Hub's own agent is given to go on is a second sequence of the same thread
+(`context_entry`, `ar_store::thread_data::StoredEntry`): each entry says which item it belongs to,
+is written in the same action as the items, is cut with them, and goes with the thread. A
 thread opens with its newest 200 items (`Transcript::offset` says how many come before);
 scrolling near the top of what's at hand brings the page before it in front, keeping the chat's
 place, and searching or exporting a thread brings it all. A scroll position is kept as the item's

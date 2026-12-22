@@ -6,10 +6,14 @@ as `helper/src/protocol.ts` has it. A word in the message picks the turn:
 - `take`: takes that message in, and replies to both
 - `slow`: works until it's stopped
 - `die`: ends without settling
+- `lost`, first in the message: ends before the message is in the conversation
 - `fail`: settles with an error
 - anything else: replies `OK: <message>`
 
-Each prompt is added to `hub-prompts.jsonl` in the folder it works in, with its process.
+Its conversation is an entry each for the message and the reply, after a first one that's neither.
+
+Each prompt is added to `hub-prompts.jsonl` in the folder it works in, with its process, the
+model and the messages of the entries it was given.
 """
 
 import json
@@ -26,9 +30,23 @@ def hear():
     return json.loads(line) if line else None
 
 
+entries = []
+
+
+def add(kind, **more):
+    entry = {"type": kind, "id": os.urandom(4).hex(), "parentId": entries[-1]["id"] if entries else None, **more}
+    entries.append(entry)
+    say({"type": "entry", "format": 3, "entry": entry})
+
+
+def add_message(role, text):
+    add("message", message={"role": role, "content": text})
+
+
 def reply(text):
     say({"type": "text_start"})
     say({"type": "text", "delta": text})
+    add_message("assistant", text)
 
 
 def turn():
@@ -36,15 +54,26 @@ def turn():
     if not opened or not prompt:
         return
     text = prompt["text"]
+    entries.extend(opened["entries"])
+    before = [entry["message"]["content"] for entry in entries if entry["type"] == "message"]
     with open(os.path.join(opened["cwd"], "hub-prompts.jsonl"), "a") as log:
-        log.write(json.dumps({"text": text, "pid": os.getpid(), "session": opened.get("sessionId")}) + "\n")
-    model = {"id": "fake/echo", "name": "Echo", "efforts": []}
-    say({"type": "ready", "sessionId": opened.get("sessionId", "hub-session"), "model": "fake/echo", "models": [model]})
-    if "die" in text:
+        log.write(json.dumps({"text": text, "pid": os.getpid(), "session": opened.get("sessionId"),
+                              "model": opened.get("model"), "before": before}) + "\n")
+    models = [{"id": f"fake/{name.lower()}", "name": name, "efforts": []} for name in ("Echo", "Small")]
+    say({"type": "ready", "sessionId": opened.get("sessionId", "hub-session"), "model": opened.get("model", "fake/echo"),
+         "models": models})
+    if not entries:
+        add("model_change")
+    if text.startswith("lost"):
         sys.exit(3)
-    if "fail" in text:
+    add_message("user", text)
+    # A handoff quotes the conversation: a word in that picks nothing.
+    picks = "" if text.startswith("Agent Hub: you're continuing") else text
+    if "die" in picks:
+        sys.exit(3)
+    if "fail" in picks:
         say({"type": "settled", "error": "The fake model failed"})
-    elif any(word in text for word in ["race", "take", "slow"]):
+    elif any(word in picks for word in ["race", "take", "slow"]):
         reply("Working on it")
         while message := hear():
             if message["type"] == "abort":
@@ -55,6 +84,7 @@ def turn():
                 break
             if message["type"] == "steer" and "take" in text:
                 say({"type": "steered", "id": message["id"], "taken": True})
+                add_message("user", message["text"])
                 reply("Took: " + message["text"])
                 say({"type": "settled"})
                 break

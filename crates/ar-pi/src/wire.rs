@@ -3,6 +3,7 @@
 
 use serde::Deserialize;
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
@@ -45,8 +46,6 @@ pub enum FromHelper {
     ToolCancel {
         id: String,
     },
-    /// An entry the agent added to its conversation.
-    Entry,
     Steered {
         id: String,
         taken: bool,
@@ -69,6 +68,39 @@ pub enum FromHelper {
     },
     #[serde(other)]
     Unknown,
+}
+
+/// An entry the agent added to its conversation (`"type": "entry"`), with the
+/// entry itself unread: its text is passed on as it is, and may hold what a
+/// Rust string can't, such as half of an emoji a tool's output was cut in.
+#[derive(Debug, Deserialize)]
+pub struct Entry<'a> {
+    /// The version of pi's session format.
+    pub format: u32,
+    #[serde(borrow)]
+    pub entry: &'a RawValue,
+}
+
+/// What the app needs to know of an entry.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryHead {
+    pub id: String,
+    pub parent_id: Option<String>,
+    /// The message of an entry that is one.
+    pub message: Option<EntryMessage>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EntryMessage {
+    pub role: String,
+}
+
+/// What kind of message a line is.
+#[derive(Debug, Deserialize)]
+pub struct Kind {
+    #[serde(rename = "type")]
+    pub kind: String,
 }
 
 /// A model a turn can run on, as `--models` lists it too.

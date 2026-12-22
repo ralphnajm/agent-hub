@@ -60,7 +60,7 @@ use ar_store::bots::{Bot, BotStore};
 use ar_store::git_data;
 use ar_store::policy::PolicyStore;
 use ar_store::settings::{self, Settings};
-use ar_store::thread_data::{self, StoredThread, ThreadAction, TranscriptAction};
+use ar_store::thread_data::{self, StoredThread, ThreadAction};
 use ar_store::threads::{Draft, ThreadMeta, ThreadState, ThreadStore, TitleSource, Workspace, new_thread_id};
 use ar_store::ui_state::{RepoPick, SidebarState};
 use ar_tasks::sync::ThreadEvent;
@@ -1406,14 +1406,11 @@ impl WorkspaceView {
     }
 
     /// Saves the thread's record through a thread action (made the first
-    /// time), and appends what changed in its conversation to its log.
+    /// time), and what changed in its conversation.
     pub(super) fn save_thread(&mut self, runner: &Entity<ThreadRunner>, cx: &mut Context<Self>) {
         let Some(meta) = runner.read(cx).meta(cx) else { return };
         let repo = runner.read(cx).cwd().to_path_buf();
-        let changed = runner.update(cx, |runner, _| {
-            runner.save_queue();
-            runner.take_unsaved()
-        });
+        runner.update(cx, |runner, _| runner.save_queue());
         let known = self.workspace.thread(&repo, &meta.id).is_some();
         self.apply_thread(&if known {
             ThreadAction::Save { repo: repo.clone(), meta: meta.clone() }
@@ -1423,13 +1420,8 @@ impl WorkspaceView {
         self.workspace.save_thread(&repo, meta.clone());
         // A pause starts or ends with a save of its thread.
         self.sync_bot_pauses(cx);
-        // The conversation as its agent's connector writes it.
-        if !changed.is_empty() {
-            let connector = Actor::Connector { name: ar_data::usage::key(meta.agent) };
-            let write = TranscriptAction::Write { thread: meta.id.clone(), items: changed };
-            if let Err(err) = data::database().apply(&connector, &write) {
-                tracing::error!("Could not save the thread: {err}");
-            }
+        if let Err(err) = runner.update(cx, |runner, _| runner.save_conversation()) {
+            tracing::error!("Could not save the thread: {err}");
         }
         cx.notify();
     }

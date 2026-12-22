@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use ar_agents::ContextEntry;
 use ar_agents::delivery::{NoticeBatch, Queued};
 use ar_agents::transcript::Item;
 use ar_data::usage::Imported;
@@ -259,6 +260,7 @@ impl Action for ThreadAction {
                 tx.delete::<StoredDraft>(id);
                 tx.delete::<StoredQueue>(id);
                 tx.truncate::<Item>(id, 0);
+                tx.truncate::<StoredEntry>(id, 0);
                 tx.delete::<crate::git_data::WorktreeRemoval>(id);
                 stop_processes(tx, id, &Stopped::ThreadDeleted)?;
                 if let Some(folder) = worktree {
@@ -477,13 +479,91 @@ pub fn transcript_tail(read: &Reader<'_>, thread: &str, window: usize) -> Result
     Ok((from, transcript(read, thread, from..len)?))
 }
 
+/// An entry of the agent's own conversation in a thread, for an agent whose
+/// conversation the app stores: in the order the agent added them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredEntry {
+    /// The place of the chat's item it belongs to: the last there was when it
+    /// came. What takes that item back takes the entry too.
+    pub item: usize,
+    #[serde(flatten)]
+    pub entry: ContextEntry,
+}
+
+impl SeqItem for StoredEntry {
+    const KIND: &'static str = "context_entry";
+}
+
+/// Only an entry's place, which reads whatever else it holds.
+#[derive(Debug, Serialize, Deserialize)]
+struct EntryPlace {
+    item: usize,
+}
+
+impl SeqItem for EntryPlace {
+    const KIND: &'static str = <StoredEntry as SeqItem>::KIND;
+}
+
+/// The agent's own conversation in thread `thread`, as its next session goes
+/// on from it: the entries since the last that follows none. Those before it
+/// are of sessions the thread went on from in a new one. `None` when it can't
+/// be gone on from: there is none, an entry can't be read or is in another
+/// format than `format`, or one is missing.
+pub fn context(read: &Reader<'_>, thread: &str, format: u32) -> Result<Option<Vec<StoredEntry>>, Error> {
+    let mut entries = match read.seq_range::<StoredEntry>(thread, 0..usize::MAX) {
+        Ok(entries) => entries.into_iter().map(|(_, entry)| entry).collect::<Vec<_>>(),
+        Err(Error::Corrupt(err)) => {
+            tracing::warn!("An agent's conversation can't be read: {err}");
+            return Ok(None);
+        }
+        Err(err) => return Err(err),
+    };
+    let Some(first) = entries.iter().rposition(|stored| stored.entry.parent.is_none()) else { return Ok(None) };
+    entries.drain(..first);
+    let whole = entries.windows(2).all(|pair| pair[1].entry.parent.as_ref() == Some(&pair[0].entry.id));
+    let readable = entries.iter().all(|stored| stored.entry.format == format);
+    if !whole || !readable {
+        tracing::warn!(thread, whole, readable, "An agent's conversation can't be gone on from");
+        return Ok(None);
+    }
+    Ok(Some(entries))
+}
+
+/// The id of the last entry of the agent's own conversation in `thread`.
+pub fn last_entry(read: &Reader<'_>, thread: &str) -> Result<Option<String>, Error> {
+    let len = read.seq_len::<StoredEntry>(thread)?;
+    let last = read.seq_range::<StoredEntry>(thread, len.saturating_sub(1)..len)?.pop();
+    Ok(last.map(|(_, stored)| stored.entry.id))
+}
+
+/// Removes the entries that belong to the items from place `from` on. They're
+/// in the items' order, so only those and the one before them are read.
+fn truncate_entries(tx: &mut Tx<'_>, thread: &str, from: usize) -> Result<(), Refused> {
+    let len = tx.read().seq_len::<StoredEntry>(thread).map_err(invalid)?;
+    let mut keep = len;
+    while keep > 0 {
+        match tx.read().seq_range::<EntryPlace>(thread, keep - 1..keep) {
+            Ok(entry) if entry.first().is_some_and(|(_, place)| place.item < from) => break,
+            // One that can't be read is no use to what comes after it.
+            Ok(_) | Err(Error::Corrupt(_)) => keep -= 1,
+            Err(err) => return Err(invalid(err)),
+        }
+    }
+    if keep < len {
+        tx.truncate::<StoredEntry>(thread, keep);
+    }
+    Ok(())
+}
+
 /// The changes to a thread's conversation: what its agent's connector
 /// writes as a turn streams in, and the user taking messages back.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TranscriptAction {
-    /// Items at their places, new or changed since the last write.
-    Write { thread: String, items: Vec<(usize, Item)> },
-    /// The conversation from `from` on taken back, such as to edit and resend a message.
+    /// Items at their places, new or changed since the last write, and the
+    /// entries the agent added to its own conversation since: both or neither.
+    Write { thread: String, items: Vec<(usize, Item)>, entries: Vec<StoredEntry> },
+    /// The conversation from item `from` on taken back, such as to edit and
+    /// resend a message, with the agent's entries that belong to it.
     Truncate { thread: String, from: usize },
 }
 
@@ -500,12 +580,21 @@ impl Action for TranscriptAction {
             return Err(Refused::NotAllowed("Only the agent's connector and the app write conversations".into()));
         }
         match self {
-            Self::Write { thread, items } => {
+            Self::Write { thread, items, entries } => {
                 for (index, item) in items {
                     tx.put_at(thread, *index, item);
                 }
+                if !entries.is_empty() {
+                    let next = tx.read().seq_len::<StoredEntry>(thread).map_err(invalid)?;
+                    for (index, entry) in entries.iter().enumerate() {
+                        tx.put_at(thread, next + index, entry);
+                    }
+                }
             }
-            Self::Truncate { thread, from } => tx.truncate::<Item>(thread, *from),
+            Self::Truncate { thread, from } => {
+                tx.truncate::<Item>(thread, *from);
+                truncate_entries(tx, thread, *from)?;
+            }
         }
         Ok(())
     }
@@ -948,7 +1037,11 @@ mod tests {
             apply(&hub, ThreadAction::Create { repo: repo.clone(), meta: meta(id) }).unwrap();
             apply(&hub, ThreadAction::Enqueue { repo: repo.clone(), thread: id.into(), message: message(id) }).unwrap();
             let item = Item::Notice { text: id.into() };
-            hub.apply(&Actor::App, &TranscriptAction::Write { thread: id.into(), items: vec![(0, item)] }).unwrap();
+            hub.apply(
+                &Actor::App,
+                &TranscriptAction::Write { thread: id.into(), items: vec![(0, item)], entries: vec![] },
+            )
+            .unwrap();
         }
         for thread in [Some("a".into()), None] {
             let draft = Draft { text: "kept while typing".into(), ..Draft::default() };
@@ -1320,7 +1413,7 @@ mod tests {
 
     fn write(hub: &Hub, thread: &str, items: Vec<(usize, Item)>) {
         let connector = Actor::Connector { name: "claude".into() };
-        hub.apply(&connector, &TranscriptAction::Write { thread: thread.into(), items }).unwrap();
+        hub.apply(&connector, &TranscriptAction::Write { thread: thread.into(), items, entries: vec![] }).unwrap();
     }
 
     fn whole(hub: &Hub, thread: &str) -> Vec<Item> {
@@ -1355,9 +1448,118 @@ mod tests {
         // Agents don't write conversations.
         let by_agent = hub.apply(
             &Actor::Agent { thread: "t".into() },
-            &TranscriptAction::Write { thread: "t".into(), items: vec![(0, agent("x"))] },
+            &TranscriptAction::Write { thread: "t".into(), items: vec![(0, agent("x"))], entries: vec![] },
         );
         assert!(matches!(by_agent, Err(Error::Refused(Refused::NotAllowed(_)))));
+    }
+
+    /// Entry `id` after `parent`, of the item at `item`.
+    fn entry(item: usize, id: &str, parent: Option<&str>) -> StoredEntry {
+        let json = format!(r#"{{"id":"{id}","z":1.0,"a":"\\ud83d"}}"#);
+        let entry = ContextEntry { id: id.into(), parent: parent.map(str::to_owned), format: 3, prompt: false, json };
+        StoredEntry { item, entry }
+    }
+
+    fn add(hub: &Hub, thread: &str, items: Vec<(usize, Item)>, entries: Vec<StoredEntry>) {
+        let connector = Actor::Connector { name: "hub".into() };
+        hub.apply(&connector, &TranscriptAction::Write { thread: thread.into(), items, entries }).unwrap();
+    }
+
+    fn kept(hub: &Hub, thread: &str) -> Vec<StoredEntry> {
+        let all = hub.read(|read| read.seq_range::<StoredEntry>(thread, 0..usize::MAX)).unwrap();
+        all.into_iter().map(|(_, entry)| entry).collect()
+    }
+
+    /// The ids of the conversation the next session goes on from.
+    fn goes_on(hub: &Hub, thread: &str) -> Option<Vec<String>> {
+        let entries = hub.read(|read| context(read, thread, 3)).unwrap()?;
+        Some(entries.into_iter().map(|stored| stored.entry.id).collect())
+    }
+
+    #[test]
+    fn an_agents_entries_are_kept_and_cut_with_the_chats_items() {
+        let hub = Hub::in_memory().unwrap();
+        let heard = hub.subscribe();
+        let first = vec![entry(0, "a", None), entry(0, "b", Some("a")), entry(1, "c", Some("b"))];
+        add(&hub, "t", vec![(0, agent("one")), (1, agent("two"))], first.clone());
+        // One commit has both.
+        let commits: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).collect();
+        assert_eq!(commits.len(), 1);
+        assert!(commits[0].touches(TRANSCRIPT) && commits[0].touches("context_entry"));
+        // To the letter, what JSON written again would change included.
+        assert_eq!(kept(&hub, "t"), first);
+        add(&hub, "t", vec![(2, agent("three"))], vec![entry(2, "d", Some("c"))]);
+        add(&hub, "t", vec![], vec![entry(3, "e", Some("d"))]);
+        add(&hub, "other", vec![], vec![entry(9, "x", None)]);
+        assert_eq!(goes_on(&hub, "t").unwrap(), ["a", "b", "c", "d", "e"]);
+
+        let cut = |from| {
+            hub.apply(&Actor::Operator, &TranscriptAction::Truncate { thread: "t".into(), from }).unwrap();
+            assert!(kept(&hub, "t").iter().all(|entry| entry.item < from), "a stray entry after {from}");
+        };
+        cut(2);
+        assert_eq!(goes_on(&hub, "t").unwrap(), ["a", "b", "c"]);
+        assert_eq!(hub.read(|read| last_entry(read, "t")).unwrap().as_deref(), Some("c"));
+        cut(1);
+        assert_eq!(goes_on(&hub, "t").unwrap(), ["a", "b"]);
+        // It goes on in place of what was cut.
+        add(&hub, "t", vec![(1, agent("again"))], vec![entry(1, "f", Some("b"))]);
+        assert_eq!(goes_on(&hub, "t").unwrap(), ["a", "b", "f"]);
+        cut(0);
+        assert_eq!((goes_on(&hub, "t"), hub.read(|read| last_entry(read, "t")).unwrap()), (None, None));
+        assert_eq!(kept(&hub, "other").len(), 1);
+    }
+
+    #[test]
+    fn deleting_a_thread_takes_its_agents_entries() {
+        let hub = Hub::in_memory().unwrap();
+        apply(&hub, ThreadAction::Create { repo: repo(), meta: meta("t") }).unwrap();
+        add(&hub, "t", vec![(0, agent("one"))], vec![entry(0, "a", None)]);
+        apply(&hub, ThreadAction::Delete { repo: repo(), id: "t".into(), worktree: None }).unwrap();
+        assert_eq!((kept(&hub, "t"), whole(&hub, "t")), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_session_goes_on_from_its_own_entries_only_and_only_when_all_are_there() {
+        let hub = Hub::in_memory().unwrap();
+        // A second session of the thread, as after a turn of another agent's.
+        add(&hub, "t", vec![], vec![entry(0, "a", None), entry(1, "b", Some("a")), entry(5, "c", None)]);
+        add(&hub, "t", vec![], vec![entry(6, "d", Some("c"))]);
+        assert_eq!(goes_on(&hub, "t").unwrap(), ["c", "d"]);
+        // Another version's, a gap, and one that can't be read.
+        assert_eq!(hub.read(|read| context(read, "t", 4)).unwrap(), None);
+        add(&hub, "gap", vec![], vec![entry(0, "a", None), entry(1, "c", Some("b"))]);
+        assert_eq!(goes_on(&hub, "gap"), None);
+        add(&hub, "torn", vec![], vec![entry(0, "a", None)]);
+        hub.apply(&Actor::App, &Torn("torn")).unwrap();
+        assert_eq!(goes_on(&hub, "torn"), None);
+        // Cutting it back past that one makes it whole again.
+        hub.apply(&Actor::Operator, &TranscriptAction::Truncate { thread: "torn".into(), from: 1 }).unwrap();
+        assert_eq!(goes_on(&hub, "torn").unwrap(), ["a"]);
+    }
+
+    /// Adds an entry that isn't one to a thread.
+    #[derive(Debug)]
+    struct Torn(&'static str);
+
+    #[derive(Debug, Serialize, Deserialize)]
+    struct NoEntry {
+        gone: bool,
+    }
+
+    impl SeqItem for NoEntry {
+        const KIND: &'static str = <StoredEntry as SeqItem>::KIND;
+    }
+
+    impl Action for Torn {
+        fn name(&self) -> &'static str {
+            "test.torn"
+        }
+
+        fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+            tx.put_at(self.0, 1, &NoEntry { gone: true });
+            Ok(())
+        }
     }
 
     #[test]

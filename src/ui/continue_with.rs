@@ -88,6 +88,11 @@ impl WorkspaceView {
                 "Thread {id} doesn't work for you: only its participant (the user, or the bot whose task it is) or whoever runs its task continues it with another agent"
             ));
         }
+        let start = if runner.read(cx).keeps_conversation(to.agent) {
+            "with the conversation as it is"
+        } else {
+            "starting from a summary of the work so far"
+        };
         let mark = self.continue_thread(&target, to, &role, cx)?;
         tracing::info!(thread = %target.id, with = %mark.with, by = %caller.id, "Continued the thread with another agent");
         let task = self
@@ -96,7 +101,7 @@ impl WorkspaceView {
             .executed_by(&target)
             .map_or_default(|task| format!(" Task {} is its now.", task.known_key()));
         Ok(format!(
-            "Thread {id} goes on with {} in place of {}, in the same folder, starting from a summary of the work so far.{task} thread_watch tells you when it ends its turn.",
+            "Thread {id} goes on with {} in place of {}, in the same folder, {start}.{task} thread_watch tells you when it ends its turn.",
             mark.with, mark.from
         ))
     }

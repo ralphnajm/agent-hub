@@ -1,0 +1,52 @@
+# A smaller model of Agent Hub's own agent takes the conversation up as it is, without a handoff: too long for it, the
+# conversation is summarized first. Killed while it is, the message the model never got goes along with what the app
+# says after the restart, and the older entries stay stored though they aren't sent again.
+# env: AGENT_HUB_PI_FAKE_MODEL=1
+# env: AGENT_HUB_PI_FAKE_LOG=$REPO/.git/requests.jsonl
+# env: AR_TEST_SETTINGS=agents
+# setup: python3 -c "import sys; print('take your time ' + 'filler ' * 6500, end='')" > "$REPO/big.txt"
+text Search settings
+scroll 835 600 40
+settled
+click 1109 391
+within 20 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+click 25 66
+settled
+click 1085 484
+settled
+click 966 202
+text Message Hub
+key Escape
+click 835 444
+type read big.txt
+key Return
+item Done: take your time
+within 20 entity thread "title=read big.txt" agent=hub state=idle
+click 835 795
+type read big.txt
+key Return
+within 20 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Done: take your time%' => 2
+within 20 entity thread "title=read big.txt" agent=hub state=idle
+click 990 835
+settled
+shot picker
+click 800 722
+settled
+key Escape
+click 835 795
+type and now
+key Return
+# Killed once the summary is asked for, which takes 3 s.
+file $REPO/.git/requests.jsonl <conversation>
+crash
+within 30 item OK: Agent Hub
+within 20 entity thread "title=read big.txt" agent=hub state=idle
+click 25 66
+settled
+shot resumed
+sh python3 scripts/check-hub-requests.py "$REPO/.git/requests.jsonl" --summary "and now"
+# One more entry; what it stands for is still stored.
+sql SELECT count(*) FROM sequences WHERE kind = 'context_entry' AND body LIKE '%\"type\":\"compaction\"%' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'context_entry' AND body LIKE '%\"toolResult\"%' => 2
+# Another model of the same agent is no handoff.
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session' => 0

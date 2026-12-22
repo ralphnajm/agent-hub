@@ -19,7 +19,7 @@ pub mod transcript;
 pub mod usage;
 
 use std::ffi::OsString;
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -136,6 +136,13 @@ pub trait Adapter: Send + Sync {
     /// own ([`StartOptions::worktree`]).
     fn worktrees(&self) -> bool {
         false
+    }
+
+    /// For an agent whose own conversation the app stores: the version of the
+    /// format its entries are in ([`ContextEntry::format`]), the only one it
+    /// takes back. None for an agent that keeps its sessions itself.
+    fn context_format(&self) -> Option<u32> {
+        None
     }
 
     /// The model a ticket's work runs on when the ticket names none, as the
@@ -509,6 +516,10 @@ pub enum Event {
     Checkpoint {
         id: String,
     },
+    /// The agent added an entry to its own conversation, which the app stores
+    /// for it ([`Adapter::context_format`]) and gives back in
+    /// [`StartOptions::context`].
+    ContextEntry(ContextEntry),
     /// The message `id`, sent into the running turn ([`Session::steer`]),
     /// was taken in (`taken`), or given back unread, as asked
     /// ([`Session::recall`]) or because the agent couldn't take it now.
@@ -533,6 +544,24 @@ impl Event {
             Self::TextStarted | Self::ThinkingStarted | Self::ToolCall(_) | Self::Usage(_) | Self::TurnFinished { .. }
         )
     }
+}
+
+/// An entry of an agent's own conversation, as the model is sent it: what the
+/// chat's items can't rebuild exactly. Only its adapter reads what's in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextEntry {
+    pub id: String,
+    /// The entry it follows; none for a conversation's first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// The version of the format `json` is in.
+    pub format: u32,
+    /// Whether it's a message the agent was sent, rather than its own doing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt: bool,
+    /// The entry, to the letter: written again from parsed values, a tool
+    /// call's input could change, and with it what the model is sent.
+    pub json: String,
 }
 
 /// What a session offers the user and the agent.
@@ -824,6 +853,9 @@ pub struct StartOptions {
     /// With `resume`: continue the conversation only up to the agent's
     /// message `resume_at` (an [`Event::Checkpoint`]), dropping what followed.
     pub resume_at: Option<String>,
+    /// With `resume`: the agent's conversation so far, for one whose
+    /// conversation the app stores ([`ContextEntry::json`], in order).
+    pub context: Vec<String>,
     /// How much the agent may do without asking; its own default when unset.
     pub permission_mode: Option<PermissionMode>,
     /// The session works on a ticket: it gets the agent's helpers for a
@@ -883,7 +915,7 @@ pub struct Session {
 
 struct Writer {
     /// `None` once closed, which asks the agent to finish.
-    stdin: Option<ChildStdin>,
+    stdin: Option<Box<dyn Write + Send>>,
     protocol: Box<dyn Protocol>,
     /// Where the raw traffic goes, when traces are on.
     trace: Option<Trace>,
@@ -898,6 +930,38 @@ impl Trace {
     fn record(&self, direction: &str, line: &str) {
         let entry = serde_json::json!({ direction: line });
         let _ = writeln!(self.0.lock().unwrap(), "{entry}");
+    }
+}
+
+/// An agent's input written from a thread of its own, in order. A whole
+/// conversation is more than a pipe holds, so writing it directly would keep
+/// the app waiting until the agent has started and reads it.
+struct Behind(std::sync::mpsc::Sender<Vec<u8>>);
+
+impl Behind {
+    fn new(mut stdin: ChildStdin) -> std::io::Result<Self> {
+        let (sender, lines) = std::sync::mpsc::channel::<Vec<u8>>();
+        std::thread::Builder::new().name("agent-stdin".into()).spawn(move || {
+            // Ends, closing the input, once the session lets go of it or the agent has ended.
+            for line in lines {
+                if stdin.write_all(&line).and_then(|()| stdin.flush()).is_err() {
+                    break;
+                }
+            }
+        })?;
+        Ok(Self(sender))
+    }
+}
+
+impl Write for Behind {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let ended = |_| std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+        self.0.send(bytes.to_vec()).map_err(ended)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
@@ -945,6 +1009,12 @@ impl Session {
         let handshake = protocol.handshake();
         let trace = supervisor::trace_file(child.id()).map(|file| Trace(Arc::new(Mutex::new(file))));
         let reader_trace = trace.clone();
+        // One that ends with its turn is given its whole conversation each time.
+        let stdin: Box<dyn Write + Send> = if protocol.ends_with_turn() {
+            Box::new(Behind::new(stdin).context("Could not talk to the agent")?)
+        } else {
+            Box::new(stdin)
+        };
         let mut writer = Writer { stdin: Some(stdin), protocol, trace };
         writer.write(&handshake).context("Could not talk to the agent")?;
 

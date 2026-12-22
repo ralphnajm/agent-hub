@@ -2,7 +2,11 @@
 // run, and no request leaves the machine. On only with AGENT_HUB_PI_FAKE_MODEL
 // set. A word in the last message picks what it does, as in
 // scripts/fake-claude.py; anything else is answered with "OK: <message>".
+// Each request is added to the file AGENT_HUB_PI_FAKE_LOG names, if it's set:
+// the messages as a real provider would be sent them.
+import { appendFileSync } from "node:fs";
 import type { Message } from "@earendil-works/pi-ai";
+import { transformMessages } from "@earendil-works/pi-ai/api/transform-messages";
 import {
   type FauxContentBlock,
   fauxAssistantMessage,
@@ -13,7 +17,10 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 
 export const FAKE_MODEL = "AGENT_HUB_PI_FAKE_MODEL";
+const FAKE_LOG = "AGENT_HUB_PI_FAKE_LOG";
 const PROVIDER = "fake";
+/** The most of a message a reply repeats. */
+const REPEATED = 2000;
 
 function text(message: Message): string {
   if (typeof message.content === "string") return message.content;
@@ -22,14 +29,25 @@ function text(message: Message): string {
 
 export function fakeProvider() {
   const faux = fauxProvider({
+    // The same in every process, as a real one's is: another's reasoning isn't sent back.
+    api: PROVIDER,
     provider: PROVIDER,
-    models: [{ id: "echo", name: "Echo", reasoning: true, contextWindow: 200_000 }],
+    models: [
+      { id: "echo", name: "Echo", reasoning: true, contextWindow: 200_000 },
+      // What Echo still has room for makes this one summarize first.
+      { id: "small", name: "Small", contextWindow: 40_000 },
+    ],
     tokensPerSecond: 2000,
   });
-  const answer = (messages: readonly Message[], tools: string[]) => {
+  const answer = async (messages: readonly Message[], tools: string[]) => {
     const last = messages.at(-1)!;
     const asked = messages.filter((message) => message.role === "user").map(text);
     const said = asked.at(-1) ?? "";
+    // pi asks for a summary of the conversation, given as text.
+    if (/^(<conversation>|# Conversation)/.test(said)) {
+      if (said.includes("take your time")) await Bun.sleep(3000);
+      return fauxAssistantMessage("Summary: it went well.");
+    }
     // The tool the message asked for has run: say what came of it.
     if (last.role === "toolResult") return fauxAssistantMessage(`Done: ${text(last).trim()}`);
     const use = (name: string, args: Record<string, string>, ...before: FauxContentBlock[]) =>
@@ -40,19 +58,25 @@ export function fakeProvider() {
     if (file) return use("read", { path: file });
     if (said.includes("search")) return use("grep", { pattern: "demo", path: "." });
     if (said.includes("find")) return use("find", { pattern: "*.md", path: "." });
+    if (said === "recite") return fauxAssistantMessage("a word or two ".repeat(2400));
     if (said.includes("slow")) return use("bash", { command: "sleep 3; echo slept" }, fauxText("One moment."));
     const own = tools.find((name) => name.startsWith("mcp__"));
     if (said.includes("app tool") && own) return use(own, { asked: said });
     if (said.includes("fail")) return fauxAssistantMessage([], { stopReason: "error", errorMessage: "The fake model failed" });
     if (said.includes("think")) return fauxAssistantMessage([fauxThinking("Let me think."), fauxText("I thought.")]);
     if (said.includes("what did I say")) return fauxAssistantMessage(`You said: ${asked.slice(0, -1).join(", ")}`);
-    return fauxAssistantMessage(`OK: ${said}`);
+    return fauxAssistantMessage(`OK: ${said.slice(0, REPEATED)}`);
   };
   // Each request is answered from its own context, so no script runs out.
   const next = () =>
     faux.setResponses([
-      (context) => {
+      (context, _options, _state, model) => {
         next();
+        const log = process.env[FAKE_LOG];
+        if (log) {
+          const messages = transformMessages(context.messages, model);
+          appendFileSync(log, `${JSON.stringify({ model: model.id, messages })}\n`);
+        }
         const added = context.messages.flatMap((message) => (message.role === "system" ? (message.toolsAdded ?? []) : []));
         return answer(
           context.messages.filter((message) => message.role !== "system"),

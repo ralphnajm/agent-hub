@@ -12,7 +12,8 @@ ar-agents = { path = "../ar-agents" }
 anyhow.workspace = true
 base64.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# The conversation's entries are kept and given back to the letter.
+serde_json = { workspace = true, features = ["raw_value"] }
 tracing.workspace = true
 
 [dev-dependencies]

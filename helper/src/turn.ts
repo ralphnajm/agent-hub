@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth";
 import {
+  CURRENT_SESSION_VERSION,
   type AgentSession,
   type AgentSessionEvent,
   createAgentSessionFromServices,
@@ -200,7 +201,7 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
   const model = id && modelRuntime.getModel(id.slice(0, slash), id.slice(slash + 1));
   if (!model) throw new Error(id ? `Hub has no model ${id}` : NO_MODEL);
   const sessionManager = SessionManager.inMemory(open.cwd, { id: open.sessionId }, open.entries);
-  onEntry(sessionManager, (entry) => send({ type: "entry", entry }));
+  onEntry(sessionManager, (entry) => send({ type: "entry", format: CURRENT_SESSION_VERSION, entry }));
   const { session } = await createAgentSessionFromServices({
     services,
     sessionManager,

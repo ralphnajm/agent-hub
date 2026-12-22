@@ -43,6 +43,12 @@ export class Turn {
     this.child.stdin.end();
   }
 
+  /** Ends it as a crash does: nothing it still had to say comes. */
+  async kill() {
+    this.child.kill("SIGKILL");
+    await this.child.exited;
+  }
+
   /** The first message of `type` that `which` picks. */
   async until<T extends FromHelper["type"]>(type: T, which: (said: Said<T>) => boolean = () => true): Promise<Said<T>> {
     for (;;) {
@@ -80,8 +86,8 @@ export function open(cwd: string, more: Partial<Open> = {}): Open {
 }
 
 /** A whole turn on `text`. */
-export async function ask(cwd: string, text: string, more: Partial<Open> = {}) {
-  const turn = new Turn(cwd);
+export async function ask(cwd: string, text: string, more: Partial<Open> = {}, env: Record<string, string> = {}) {
+  const turn = new Turn(cwd, env);
   turn.send(open(cwd, more));
   turn.send({ type: "prompt", text });
   await turn.until("settled");

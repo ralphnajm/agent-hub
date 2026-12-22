@@ -40,7 +40,7 @@ use ar_repo::worktree::{Kept, Landed, Removal};
 use ar_store::bots::{BotStore, HANDOFF_REQUEST, bot_prompt, handoff_prompt, needs_rollover, unread_reply_note};
 use ar_store::git_data::{self, GitAction, How, RemovalStatus, WorktreeRemoval};
 use ar_store::policy::PolicyStore;
-use ar_store::thread_data::{self, ThreadAction, TranscriptAction};
+use ar_store::thread_data::{self, StoredEntry, ThreadAction, TranscriptAction};
 use ar_store::threads::{
     Draft, FirstStart, Participant, Participants, Pause, PausedBy, Retry, ThreadMeta, ThreadState, ThreadStore,
     TitleSource, title_from, worktree_name,
@@ -199,6 +199,11 @@ pub struct ThreadRunner {
     session_folder: Option<PathBuf>,
     /// The first item changed since the thread was last saved.
     unsaved_from: Option<usize>,
+    /// The entries the agent added to its own conversation since then.
+    unsaved_entries: Vec<StoredEntry>,
+    /// What was sent to an agent whose conversation the app stores and never
+    /// got into it, for the next message to bring along.
+    unheard: Unheard,
     session: Option<Session>,
     pub transcript: Transcript,
     delivery: Delivery,
@@ -500,7 +505,11 @@ impl ThreadRunner {
         let restart_message = meta
             .as_ref()
             .filter(|meta| meta.resume_on_start && meta.state == ThreadState::Interrupted && meta.paused.is_none())
-            .map(|meta| restart_message(&thread.items, meta.session_id.is_some(), !for_bot));
+            .map(|meta| {
+                // What an agent whose conversation the app stores didn't get comes with the message anyway.
+                let stored = agents::adapter(meta.agent).is_some_and(|adapter| adapter.context_format().is_some());
+                restart_message(&thread.items, stored || meta.session_id.is_some(), !for_bot)
+            });
         let holds = restart_message.is_some() && !for_bot;
         let mut transcript = Transcript::restore_holding(thread.offset, thread.items, holds);
         transcript.session_id = meta.as_ref().and_then(|meta| meta.session_id.clone());
@@ -577,6 +586,8 @@ impl ThreadRunner {
             in_worktree: first_start.worktree,
             session_folder,
             unsaved_from: None,
+            unsaved_entries: Vec::new(),
+            unheard: Unheard::default(),
             session: None,
             transcript,
             delivery,
@@ -1142,19 +1153,124 @@ impl ThreadRunner {
         }
     }
 
-    /// The items changed since the thread was last saved, to save now.
-    /// The items changed since the thread was last saved, at their places, to save now.
-    pub fn take_unsaved(&mut self) -> Vec<(usize, Item)> {
-        let Some(first) = self.unsaved_from.take() else { return Vec::new() };
+    /// Saves the items changed since the last save, and the entries the agent
+    /// added to its own conversation, together. As its agent's connector:
+    /// what the thread holds is what the agent said. What couldn't be saved
+    /// is kept for the next save.
+    pub fn save_conversation(&mut self) -> Result<(), ar_data::Error> {
+        let Some(kind) = self.agent_kind() else { return Ok(()) };
         let offset = self.transcript.offset;
-        self.transcript
-            .items
-            .iter()
-            .cloned()
-            .enumerate()
-            .skip(first)
-            .map(|(index, item)| (offset + index, item))
-            .collect()
+        let first = self.unsaved_from.unwrap_or(usize::MAX);
+        let changed = self.transcript.items.iter().cloned().enumerate().skip(first);
+        let items: Vec<_> = changed.map(|(index, item)| (offset + index, item)).collect();
+        let entries = std::mem::take(&mut self.unsaved_entries);
+        if items.is_empty() && entries.is_empty() {
+            return Ok(());
+        }
+        let connector = ar_data::Actor::Connector { name: ar_data::usage::key(kind) };
+        let write = TranscriptAction::Write { thread: self.id.clone(), items, entries };
+        let saved = crate::data::database().apply(&connector, &write);
+        match (&saved, write) {
+            (Err(_), TranscriptAction::Write { entries, .. }) => self.unsaved_entries = entries,
+            _ => self.unsaved_from = None,
+        }
+        saved.map(drop)
+    }
+
+    /// Takes the saved conversation back to before the item at `index`, and
+    /// the agent's own with it where the app stores it.
+    fn cut_saved(&mut self, index: usize, actor: &ar_data::Actor) {
+        let from = self.transcript.offset + index;
+        self.unsaved_entries.retain(|stored| stored.item < from);
+        self.unsaved_from = self.unsaved_from.filter(|first| *first < index);
+        let truncate = TranscriptAction::Truncate { thread: self.id.clone(), from };
+        if let Err(err) = crate::data::database().apply(actor, &truncate) {
+            tracing::error!("Could not save the thread: {err}");
+        }
+    }
+
+    /// The format of the entries of its agent's own conversation, for an
+    /// agent whose conversation the app stores.
+    fn context_format(&self) -> Option<u32> {
+        self.agent_kind().and_then(agents::adapter).and_then(ar_agents::Adapter::context_format)
+    }
+
+    /// Whether going on with `agent` keeps the agent's own conversation: the
+    /// app stores it, and any of the agent's models takes it up as it is.
+    pub fn keeps_conversation(&self, agent: AgentKind) -> bool {
+        self.agent_kind() == Some(agent) && self.context_format().is_some()
+    }
+
+    /// The agent's own conversation as stored, in `format`, for its next
+    /// session to go on from, everything it said until now included. Without
+    /// one that can be gone on from, the session is a fresh one, told of the
+    /// chat ([`Self::start_over`]).
+    fn stored_context(&mut self, format: u32, cx: &mut Context<Self>) -> Result<Vec<String>, String> {
+        self.save_conversation().map_err(|err| format!("The conversation couldn't be saved: {err}"))?;
+        let mut entries = Vec::new();
+        if self.transcript.session_id.is_some() {
+            let stored = crate::data::database().read(|read| thread_data::context(read, &self.id, format));
+            match stored.map_err(|err| format!("The conversation couldn't be read: {err}"))? {
+                Some(stored) => entries = stored,
+                None => self.start_over(cx),
+            }
+        }
+        let heard = entries.iter().rev().find(|stored| stored.entry.prompt).map(|stored| stored.item);
+        // What came since is at hand, unless the last turn alone was longer than that.
+        let since = heard.map_or(self.transcript.offset, |heard| heard + 1);
+        if since < self.transcript.offset {
+            self.load_earlier(self.transcript.offset - since, cx);
+        }
+        let since = since.saturating_sub(self.transcript.offset).min(self.transcript.items.len());
+        self.unheard = Unheard::of(&self.transcript.items[since..]);
+        Ok(entries.into_iter().map(|stored| stored.entry.json).collect())
+    }
+
+    /// Gives up the agent's own conversation, which can't be gone on from: the
+    /// next session is a fresh one, told of the chat as an agent taking the
+    /// thread over is, and the chat says so.
+    fn start_over(&mut self, cx: &mut Context<Self>) {
+        let name = self.agent_kind().map_or("The agent", AgentKind::name).to_owned();
+        tracing::warn!(thread = %self.id, "The agent's stored conversation can't be used; starting over from the chat");
+        self.load_all(cx);
+        let mark = Continued {
+            with: format!("a fresh {name} session"),
+            from: name,
+            reason: Some("its stored conversation couldn't be read".into()),
+        };
+        let handoff = self.handoff_for(&mark, None, cx);
+        self.transcript.session_id = None;
+        self.transcript.checkpoint = None;
+        let at = self.transcript.items.len();
+        self.transcript.items.push(Item::FreshSession {
+            bot: String::new(),
+            handoff: Some(handoff),
+            at: Some(now()),
+            continued: Some(mark),
+        });
+        self.changed(at, cx);
+        cx.emit(SaveThread);
+    }
+
+    /// What a new session that takes the thread over is told of it, from the
+    /// whole conversation ([`Self::load_all`]).
+    fn handoff_for(&self, mark: &Continued, task: Option<&str>, cx: &App) -> String {
+        let state = {
+            let folder = self.folder.read(cx);
+            folder_state(&folder.info, &folder.changes)
+        };
+        continuation_prompt(
+            &Continuation {
+                previous: &mark.from,
+                reason: mark.reason.as_deref(),
+                task,
+                items: &self.transcript.items,
+                earlier: self.transcript.offset,
+                plan: &self.transcript.plan,
+                folder: Some(&state),
+            },
+            HANDOFF_CAP,
+        )
     }
 
     /// Whether earlier items of the conversation aren't at hand yet.
@@ -1764,14 +1880,17 @@ impl ThreadRunner {
         }
         self.transcript.items.remove(at);
         // Saved as it went: what's saved from there goes, and what follows it is saved again.
-        let truncate = TranscriptAction::Truncate { thread: self.id.clone(), from: self.transcript.offset + at };
-        if let Err(err) = crate::data::database().apply(&ar_data::Actor::App, &truncate) {
-            tracing::error!("Could not save the thread: {err}");
-        }
+        self.cut_saved(at, &ar_data::Actor::App);
         if at < self.transcript.items.len() {
             self.unsaved_from = Some(self.unsaved_from.map_or(at, |from| from.min(at)));
-        } else if self.unsaved_from.is_some_and(|from| from >= at) {
-            self.unsaved_from = None;
+        }
+        if self.context_format().is_some() {
+            // The last entry left is where the conversation can be taken back to now.
+            let unsaved = self.unsaved_entries.last().map(|stored| stored.entry.id.clone());
+            self.transcript.checkpoint = unsaved.or_else(|| {
+                let last = crate::data::database().read(|read| thread_data::last_entry(read, &self.id));
+                last.inspect_err(|err| tracing::error!("Could not read the agent's conversation: {err}")).ok().flatten()
+            });
         }
         Some(at)
     }
@@ -1868,11 +1987,7 @@ impl ThreadRunner {
             Rewind::After(id) => Some(id),
             Rewind::Start => None,
         };
-        self.unsaved_from = None;
-        let truncate = TranscriptAction::Truncate { thread: self.id.clone(), from: self.transcript.offset + index };
-        if let Err(err) = crate::data::database().apply(&ar_data::Actor::Operator, &truncate) {
-            tracing::error!("Could not save the thread: {err}");
-        }
+        self.cut_saved(index, &ar_data::Actor::Operator);
         cx.emit(ItemsChanged(index));
         cx.emit(SaveThread);
         cx.notify();
@@ -2326,7 +2441,9 @@ impl ThreadRunner {
         let (shown, updates) = self.delivery.shown(message);
         let (shown, updates) = (shown.clone(), updates.cloned());
         let files = message.attachments.iter().cloned().map(Attachment::Path);
-        let attachments: Vec<Attachment> = files.chain(message.images.iter().map(|path| image(path))).collect();
+        let unheard = std::mem::take(&mut self.unheard).without(message);
+        let images = unheard.images().chain(&message.images).map(|path| image(path));
+        let attachments: Vec<Attachment> = files.chain(images).collect();
         let note_reset = self.limit_reset_note && !self.delivery.has_deliverable_notices();
         let mut text = String::new();
         if note_reset {
@@ -2337,7 +2454,7 @@ impl ThreadRunner {
             text.push_str(&note);
             text.push_str("\n\n");
         }
-        text.push_str(&message.text);
+        text.push_str(&unheard.before(&message.text));
         let sent = session.send(&text, &attachments);
         if note_reset && sent.is_ok() {
             self.limit_reset_note = false;
@@ -2431,6 +2548,17 @@ impl ThreadRunner {
             self.changed(changed, cx);
             return false;
         }
+        // An agent whose conversation the app stores goes on from that.
+        let context = match self.context_format().map(|format| self.stored_context(format, cx)) {
+            Some(Ok(context)) => context,
+            Some(Err(error)) => {
+                let changed = self.push_error(error.clone());
+                self.changed(changed, cx);
+                cx.emit(ThreadEvent::Failed { error });
+                return false;
+            }
+            None => Vec::new(),
+        };
         // A worktree the app removed as the thread was done is made again from its branch.
         let restored = self.restore_worktree(cx);
         // A session that carried the thread on from another agent's runs where the thread
@@ -2493,6 +2621,7 @@ impl ThreadRunner {
             worktree: (self.in_worktree && self.transcript.session_id.is_none())
                 .then(|| worktree_name(&self.id, message)),
             resume_at: self.resume_at.take(),
+            context,
             // A ticket's sessions get its agent's helpers for the work.
             ticket: self.task_party.is_some(),
             ..StartOptions::default()
@@ -2588,6 +2717,12 @@ impl ThreadRunner {
             && self.routing_turn.is_some()
         {
             self.models_used.clone_from(models);
+        }
+        if let Event::ContextEntry(entry) = event {
+            // It belongs to what the chat shows last; saved at once, as the next turn starts from it.
+            self.unsaved_entries.push(StoredEntry { item: self.transcript.len().saturating_sub(1), entry });
+            cx.emit(SaveThread);
+            return;
         }
         if matches!(event, Event::TurnFinished { .. }) {
             self.refresh_usage(cx);
@@ -3174,24 +3309,18 @@ impl ThreadRunner {
                 _ => None,
             }
         });
-        // All of the conversation, so the handoff can tell it from its first message.
-        self.load_all(cx);
-        let (state, works_in) = {
-            let folder = self.folder.read(cx);
-            (folder_state(&folder.info, &folder.changes), folder.path().to_path_buf())
-        };
-        let handoff = continuation_prompt(
-            &Continuation {
-                previous: &from,
-                reason: reason.as_deref(),
-                task,
-                items: &self.transcript.items,
-                earlier: self.transcript.offset,
-                plan: &self.transcript.plan,
-                folder: Some(&state),
-            },
-            HANDOFF_CAP,
-        );
+        let mark = Continued { with: agents::label(to.agent, model.as_ref()), from, reason };
+        // Another model of an agent whose conversation the app stores takes that up as it is.
+        let stays = self.keeps_conversation(to.agent);
+        // It's told to go on with a turn that was cut short; else only what waited goes to it.
+        let cut_short = matches!(self.state(), ThreadState::Failed | ThreadState::Interrupted)
+            || self.pause.as_ref().is_some_and(|pause| pause.interrupted);
+        let handoff = (!stays).then(|| {
+            // All of the conversation, so the handoff can tell it from its first message.
+            self.load_all(cx);
+            self.handoff_for(&mark, task, cx)
+        });
+        let works_in = self.folder.read(cx).path().to_path_buf();
         // What it was, to go back to if the new agent can't start.
         let before = Handing {
             pause: self.pause.clone(),
@@ -3229,7 +3358,9 @@ impl ThreadRunner {
         self.resume_at = None;
         self.session_mode = None;
         self.routed.clear();
-        self.transcript.forget_session();
+        if !stays {
+            self.transcript.forget_session();
+        }
         // The thread is the new agent's from here, in the folder it works in.
         self.active = index;
         self.model_choice = to
@@ -3238,37 +3369,46 @@ impl ThreadRunner {
             .map(|choice| model.as_ref().map_or(choice.clone(), |model| model.id.clone()))
             .or(ticket_model);
         self.effort_choice.clone_from(&to.effort);
-        self.in_worktree = false;
-        self.session_folder = Some(works_in).filter(|folder| *folder != self.cwd);
+        if !stays {
+            self.in_worktree = false;
+            self.session_folder = Some(works_in).filter(|folder| *folder != self.cwd);
+        }
         if let Some(bot) = &self.bot {
             bot.set_agent(to.agent, self.model_choice.clone(), self.effort_choice.clone());
         }
-        let mark = Continued { with: agents::label(to.agent, model.as_ref()), from, reason };
         tracing::info!(thread = %self.id, with = %mark.with, from = %mark.from, "The thread goes on with another agent");
         let at = self.transcript.items.len();
-        let item = Item::FreshSession {
-            bot: String::new(),
-            handoff: Some(handoff.clone()),
-            at: Some(now()),
-            continued: Some(mark.clone()),
-        };
-        self.transcript.items.push(item);
+        self.transcript.items.push(match &handoff {
+            Some(handoff) => Item::FreshSession {
+                bot: String::new(),
+                handoff: Some(handoff.clone()),
+                at: Some(now()),
+                continued: Some(mark.clone()),
+            },
+            None => Item::Notice { text: mark.label() },
+        });
         self.changed(at, cx);
         cx.emit(SaveThread);
         // The handoff starts the new session at once, ahead of what waited.
-        let message = Queued {
-            id: message_id(),
-            text: handoff,
-            attachments: Vec::new(),
-            images: Vec::new(),
-            origin: Origin::Handoff,
-            cards: Vec::new(),
-            pauses: Vec::new(),
+        let first = match handoff {
+            Some(handoff) => Some((handoff, Origin::Handoff)),
+            None => cut_short.then(|| (CARRY_ON_MESSAGE.to_owned(), Origin::App)),
         };
-        let handoff_id = message.id.clone();
-        let steps = self.delivery.deliver_first(message);
+        let first_id = message_id();
+        let steps = match first {
+            Some((text, origin)) => self.delivery.deliver_first(Queued {
+                id: first_id.clone(),
+                text,
+                attachments: Vec::new(),
+                images: Vec::new(),
+                origin,
+                cards: Vec::new(),
+                pauses: Vec::new(),
+            }),
+            None => self.delivery.release(),
+        };
         if !self.run(steps, cx) {
-            return Err(self.hand_back(before, &handoff_id, at, &mark, cx));
+            return Err(self.hand_back(before, &first_id, at, &mark, cx));
         }
         Ok(mark)
     }
@@ -3296,7 +3436,10 @@ impl ThreadRunner {
         tracing::warn!(thread = %self.id, with = %mark.with, "The agent to go on with couldn't start: {error}");
         // The handoff was for the agent that didn't start.
         let _ = self.delivery.take(handoff);
-        if matches!(self.transcript.items.get(mark_at), Some(Item::FreshSession { continued: Some(_), .. })) {
+        if matches!(
+            self.transcript.items.get(mark_at),
+            Some(Item::FreshSession { continued: Some(_), .. } | Item::Notice { .. })
+        ) {
             self.transcript.items.remove(mark_at);
         }
         self.active = before.active;
@@ -3652,6 +3795,77 @@ impl ThreadRunner {
         cx.notify();
     }
 }
+
+/// What the chat shows as sent to an agent whose conversation the app stores,
+/// that its conversation doesn't hold: the turn ended before the agent took it
+/// in, as when the app was killed while the agent started or summarized.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Unheard {
+    /// What a fresh session was to start from.
+    handoff: Option<String>,
+    messages: Vec<UnheardMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UnheardMessage {
+    text: String,
+    /// Its files, as the chat names them.
+    files: Vec<String>,
+    images: Vec<PathBuf>,
+}
+
+impl Unheard {
+    /// What's unheard of a session's `items`, those after the last message it
+    /// heard: all since the session started, if it started among them.
+    fn of(items: &[Item]) -> Self {
+        let fresh = items.iter().rposition(|item| matches!(item, Item::FreshSession { .. }));
+        let mut unheard = Self::default();
+        for item in &items[fresh.unwrap_or_default()..] {
+            match item {
+                Item::FreshSession { handoff, .. } => unheard.handoff.clone_from(handoff),
+                // The app's own word to go on says nothing the next message doesn't.
+                Item::User { text, origin, .. } if AppPrompt::of(text, *origin).is_some() => {}
+                Item::User { text, attachments, images, .. } => unheard.messages.push(UnheardMessage {
+                    text: text.clone(),
+                    files: attachments.clone(),
+                    images: images.clone(),
+                }),
+                _ => {}
+            }
+        }
+        unheard
+    }
+
+    /// Without what `message`, sent now, says itself: the handoff, or the last message tried again.
+    fn without(mut self, message: &Queued) -> Self {
+        self.handoff = self.handoff.filter(|handoff| *handoff != message.text);
+        self.messages.pop_if(|last| last.text == message.text && last.images == message.images);
+        self
+    }
+
+    fn images(&self) -> impl Iterator<Item = &PathBuf> {
+        self.messages.iter().flat_map(|message| &message.images)
+    }
+
+    /// `text`, with what's unheard ahead of it.
+    fn before(&self, text: &str) -> String {
+        let mut parts: Vec<String> = self.handoff.iter().cloned().collect();
+        if !self.messages.is_empty() {
+            parts.push(UNHEARD_NOTE.to_owned());
+            for message in &self.messages {
+                parts.push(message.text.clone());
+                parts.extend(message.files.iter().map(|file| format!("[Attached file: {file}]")));
+            }
+            parts.push(UNHEARD_END.to_owned());
+        }
+        parts.push(text.to_owned());
+        parts.join("\n\n")
+    }
+}
+
+/// Goes ahead of the messages an agent didn't get, and after them.
+const UNHEARD_NOTE: &str = "Agent Hub: this was sent to you before and didn't reach you:";
+const UNHEARD_END: &str = "Agent Hub: that's all of it. What's sent now:";
 
 /// A submitted decision or a restarted session makes the old request unanswerable.
 fn worker_request_waits(request: &WorkerRequest) -> bool {
@@ -5117,6 +5331,158 @@ mod continue_tests {
         let prompts = prompts(&bench);
         assert_ne!(prompts[0].1, prompts[1].1);
         assert_eq!(bench.session_id().as_deref(), Some("hub-session"), "the conversation keeps its id");
+    }
+
+    /// What Agent Hub's own agent was given with its last prompt: the messages of its stored
+    /// conversation, and the prompt.
+    fn given(bench: &Bench) -> (Vec<String>, String) {
+        let log = std::fs::read_to_string(bench.folder.join("hub-prompts.jsonl")).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        let before = last["before"].as_array().unwrap().iter().map(|text| text.as_str().unwrap().to_owned()).collect();
+        (before, last["text"].as_str().unwrap().to_owned())
+    }
+
+    /// The thread as the app opens it again: from what's stored alone.
+    fn reopen(bench: &mut Bench) {
+        let meta = bench.meta();
+        bench.runner.update(&mut bench.cx, |runner, _| runner.save_conversation()).unwrap();
+        let (offset, items) =
+            crate::data::database().read(|read| thread_data::transcript_tail(read, &meta.id, TRANSCRIPT_PAGE)).unwrap();
+        let init = ThreadInit { id: meta.id.clone(), meta: Some(meta), items, offset, bot: None };
+        let old = bench.runner.clone();
+        bench.runner = bench.cx.update(|cx| {
+            let (app, cwd, folder) = old.read_with(cx, |old, _| {
+                let app = SharedContext {
+                    agents: old.agents.clone(),
+                    catalog: old.catalog.clone(),
+                    app_socket: None,
+                    store: old.store.clone(),
+                    policies: old.policies.clone(),
+                    reviews: old.reviews.clone(),
+                };
+                (app, old.cwd.clone(), old.folder.clone())
+            });
+            cx.new(|cx| ThreadRunner::new(app, cwd, init, folder, ToolPolicy::default(), cx))
+        });
+    }
+
+    fn rewind(bench: &mut Bench, index: usize) -> Option<Queued> {
+        bench.runner.update(&mut bench.cx, |runner, cx| runner.rewind(index, cx))
+    }
+
+    #[test]
+    fn the_apps_own_agent_goes_on_from_its_stored_conversation() {
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        bench.send("one");
+        bench.wait("the reply", |runner| answered(runner, "OK: one"));
+        assert_eq!(given(&bench), (vec![], "one".to_owned()));
+        bench.send("two");
+        bench.wait("the next reply", |runner| answered(runner, "OK: two"));
+        assert_eq!(given(&bench).0, ["one", "OK: one"]);
+        reopen(&mut bench);
+        bench.send("three");
+        bench.wait("the reply after the restart", |runner| answered(runner, "OK: three"));
+        assert_eq!(given(&bench).0, ["one", "OK: one", "two", "OK: two"]);
+
+        // Edited, the message and what followed go from both.
+        assert_eq!(rewind(&mut bench, 2).unwrap().text, "two");
+        bench.send("other");
+        bench.wait("the edited message's reply", |runner| answered(runner, "OK: other"));
+        assert_eq!(given(&bench), (vec!["one".to_owned(), "OK: one".to_owned()], "other".to_owned()));
+        assert_eq!(bench.lines(), ["User: one", "Agent: OK: one", "User: other", "Agent: OK: other"]);
+        // The first one too: nothing's left.
+        rewind(&mut bench, 0).unwrap();
+        let id = bench.read(|runner| runner.id.clone());
+        assert_eq!(crate::data::database().read(|read| thread_data::last_entry(read, &id)).unwrap(), None);
+        bench.send("anew");
+        bench.wait("the first reply", |runner| answered(runner, "OK: anew"));
+        assert_eq!(given(&bench).0, [""; 0]);
+    }
+
+    #[test]
+    fn a_message_the_apps_own_agent_never_took_in_goes_with_the_next() {
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        bench.send("one");
+        bench.wait("the reply", |runner| answered(runner, "OK: one"));
+        bench.send("lost words");
+        bench.wait("the end of its process", |runner| !runner.transcript.busy && !runner.has_session());
+        bench.runner.update(&mut bench.cx, ThreadRunner::carry_on);
+        bench.wait("the turn to go on", |runner| answered(runner, CARRY_ON_MESSAGE));
+        let (before, prompt) = given(&bench);
+        assert_eq!(before, ["one", "OK: one"]);
+        assert_eq!(prompt, format!("{UNHEARD_NOTE}\n\nlost words\n\n{UNHEARD_END}\n\n{CARRY_ON_MESSAGE}"));
+        // It has it now, and tried again, a message goes once.
+        bench.send("lost again");
+        bench.wait("the end of its process", |runner| !runner.transcript.busy && !runner.has_session());
+        bench.runner.update(&mut bench.cx, ThreadRunner::retry);
+        bench.wait("the end of the try", |runner| !runner.transcript.busy && !runner.has_session());
+        assert_eq!(given(&bench).1, "lost again");
+        assert_eq!(given(&bench).0.len(), 4);
+    }
+
+    #[test]
+    fn a_stored_conversation_that_cant_be_read_starts_over_from_the_chat() {
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        bench.send("one");
+        bench.wait("the reply", |runner| answered(runner, "OK: one"));
+        // One goes missing: the next names a parent that isn't there.
+        bench.runner.update(&mut bench.cx, |runner, _| {
+            runner.unsaved_entries.push(StoredEntry {
+                item: 1,
+                entry: ar_agents::ContextEntry {
+                    id: "late".into(),
+                    parent: Some("gone".into()),
+                    format: 3,
+                    prompt: false,
+                    json: "{}".into(),
+                },
+            });
+        });
+        bench.send("two");
+        bench.wait("the reply", |runner| answered(runner, "two"));
+        let (before, prompt) = given(&bench);
+        assert_eq!(before, [""; 0]);
+        assert!(
+            prompt.starts_with("Agent Hub: you're continuing work that Hub started") && prompt.contains("User: one")
+        );
+        assert!(prompt.ends_with("\n\ntwo"), "{prompt}");
+        let mark = "Continued with a fresh Hub session · its stored conversation couldn't be read";
+        assert_eq!(bench.lines()[2..4], [mark, "User: two"]);
+        // From there it's as any other.
+        bench.send("three");
+        bench.wait("the next reply", |runner| answered(runner, "OK: three"));
+        assert_eq!(given(&bench).0.len(), 2);
+        assert_eq!(bench.lines().iter().filter(|line| *line == mark).count(), 1);
+    }
+
+    #[test]
+    fn another_model_of_the_apps_own_agent_takes_the_conversation_up_as_it_is() {
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        bench.send("one");
+        bench.wait("the reply", |runner| answered(runner, "OK: one"));
+        let session = bench.session_id();
+        let small = ContinueWith { model: Some("fake/small".into()), ..to(AgentKind::Hub) };
+        assert_eq!(bench.continue_with(&small, None).unwrap().label(), "Continued with Hub Small");
+        // Nothing was cut short: it waits for the next message.
+        assert!(!bench.read(ThreadRunner::is_busy));
+        bench.send("two");
+        bench.wait("the reply", |runner| answered(runner, "OK: two"));
+        assert_eq!(given(&bench), (vec!["one".to_owned(), "OK: one".to_owned()], "two".to_owned()));
+        assert_eq!((bench.session_id(), bench.meta().model.as_deref()), (session, Some("fake/small")));
+        // A turn that failed goes on.
+        bench.send("fail");
+        bench.wait("the failure", |runner| !runner.transcript.busy);
+        let echo = ContinueWith { model: Some("fake/echo".into()), ..to(AgentKind::Hub) };
+        bench.continue_with(&echo, None).unwrap();
+        bench.wait("it to go on", |runner| answered(runner, CARRY_ON_MESSAGE));
+        assert_eq!(given(&bench).0, ["one", "OK: one", "two", "OK: two", "fail"]);
+
+        // Another agent in between: it comes back to a summary, not to what it had.
+        bench.continue_with(&to(AgentKind::Claude), None).unwrap();
+        bench.wait("Claude's reply", |runner| answered(runner, "Carrying on after Hub"));
+        bench.continue_with(&to(AgentKind::Hub), None).unwrap();
+        bench.wait("Hub's reply", |runner| answered(runner, "OK: Agent Hub: you're continuing"));
+        assert_eq!(given(&bench).0, [""; 0]);
     }
 
     #[test]

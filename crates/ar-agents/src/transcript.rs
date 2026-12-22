@@ -591,6 +591,7 @@ impl Transcript {
             | Event::LimitResetApplied(_)
             | Event::PermissionMode(_)
             | Event::Steered { .. }
+            | Event::ContextEntry(_)
             | Event::BackgroundWork { .. } => None,
             Event::ThinkingStarted => {
                 self.thinking_since = Some(std::time::Instant::now());

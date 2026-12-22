@@ -1,0 +1,72 @@
+# The conversation of Agent Hub's own agent is stored in Agent Hub alone. Killed while the agent writes, while its tool
+# runs (hub-resume-compaction.txt has it summarizing), the app goes on from what's stored: what the model is sent then (the fake one writes it
+# down) starts with what it was sent before. Edit and resend cuts both what the chat shows and what the model is sent.
+# env: AGENT_HUB_PI_FAKE_MODEL=1
+# env: AGENT_HUB_PI_FAKE_LOG=$REPO/.git/requests.jsonl
+# env: AR_TEST_SETTINGS=agents
+text Search settings
+scroll 835 600 40
+settled
+click 1109 391
+within 20 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+click 25 66
+settled
+click 1085 484
+settled
+click 966 202
+text Message Hub
+key Escape
+click 835 444
+type hello there
+key Return
+item OK: hello there
+entity thread "title=hello there" agent=hub state=idle
+# Killed while it writes: the request is out, and part of the reply is in the chat.
+click 835 795
+type recite
+key Return
+item a word or two a word
+crash
+item Agent Hub restarted while you were working.
+within 20 item OK: Agent Hub restarted while you were working.
+entity thread "title=hello there" state=idle
+sh python3 "scripts/check-hub-requests.py" "$REPO/.git/requests.jsonl" recite
+# Killed while its tool runs.
+click 25 66
+settled
+click 835 795
+type be slow
+key Return
+item One moment.
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'context_entry' AND body LIKE '%sleep 3%' => 1
+crash
+within 20 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"OK: Agent Hub restarted%' => 2
+sh python3 "scripts/check-hub-requests.py" "$REPO/.git/requests.jsonl" "be slow" "No result provided"
+entity thread "title=hello there" state=idle
+shot resumed
+# Edit, on a new last message, cuts the chat and what the agent was given at the same place.
+click 25 66
+settled
+click 835 795
+type zebra
+key Return
+item OK: zebra
+entity thread "title=hello there" state=idle
+sql SELECT count(*) FROM sequences WHERE kind = 'context_entry' AND body LIKE '%zebra%' => 2
+settled
+# Its edit button shows while the pointer is over the message.
+move 1166 601
+settled
+click 1089 592
+item be slow
+sql SELECT count(*) FROM sequences WHERE body LIKE '%zebra%' => 0
+key ctrl+a
+type giraffe
+key Return
+item OK: giraffe
+entity thread "title=hello there" state=idle
+sql SELECT count(*) FROM sequences WHERE kind = 'context_entry' AND body LIKE '%giraffe%' => 2
+sh tail -n 1 "$REPO/.git/requests.jsonl" | grep giraffe | grep "be slow" | (! grep zebra)
+# No session file was written, neither in the home folder, the app's data nor the repo.
+sh ! find "$REPO/.." -name .pi -o -name "*.jsonl" ! -name requests.jsonl | grep .
+shot resent

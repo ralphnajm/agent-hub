@@ -82,6 +82,23 @@ fn a_message_sent_into_the_turn_is_taken_in_or_given_back() {
 }
 
 #[test]
+fn every_entry_is_passed_on_in_the_format_stored_ones_are_in() {
+    for name in ["reply", "think", "bash", "read", "steer", "recall", "fail", "stop"] {
+        let events = events(name);
+        let entries: Vec<_> = events
+            .iter()
+            .filter_map(|event| if let Event::ContextEntry(entry) = event { Some(entry) } else { None })
+            .collect();
+        // A new format needs a data migration of the entries stored in the old: see `ENTRY_FORMAT`.
+        assert!(entries.iter().all(|entry| entry.format == ar_pi::ENTRY_FORMAT), "{name}");
+        assert_eq!(entries[0].parent, None, "{name}");
+        assert!(entries.windows(2).all(|pair| pair[1].parent.as_ref() == Some(&pair[0].id)), "{name}");
+        let prompts = entries.iter().filter(|entry| entry.prompt).count();
+        assert_eq!(prompts, if name == "steer" { 2 } else { 1 }, "{name}");
+    }
+}
+
+#[test]
 fn the_fixtures_are_the_bundled_pis() {
     let package = concat!(env!("CARGO_MANIFEST_DIR"), "/../../helper/package.json");
     let package: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(package).unwrap()).unwrap();

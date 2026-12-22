@@ -2,7 +2,8 @@
 //! (`helper/`, on the pi SDK) and runs one turn. The app starts it with the
 //! conversation, sends it the prompt, and may send more into the turn;
 //! `settled` is its last message, and ends the turn and the session alike.
-//! It keeps nothing on disk and never reads the user's own pi files.
+//! Its conversation is the app's to keep: each entry it adds is passed on, and
+//! all of them come back with the next turn. It writes no session file and never reads the user's own pi files.
 //!
 //! It always has full access: it asks about nothing.
 
@@ -17,8 +18,9 @@ pub mod wire;
 
 use ar_agents::delivery::Steering;
 use ar_agents::{
-    Adapter, AgentKind, Attachment, Compaction, ContextUsage, Decoded, DetectedAgent, Event, FileEdit, ModelOption,
-    PermissionMode, PermissionRequest, Protocol, Readiness, Session, StartOptions, ToolCall, ToolKind, WorkUsage,
+    Adapter, AgentKind, Attachment, Compaction, ContextEntry, ContextUsage, Decoded, DetectedAgent, Event, FileEdit,
+    ModelOption, PermissionMode, PermissionRequest, Protocol, Readiness, Session, StartOptions, ToolCall, ToolKind,
+    WorkUsage,
 };
 use wire::FromHelper;
 
@@ -27,6 +29,12 @@ use wire::FromHelper;
 /// refuses to run with them); the rest change how its runtime starts.
 const WITHOUT_ENV: &[&str] =
     &["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "BUN_BE_BUN", "BUN_OPTIONS", "BUN_INSPECT", "NODE_OPTIONS"];
+
+/// The version of pi's session format its entries are in
+/// (`CURRENT_SESSION_VERSION`). When a pi update changes it, the entries
+/// stored in the one before need a data migration (`src/migrations/`), tested
+/// with the recorded ones, or their threads start over from the chat.
+pub const ENTRY_FORMAT: u32 = 3;
 
 /// Who the agent is, ahead of what the app tells every session.
 fn system_prompt(context: Option<&str>) -> String {
@@ -67,6 +75,10 @@ impl Adapter for PiAdapter {
     /// It's only ever used from the app, which knows its repos.
     fn used_folders(&self, _home: &Path) -> Vec<(PathBuf, u64)> {
         Vec::new()
+    }
+
+    fn context_format(&self) -> Option<u32> {
+        Some(ENTRY_FORMAT)
     }
 
     fn edits(&self, name: &str, input: &str) -> Vec<FileEdit> {
@@ -145,6 +157,44 @@ fn content(text: &str, attachments: &[Attachment]) -> (String, Vec<Value>) {
     (text, images)
 }
 
+/// The `open` message with the conversation's entries, each as it was stored.
+fn with_entries(open: &Value, entries: &[String]) -> String {
+    let mut line = open.to_string();
+    line.pop();
+    line.push_str(",\"entries\":[");
+    line.push_str(&entries.join(","));
+    line.push_str("]}");
+    line
+}
+
+/// The entry in `line`, if that's what it holds, to store; it's also where
+/// the conversation can later be taken back to.
+fn entry(line: &str) -> Option<Vec<Event>> {
+    let kind = serde_json::from_str::<wire::Kind>(line).ok()?;
+    if kind.kind != "entry" {
+        return None;
+    }
+    let read = || -> serde_json::Result<ContextEntry> {
+        let wire::Entry { format, entry } = serde_json::from_str(line)?;
+        let head: wire::EntryHead = serde_json::from_str(entry.get())?;
+        Ok(ContextEntry {
+            id: head.id,
+            parent: head.parent_id,
+            format,
+            prompt: head.message.is_some_and(|message| message.role == "user"),
+            json: entry.get().to_owned(),
+        })
+    };
+    Some(match read() {
+        Ok(entry) => vec![Event::Checkpoint { id: entry.id.clone() }, Event::ContextEntry(entry)],
+        Err(err) => {
+            // The next turn finds it missing, and starts over from the chat.
+            tracing::error!(%err, "Couldn't read an entry of the conversation");
+            Vec::new()
+        }
+    })
+}
+
 impl Protocol for Pi {
     fn args(&self, _options: &StartOptions) -> Vec<OsString> {
         Vec::new()
@@ -164,9 +214,8 @@ impl Protocol for Pi {
             "cwd": self.folder.display().to_string(),
             "agentDir": self.options.data_dir.clone().unwrap_or_else(std::env::temp_dir).display().to_string(),
             "systemPrompt": system_prompt(self.options.system_prompt.as_deref()),
-            // The app's tools and the conversation so far aren't given to it yet.
+            // The app's tools aren't given to it yet.
             "tools": [],
-            "entries": [],
         });
         let named =
             [("sessionId", &self.options.resume), ("model", &self.options.model), ("effort", &self.options.effort)];
@@ -175,7 +224,7 @@ impl Protocol for Pi {
                 open[key] = json!(value);
             }
         }
-        vec![open.to_string()]
+        vec![with_entries(&open, &self.options.context)]
     }
 
     fn user_message(&mut self, text: &str, attachments: &[Attachment]) -> Vec<String> {
@@ -229,6 +278,10 @@ impl Protocol for Pi {
 
     fn decode(&mut self, line: &str) -> Decoded {
         let mut decoded = Decoded::default();
+        if let Some(events) = entry(line) {
+            decoded.events = events;
+            return decoded;
+        }
         let message = match serde_json::from_str::<FromHelper>(line) {
             Ok(message) => message,
             Err(err) => {
@@ -279,8 +332,7 @@ impl Protocol for Pi {
             FromHelper::TokenNeeded { provider } => {
                 tracing::warn!(provider, "The helper asked for a sign-in the app doesn't have");
             }
-            // Entries aren't kept yet, so each turn starts from its prompt alone.
-            FromHelper::Entry | FromHelper::ToolCancel { .. } | FromHelper::Unknown => {}
+            FromHelper::ToolCancel { .. } | FromHelper::Unknown => {}
         }
         decoded
     }
@@ -373,6 +425,27 @@ mod tests {
             (&reply["type"], &reply["id"], &reply["isError"]),
             (&json!("tool_result"), &json!("t1"), &json!(true))
         );
+    }
+
+    #[test]
+    fn its_entries_are_passed_on_and_given_back_to_the_letter() {
+        // Keys in the order the model gave them, a number as it was written, and half an emoji.
+        let body = r#"{"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"toolCall","arguments":{"path":"x","content":1.0,"a":"\ud83d"}}]}}"#;
+        let mut pi = Pi::default();
+        let decoded = pi.decode(&format!(r#"{{"type":"entry","format":3,"entry":{body}}}"#));
+        let entry =
+            ContextEntry { id: "b".into(), parent: Some("a".into()), format: 3, prompt: false, json: body.into() };
+        assert_eq!(decoded.events, [Event::Checkpoint { id: "b".into() }, Event::ContextEntry(entry)]);
+        let options = StartOptions { context: vec![r#"{"id":"a"}"#.into(), body.into()], ..StartOptions::default() };
+        let open = Pi::new(options, "/w".into()).handshake().remove(0);
+        assert!(open.ends_with(&format!(r#","entries":[{{"id":"a"}},{body}]}}"#)), "{open}");
+        // A message it was sent, and one the app can't tell from a gap.
+        let prompt = r#"{"type":"entry","format":3,"entry":{"id":"a","parentId":null,"message":{"role":"user"}}}"#;
+        assert!(
+            matches!(&pi.decode(prompt).events[1], Event::ContextEntry(entry) if entry.prompt && entry.parent.is_none())
+        );
+        assert_eq!(pi.decode(r#"{"type":"entry","format":3,"entry":{}}"#), Decoded::default());
+        assert_eq!(sent(&Pi::default().handshake())["entries"], json!([]));
     }
 
     #[test]

@@ -1556,6 +1556,7 @@ mod tests {
             extra_dirs: vec![PathBuf::from("/scratch/t1")],
             worktree: None,
             resume_at: Some("m1".into()),
+            context: Vec::new(),
             permission_mode: Some(PermissionMode::FullAccess),
             ticket: false,
         };

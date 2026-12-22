@@ -991,9 +991,10 @@ impl WorkspaceView {
         }
     }
 
-    /// The project of a ticket, which opens it; not shown inside that project.
+    /// The project of a ticket, which opens it; not shown inside that project, or under its heading.
     fn project_chip(&self, task: &Task, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.board.view().scope != TicketScope::All {
+        let view = self.board.view();
+        if view.scope != TicketScope::All || view.grouping() == Grouping::Project {
             return None;
         }
         let project = self.tasks.project(task.project?)?;
@@ -1558,7 +1559,8 @@ impl WorkspaceView {
                 h_flex()
                     .items_start()
                     .gap_2()
-                    .children(self.status_beside(task, cx))
+                    // Level with the title's first line.
+                    .children(self.status_beside(task, cx).map(|mark| div().mt_1().flex_none().child(mark)))
                     .child(div().flex_1().min_w_0().child(SharedString::from(task.title.clone())))
                     .when(running, |this| {
                         this.child(
@@ -1626,7 +1628,9 @@ impl WorkspaceView {
     }
 
     fn render_list(&self, tasks: &[Task], width: Pixels, cx: &mut Context<Self>) -> AnyElement {
-        let projects = self.board.view().scope == TicketScope::All && !self.tasks.projects().is_empty();
+        let view = self.board.view();
+        let projects =
+            view.scope == TicketScope::All && view.grouping() != Grouping::Project && !self.tasks.projects().is_empty();
         let columns = ListColumns::for_width(width, projects);
         let theme = cx.theme().clone();
         let groups: Vec<AnyElement> = self

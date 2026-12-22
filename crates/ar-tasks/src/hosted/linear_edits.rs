@@ -912,7 +912,7 @@ fn edit_comment(tx: &mut Tx<'_>, id: TaskId, n: u64, body: &str) -> Result<(), R
         .filter(|entry| can_edit_comment(&task, &entry.entry))
         .ok_or_else(|| Refused::NotAllowed("Only comments posted by this account can be edited".into()))?;
     let Change::Comment { text, remote: Some(comment), .. } = &mut entry.entry.change else { return Ok(()) };
-    let value = body.trim().to_owned();
+    let value = super::files::linear_text(&tx.read(), task.remote.as_ref(), body.trim()).map_err(invalid)?;
     if value.is_empty() {
         return Err(Refused::Invalid("A comment needs text".into()));
     }

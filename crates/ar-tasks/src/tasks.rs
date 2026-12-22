@@ -538,6 +538,8 @@ pub struct Tasks {
     projects: BTreeSet<ProjectId>,
     /// The milestones not removed, with the project each is in.
     milestones: BTreeMap<MilestoneId, ProjectId>,
+    /// The files hosts have of the texts here.
+    hosted_files: crate::hosted::files::HostedFiles,
 }
 
 impl Default for Tasks {
@@ -560,7 +562,19 @@ impl Tasks {
             plans: BTreeMap::new(),
             projects: BTreeSet::new(),
             milestones: BTreeMap::new(),
+            hosted_files: crate::hosted::files::HostedFiles::default(),
         }
+    }
+
+    /// These tasks with the files hosts have of their texts.
+    #[must_use]
+    pub fn with_hosted_files(mut self, files: crate::hosted::files::HostedFiles) -> Self {
+        self.hosted_files = files;
+        self
+    }
+
+    pub fn hosted_files(&self) -> &crate::hosted::files::HostedFiles {
+        &self.hosted_files
     }
 
     /// These tasks with their `plans`.

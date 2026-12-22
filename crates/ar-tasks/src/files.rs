@@ -62,6 +62,11 @@ impl FileStore {
         self.root.join(DRAFTS).join(draft)
     }
 
+    /// The folder the texts of project `id` (its description and updates) link their files from.
+    pub fn project_dir(&self, id: crate::ProjectId) -> PathBuf {
+        self.root.join("projects").join(id.key())
+    }
+
     /// Where `file` of task `id` is kept.
     pub fn path(&self, id: TaskId, file: &TaskFile) -> PathBuf {
         resolve(&self.task_dir(id), &file.link())
@@ -565,7 +570,7 @@ impl FileStore {
 
 /// The link from the folder `home` to `path`, when it's one of its
 /// files, as agents read their tasks' texts ([`absolute`]).
-fn own_link(home: &Path, path: &Path) -> Option<String> {
+pub(crate) fn own_link(home: &Path, path: &Path) -> Option<String> {
     let rest = path.strip_prefix(home).ok()?;
     let rest: Vec<_> = rest.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
     let link = rest.join("/");
@@ -598,10 +603,35 @@ pub fn absolute(text: &str, dir: &Path) -> String {
     text
 }
 
+/// [`links`] outside code.
+pub(crate) fn shown_links(text: &str) -> Vec<Embed> {
+    let code = code_ranges(text);
+    links(text).into_iter().filter(|link| !in_code(&code, link.range.start)).collect()
+}
+
+/// The `files/<id>/<name>` a link leads to a kept file by: the link itself, or the end of an
+/// absolute path to one.
+pub(crate) fn kept_tail(link: &str) -> Option<&str> {
+    if split_link(link).is_some() {
+        return Some(link);
+    }
+    if !Path::new(link).is_absolute() {
+        return None;
+    }
+    let at = link.rfind(FILES)?;
+    let tail = &link[at..];
+    split_link(tail).map(|_| tail)
+}
+
 /// `text` without its embeds of the file `file`, and the lines they leave empty.
 pub fn without(text: &str, file: &str) -> String {
+    without_where(text, |embed| embed.file() == file)
+}
+
+/// `text` without the images and links `gone` says, and the lines they leave empty.
+pub(crate) fn without_where(text: &str, gone: impl Fn(&Embed) -> bool) -> String {
     let mut text = text.to_owned();
-    for embed in embeds(&text).into_iter().rev().filter(|embed| embed.file() == file) {
+    for embed in shown_links(&text).into_iter().rev().filter(|embed| gone(embed)) {
         let start = text[..embed.range.start].rfind('\n').map_or(0, |at| at + 1);
         let end = text[embed.range.end..].find('\n').map_or(text.len(), |at| embed.range.end + at);
         let blank = text[start..embed.range.start].trim().is_empty() && text[embed.range.end..end].trim().is_empty();

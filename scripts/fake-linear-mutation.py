@@ -24,7 +24,19 @@ def fixture(name, status=200):
 with (state / "linear-mutations.jsonl").open("a") as log:
     print(json.dumps({"operation": operation, "variables": variables}), file=log)
 
-if mode == "reject":
+if operation == "FileUpload":
+    # `reject-upload` refuses it; the other switches are for what's sent afterwards.
+    if mode == "reject-upload":
+        fixture("mutation_rejected.json", 403)
+    else:
+        number = 1 + len(list(state.glob("linear-file-*")))
+        (state / f"linear-file-{number}").write_text(variables["filename"])
+        reply({"data": {"fileUpload": {"success": True, "uploadFile": {
+            "uploadUrl": f"https://uploads.linear.test/put/{number}",
+            "assetUrl": f"https://uploads.linear.app/fixture/{number}/{variables['filename']}",
+            "headers": [{"key": "x-goog-content-length-range", "value": f"{variables['size']},{variables['size']}"}],
+        }}}})
+elif mode == "reject":
     fixture("mutation_rejected.json", 403)
 elif mode == "limited":
     print((fixtures / "ratelimited.json").read_text().rstrip())
@@ -33,8 +45,9 @@ elif operation == "IssueUpdate":
     if variables["input"].get("title") == "Sent from Agent Hub":
         (state / "linear-title-sent").touch()
     # What the issue is said to be afterwards: its estimate, project and milestone are echoed by
-    # the next read of it (fake-linear-overlay.py), as Linear would.
-    sent = {k: v for k, v in variables["input"].items() if k in ("estimate", "projectMilestoneId", "projectId")}
+    # the next read of it (fake-linear-overlay.py), as Linear would, and its description.
+    # (Real Linear keeps what was sent; the recorded answer would put the old text back.)
+    sent = {k: v for k, v in variables["input"].items() if k in ("description", "estimate", "projectMilestoneId", "projectId")}
     if sent:
         overlay = state / "linear-issue-overlay.json"
         kept = json.loads(overlay.read_text()) if overlay.exists() else {}

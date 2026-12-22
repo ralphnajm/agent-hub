@@ -285,7 +285,13 @@ fn run(tx: &mut Tx<'_>, op: &Op) -> Result<ProjectId, Refused> {
     };
     let before = require(&tx.read(), id)?;
     match op {
-        Op::Update { edit, .. } => update(tx, id, edit)?,
+        Op::Update { edit, .. } => {
+            let mut edit = edit.clone();
+            if let Some(text) = &mut edit.description {
+                *text = crate::hosted::files::linear_text(&tx.read(), before.remote.as_ref(), text).map_err(invalid)?;
+            }
+            update(tx, id, &edit)?
+        }
         Op::Archive(_) => set_archived(tx, id, true)?,
         Op::Restore(_) => set_archived(tx, id, false)?,
         Op::MoveToLinear { team, .. } => return linear::move_to_linear(tx, id, team).map(|()| id),

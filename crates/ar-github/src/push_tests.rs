@@ -10,11 +10,12 @@ use ar_data::sync::Engine;
 use ar_data::{Actor, Hub};
 use ar_tasks::connection::{ConnectionAction, HostedRepo, PullRequests};
 use ar_tasks::hosted::PulledPerson;
+use ar_tasks::hosted::files::HostedFiles;
 use ar_tasks::hosted::github_edits::{GithubEditAction, with_marker};
 use ar_tasks::hosted::reviews::{PulledReview, PulledReviewComment, PulledReviews, PulledRound, PulledThread};
 use ar_tasks::model::{ReviewAnswer, ReviewChange, Verdict};
 use ar_tasks::review::ReviewChecks;
-use ar_tasks::{Account, CodeReview, Host, HostedAction, Op, RemoteId, ReviewId, Role, TaskAction};
+use ar_tasks::{Account, CodeReview, FileStore, Host, HostedAction, Op, RemoteId, ReviewId, Role, TaskAction};
 
 use super::*;
 
@@ -154,7 +155,12 @@ impl World {
                 host: Host::Github,
                 viewer: Account { id: "583231".into(), login: Some("ada".into()), url: None },
                 teams: Vec::new(),
-                repos: vec![HostedRepo { name: "fixture/demo".into(), path: repo.clone(), reachable: true }],
+                repos: vec![HostedRepo {
+                    name: "fixture/demo".into(),
+                    path: repo.clone(),
+                    reachable: true,
+                    push: None,
+                }],
                 from_cli: false,
             },
         )
@@ -177,7 +183,7 @@ impl World {
 
     /// Starts sending; `nonce` is put where the marked fixtures have theirs.
     fn start(&mut self, answers: &[(&str, &[&str], u16)], nonce: Option<&str>) {
-        let mut with_user = vec![("/user", &["user.json"][..], 200)];
+        let mut with_user = vec![("/user\"", &["user.json"][..], 200)];
         with_user.extend_from_slice(answers);
         let http = fake_curl(self.dir.path(), &with_user, nonce);
         let repos = self.repos.clone();
@@ -187,7 +193,7 @@ impl World {
             cli: Arc::new(|| None),
             repos: Arc::new(move || repos.clone()),
         };
-        let connector = GithubConnector::new(sources).with_http(http);
+        let connector = GithubConnector::new(sources).with_http(http).with_files(self.files());
         // Nothing else to wait out between requests.
         let connector = GithubConnector { pacer: Pacer::new(Duration::ZERO), ..connector };
         self.engine = Some(Engine::start(&self.hub, vec![Box::new(connector)]).unwrap());
@@ -248,7 +254,7 @@ fn comment_op(id: ReviewId, thread: Option<u64>, text: &str) -> Op {
 
 /// What was asked of GitHub, in order, without the check of who the token is.
 fn mutations(ops: &[String]) -> Vec<&str> {
-    ops.iter().map(String::as_str).filter(|op| *op != "/user").collect()
+    ops.iter().map(String::as_str).filter(|op| *op != "/user\"").collect()
 }
 
 #[test]
@@ -647,4 +653,167 @@ fn a_stored_pull_request_waiting_on_its_author_is_read_again_and_a_re_request_co
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(world.review().awaits_operator(), "{:?}", world.ops());
+}
+
+// ---- the files a text embeds ----
+
+const HOSTED: &str = "https://github.com/user-attachments/assets/11111111-2222-3333-4444-555555555555";
+const SHOT: &str = "![shot](files/ab12/shot.png)";
+
+/// What `fake_curl` answers to requests holding a word: the fixtures, and the status.
+type Answer = (&'static str, &'static [&'static str], u16);
+
+const REPO: Answer = ("/repos/fixture/demo\"", &["push_upload_repo.json"], 200);
+const UPLOAD: Answer = ("uploads.github.com", &["push_upload.json"], 201);
+const FIND: Answer = ("FindComment", &["push_find_comment_empty.json"], 200);
+const ADD: Answer = ("AddComment", &["push_add_comment.json"], 200);
+
+impl World {
+    fn files(&self) -> FileStore {
+        FileStore::new(self.dir.path().join("tasks"))
+    }
+
+    /// Keeps a file with the pull request's texts, as adding it to a box does.
+    fn keep(&self, name: &str, bytes: &[u8]) {
+        let dir = self.files().review_home(&self.review()).join("files/ab12");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+
+    fn comments(&self) -> Vec<String> {
+        let review = self.review();
+        let texts = review.request.timeline.iter().filter_map(|event| match &event.what {
+            ReviewChange::Comment { text, .. } => Some(text.clone()),
+            _ => None,
+        });
+        texts.collect()
+    }
+
+    fn uploads(&self) -> usize {
+        self.ops().iter().filter(|op| *op == "uploads.github.com").count()
+    }
+
+    fn retry(&self, id: &str) {
+        self.hub.apply(&Actor::Operator, &GithubEditAction::Retry { id: id.into() }).unwrap();
+    }
+}
+
+/// A world with `shot.png` kept and `text` written as a comment before anything is sent.
+fn commented(text: &str, answers: &[(&str, &[&str], u16)]) -> World {
+    let mut world = World::new();
+    world.keep("shot.png", b"png");
+    world.say(Role::Operator, comment_op(world.review, None, text));
+    world.start(answers, None);
+    world
+}
+
+#[test]
+fn an_embedded_image_is_uploaded_and_linked_by_its_address_here_and_there() {
+    let world = commented(&format!("See\n\n{SHOT}"), &[REPO, UPLOAD, FIND, ADD]);
+    assert_eq!(world.drained().len(), 0);
+    assert_eq!(world.uploads(), 1);
+    assert_eq!(world.comments(), [format!("See\n\n![shot]({HOSTED})")]);
+    let asked = world.asked();
+    assert!(asked.contains(HOSTED) && !asked.contains("](files/"), "no local path goes out: {asked}");
+    let hosted = world.hub.read(HostedFiles::read).unwrap();
+    let local = hosted.path(HOSTED, &world.files()).unwrap();
+    assert_eq!(std::fs::read(local).unwrap(), b"png");
+    // The token goes to GitHub's own addresses only.
+    for request in asked.split("url = \"").skip(1) {
+        assert!(
+            request.starts_with("https://api.github.com/") || request.starts_with("https://uploads.github.com/"),
+            "{request}"
+        );
+    }
+
+    // Reading it back is neither an edit of someone else's nor a second comment.
+    let history = world.review().request.timeline.len();
+    world.pull_with(|review| {
+        review.comments = vec![comment("IC_new", "583231", 6, &format!("See\n\n![shot]({HOSTED})"))];
+    });
+    assert_eq!(world.comments(), [format!("See\n\n![shot]({HOSTED})")]);
+    assert_eq!(world.review().request.timeline.len(), history);
+}
+
+#[test]
+fn a_file_already_uploaded_is_not_uploaded_again_when_the_send_is_retried() {
+    let forbidden = ("FindComment", &["push_forbidden.json", "push_find_comment_empty.json"][..], 200);
+    let world = commented(SHOT, &[REPO, UPLOAD, forbidden, ADD]);
+    let left = world.drained();
+    assert_eq!(left[0].error.as_deref(), Some("Needs write access to pull requests"));
+    world.retry(&left[0].effect.id);
+    assert_eq!(world.drained().len(), 0);
+    assert_eq!(world.uploads(), 1);
+}
+
+#[test]
+fn a_file_that_cant_be_uploaded_keeps_the_text_unsent_with_the_reason() {
+    let read_only = ("/repos/fixture/demo\"", &["push_upload_repo_read_only.json"][..], 200);
+    let refused = ("uploads.github.com", &["push_upload_refused.json"][..], 422);
+    let gone = ("uploads.github.com", &["not_found.json"][..], 404);
+    let cases: [(&str, &[u8], &[Answer], &str); 5] = [
+        (SHOT, b"png", &[read_only, UPLOAD, ADD], "Needs write access to fixture/demo to attach files"),
+        (SHOT, b"png", &[REPO, gone, ADD], "Needs write access to fixture/demo to attach files"),
+        (SHOT, b"png", &[REPO, refused, ADD], "GitHub refused shot.png: Validation Failed"),
+        (SHOT, b"", &[REPO, UPLOAD, ADD], "shot.png is empty"),
+        ("[notes](files/ab12/notes.txt)", b"", &[REPO, UPLOAD, ADD], "notes.txt is empty"),
+    ];
+    for (text, bytes, answers, why) in cases {
+        let mut world = World::new();
+        world.keep("shot.png", bytes);
+        world.keep("notes.txt", bytes);
+        world.say(Role::Operator, comment_op(world.review, None, text));
+        world.start(answers, None);
+        let left = world.drained();
+        assert_eq!((left[0].failed, left[0].error.as_deref()), (true, Some(why)));
+        assert!(!world.ops().contains(&"AddComment".to_owned()), "{why}");
+        assert_eq!(world.comments(), [text], "it stays here as written");
+    }
+
+    let typed = commented("[notes](files/ab12/notes.txt)", &[REPO, UPLOAD, ADD]);
+    typed.keep("notes.txt", b"text");
+    let world = typed;
+    world.drained();
+    assert_eq!(world.uploads(), 0);
+}
+
+#[test]
+fn a_path_only_written_in_a_text_is_neither_uploaded_nor_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("secret.png");
+    std::fs::write(&path, b"png").unwrap();
+    let world = commented(&format!("![s]({})", path.display()), &[REPO, UPLOAD, FIND, ADD]);
+    let left = world.drained();
+    assert!(left[0].failed);
+    assert!(left[0].error.as_deref().unwrap().ends_with("attach it to the text to send it"));
+    assert_eq!(mutations(&world.ops()), Vec::<&str>::new());
+}
+
+#[test]
+fn a_rate_limited_upload_waits() {
+    let limited = ("uploads.github.com", &["push_upload_refused.json"][..], 429);
+    let world = commented(SHOT, &[REPO, limited, FIND, ADD]);
+    std::thread::sleep(Duration::from_millis(500));
+    let left = world.unsent();
+    assert_eq!((left.len(), left[0].failed), (1, false));
+    assert!(!world.ops().contains(&"AddComment".to_owned()));
+}
+
+#[test]
+fn a_later_edit_holding_the_file_is_relinked_too_and_a_pull_keeps_it_while_it_waits() {
+    let mut world = World::new();
+    world.keep("shot.png", b"png");
+    let edit = |summary: String| Op::EditReview { id: world.review, title: None, summary: Some(summary) };
+    world.say(Role::Operator, edit(format!("First {SHOT}")));
+    world.say(Role::Operator, edit(format!("Second {SHOT}")));
+    let update = ("UpdatePull", &["push_update_pull.json", "push_edit_refused.json"][..], 200);
+    world.start(&[REPO, UPLOAD, update], None);
+    let left = world.drained();
+    assert_eq!((left.len(), left[0].failed), (1, true));
+    let second = format!("Second ![shot]({HOSTED})");
+    assert_eq!(left[0].effect.payload["text"], second.as_str());
+    // GitHub still has the first: the one waiting here stands over it.
+    world.pull_with(|review| review.body = format!("First ![shot]({HOSTED})"));
+    assert_eq!(world.review().request.summary, second);
+    assert_eq!(world.uploads(), 1);
 }

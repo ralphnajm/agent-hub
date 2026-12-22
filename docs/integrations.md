@@ -465,7 +465,7 @@ new `DocVersion` by the person who made it; saving here makes a version and queu
 | Cycles, due dates, SLAs, customer requests, initiatives | Not stored. The host chip opens the issue in Linear, where they are |
 | Triage | Arrives as Backlog; the state's own name shows on hover |
 | Reactions, comment threads' nesting, comment resolution | Dropped; replies arrive as plain comments |
-| Attachments and embedded images | Links in the text keep working (they point at Linear); nothing is copied in |
+| Attachments and embedded images | Those already on Linear stay links to it; nothing is fetched. Files added here are uploaded to Linear as their text is sent, and drawn from the copy here |
 | Issue templates, recurring issues, views, favourites | Not stored |
 | Roadmap | Not stored |
 | "Related" and "duplicate" relations | Not stored |

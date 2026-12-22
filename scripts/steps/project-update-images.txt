@@ -1,0 +1,35 @@
+# A project update takes pasted files like a ticket's texts: they wait in the box's draft, move
+# to the project's folder as it's posted, and show inline, after a restart too. Cancel drops them.
+# setup: mkdir -p "$REPO/../inbox" && magick -size 360x140 gradient:'#2f5fd0-#8a4fe0' "$REPO/../inbox/one.png"
+window
+click Tickets
+click All projects
+click New project
+type Roadmap
+key Return
+within 9 entity project name=Roadmap
+click Project updates
+click Post update
+type Thrown away:
+key Return
+copy image/png $REPO/../inbox/one.png
+key ctrl+v
+file data/agent-hub/tasks/drafts/p1-update/files/*/Screenshot* PNG
+click Cancel
+nofile data/agent-hub/tasks/drafts/p1-update/files/*/Screenshot*
+click Post update
+type Shot:
+key Return
+copy image/png $REPO/../inbox/one.png
+key ctrl+v
+file data/agent-hub/tasks/drafts/p1-update/files/*/Screenshot* PNG
+shot composer
+click Post
+within 9 sql SELECT count(*) FROM entities WHERE kind = 'project_update' AND json_extract(body, '$.body') LIKE 'Shot:%](<files/%' => 1
+file data/agent-hub/tasks/projects/*/files/*/Screenshot* PNG
+nofile data/agent-hub/tasks/drafts/p1-update/files/*/Screenshot*
+settled
+shot posted
+restart
+settled
+shot restarted

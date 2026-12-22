@@ -1,10 +1,14 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
+use ar_data::sync::Engine;
 use ar_data::{Actor, Hub};
 use ar_tasks::connection::ConnectionAction;
+use ar_tasks::data::HistoryEntry;
+use ar_tasks::hosted::files::HostedFiles;
+use ar_tasks::hosted::linear_edits::LinearEditAction;
 use ar_tasks::hosted::{open_milestone_ids, open_project_ids, open_remote_ids, project_by_remote};
-use ar_tasks::{Assignee, Status};
+use ar_tasks::{Assignee, Edit, FileStore, Op, Role, Status, TaskAction};
 
 use super::*;
 
@@ -899,4 +903,113 @@ fn a_cursor_from_before_milestones_reads_every_milestone_once_and_imports_the_is
     let before = asked(dir.path()).len();
     pull(&hub, &http, cursor, NOW + 100, Vec::new()).unwrap();
     assert!(!asked(dir.path())[before..].iter().any(|op| op == "ProjectMilestones" || op == "Projects"));
+}
+
+// ---- the files a text embeds ----
+
+const SHOT: &str = "![shot](files/ab12/shot.png)";
+const HOSTED: &str = "https://uploads.linear.app/fixture/1/shot.png";
+
+/// Linear imported, `shot.png` kept with WW-1, and the fake Linear answering sends as `mode`.
+struct Sending {
+    dir: tempfile::TempDir,
+    hub: Arc<Hub>,
+    ticket: TaskId,
+}
+
+impl Sending {
+    fn new(bytes: &[u8]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Arc::new(connected());
+        imported(dir.path(), &hub, &linear(dir.path(), ""));
+        let ticket = task(&hub, "iss-1").unwrap().id;
+        let sending = Self { dir, hub, ticket };
+        let folder = sending.files().task_dir(ticket).join("files/ab12");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("shot.png"), bytes).unwrap();
+        sending
+    }
+
+    fn files(&self) -> FileStore {
+        FileStore::new(self.dir.path().join("tasks"))
+    }
+
+    fn mode(&self, mode: &str) {
+        std::fs::write(self.dir.path().join("state/linear-send-mode"), mode).unwrap();
+    }
+
+    fn say(&self, op: Op) {
+        let actor = ar_tasks::data::actor(&Role::Operator);
+        self.hub.apply(&actor, &TaskAction::new(Role::Operator, op)).unwrap();
+    }
+
+    fn start(&self) -> Engine {
+        let connector = LinearConnector::new(Arc::new(|| Some(KEY.into())))
+            .with_http(linear(self.dir.path(), ""))
+            .with_files(self.files());
+        Engine::start(&self.hub, vec![Box::new(connector)]).unwrap()
+    }
+
+    /// Waits until nothing in the outbox is left to try.
+    fn drained(&self) -> Vec<ar_data::sync::Unsent> {
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            let left = self.hub.read(|read| read.unsent("linear")).unwrap();
+            if left.iter().all(|row| row.failed) || Instant::now() > until {
+                return left;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn mutations(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("state/linear-mutations.jsonl")).unwrap_or_default()
+    }
+
+    fn count(&self, operation: &str) -> usize {
+        asked(self.dir.path()).iter().filter(|op| *op == operation).count()
+    }
+
+    fn puts(&self) -> usize {
+        std::fs::read_to_string(self.dir.path().join("state/linear-puts")).unwrap_or_default().lines().count()
+    }
+}
+
+#[test]
+fn an_image_is_uploaded_once_and_linked_by_linears_address_though_the_send_is_retried() {
+    let sending = Sending::new(b"png");
+    sending.say(Op::Comment { id: sending.ticket, text: SHOT.into() });
+    sending.mode("reject");
+    let engine = sending.start();
+    let left = sending.drained();
+    assert_eq!((left.len(), left[0].failed), (1, true));
+    sending.mode("");
+    sending.hub.apply(&Actor::Operator, &LinearEditAction::Retry { id: left[0].effect.id.clone() }).unwrap();
+    assert_eq!(sending.drained().len(), 0);
+    engine.shutdown();
+    // The stand-in refuses a put that carries the key.
+    assert_eq!((sending.count("FileUpload"), sending.puts()), (1, 1));
+    let sent = sending.mutations();
+    assert!(sent.contains(HOSTED) && !sent.contains("](files/"), "{sent}");
+    let hosted = sending.hub.read(HostedFiles::read).unwrap();
+    assert_eq!(std::fs::read(hosted.path(HOSTED, &sending.files()).unwrap()).unwrap(), b"png");
+    let kept = sending.hub.read(|read| Ok(format!("{:?}", read.all::<HistoryEntry>()?))).unwrap();
+    assert!(kept.contains(HOSTED));
+}
+
+#[test]
+fn a_refused_upload_or_an_empty_file_leaves_the_text_unsent_with_the_reason() {
+    for (bytes, mode, why) in
+        [(&b"png"[..], "reject-upload", "Linear refused shot.png: "), (b"", "", "shot.png is empty")]
+    {
+        let sending = Sending::new(bytes);
+        sending.say(Op::Edit { id: sending.ticket, edit: Edit { purpose: Some(SHOT.into()), ..Edit::default() } });
+        sending.mode(mode);
+        let engine = sending.start();
+        let left = sending.drained();
+        engine.shutdown();
+        assert!(left[0].failed && left[0].error.as_deref().unwrap().starts_with(why), "{:?}", left[0].error);
+        assert!(!sending.mutations().contains("IssueUpdate"));
+        assert_eq!(task(&sending.hub, "iss-1").unwrap().purpose, SHOT);
+    }
 }

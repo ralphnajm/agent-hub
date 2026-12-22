@@ -166,7 +166,11 @@ impl WorkspaceView {
             let mut input = TextareaState::new(window, cx).auto_grow(3, 16).placeholder("Add description…");
             if let Some(draft) = draft {
                 let dirs = Editor::NewTask.dirs(&FileStore::app());
-                input.set_value(attachments::editor_content(&draft.description, &dirs), window, cx);
+                input.set_value(
+                    attachments::editor_content(&draft.description, &dirs, &crate::tasks::hosted_files(cx)),
+                    window,
+                    cx,
+                );
             }
             input
         });

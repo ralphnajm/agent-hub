@@ -11,7 +11,9 @@ notes of its GitHub release.
 
 - Tickets can be grouped by project, assignee or priority, and by milestone inside a project, as well as by status. Each view keeps its own choice. Dragging a card to another column changes what the columns stand for, and a column's + starts a ticket with it.
 - Cards and rows show their ticket's project, which opens it.
-- Images and files go into a review's text boxes as they do into a ticket's comments: paste, drop or pick them with the + button on a line comment, a reply, the overall comment, the summary and a comment you're editing. They show inline once posted, and the agent gets paths it can open. Pull requests from GitHub don't take them, as GitHub offers no way to upload one.
+- Images and files go into a review's text boxes as they do into a ticket's comments: paste, drop or pick them with the + button on a line comment, a reply, the overall comment, the summary and a comment you're editing. They show inline once posted, and the agent gets paths it can open.
+- Images and files in texts that live on GitHub or Linear now go there with them: they're uploaded as the text is sent and embedded where they were, in pull request comments, replies, reviews and descriptions, and in Linear comments, descriptions and project updates. They still show here, and agents can open them. A file the host won't take (no write access, too big, a type it refuses) is said when you add it or keeps the text unsent with the reason. A path merely written in a text is never uploaded.
+- A project's update box takes pasted, dropped and picked files too.
 - Bots have avatars: a colored tile drawn from each bot's id, shown everywhere the bot appears. On a bot's settings page, click it (or drop an image on it) to shuffle it, choose a picture or go back to the default, and a bot can change its own.
 - Shift+P sets the project of the ticket you have open, and Shift+M its milestone.
 - A local project's milestones can be added, renamed and removed on its page, and every project's page shows its milestones with how much of each is done.
@@ -35,6 +37,7 @@ notes of its GitHub release.
 - When Codex runs out of included 5-hour or weekly usage on a workspace plan, Agent Hub names the limit and its reset time. Paused chats pick up when the window resets.
 - Escape closes a ticket's page and goes back to where you opened it from.
 - A board column stays scrolled where you left it after you open a ticket or restart.
+- Linear comments and descriptions with an image no longer arrive there with a link to a file on your computer.
 - A bot watching a ticket, or assigned to it, hears when its review is approved or otherwise answered, and bots check where a review stands before asking you for it again.
 - A bot on Claude Code keeps all its notes in its own memory. Claude Code's memory for the folder was on beside it, so some went there, where you and the bot's next agent didn't see them.
 - A bot no longer gets one turn's report twice: a reply to its message, or the notice that an agent stopped or failed on its ticket, replaces "finished a turn".

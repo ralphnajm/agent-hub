@@ -8,6 +8,8 @@
 //! editor each is a chip, and on the ticket's page each shows where it's
 //! placed ([`task_text`]).
 
+use ar_tasks::FileStore;
+use ar_tasks::hosted::files::HostedFiles;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -254,6 +256,8 @@ pub fn file_icon(path: &Path) -> IconName {
 /// file as its chip), found from `dir`, the ticket's folder. `files` are the
 /// ticket's, for their sizes.
 pub fn task_text(id: &str, text: &str, dir: &Path, files: &[TaskFile], cx: &App) -> AnyElement {
+    // What it shows from a host is drawn from the copy here.
+    let text = &crate::tasks::hosted_files(cx).localize(text, &FileStore::app(), &[dir.to_path_buf()]);
     let mut parts = v_flex().gap_2().min_w_0();
     for (number, part) in sections_of(text).into_iter().enumerate() {
         let part_id = format!("{id}-{number}");
@@ -507,8 +511,9 @@ fn file_token(embed: &str, name: &str, path: &Path) -> InlineToken {
 }
 
 /// `text` with the files it embeds as chips: each found in the first of
-/// `dirs` that has it (a draft's folder, then the ticket's).
-pub fn editor_content(text: &str, dirs: &[PathBuf]) -> InputContent {
+/// `dirs` that has it (a draft's folder, then the ticket's), and each of
+/// `hosted`'s addresses with its copy.
+pub fn editor_content(text: &str, dirs: &[PathBuf], hosted: &HostedFiles) -> InputContent {
     let mut content = InputContent::new(text.to_owned());
     // Its mentions, as the chips they were.
     for mention in ar_tasks::mentions::find(text) {
@@ -529,6 +534,14 @@ pub fn editor_content(text: &str, dirs: &[PathBuf]) -> InputContent {
             Ok(with) => with,
             Err(_) => content,
         };
+    }
+    let store = FileStore::app();
+    for embed in hosted.embeds(text) {
+        let Some(path) = hosted.path(&embed.link, &store) else { continue };
+        let token = file_token(&text[embed.range.clone()], &embed.name, &path);
+        if let Ok(with) = content.clone().with_token(embed.range, token) {
+            content = with;
+        }
     }
     content
 }
@@ -691,10 +704,14 @@ mod tests {
     #[test]
     fn a_draft_shows_its_files_as_chips() {
         let dir = tempfile::tempdir().unwrap();
-        let store = ar_tasks::FileStore::new(dir.path());
+        let store = FileStore::new(dir.path());
         let staged = store.stage_bytes("new", "shot.png", b"png").unwrap();
         let text = format!("Look:\n{}\n", staged.embed());
-        let content = editor_content(&text, &[store.draft_dir("new"), store.task_dir(ar_tasks::TaskId(1))]);
+        let content = editor_content(
+            &text,
+            &[store.draft_dir("new"), store.task_dir(ar_tasks::TaskId(1))],
+            &HostedFiles::default(),
+        );
         assert_eq!(content.tokens().len(), 1);
         let token = content.tokens()[0].token();
         assert_eq!(token.label().as_ref(), "shot.png");

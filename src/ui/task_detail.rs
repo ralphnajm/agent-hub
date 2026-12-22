@@ -336,7 +336,11 @@ impl WorkspaceView {
         let purpose = cx.new(|cx| {
             let mut input =
                 TextareaState::new(window, cx).auto_grow(4, 30).placeholder("What to do and why, and when it's done");
-            input.set_value(attachments::editor_content(&task.purpose, &dirs), window, cx);
+            input.set_value(
+                attachments::editor_content(&task.purpose, &dirs, &crate::tasks::hosted_files(cx)),
+                window,
+                cx,
+            );
             attachments::cursor_to_end(&mut input, window, cx);
             input
         });
@@ -422,7 +426,7 @@ impl WorkspaceView {
         let dirs = Editor::Comment(id).dirs(&FileStore::app());
         let comment = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(2, 12).placeholder("Leave a comment…");
-            input.set_value(attachments::editor_content(&draft, &dirs), window, cx);
+            input.set_value(attachments::editor_content(&draft, &dirs, &crate::tasks::hosted_files(cx)), window, cx);
             input
         });
         cx.subscribe_in(&comment, window, move |this, input, event: &InputEvent, window, cx| match event {

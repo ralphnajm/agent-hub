@@ -4,6 +4,7 @@
 //! The rules live in `ar_tasks::sync`; this carries them out on the
 //! workspace's thread runners.
 
+use ar_tasks::hosted::files::readable;
 use std::path::{Path, PathBuf};
 
 use gpui::{Context, Entity};
@@ -211,18 +212,18 @@ impl WorkspaceView {
                 },
                 // Agents open the task's files by their paths.
                 Effect::Deliver { task, thread, text } => {
-                    let text = ar_tasks::files::absolute(&text, &FileStore::app().task_dir(task));
+                    let text = self.agent_text(task, &text);
                     self.deliver(&thread, task, text, cx);
                 }
                 // Known before the message goes, so the turn it starts is taken as an answer.
                 Effect::AnswerComment { task, thread, text } => {
-                    let text = ar_tasks::files::absolute(&text, &FileStore::app().task_dir(task));
+                    let text = self.agent_text(task, &text);
                     self.answering_comments.insert(thread.id.clone());
                     self.deliver(&thread, task, text, cx);
                 }
                 Effect::Notify { task, to: Actor::Agent { thread }, text } => {
                     if !self.is_user_chat(&thread, cx) {
-                        let text = ar_tasks::files::absolute(&text, &FileStore::app().task_dir(task));
+                        let text = self.agent_text(task, &text);
                         self.deliver(&thread, task, text, cx);
                     }
                 }
@@ -241,7 +242,7 @@ impl WorkspaceView {
                     );
                 }
                 Effect::BotComment { task, id, text } => {
-                    let text = ar_tasks::files::absolute(&text, &FileStore::app().task_dir(task));
+                    let text = self.agent_text(task, &text);
                     let card = self.task_card(task, text);
                     self.queue_bot_notice(
                         &id,
@@ -271,7 +272,7 @@ impl WorkspaceView {
                     let outcome = matches!(to, Status::InReview | Status::Done)
                         .then(|| self.tasks.tasks().get(task).and_then(|task| task.outcome.clone()))
                         .flatten()
-                        .map(|text| ar_tasks::files::absolute(&text, &FileStore::app().task_dir(task)));
+                        .map(|text| self.agent_text(task, &text));
                     // Its agent has no request_review: the bot opens the review of its work.
                     let worked = to == Status::InReview
                         && self.tasks.tasks().get(task).is_some_and(|task| task.threads.executing.is_some());
@@ -443,11 +444,17 @@ impl WorkspaceView {
         }
     }
 
+    /// `text` of ticket `task` with its files linked by their paths, which agents open them by.
+    fn agent_text(&self, task: TaskId, text: &str) -> String {
+        let store = FileStore::app();
+        readable(text, &store.task_dir(task), &store, self.tasks.tasks().hosted_files())
+    }
+
     /// `text` about review `id` with its files linked by their paths, which agents open them by.
     fn review_paths(&self, id: ReviewId, text: &str) -> String {
         let store = FileStore::app();
         match self.tasks.tasks().review(id) {
-            Some(review) => ar_tasks::files::absolute(text, &store.review_home(review)),
+            Some(review) => readable(text, &store.review_home(review), &store, self.tasks.tasks().hosted_files()),
             None => text.to_owned(),
         }
     }

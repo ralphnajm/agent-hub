@@ -77,6 +77,22 @@ fn allowed(ctx: &Context<'_>, project: ProjectId, remote: &str) -> Result<bool, 
     Ok(ctx.read(|read| allow_send(read, project, remote))?)
 }
 
+/// How `effect` ends unsent, when it's about a project that no longer syncs; none when it may
+/// go, or isn't about a project.
+pub(crate) fn refused(effect: &Effect, ctx: &Context<'_>) -> Result<Option<Outcome>, SyncError> {
+    if !effect.kind.starts_with("project") {
+        return Ok(None);
+    }
+    let Ok(project) = serde_json::from_value::<ProjectId>(effect.payload["project"].clone()) else { return Ok(None) };
+    let remote = match effect.kind.as_str() {
+        "project.create" => effect.payload["id"].as_str().unwrap_or_default().to_owned(),
+        "project.update" => effect.payload["remote"].as_str().unwrap_or_default().to_owned(),
+        "project_update.post" => effect.payload["project_remote"].as_str().unwrap_or_default().to_owned(),
+        _ => project_remote(ctx, project)?,
+    };
+    Ok((!allowed(ctx, project, &remote)?).then(|| Outcome::Rejected { message: GONE.into() }))
+}
+
 /// Sends `effect` when it's about a project or an update; none for any other kind.
 pub(crate) fn send(
     http: &Http,

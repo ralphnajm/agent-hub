@@ -27,6 +27,7 @@ mod avatars;
 mod push;
 mod push_projects;
 mod queries;
+mod uploads;
 mod wire;
 
 use std::cell::Cell;
@@ -863,6 +864,8 @@ pub struct LinearConnector {
     pull_after_push: Cell<bool>,
     /// Every request to Linear, the pull's and the push's, goes through it.
     pacer: Pacer,
+    /// Where the files the texts it sends embed are kept.
+    files: ar_tasks::FileStore,
     /// Where people's pictures are kept.
     avatars: Option<PathBuf>,
 }
@@ -882,8 +885,16 @@ impl LinearConnector {
             on_screen_due: Cell::new(None),
             pull_after_push: Cell::new(false),
             pacer: Pacer::new(MIN_GAP),
+            files: ar_tasks::FileStore::app(),
             avatars: None,
         }
+    }
+
+    /// Reads the files of the texts it sends from `files`.
+    #[must_use]
+    pub fn with_files(mut self, files: ar_tasks::FileStore) -> Self {
+        self.files = files;
+        self
     }
 
     /// Keeps people's pictures in `dir`.
@@ -1034,7 +1045,7 @@ impl Connector for LinearConnector {
         if let Some(delay) = self.pacer.held_until().and_then(|until| until.checked_duration_since(Instant::now())) {
             return Ok(Outcome::RetryAfter { delay, message: push::LIMITED.into() });
         }
-        let outcome = push::send(&self.http, &self.pacer, &key, effect, ctx)?;
+        let outcome = push::send(&self.http, &self.pacer, &key, &self.files, effect, ctx)?;
         if matches!(outcome, Outcome::Done | Outcome::AlreadyApplied) {
             self.pull_after_push.set(true);
         }

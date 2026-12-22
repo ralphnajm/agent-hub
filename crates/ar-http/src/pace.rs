@@ -139,6 +139,11 @@ impl Pacer {
     /// Sends `request` after the gap since the last one, unless the service asked for a
     /// pause. Blocks (sleeping the gap, then for the request): background workers only.
     pub fn send(&self, http: &Http, request: &Request) -> Result<Response, Paced> {
+        self.send_until(http, request, &|| false)
+    }
+
+    /// [`Self::send`], ending the request when `stop` turns true ([`Http::send_until`]).
+    pub fn send_until(&self, http: &Http, request: &Request, stop: &dyn Fn() -> bool) -> Result<Response, Paced> {
         let _flight = lock(&self.in_flight);
         let wait = {
             let state = lock(&self.state);
@@ -151,7 +156,7 @@ impl Pacer {
             std::thread::sleep(wait);
         }
         lock(&self.state).last_sent = Some(Instant::now());
-        let response = http.send(request).map_err(Paced::Failed)?;
+        let response = http.send_until(request, stop).map_err(Paced::Failed)?;
         self.observe(&response);
         Ok(response)
     }

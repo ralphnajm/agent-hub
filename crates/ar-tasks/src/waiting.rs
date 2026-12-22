@@ -142,7 +142,7 @@ mod tests {
             host: Host::Github,
             viewer: Account { id: "ada".into(), login: Some("ada".into()), url: None },
             teams: Vec::new(),
-            repos: vec![HostedRepo { name: "o/demo".into(), path: "/demo".into(), reachable: true }],
+            repos: vec![HostedRepo { name: "o/demo".into(), path: "/demo".into(), reachable: true, push: None }],
             from_cli: false,
         };
         hub.apply(&connector(), &verified).unwrap();

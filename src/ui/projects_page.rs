@@ -14,15 +14,16 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::notification::Notification;
-use gpui_component::text::TextView;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use jiff::civil::Date;
 
+use super::attachments::{self, editor_content};
 use super::board::Rail;
 use super::host_mark::{host_chip, host_mark};
 use super::resize_handle::{Side, Split, pane_toggle, pane_visible, workspace_width};
 use super::task_detail::property_heading;
+use super::task_files::{self, Editor, attach_button, takes_files};
 use super::task_picker::mark_slot;
 use super::tickets_sidebar::{ProjectTab, TicketsPage};
 use super::tickets_view::TicketScope;
@@ -34,7 +35,7 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::ui_state::{Anchor, Pane};
 use ar_tasks::project_updates::{self, Health, ProjectUpdate, ProjectUpdateId};
 use ar_tasks::projects::{NewProject, Op, Project, ProjectEdit, ProjectId, ProjectStatus};
-use ar_tasks::{Host, NewHost, Party, Status};
+use ar_tasks::{FileStore, Host, NewHost, Party, Status};
 
 /// A date of a project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +65,7 @@ struct Description {
 
 /// An update being written or edited, in a box in the Updates section.
 struct Composer {
+    project: ProjectId,
     /// The update being edited, none for a new one.
     editing: Option<ProjectUpdateId>,
     health: Health,
@@ -228,7 +230,7 @@ impl WorkspaceView {
         self.close_review(window, cx);
         self.sidebar.tickets_page = TicketsPage::Project;
         self.sidebar.project = Some(id.key());
-        self.projects_page.composer = None;
+        self.drop_composer();
         self.show_rail(Rail::Tasks, cx);
         self.show_tickets(TicketScope::Project(id), window, cx);
         // The project itself, with no ticket open over it.
@@ -469,13 +471,16 @@ impl WorkspaceView {
             let typed = held.input.read(cx).value().to_string();
             if held.held != text && typed == held.held {
                 held.held.clone_from(&text);
-                held.input.update(cx, |input, cx| input.set_value(text, window, cx));
+                let dirs = [FileStore::app().project_dir(id)];
+                let content = editor_content(&text, &dirs, &crate::tasks::hosted_files(cx));
+                held.input.update(cx, |input, cx| input.set_value(content, window, cx));
             }
             return;
         }
+        let dirs = [FileStore::app().project_dir(id)];
         let input = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(3, 16).placeholder("Add description…");
-            input.set_value(text.clone(), window, cx);
+            input.set_value(editor_content(&text, &dirs, &crate::tasks::hosted_files(cx)), window, cx);
             input
         });
         let events = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
@@ -529,9 +534,11 @@ impl WorkspaceView {
             },
             None => (String::new(), self.tasks.project_health(project).unwrap_or(Health::OnTrack)),
         };
+        self.drop_composer();
+        let dirs = Editor::ProjectUpdate(project).dirs(&FileStore::app());
         let input = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(3, 16).placeholder("Write an update…");
-            input.set_value(body, window, cx);
+            input.set_value(editor_content(&body, &dirs, &crate::tasks::hosted_files(cx)), window, cx);
             input
         });
         let events = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
@@ -540,7 +547,7 @@ impl WorkspaceView {
             }
         });
         input.update(cx, |input, cx| input.focus(window, cx));
-        self.projects_page.composer = Some(Composer { editing, health, input, _events: events });
+        self.projects_page.composer = Some(Composer { project, editing, health, input, _events: events });
         cx.notify();
     }
 
@@ -557,12 +564,18 @@ impl WorkspaceView {
         let Some(composer) = &self.projects_page.composer else { return };
         let body = composer.input.read(cx).value().to_string();
         let (editing, health) = (composer.editing, composer.health);
+        let text = body.clone();
         let (op, said) = match editing {
             Some(id) => (project_updates::Op::Edit { id, body: Some(body), health: Some(health) }, "Saved update"),
             None => (project_updates::Op::Post { project, body, health }, "Posted update"),
         };
         if self.update_op(op, cx) {
-            self.projects_page.composer = None;
+            // The files it shows are kept with the project as it's saved.
+            let (store, editor) = (FileStore::app(), Editor::ProjectUpdate(project));
+            if let Err(err) = store.post(&editor.draft(), &store.project_dir(project), &[&text]) {
+                tracing::error!("Could not keep the files of an update of {project}: {err}");
+            }
+            self.drop_composer();
             super::notifications::toast(Notification::success(said), cx);
         }
     }
@@ -570,7 +583,7 @@ impl WorkspaceView {
     fn delete_update(&mut self, id: ProjectUpdateId, cx: &mut Context<Self>) {
         if self.update_op(project_updates::Op::Delete(id), cx) {
             if self.projects_page.composer.as_ref().is_some_and(|composer| composer.editing == Some(id)) {
-                self.projects_page.composer = None;
+                self.drop_composer();
             }
             let view = cx.weak_entity();
             let note = Notification::success("Deleted update").action(move |_, _, _| {
@@ -587,6 +600,19 @@ impl WorkspaceView {
     fn restore_update(&mut self, id: ProjectUpdateId, cx: &mut Context<Self>) {
         if self.update_op(project_updates::Op::Restore(id), cx) {
             super::notifications::toast(Notification::success("Restored update"), cx);
+        }
+    }
+
+    /// The update box's text, while it's open on project `id`.
+    pub(super) fn update_input(&self, id: ProjectId) -> Option<Entity<TextareaState>> {
+        let composer = self.projects_page.composer.as_ref().filter(|composer| composer.project == id)?;
+        Some(composer.input.clone())
+    }
+
+    /// Closes the update box, and drops the files that waited for its text.
+    pub(super) fn drop_composer(&mut self) {
+        if let Some(composer) = self.projects_page.composer.take() {
+            Editor::ProjectUpdate(composer.project).discard(&FileStore::app());
         }
     }
 
@@ -614,10 +640,17 @@ impl WorkspaceView {
             .border_color(theme.border)
             .capture_action(cx.listener(|this, _: &Escape, _, cx| {
                 cx.stop_propagation();
-                this.projects_page.composer = None;
+                this.drop_composer();
                 cx.notify();
             }))
-            .child(Textarea::new(&composer.input).appearance(false))
+            .child(
+                takes_files(
+                    div().id("project-update-text").rounded_md().border_1().border_color(gpui::transparent_black()),
+                    Editor::ProjectUpdate(composer.project),
+                    view.clone(),
+                )
+                .child(task_files::textarea(&composer.input).appearance(false)),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -648,10 +681,15 @@ impl WorkspaceView {
                                 menu
                             }),
                     )
+                    .child(attach_button(
+                        Editor::ProjectUpdate(composer.project),
+                        "project-update-attach",
+                        cx.weak_entity(),
+                    ))
                     .child(div().flex_1())
                     .child(Button::new("project-update-cancel").label("Cancel").ghost().small().on_click(cx.listener(
                         |this, _, _, cx| {
-                            this.projects_page.composer = None;
+                            this.drop_composer();
                             cx.notify();
                         },
                     )))
@@ -727,15 +765,13 @@ impl WorkspaceView {
                             }),
                     ),
             )
-            .child(
-                div().w_full().line_height(gpui::relative(1.4)).child(
-                    TextView::markdown(
-                        SharedString::from(format!("project-update-body-{}", id.key())),
-                        SharedString::from(update.body.clone()),
-                    )
-                    .selectable(true),
-                ),
-            )
+            .child(div().w_full().line_height(gpui::relative(1.4)).child(attachments::task_text(
+                &format!("project-update-body-{}", id.key()),
+                &update.body,
+                &FileStore::app().project_dir(update.project),
+                &[],
+                cx,
+            )))
             .into_any_element()
     }
 

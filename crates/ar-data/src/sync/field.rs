@@ -102,6 +102,37 @@ impl Tx<'_> {
         }
     }
 
+    /// Rewrites one of this connector's own unsent effects, also while it's being sent: such as
+    /// when a file its text links has its address at the host. `value` is the field's value as
+    /// the effect now says it, for an effect that edits one.
+    pub fn rewrite_unsent(&mut self, id: &str, payload: &Value, value: Option<&Value>) -> Result<(), Refused> {
+        let Actor::Connector { name } = self.actor else {
+            return Err(Refused::NotAllowed("Only a connector can rewrite what it sends".into()));
+        };
+        let result = self.tx.execute(
+            "UPDATE outbox SET payload = ?3 WHERE id = ?1 AND connector = ?2
+             AND state IN ('pending', 'failed', 'running')",
+            params![id, name, payload.to_string()],
+        );
+        let result = result.and_then(|count| {
+            if count == 1
+                && let Some(value) = value
+            {
+                self.tx.execute(
+                    "UPDATE outbox_fields SET value = ?2 WHERE effect_id = ?1",
+                    params![id, value.to_string()],
+                )?;
+            }
+            Ok(count)
+        });
+        match result {
+            Ok(1) => outbox_change(self, id),
+            Ok(_) => return Err(Refused::NotAllowed("This change is no longer waiting".into())),
+            Err(error) => self.fail(error.into()),
+        }
+        Ok(())
+    }
+
     /// Retires this connector's pending edits to a field while applying the
     /// pulled value. Put the authoritative value in the entity in the same
     /// action. A differing local value produces an override note.

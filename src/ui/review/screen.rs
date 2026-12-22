@@ -15,6 +15,7 @@
 
 mod checks;
 
+use ar_tasks::hosted::files::{HostedFiles, review_refusal};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -56,12 +57,11 @@ use crate::ui::hover_card::{HoverCardExt as _, Target as Link, hover_link};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::keep_place::KeepPlace;
 use crate::ui::lightbox::{self, Picture};
-use crate::ui::notifications::toast;
 use crate::ui::resize_handle::{Side, Split, pane_toggle, pane_visible, workspace_width};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::syntax;
 use crate::ui::task_detail::{property_heading, property_row};
-use crate::ui::task_files::{self, TakesFiles, attach_button, stage_into, takes_files};
+use crate::ui::task_files::{self, TakesFiles, attach_button, stage_into, takes_files, without_refused};
 use ar_data::Entity as _;
 use ar_repo::diff::FileDiff;
 use ar_repo::files::FileChange;
@@ -260,10 +260,6 @@ impl TakesFiles for ReviewScreen {
     type Text = TextBox;
 
     fn add_files(&mut self, text: TextBox, clipped: Vec<Clipped>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(why) = self.reviews.read(cx).get(self.id).and_then(github_edits::refuses_files) {
-            toast(Notification::warning(why), cx);
-            return;
-        }
         let input = match (text, &self.editing) {
             (TextBox::Line, _) => self.composer.as_ref().map(|composer| &composer.input),
             (TextBox::Reply, _) => self.reply.as_ref().map(|(_, input)| input),
@@ -273,6 +269,17 @@ impl TakesFiles for ReviewScreen {
             _ => None,
         };
         let Some(input) = input.cloned() else { return };
+        // What the pull request's repository won't take is said now.
+        let review = self.reviews.read(cx).get(self.id).cloned();
+        let hub = crate::data::hub(cx);
+        let refused = |name: &str, size: u64| {
+            let review = review.as_ref()?;
+            hub.read(|read| review_refusal(read, review, name, size)).unwrap_or_else(|err| {
+                tracing::warn!("Could not check {name} for {}: {err}", review.id);
+                None
+            })
+        };
+        let clipped = without_refused(clipped, refused, cx);
         stage_into(&ar_tasks::files::review_draft(self.id), &input, clipped, window, cx);
         cx.notify();
     }
@@ -297,8 +304,8 @@ fn file_dirs(review: &CodeReview) -> [PathBuf; 2] {
 }
 
 /// `text` in a box of review `review`, its files as chips.
-fn written_content(text: &str, review: Option<&CodeReview>) -> InputContent {
-    editor_content(text, &review.map(file_dirs).map_or_default(Vec::from))
+fn written_content(text: &str, review: Option<&CodeReview>, cx: &App) -> InputContent {
+    editor_content(text, &review.map(file_dirs).map_or_default(Vec::from), &crate::tasks::hosted_files(cx))
 }
 
 /// The comment being written, or a written one being changed.
@@ -682,7 +689,7 @@ impl ReviewScreen {
         let overall = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(3, 16).placeholder("Add a comment…");
             let reviews = reviews.read(cx);
-            input.set_value(written_content(reviews.overall(id), reviews.get(id)), window, cx);
+            input.set_value(written_content(reviews.overall(id), reviews.get(id), cx), window, cx);
             cursor_to_end(&mut input, window, cx);
             input
         });
@@ -1095,7 +1102,7 @@ impl ReviewScreen {
         };
         let input = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(4, 30).placeholder("What it does and why");
-            input.set_value(written_content(&summary, self.reviews.read(cx).get(self.id)), window, cx);
+            input.set_value(written_content(&summary, self.reviews.read(cx).get(self.id), cx), window, cx);
             cursor_to_end(&mut input, window, cx);
             input.focus(window, cx);
             input
@@ -1116,7 +1123,7 @@ impl ReviewScreen {
     fn edit_comment(&mut self, comment: CommentRef, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(2, 12).placeholder("Edit comment");
-            input.set_value(written_content(text, self.reviews.read(cx).get(self.id)), window, cx);
+            input.set_value(written_content(text, self.reviews.read(cx).get(self.id), cx), window, cx);
             cursor_to_end(&mut input, window, cx);
             input.focus(window, cx);
             input
@@ -1285,7 +1292,7 @@ impl ReviewScreen {
             .map_or_default(|comment| comment.text.clone());
         let input = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(2, 12).placeholder("Leave a comment");
-            input.set_value(written_content(&text, self.reviews.read(cx).get(self.id)), window, cx);
+            input.set_value(written_content(&text, self.reviews.read(cx).get(self.id), cx), window, cx);
             cursor_to_end(&mut input, window, cx);
             input
         });
@@ -2248,7 +2255,9 @@ impl ReviewScreen {
     /// What its texts, posted or not, embed.
     fn shown(&self, cx: &App) -> Arc<Shown> {
         let reviews = self.reviews.read(cx);
-        Arc::new(reviews.get(self.id).map_or_else(Shown::default, |review| Shown::of(review, &reviews.texts(self.id))))
+        Arc::new(reviews.get(self.id).map_or_else(Shown::default, |review| {
+            Shown::of(review, &reviews.texts(self.id), &crate::tasks::hosted_files(cx))
+        }))
     }
 
     /// The notes under lines and file headers: the threads on the files,
@@ -2950,7 +2959,7 @@ impl ReviewScreen {
             .collect();
         let place = |thread: u64| request.thread(thread).map_or_else(|| "the review".to_owned(), CommentThread::place);
         let mut shown = HashSet::new();
-        let images = Shown::of(review, &[]);
+        let images = Shown::of(review, &[], &crate::tasks::hosted_files(cx));
         let mut rows = Vec::new();
         // Commits one after another, with nothing between them, show as pushed together.
         let mut pushed: Vec<&ReviewCommit> = Vec::new();
@@ -3541,7 +3550,7 @@ impl Default for Shown {
 impl Shown {
     /// What `review`'s summary, conversation and threads show, and the texts
     /// `written` on it and not sent yet.
-    fn of(review: &CodeReview, written: &[&str]) -> Self {
+    fn of(review: &CodeReview, written: &[&str], hosted: &HostedFiles) -> Self {
         let dirs = Vec::from(file_dirs(review));
         let request = &review.request;
         let mut texts: Vec<&str> = vec![&request.summary];
@@ -3558,9 +3567,10 @@ impl Shown {
         );
         texts.extend(written);
         let mut shown = Self { dirs, gallery: Arc::new([]) };
+        let store = ar_tasks::FileStore::app();
         shown.gallery = texts
             .into_iter()
-            .flat_map(ar_tasks::files::shown_images)
+            .flat_map(|text| ar_tasks::files::shown_images(&hosted.localize(text, &store, &shown.dirs)))
             .filter(|embed| embed.image)
             .map(|embed| shown.path(&embed.link))
             .filter(|path| path.is_file())
@@ -3590,6 +3600,8 @@ fn review_text(
     use crate::ui::attachments::{Block, blocks_of, file_chip, inline_image};
     let id: ElementId = id.into();
     let key = SharedString::from(format!("{id}"));
+    // What it shows from a host is drawn from the copy here.
+    let text = &crate::tasks::hosted_files(cx).localize(text, &ar_tasks::FileStore::app(), &shown.dirs);
     let mut blocks = v_flex().gap_2().min_w_0();
     for (number, block) in blocks_of(text, true).into_iter().enumerate() {
         let block_id = SharedString::from(format!("{key}-{number}"));

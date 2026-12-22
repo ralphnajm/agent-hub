@@ -1,0 +1,7 @@
+{
+  "id": 42,
+  "full_name": "fixture/demo",
+  "permissions": {
+    "push": true
+  }
+}

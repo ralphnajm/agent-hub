@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use ar_agents::AgentKind;
 use ar_tasks::history::{Cause, Change as Changed, Entry, PlanEvent};
+use ar_tasks::hosted::files::{HostedFiles, readable};
 use ar_tasks::keys;
 use ar_tasks::mentions::{self, Mentionable};
 use ar_tasks::model::{
@@ -550,7 +551,7 @@ fn answer(
     let resolve = |id: Option<TaskId>| id.or(own).ok_or_else(|| "You have no task here; give the task's id".to_owned());
     match call {
         Call::Document(request) => document_answer(base, role, own, request),
-        Call::Project(request) => crate::projects::answer(base.hub(), role, request),
+        Call::Project(request) => crate::projects::answer(base.hub(), &base.files(), role, folder, request),
         Call::Get(id) => {
             let id = resolve(id)?;
             let tasks = base.tasks();
@@ -593,15 +594,33 @@ fn answer(
                 .add(id, &path, &role.actor(), 0)
                 .map_err(|err| format!("Could not keep {} with {id}: {err}", path.display()))?;
             let mentionable = base.mentionable();
-            let comment = comment.map(|text| {
-                let embed = ar_tasks::files::embed(&file.name, &file.link(), file.is_image());
-                mentions::resolve(&format!("{}\n\n{embed}", text.trim_end()), &mentionable)
-            });
-            if let Err(err) = base.apply(role, Op::AddFiles { id, files: vec![file.clone()], comment }) {
+            let remove = |store: &FileStore| {
                 if let Err(removed) = store.remove(id, &file.id) {
                     tracing::warn!("Could not remove the copy of {} not added to {id}: {removed}", file.name);
                 }
+            };
+            // What the comment links itself is kept too.
+            let linked = match comment.map(|text| upload(&store, &text, folder, Some(id), role)) {
+                Some(Ok(linked)) => Some(linked),
+                Some(Err(err)) => {
+                    remove(&store);
+                    return Err(err);
+                }
+                None => None,
+            };
+            let comment = linked.as_ref().map(|linked| {
+                let embed = ar_tasks::files::embed(&file.name, &file.link(), file.is_image());
+                mentions::resolve(&format!("{}\n\n{embed}", linked.text.trim_end()), &mentionable)
+            });
+            if let Err(err) = base.apply(role, Op::AddFiles { id, files: vec![file.clone()], comment }) {
+                remove(&store);
+                if let Some(linked) = linked {
+                    linked.discard(&store);
+                }
                 return Err(err);
+            }
+            if let Some(linked) = &linked {
+                keep(&store, linked, id);
             }
             let embed = ar_tasks::files::embed(&file.name, &file.link(), file.is_image());
             Ok(format!(
@@ -731,11 +750,12 @@ fn answer(
         Call::ReviewList(filter) => Ok(review_lines(base.tasks(), &filter)),
         Call::ReviewGet(name) => {
             let review = review_named(base.tasks(), name)?;
-            Ok(ar_tasks::files::absolute(&full_review(review), &base.files().review_home(review)))
+            let store = base.files();
+            Ok(readable(&full_review(review), &store.review_home(review), &store, base.tasks().hosted_files()))
         }
         Call::ReviewComment { review, thread, mut text, resolve, path, lines, for_operator } => {
             let id = review_named(base.tasks(), review)?.id;
-            let texts = review_uploads(base, role, folder, id, text.iter_mut().collect())?;
+            let texts = review_uploads(base, role, folder, id, for_operator, text.iter_mut().collect())?;
             let done = review_comment(base, role, id, thread, text, resolve, path, lines, for_operator);
             keep_review_texts(base, id, texts, done.is_ok());
             done
@@ -743,7 +763,7 @@ fn answer(
         Call::ReviewUpdate { review, title, summary, for_operator } => {
             let id = review_named(base.tasks(), review)?.id;
             let mut summary = summary;
-            let texts = review_uploads(base, role, folder, id, summary.iter_mut().collect())?;
+            let texts = review_uploads(base, role, folder, id, for_operator, summary.iter_mut().collect())?;
             let host = host_note(base.tasks(), id, role, for_operator);
             let op = Op::EditReview { id, title, summary };
             let done = base.apply(role, if for_operator { Op::ForOperator(Box::new(op)) } else { op }).map(|_| ());
@@ -753,7 +773,7 @@ fn answer(
         }
         Call::ReviewEditComment { review, comment, mut text, for_operator } => {
             let id = review_named(base.tasks(), review)?.id;
-            let texts = review_uploads(base, role, folder, id, text.iter_mut().collect())?;
+            let texts = review_uploads(base, role, folder, id, for_operator, text.iter_mut().collect())?;
             let host = host_note(base.tasks(), id, role, for_operator);
             let deleted = text.is_none();
             let op = Op::EditReviewComment { id, comment, text };
@@ -774,7 +794,7 @@ fn answer(
             let mut slots: Vec<&mut String> = answer.comment.iter_mut().collect();
             slots.extend(answer.line_comments.iter_mut().map(|comment| &mut comment.text));
             slots.extend(answer.replies.iter_mut().map(|reply| &mut reply.text));
-            let texts = review_uploads(base, role, folder, id, slots)?;
+            let texts = review_uploads(base, role, folder, id, for_operator, slots)?;
             let op = Op::Answer { id, answer };
             let done = base.apply(role, if for_operator { Op::ForOperator(Box::new(op)) } else { op }).map(|_| ());
             keep_review_texts(base, id, texts, done.is_ok());
@@ -782,7 +802,8 @@ fn answer(
             let review = base.tasks().review(id).ok_or("The review is gone")?;
             // What its requester is told, which is what to do next when that's the caller.
             let told = ar_tasks::sync::answer_message(id, &review.request, review.repo.as_deref());
-            Ok(ar_tasks::files::absolute(&told, &base.files().review_home(review)) + &host)
+            let store = base.files();
+            Ok(readable(&told, &store.review_home(review), &store, base.tasks().hosted_files()) + &host)
         }
     }
 }
@@ -848,6 +869,7 @@ fn review_uploads(
     role: &Role,
     folder: &Path,
     id: ReviewId,
+    for_operator: bool,
     texts: Vec<&mut String>,
 ) -> std::result::Result<Vec<ar_tasks::files::Upload>, String> {
     let store = base.files();
@@ -865,6 +887,24 @@ fn review_uploads(
                 }
                 return Err(format!("{err}; nothing was changed"));
             }
+        }
+    }
+    // What GitHub won't take is said now, rather than when it's sent.
+    if for_operator || *role == Role::Operator {
+        let review = base.tasks().review(id).ok_or("The review is gone")?;
+        let refused = base.hub().read(|read| {
+            for file in uploads.iter().flat_map(|upload| &upload.files) {
+                if let Some(why) = ar_tasks::hosted::files::review_refusal(read, review, &file.name, file.size)? {
+                    return Ok(Some(why));
+                }
+            }
+            Ok(None)
+        });
+        if let Some(why) = refused.map_err(|err| err.to_string())? {
+            for upload in &uploads {
+                upload.discard(&store);
+            }
+            return Err(format!("{why}; nothing was changed"));
         }
     }
     Ok(uploads)
@@ -2192,7 +2232,7 @@ fn full_in(tasks: &Tasks, task: &Task, extras: Extras<'_>, history: &[Entry], fi
         let _ = write!(text, "\nAttached thread {}", thread.id);
     }
     if !task.purpose.trim().is_empty() {
-        let _ = write!(text, "\n\n{}", ar_tasks::files::absolute(task.purpose.trim(), &dir));
+        let _ = write!(text, "\n\n{}", readable(task.purpose.trim(), &dir, files, tasks.hosted_files()));
     }
     if !task.files.is_empty() {
         text.push_str("\n\nFiles:");
@@ -2220,7 +2260,7 @@ fn full_in(tasks: &Tasks, task: &Task, extras: Extras<'_>, history: &[Entry], fi
         .iter()
         .enumerate()
         .filter(|(at, entry)| *at >= recent || matches!(entry.change, Changed::Comment { .. }))
-        .filter_map(|(_, entry)| entry_line(entry, &dir))
+        .filter_map(|(_, entry)| entry_line(entry, &dir, files, tasks.hosted_files()))
         .collect();
     if !shown.is_empty() {
         let _ = write!(text, "\n\nHistory:\n{}", shown.join("\n"));
@@ -2230,7 +2270,7 @@ fn full_in(tasks: &Tasks, task: &Task, extras: Extras<'_>, history: &[Entry], fi
 
 /// An entry of a task's history in a line, its comment linking the task's
 /// files by their paths from `dir`, the task's folder.
-fn entry_line(entry: &Entry, dir: &Path) -> Option<String> {
+fn entry_line(entry: &Entry, dir: &Path, files: &FileStore, hosted: &HostedFiles) -> Option<String> {
     let who = actor_name(&entry.actor);
     let what = match &entry.change {
         Changed::Created => "created it".to_owned(),
@@ -2246,7 +2286,7 @@ fn entry_line(entry: &Entry, dir: &Path) -> Option<String> {
         Changed::Status { from, to, .. } => format!("moved it from {} to {}", status_name(*from), status_name(*to)),
         Changed::LegacyBlocked { from, .. } => format!("marked it blocked from {}", status_name(*from)),
         Changed::Comment { text, .. } => {
-            format!("commented: {}", ar_tasks::files::absolute(&mentions::plain(text), dir))
+            format!("commented: {}", readable(&mentions::plain(text), dir, files, hosted))
         }
         Changed::Watching { watch: true, party: None } => "started watching it".to_owned(),
         Changed::Watching { watch: false, party: None } => "stopped watching it".to_owned(),

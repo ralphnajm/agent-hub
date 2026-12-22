@@ -23,7 +23,8 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::threads::relative_time;
 use ar_tasks::files::{self, Staged};
-use ar_tasks::{Actor, Edit, FileStore, Op, Task, TaskFile, TaskId};
+use ar_tasks::hosted::files::refusal;
+use ar_tasks::{Actor, Edit, FileStore, Host, Op, ProjectId, Task, TaskFile, TaskId};
 
 /// A text of a ticket being written, which files go into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +35,8 @@ pub enum Editor {
     Purpose(TaskId),
     /// Ticket `id`'s comment box.
     Comment(TaskId),
+    /// The box an update of project `id` is written in.
+    ProjectUpdate(ProjectId),
 }
 
 impl Editor {
@@ -43,14 +46,17 @@ impl Editor {
             Self::NewTask => "new".into(),
             Self::Purpose(id) => format!("{}-description", id.key()),
             Self::Comment(id) => format!("{}-comment", id.key()),
+            Self::ProjectUpdate(id) => format!("{}-update", id.key()),
         }
     }
 
     /// Where the files its text embeds are: its draft's folder, then its ticket's.
     pub fn dirs(self, store: &FileStore) -> Vec<PathBuf> {
         let mut dirs = vec![store.draft_dir(&self.draft())];
-        if let Self::Purpose(id) | Self::Comment(id) = self {
-            dirs.push(store.task_dir(id));
+        match self {
+            Self::Purpose(id) | Self::Comment(id) => dirs.push(store.task_dir(id)),
+            Self::ProjectUpdate(id) => dirs.push(store.project_dir(id)),
+            Self::NewTask => {}
         }
         dirs
     }
@@ -96,6 +102,29 @@ pub trait TakesFiles: Sized + 'static {
 
     /// Adds `clipped` to `text`, at its cursor.
     fn add_files(&mut self, text: Self::Text, clipped: Vec<Clipped>, window: &mut Window, cx: &mut Context<Self>);
+}
+
+/// `clipped` without what a host won't take, each said as it's added.
+pub fn without_refused(
+    clipped: Vec<Clipped>,
+    refused: impl Fn(&str, u64) -> Option<String>,
+    cx: &mut App,
+) -> Vec<Clipped> {
+    let mut taken = Vec::new();
+    for item in clipped {
+        let why = match &item {
+            Clipped::Image(image) => refused(&files::pasted_name(image.media_type, now()), image.data.len() as u64),
+            Clipped::Path(path) => std::fs::metadata(path)
+                .ok()
+                .filter(std::fs::Metadata::is_file)
+                .and_then(|meta| refused(&path.file_name().unwrap_or_default().to_string_lossy(), meta.len())),
+        };
+        match why {
+            Some(why) => toast(Notification::warning(why), cx),
+            None => taken.push(item),
+        }
+    }
+    taken
 }
 
 /// Copies each of `clipped` into the draft `draft`, and puts a chip for it
@@ -178,6 +207,24 @@ impl TakesFiles for WorkspaceView {
             self.start_editing_purpose(self.host_showing(id), id, window, cx);
         }
         let Some(input) = self.editor_input(editor) else { return };
+        let remote = match editor {
+            Editor::NewTask => None,
+            Editor::Purpose(id) | Editor::Comment(id) => {
+                self.tasks.tasks().get(id).and_then(|task| task.remote.as_ref())
+            }
+            Editor::ProjectUpdate(id) => self
+                .tasks
+                .projects()
+                .iter()
+                .find(|project| project.id == id)
+                .and_then(|project| project.remote.as_ref()),
+        };
+        let linear = remote.is_some_and(|remote| remote.host == Host::Linear);
+        let clipped = if linear {
+            without_refused(clipped, |name, size| refusal(Host::Linear, "", None, name, size), cx)
+        } else {
+            clipped
+        };
         stage_into(&editor.draft(), &input, clipped, window, cx);
         cx.notify();
     }
@@ -193,6 +240,7 @@ impl WorkspaceView {
             Editor::Comment(id) => {
                 self.pages().find(|page| page.selected == Some(id)).and_then(|page| page.comment.clone())
             }
+            Editor::ProjectUpdate(id) => self.update_input(id),
         }
     }
 
@@ -224,7 +272,7 @@ impl WorkspaceView {
             return;
         }
         if let Some(task) = self.tasks.tasks().get(id) {
-            let purpose = files::without(&task.purpose, &file.id);
+            let purpose = self.tasks.tasks().hosted_files().without(&task.purpose, &file.id);
             if purpose != task.purpose {
                 self.task_op(Op::Edit { id, edit: Edit { purpose: Some(purpose), ..Edit::default() } }, cx);
             }

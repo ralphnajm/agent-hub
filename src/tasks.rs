@@ -3,6 +3,7 @@
 //! query so the board, the task page and the reviews show what's committed,
 //! from this process or (once the hub catches up) another.
 
+use ar_tasks::hosted::files::HostedFiles;
 use std::sync::Arc;
 
 use gpui::{App, Entity, Global};
@@ -86,7 +87,13 @@ impl From<Error> for TaskError {
 /// whatever draws text (a chat, a ticket's comments) through the app's globals,
 /// which can't borrow the workspace the book belongs to.
 #[derive(Clone, Default)]
-struct HostedHandle(Arc<std::sync::RwLock<Arc<HostedKeys>>>);
+struct HostedHandle(Arc<std::sync::RwLock<Hosted>>);
+
+#[derive(Default)]
+struct Hosted {
+    keys: Arc<HostedKeys>,
+    files: Arc<HostedFiles>,
+}
 
 impl Global for HostedHandle {}
 
@@ -94,7 +101,14 @@ impl Global for HostedHandle {}
 /// linked until there are some. Reads local data only and is cheap to call.
 pub fn hosted_keys(cx: &App) -> Arc<HostedKeys> {
     cx.try_global::<HostedHandle>()
-        .map_or_default(|handle| handle.0.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone())
+        .map_or_default(|handle| handle.0.read().unwrap_or_else(std::sync::PoisonError::into_inner).keys.clone())
+}
+
+/// The files hosts have that there's a copy of here, to draw them from. Reads local data only
+/// and is cheap to call.
+pub fn hosted_files(cx: &App) -> Arc<HostedFiles> {
+    cx.try_global::<HostedHandle>()
+        .map_or_default(|handle| handle.0.read().unwrap_or_else(std::sync::PoisonError::into_inner).files.clone())
 }
 
 /// The tasks as the app has them: the latest commit's, kept at hand for the
@@ -132,7 +146,8 @@ impl TaskBook {
     /// Brings the hosted keys up to date with the tasks at hand: one pass over them.
     fn reindex(&self) {
         let keys = Arc::new(HostedKeys::from_tasks(&self.snapshot.tasks));
-        *self.hosted.0.write().unwrap_or_else(std::sync::PoisonError::into_inner) = keys;
+        let files = Arc::new(self.snapshot.tasks.hosted_files().clone());
+        *self.hosted.0.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Hosted { keys, files };
     }
 
     /// Why the tasks from before weren't brought in, while they aren't.

@@ -2,12 +2,15 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::path::Path;
 
 use ar_data::Hub;
+use ar_tasks::files::Upload;
+use ar_tasks::hosted::files::{HostedFiles, readable};
 use ar_tasks::milestones::{self, MilestoneAction, MilestoneId};
 use ar_tasks::project_updates::{self, Health, ProjectUpdate, ProjectUpdateAction, ProjectUpdateId};
 use ar_tasks::projects::{self, NewProject, Op, Project, ProjectAction, ProjectEdit, ProjectId, ProjectStatus};
-use ar_tasks::{Host, NewHost, Party, Role, Status, Task};
+use ar_tasks::{FileStore, Host, NewHost, Party, Role, Status, Task};
 use jiff::civil::Date;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -112,13 +115,32 @@ pub fn named(hub: &Hub, text: &str) -> Result<ProjectId, String> {
 }
 
 /// What a project tool answers for `call` by `role`.
-pub fn answer(hub: &Hub, role: &Role, call: Call) -> Result<String, String> {
-    let (op, made) = match call {
+pub fn answer(hub: &Hub, files: &FileStore, role: &Role, folder: &Path, call: Call) -> Result<String, String> {
+    // A text's local files are copied to be kept with its project before it's saved.
+    let linked = |text: &str, home: Option<&Path>| {
+        files.upload_in(text, folder, home, &role.actor(), 0).map_err(|err| format!("{err}; nothing was changed"))
+    };
+    // Once saved, they're moved there; else dropped.
+    let settle = |upload: Option<Upload>, saved: Option<ProjectId>| {
+        let Some(upload) = upload else { return };
+        match saved {
+            Some(project) => {
+                if let Err(err) = upload.keep_in(files, &files.project_dir(project)) {
+                    tracing::warn!("Could not keep the files of a text of {project}: {err}");
+                }
+            }
+            None => upload.discard(files),
+        }
+    };
+    let (op, made, text) = match call {
         Call::ProjectUpdatePost { project, body, health } => {
             let project = named(hub, &project)?;
             let health = health_named(&health)?;
-            let id = apply_update(hub, role, project_updates::Op::Post { project, body, health })?;
-            return Ok(format!("Posted {}", update_line(hub, id)?));
+            let upload = linked(&body, Some(&files.project_dir(project)))?;
+            let body = upload.text.clone();
+            let posted = apply_update(hub, role, project_updates::Op::Post { project, body, health });
+            settle(Some(upload), posted.is_ok().then_some(project));
+            return Ok(format!("Posted {}", update_line(hub, posted?)?));
         }
         Call::ProjectUpdateEdit { update, body, health } => {
             let id = hub.read(|read| Ok(project_updates::resolve(read, &update))).map_err(|err| err.to_string())??;
@@ -126,17 +148,25 @@ pub fn answer(hub: &Hub, role: &Role, call: Call) -> Result<String, String> {
             if body.is_none() && health.is_none() {
                 return Err("Nothing to change: give a body or a health".into());
             }
-            apply_update(hub, role, project_updates::Op::Edit { id, body, health })?;
+            let project = hub.read(|read| project_updates::update(read, id)).map_err(|err| err.to_string())?;
+            let project = project.ok_or_else(|| format!("There's no project update {id}"))?.project;
+            let upload = body.map(|body| linked(&body, Some(&files.project_dir(project)))).transpose()?;
+            let body = upload.as_ref().map(|upload| upload.text.clone());
+            let edited = apply_update(hub, role, project_updates::Op::Edit { id, body, health });
+            settle(upload, edited.is_ok().then_some(project));
+            edited?;
             return Ok(format!("Edited {}", update_line(hub, id)?));
         }
-        Call::ProjectUpdateList { project, limit } => return list_updates(hub, named(hub, &project)?, limit),
+        Call::ProjectUpdateList { project, limit } => {
+            return list_updates(hub, files, named(hub, &project)?, limit);
+        }
         Call::ProjectUpdateDelete { update } => {
             let id = hub.read(|read| Ok(project_updates::resolve(read, &update))).map_err(|err| err.to_string())??;
             apply_update(hub, role, project_updates::Op::Delete(id))?;
             return Ok(format!("Deleted {id}"));
         }
         Call::ProjectList { include_archived, search } => return list(hub, include_archived, &search),
-        Call::ProjectGet { project } => return get(hub, named(hub, &project)?),
+        Call::ProjectGet { project } => return get(hub, files, named(hub, &project)?),
         Call::ProjectCreate { name, description, lead, status, start, target, host, team } => {
             let host = match host.as_deref() {
                 None | Some("local") if team.is_none() => None,
@@ -148,16 +178,17 @@ pub fn answer(hub: &Hub, role: &Role, call: Call) -> Result<String, String> {
                 })),
                 Some(other) => return Err(format!("host is local or linear, not {other}")),
             };
+            let upload = linked(&description, None)?;
             let new = NewProject {
                 host,
                 name,
-                description,
+                description: upload.text.clone(),
                 lead: lead.as_deref().map(party).transpose()?,
                 status: status.as_deref().map(status_named).transpose()?.unwrap_or_default(),
                 start: start.as_deref().map(date).transpose()?,
                 target: target.as_deref().map(date).transpose()?,
             };
-            (Op::Create(new), true)
+            (Op::Create(new), true, Some(upload))
         }
         Call::ProjectUpdate {
             project,
@@ -175,9 +206,10 @@ pub fn answer(hub: &Hub, role: &Role, call: Call) -> Result<String, String> {
             let id = named(hub, &project)?;
             let milestone_ops =
                 !add_milestones.is_empty() || rename_milestone.is_some() || !remove_milestones.is_empty();
+            let upload = description.map(|text| linked(&text, Some(&files.project_dir(id)))).transpose()?;
             let edit = ProjectEdit {
                 name,
-                description,
+                description: upload.as_ref().map(|upload| upload.text.clone()),
                 lead: lead.map(|lead| lead.as_deref().map(party).transpose()).transpose()?,
                 status: status.as_deref().map(status_named).transpose()?,
                 start: start.map(|start| start.as_deref().map(date).transpose()).transpose()?,
@@ -191,9 +223,9 @@ pub fn answer(hub: &Hub, role: &Role, call: Call) -> Result<String, String> {
                 (edit != ProjectEdit::default()).then_some(Op::Update { id, edit }),
                 archived.map(|archived| if archived { Op::Archive(id) } else { Op::Restore(id) }),
             ];
-            for op in ops.into_iter().flatten() {
-                apply(hub, role, op)?;
-            }
+            let applied = ops.into_iter().flatten().try_for_each(|op| apply(hub, role, op).map(|_| ()));
+            settle(upload, applied.is_ok().then_some(id));
+            applied?;
             for name in add_milestones {
                 apply_milestone(hub, role, milestones::Op::Create { project: id, name, target: None })?;
             }
@@ -205,10 +237,12 @@ pub fn answer(hub: &Hub, role: &Role, call: Call) -> Result<String, String> {
                 let found = milestone_named(hub, id, &milestone)?;
                 apply_milestone(hub, role, milestones::Op::Remove(found))?;
             }
-            return get(hub, id);
+            return get(hub, files, id);
         }
     };
-    let id = apply(hub, role, op)?;
+    let applied = apply(hub, role, op);
+    settle(text, applied.as_ref().ok().copied());
+    let id = applied?;
     Ok(if made { format!("Made {}", summary(hub, id)?) } else { summary(hub, id)? })
 }
 
@@ -327,15 +361,18 @@ fn header(update: &ProjectUpdate) -> String {
     )
 }
 
-fn list_updates(hub: &Hub, project: ProjectId, limit: Option<usize>) -> Result<String, String> {
-    let updates = hub.read(|read| project_updates::updates(read, project)).map_err(|err| err.to_string())?;
+fn list_updates(hub: &Hub, files: &FileStore, project: ProjectId, limit: Option<usize>) -> Result<String, String> {
+    let (updates, hosted) = hub
+        .read(|read| Ok((project_updates::updates(read, project)?, HostedFiles::read(read)?)))
+        .map_err(|err| err.to_string())?;
+    let home = files.project_dir(project);
     if updates.is_empty() {
         return Ok(format!("No updates on {project}."));
     }
     let blocks: Vec<String> = updates
         .iter()
         .take(limit.unwrap_or(usize::MAX))
-        .map(|update| format!("{}\n{}", header(update), update.body))
+        .map(|update| format!("{}\n{}", header(update), readable(&update.body, &home, files, &hosted)))
         .collect();
     Ok(blocks.join("\n\n"))
 }
@@ -374,7 +411,9 @@ fn list(hub: &Hub, include_archived: bool, search: &str) -> Result<String, Strin
     Ok(if lines.is_empty() { "No projects.".to_owned() } else { lines.join("\n") })
 }
 
-fn get(hub: &Hub, id: ProjectId) -> Result<String, String> {
+fn get(hub: &Hub, files: &FileStore, id: ProjectId) -> Result<String, String> {
+    let hosted = hub.read(HostedFiles::read).map_err(|err| err.to_string())?;
+    let home = files.project_dir(id);
     let (project, tasks, latest, found) = hub
         .read(|read| {
             let mut found = Vec::new();
@@ -411,10 +450,11 @@ fn get(hub: &Hub, id: ProjectId) -> Result<String, String> {
         }
     }
     if !project.description.trim().is_empty() {
-        let _ = write!(text, "\n\n{}", project.description.trim());
+        let _ = write!(text, "\n\n{}", readable(project.description.trim(), &home, files, &hosted));
     }
     if let Some(update) = &latest {
-        let _ = write!(text, "\n\nLatest update {}:\n{}", update.id, update.body);
+        let said = readable(&update.body, &home, files, &hosted);
+        let _ = write!(text, "\n\nLatest update {}:\n{said}", update.id);
     }
     if tasks.is_empty() {
         text.push_str("\n\nNo tickets.");

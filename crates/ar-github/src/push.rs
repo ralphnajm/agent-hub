@@ -8,6 +8,7 @@ use std::time::Duration;
 use ar_data::Effect;
 use ar_data::sync::{Context, Outcome, SyncError};
 use ar_http::Request;
+use ar_tasks::hosted::files;
 use ar_tasks::hosted::github_edits::{
     CommentEditPush, CommentKind, CommentPush, EditPush, GithubEditAction, Land, ReplyPush, ReviewPush, StatePush,
     Target, linked, merge_method, split_marker, thread_remote, with_marker,
@@ -18,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::{API, Failure, GithubConnector};
 
-const LIMITED: &str = "GitHub rate limit reached";
+pub(crate) const LIMITED: &str = "GitHub rate limit reached";
 const NO_WRITE: &str = "Needs write access to pull requests";
 
 const FIND_COMMENT: &str = "query FindComment($id: ID!) { node(id: $id) { ... on PullRequest {
@@ -69,7 +70,7 @@ const MERGE: &str = "mutation Merge($input: MergePullRequestInput!) {
 
 /// Why a step didn't give the data it was after: the outcome the effect ends with, or an error
 /// the engine retries or pauses on.
-enum Stop {
+pub(crate) enum Stop {
     Done(Outcome),
     Error(SyncError),
 }
@@ -86,7 +87,7 @@ impl From<ar_data::Error> for Stop {
     }
 }
 
-fn rejected(message: impl Into<String>) -> Stop {
+pub(crate) fn rejected(message: impl Into<String>) -> Stop {
     Stop::Done(Outcome::Rejected { message: message.into() })
 }
 
@@ -100,10 +101,10 @@ struct Seen {
     body: String,
 }
 
-struct Sender<'a> {
-    connector: &'a GithubConnector,
-    token: &'a str,
-    ctx: &'a Context<'a>,
+pub(crate) struct Sender<'a> {
+    pub(crate) connector: &'a GithubConnector,
+    pub(crate) token: &'a str,
+    pub(crate) ctx: &'a Context<'a>,
     effect: &'a Effect,
 }
 
@@ -152,6 +153,28 @@ impl Sender<'_> {
             return Err(Stop::Error(SyncError::Failed("GitHub's answer wasn't understood".into())));
         }
         Ok(body["data"].clone())
+    }
+
+    /// Uploads the files the effect's texts embed; the effect as it is then, when it changed.
+    fn upload(&self) -> Result<Option<Effect>, Stop> {
+        let Ok(target) = serde_json::from_value::<Target>(self.effect.payload["target"].clone()) else {
+            return Ok(None);
+        };
+        let mut repo = None;
+        files::upload(self.ctx, self.effect, &self.connector.files, |file| {
+            if repo.is_none() {
+                self.review(&target)?;
+                repo = Some(self.upload_repo(&target.scope)?);
+            }
+            let repo = repo.as_ref().expect("just set");
+            self.upload_file(repo, file)
+        })
+        .map_err(|failed| match failed {
+            files::Failed::Refused(why) => rejected(why),
+            files::Failed::Missing(why) => Stop::Error(SyncError::Failed(why)),
+            files::Failed::Upload(stop) => stop,
+            files::Failed::Data(error) => error.into(),
+        })
     }
 
     /// The review as it is now, if it's still the pull request the push was made for and the
@@ -496,7 +519,29 @@ impl GithubConnector {
             return Ok(Outcome::RetryAfter { delay, message: LIMITED.into() });
         }
         let sender = Sender { connector: self, token: &token, ctx, effect };
-        let sent = match effect.kind.as_str() {
+        // The files its texts embed go up first, and the texts then link them there.
+        let sent = sender.upload().and_then(|uploaded| {
+            let effect = uploaded.as_ref().unwrap_or(effect);
+            let sender = Sender { connector: self, token: &token, ctx, effect };
+            sender.dispatch(effect)
+        });
+        match sent {
+            Ok(outcome) | Err(Stop::Done(outcome)) => Ok(outcome),
+            Err(Stop::Error(SyncError::NeedsSignIn)) => {
+                if from_cli {
+                    *self.cli_cache() = None;
+                }
+                Err(SyncError::NeedsSignIn)
+            }
+            Err(Stop::Error(error)) => Err(error),
+        }
+    }
+}
+
+impl Sender<'_> {
+    fn dispatch(&self, effect: &Effect) -> Result<Outcome, Stop> {
+        let sender = self;
+        match effect.kind.as_str() {
             "pr.comment" => payload(effect).and_then(|push| sender.comment(&push)),
             "pr.review" => payload(effect).and_then(|push| sender.review_push(&push)),
             "pr.thread.reply" => payload(effect).and_then(|push| sender.reply(&push)),
@@ -507,16 +552,6 @@ impl GithubConnector {
             "pr.close" => payload(effect).and_then(|land| sender.close(&land)),
             "pr.merge" => payload(effect).and_then(|land| sender.merge(&land)),
             _ => Err(rejected("Unrecognized GitHub change")),
-        };
-        match sent {
-            Ok(outcome) | Err(Stop::Done(outcome)) => Ok(outcome),
-            Err(Stop::Error(SyncError::NeedsSignIn)) => {
-                if from_cli {
-                    *self.cli_cache() = None;
-                }
-                Err(SyncError::NeedsSignIn)
-            }
-            Err(Stop::Error(error)) => Err(error),
         }
     }
 }

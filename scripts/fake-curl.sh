@@ -6,6 +6,9 @@
 #
 # Keys and tokens it accepts: Linear `lin_api_good`, GitHub `ghp_good` and `ghp_fixture`
 # (what the fixture's `gh auth token` prints). The only repo GitHub knows is fixture/demo.
+#
+# Files uploaded to either are counted and answered with an address of their own. State files
+# `github-read-only` (the account can't write to fixture/demo) and `github-upload-refuse`.
 set -u
 
 here=$(dirname "$(readlink -f "$0")")
@@ -81,7 +84,7 @@ linear() {
         IssueUpdate | CommentCreate | CommentUpdate | FindComment | IssueCreate | FindIssue | IssueArchive | IssueUnarchive \
             | IssueRelationCreate | IssueRelations | IssueRelationDelete | IssueSubscribe | IssueUnsubscribe \
             | ProjectCreate | FindProject | ProjectEdit | ProjectDelete | ProjectUnarchive | ProjectUpdatePost | FindProjectUpdate \
-            | ProjectUpdateEdit | ProjectUpdateArchive | ProjectUpdateUnarchive)
+            | ProjectUpdateEdit | ProjectUpdateArchive | ProjectUpdateUnarchive | FileUpload)
             local mode
             mode=$(cat "$XDG_STATE_HOME/linear-send-mode" 2>/dev/null || true)
             python3 "$root/scripts/fake-linear-mutation.py" "$op" "$mode" "$XDG_STATE_HOME"                 "$root/crates/ar-linear/tests/fixtures" <<< "$config"
@@ -142,6 +145,25 @@ github_push() {
     [ "$auth" = "Bearer ghp_good" ] || [ "$auth" = "Bearer ghp_fixture" ] || { answer ar-github bad_credentials.json 401; return; }
     printf '%s' "$config" | python3 "$root/scripts/fake-github-push.py" "$state" "$root" || exit 2
     printf '\n200'
+}
+
+# A file put where Linear's `fileUpload` said: another host, which gets no key.
+linear_put() {
+    [ -z "$auth" ] || { echo "fake-curl: a key went to the upload address" >&2; exit 2; }
+    grep -q '^upload-file = ' <<< "$config" || { echo "fake-curl: nothing to put" >&2; exit 2; }
+    [ -z "${XDG_STATE_HOME:-}" ] || printf '%s\n' "${url##*/}" >> "$XDG_STATE_HOME/linear-puts"
+    printf '\n200'
+}
+
+# A file attached to fixture/demo, as `gh … --attach` uploads one.
+github_upload() {
+    [ "$auth" = "Bearer ghp_good" ] || [ "$auth" = "Bearer ghp_fixture" ] || { answer ar-github bad_credentials.json 401; return; }
+    grep -q '^upload-file = ' <<< "$config" || { echo "fake-curl: nothing to upload" >&2; exit 2; }
+    local state="${XDG_STATE_HOME:?}"
+    [ ! -f "$state/github-upload-refuse" ] || { answer ar-github push_upload_refused.json 422; return; }
+    local name=${url#*name=}
+    printf '%s\n' "${name%%&*}" >> "$state/github-uploads"
+    printf '{"url":"https://github.com/user-attachments/assets/upload-%s"}\n201' "$(wc -l < "$state/github-uploads")"
 }
 
 # Pull fixtures use only commits made inside this check's private Git repository.
@@ -227,6 +249,8 @@ fi
 
 case "$url" in
     https://api.linear.app/graphql) linear ;;
+    https://uploads.linear.test/put/*) linear_put ;;
+    https://uploads.github.com/user-attachments/assets\?*) github_upload ;;
     # A teammate's picture (their avatarUrl in the recorded users): an orange square.
     https://example.test/grace.png)
         cat "$root/crates/ar-linear/tests/fixtures/grace.png"
@@ -246,7 +270,13 @@ case "$url" in
         esac
         ;;
     https://api.github.com/repos/fixture/demo/pulls\?*) github_pull ;;
-    https://api.github.com/repos/fixture/demo) answer ar-github user.json 200 ;;
+    https://api.github.com/repos/fixture/demo)
+        if [ -f "${XDG_STATE_HOME:-}/github-read-only" ]; then
+            answer ar-github push_upload_repo_read_only.json 200
+        else
+            answer ar-github push_upload_repo.json 200
+        fi
+        ;;
     https://api.github.com/repos/*) answer ar-github not_found.json 404 ;;
     *) echo "curl: (6) Could not resolve host" >&2; exit 6 ;;
 esac

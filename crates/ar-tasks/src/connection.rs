@@ -186,6 +186,9 @@ pub struct HostedRepo {
     pub name: String,
     /// Whether the connected account can see it there.
     pub reachable: bool,
+    /// Whether it can write there, as far as is known: attaching a file needs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<bool>,
 }
 
 /// Which pull requests a GitHub connection syncs.

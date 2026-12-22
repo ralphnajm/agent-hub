@@ -545,7 +545,8 @@ mod tests {
         let mut github = Connection::new(Host::Github);
         github.from_cli = true;
         github.viewer = Some(ar_tasks::Account { id: "u2".into(), login: Some("ada".into()), url: None });
-        github.repos = vec![HostedRepo { path: "/work/one".into(), name: "ada/one".into(), reachable: true }];
+        github.repos =
+            vec![HostedRepo { path: "/work/one".into(), name: "ada/one".into(), reachable: true, push: None }];
         hub.apply(&Actor::App, &Put(linear)).unwrap();
         hub.apply(&Actor::App, &Put(github)).unwrap();
         hub

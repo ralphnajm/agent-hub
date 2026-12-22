@@ -11,6 +11,8 @@ if overlay_path.exists():
     answer = json.loads(body)
     for node in answer["data"]["issues"]["nodes"]:
         sent = overlay.get(node["id"], {})
+        if "description" in sent:
+            node["description"] = sent["description"]
         if "estimate" in sent:
             node["estimate"] = sent["estimate"]
         if "projectMilestoneId" in sent:

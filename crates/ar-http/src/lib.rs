@@ -7,9 +7,10 @@
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
-use std::io::Write as _;
+use std::io::{Read, Write as _};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -21,6 +22,10 @@ pub const TEST_CURL: &str = "AR_TEST_CURL";
 
 /// How long a request may take unless it says, in seconds.
 const TIMEOUT: u32 = 20;
+/// How long an upload may take, in seconds; one that stalls ends sooner.
+const UPLOAD_TIMEOUT: u32 = 600;
+/// An upload moving less than a byte a second for this long, in seconds, has stalled.
+const STALLED: u32 = 30;
 
 /// A request. Its `Debug` leaves out the headers, which hold the token.
 #[derive(Clone)]
@@ -31,6 +36,8 @@ pub struct Request {
     pub authorization: Option<String>,
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
+    /// The file sent as the body, streamed from disk.
+    pub file: Option<PathBuf>,
     pub timeout: u32,
     follow_redirects: bool,
 }
@@ -49,6 +56,7 @@ impl Request {
             authorization: None,
             headers: Vec::new(),
             body: None,
+            file: None,
             timeout: TIMEOUT,
             follow_redirects: false,
         }
@@ -62,6 +70,11 @@ impl Request {
             headers: vec![("Content-Type".into(), "application/json".into())],
             ..Self::get(url)
         }
+    }
+
+    /// A `method` (PUT or POST) of the bytes of the file at `file`.
+    pub fn upload(method: &'static str, url: impl Into<String>, file: impl Into<PathBuf>) -> Self {
+        Self { method, file: Some(file.into()), timeout: UPLOAD_TIMEOUT, ..Self::get(url) }
     }
 
     #[must_use]
@@ -100,6 +113,13 @@ impl Request {
         }
         if let Some(body) = &self.body {
             line("data", body);
+        }
+        if let Some(file) = &self.file {
+            line("upload-file", &file.to_string_lossy());
+            line("speed-limit", "1");
+            line("speed-time", &STALLED.to_string());
+            // A signed address may hold brackets, which curl would read as a pattern.
+            config.push_str("globoff\n");
         }
         if self.follow_redirects && self.method == "GET" && self.authorization.is_none() && self.headers.is_empty() {
             config.push_str("location\nproto = \"=https\"\nproto-redir = \"=https\"\nmax-redirs = 3\n");
@@ -194,6 +214,38 @@ impl Response {
     }
 }
 
+/// What `child` wrote once it ends, killed first if `stop` turns true.
+fn wait(mut child: Child, stop: &dyn Fn() -> bool) -> Result<Output, Error> {
+    let failed = |err: std::io::Error| Error::Failed(err.to_string());
+    // Read as it writes, so a full pipe never holds it up.
+    let drain = |mut pipe: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.read_to_end(&mut bytes);
+            bytes
+        })
+    };
+    let stdout = child.stdout.take().map(|pipe| drain(Box::new(pipe)));
+    let stderr = child.stderr.take().map(|pipe| drain(Box::new(pipe)));
+    let mut pause = Duration::from_millis(1);
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(failed)? {
+            break status;
+        }
+        if stop() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Error::Offline("Stopped before it was sent".into()));
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(50));
+    };
+    let joined = |thread: Option<std::thread::JoinHandle<Vec<u8>>>| {
+        thread.and_then(|thread| thread.join().ok()).unwrap_or_default()
+    };
+    Ok(Output { status, stdout: joined(stdout), stderr: joined(stderr) })
+}
+
 /// curl's `%{header_json}`: an object of header names to lists of values.
 fn parse_headers(json: &str) -> BTreeMap<String, String> {
     let Ok(Value::Object(found)) = serde_json::from_str::<Value>(json.trim()) else { return BTreeMap::new() };
@@ -255,7 +307,7 @@ impl Http {
 
     /// Starts `curl`, trying again briefly if its file is still being written (a stand-in a
     /// test has just made, which a process forked meanwhile holds open).
-    fn spawn(&self, timeout: &str) -> std::io::Result<std::process::Child> {
+    fn spawn(&self, timeout: &str) -> std::io::Result<Child> {
         let mut tries = 0;
         loop {
             let started = Command::new(&self.curl)
@@ -268,7 +320,7 @@ impl Http {
             match started {
                 Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 20 => {
                     tries += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    std::thread::sleep(Duration::from_millis(10));
                 }
                 other => return other,
             }
@@ -287,7 +339,18 @@ impl Http {
         self.exchange(request)
     }
 
+    /// [`Self::send`], ending `curl` when `stop` turns true: for a slow upload, which must not
+    /// hold up whoever waits for this thread, such as the app quitting.
+    pub fn send_until(&self, request: &Request, stop: &dyn Fn() -> bool) -> Result<Response, Error> {
+        let (response, body) = self.exchange_until(request, stop)?;
+        Ok(Response { body: String::from_utf8_lossy(&body).into_owned(), ..response })
+    }
+
     fn exchange(&self, request: &Request) -> Result<(Response, Vec<u8>), Error> {
+        self.exchange_until(request, &|| false)
+    }
+
+    fn exchange_until(&self, request: &Request, stop: &dyn Fn() -> bool) -> Result<(Response, Vec<u8>), Error> {
         let mut child = self
             .spawn(&request.timeout.to_string())
             .map_err(|err| Error::Failed(format!("Needs curl to reach the service: {err}")))?;
@@ -295,7 +358,7 @@ impl Http {
             // curl ending early (a bad option) closes the pipe: its exit says why.
             let _ = stdin.write_all(request.config().as_bytes());
         }
-        let output = child.wait_with_output().map_err(|err| Error::Failed(err.to_string()))?;
+        let output = wait(child, stop)?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let reason = stderr.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("curl failed");
@@ -370,6 +433,22 @@ mod tests {
         assert!(redirected.config().contains("proto-redir = \"=https\""));
         assert!(!redirected.clone().authorization("Bearer tok").config().contains("location"));
         assert!(!redirected.header("Authorization", "Bearer tok").config().contains("location"));
+    }
+
+    #[test]
+    fn a_file_is_sent_from_disk_and_a_stop_ends_it() {
+        let request = Request::upload("PUT", "https://example.test/a", "/tmp/shot \"1\".png");
+        let config = request.config();
+        assert!(config.contains(r#"upload-file = "/tmp/shot \"1\".png""#), "{config}");
+        assert!(config.contains("request = \"PUT\"") && config.contains("globoff") && !config.contains("data ="));
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("curl");
+        std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = std::time::Instant::now();
+        let stopped = Http::with_curl(program).send_until(&request, &|| true);
+        assert!(matches!(stopped, Err(Error::Offline(_))), "{stopped:?}");
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

@@ -218,7 +218,15 @@ impl Action for ProjectUpdateAction {
         };
         let id = match &self.op {
             Op::Post { project, body, health } => post(tx, &self.role, *project, body, *health)?,
-            Op::Edit { id, body, health } => edit(tx, *id, body.as_deref(), *health)?,
+            Op::Edit { id, body, health } => {
+                let mut body = body.clone();
+                if let (Some(text), Some(before)) = (&mut body, &before) {
+                    let project = tx.read().get::<projects::Project>(&before.project.key()).map_err(invalid)?;
+                    let remote = project.as_ref().and_then(|project| project.remote.as_ref());
+                    *text = crate::hosted::files::linear_text(&tx.read(), remote, text).map_err(invalid)?;
+                }
+                edit(tx, *id, body.as_deref(), *health)?
+            }
             Op::Delete(id) => delete(tx, *id)?,
             Op::Restore(id) => restore(tx, *id)?,
         };

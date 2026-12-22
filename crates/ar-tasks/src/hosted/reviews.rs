@@ -864,7 +864,7 @@ mod tests {
                 host: HOST,
                 viewer: Account { id: viewer.id.clone(), login: viewer.login.clone(), url: None },
                 teams: Vec::new(),
-                repos: vec![HostedRepo { name: "o/demo".into(), path: repo.clone(), reachable: true }],
+                repos: vec![HostedRepo { name: "o/demo".into(), path: repo.clone(), reachable: true, push: None }],
                 from_cli: false,
             },
         )
@@ -937,7 +937,7 @@ mod tests {
                 host: HOST,
                 viewer: Account { id: viewer.id.clone(), login: viewer.login.clone(), url: None },
                 teams: Vec::new(),
-                repos: vec![HostedRepo { name: "o/demo".into(), path: repo.clone(), reachable: true }],
+                repos: vec![HostedRepo { name: "o/demo".into(), path: repo.clone(), reachable: true, push: None }],
                 from_cli: false,
             },
         )
@@ -1103,7 +1103,7 @@ mod tests {
                 host: HOST,
                 viewer: Account { id: viewer.id.clone(), login: viewer.login.clone(), url: None },
                 teams: Vec::new(),
-                repos: vec![HostedRepo { name: "o/demo".into(), path: repo.clone(), reachable: true }],
+                repos: vec![HostedRepo { name: "o/demo".into(), path: repo.clone(), reachable: true, push: None }],
                 from_cli: false,
             },
         )

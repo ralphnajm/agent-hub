@@ -11,7 +11,7 @@ use ar_tasks::hosted::linear_edits::{
     CommentCreate, CommentEdit, IssueCreate, IssueEdit, IssueField, LinearEditAction, connection_on,
 };
 use ar_tasks::hosted::linear_relations::{RelationEdit, SubscriberEdit};
-use ar_tasks::{RemoteId, Task, TaskId};
+use ar_tasks::{FileStore, RemoteId, Task, TaskId};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -157,13 +157,31 @@ fn allow_send(ctx: &Context<'_>, edit: &Edit) -> Result<bool, SyncError> {
     })?)
 }
 
+const GONE_TICKET: &str = "This ticket no longer syncs through this Linear connection";
+
 pub(super) fn send(
     http: &Http,
     pacer: &Pacer,
     key: &str,
+    store: &FileStore,
     effect: &Effect,
     ctx: &Context<'_>,
 ) -> Result<Outcome, SyncError> {
+    // The files its texts embed go up first, and the texts then link them there.
+    let allowed = || {
+        if let Some(outcome) = crate::push_projects::refused(effect, ctx)? {
+            return Ok(Some(outcome));
+        }
+        match Edit::decode(effect) {
+            Some(edit) if !allow_send(ctx, &edit)? => Ok(Some(Outcome::Rejected { message: GONE_TICKET.into() })),
+            _ => Ok(None),
+        }
+    };
+    let uploaded = match crate::uploads::upload(http, pacer, key, store, effect, ctx, allowed)? {
+        Ok(uploaded) => uploaded,
+        Err(outcome) => return Ok(outcome),
+    };
+    let effect = uploaded.as_ref().unwrap_or(effect);
     if let Some(outcome) = crate::push_projects::send(http, pacer, key, effect, ctx)? {
         return Ok(outcome);
     }
@@ -171,7 +189,7 @@ pub(super) fn send(
         return Ok(Outcome::Rejected { message: "Unrecognized Linear edit".into() });
     };
     if !allow_send(ctx, &edit)? {
-        return Ok(Outcome::Rejected { message: "This ticket no longer syncs through this Linear connection".into() });
+        return Ok(Outcome::Rejected { message: GONE_TICKET.into() });
     }
     let (operation, query, variables, result) = match &edit {
         Edit::Issue(edit) if edit.field == IssueField::Archived => {

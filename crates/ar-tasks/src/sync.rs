@@ -20,6 +20,7 @@ use std::path::Path;
 
 use crate::files::FileStore;
 use crate::history::{Cause, Change, Entry, Field, PlanEvent};
+use crate::hosted::files::{HostedFiles, readable};
 use crate::model::{Actor, Assignee, Priority, ReviewChange, ReviewRequest, Status, Task, TaskId, ThreadRef, Verdict};
 use crate::plan::PlanVersion;
 use crate::review::{ReviewId, ReviewNews};
@@ -881,11 +882,13 @@ fn dedup(effects: Vec<Effect>) -> Vec<Effect> {
 /// and how to finish it.
 pub fn task_message(tasks: &Tasks, id: TaskId, files: &FileStore, history: &[Entry]) -> Option<String> {
     let task = tasks.get(id)?;
-    let mut text = intro(task, files, "Task");
+    let mut text = intro(tasks, task, files, "Task");
     if let Some(brief) = tasks.plan(id).and_then(crate::plan::brief) {
         let _ = write!(text, "\n\n{brief}");
     }
-    if let Some(comments) = comments_brief(&tasks.known_key(id), history, &files.task_dir(id)) {
+    if let Some(comments) =
+        comments_brief(&tasks.known_key(id), history, &files.task_dir(id), files, tasks.hosted_files())
+    {
         let _ = write!(text, "\n\n{comments}");
     }
     if let Some(parent) = task.parent.and_then(|parent| tasks.get(parent)) {
@@ -904,11 +907,11 @@ pub fn task_message(tasks: &Tasks, id: TaskId, files: &FileStore, history: &[Ent
 }
 
 /// The start of what an agent is told of `task`: its title, what to do and the files kept with it.
-fn intro(task: &Task, files: &FileStore, lead: &str) -> String {
+fn intro(tasks: &Tasks, task: &Task, files: &FileStore, lead: &str) -> String {
     let id = task.id;
     let mut text = format!("{lead} {}: {}", task.known_key(), task.title);
     if !task.purpose.trim().is_empty() {
-        let _ = write!(text, "\n\n{}", crate::files::absolute(task.purpose.trim(), &files.task_dir(id)));
+        let _ = write!(text, "\n\n{}", readable(task.purpose.trim(), &files.task_dir(id), files, tasks.hosted_files()));
     }
     if !task.files.is_empty() {
         text.push_str("\n\nFiles attached to it:");
@@ -925,11 +928,13 @@ fn intro(task: &Task, files: &FileStore, lead: &str) -> String {
 /// the plan as the ticket's Plan; it doesn't build anything.
 pub fn planner_message(tasks: &Tasks, id: TaskId, files: &FileStore, history: &[Entry]) -> Option<String> {
     let task = tasks.get(id)?;
-    let mut text = intro(task, files, "Plan for");
+    let mut text = intro(tasks, task, files, "Plan for");
     if let Some(version) = tasks.plan(id).and_then(|plan| plan.current().cloned()) {
         let _ = write!(text, "\n\n## The plan so far (version {})\n\n{}", version.n, version.text.trim());
     }
-    if let Some(comments) = comments_brief(&tasks.known_key(id), history, &files.task_dir(id)) {
+    if let Some(comments) =
+        comments_brief(&tasks.known_key(id), history, &files.task_dir(id), files, tasks.hosted_files())
+    {
         let _ = write!(text, "\n\n{comments}");
     }
     if let Some(parent) = task.parent.and_then(|parent| tasks.get(parent)) {
@@ -955,12 +960,12 @@ const COMMENTS_BUDGET: usize = 4_000;
 /// and dates, under "## Comments": the newest that fit [`COMMENTS_BUDGET`],
 /// saying how many older ones were left out. Their files link by their paths
 /// from `dir`, the task's folder.
-fn comments_brief(key: &str, history: &[Entry], dir: &Path) -> Option<String> {
+fn comments_brief(key: &str, history: &[Entry], dir: &Path, files: &FileStore, hosted: &HostedFiles) -> Option<String> {
     let comments: Vec<String> = history
         .iter()
         .filter_map(|entry| match &entry.change {
             Change::Comment { text, .. } if !text.trim().is_empty() => {
-                let said = crate::files::absolute(crate::mentions::plain(text).trim(), dir);
+                let said = readable(crate::mentions::plain(text).trim(), dir, files, hosted);
                 Some(format!("{}, {}:\n{said}", capitalised(&actor_name(&entry.actor)), comment_date(entry.at)))
             }
             _ => None,

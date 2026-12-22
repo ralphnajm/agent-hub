@@ -6,6 +6,7 @@
 
 mod pull;
 mod push;
+mod uploads;
 mod wire;
 
 use std::cell::Cell;
@@ -18,7 +19,7 @@ use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, Sync
 use ar_data::{Action, Effect, Entity};
 use ar_http::pace::{Paced, Pacer};
 use ar_http::{Http, Request, Response};
-use ar_tasks::{Account, ConnectionAction, Host, ReviewId};
+use ar_tasks::{Account, ConnectionAction, FileStore, Host, ReviewId};
 
 const API: &str = "https://api.github.com";
 const MIN_GAP: Duration = Duration::from_millis(400);
@@ -63,6 +64,8 @@ pub struct Sources {
 /// GitHub as a connector of the sync engine, named as its connection.
 pub struct GithubConnector {
     sources: Sources,
+    /// Where the files the texts it sends embed are kept.
+    files: FileStore,
     http: Http,
     pacer: Pacer,
     /// What the CLI said last, and when.
@@ -83,6 +86,7 @@ impl GithubConnector {
     pub fn new(sources: Sources) -> Self {
         Self {
             sources,
+            files: FileStore::app(),
             http: Http::system(),
             pacer: Pacer::new(MIN_GAP).with_initial_hold(Duration::from_mins(1)),
             cli: Mutex::new(None),
@@ -96,6 +100,13 @@ impl GithubConnector {
     #[must_use]
     pub fn with_http(mut self, http: Http) -> Self {
         self.http = http;
+        self
+    }
+
+    /// Reads the files of the texts it sends from `files`.
+    #[must_use]
+    pub fn with_files(mut self, files: FileStore) -> Self {
+        self.files = files;
         self
     }
 
@@ -136,12 +147,17 @@ impl GithubConnector {
     }
 
     fn send(&self, token: &str, request: Request) -> Result<Response, Failure> {
+        self.send_until(token, request, &|| false)
+    }
+
+    /// [`Self::send`], ending the request when `stop` turns true.
+    fn send_until(&self, token: &str, request: Request, stop: &dyn Fn() -> bool) -> Result<Response, Failure> {
         let request = request
             .authorization(format!("Bearer {token}"))
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .header("User-Agent", "agent-hub");
-        let response = self.pacer.send(&self.http, &request).map_err(|error| match error {
+        let response = self.pacer.send_until(&self.http, &request, stop).map_err(|error| match error {
             Paced::Held(until) => Failure::RateLimited(until.saturating_duration_since(Instant::now())),
             Paced::Failed(ar_http::Error::Failed(reason)) => {
                 Failure::Unreachable(ar_http::Error::Failed(ar_http::redact(&reason, token)))
@@ -174,18 +190,30 @@ impl GithubConnector {
         Ok(Account { id: user["id"].to_string(), login: text(&user["login"]), url: text(&user["html_url"]) })
     }
 
-    fn reachable(&self, token: &str, name: &str) -> Result<bool, Failure> {
+    fn reachable(&self, token: &str, name: &str) -> Result<Option<Repo>, Failure> {
         let response = self.send(token, Request::get(format!("{API}/repos/{name}")))?;
         match response.status {
-            200 => Ok(true),
+            200 => {
+                let repo = response.json().unwrap_or_default();
+                Ok(Some(Repo { id: repo["id"].as_u64(), push: repo["permissions"]["push"].as_bool() }))
+            }
             // Not there, or not for this token (an organization that wants SSO).
-            403 | 404 => Ok(false),
+            403 | 404 => Ok(None),
             _ => Err(Failure::Unreachable(ar_http::Error::Failed(format!(
                 "GitHub answered: {}",
                 response.reason(token)
             )))),
         }
     }
+}
+
+/// What GitHub says of a repository the account sees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Repo {
+    /// Its number, which an upload names it by.
+    id: Option<u64>,
+    /// Whether the account can write to it.
+    push: Option<bool>,
 }
 
 impl Connector for GithubConnector {
@@ -332,8 +360,8 @@ mod tests {
         let http =
             fake_curl(dir.path(), &[("/repos/o/there", "user.json", 200), ("/repos/o/gone", "not_found.json", 404)]);
         let connector = GithubConnector::new(sources(None, None).0).with_http(http);
-        assert_eq!(connector.reachable("t", "o/there"), Ok(true));
-        assert_eq!(connector.reachable("t", "o/gone"), Ok(false));
+        assert!(connector.reachable("t", "o/there").unwrap().is_some());
+        assert_eq!(connector.reachable("t", "o/gone"), Ok(None));
     }
 
     #[test]

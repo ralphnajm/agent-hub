@@ -1,0 +1,80 @@
+# Images go to GitHub with the text they are in.
+# setup: git clone -q "$REPO" "$XDG/../github-source" && git -C "$XDG/../github-source" checkout -qb github-feature
+# setup: printf '\nThe GitHub pull request adds this line.\nSecond line of the patch.\n' >> "$XDG/../github-source/README.md" && git -C "$XDG/../github-source" commit -qam "A GitHub change"
+# setup: git -C "$XDG/../github-source" update-ref refs/pull/17/head HEAD && git -C "$XDG/../github-source" config uploadpack.allowReachableSHA1InWant true
+# setup: git -C "$REPO" remote add origin https://github.com/fixture/demo.git && git -C "$REPO" config "url.$XDG/../github-source.insteadOf" https://github.com/fixture/demo.git
+# setup: mkdir -p "$XDG/state" && printf initial > "$XDG/state/github-stage" && printf '%s %s\n' "$(git -C "$XDG/../github-source" rev-parse HEAD)" "$(git -C "$REPO" rev-parse main)" > "$XDG/state/github-commits"
+# setup: printf '#!/bin/sh\n[ "$1 $2" = "auth token" ] && { echo ghp_fixture; exit 0; }\nexit 1\n' > "$XDG/../bin/gh"
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# setup: mkdir -p "$REPO/../inbox" && magick -size 360x140 gradient:"#2f5fd0-#8a4fe0" "$REPO/../inbox/one.png"
+# env: GIT_ALLOW_PROTOCOL=file
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+within 30 entity review remote.key=demo#17 on.type=unlinked
+click Reviews
+text demo#17 Import the demo patch
+key j
+key Return
+text Approve
+text Add a comment…
+click Add a comment…
+type Shot:
+key Return
+copy image/png $REPO/../inbox/one.png
+key ctrl+v
+file data/agent-hub/tasks/drafts/q1-review/files/*/Screenshot* PNG
+shot pasted
+click Comment
+within 30 file state/github-uploads
+within 30 sql SELECT count(*) FROM outbox WHERE connector = 'github' AND kind = 'pr.comment' AND state = 'done' => 1
+sh sleep 4
+settled
+shot sent
+click Files
+text Filter files
+settled
+shot files
+# A line comment and a reply to a thread wait for the review they go with.
+click 1007 331
+text Comment
+type Line:
+key Return
+copy image/png $REPO/../inbox/one.png
+key ctrl+v
+file data/agent-hub/tasks/drafts/q1-review/files/*/Screenshot* PNG
+shot line-box
+key ctrl+Return
+settled
+shot line-pending
+click 1064 274
+settled
+shot thread-open
+click 1234 454
+type Reply:
+key Return
+copy image/png $REPO/../inbox/one.png
+key ctrl+v
+file data/agent-hub/tasks/drafts/q1-review/files/*/Screenshot* PNG
+shot reply-box
+key ctrl+Return
+settled
+shot replied
+click Request changes · 2
+within 30 sql SELECT count(*) FROM outbox WHERE connector = 'github' AND kind = 'pr.review' AND state = 'done' => 1
+# One upload for each file, its address in what was sent, and no local path anywhere in it.
+sh test "$(wc -l < "$XDG/state/github-uploads")" = 3
+sh test "$(grep -o 'user-attachments/assets/upload-[0-9]*' "$XDG/state/github-mutations.jsonl" | sort -u | wc -l)" = 3
+sh ! grep -q '](<*files/\|](<*/' "$XDG/state/github-mutations.jsonl"
+sql SELECT count(*) FROM entities WHERE kind = 'hosted_file' => 3
+# After the pull that follows and a restart the images still show, from the copies here.
+sh sleep 4
+restart
+click Reviews
+text demo#17 Import the demo patch
+key j
+key Return
+text Add a comment…
+settled
+shot restarted

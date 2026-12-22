@@ -99,6 +99,7 @@ pub const KINDS: &[&str] = &[
     crate::projects::Project::KIND,
     crate::project_updates::ProjectUpdate::KIND,
     crate::milestones::ProjectMilestone::KIND,
+    crate::hosted::files::HostedFile::KIND,
 ];
 
 /// Every task (the deleted ones too, for restoring) and every review, and
@@ -120,7 +121,8 @@ pub fn load(read: &Reader<'_>) -> Result<Tasks, Error> {
         .with_milestones(milestones)
         .with_reviews(read.all::<CodeReview>()?, next_review)
         .with_plans(plans)
-        .with_projects(projects.map(|project| project.id)))
+        .with_projects(projects.map(|project| project.id))
+        .with_hosted_files(crate::hosted::files::HostedFiles::read(read)?))
 }
 
 /// Review `id`, if it's kept.
@@ -316,6 +318,28 @@ impl Action for TaskAction {
     }
 }
 
+/// The texts `op` rewrites of an item on a host, with the files already uploaded there linked by
+/// their address ([`crate::hosted::files::as_hosted`]).
+fn uploaded_links(tx: &Tx<'_>, tasks: &Tasks, op: &mut Op) -> Result<(), Error> {
+    use crate::hosted::files::{linear_text, review_text};
+    let read = tx.read();
+    match op {
+        Op::ForOperator(inner) => return uploaded_links(tx, tasks, inner),
+        Op::Edit { id, edit } => {
+            if let (Some(task), Some(text)) = (tasks.get(*id), &mut edit.purpose) {
+                *text = linear_text(&read, task.remote.as_ref(), text)?;
+            }
+        }
+        Op::EditReview { id, summary: Some(text), .. } | Op::EditReviewComment { id, text: Some(text), .. } => {
+            if let Some(review) = tasks.review(*id) {
+                *text = review_text(&read, review, text)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Applies `op` for `role` in `tx`: the tasks as the transaction sees them,
 /// changed by the rules, and what changed written back.
 pub(crate) fn run(
@@ -372,6 +396,8 @@ fn applied_as(
     {
         return Ok(Err(refused));
     }
+    // Files already uploaded stay linked by their address.
+    uploaded_links(tx, &tasks, &mut op).map_err(invalid)?;
     // A ticket made for a host is checked against its connection, and takes its id there.
     if let Op::Create(new) = &mut op
         && let Err(refused) = crate::hosted::linear_edits::resolve_new_host(&tx.read(), &tasks, new)

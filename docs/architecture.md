@@ -86,6 +86,27 @@ remote key, then a ticket's `aliases` (keys it had on its host, and its `AH-N` i
 tools resolve their arguments that way before parsing them (`ar_tools::tasks::resolve_keys`) and show
 answers with each hosted id as its key (`show_keys`).
 
+**Files in hosted texts** ([`hosted::files`](../crates/ar-tasks/src/hosted/files.rs)). A host can't read a file
+on this machine, so before a connector sends a text it uploads every file the text embeds and links it there,
+in the place it had. That covers a pull request's comments, replies, reviews and description, and Linear's
+comments, issue descriptions, project descriptions and updates. What stays local keeps its `files/…` links.
+
+- Only kept files (`files/<id>/<name>`, which someone attached) are uploaded: an upload can't be undone. A
+  text linking another path on this machine is refused, as is one with a file the host won't take (no write
+  access, empty, GitHub's types and sizes). It stays unsent with the reason, like any refused change, and every
+  file is checked before the first goes. What can be known is said in a toast as the file is added. A file that
+  isn't there yet is retried, as a new ticket's files are moved into place just after its send is queued.
+- GitHub takes files at `uploads.github.com/user-attachments/assets` (what `gh … --attach` uses; not in the
+  REST docs), with the connection's token and the repository's id. Linear's `fileUpload` gives an address to
+  `PUT` the bytes to, which gets no key: it's another host.
+- Each address is kept the moment it comes, as a `hosted_file` entity (address, host, scope, local copy), so a
+  send that is cut off and tried again doesn't upload twice. Then, in one transaction, every unsent effect
+  holding the link and the texts stored here are rewritten to the address, so what a pull brings back is what
+  is here: no edit of someone else's, no override. A text written later with the local link of an uploaded file
+  is given its address again (`as_hosted`).
+- A hosted address is drawn from its copy (`HostedFiles::localize`), never fetched, and agents and tools read
+  it as the copy's path (`readable`). Images that other people put on a host aren't fetched.
+
 ### Sync engine
 
 [`ar_data::sync`](../crates/ar-data/src/sync) runs one worker per connector against the shared
@@ -1632,7 +1653,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/mcp-secrets.json` | The values of the MCP servers' environment variables and headers, only where there's no system keyring to keep them in; mode 0600 | Unversioned |
 | `$XDG_RUNTIME_DIR/agent-hub/mcp/` (the state folder's `run/` without one) | Each running Claude Code session's MCP configuration, naming variables rather than values; mode 0600, removed with the session and at startup | Unversioned |
 | `~/.local/share/agent-hub/usage.json` | Each agent's plan usage, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
-| `~/.local/share/agent-hub/tasks/<id>/files/<file id>/<name>` | A task's attachments, copied in when added; the task's `files` in `hub.db` record each one's name, size, type, who added it and when, and its description and comments link them as `files/<file id>/<name>`. Kept while the task is deleted, so restoring it brings them back. Files pasted or dropped into a text not saved yet wait in `tasks/drafts/<draft>/files/`. Those of a review's text boxes share the draft `<review>-review` and move, as each text is posted, to the review's home: its ticket's folder, or `tasks/reviews/<review>/`. A review of a GitHub pull request takes none (`github_edits::refuses_files`) | File-specific |
+| `~/.local/share/agent-hub/tasks/<id>/files/<file id>/<name>` | A task's attachments, copied in when added; the task's `files` in `hub.db` record each one's name, size, type, who added it and when, and its description and comments link them as `files/<file id>/<name>`. Kept while the task is deleted, so restoring it brings them back. Files pasted or dropped into a text not saved yet wait in `tasks/drafts/<draft>/files/`. Those of a review's text boxes share the draft `<review>-review` and move, as each text is posted, to the review's home: its ticket's folder, or `tasks/reviews/<review>/`. A project's descriptions and updates keep theirs in `tasks/projects/<P-n>/`, an update box's waiting in the draft `<project>-update`. A hosted text links an uploaded file by the host's address, and `hosted_file` entities in `hub.db` say which copy here each is ([Hosted items](#hosted-items)) | File-specific |
 | `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 2 |
 | `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task history and record log, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 2 |
 | `~/.local/state/agent-hub/ui-state.json` | Where the user left the app (each repo's open thread and file viewer, the open task and bot, the sidebar, pane widths, filters, scroll positions, the window's position, unsent task drafts), as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 9 |

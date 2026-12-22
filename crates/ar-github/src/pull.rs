@@ -149,7 +149,7 @@ impl GithubConnector {
             .into_iter()
             .filter_map(|path| {
                 let name = ar_profiles::github_repository(&path)?;
-                seen.insert(name.clone()).then_some(HostedRepo { path, name, reachable: false })
+                seen.insert(name.clone()).then_some(HostedRepo { path, name, reachable: false, push: None })
             })
             .collect();
         Reference { pending, ..Reference::default() }
@@ -168,7 +168,9 @@ impl GithubConnector {
         if reference.viewer.is_none() {
             reference.viewer = Some(self.viewer(token)?);
         } else if let Some(mut repo) = reference.pending.pop_front() {
-            repo.reachable = self.reachable(token, &repo.name)?;
+            let found = self.reachable(token, &repo.name)?;
+            repo.reachable = found.is_some();
+            repo.push = found.and_then(|found| found.push);
             reference.repos.push(repo);
         }
         if !reference.pending.is_empty() {

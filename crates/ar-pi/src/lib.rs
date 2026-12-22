@@ -9,6 +9,7 @@
 //! same pipe. It always has full access: it asks for no permission, only the
 //! user's answers to its questions ([`ASK`]).
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -17,11 +18,15 @@ use std::process::{Command, Stdio};
 use anyhow::Context as _;
 use serde_json::{Value, json};
 
+pub mod account;
 pub mod wire;
 
+use account::Account;
 use ar_agents::delivery::Steering;
+use ar_agents::title::TitleRequest;
+use ar_agents::usage::{Credits, UsageUpdate, UsageWindow, clock_time, limit_text, window_label};
 use ar_agents::{
-    Adapter, AgentKind, AppToolCall, Attachment, Choice, Compaction, ContextEntry, ContextUsage, Decoded,
+    AccessToken, Adapter, AgentKind, AppToolCall, Attachment, Choice, Compaction, ContextEntry, ContextUsage, Decoded,
     DetectedAgent, Event, FileEdit, ModelOption, PermissionMode, PermissionRequest, Prompt, PromptAnswer, Protocol,
     Question, Readiness, Session, StartOptions, ToolCall, ToolContent, ToolKind, WorkUsage,
 };
@@ -133,8 +138,55 @@ fn system_prompt(context: Option<&str>) -> String {
 }
 
 /// Agent Hub's own agent, as the app drives it.
-#[derive(Debug, Default)]
-pub struct PiAdapter;
+#[derive(Debug)]
+pub struct PiAdapter {
+    account: &'static dyn Account,
+}
+
+impl PiAdapter {
+    pub const fn new(account: &'static dyn Account) -> Self {
+        Self { account }
+    }
+}
+
+/// What the plan says of its limits, as the app keeps usage.
+fn usage_update(limits: wire::Limits, now: i64) -> UsageUpdate {
+    let windows: Vec<UsageWindow> = limits
+        .windows
+        .into_iter()
+        .map(|window| UsageWindow {
+            label: window.minutes.map_or_else(|| window.id.clone(), window_label),
+            id: window.id,
+            used_percent: window.used_percent,
+            resets_at: window.resets_at,
+        })
+        .collect();
+    let reason = (limits.limited == Some(true)).then(|| {
+        let full = windows.iter().filter(|window| window.used_at(now) >= 100.0).max_by_key(|window| window.resets_at);
+        let label = full.map_or("usage", |window| window.label.as_str());
+        let until = limits.until.or_else(|| full.and_then(|window| window.resets_at));
+        limit_text(AgentKind::Hub, label, until, |at| clock_time(at, now))
+    });
+    UsageUpdate {
+        plan: limits.plan,
+        windows,
+        complete: limits.complete,
+        limited: limits.limited,
+        limited_until: limits.until,
+        reason,
+        credits: limits.credits.map(|credits| Credits {
+            enabled: credits.has || credits.unlimited,
+            unlimited: credits.unlimited,
+            balance: credits.balance,
+            ..Credits::default()
+        }),
+        limit_resets: None,
+    }
+}
+
+fn now() -> i64 {
+    i64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs()).unwrap_or(i64::MAX)
+}
 
 impl Adapter for PiAdapter {
     fn kind(&self) -> AgentKind {
@@ -151,12 +203,11 @@ impl Adapter for PiAdapter {
     }
 
     /// Ready once there's a model for it to run on. It comes with the app,
-    /// so its version is always the right one.
+    /// so its version is always the right one; its models come with the
+    /// sign-in.
     fn check(&self, agent: &DetectedAgent) -> Readiness {
-        match models(&agent.path) {
-            Ok(models) if models.is_empty() => {
-                Readiness::Unknown(format!("{} has no model to run on yet", AgentKind::Hub.name()))
-            }
+        match models(&agent.path, self.account.signed_in()) {
+            Ok(models) if models.is_empty() => Readiness::SignedOut { command: self.account.sign_in_command() },
             Ok(_) => Readiness::Ready,
             Err(err) => Readiness::Unknown(format!("{err:#}")),
         }
@@ -165,6 +216,34 @@ impl Adapter for PiAdapter {
     /// It's only ever used from the app, which knows its repos.
     fn used_folders(&self, _home: &Path) -> Vec<(PathBuf, u64)> {
         Vec::new()
+    }
+
+    fn hint(&self, error: &str) -> Option<String> {
+        let unsigned = error.contains("signed in to ChatGPT") || error.contains("ChatGPT sign-in");
+        unsigned.then(|| format!("Sign in from a terminal: {}", self.account.sign_in_command()))
+    }
+
+    fn usage(&self, agent: &DetectedAgent) -> anyhow::Result<Option<UsageUpdate>> {
+        if !self.account.signed_in() {
+            return Ok(Some(UsageUpdate { complete: true, ..UsageUpdate::default() }));
+        }
+        let fresh = |refused| self.account.fresh(&agent.path, refused).map_err(anyhow::Error::msg);
+        let token = fresh(None)?;
+        let mut limits = account::usage(&agent.path, token.access.expose())?;
+        if limits.is_none() {
+            let token = fresh(Some(token.expires))?;
+            limits = account::usage(&agent.path, token.access.expose())?;
+        }
+        let limits = limits.context("ChatGPT refused the sign-in")?;
+        Ok(Some(usage_update(limits, now())))
+    }
+
+    fn name_chat(&self, agent: &DetectedAgent, request: &TitleRequest) -> anyhow::Result<Option<String>> {
+        if !self.account.signed_in() {
+            return Ok(None);
+        }
+        let token = self.account.fresh(&agent.path, None).map_err(anyhow::Error::msg)?;
+        Ok(ar_agents::title::clean(&account::title(&agent.path, &token, &request.prompt())?))
     }
 
     fn context_format(&self) -> Option<u32> {
@@ -188,17 +267,25 @@ impl Adapter for PiAdapter {
     }
 
     fn launch(&self, agent: &DetectedAgent, cwd: &Path, options: &StartOptions) -> anyhow::Result<Session> {
-        Session::start(agent, Box::new(Pi::new(options.clone(), cwd.to_path_buf())), cwd, options)
+        let mut pi = Pi::new(options.clone(), cwd.to_path_buf());
+        pi.token = self.account.current();
+        Session::start(agent, Box::new(pi), cwd, options)
     }
 }
 
-/// The models the helper at `program` can run on now.
-fn models(program: &Path) -> anyhow::Result<Vec<wire::Model>> {
+/// The models the helper at `program` can run on now, with the `ChatGPT` plan's
+/// when `signed_in`.
+fn models(program: &Path, signed_in: bool) -> anyhow::Result<Vec<wire::Model>> {
     let mut command = Command::new(program);
     for name in WITHOUT_ENV {
         command.env_remove(name);
     }
-    let output = command.arg("--models").stdin(Stdio::null()).output().context("Couldn't start the helper")?;
+    let output = command
+        .arg("--models")
+        .args(signed_in.then_some(account::PROVIDER))
+        .stdin(Stdio::null())
+        .output()
+        .context("Couldn't start the helper")?;
     if !output.status.success() {
         anyhow::bail!("The helper couldn't list its models: {}", String::from_utf8_lossy(&output.stderr).trim());
     }
@@ -216,11 +303,20 @@ pub struct Pi {
     folder: PathBuf,
     /// The turn is over: nothing goes to the helper any more.
     settled: bool,
+    /// The sign-in's token it opens with.
+    token: Option<AccessToken>,
+    /// The tokens it was given, which no trace keeps.
+    secrets: Vec<ar_agents::mcp::Secret>,
+}
+
+/// A token as `open` and `token` carry it.
+fn token_json(token: &AccessToken) -> Value {
+    json!({"provider": account::PROVIDER, "access": token.access.expose(), "expires": token.expires})
 }
 
 impl Pi {
     pub fn new(options: StartOptions, folder: PathBuf) -> Self {
-        Self { options, folder, settled: false }
+        Self { options, folder, ..Self::default() }
     }
 }
 
@@ -323,6 +419,10 @@ impl Protocol for Pi {
                 open[key] = json!(value);
             }
         }
+        if let Some(token) = &self.token {
+            open["token"] = token_json(token);
+            self.secrets.push(token.access.clone());
+        }
         vec![with_entries(&open, &self.options.context)]
     }
 
@@ -358,6 +458,29 @@ impl Protocol for Pi {
             return Vec::new();
         }
         vec![json!({"type": "tool_progress", "id": id, "text": text}).to_string()]
+    }
+
+    fn give_token(&mut self, token: Result<&AccessToken, &str>) -> Vec<String> {
+        if self.settled {
+            return Vec::new();
+        }
+        vec![match token {
+            Ok(token) => {
+                self.secrets.push(token.access.clone());
+                json!({"type": "token", "token": token_json(token)}).to_string()
+            }
+            Err(error) => json!({"type": "token_failed", "provider": account::PROVIDER, "error": error}).to_string(),
+        }]
+    }
+
+    fn traced<'a>(&self, line: &'a str) -> Cow<'a, str> {
+        let mut line = Cow::Borrowed(line);
+        for secret in self.secrets.iter().map(ar_agents::mcp::Secret::expose).filter(|secret| !secret.is_empty()) {
+            if line.contains(secret) {
+                line = Cow::Owned(line.replace(secret, "…"));
+            }
+        }
+        line
     }
 
     // The model and effort are picked with each turn's session.
@@ -463,9 +586,15 @@ impl Protocol for Pi {
                 self.settled = true;
                 events.push(Event::TurnFinished { error });
             }
-            FromHelper::TokenNeeded { provider } => {
-                tracing::warn!(provider, "The helper asked for a sign-in the app doesn't have");
+            FromHelper::TokenNeeded { provider, refused } => {
+                if provider == account::PROVIDER {
+                    events.push(Event::TokenNeeded { refused });
+                } else {
+                    let error = json!({"type": "token_failed", "provider": provider, "error": "No such sign-in"});
+                    decoded.replies.push(error.to_string());
+                }
             }
+            FromHelper::Limits { limits } => events.push(Event::Usage(usage_update(limits, now()))),
             FromHelper::Unknown => {}
         }
         decoded
@@ -507,6 +636,88 @@ fn tool_call(id: String, name: String, args: &Value) -> ToolCall {
 mod tests {
     use super::*;
     use ar_agents::{AppTool, Image};
+
+    /// A sign-in that's there or not, for the adapter.
+    #[derive(Debug)]
+    struct Signed(bool);
+
+    impl Account for Signed {
+        fn signed_in(&self) -> bool {
+            self.0
+        }
+
+        fn current(&self) -> Option<AccessToken> {
+            self.0.then(|| AccessToken { access: ar_agents::mcp::Secret::new("secret-access"), expires: 7 })
+        }
+
+        fn fresh(&self, _program: &Path, _refused: Option<i64>) -> Result<AccessToken, String> {
+            self.current().ok_or_else(|| "signed out".to_owned())
+        }
+
+        fn sign_in_command(&self) -> String {
+            "agent-hub sign-in chatgpt".to_owned()
+        }
+    }
+
+    static SIGNED_IN: Signed = Signed(true);
+    static SIGNED_OUT: Signed = Signed(false);
+
+    #[test]
+    fn a_turn_opens_with_the_access_token_which_no_trace_keeps() {
+        let mut pi = Pi { token: SIGNED_IN.current(), ..Pi::default() };
+        let open = pi.handshake().remove(0);
+        assert_eq!(
+            sent(std::slice::from_ref(&open))["token"],
+            json!({"provider": "openai-codex", "access": "secret-access", "expires": 7})
+        );
+        assert!(!pi.traced(&open).contains("secret-access"));
+        // A new one, when the turn asks for it, is left out too.
+        let decoded = pi.decode(r#"{"type":"token_needed","provider":"openai-codex","refused":7}"#);
+        assert_eq!(decoded.events, [Event::TokenNeeded { refused: Some(7) }]);
+        let next = AccessToken { access: ar_agents::mcp::Secret::new("next-access"), expires: 9 };
+        let line = pi.give_token(Ok(&next)).remove(0);
+        assert_eq!(sent(std::slice::from_ref(&line))["token"]["access"], "next-access");
+        assert!(!pi.traced(&line).contains("next-access"));
+        let failed = sent(&pi.give_token(Err("The ChatGPT sign-in ran out")));
+        assert_eq!(
+            (&failed["type"], &failed["error"]),
+            (&json!("token_failed"), &json!("The ChatGPT sign-in ran out"))
+        );
+        let other = pi.decode(r#"{"type":"token_needed","provider":"other"}"#);
+        assert_eq!((other.events, sent(&other.replies)["type"].clone()), (Vec::new(), json!("token_failed")));
+        pi.decode(r#"{"type":"settled"}"#);
+        assert_eq!(pi.give_token(Ok(&next)), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_plans_limits_become_usage_and_a_refusal_says_until_when() {
+        let mut pi = Pi::default();
+        let limits = json!({"type": "limits", "limits": {"plan": "plus", "windows": [
+            {"id": "primary", "usedPercent": 100, "minutes": 300, "resetsAt": 4_102_444_800_i64},
+            {"id": "secondary", "usedPercent": 10, "minutes": 10080}],
+            "credits": {"has": false, "unlimited": false, "balance": 0}, "limited": true, "until": 4_102_444_800_i64}});
+        let events = pi.decode(&limits.to_string()).events;
+        let [Event::Usage(update)] = &events[..] else { panic!("{events:?}") };
+        assert!(update.is_limited() && !update.complete);
+        assert_eq!(update.limited_until, Some(4_102_444_800));
+        assert!(update.reason.as_deref().unwrap().starts_with("Hub hit its 5-hour limit (resets "));
+        let labels: Vec<&str> = update.windows.iter().map(|window| window.label.as_str()).collect();
+        assert_eq!((update.plan.as_deref(), labels), (Some("plus"), vec!["5-hour", "Weekly"]));
+        assert!(!update.credits.as_ref().unwrap().enabled);
+    }
+
+    #[test]
+    fn signed_out_it_reads_no_usage_names_no_chat_and_says_how_to_sign_in() {
+        let adapter = PiAdapter::new(&SIGNED_OUT);
+        let agent = DetectedAgent { kind: AgentKind::Hub, path: "/nowhere".into(), version: None };
+        let usage = adapter.usage(&agent).unwrap().unwrap();
+        assert!(usage.complete && usage.windows.is_empty());
+        let request = TitleRequest { user: "a".into(), reply: "b".into() };
+        assert_eq!(adapter.name_chat(&agent, &request).unwrap(), None);
+        let hint = adapter.hint("Hub isn't signed in to ChatGPT").unwrap();
+        assert_eq!(hint, "Sign in from a terminal: agent-hub sign-in chatgpt");
+        assert_eq!(adapter.hint("The fake model failed"), None);
+    }
 
     fn sent(lines: &[String]) -> Value {
         assert_eq!(lines.len(), 1);
@@ -672,13 +883,13 @@ mod tests {
 
     #[test]
     fn the_files_it_changes_are_read_from_its_calls() {
-        let edits = PiAdapter
+        let edits = PiAdapter::new(&SIGNED_OUT)
             .edits("edit", r#"{"path":"a.txt","edits":[{"oldText":"a","newText":"b"},{"oldText":"c","newText":"d"}]}"#);
         assert_eq!(edits.len(), 2);
         assert_eq!(edits[1], FileEdit { path: "a.txt".into(), old: "c".into(), new: "d".into() });
-        let written = PiAdapter.edits("write", r#"{"path":"b.txt","content":"all"}"#);
+        let written = PiAdapter::new(&SIGNED_OUT).edits("write", r#"{"path":"b.txt","content":"all"}"#);
         assert_eq!(written, [FileEdit { path: "b.txt".into(), old: String::new(), new: "all".into() }]);
-        assert_eq!(PiAdapter.edits("bash", r#"{"command":"ls"}"#), []);
+        assert_eq!(PiAdapter::new(&SIGNED_OUT).edits("bash", r#"{"command":"ls"}"#), []);
     }
 
     #[cfg(unix)]
@@ -691,10 +902,11 @@ mod tests {
             .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut agent = DetectedAgent { kind: AgentKind::Hub, path: program.clone(), version: None };
-        assert_eq!(PiAdapter.check(&agent), Readiness::Ready);
+        assert_eq!(PiAdapter::new(&SIGNED_OUT).check(&agent), Readiness::Ready);
         std::fs::write(&program, "#!/bin/sh\necho '[]'\n").unwrap();
-        assert_eq!(PiAdapter.check(&agent), Readiness::Unknown("Hub has no model to run on yet".into()));
+        let signed_out = Readiness::SignedOut { command: "agent-hub sign-in chatgpt".into() };
+        assert_eq!(PiAdapter::new(&SIGNED_OUT).check(&agent), signed_out);
         agent.path = dir.path().join("gone");
-        assert!(matches!(PiAdapter.check(&agent), Readiness::Unknown(_)));
+        assert!(matches!(PiAdapter::new(&SIGNED_OUT).check(&agent), Readiness::Unknown(_)));
     }
 }

@@ -2,7 +2,7 @@
 // prompt until pi settles, and exits. Nothing is kept on disk.
 import { createInterface } from "node:readline";
 import { tmpdir } from "node:os";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { type AssistantMessage, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth";
 import {
   CURRENT_SESSION_VERSION,
@@ -18,11 +18,12 @@ import {
   SettingsManager,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { accountId, BACKEND, fromEvent, fromHeaders, fromRefusal, PROVIDER as CHATGPT, redirect, redirectFetch, standIn } from "./chatgpt.ts";
 import { AppCredentials } from "./credentials.ts";
 import { prepare } from "./environment.ts";
 import { FAKE_MODEL, fakeProvider } from "./fake.ts";
 import { skillFolders, withImports } from "./instructions.ts";
-import type { AppTool, Content, FromApp, FromHelper, Image, ModelInfo, Open } from "./protocol.ts";
+import type { AppTool, Content, FromApp, FromHelper, Image, Limits, ModelInfo, Open } from "./protocol.ts";
 
 /** pi's own tools, always in this order: the provider's cache depends on it. */
 const TOOLS = ["read", "write", "edit", "grep", "find", "ls", "bash"];
@@ -30,25 +31,81 @@ const SEARCH = "tool_search";
 const CLAUDE = "claude-code";
 const NO_MODEL = "Hub has no model to run on yet";
 
-async function runtime(credentials: AppCredentials) {
+export async function runtime(credentials: AppCredentials) {
   const runtime = await ModelRuntime.create({ credentials, modelsPath: null, allowModelNetwork: false });
   if (process.env[FAKE_MODEL]) runtime.registerNativeProvider(fakeProvider());
   return runtime;
 }
 
+/** `gpt-6.2-sol` as `[6.2, "sol"]`. */
+function version(id: string): [number, string] {
+  const [, number, name] = /^gpt-([\d.]+)-(\w+)$/.exec(id) ?? [];
+  return [Number(number ?? 0), name ?? ""];
+}
+
+/** The newest Sol first, which a thread runs on when none is picked; then the rest, newest first. */
+function order(a: { id: string }, b: { id: string }) {
+  const [left, right] = [version(a.id), version(b.id)];
+  const sol = (name: string) => (name === "sol" ? 1 : 0);
+  return sol(right[1]) - sol(left[1]) || right[0] - left[0] || left[1].localeCompare(right[1]);
+}
+
 /** The models a turn can run on now. The plans' own come with their sign-ins. */
-function offered(runtime: ModelRuntime): ModelInfo[] {
-  return runtime.getModels("fake").map((model) => ({
+export function offered(runtime: ModelRuntime, chatgpt: boolean): ModelInfo[] {
+  const plan = chatgpt ? [...runtime.getModels(CHATGPT)].sort(order) : [];
+  return [...runtime.getModels("fake"), ...plan].map((model) => ({
     id: `${model.provider}/${model.id}`,
     name: model.name,
-    efforts: model.reasoning ? ["low", "medium", "high"] : [],
+    efforts: getSupportedThinkingLevels(model).filter((level) => level !== "off" && level !== "minimal"),
   }));
 }
 
-export async function models(): Promise<ModelInfo[]> {
+export async function models(chatgpt: boolean): Promise<ModelInfo[]> {
   prepare(process.env, tmpdir());
-  return offered(await runtime(new AppCredentials(() => {})));
+  return offered(await runtime(new AppCredentials(() => {})), chatgpt);
 }
+
+/**
+ * Follows the ChatGPT requests of a turn: a token the backend refuses is
+ * replaced once by the app's, and a refusal for the plan's limit is told.
+ */
+function watchRequests(credentials: AppCredentials, limits: (limits: Limits | undefined) => void) {
+  const inner = globalThis.fetch;
+  const codex = redirect(`${BACKEND}/codex/`);
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" || input instanceof URL ? redirect(String(input)) : input;
+    if (typeof url !== "string" || !url.startsWith(codex)) return inner(url, init);
+    let response = await inner(url, init);
+    if (response.status === 401) {
+      const headers = new Headers(init?.headers);
+      const refused = headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
+      const access = await credentials.renewed(CHATGPT, refused);
+      if (access && access !== refused) {
+        headers.set("authorization", `Bearer ${access}`);
+        headers.set("chatgpt-account-id", accountId(access) ?? "");
+        response = await inner(url, { ...init, headers });
+      }
+    }
+    if (response.status === 429) {
+      const headers: Record<string, string> = {};
+      response.headers.forEach((value, name) => (headers[name] = value));
+      limits(fromRefusal(await response.clone().text(), headers));
+    }
+    return response;
+  }) as typeof fetch;
+}
+
+/** What ChatGPT's answers say about the plan's limits: its headers over HTTP, its events over a websocket. */
+const limitReports =
+  (limits: (limits: Limits | undefined) => void): ExtensionFactory =>
+  (pi) => {
+    pi.on("after_provider_response", (event) => {
+      if (event.status < 400) limits(fromHeaders(event.headers));
+    });
+    pi.on("provider_stream_event", (event) => {
+      if (event.provider === CHATGPT) limits(fromEvent(event.data));
+    });
+  };
 
 /** pi has no event for each entry it adds, so this wraps the one method they all go through. */
 export function onEntry(manager: SessionManager, added: (entry: SessionEntry) => void) {
@@ -188,6 +245,9 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
     : [];
   const search = open.tools.some((tool) => tool.searched);
   if (search) extensionFactories.push(createToolSearchExtension());
+  const limits = (limits: Limits | undefined) => limits && send({ type: "limits", limits });
+  extensionFactories.push(limitReports(limits));
+  watchRequests(credentials, limits);
   const services = await createAgentSessionServices({
     cwd: open.cwd,
     agentDir: open.agentDir,
@@ -212,17 +272,20 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
       appendSystemPrompt: [],
     },
   });
-  const models = offered(modelRuntime);
+  const models = offered(modelRuntime, open.token?.provider === CHATGPT);
   const id = open.model ?? models[0]?.id;
   const slash = id?.indexOf("/") ?? -1;
   const model = id && modelRuntime.getModel(id.slice(0, slash), id.slice(slash + 1));
   if (!model) throw new Error(id ? `Hub has no model ${id}` : NO_MODEL);
+  if (model.provider === CHATGPT && !open.token) throw new Error("Hub isn't signed in to ChatGPT");
+  const at = standIn();
+  const reached = at && model.provider === CHATGPT ? { ...model, baseUrl: `${at}/backend-api` } : model;
   const sessionManager = SessionManager.inMemory(open.cwd, { id: open.sessionId }, open.entries);
   onEntry(sessionManager, (entry) => send({ type: "entry", format: CURRENT_SESSION_VERSION, entry }));
   const { session } = await createAgentSessionFromServices({
     services,
     sessionManager,
-    model,
+    model: reached,
     thinkingLevel: open.effort,
     customTools: open.tools.map((tool) => tools.define(tool)),
   });
@@ -305,7 +368,8 @@ export async function run(): Promise<void> {
     settled = message.type === "settled";
     process.stdout.write(`${JSON.stringify(message)}\n`);
   };
-  const credentials = new AppCredentials((provider) => send({ type: "token_needed", provider }));
+  const credentials = new AppCredentials((provider, refused) => send({ type: "token_needed", provider, refused }));
+  redirectFetch();
   const tools = new AppTools(send);
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 
@@ -336,6 +400,8 @@ export async function run(): Promise<void> {
         return tools.result(message.id, message.content, message.isError ?? false);
       case "token":
         return credentials.give(message.token);
+      case "token_failed":
+        return credentials.fail(message.provider, message.error);
       case "abort":
         aborted = true;
         void session?.abort();

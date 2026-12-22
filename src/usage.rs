@@ -14,6 +14,7 @@ use crate::connectors::{AgentConnector, SharedAgent};
 use crate::data::{self, Live};
 use ar_agents::usage::{UsageStatus, UsageUpdate};
 use ar_agents::{AgentKind, DetectedAgent, Readiness};
+use ar_pi::account::Account as _;
 use ar_tasks::routing::Vendor;
 
 use crate::ui::workspace::Catalog;
@@ -96,9 +97,11 @@ impl UsageBook {
         self.usage.iter().find(|usage| usage.status.agent == agent)
     }
 
-    /// The agents whose usage the app keeps, in order: not Agent Hub's own, which has no plan yet.
+    /// The agents whose usage the app keeps, in order; Agent Hub's own once
+    /// it's signed in to `ChatGPT`, whose plan it is.
     pub fn agents(&self) -> impl Iterator<Item = AgentKind> + '_ {
-        self.agents.iter().map(|agent| agent.kind).filter(|kind| *kind != AgentKind::Hub)
+        let signed_in = |kind: &AgentKind| *kind != AgentKind::Hub || crate::chatgpt::ACCOUNT.signed_in();
+        self.agents.iter().map(|agent| agent.kind).filter(signed_in)
     }
 
     /// Whether the agent's CLI doesn't answer usage reads.
@@ -200,11 +203,13 @@ fn import(hub: &Hub, file: &Path, data_dir: &Path) {
 }
 
 /// Enabled agents eligible for a continuation offer, with their last known usage.
+/// Agent Hub's own isn't one: it's never offered in place of another.
 pub fn vendors(kinds: impl IntoIterator<Item = AgentKind>, catalog: &Catalog, cx: &App) -> Vec<Vendor> {
     let book = UsageBook::global(cx);
     let book = book.as_ref().map(|book| book.read(cx));
     kinds
         .into_iter()
+        .filter(|kind| *kind != AgentKind::Hub)
         .filter(|kind| {
             !matches!(catalog.readiness.get(kind), Some(Readiness::SignedOut { .. } | Readiness::Unsupported { .. }))
         })

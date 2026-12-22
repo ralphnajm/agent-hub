@@ -18,9 +18,45 @@ export interface AppTool {
 export interface Token {
   provider: string;
   access: string;
-  accountId?: string;
   /** Unix milliseconds. */
   expires: number;
+}
+
+/** A sign-in as it's made or refreshed, for the app to keep. */
+export interface SignedIn {
+  access: string;
+  refresh: string;
+  /** Unix milliseconds. */
+  expires: number;
+}
+
+/** What `--sign-in` says as it goes, a line each. */
+export type SignInStep =
+  | { type: "url"; url: string }
+  | { type: "code"; url: string; code: string }
+  | ({ type: "done" } & SignedIn)
+  | { type: "failed"; error: string };
+
+/** One window of a plan's limits. */
+export interface LimitWindow {
+  id: "primary" | "secondary";
+  usedPercent: number;
+  /** How long it is. */
+  minutes?: number;
+  /** Unix seconds. */
+  resetsAt?: number;
+}
+
+/** What a plan says about its limits: of `--usage`, and of `limits` during a turn. */
+export interface Limits {
+  plan?: string;
+  windows: LimitWindow[];
+  /** Every window there is, rather than the ones it changes. */
+  complete?: boolean;
+  credits?: { has: boolean; unlimited: boolean; balance?: number };
+  /** Whether the plan refuses work, when it says, and until when (Unix seconds). */
+  limited?: boolean;
+  until?: number;
 }
 
 export interface Image {
@@ -60,6 +96,8 @@ export type FromApp =
   | { type: "tool_progress"; id: string; text: string }
   | { type: "tool_result"; id: string; content: Content[]; isError?: boolean }
   | { type: "token"; token: Token }
+  /** The answer to `token_needed` when there's none to give. */
+  | { type: "token_failed"; provider: string; error: string }
   | { type: "abort" };
 
 export interface ModelInfo {
@@ -85,8 +123,12 @@ export type FromHelper =
   /** An entry pi added to the conversation, to store and give back in `open`. */
   | { type: "entry"; format: number; entry: SessionEntry }
   | { type: "steered"; id: string; taken: boolean }
-  /** The provider's token is about to expire; answered with `token`. */
-  | { type: "token_needed"; provider: string }
+  /**
+   * The provider's token is about to expire, or was refused (`refused` is when that one expires); answered with
+   * `token` or `token_failed`.
+   */
+  | { type: "token_needed"; provider: string; refused?: number }
+  | { type: "limits"; limits: Limits }
   | { type: "usage"; tokens: number; costUsd: number; context?: { used: number; max: number } }
   | { type: "compacted"; tokensBefore?: number; tokensAfter?: number }
   /** The turn is over and so is this process: always the last message. */

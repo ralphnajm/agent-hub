@@ -594,7 +594,8 @@ impl Transcript {
             | Event::ContextEntry(_)
             | Event::BackgroundWork { .. }
             | Event::AppToolCall(_)
-            | Event::AppToolCancelled { .. } => None,
+            | Event::AppToolCancelled { .. }
+            | Event::TokenNeeded { .. } => None,
             Event::ThinkingStarted => {
                 self.thinking_since = Some(std::time::Instant::now());
                 Some(self.push(Item::Thinking { text: String::new(), seconds: None }))

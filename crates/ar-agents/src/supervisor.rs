@@ -147,9 +147,21 @@ impl Drop for Supervised {
 /// Runs a one-off CLI command in its own supervised process group. Files
 /// collect its output so a child holding stdout open cannot block shutdown.
 pub fn run_command(command: &mut Command, timeout: Duration, stopping: impl Fn() -> bool) -> Result<Output> {
+    run_with_input(command, None, timeout, stopping)
+}
+
+/// [`run_command`] with `input` on the command's standard input, for what
+/// mustn't be among its arguments or in its environment, such as a token.
+pub fn run_with_input(
+    command: &mut Command,
+    input: Option<&str>,
+    timeout: Duration,
+    stopping: impl Fn() -> bool,
+) -> Result<Output> {
     let mut stdout = tempfile::tempfile()?;
     let mut stderr = tempfile::tempfile()?;
-    command.stdin(Stdio::null()).stdout(stdout.try_clone()?).stderr(stderr.try_clone()?);
+    command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+    command.stdout(stdout.try_clone()?).stderr(stderr.try_clone()?);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
 
@@ -158,6 +170,12 @@ pub fn run_command(command: &mut Command, timeout: Duration, stopping: impl Fn()
     let pid = child.id();
     let exited = Arc::new(AtomicBool::new(false));
     follow(pid, &program, exited.clone(), Box::new(|| {}));
+    if let Some((input, mut stdin)) = input.map(str::to_owned).zip(child.stdin.take()) {
+        // From a thread of its own: a command that doesn't read it isn't waited for here.
+        std::thread::spawn(move || {
+            let _ = std::io::Write::write_all(&mut stdin, input.as_bytes());
+        });
+    }
 
     let deadline = Instant::now() + timeout;
     let status = loop {

@@ -574,7 +574,8 @@ impl WorkspaceView {
         let at = now();
         let mut vendors = crate::usage::vendors(self.agents.iter().map(|agent| agent.kind), self.catalog.read(cx), cx);
         if !vendors.iter().any(|vendor| vendor.agent == from) {
-            vendors.push(ar_tasks::routing::Vendor { agent: from, usage: None });
+            let usage = crate::usage::UsageBook::global(cx).and_then(|book| book.read(cx).status(from).cloned());
+            vendors.push(ar_tasks::routing::Vendor { agent: from, usage });
         }
         // The pause says the agent is limited, even before its usage book does.
         if let Some(vendor) = vendors.iter_mut().find(|vendor| vendor.agent == from) {

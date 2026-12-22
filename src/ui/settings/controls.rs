@@ -290,9 +290,9 @@ impl SettingsPage {
                 Some(host) => self.render_integration_control(host, cx),
                 None => div().into_any_element(),
             },
+            // Wraps: a sign-in command is there to be read whole.
             Kind::Info => div()
                 .max_w(px(360.))
-                .truncate()
                 .text_color(theme.muted_foreground)
                 .child(SharedString::from(self.info(&def.id, cx).unwrap_or_default()))
                 .into_any_element(),

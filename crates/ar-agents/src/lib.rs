@@ -18,6 +18,7 @@ pub mod title;
 pub mod transcript;
 pub mod usage;
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::io::{BufRead as _, BufReader, Read as _, Write};
 use std::path::{Path, PathBuf};
@@ -41,6 +42,14 @@ pub enum AgentKind {
 
 impl AgentKind {
     pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::Hub];
+
+    /// Whose usage record a thread on `model` reads: the plan its turns count
+    /// against. Agent Hub's own agent has one only on GPT, the `ChatGPT` plan's
+    /// (its default); the others, their own.
+    pub fn plan(self, model: Option<&str>) -> Option<Self> {
+        let none = self == Self::Hub && model.is_some_and(|model| !model.starts_with("openai-codex/"));
+        (!none).then_some(self)
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -517,6 +526,12 @@ pub enum Event {
     /// What the agent said about its plan's usage limits: the windows it
     /// reported, and whether it refuses work until one resets.
     Usage(usage::UsageUpdate),
+    /// The sign-in's access token the app gave the session is about to expire,
+    /// or was refused (`refused` is when that one expires); answer with
+    /// [`Session::give_token`].
+    TokenNeeded {
+        refused: Option<i64>,
+    },
     /// The outcome of a short session asked to redeem one reset.
     LimitResetApplied(Result<(), String>),
     /// The agent wrote a message the conversation can later be rewound to,
@@ -824,6 +839,15 @@ pub trait Protocol: Send {
     fn app_tool_progress(&mut self, _id: &str, _text: &str) -> Vec<String> {
         Vec::new()
     }
+    /// Answers [`Event::TokenNeeded`] with the token, or with why there's none.
+    fn give_token(&mut self, _token: Result<&AccessToken, &str>) -> Vec<String> {
+        Vec::new()
+    }
+    /// A line sent to the agent as a session trace may keep it: without the
+    /// secrets it holds.
+    fn traced<'a>(&self, line: &'a str) -> Cow<'a, str> {
+        Cow::Borrowed(line)
+    }
     /// Whether `rule` covers `request`. Without the agent's own rule
     /// language, only a rule for the whole tool does.
     fn allows(&self, rule: &policy::AllowRule, request: &PermissionRequest) -> bool {
@@ -911,6 +935,15 @@ pub struct StartOptions {
     /// The session works on a ticket: it gets the agent's helpers for a
     /// ticket's work, where it has some.
     pub ticket: bool,
+}
+
+/// The access token of a sign-in the app keeps, for a session to use until it
+/// expires. The refresh token stays with the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessToken {
+    pub access: mcp::Secret,
+    /// When it stops working, in Unix milliseconds.
+    pub expires: i64,
 }
 
 /// How much an agent may do without asking, in words every agent shares;
@@ -1020,7 +1053,7 @@ impl Writer {
         let stdin = self.stdin.as_mut().ok_or_else(|| std::io::Error::other("The agent's input is closed"))?;
         for line in lines {
             if let Some(trace) = &self.trace {
-                trace.record("to", line);
+                trace.record("to", &self.protocol.traced(line));
             }
             writeln!(stdin, "{line}")?;
         }
@@ -1246,6 +1279,13 @@ impl Session {
         let mut writer = self.writer.lock().unwrap();
         let lines = writer.protocol.answer_app_tool(id, content, is_error);
         writer.write(&lines).context("Could not answer the agent")
+    }
+
+    /// Answers [`Event::TokenNeeded`].
+    pub fn give_token(&self, token: Result<&AccessToken, &str>) -> Result<()> {
+        let mut writer = self.writer.lock().unwrap();
+        let lines = writer.protocol.give_token(token);
+        writer.write(&lines).context("Could not give the agent a token")
     }
 
     /// Passes on how far the call `id` of one of the app's tools has got.

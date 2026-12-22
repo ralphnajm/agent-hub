@@ -13,6 +13,19 @@ if (mode === "--inert-mcp") {
   await import("@earendil-works/pi-claude-code/src/inert-mcp.mjs");
 } else if (mode === "--version") {
   console.log(`${version} (pi)`);
+} else if (mode === "--sign-in" || mode === "--refresh" || mode === "--usage" || mode === "--title") {
+  const account = await import("./account.ts");
+  try {
+    if (mode === "--sign-in") await account.signIn(process.argv[3]);
+    else if (mode === "--refresh") await account.refresh();
+    else if (mode === "--usage") await account.usage();
+    else await account.title();
+  } catch (error) {
+    console.error(account.safe(error));
+    process.exit(1);
+  }
+  await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
+  process.exit(0);
 } else {
   const refused = refusal(process.env);
   if (refused) {
@@ -20,7 +33,8 @@ if (mode === "--inert-mcp") {
     process.exit(1);
   }
   const { models, run } = await import("./turn.ts");
-  if (mode === "--models") console.log(JSON.stringify(await models()));
+  // `--models openai-codex`: with the ChatGPT plan's, when there's a sign-in.
+  if (mode === "--models") console.log(JSON.stringify(await models(process.argv[3] === "openai-codex")));
   else await run();
   // Whatever pi still waits for, the turn is over.
   process.exit(0);

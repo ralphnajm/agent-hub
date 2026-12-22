@@ -8,6 +8,8 @@ as `helper/src/protocol.ts` has it. A word in the message picks the turn:
 - `die`: ends without settling
 - `lost`, first in the message: ends before the message is in the conversation
 - `fail`: settles with an error
+- `hit the limit`, first in the message: the ChatGPT plan refuses it until an hour from now
+- `expired`, first in the message: asks for a new token, and replies with what it got
 - `call <name> <JSON arguments>`: calls that tool of the app's, and replies with what it answers
 - anything else: replies `OK: <message>`
 
@@ -20,6 +22,7 @@ model and the messages of the entries it was given.
 import json
 import os
 import sys
+import time
 
 
 def say(message):
@@ -72,7 +75,17 @@ def turn():
     add_message("user", text)
     # A handoff quotes the conversation: a word in that picks nothing.
     picks = "" if text.startswith("Agent Hub: you're continuing") else text
-    if "die" in picks:
+    if picks.startswith("hit the limit"):
+        until = int(time.time()) + 3600
+        window = {"id": "primary", "usedPercent": 100, "minutes": 300, "resetsAt": until}
+        say({"type": "limits", "limits": {"plan": "plus", "windows": [window], "limited": True, "until": until}})
+        say({"type": "settled", "error": "You have hit your ChatGPT usage limit (plus plan)."})
+    elif picks.startswith("expired"):
+        say({"type": "token_needed", "provider": "openai-codex", "refused": 1})
+        answer = hear()
+        reply(f"{answer['type']}: {answer.get('error', '')}")
+        say({"type": "settled"})
+    elif "die" in picks:
         sys.exit(3)
     if picks.startswith("call "):
         _, name, args = picks.split(" ", 2)

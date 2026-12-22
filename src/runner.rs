@@ -38,6 +38,7 @@ use ar_agents::{
     PromptAnswer, Session, StartOptions, ToolContent,
 };
 use ar_data::Entity as _;
+use ar_pi::account::Account as _;
 use ar_repo::worktree::{Kept, Landed, Removal};
 use ar_store::bots::{BotStore, HANDOFF_REQUEST, bot_prompt, handoff_prompt, needs_rollover, unread_reply_note};
 use ar_store::git_data::{self, GitAction, How, RemovalStatus, WorktreeRemoval};
@@ -753,6 +754,12 @@ impl ThreadRunner {
 
     pub fn agent_kind(&self) -> Option<AgentKind> {
         self.agents.get(self.active).map(|agent| agent.kind)
+    }
+
+    /// Whose usage limits hold the thread, by the model it runs on ([`AgentKind::plan`]).
+    pub fn usage_plan(&self) -> Option<AgentKind> {
+        let model = self.model_choice.clone().or_else(|| self.reported_model());
+        self.agent_kind()?.plan(model.as_deref())
     }
 
     /// The model the agent reported, using its picker id when known.
@@ -1665,7 +1672,7 @@ impl ThreadRunner {
             return;
         }
         let until = until.or_else(|| {
-            let (book, kind) = (UsageBook::global(cx)?, self.agent_kind()?);
+            let (book, kind) = (UsageBook::global(cx)?, self.usage_plan()?);
             book.read(cx).status(kind)?.limited_until(now())
         });
         // A reset time already past says nothing: the agent's usage is read again instead.
@@ -1788,7 +1795,7 @@ impl ThreadRunner {
     /// otherwise, or a read since the pause says the agent takes work again.
     fn limit_gone(&self, pause: &Pause, now: i64, cx: &App) -> bool {
         let status = UsageBook::global(cx)
-            .and_then(|book| self.agent_kind().and_then(|kind| book.read(cx).status(kind).cloned()))
+            .and_then(|book| self.usage_plan().and_then(|kind| book.read(cx).status(kind).cloned()))
             .filter(|status| status.read_at > pause.since);
         let still_limited = status.as_ref().is_some_and(|status| status.is_limited(now));
         let takes_work = status.is_some_and(|status| !status.is_limited(now));
@@ -1869,7 +1876,7 @@ impl ThreadRunner {
             return GoOn::Held { label: pause.label_for_agents(), until: pause.until.filter(|until| *until > now) };
         }
         let status = UsageBook::global(cx)
-            .and_then(|book| self.agent_kind().and_then(|kind| book.read(cx).status(kind).cloned()))
+            .and_then(|book| self.usage_plan().and_then(|kind| book.read(cx).status(kind).cloned()))
             // What the agent said as the limit stopped it, or since.
             .filter(|status| status.read_at >= pause.since);
         let limited = status
@@ -1888,7 +1895,7 @@ impl ThreadRunner {
 
     /// Has the agent's usage read again.
     fn refresh_usage(&self, cx: &mut Context<Self>) {
-        if let Some((book, agent)) = UsageBook::global(cx).zip(self.agent_kind()) {
+        if let Some((book, agent)) = UsageBook::global(cx).zip(self.usage_plan()) {
             book.update(cx, |book, cx| book.refresh(agent, cx));
         }
     }
@@ -2784,6 +2791,27 @@ impl ThreadRunner {
     /// of the app's as the tool server would (it asks the app, whose answers
     /// come from this thread), or one of the user's MCP servers' over the
     /// thread's connection to it.
+    /// Gets the turn of Agent Hub's own agent the token it asked for, refreshed
+    /// off the UI thread, one refresh at a time whoever asks.
+    fn give_token(&mut self, refused: Option<i64>, cx: &mut Context<Self>) {
+        let Some(program) = self.agents.get(self.active).map(|agent| agent.path.clone()) else { return };
+        let listening = self.listening;
+        let token = cx.background_spawn(async move { crate::chatgpt::ACCOUNT.fresh(&program, refused) });
+        cx.spawn(async move |this, cx| {
+            let token = token.await;
+            let _ = this.update(cx, |this, _| {
+                // Only the session that asked.
+                if this.listening == listening
+                    && let Some(session) = &this.session
+                    && let Err(err) = session.give_token(token.as_ref().map_err(String::as_str))
+                {
+                    tracing::info!(thread = %this.id, "Could not give the agent its token: {err:#}");
+                }
+            });
+        })
+        .detach();
+    }
+
     fn run_app_tool(&mut self, call: AppToolCall, cx: &mut Context<Self>) {
         let AppToolCall { id, name, input } = call;
         let cancel = CallGuard::default();
@@ -2904,6 +2932,7 @@ impl ThreadRunner {
         // Its card is the tool call's own; the app runs the tool and answers.
         let event = match event {
             Event::AppToolCall(call) => return self.run_app_tool(call, cx),
+            Event::TokenNeeded { refused } => return self.give_token(refused, cx),
             Event::AppToolCancelled { id } => {
                 self.app_calls.remove(&id);
                 return;
@@ -5600,6 +5629,46 @@ mod continue_tests {
     /// Whether the turn has said something and still runs.
     fn working(runner: &ThreadRunner) -> bool {
         runner.transcript.busy && matches!(runner.transcript.items.last(), Some(Item::Agent { .. }))
+    }
+
+    #[test]
+    fn a_limit_of_the_chatgpt_plan_pauses_the_apps_own_agent_and_no_other() {
+        for (paused, other) in [(AgentKind::Hub, AgentKind::Codex), (AgentKind::Codex, AgentKind::Hub)] {
+            let mut bench = Bench::new(paused, "");
+            let book = bench.cx.update(|cx| {
+                crate::data::use_hub(Arc::new(ar_data::Hub::in_memory().unwrap()), cx);
+                UsageBook::init_without_connectors(cx)
+            });
+            if paused == AgentKind::Hub {
+                bench.runner.update(&mut bench.cx, |runner, _| runner.model_choice = Some("openai-codex/gpt".into()));
+            }
+            bench.send(if paused == AgentKind::Hub { "hit the limit" } else { "limit" });
+            bench.wait("the pause", |runner| runner.pause().is_some_and(Pause::is_limit));
+            bench.cx.run_until_parked();
+            book.read_with(&bench.cx, |book, _| {
+                assert!(book.status(paused).is_some_and(|status| status.is_limited(now())), "{paused:?}");
+                assert!(!book.status(other).is_some_and(|status| status.is_limited(now())), "{other:?}");
+            });
+            // The other plan taking work says nothing of this one.
+            bench.runner.update(&mut bench.cx, |runner, _| runner.pause.as_mut().unwrap().since -= 60);
+            let free = || UsageUpdate { limited: Some(false), ..UsageUpdate::default() };
+            book.update(&mut bench.cx, |book, cx| book.record(other, free(), cx));
+            bench.cx.run_until_parked();
+            assert!(bench.read(|runner| runner.pause().is_some()), "{other:?} ended {paused:?}'s pause");
+            book.update(&mut bench.cx, |book, cx| book.record(paused, free(), cx));
+            bench.cx.run_until_parked();
+            bench.wait("the thread to go on", |runner| runner.pause().is_none() && !runner.transcript.busy);
+        }
+        // On a model that isn't GPT, there's no plan to wait for.
+        assert_eq!(AgentKind::Hub.plan(Some("fake/echo")), None);
+        assert_eq!(AgentKind::Hub.plan(Some("openai-codex/gpt-6-sol")), Some(AgentKind::Hub));
+    }
+
+    #[test]
+    fn a_turn_asking_for_a_token_is_answered() {
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        bench.send("expired");
+        bench.wait("the answer", |runner| answered(runner, "token_failed: Hub isn't signed in to ChatGPT"));
     }
 
     #[test]

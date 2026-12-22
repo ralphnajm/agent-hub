@@ -475,6 +475,17 @@ impl WorkspaceView {
         let review_history_query = sidebar.review_history_query.clone();
         // The agents' usage, from disk at once, then read again in the background.
         UsageBook::init(enabled_agents.clone(), cx);
+        // Signing in to ChatGPT, or the sign-in running out, changes what Hub offers and reads.
+        let sign_in = crate::chatgpt::changes(cx);
+        cx.observe(&sign_in, |this: &mut Self, _, cx| {
+            if let Some(agent) = this.agents.iter().find(|agent| agent.kind == AgentKind::Hub).cloned() {
+                this.ask_models_of(&agent, cx);
+                if let Some(book) = UsageBook::global(cx) {
+                    book.update(cx, |book, cx| book.refresh(agent.kind, cx));
+                }
+            }
+        })
+        .detach();
         let status_bar = cx.new(StatusBar::new);
         let terminals = cx.new(super::terminal::TerminalPanel::new);
         super::terminal::register(&terminals, cx);
@@ -1389,7 +1400,10 @@ impl WorkspaceView {
                 continue;
             }
             let limited = UsageBook::global(cx)
-                .and_then(|book| book.read(cx).status(meta.agent).map(|status| status.is_limited(crate::clock::now())))
+                .and_then(|book| {
+                    let plan = meta.agent.plan(meta.model.as_deref())?;
+                    book.read(cx).status(plan).map(|status| status.is_limited(crate::clock::now()))
+                })
                 .unwrap_or(false);
             if limited {
                 pending.push_back(thread);

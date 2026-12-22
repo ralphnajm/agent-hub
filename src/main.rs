@@ -3,6 +3,7 @@
 
 mod agents;
 mod bot_keys;
+mod chatgpt;
 mod checks;
 mod clock;
 mod config;
@@ -49,6 +50,11 @@ fn main() -> ExitCode {
         let args: Vec<String> = std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
         let code = ar_tools::cli::run(&args, &mut std::io::stdout(), &mut std::io::stderr());
         return ExitCode::from(code);
+    }
+    // `agent-hub sign-in chatgpt` signs in Agent Hub's own agent, from a terminal; no window.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "sign-in") {
+        let args: Vec<String> = std::env::args_os().skip(2).map(|arg| arg.to_string_lossy().into_owned()).collect();
+        return chatgpt::sign_in(&args);
     }
     // `agent-hub --mcp-gateway <servers>` is the one server a session gets in place of the
     // user's MCP servers, which are behind it (`ar_tools::gateway`); no window.

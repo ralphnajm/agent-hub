@@ -367,7 +367,8 @@ impl WorkspaceView {
         let now = now();
         let limited = crate::usage::UsageBook::global(cx).and_then(|book| {
             let book = book.read(cx);
-            book.status(thread.agent).filter(|status| status.read_at > since).map(|status| status.is_limited(now))
+            let plan = thread.agent.plan(thread.model.as_deref())?;
+            book.status(plan).filter(|status| status.read_at > since).map(|status| status.is_limited(now))
         });
         thread.state_now(limited, now)
     }

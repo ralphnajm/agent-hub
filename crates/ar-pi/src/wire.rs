@@ -54,6 +54,10 @@ pub enum FromHelper {
     },
     TokenNeeded {
         provider: String,
+        refused: Option<i64>,
+    },
+    Limits {
+        limits: Limits,
     },
     Usage {
         tokens: u64,
@@ -138,4 +142,36 @@ pub struct Model {
 pub struct Context {
     pub used: u64,
     pub max: u64,
+}
+
+/// What the `ChatGPT` plan says about its limits, as `--usage` prints it too.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Limits {
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub windows: Vec<Window>,
+    /// Every window there is, rather than the ones it changes.
+    #[serde(default)]
+    pub complete: bool,
+    pub credits: Option<Credits>,
+    /// Whether the plan refuses work, when it says, and until when (Unix seconds).
+    pub limited: Option<bool>,
+    pub until: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Window {
+    /// `primary` or `secondary`.
+    pub id: String,
+    pub used_percent: f64,
+    pub minutes: Option<u64>,
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct Credits {
+    pub has: bool,
+    pub unlimited: bool,
+    pub balance: Option<f64>,
 }

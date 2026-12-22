@@ -1,0 +1,61 @@
+# Agent Hub's own agent on the ChatGPT plan, by its real helper against a stand-in for OpenAI (scripts/fake-chatgpt.py):
+# signed out until `agent-hub sign-in chatgpt` runs in a terminal, which the running app takes up by itself; a turn on GPT
+# with a token it has to refresh first; a turn the plan's limit refuses pauses the thread, which keeps across a restart and
+# goes on by itself once the limit resets. No token or account detail is in the app's logs, session traces or data.
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+# setup: chmod +x "$ROOT/scripts/fake-chatgpt.py" && ln -s "${BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/agent-hub}" "$HOME/agent-hub"
+# setup: mkdir -p "$HOME/openai" && nohup python3 "$ROOT/scripts/fake-chatgpt.py" "$FREE_PORT" "$HOME/openai" >"$HOME/openai/server.log" 2>&1 &
+# env: AGENT_HUB_CHATGPT_URL=http://127.0.0.1:$FREE_PORT
+# env: AGENT_HUB_SECRETS=file
+# env: AGENT_HUB_TRACE=1
+# env: AGENT_HUB_LOG=trace
+# env: AR_TEST_SETTINGS=agents
+text Search settings
+scroll 835 600 40
+settled
+click 1109 391
+# Signed out: it says so until there's a sign-in.
+within 20 sql SELECT json_extract(body, '$.readiness') LIKE '%sign-in chatgpt%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+shot signed-out
+sh AGENT_HUB_CHATGPT_URL="http://127.0.0.1:$FREE_PORT" "$HOME/agent-hub" sign-in chatgpt --device >"$HOME/sign-in.txt" 2>&1
+sh grep -q 'enter the code ABCD-1234' "$HOME/sign-in.txt" && grep -q 'Signed in to ChatGPT' "$HOME/sign-in.txt"
+within 30 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+file $XDG/data/agent-hub/chatgpt-sign-in.json refresh-private
+click 25 66
+settled
+click Start a chat
+text Message Claude Code
+click Agent and model
+click Hub
+text Message Hub
+key Escape
+click Message Hub
+type hello there
+key Return
+within 30 item OK: hello there
+# Named by a small model.
+within 30 entity thread "title=Stand-in chat" agent=hub state=idle
+# The spent token was refreshed, once, before the request.
+sh grep -q "^responses second 'hello there'" "$HOME/openai/requests.log" && test "$(grep -cx refresh "$HOME/openai/requests.log")" = 1
+sh ! grep -q 'refresh reused' "$HOME/openai/requests.log"
+# The refreshed sign-in has moved to where it's kept.
+file $XDG/data/agent-hub/chatgpt-sign-in.json refresh-private-second
+nofile $XDG/data/agent-hub/chatgpt-sign-in.new.json
+shot reply
+click Message Hub
+type hit the limit
+key Return
+within 30 entity thread agent=hub state=paused
+textmatch Hub hit its .*limit \(resets .*\)\.
+shot paused
+# Still paused after a restart, then on by itself.
+restart
+entity thread agent=hub state=paused
+shot restarted
+within 120 item OK: Your last turn was cut short
+entity thread agent=hub state=idle
+shot resumed
+# Nothing secret was written anywhere but the sign-in's own file.
+sh ls "$XDG/state/agent-hub/traces"/*.jsonl >/dev/null && grep -q 'Session started' "$XDG"/state/agent-hub/logs/*.log
+sh printf '%s\n' private.person@example.com acct-private-1234 >>"$HOME/openai/secrets" && ! grep -rIaF -f "$HOME/openai/secrets" "$XDG/state" "$XDG/data" "$XDG/cache" --exclude='chatgpt-sign-in*' -l
+sh pkill -f "fake-chatgpt.py $FREE_PORT " || true

@@ -7,7 +7,7 @@ use ar_store::settings::Settings;
 
 static CLAUDE: ar_claude::ClaudeAdapter = ar_claude::ClaudeAdapter;
 static CODEX: ar_codex::CodexAdapter = ar_codex::CodexAdapter;
-static HUB: ar_pi::PiAdapter = ar_pi::PiAdapter;
+static HUB: ar_pi::PiAdapter = ar_pi::PiAdapter::new(&crate::chatgpt::ACCOUNT);
 
 /// The adapter for `kind`; `None` for an agent the app can detect but not drive yet.
 #[expect(clippy::unnecessary_wraps, reason = "agents the app detects but can't drive yet have no adapter")]

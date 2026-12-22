@@ -13,7 +13,13 @@ export class AppCredentials implements CredentialStore {
   private readonly tokens = new Map<string, Token>();
   private readonly waiting = new Map<string, PromiseWithResolvers<Token>>();
 
-  constructor(private readonly ask: (provider: string) => void) {}
+  constructor(private readonly ask: (provider: string, refused?: number) => void) {}
+
+  /** The app has none to give: what waits for one fails. */
+  fail(provider: string, error: string) {
+    this.waiting.get(provider)?.reject(new Error(error));
+    this.waiting.delete(provider);
+  }
 
   /** A token of the app's: the first, or the answer to a question for one. */
   give(token: Token) {
@@ -34,13 +40,26 @@ export class AppCredentials implements CredentialStore {
   async modify(provider: string): Promise<Credential | undefined> {
     const token = this.tokens.get(provider);
     if (!token || token.expires - MARGIN_MS > Date.now()) return credential(token);
+    return credential(await this.another(provider));
+  }
+
+  /** A token in place of `refused`, which the provider didn't take. */
+  async renewed(provider: string, refused: string): Promise<string | undefined> {
+    const token = this.tokens.get(provider);
+    if (!token) return undefined;
+    // Another request's answer may have replaced it already.
+    if (token.access !== refused) return token.access;
+    return (await this.another(provider, token.expires)).access;
+  }
+
+  private another(provider: string, refused?: number): Promise<Token> {
     let waiting = this.waiting.get(provider);
     if (!waiting) {
       waiting = Promise.withResolvers<Token>();
       this.waiting.set(provider, waiting);
-      this.ask(provider);
+      this.ask(provider, refused);
     }
-    return credential(await waiting.promise);
+    return waiting.promise;
   }
 
   async delete(): Promise<void> {}
@@ -48,6 +67,6 @@ export class AppCredentials implements CredentialStore {
 
 function credential(token: Token | undefined): Credential | undefined {
   if (!token) return undefined;
-  const { access, accountId, expires } = token;
-  return { type: "oauth", access, refresh: "", expires, ...(accountId ? { accountId } : {}) };
+  const { access, expires } = token;
+  return { type: "oauth", access, refresh: "", expires };
 }

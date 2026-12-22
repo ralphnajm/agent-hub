@@ -859,19 +859,20 @@ through the app's own operations, are in [Cards in messages](message-cards.md).
 
 `AgentKind::Hub` (stored as `hub`; its shown name comes only from `AgentKind::name`) is an agent the app brings along,
 built on [pi](https://github.com/earendil-works/pi). It's an experiment: off until the user turns it on in Settings ›
-Agents, missing from setup, and never the default agent, a planner or a bot's agent. It has no model of its own to run
-on yet, only the fake one of the tests.
+Agents, missing from setup, and never the default agent, a planner or a bot's agent. It runs GPT on the user's
+[ChatGPT plan](#gpt-on-the-chatgpt-plan) once they sign in, and has no other model but the fake one of the tests.
 
 **The helper** ([`helper/`](../helper)) is a TypeScript program on pi's SDK, compiled by Bun into one executable,
 `agent-hub-pi`, which needs neither Node nor Bun. `program_path` finds it only beside the app (or in `target/helper/bin`
 in a checkout), never on `PATH`; without it only this agent is missing. `--version` prints pi's version and `--models`
-what it can run on; anything else is a turn. App and helper exchange one JSON object a line
+what it can run on (`--models openai-codex` adds the ChatGPT plan's); `--sign-in`, `--refresh`, `--usage`
+and `--title` are the [account's](#gpt-on-the-chatgpt-plan); anything else is a turn. App and helper exchange one JSON object a line
 ([`protocol.ts`](../helper/src/protocol.ts), [`ar_pi::wire`](../crates/ar-pi/src/wire.rs); change both together):
 
 - App to helper: `open` (folder, model, effort, system prompt, tools, stored entries), `prompt`, `steer`, `recall`,
-  `tool_progress`, `tool_result`, `token`, `abort`.
+  `tool_progress`, `tool_result`, `token`, `token_failed`, `abort`.
 - Helper to app: `ready`, the text, thinking and tool messages, `tool_call`, `tool_cancel`, `entry`, `steered`,
-  `token_needed`, `usage`, `compacted`, and last, always and once, `settled`.
+  `token_needed`, `limits`, `usage`, `compacted`, and last, always and once, `settled`.
 
 **One helper per turn.** `settled` ends the turn and the session in one step (`Protocol::ends_with_turn`). The delivery
 then has no session, so whatever waits starts a new helper rather than going to one that's exiting, and a message sent
@@ -964,6 +965,35 @@ its row in Settings says so.
   images and failures come back as they are; a text longer than 100,000 bytes is cut.
 - Local servers are [supervised](#sessions-and-message-delivery) like agents: each in a process group of its own,
   recorded while it runs, ended with the app and reaped after a crash.
+
+#### GPT on the ChatGPT plan
+
+pi's `openai-codex` provider, at `chatgpt.com/backend-api`. The app keeps the sign-in ([`src/chatgpt.rs`](../src/chatgpt.rs));
+the helper does everything that speaks to OpenAI ([`account.ts`](../helper/src/account.ts),
+[`chatgpt.ts`](../helper/src/chatgpt.ts)), and [`ar_pi::account`](../crates/ar-pi/src/account.rs) is what the adapter
+and the app share. Secrets go to and from it on stdin and stdout, never in arguments or the environment.
+
+- **Signing in** is a command in a terminal, `agent-hub sign-in chatgpt` (`--device` for a code entered on another
+  device), which the Settings row, the chat's banner and a failed turn's hint spell out with the binary's own path (the
+  AppImage's, under an AppImage). It needs neither a running app nor a keyring.
+- **Kept** in the system keyring (`Agent Hub: ChatGPT sign-in`), else in `chatgpt-sign-in.json`. A new sign-in, from
+  the command or from a refresh, is first written whole to `chatgpt-sign-in.new.json` (mode 0600); the running app looks
+  every second, moves it to where it's kept and removes it. The keyring isn't read while the agent is off. An
+  `invalid_grant`-like refusal of a refresh (400, 401, 403) signs out; another failure keeps the sign-in.
+- **Refreshing.** A refresh token works once, so the app alone refreshes, one at a time, 5 minutes before the access
+  token expires or when the backend refused it. Whoever waited gets the token the one before got.
+- **A turn's token.** `open` carries the access token and its expiry, never the refresh token. The helper asks for
+  another with `token_needed` (`refused` names a token the backend answered 401 to, which is retried once) and the app
+  answers `token` or `token_failed`, only to the session that asked. The session traces have tokens redacted
+  (`Protocol::traced`).
+- **Models** are what pi knows of the plan, the newest Sol first (a thread's default), with each model's efforts from
+  `low` up. Signed out, there are none and the agent's readiness is `SignedOut`.
+- **Usage** is the plan's, shown and acted on as [every agent's](#usage-limits). Hub's usage record is the plan's: a
+  thread on a model of another provider has none (`AgentKind::plan`). Agent Hub's own agent is never offered to continue
+  another's limited work.
+- **Chat names** come from the plan's smallest model at low effort (`--title`).
+- **Stand-in.** `AGENT_HUB_CHATGPT_URL`, taken only as an `http` address of this machine, sends the sign-in and the
+  backend to [`scripts/fake-chatgpt.py`](../scripts/fake-chatgpt.py) in the checks.
 
 pi has no event for an entry it saves, so the helper wraps the private `SessionManager._appendEntry`, and the build
 patches lines of two packages: each fails loudly, in the build or the tests, when an update changes what it relies on.
@@ -1871,6 +1901,10 @@ agent-neutral [`UsageUpdate`](../crates/ar-agents/src/usage.rs)s:
 | --- | --- | --- | --- |
 | Claude Code | `get_usage` control request with `skip_behaviors`: 5-hour, weekly and per-model weekly windows (percent, ISO reset), usage credits, the plan | `rate_limit_event` each turn: the 5-hour and weekly windows (fractions, Unix resets) and whether requests are refused | Assistant message with `api_error: usage_limit_reached` and its `rate_limit_info` (which window, when it resets), then an error result |
 | Codex | `account/rateLimits/read` on `codex app-server`: primary and secondary windows per limit (percent, length, Unix reset), credits, the plan, whether ordinary usage is allowed | `account/rateLimits/updated` notifications | `turn/completed` failed with `codexErrorInfo: usageLimitExceeded` (no reset time: the full window's reset tells) |
+| Hub (ChatGPT plan) | `GET backend-api/wham/usage` with the sign-in's token, no model call: the primary and secondary windows, credits, the plan, whether usage is allowed | The `x-codex-*` headers of a response, or the `codex.rate_limits` event over a websocket (the helper's `limits`) | 429 or a stream error of type `usage_limit_reached`, with `resets_at` |
+
+Only the limits are read from OpenAI's answers, which also carry the account's email and ids. Codex and Hub have
+separate records, though both may draw on one ChatGPT account: each is paused only by what it was told itself.
 
 The agents' catalog lives in the data layer too ([`ar_data::catalog`](../crates/ar-data/src/catalog.rs)):
 each agent's readiness, models and defaults (`AgentOffer`), what it offers in a repo (`RepoOffer`:
@@ -1927,6 +1961,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, the threads' records, drafts and waiting messages, their conversations (in `sequences`, a row per item), the always-allow rules, the bots and their automations, the MCP servers (without their secret values), git state, the processes agents start (not their output) and profiles; other domains move in one at a time | [Database migrations](../crates/ar-data/src/migrate.rs), [data migrations](../src/migrations) |
 | `~/.local/share/agent-hub/mcp-secrets.json` | The values of the MCP servers' environment variables and headers, only where there's no system keyring to keep them in; mode 0600 | Unversioned |
 | `$XDG_RUNTIME_DIR/agent-hub/mcp/` (the state folder's `run/` without one) | Each running Claude Code session's MCP configuration, naming variables rather than values; mode 0600, removed with the session and at startup | Unversioned |
+| `~/.local/share/agent-hub/chatgpt-sign-in.new.json`, `chatgpt-sign-in.json` | The [ChatGPT sign-in](#gpt-on-the-chatgpt-plan): one waiting to be kept, and the kept one where there's no system keyring; mode 0600 | 1 |
 | `~/.local/share/agent-hub/usage.json` | Each agent's plan usage, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/tasks/<id>/files/<file id>/<name>` | A task's attachments, copied in when added; the task's `files` in `hub.db` record each one's name, size, type, who added it and when, and its description and comments link them as `files/<file id>/<name>`. Kept while the task is deleted, so restoring it brings them back. Files pasted or dropped into a text not saved yet wait in `tasks/drafts/<draft>/files/`. Those of a review's text boxes share the draft `<review>-review` and move, as each text is posted, to the review's home: its ticket's folder, or `tasks/reviews/<review>/`. A project's descriptions and updates keep theirs in `tasks/projects/<P-n>/`, an update box's waiting in the draft `<project>-update`. A hosted text links an uploaded file by the host's address, and `hosted_file` entities in `hub.db` say which copy here each is ([Hosted items](#hosted-items)) | File-specific |
 | `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 2 |

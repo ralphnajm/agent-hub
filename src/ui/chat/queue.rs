@@ -152,7 +152,7 @@ impl ChatView {
         // When the limit resets: as the pause has it, or as the agent's usage said since.
         let until = pause.until.or_else(|| {
             let (book, kind) =
-                (crate::usage::UsageBook::global(cx).filter(|_| pause.is_limit())?, thread.agent_kind()?);
+                (crate::usage::UsageBook::global(cx).filter(|_| pause.is_limit())?, thread.usage_plan()?);
             book.read(cx).status(kind)?.limited_until(now)
         });
         let thread_ref = ar_tasks::ThreadRef { repo: self.cwd.clone(), id: self.id.clone() };

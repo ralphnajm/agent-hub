@@ -224,6 +224,12 @@ impl Task {
         }
     }
 
+    /// What a text naming it calls it: the key people know (`WW-9514`), also once it moved
+    /// to its host from `AH-155`; its id while the host hasn't given it one.
+    pub fn known_key(&self) -> String {
+        self.remote.as_ref().and_then(|remote| remote.key.clone()).unwrap_or_else(|| self.id.to_string())
+    }
+
     /// Whether it's still to be done: neither done nor cancelled.
     pub fn is_open(&self) -> bool {
         !self.deleted && self.status.is_open()

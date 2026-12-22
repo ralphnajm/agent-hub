@@ -650,6 +650,11 @@ impl Tasks {
         self.get_including_deleted(id).map_or_else(|| id.to_string(), Task::key)
     }
 
+    /// What a text naming ticket `id` calls it ([`Task::known_key`]).
+    pub fn known_key(&self, id: TaskId) -> String {
+        self.get_including_deleted(id).map_or_else(|| id.to_string(), Task::known_key)
+    }
+
     /// What shows of review `id`: its key on its host if it's a pull request, else `CR-N`.
     pub fn review_key_of(&self, id: ReviewId) -> String {
         self.review(id).map_or_else(|| id.to_string(), CodeReview::key)

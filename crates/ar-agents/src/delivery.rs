@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use crate::Event;
 
 mod notices;
-pub use notices::{BotNotice, NoticeBatch, NoticeKind, WorkerRequest};
+pub use notices::{BotNotice, NoticeBatch, NoticeKind, WorkerRequest, is_batch};
 
 /// A message for a thread's agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

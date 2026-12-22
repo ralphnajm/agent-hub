@@ -90,8 +90,11 @@ impl WorkspaceView {
         }
         let mark = self.continue_thread(&target, to, &role, cx)?;
         tracing::info!(thread = %target.id, with = %mark.with, by = %caller.id, "Continued the thread with another agent");
-        let task =
-            self.tasks.tasks().executed_by(&target).map_or_default(|task| format!(" Task {} is its now.", task.id));
+        let task = self
+            .tasks
+            .tasks()
+            .executed_by(&target)
+            .map_or_default(|task| format!(" Task {} is its now.", task.known_key()));
         Ok(format!(
             "Thread {id} goes on with {} in place of {}, in the same folder, starting from a summary of the work so far.{task} thread_watch tells you when it ends its turn.",
             mark.with, mark.from

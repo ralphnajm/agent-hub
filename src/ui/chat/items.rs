@@ -330,7 +330,13 @@ fn render_content(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity
             row.py_3().child(render_app_prompt(prompt, *at, cx)).into_any_element()
         }
         Item::User { text, origin, cards, .. } if super::updates::is_update(*origin) => {
-            row.pb_2().child(super::updates::render(cards, text, *origin, index, view, cx)).into_any_element()
+            let batch = ar_agents::delivery::is_batch(text, cards) && view.read(cx).thread(cx).is_bot_home();
+            let row = row.pb_2();
+            if batch {
+                row.child(super::updates::render_batch(cards, text, *origin, index, view, cx)).into_any_element()
+            } else {
+                row.child(super::updates::render(cards, text, *origin, index, view, cx)).into_any_element()
+            }
         }
         Item::User { text, attachments, images, origin, .. } => {
             let gallery: Arc<[Picture]> = super::attached::gallery(images, &view.read(cx).thread(cx).scratch()).into();

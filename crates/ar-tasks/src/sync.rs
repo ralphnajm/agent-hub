@@ -176,7 +176,7 @@ pub fn thread_notices(
         && tasks.executed_by(thread).is_none()
         && let Some(task) = tasks.planned_by(thread)
     {
-        let text = format!("{} ({}): its planner failed: {error}", task.id, task.title);
+        let text = format!("{} ({}): its planner failed: {error}", task.known_key(), task.title);
         return failure_notices(tasks, task, &text);
     }
     let Some(task) = tasks.executed_by(thread) else { return Vec::new() };
@@ -188,7 +188,7 @@ pub fn thread_notices(
         if already_replied_to(&to) {
             return Vec::new();
         }
-        let mut text = format!("The agent on {} ({}) stopped without completing it", task.id, task.title);
+        let mut text = format!("The agent on {} ({}) stopped without completing it", task.known_key(), task.title);
         if let Some(reply) = last_reply.as_deref().map(str::trim).filter(|reply| !reply.is_empty()) {
             let quoted: String = reply.chars().take(QUOTED_REPLY).collect();
             let more = if quoted.len() < reply.len() { "…" } else { "" };
@@ -198,9 +198,9 @@ pub fn thread_notices(
     }
     let text = match event {
         ThreadEvent::Failed { error } => {
-            return failure_notices(tasks, task, &format!("{} ({}) failed: {error}", task.id, task.title));
+            return failure_notices(tasks, task, &format!("{} ({}) failed: {error}", task.known_key(), task.title));
         }
-        ThreadEvent::Interrupted => format!("{} ({}) was interrupted", task.id, task.title),
+        ThreadEvent::Interrupted => format!("{} ({}) was interrupted", task.known_key(), task.title),
         ThreadEvent::Paused { since } => {
             return watchers(tasks, task, &Actor::App)
                 .into_iter()
@@ -252,7 +252,7 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                     if *from == Status::Blocked && *to == Status::InDevelopment {
                         let text = format!(
                             "{} ({}) is no longer blocked: {} moved it back to in development. Go on with it.",
-                            task.id,
+                            task.known_key(),
                             task.title,
                             actor_name(&entry.actor)
                         );
@@ -289,7 +289,7 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                     .filter(|to| *to != entry.actor)
                     .collect();
                 let said = crate::mentions::plain(text);
-                let text = format!("Comment on {} from {}: {said}", task.id, actor_name(&entry.actor));
+                let text = format!("Comment on {} from {}: {said}", task.known_key(), actor_name(&entry.actor));
                 if answered(applied, *id, &entry.actor) {
                     effects.extend(answer(task, &entry.actor, &said, by_executor));
                     let told = [Some(owner(task)), Some(Actor::Operator)];
@@ -306,7 +306,7 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                 let heard_by = if task.in_plan_flow() { task.threads.planner.clone() } else { executing };
                 if let Some(thread) = heard_by.filter(|_| from_owner) {
                     effects.push(if task.status == Status::InReview {
-                        let text = format!("{text}\n\n{}", in_review_hint(task.id));
+                        let text = format!("{text}\n\n{}", in_review_hint(&task.known_key()));
                         Effect::AnswerComment { task: task.id, thread, text }
                     } else {
                         Effect::Deliver { task: task.id, thread, text: text.clone() }
@@ -361,14 +361,16 @@ fn plan_effects(tasks: &Tasks, task: &Task, version: u32, event: &PlanEvent, act
                          with task_plan, then approve it with task_plan (decision approve: the ticket moves to To do) \
                          or send it back with what to change (decision reject, note: its planner writes the next \
                          version).",
-                        task.id, task.title
+                        task.known_key(),
+                        task.title
                     )
                 } else {
                     format!(
                         "{by} proposed version {version} of the plan of {} ({}). Read it with task_plan, then \
                          approve it with task_plan (decision approve) or send it back with what to change (decision \
                          reject, note).",
-                        task.id, task.title
+                        task.known_key(),
+                        task.title
                     )
                 };
                 tell(&mut effects, task.id, [to], &text, &Notice::Plan);
@@ -394,19 +396,22 @@ fn plan_effects(tasks: &Tasks, task: &Task, version: u32, event: &PlanEvent, act
                     let text = format!(
                         "Version {version} of your plan for {} was sent back by {by}{said}\n\nWrite the next \
                          version with task_plan (plan), then end your turn.",
-                        task.id
+                        task.known_key()
                     );
                     effects.push(Effect::Deliver { task: task.id, thread, text });
                 }
             } else if let Some(thread) = worker {
                 let text = if approve {
-                    format!("Version {version} of your plan for {} was approved by {by}: go on with it.", task.id)
+                    format!(
+                        "Version {version} of your plan for {} was approved by {by}: go on with it.",
+                        task.known_key()
+                    )
                 } else {
                     let said = note.map_or_default(|note| format!(": {note}"));
                     format!(
                         "Version {version} of your plan for {} was sent back by {by}{said}\n\nPropose a new version \
                          with task_plan, and end your turn until it's approved.",
-                        task.id
+                        task.known_key()
                     )
                 };
                 effects.push(Effect::Deliver { task: task.id, thread, text });
@@ -436,7 +441,7 @@ fn plan_changed(task: &Task, written: &PlanVersion, executing: Option<ThreadRef>
     let text = format!(
         "{} approved a new plan for {} (version {}): work to it from now on.\n\n## Approved plan\n\n{}",
         capitalised(&actor_name(actor)),
-        task.id,
+        task.known_key(),
         written.n,
         written.text.trim()
     );
@@ -607,7 +612,7 @@ fn owner(task: &Task) -> Actor {
 /// answered.
 fn answer(task: &Task, actor: &Actor, said: &str, by_executor: bool) -> Vec<Effect> {
     let who = capitalised(&actor_name(actor));
-    let name = format!("{} ({})", task.id, task.title);
+    let name = format!("{} ({})", task.known_key(), task.title);
     let back = task.unblocks_to.unwrap_or(Status::ToDo).label().to_lowercase();
     let mut effects = Vec::new();
     // Its plan waits on them: its planner writes the next version, and the ticket blocks on them again.
@@ -619,14 +624,14 @@ fn answer(task: &Task, actor: &Actor, said: &str, by_executor: bool) -> Vec<Effe
             format!(
                 "{who} answered on {name}, whose plan waits on them: {said}\n\nWrite the next version of the plan \
                  with task_plan (plan), then end your turn: {} blocks on them again.",
-                task.id
+                task.known_key()
             )
         } else {
             format!(
                 "{who} answered on {name}, which is blocked waiting on them: {said}\n\n{} stays blocked until you \
                  move it: when you can go on, move it back to {back} with task_update and go on with it; if you need \
                  more, ask again in a comment that mentions them.",
-                task.id
+                task.known_key()
             )
         };
         effects.push(Effect::Deliver { task: task.id, thread, text });
@@ -658,23 +663,23 @@ fn answer(task: &Task, actor: &Actor, said: &str, by_executor: bool) -> Vec<Effe
 /// on it, that its owner hears its answer.
 fn asked_notice(task: &Task, bot: &str, actor: &Actor, said: &str) -> String {
     let who = capitalised(&actor_name(actor));
-    let name = format!("{} ({})", task.id, task.title);
+    let name = format!("{} ({})", task.known_key(), task.title);
     if task.waiting_on().iter().any(|party| matches!(party, crate::model::Party::Bot { id } if id == bot)) {
         format!(
             "{name} is blocked waiting on you. {who} asked: {said}\n\nAnswer with task_comment on {}: its owner \
              hears your answer and moves it on, or move it back yourself with task_update if your answer settles it.",
-            task.id
+            task.known_key()
         )
     } else {
         format!(
             "{who} mentioned you on {name}: {said}\n\nRespond with task_comment on {} if it asks you something.",
-            task.id
+            task.known_key()
         )
     }
 }
 
 /// How the agent of a ticket in review goes on after the operator's comment.
-fn in_review_hint(id: TaskId) -> String {
+fn in_review_hint(id: &str) -> String {
     format!(
         "{id} is in review: answer in its comments with task_comment. If they ask for more, do it and call \
          task_complete again; otherwise it stays in review until someone moves it on."
@@ -683,7 +688,7 @@ fn in_review_hint(id: TaskId) -> String {
 
 /// What to tell about `task` reaching `status`, if anything.
 fn status_notice(task: &Task, status: Status) -> Option<String> {
-    let name = format!("{} ({})", task.id, task.title);
+    let name = format!("{} ({})", task.known_key(), task.title);
     let outcome = task.outcome.as_deref().map_or_default(|outcome| format!(": {outcome}"));
     match status {
         Status::Done => Some(format!("{name} is done{outcome}")),
@@ -802,7 +807,7 @@ pub fn assigned_notice(task: &Task, by: &str) -> String {
     format!(
         "{} assigned {} ({}) to you. Status: {}, priority: {priority}.",
         capitalised(by),
-        task.id,
+        task.known_key(),
         task.title,
         task.status.label()
     )
@@ -844,18 +849,18 @@ pub fn task_message(tasks: &Tasks, id: TaskId, files: &FileStore, history: &[Ent
     if let Some(brief) = tasks.plan(id).and_then(crate::plan::brief) {
         let _ = write!(text, "\n\n{brief}");
     }
-    if let Some(comments) = comments_brief(id, history, &files.task_dir(id)) {
+    if let Some(comments) = comments_brief(&tasks.known_key(id), history, &files.task_dir(id)) {
         let _ = write!(text, "\n\n{comments}");
     }
     if let Some(parent) = task.parent.and_then(|parent| tasks.get(parent)) {
-        let _ = write!(text, "\n\nIt's part of {}: {}.", parent.id, parent.title);
+        let _ = write!(text, "\n\nIt's part of {}: {}.", parent.known_key(), parent.title);
     }
     let before: Vec<&Task> = task.blocked_by.iter().filter_map(|by| tasks.get(*by)).collect();
     if !before.is_empty() {
         text.push_str("\n\nDone before it:");
         for task in before {
             let outcome = task.outcome.as_deref().map_or_default(|outcome| format!(": {outcome}"));
-            let _ = write!(text, "\n- {} {}{outcome}", task.id, task.title);
+            let _ = write!(text, "\n- {} {}{outcome}", task.known_key(), task.title);
         }
     }
     text.push_str("\n\nWhen it's finished, call task_complete with a short summary of the outcome.");
@@ -865,7 +870,7 @@ pub fn task_message(tasks: &Tasks, id: TaskId, files: &FileStore, history: &[Ent
 /// The start of what an agent is told of `task`: its title, what to do and the files kept with it.
 fn intro(task: &Task, files: &FileStore, lead: &str) -> String {
     let id = task.id;
-    let mut text = format!("{lead} {}: {}", task.id, task.title);
+    let mut text = format!("{lead} {}: {}", task.known_key(), task.title);
     if !task.purpose.trim().is_empty() {
         let _ = write!(text, "\n\n{}", crate::files::absolute(task.purpose.trim(), &files.task_dir(id)));
     }
@@ -888,11 +893,11 @@ pub fn planner_message(tasks: &Tasks, id: TaskId, files: &FileStore, history: &[
     if let Some(version) = tasks.plan(id).and_then(|plan| plan.current().cloned()) {
         let _ = write!(text, "\n\n## The plan so far (version {})\n\n{}", version.n, version.text.trim());
     }
-    if let Some(comments) = comments_brief(id, history, &files.task_dir(id)) {
+    if let Some(comments) = comments_brief(&tasks.known_key(id), history, &files.task_dir(id)) {
         let _ = write!(text, "\n\n{comments}");
     }
     if let Some(parent) = task.parent.and_then(|parent| tasks.get(parent)) {
-        let _ = write!(text, "\n\nIt's part of {}: {}.", parent.id, parent.title);
+        let _ = write!(text, "\n\nIt's part of {}: {}.", parent.known_key(), parent.title);
     }
     let _ = write!(
         text,
@@ -914,7 +919,7 @@ const COMMENTS_BUDGET: usize = 4_000;
 /// and dates, under "## Comments": the newest that fit [`COMMENTS_BUDGET`],
 /// saying how many older ones were left out. Their files link by their paths
 /// from `dir`, the task's folder.
-fn comments_brief(id: TaskId, history: &[Entry], dir: &Path) -> Option<String> {
+fn comments_brief(key: &str, history: &[Entry], dir: &Path) -> Option<String> {
     let comments: Vec<String> = history
         .iter()
         .filter_map(|entry| match &entry.change {
@@ -941,7 +946,7 @@ fn comments_brief(id: TaskId, history: &[Entry], dir: &Path) -> Option<String> {
     let left_out = comments.len() - shown.len();
     if left_out > 0 {
         let older = if left_out == 1 { "1 older comment".to_owned() } else { format!("{left_out} older comments") };
-        let _ = write!(text, "\n\n({older} left out: read them with task_get {id}.)");
+        let _ = write!(text, "\n\n({older} left out: read them with task_get {key}.)");
     }
     for comment in shown {
         let _ = write!(text, "\n\n{comment}");
@@ -1685,6 +1690,26 @@ mod tests {
         );
         assert!(text.contains("- AH-2 Schema: Added the index"));
         assert!(text.ends_with("call task_complete with a short summary of the outcome."));
+    }
+
+    #[test]
+    fn a_ticket_moved_to_its_host_is_named_by_its_key_there() {
+        let mut tasks = Tasks::default();
+        let id = tasks.apply(&Role::Operator, Op::Create(new("Quiet rows")), 1).unwrap().created.unwrap();
+        let mut moved = tasks.get(id).unwrap().clone();
+        moved.remote = Some(crate::remote::Remote::new(crate::remote::Host::Linear, "work"));
+        let files = FileStore::new("/data/tasks");
+        // Until its host answers, its own key is the one there is.
+        let pending = Tasks::new([moved.clone()], 2);
+        assert!(task_message(&pending, id, &files, &[]).unwrap().starts_with("Task AH-1: Quiet rows"));
+        moved.remote.as_mut().unwrap().key = Some("WW-9624".into());
+        moved.aliases = vec!["AH-1".into()];
+        let tasks = Tasks::new([moved], 2);
+        assert!(task_message(&tasks, id, &files, &[]).unwrap().starts_with("Task WW-9624: Quiet rows"));
+        assert!(planner_message(&tasks, id, &files, &[]).unwrap().starts_with("Plan for WW-9624: Quiet rows"));
+        let task = tasks.get(id).unwrap();
+        assert_eq!(status_notice(task, Status::Done).unwrap(), "WW-9624 (Quiet rows) is done");
+        assert!(assigned_notice(task, "Genie").starts_with("Genie assigned WW-9624 (Quiet rows) to you."));
     }
 
     #[test]

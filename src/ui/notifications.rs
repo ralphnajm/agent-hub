@@ -375,7 +375,7 @@ impl WorkspaceView {
             let text = ar_tasks::sync::assigned_notice(task, &by);
             let card = self.task_card(id, text.clone());
             let notice =
-                BotNotice { group: id.to_string(), origin: Origin::Task, card, kind: NoticeKind::Assigned(text) };
+                BotNotice { group: task.known_key(), origin: Origin::Task, card, kind: NoticeKind::Assigned(text) };
             self.queue_bot_notice(&bot, notice, cx);
         }
     }

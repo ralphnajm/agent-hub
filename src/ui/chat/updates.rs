@@ -3,8 +3,8 @@
 use std::sync::LazyLock;
 
 use gpui::{
-    App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _, div,
-    prelude::FluentBuilder as _,
+    App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, accesskit::Role, div, prelude::FluentBuilder as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::text::{SelectionFormat, TextView};
@@ -59,6 +59,88 @@ fn legacy_card(text: &str, origin: Origin, view: &Entity<ChatView>, cx: &App) ->
         }
     }
     MessageCard { title: "Agent Hub".into(), text: text.to_owned(), source: None }
+}
+
+/// "2 updates: AH-315, AH-313": how many a batch has, and what each is from,
+/// a ticket by its key.
+fn batch_label(cards: &[MessageCard]) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for card in cards {
+        let name = card.title.split_once(" · ").map_or(card.title.as_str(), |(key, _)| key);
+        let name = THREAD_ID.replace_all(name, "Thread").into_owned();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let count = if cards.len() == 1 { "1 update".to_owned() } else { format!("{} updates", cards.len()) };
+    format!("{count}: {}", names.join(", "))
+}
+
+impl ChatView {
+    /// Whether the user opened the batch of updates at `index`, or find has a match in it.
+    fn batch_is_open(&self, index: usize, cx: &App) -> bool {
+        self.updates_open.contains(&(self.transcript(cx).offset + index)) || self.find_item() == Some(index)
+    }
+
+    /// Opens or closes the batch at `index`, as the thread keeps it: by its
+    /// place in the conversation.
+    fn toggle_batch(&mut self, index: usize, cx: &mut Context<Self>) {
+        let item = self.transcript(cx).offset + index;
+        if !self.updates_open.remove(&item) {
+            self.updates_open.insert(item);
+        }
+        self.save_updates_open();
+        self.remeasure(index, cx);
+    }
+
+    /// Keeps which batches are open with the app's UI state.
+    pub(super) fn save_updates_open(&self) {
+        let (id, open) = (self.id.clone(), self.updates_open.clone());
+        crate::ui::places::store().update_debounced(|state| {
+            if open.is_empty() {
+                state.updates_open.remove(&id);
+            } else {
+                state.updates_open.insert(id, open);
+            }
+        });
+    }
+}
+
+/// A batch of updates in a bot's own chat: one quiet row, which the whole row
+/// opens to the cards.
+pub(super) fn render_batch(
+    cards: &[MessageCard],
+    text: &str,
+    origin: Origin,
+    index: usize,
+    view: &Entity<ChatView>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let open = view.read(cx).batch_is_open(index, cx);
+    let label = SharedString::from(batch_label(cards));
+    let toggle = view.clone();
+    let header = h_flex()
+        .id(("batch", index))
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .w_full()
+        .gap_2()
+        .min_h(gpui::px(28.))
+        .cursor_pointer()
+        .text(Text::Sm, cx)
+        .text_color(theme.muted_foreground)
+        .hover(|style| style.text_color(theme.foreground))
+        .child(icon(IconName::Inbox, IconSize::Sm))
+        .child(div().min_w_0().truncate().child(label))
+        .child(div().flex_1())
+        .child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm))
+        .on_click(move |_, _, cx| toggle.update(cx, |chat, cx| chat.toggle_batch(index, cx)));
+    v_flex()
+        .w_full()
+        .gap_1()
+        .child(header)
+        .when(open, |batch| batch.child(render(cards, text, origin, index, view, cx)))
 }
 
 pub(super) fn render(
@@ -150,4 +232,19 @@ pub(super) fn render(
                 .ghost()
                 .on_click(move |_, _, cx| view.update(cx, |chat, cx| chat.toggle(index, cx))),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_batch_names_what_its_updates_are_from_once() {
+        let card = |title: &str| MessageCard { title: title.into(), text: String::new(), source: None };
+        let cards = [card("AH-315 · Quiet rows"), card("AH-313 · Names"), card("AH-315 · Quiet rows")];
+        assert_eq!(batch_label(&cards), "3 updates: AH-315, AH-313");
+        assert_eq!(batch_label(&[card("Fix the login · again")]), "1 update: Fix the login");
+        // Another bot's message goes in the same row, by its name.
+        assert_eq!(batch_label(&[card("AH-313 · Names"), card("Hubie")]), "2 updates: AH-313, Hubie");
+    }
 }

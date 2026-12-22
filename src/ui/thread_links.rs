@@ -24,6 +24,15 @@ use ar_tools::threads::{self as thread_tools, Call};
 /// The most of one message notices show.
 const MESSAGE_MOST: usize = 4000;
 
+/// Who knows of what happened in a thread already, by their threads.
+#[derive(Default)]
+struct Told<'a> {
+    /// The bot it asked, which knows it asks.
+    asked: Option<&'a str>,
+    /// Those told of the turn's end already, as its ticket's.
+    reported: &'a [String],
+}
+
 /// The thread `target` names among the `reachable` ones (repo and id)
 /// for the agent of thread `caller`: a thread's id, or a bot (`bot:<id>`, or
 /// its name in any case) for the bot's own thread.
@@ -144,9 +153,9 @@ impl WorkspaceView {
                     meta.agent.name()
                 );
                 if let Some(task) = self.tasks.tasks().executed_by(&thread) {
-                    let _ = write!(line, ", works on {}", task.id);
+                    let _ = write!(line, ", works on {}", task.known_key());
                 } else if let Some(task) = self.tasks.tasks().planned_by(&thread) {
-                    let _ = write!(line, ", plans {}", task.id);
+                    let _ = write!(line, ", plans {}", task.known_key());
                 }
                 if let Some(review) = self.tasks.tasks().review_asked_by(&thread) {
                     let _ =
@@ -361,7 +370,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn notice_group(&self, thread: &ThreadRef) -> String {
-        self.worker_ticket(thread).map_or_else(|| thread.id.clone(), ar_tasks::Task::key)
+        self.worker_ticket(thread).map_or_else(|| thread.id.clone(), ar_tasks::Task::known_key)
     }
 
     /// The latest instruction in the worker's conversation came from this bot.
@@ -421,6 +430,7 @@ impl WorkspaceView {
         &mut self,
         thread: &ThreadRef,
         event: &ThreadEvent,
+        reported: &[String],
         cx: &mut Context<Self>,
     ) -> Vec<String> {
         let (event, said, pause) = match event {
@@ -433,13 +443,13 @@ impl WorkspaceView {
             ThreadEvent::MarkedDone => (WatchEvent::Done, None, None),
             ThreadEvent::Running | ThreadEvent::Corresponding | ThreadEvent::TurnEnded { .. } => return Vec::new(),
         };
-        self.tell_watchers_but(thread, event, said.as_deref(), pause, None, cx)
+        self.tell_watchers_but(thread, event, said.as_deref(), pause, &Told { asked: None, reported }, cx)
     }
 
     /// Tells the threads watching `thread` it asks something, but for
     /// `asked`, the bot's thread it asked, which knows.
     pub(crate) fn thread_asking(&mut self, thread: &ThreadRef, asked: Option<&str>, cx: &mut Context<Self>) {
-        self.tell_watchers_but(thread, WatchEvent::Question, None, None, asked, cx);
+        self.tell_watchers_but(thread, WatchEvent::Question, None, None, &Told { asked, ..Told::default() }, cx);
     }
 
     fn tell_watchers_but(
@@ -448,12 +458,13 @@ impl WorkspaceView {
         event: WatchEvent,
         said: Option<&str>,
         pause: Option<i64>,
-        except: Option<&str>,
+        told: &Told,
         cx: &mut Context<Self>,
     ) -> Vec<String> {
         let watches = self.links.all();
         let (mut fire, mut ended) = links::fired(&watches, &thread.id, event);
-        fire.retain(|watch| Some(watch.watcher.id.as_str()) != except);
+        fire.retain(|watch| Some(watch.watcher.id.as_str()) != told.asked);
+        links::drop_reported(&mut fire, event, told.reported);
         if fire.is_empty() && ended.is_empty() {
             return Vec::new();
         }
@@ -511,7 +522,7 @@ impl WorkspaceView {
                     } else {
                         runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::Thread, vec![card], cx));
                     }
-                    if watch.reply && event == WatchEvent::TurnEnd && body.is_some() {
+                    if watch.reply && (event == WatchEvent::Error || event == WatchEvent::TurnEnd && body.is_some()) {
                         replied_to.push(to.id);
                     }
                 }
@@ -530,7 +541,7 @@ impl WorkspaceView {
         let title = if let Some(task) =
             self.tasks.tasks().executed_by(thread).or_else(|| self.tasks.tasks().planned_by(thread))
         {
-            format!("{} · {}", task.id, task.title)
+            format!("{} · {}", task.known_key(), task.title)
         } else if let Some(bot) = self.bot_of_thread(&thread.id) {
             bot.name.clone()
         } else {

@@ -121,6 +121,8 @@ pub struct ChatView {
     /// The turns whose work the user opened, by the place in the whole
     /// conversation of their first item; kept with the app's UI state.
     worked_open: std::collections::BTreeSet<usize>,
+    /// The batches of updates the user opened, by their place in the conversation.
+    updates_open: std::collections::BTreeSet<usize>,
     /// Whether the agent was working on a turn when last seen, to show the
     /// turn's work closed once it ends.
     busy: bool,
@@ -172,6 +174,8 @@ impl ChatView {
         let busy = runner.read(cx).is_busy();
         let worked_open =
             crate::ui::places::store().read(|state| state.worked_open.get(&id).cloned()).unwrap_or_default();
+        let updates_open =
+            crate::ui::places::store().read(|state| state.updates_open.get(&id).cloned()).unwrap_or_default();
         let placeholder = match agents.get(active) {
             Some(agent) => format!("Message {}", agent.kind.name()),
             None => String::new(),
@@ -313,6 +317,7 @@ impl ChatView {
             unfolded: std::collections::HashSet::new(),
             earlier_open: std::collections::HashSet::new(),
             worked_open,
+            updates_open,
             busy,
             full_output: std::collections::HashSet::new(),
             copy_feedback: CopyFeedback::new(cx),
@@ -811,6 +816,9 @@ impl ChatView {
             let end = self.transcript(cx).offset + count - 1;
             if !self.worked_open.split_off(&end).is_empty() {
                 self.save_worked_open();
+            }
+            if !self.updates_open.split_off(&end).is_empty() {
+                self.save_updates_open();
             }
         }
         self.scroller.update(cx, |scroller, cx| {

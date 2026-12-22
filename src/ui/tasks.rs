@@ -121,17 +121,20 @@ impl WorkspaceView {
             let text = format!("{}'s thread failed: {error}", bot.name);
             self.notify_bot_change(&bot, thread.repo.clone(), &text, cx);
         }
-        let replied_to = self.fire_watches(thread, event, cx);
         let mut effects = sync::thread_notices(self.tasks.tasks(), thread, event, |recipient| {
             self.worker_completed(thread, cx)
                 || match recipient {
-                    Actor::Bot { id } => self.bots.iter().any(|bot| {
-                        bot.id == *id
-                            && (replied_to.contains(&bot.thread) || self.last_bot_stop(thread, &bot.thread, cx))
-                    }),
+                    Actor::Bot { id } => {
+                        self.bots.iter().any(|bot| bot.id == *id && self.last_bot_stop(thread, &bot.thread, cx))
+                    }
                     _ => false,
                 }
         });
+        // A turn's end reaches a bot once: as the reply it waits for, else as what its
+        // ticket says of it, else as what it watches the thread for.
+        let reported: Vec<String> = effects.iter().filter_map(|effect| self.told_bot(effect)).collect();
+        let replied_to = self.fire_watches(thread, event, &reported, cx);
+        effects.retain(|effect| self.told_bot(effect).is_none_or(|bot| !replied_to.contains(&bot)));
         for op in sync::on_thread(self.tasks.tasks(), thread, event) {
             match self.tasks.apply(&Role::App, op) {
                 Ok(applied) => {
@@ -151,6 +154,15 @@ impl WorkspaceView {
         self.tasks_changed(cx);
         self.run_effects(effects, cx);
         cx.notify();
+    }
+
+    /// The thread of the bot `effect`, a notice of a turn's end, tells.
+    fn told_bot(&self, effect: &Effect) -> Option<String> {
+        let (Effect::Notify { to: Actor::Bot { id }, .. } | Effect::Stalled { to: Actor::Bot { id }, .. }) = effect
+        else {
+            return None;
+        };
+        self.bots.iter().find(|bot| bot.id == *id).map(|bot| bot.thread.clone())
     }
 
     fn follow_task_parties(&mut self, cx: &mut Context<Self>) {
@@ -220,7 +232,7 @@ impl WorkspaceView {
                     self.queue_bot_notice(
                         &id,
                         BotNotice {
-                            group: task.to_string(),
+                            group: self.tasks.tasks().known_key(task),
                             origin: Origin::Task,
                             card,
                             kind: NoticeKind::Message(text),
@@ -233,12 +245,17 @@ impl WorkspaceView {
                     let card = self.task_card(task, text);
                     self.queue_bot_notice(
                         &id,
-                        BotNotice { group: task.to_string(), origin: Origin::Task, card, kind: NoticeKind::Comment },
+                        BotNotice {
+                            group: self.tasks.tasks().known_key(task),
+                            origin: Origin::Task,
+                            card,
+                            kind: NoticeKind::Comment,
+                        },
                         cx,
                     );
                 }
                 Effect::BotStatus { task, id, from, to } => {
-                    let group = task.to_string();
+                    let group = self.tasks.tasks().known_key(task);
                     // Routine status changes only update a batch that already had news for this ticket.
                     if !matches!(to, Status::Blocked | Status::InReview | Status::Done | Status::Cancelled)
                         && !self
@@ -260,7 +277,7 @@ impl WorkspaceView {
                         && self.tasks.tasks().get(task).is_some_and(|task| task.threads.executing.is_some());
                     let outcome = if worked {
                         let hint =
-                            format!("Open its review with request_review (ticket {task}) when it should be reviewed.");
+                            format!("Open its review with request_review (ticket {group}) when it should be reviewed.");
                         Some(outcome.map_or(hint.clone(), |outcome| format!("{outcome}\n\n{hint}")))
                     } else {
                         outcome
@@ -289,7 +306,7 @@ impl WorkspaceView {
                         .tasks()
                         .review(review)
                         .and_then(ar_tasks::CodeReview::ticket)
-                        .map_or_else(|| review.to_string(), |task| task.to_string());
+                        .map_or_else(|| review.to_string(), |task| self.tasks.tasks().known_key(task));
                     self.queue_bot_notice(
                         &id,
                         BotNotice { group, origin: Origin::Task, card, kind: NoticeKind::Message(text) },
@@ -312,10 +329,11 @@ impl WorkspaceView {
                             .tasks
                             .tasks()
                             .get(task)
-                            .map_or_else(|| task.to_string(), |task| format!("{} ({})", task.id, task.title));
+                            .map_or_else(|| task.to_string(), |task| format!("{} ({})", task.known_key(), task.title));
                         let offer = self.limit_offer_notice(&thread, cx);
                         let notice = PauseNotice { origin: Origin::Task, thread: thread.id, since, label, card, offer };
-                        runner.update(cx, |runner, cx| runner.queue_pause_notice(task.to_string(), notice, cx));
+                        let group = self.tasks.tasks().known_key(task);
+                        runner.update(cx, |runner, cx| runner.queue_pause_notice(group, notice, cx));
                     }
                 }
                 // An agent's reply in a review's thread, or someone else's comment on its
@@ -775,8 +793,9 @@ impl WorkspaceView {
             },
         );
         Ok(format!(
-            "Paused task {id}: its thread {} was stopped and waits {until}. What's sent to it waits too. Its \
+            "Paused task {}: its thread {} was stopped and waits {until}. What's sent to it waits too. Its \
              folder, commits and conversation stay.",
+            self.tasks.tasks().known_key(id),
             thread.id
         ))
     }
@@ -790,10 +809,11 @@ impl WorkspaceView {
     ) -> Result<String, String> {
         let (id, thread, runner) = self.task_worker(caller, id, cx)?;
         if !runner.update(cx, ThreadRunner::resume_pause) {
-            return Ok(format!("Task {id}'s work isn't paused."));
+            return Ok(format!("Task {}'s work isn't paused.", self.tasks.tasks().known_key(id)));
         }
         tracing::info!(task = %id, thread = %thread.id, by = %caller.id, "Resumed a task's work");
-        Ok(format!("Resumed task {id}: its thread {} carries on where it left off.", thread.id))
+        let key = self.tasks.tasks().known_key(id);
+        Ok(format!("Resumed task {key}: its thread {} carries on where it left off.", thread.id))
     }
 
     /// Has the thread working on task `id`, moved into development, go on

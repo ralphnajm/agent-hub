@@ -44,7 +44,7 @@ impl WorkspaceView {
             .tasks()
             .executed_by(thread)
             .or_else(|| self.tasks.tasks().planned_by(thread))
-            .map(|task| format!("{} ({})", task.id, task.title));
+            .map(|task| format!("{} ({})", task.known_key(), task.title));
         let text = thread_tools::forwarded(&thread.id, &title, task.as_deref(), request);
         let body = format!("{}\n\n{}", request.summary, ar_agents::decision::describe(request));
         let card = self.thread_card(thread, body);

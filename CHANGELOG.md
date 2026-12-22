@@ -13,6 +13,12 @@ notes of its GitHub release.
 - A bot's updates read as a snapshot of where its work stands, a line for each piece of work with its state, instead of a follow-up to its last message.
 - Bots no longer end or open their replies by saying that nothing is waiting on you: they mention what needs you only when something does.
 - The column beside a bot's chat (Upcoming and Processes) can be hidden with a button in the title bar, or by dragging it narrow, and it stays hidden after a restart.
+- In a bot's chat, a batch of updates, such as the one that goes along with your message, shows as one quiet row ("2 updates: AH-315, AH-313") that opens to the updates and stays as you left it.
+
+### Fixed
+
+- A bot no longer gets one turn's report twice: a reply to its message, or the notice that an agent stopped or failed on its ticket, replaces "finished a turn".
+- Planners' and workers' titles and branches, and the messages agents and bots get about a ticket, use the key you know it by (such as `WW-9624`), also for a ticket you moved to Linear.
 
 ## [2.0.0-alpha.2] - 2026-12-22
 

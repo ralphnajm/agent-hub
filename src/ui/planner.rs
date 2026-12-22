@@ -70,8 +70,9 @@ impl WorkspaceView {
         let history = self.tasks.history(id);
         let (thread, message) = if let Some(thread) = kept {
             let text = format!(
-                "{id} ({}) is in Planning again. Read what's changed (its comments, and the plan so far: task_get, \
+                "{} ({}) is in Planning again. Read what's changed (its comments, and the plan so far: task_get, \
                  task_plan), write the next version of the plan with task_plan, and end your turn.",
+                task.known_key(),
                 task.title
             );
             (thread, text)

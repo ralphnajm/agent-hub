@@ -797,6 +797,9 @@ operator's message answers it: it always shows, and only the ones after it (*upd
 - **The view folds.** `ui::chat::latest` renders every reply of a run but the newest folded under one row
   ("3 earlier updates"; it opens to them) in a bot's own chat, for every run. It is a view over the items: nothing
   is stored and no thread data changes. Unread is one flag per thread, so a run of replies already counts once.
+- **Batches fold too.** A batch of notices (`ar_agents::delivery::is_batch`) is one row in a bot's own chat
+  ("2 updates: AH-315, AH-313"), which opens to its cards; which are open is kept in `UiState::updates_open`.
+  The transcript, and so what the bot got and `thread_read` gives, is the batch as it was.
 
 ### A bot's fresh sessions
 

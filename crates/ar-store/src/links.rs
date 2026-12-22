@@ -147,7 +147,7 @@ pub fn all(read: &Reader<'_>) -> Result<Vec<Watch>, Error> {
 /// the ids of those it ends (replies, once given; every watch on a thread
 /// marked done, and every watch it had on others).
 pub fn fired<'a>(watches: &'a [Watch], thread: &str, event: WatchEvent) -> (Vec<&'a Watch>, Vec<String>) {
-    let fire: Vec<&Watch> =
+    let mut fire: Vec<&Watch> =
         watches.iter().filter(|watch| watch.watched.id == thread && watch.fires_on(event)).collect();
     let ended = watches
         .iter()
@@ -158,7 +158,22 @@ pub fn fired<'a>(watches: &'a [Watch], thread: &str, event: WatchEvent) -> (Vec<
         })
         .map(Entity::id)
         .collect();
+    // A watcher the reply goes to hears that alone: its watch would report the same turn again.
+    if event == WatchEvent::TurnEnd {
+        let replied: Vec<&str> =
+            fire.iter().filter(|watch| watch.reply).map(|watch| watch.watcher.id.as_str()).collect();
+        fire.retain(|watch| watch.reply || !replied.contains(&watch.watcher.id.as_str()));
+    }
     (fire, ended)
+}
+
+/// Takes out of `fire` the watches that would report a turn's end again to
+/// `reported`, the watchers already told of it, such as that its agent stopped
+/// without completing its ticket. A reply stays.
+pub fn drop_reported(fire: &mut Vec<&Watch>, event: WatchEvent, reported: &[String]) {
+    if matches!(event, WatchEvent::TurnEnd | WatchEvent::Error) {
+        fire.retain(|watch| watch.reply || !reported.contains(&watch.watcher.id));
+    }
 }
 
 /// The watches in the app's data.
@@ -270,6 +285,37 @@ mod tests {
         let (fire, ended) = fired(&watches, "b", WatchEvent::Done);
         assert_eq!(fire, [&watches[0], &watches[1]]);
         assert_eq!(ended, ["a>b", "a>b:reply", "c>b", "b>d"]);
+    }
+
+    #[test]
+    fn a_reply_replaces_the_report_of_the_same_turn() {
+        let watches = vec![
+            watch("a", "b", &[WatchEvent::TurnEnd, WatchEvent::Question], false),
+            watch("a", "b", &[], true),
+            watch("c", "b", &[WatchEvent::TurnEnd], false),
+        ];
+        // "a" hears what "b" said once, as its reply; "c" still hears the turn ended.
+        let (fire, ended) = fired(&watches, "b", WatchEvent::TurnEnd);
+        assert_eq!(fire, [&watches[1], &watches[2]]);
+        assert_eq!(ended, ["a>b:reply"]);
+        // What no reply reports, its watch still does.
+        assert_eq!(fired(&watches, "b", WatchEvent::Question).0, [&watches[0]]);
+    }
+
+    #[test]
+    fn a_watch_doesnt_repeat_a_turn_already_reported() {
+        let watches = vec![
+            watch("bot", "w", &[WatchEvent::TurnEnd, WatchEvent::Question], false),
+            watch("other", "w", &[WatchEvent::TurnEnd], false),
+        ];
+        // "bot" hears its ticket's agent stopped without completing it, not also that it finished a turn.
+        let reported = ["bot".to_owned()];
+        let (mut fire, _) = fired(&watches, "w", WatchEvent::TurnEnd);
+        drop_reported(&mut fire, WatchEvent::TurnEnd, &reported);
+        assert_eq!(fire, [&watches[1]]);
+        let (mut fire, _) = fired(&watches, "w", WatchEvent::Question);
+        drop_reported(&mut fire, WatchEvent::Question, &reported);
+        assert_eq!(fire, [&watches[0]]);
     }
 
     #[test]

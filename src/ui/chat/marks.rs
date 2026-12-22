@@ -138,12 +138,22 @@ pub(super) fn old_task_status(item: &Item) -> Option<String> {
         return None;
     }
     let (id, rest) = text.split_once(" (")?;
-    let id = TaskId::named(id)?;
+    // A ticket's key here or on its host (`WW-9514`).
+    let key = |word: &str| {
+        let local = TaskId::named(word).map(|id| id.to_string());
+        let hosted = || {
+            let (team, number) = word.split_once('-')?;
+            let letters = !team.is_empty() && team.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+            (letters && !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())).then(|| word.to_owned())
+        };
+        local.or_else(hosted)
+    };
+    let id = key(id)?;
     let status = match (origin, cards.as_slice()) {
         (Origin::Task, []) => rest.rsplit_once(") ")?.1,
         (Origin::Task | Origin::App, [card]) if card.text == *text => {
             let (card_id, title) = card.title.split_once(" · ")?;
-            if TaskId::named(card_id) != Some(id) {
+            if key(card_id).as_ref() != Some(&id) {
                 return None;
             }
             rest.strip_prefix(title)?.strip_prefix(") ")?
@@ -242,5 +252,10 @@ mod tests {
                 title: "t31 · Queued messages".into(), text: text.into(), source: None
             };
         assert_eq!(old_task_status(&message(Origin::App, vec![card])), expected);
+        let mut hosted = message(Origin::Task, vec![]);
+        if let Item::User { text, .. } = &mut hosted {
+            *text = "WW-9624 (Queued messages) is done".into();
+        }
+        assert_eq!(old_task_status(&hosted), Some("WW-9624 is done".to_owned()));
     }
 }

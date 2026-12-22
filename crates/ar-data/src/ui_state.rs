@@ -210,6 +210,9 @@ pub struct UiState {
     /// The turns whose work the user opened, by thread: the place in its
     /// conversation of each one's first item.
     pub worked_open: BTreeMap<String, BTreeSet<usize>>,
+    /// The batches of updates the user opened in bots' chats, by thread: each
+    /// one's place in its conversation.
+    pub updates_open: BTreeMap<String, BTreeSet<usize>>,
     /// The navigation rail's sidebar.
     pub sidebar: SidebarState,
     /// Threads with unseen activity, by repo (including bot homes).
@@ -257,6 +260,7 @@ impl Default for UiState {
             window: None,
             scroll: BTreeMap::new(),
             worked_open: BTreeMap::new(),
+            updates_open: BTreeMap::new(),
             sidebar: SidebarState::default(),
             unread_threads: BTreeMap::new(),
             settings_tab: Tab::default(),
@@ -944,10 +948,12 @@ mod tests {
         store.scrolled(chat_view("t1"), Anchor { item: 12, offset: 30. });
         store.update(|state| {
             state.worked_open.insert("t1".into(), BTreeSet::from([3, 40]));
+            state.updates_open.insert("t1".into(), BTreeSet::from([7]));
         });
         store.flush().unwrap();
         let again = open(&path).get();
         assert_eq!(again.worked_open["t1"], BTreeSet::from([3, 40]));
+        assert_eq!(again.updates_open["t1"], BTreeSet::from([7]));
         assert_eq!(again.repos[repo].thread.as_deref(), Some("t1"));
         assert_eq!((again.task, again.board.list), (Some(42), true));
         assert!(again.filters[TASKS_BOARD].clause("status").is_some_and(|clause| clause.negate));

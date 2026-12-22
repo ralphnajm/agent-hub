@@ -53,6 +53,14 @@ pub struct WorkerRequest {
     pub id: String,
 }
 
+/// What a batch's message starts with.
+const HEADING: &str = "Updates";
+
+/// Whether a message of `text` with `cards` is a batch of updates.
+pub fn is_batch(text: &str, cards: &[MessageCard]) -> bool {
+    !cards.is_empty() && text.strip_prefix(HEADING).is_some_and(|rest| rest.starts_with("\n\n"))
+}
+
 struct Group<'a> {
     key: &'a str,
     title: &'a str,
@@ -198,7 +206,7 @@ impl NoticeBatch {
         if groups.is_empty() {
             return None;
         }
-        message.text.push_str("Updates");
+        message.text.push_str(HEADING);
         for group in groups {
             let _ = write!(message.text, "\n\n{}", group.title);
             for (text, card) in group.entries {
@@ -418,6 +426,14 @@ mod tests {
             panic!("expected the recalled batch");
         };
         assert_eq!(message.text, "Updates\n\nt1\n- News");
+    }
+
+    #[test]
+    fn a_batch_is_known_by_its_heading_and_cards() {
+        let message = NoticeBatch::new("batch".into(), 0, update("t1", "News")).render(None, None).unwrap();
+        assert!(is_batch(&message.text, &message.cards));
+        assert!(!is_batch(&message.text, &[]));
+        assert!(!is_batch("Updates on the index", &message.cards));
     }
 
     #[test]

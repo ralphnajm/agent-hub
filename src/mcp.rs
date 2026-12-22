@@ -5,17 +5,21 @@
 //! only when the user imports them (from Settings or setup, choosing which)
 //! and are offered when new ones show up. The app never writes the agents' files.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use std::sync::Arc;
+
 use gpui::{App, AppContext as _, Entity, Global, Task};
 
-use ar_agents::{AgentKind, StartOptions};
+use ar_agents::{AgentKind, AppTool, StartOptions, ToolContent};
 use ar_data::{Actor, Hub};
-use ar_store::mcp::{self as store, McpAction, McpServer, Own, Secrets, Signed, Tokens, Transport};
+use ar_store::mcp::{self as store, Health, McpAction, McpServer, Own, Secrets, Signed, Tokens, Transport};
 use ar_store::settings;
+use ar_tools::gateway::{Answered, Pool, PoolServer};
+use serde_json::Value;
 
 use crate::{agents, clock, data, keyring};
 
@@ -51,7 +55,7 @@ struct State {
     tokens: Tokens,
     tokens_kept: Kept,
     /// One refresh of a server's token at a time: a refresh token isn't spent twice.
-    refreshing: BTreeMap<String, std::sync::Arc<Mutex<()>>>,
+    refreshing: BTreeMap<String, Arc<Mutex<()>>>,
     /// The servers in the agents' own files that aren't the app's yet.
     found: Vec<Own>,
 }
@@ -279,7 +283,7 @@ pub fn reach(server: &McpServer) -> Option<(Reach, ar_tools::gateway::Ask)> {
     }
     let plan = ar_agents::mcp::gateway_plan(&[launch], &|name| std::env::var(name).ok());
     let planned = plan.servers.into_iter().next()?;
-    let ask: ar_tools::gateway::Ask = std::sync::Arc::new(move |rejected: Option<&str>| match bearer(&id, rejected) {
+    let ask: ar_tools::gateway::Ask = Arc::new(move |rejected: Option<&str>| match bearer(&id, rejected) {
         Bearer::Token(token) => Some(format!("Bearer {token}")),
         Bearer::SignIn | Bearer::Failed(_) => None,
     });
@@ -289,73 +293,206 @@ pub fn reach(server: &McpServer) -> Option<(Reach, ar_tools::gateway::Ask)> {
 /// How long a link of the app's own pool may sit unused before its server is stopped.
 const POOL_IDLE: Duration = Duration::from_mins(10);
 
-/// The app's own connections to the user's servers, for the scripts of its bots
-/// (`agent-hub call <server>.<tool>`): the pool and the fingerprint of what it was made from.
-type Pooled = Option<(u64, std::sync::Arc<ar_tools::gateway::Pool>)>;
-
-static POOL: LazyLock<Mutex<Pooled>> = LazyLock::new(Mutex::default);
-
-/// The app's pool of the servers that are on, made again when they, their values or their sign-ins
-/// change (the old one ends with its last call). Reads the data and the keyring's copy only, never
-/// the network: call it where it's cheap, and call the pool off the UI thread.
-pub fn pool(hub: &Hub) -> std::sync::Arc<ar_tools::gateway::Pool> {
-    use std::hash::{Hash as _, Hasher as _};
-
-    let behind: Vec<(String, ar_agents::mcp::Server)> =
-        launched(&servers(hub)).into_iter().filter(|(_, server)| !store::reserved(&server.name)).collect();
-    let (ids, servers): (Vec<String>, Vec<ar_agents::mcp::Server>) = behind.into_iter().unzip();
-    let plan = ar_agents::mcp::gateway_plan(&servers, &|name| std::env::var(name).ok());
-    // What the servers are started with, values and tokens included, as one number.
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    serde_json::to_string(&plan.servers).unwrap_or_default().hash(&mut hasher);
-    for (name, value) in &plan.env {
-        name.hash(&mut hasher);
-        value.expose().hash(&mut hasher);
-    }
-    let fingerprint = hasher.finish();
-    let mut current = POOL.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((known, pool)) = current.as_ref()
-        && *known == fingerprint
-    {
-        return pool.clone();
-    }
-    let ids_by_name: BTreeMap<String, String> =
-        plan.servers.iter().map(|planned| planned.name.clone()).zip(ids).collect();
-    let env = plan.env;
-    let lookup =
-        move |name: &str| env.iter().find(|(variable, _)| variable == name).map(|(_, value)| value.expose().to_owned());
-    let asker: ar_tools::gateway::Asker =
-        std::sync::Arc::new(move |server, rejected| match bearer(ids_by_name.get(server)?, rejected) {
-            Bearer::Token(token) => Some(format!("Bearer {token}")),
-            Bearer::SignIn | Bearer::Failed(_) => None,
-        });
-    let made =
-        std::sync::Arc::new(ar_tools::gateway::Pool::new(plan.servers, env!("CARGO_PKG_VERSION"), lookup, Some(asker)));
-    if let Some((_, old)) = current.replace((fingerprint, made.clone())) {
-        old.close();
-    }
-    drop(current);
+/// The app's own connections to the user's servers: for the threads of its own
+/// agent, and for the scripts of its bots (`agent-hub call <server>.<tool>`).
+static POOL: LazyLock<Arc<Pool>> = LazyLock::new(|| {
     keep_pool_tidy();
-    made
+    Arc::new(Pool::new(env!("CARGO_PKG_VERSION")))
+});
+
+/// The app's pool, with the servers that are on as they are now: one that
+/// changed (itself, its values or its sign-in) is connected to again. Reads
+/// the data and the keyring's copy only, never the network: call it where it's
+/// cheap, and call the pool off the UI thread.
+pub fn pool(hub: &Hub) -> Arc<Pool> {
+    POOL.set(pooled(&servers(hub)));
+    POOL.clone()
 }
 
-/// Starts, once, the thread that stops the servers of the pool that sat unused.
-fn keep_pool_tidy() {
-    static STARTED: std::sync::Once = std::sync::Once::new();
-    STARTED.call_once(|| {
-        let spawned = std::thread::Builder::new().name("mcp-pool-idle".into()).spawn(|| {
-            loop {
-                std::thread::sleep(Duration::from_mins(1));
-                let pool = POOL.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|(_, pool)| pool.clone());
-                if let Some(pool) = pool {
-                    pool.close_idle(POOL_IDLE);
-                }
+/// Lets go of the connections of a thread that's done with its servers.
+pub fn close_thread(thread: &str) {
+    POOL.close_thread(thread);
+}
+
+/// The tools of the user's servers as a thread of the app's own agent gets
+/// them: those the probe last listed, without starting a server. The agent
+/// finds each by searching, so a server adds only its name to what a turn
+/// starts with.
+#[derive(Debug, Default)]
+pub struct UserTools {
+    /// The servers that are on, by name.
+    pub servers: Vec<String>,
+    pub tools: Vec<AppTool>,
+    /// The server and tool each of `tools` is, by its name.
+    pub routes: HashMap<String, (String, String)>,
+    /// Some server that's on was never listed: the probe is to be asked.
+    pub unlisted: bool,
+}
+
+/// [`UserTools`], read from `hub`.
+pub fn user_tools(hub: &Hub) -> UserTools {
+    let servers = servers(hub);
+    let listed = hub.read(store::tools).unwrap_or_else(|err| {
+        tracing::error!("Could not read the MCP servers' tools: {err}");
+        BTreeMap::default()
+    });
+    let states = hub.read(store::states).unwrap_or_default();
+    let mut user = UserTools::default();
+    for server in store::applying(&servers).into_iter().filter(|server| !store::reserved(&server.name)) {
+        user.servers.push(server.name.clone());
+        let Some(tools) = listed.get(&server.id) else {
+            // One that failed, or needs a sign-in, is listed once it connects.
+            user.unlisted |= states.get(&server.id).is_none_or(|state| state.health == Health::Connected);
+            continue;
+        };
+        for tool in tools {
+            let name = tool_name(&server.name, &tool.name, &user.routes);
+            user.routes.insert(name.clone(), (server.name.clone(), tool.name.clone()));
+            let mut input_schema = tool.schema.clone();
+            if input_schema.get("type").is_none()
+                && let Some(schema) = input_schema.as_object_mut()
+            {
+                schema.insert("type".into(), "object".into());
             }
+            user.tools.push(AppTool { name, description: tool.description.clone(), input_schema, searched: true });
+        }
+    }
+    user
+}
+
+/// The longest name of a tool every model takes.
+const TOOL_NAME: usize = 64;
+
+/// `mcp__<server>__<tool>` as every model takes it: its letters, digits, `-`
+/// and `_`, short enough, and none of `taken`. A conversation keeps the names,
+/// so the same server and tool always get the same one.
+fn tool_name(server: &str, tool: &str, taken: &HashMap<String, (String, String)>) -> String {
+    let full = format!("mcp__{server}__{tool}");
+    let safe: String =
+        full.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    if safe == full && safe.len() <= TOOL_NAME && !taken.contains_key(&safe) {
+        return safe;
+    }
+    // FNV-1a: the same in every version of the app.
+    let hash = full
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
+    let tail = format!("_{:08x}", hash & 0xffff_ffff);
+    let kept = safe.len().min(TOOL_NAME - tail.len());
+    format!("{}{tail}", &safe[..kept])
+}
+
+/// The most of a text result the model is given.
+const MOST_TEXT: usize = 100_000;
+
+/// What `server` answered a call, as the app's own agent takes it: its
+/// content, and whether the tool failed. The first answer over a connection
+/// also says how the server is meant to be used, and that it's a new one when
+/// the thread had one before.
+pub fn answered(server: &str, answered: Answered) -> (Vec<ToolContent>, bool) {
+    let Answered { result, connected } = answered;
+    let is_error = result["isError"].as_bool().unwrap_or(false);
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let cut = |mut said: String| {
+        if said.len() > MOST_TEXT {
+            said.truncate(said.floor_char_boundary(MOST_TEXT));
+            said.push_str("\n[The rest is cut: the answer is too long.]");
+        }
+        ToolContent::Text(said)
+    };
+    let mut content: Vec<ToolContent> = result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|part| match part["type"].as_str() {
+            Some("text") => cut(text(&part["text"])),
+            Some("image") => ToolContent::Image { media_type: text(&part["mimeType"]), data: text(&part["data"]) },
+            Some("resource") => match part["resource"]["text"].as_str() {
+                Some(said) => cut(said.to_owned()),
+                None => ToolContent::Text(format!("[A file: {}]", text(&part["resource"]["uri"]))),
+            },
+            Some("resource_link") => ToolContent::Text(format!("{}: {}", text(&part["name"]), text(&part["uri"]))),
+            other => ToolContent::Text(format!("[{}]", other.unwrap_or("something the app can't show"))),
+        })
+        .collect();
+    if content.is_empty() {
+        let structured = &result["structuredContent"];
+        content.push(if structured.is_null() {
+            ToolContent::Text("(no output)".into())
+        } else {
+            cut(structured.to_string())
         });
-        if let Err(err) = spawned {
-            tracing::warn!("Could not start the MCP pool's idle check: {err}");
+    }
+    if let Some(connected) = connected {
+        if connected.again {
+            content.insert(
+                0,
+                ToolContent::Text(format!(
+                    "[This is a new connection to the MCP server {server}: what it held from earlier calls is gone.]"
+                )),
+            );
+        }
+        if let Some(instructions) = connected.instructions {
+            content.push(ToolContent::Text(format!("[How the server {server} is to be used: {instructions}]")));
+        }
+    }
+    (content, is_error)
+}
+
+/// Those of `servers` sessions get, as the pool is to reach them.
+fn pooled(servers: &[McpServer]) -> Vec<PoolServer> {
+    use std::hash::{Hash as _, Hasher as _};
+
+    let env = |name: &str| std::env::var(name).ok();
+    store::applying(servers)
+        .into_iter()
+        .filter(|server| !store::reserved(&server.name))
+        .filter_map(|server| {
+            let (mut launch, token) = {
+                let state = state();
+                let token = state.tokens.of(&server.id).map(|signed| signed.grant.access.clone());
+                (server.launch(&state.secrets), token)
+            };
+            // What it's started with, as one number. A token is left out: a
+            // refreshed one is no reason to lose what a server holds.
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            let plan = ar_agents::mcp::gateway_plan(std::slice::from_ref(&launch), &env);
+            serde_json::to_string(&plan.servers).unwrap_or_default().hash(&mut hasher);
+            for (name, value) in &plan.env {
+                (name, value.expose()).hash(&mut hasher);
+            }
+            (server.shared, token.is_some()).hash(&mut hasher);
+            if let Some(token) = token {
+                with_token(&mut launch, &token);
+            }
+            let plan = ar_agents::mcp::gateway_plan(&[launch], &env);
+            let id = server.id.clone();
+            let ask: ar_tools::gateway::Ask = Arc::new(move |rejected: Option<&str>| match bearer(&id, rejected) {
+                Bearer::Token(token) => Some(format!("Bearer {token}")),
+                Bearer::SignIn | Bearer::Failed(_) => None,
+            });
+            Some(PoolServer {
+                planned: plan.servers.into_iter().next()?,
+                values: plan.env.iter().map(|(name, value)| (name.clone(), value.expose().to_owned())).collect(),
+                ask: Some(ask),
+                shared: server.shared,
+                fingerprint: hasher.finish(),
+            })
+        })
+        .collect()
+}
+
+/// Starts the thread that stops the servers of the pool that sat unused.
+fn keep_pool_tidy() {
+    let spawned = std::thread::Builder::new().name("mcp-pool-idle".into()).spawn(|| {
+        loop {
+            std::thread::sleep(Duration::from_mins(1));
+            POOL.close_idle(POOL_IDLE);
         }
     });
+    if let Err(err) = spawned {
+        tracing::warn!("Could not start the MCP pool's idle check: {err}");
+    }
 }
 
 /// What a short session that only asks the agent what it offers starts with:
@@ -801,7 +938,8 @@ fn write_file(secrets: &Secrets, file: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use ar_store::mcp::Transport;
+    use ar_store::mcp::{McpTool, Probed, Transport};
+    use ar_tools::gateway::Connected;
 
     use super::*;
 
@@ -816,9 +954,92 @@ mod tests {
                 cwd: None,
             },
             enabled,
+            shared: false,
             created: 1,
             imported_from: None,
         }
+    }
+
+    fn connected(hub: &Hub, server: &McpServer, tools: &[&str]) {
+        hub.apply(&Actor::Operator, &McpAction::Save { server: server.clone() }).unwrap();
+        let listed = tools.iter().map(|name| McpTool {
+            name: (*name).into(),
+            description: "Does it.".into(),
+            schema: serde_json::json!({"properties": {}}),
+        });
+        let probed = Probed { health: Health::Connected, tools: 1, listed: listed.collect(), error: None };
+        let probe = Actor::Connector { name: store::PROBE_CONNECTOR.into() };
+        hub.apply(&probe, &McpAction::Probed { server: server.id.clone(), asked: 1, probed }).unwrap();
+    }
+
+    #[test]
+    fn the_apps_own_agent_is_given_the_listed_tools_of_the_servers_that_are_on_to_search_for() {
+        let hub = Hub::in_memory().unwrap();
+        connected(&hub, &server("notes", true), &["add", "a.tool/with odd signs", &"long".repeat(30)]);
+        connected(&hub, &server("off", false), &["add"]);
+        let user = user_tools(&hub);
+        assert_eq!((user.servers.as_slice(), user.unlisted), (["notes".to_owned()].as_slice(), false));
+        let names: Vec<&str> = user.tools.iter().map(|tool| tool.name.as_str()).collect();
+        assert_eq!(names[0], "mcp__notes__add");
+        assert!(user.tools.iter().all(|tool| tool.searched && tool.input_schema["type"] == "object"));
+        // Every name is one a model takes, and leads to the server's own.
+        for name in &names {
+            assert!(name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'), "{name}");
+        }
+        assert!(names[1].starts_with("mcp__notes__a_tool_with_odd_signs_"), "{names:?}");
+        assert_eq!(user.routes[names[1]], ("notes".to_owned(), "a.tool/with odd signs".to_owned()));
+        assert_eq!(user_tools(&hub).routes, user.routes, "the same names every time");
+        // A server never listed is for the probe to look at; one that's off isn't.
+        hub.apply(&Actor::Operator, &McpAction::Save { server: server("new", true) }).unwrap();
+        let user = user_tools(&hub);
+        assert_eq!((user.servers.len(), user.unlisted, user.tools.len()), (2, true, 3));
+    }
+
+    #[test]
+    fn a_servers_answer_is_its_content_with_how_to_use_it_once_a_connection() {
+        let result = serde_json::json!({"content": [
+            {"type": "text", "text": "A red pixel."},
+            {"type": "image", "mimeType": "image/png", "data": "AQID"},
+            {"type": "resource_link", "name": "log", "uri": "file:///log"},
+        ]});
+        let (content, is_error) = answered("notes", Answered { result, connected: None });
+        assert!(!is_error);
+        assert_eq!(
+            content,
+            [
+                ToolContent::Text("A red pixel.".into()),
+                ToolContent::Image { media_type: "image/png".into(), data: "AQID".into() },
+                ToolContent::Text("log: file:///log".into()),
+            ]
+        );
+        let result = serde_json::json!({"content": [], "structuredContent": {"n": 1}, "isError": true});
+        let connected = Connected { instructions: Some("Ask first.".into()), again: true };
+        let (content, is_error) = answered("notes", Answered { result, connected: Some(connected) });
+        assert!(is_error);
+        let texts: Vec<&str> = content
+            .iter()
+            .map(|part| match part {
+                ToolContent::Text(text) => text.as_str(),
+                ToolContent::Image { .. } => "",
+            })
+            .collect();
+        assert!(texts[0].contains("new connection") && texts[1] == r#"{"n":1}"# && texts[2].contains("Ask first."));
+        let long = serde_json::json!({"content": [{"type": "text", "text": "é".repeat(MOST_TEXT)}]});
+        let (content, _) = answered("notes", Answered { result: long, connected: None });
+        let ToolContent::Text(text) = &content[0] else { panic!("text") };
+        assert!(text.len() < MOST_TEXT + 100 && text.ends_with("too long.]"));
+    }
+
+    #[test]
+    fn only_a_change_to_how_a_server_is_reached_shared_or_signed_in_to_changes_its_fingerprint() {
+        let one = server("one", true);
+        let fingerprint = |servers: &[McpServer]| pooled(servers)[0].fingerprint;
+        let before = fingerprint(std::slice::from_ref(&one));
+        // Another server beside it is nothing to it.
+        assert_eq!(pooled(&[server("another", true), one.clone()])[1].fingerprint, before);
+        assert_ne!(fingerprint(&[McpServer { shared: true, ..one.clone() }]), before);
+        let moved = Transport::Stdio { command: "other".into(), args: Vec::new(), env: Vec::new(), cwd: None };
+        assert_ne!(fingerprint(&[McpServer { transport: moved, ..one }]), before);
     }
 
     /// The names of the servers behind the gateway `options` were given.

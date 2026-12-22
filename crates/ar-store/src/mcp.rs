@@ -54,6 +54,10 @@ pub struct McpServer {
     pub transport: Transport,
     /// Whether sessions get it.
     pub enabled: bool,
+    /// Whether every thread of Agent Hub's own agent has the one connection to
+    /// it, instead of one each.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
     /// When it was added (Unix seconds).
     pub created: i64,
     /// The agent whose own configuration it was brought in from, if it was.
@@ -271,6 +275,32 @@ impl Entity for McpState {
     }
 }
 
+/// What a server's tools are, as the app's probe last listed them: what a turn
+/// of Agent Hub's own agent is given without starting the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpTools {
+    /// The server's id.
+    pub server: String,
+    pub tools: Vec<McpTool>,
+}
+
+/// A tool of a server, as the server describes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpTool {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// The JSON schema of its input.
+    pub schema: serde_json::Value,
+}
+
+impl Entity for McpTools {
+    const KIND: &'static str = "mcp_tools";
+    fn id(&self) -> String {
+        self.server.clone()
+    }
+}
+
 /// The id of the one [`McpCheck`].
 const CHECK_ID: &str = "check";
 
@@ -292,6 +322,8 @@ impl Entity for McpCheck {
 pub struct Probed {
     pub health: Health,
     pub tools: u32,
+    /// The tools themselves, of a server that connected.
+    pub listed: Vec<McpTool>,
     pub error: Option<String>,
 }
 
@@ -467,6 +499,7 @@ impl Action for McpAction {
             Self::Delete { id } => {
                 tx.delete::<McpServer>(id);
                 tx.delete::<McpState>(id);
+                tx.delete::<McpTools>(id);
             }
             Self::Import { servers, seen } => {
                 for server in servers {
@@ -497,6 +530,13 @@ impl Action for McpAction {
                     (_, Health::Connected) | (None, _) => None,
                     (kept, _) => kept,
                 };
+                // One that can't be reached now keeps what it had.
+                if probed.health == Health::Connected {
+                    let listed = McpTools { server: server.clone(), tools: probed.listed.clone() };
+                    if tx.read().get::<McpTools>(server).map_err(invalid)?.as_ref() != Some(&listed) {
+                        tx.put(&listed);
+                    }
+                }
                 let checked = tx.now();
                 tx.put(&McpState {
                     server: server.clone(),
@@ -610,6 +650,11 @@ pub fn all(read: &Reader<'_>) -> Result<Vec<McpServer>, Error> {
 /// How each server is doing, by server id.
 pub fn states(read: &Reader<'_>) -> Result<BTreeMap<String, McpState>, Error> {
     Ok(read.all::<McpState>()?.into_iter().map(|state| (state.server.clone(), state)).collect())
+}
+
+/// The tools of each server that was ever listed, by server id.
+pub fn tools(read: &Reader<'_>) -> Result<BTreeMap<String, Vec<McpTool>>, Error> {
+    Ok(read.all::<McpTools>()?.into_iter().map(|listed| (listed.server, listed.tools)).collect())
 }
 
 /// How many times the probe was asked to check the servers.
@@ -734,6 +779,7 @@ pub fn plan_import(
             name: candidate,
             transport,
             enabled: own.found.enabled,
+            shared: false,
             created: now,
             imported_from: Some(own.agent),
         });
@@ -787,6 +833,7 @@ mod tests {
                 cwd: None,
             },
             enabled,
+            shared: false,
             created: 1,
             imported_from: None,
         }
@@ -974,7 +1021,7 @@ mod tests {
         let found = McpAction::Probed {
             server: server.id.clone(),
             asked: 1,
-            probed: Probed { health: Health::Connected, tools: 3, error: None },
+            probed: Probed { health: Health::Connected, tools: 3, listed: Vec::new(), error: None },
         };
         assert!(hub.apply(&Actor::Operator, &found).is_err());
         assert!(hub.apply(&connector("codex"), &found).is_err());
@@ -989,6 +1036,25 @@ mod tests {
         hub.apply(&Actor::Operator, &McpAction::Delete { id: server.id.clone() }).unwrap();
         hub.apply(&connector(PROBE_CONNECTOR), &found).unwrap();
         assert!(hub.read(states).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_servers_tools_are_kept_as_last_listed_and_go_with_it() {
+        let hub = Hub::in_memory().unwrap();
+        let server = stdio("docs", true);
+        hub.apply(&Actor::Operator, &McpAction::Save { server: server.clone() }).unwrap();
+        let tool = McpTool { name: "find".into(), description: "Finds.".into(), schema: serde_json::json!({}) };
+        let probe = |health, listed: Vec<McpTool>| {
+            let probed = Probed { health, tools: 0, listed, error: None };
+            McpAction::Probed { server: server.id.clone(), asked: 1, probed }
+        };
+        hub.apply(&connector(PROBE_CONNECTOR), &probe(Health::Connected, vec![tool.clone()])).unwrap();
+        assert_eq!(hub.read(tools).unwrap()[&server.id], std::slice::from_ref(&tool));
+        // A check that fails leaves what was there.
+        hub.apply(&connector(PROBE_CONNECTOR), &probe(Health::Failed, Vec::new())).unwrap();
+        assert_eq!(hub.read(tools).unwrap()[&server.id], [tool]);
+        hub.apply(&Actor::Operator, &McpAction::Delete { id: server.id.clone() }).unwrap();
+        assert!(hub.read(tools).unwrap().is_empty());
     }
 
     #[test]

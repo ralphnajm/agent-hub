@@ -938,7 +938,28 @@ is dropped, though a change already asked for is still made. Calls in one reply 
 **Access.** It always has full access: no rules, no sandbox, no permission cards. The permission mode doesn't apply, and
 its row in Settings says so.
 
-**Not there yet:** it isn't given the user's MCP servers.
+**The user's MCP servers** are connected to by the app, not by the helper and not through the
+[gateway](#the-gateway), with the app's own pool ([`ar_tools::gateway::Pool`](../crates/ar-tools/src/gateway/pool.rs)).
+
+- *The catalog.* The probe keeps each server's tool definitions (`mcp_tools`) as it last listed them, so a turn starts
+  without starting a server. They join `StartOptions::app_tools`, all `searched`, named `mcp__<server>__<tool>` (made
+  one every model takes: letters, digits, `-` and `_`, at most 64, the same every time). The system prompt names the
+  servers and nothing else of them: a server adds its name to what a first request holds (about 17 tokens for the
+  sentence with the first, about 2 for each more), and its tools nothing until `tool_search` loads them. A server from
+  before tools were kept is checked at its first turn and there from the next.
+- *Connections are a thread's own*, started in its folder (unless the server has one of its own), so no thread sees
+  what another left in a server. MCP has no reliable way for a server to say it's stateful, so this is the default.
+  Two kinds are shared: a server with **Share between threads** on (in its form in Settings, shown while the agent is
+  enabled), and one at a URL that gives out no session id, whose calls then run side by side. Bot scripts use the
+  shared connection, as before.
+- A connection is closed after 10 idle minutes, when its thread is done, deleted or loses its worktree, and when its
+  server changes; a change to one server leaves the others' alone, and a refreshed token is no change. The first answer
+  over a connection carries the server's instructions, and says it's a new one if the thread had one before.
+- *A call* runs on a thread of its own with the gateway's 10-minute limit. The server's progress goes to the helper
+  (`tool_progress`; the chat doesn't show it). A stop sends `notifications/cancelled` and drops the answer. Text,
+  images and failures come back as they are; a text longer than 100,000 bytes is cut.
+- Local servers are [supervised](#sessions-and-message-delivery) like agents: each in a process group of its own,
+  recorded while it runs, ended with the app and reaped after a crash.
 
 pi has no event for an entry it saves, so the helper wraps the private `SessionManager._appendEntry`, and the build
 patches lines of two packages: each fails loudly, in the build or the tests, when an update changes what it relies on.
@@ -1394,9 +1415,11 @@ A bot can call the app from its own shell and scripts, with no turn and no tool 
     `Request::McpTools` (for `--list`); `keys::resolve` refuses both without a key.
   - *The app's pool.* `mcp::pool` (`src/mcp.rs`) is one `ar_tools::gateway::Pool` of the servers
     that are on, planned as the agents' gateway plans them (the same transports, values and sign-ins:
-    stdio, streamable HTTP, SSE), made again when that plan or a token changes (a fingerprint
-    including values, never logged). A server starts at its first call, takes one call at a time, is
-    made again after a broken link, and is stopped after 10 minutes unused. The reserved name
+    stdio, streamable HTTP, SSE). Scripts use its shared connections
+    ([the app's own agent](#agent-hubs-own-agent)'s threads have their own). A server whose plan or
+    values change is connected to again (a fingerprint of them, never logged), the others left as they
+    are. A server starts at its first call, takes one call at a time, is made again after a broken
+    link, and is stopped after 10 minutes unused. The reserved name
     `agent-hub` is refused. A call runs on a thread of its own, with the gateway's 10-minute cap,
     never on the UI thread. Each agent session's gateway process still starts its own copy of a stdio
     server.
@@ -1659,9 +1682,9 @@ migration `2026_12_10_mcp_servers_everywhere` drops it, keeping, of servers that
 the one that's on, then the one that was every repo's, then the one changed last (ties: the one
 signed in to, then the first old scope), and logs the others it deletes; their values stay in the keyring.
 
-The app has a pool of its own beside the gateways: bot scripts call the servers through it
-(see [Bot scripts](#bot-scripts), External MCP calls), with `ar_tools::gateway::Pool`, the same
-connection code the gateway runs.
+The app has a pool of its own beside the gateways, `ar_tools::gateway::Pool`, over the same client
+code: bot scripts call the servers through it (see [Bot scripts](#bot-scripts), External MCP calls),
+and so do the threads of [Agent Hub's own agent](#agent-hubs-own-agent), which gets no gateway.
 
 ### The gateway
 

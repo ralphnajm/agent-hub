@@ -23,7 +23,7 @@ use ar_agents::delivery::Steering;
 use ar_agents::{
     Adapter, AgentKind, AppToolCall, Attachment, Choice, Compaction, ContextEntry, ContextUsage, Decoded,
     DetectedAgent, Event, FileEdit, ModelOption, PermissionMode, PermissionRequest, Prompt, PromptAnswer, Protocol,
-    Question, Readiness, Session, StartOptions, ToolCall, ToolKind, WorkUsage,
+    Question, Readiness, Session, StartOptions, ToolCall, ToolContent, ToolKind, WorkUsage,
 };
 use wire::FromHelper;
 
@@ -103,9 +103,22 @@ fn questions(args: &Value) -> Option<Vec<Question>> {
 }
 
 /// The line that answers the call `id`.
-fn tool_result(id: &str, text: &str, is_error: bool) -> String {
-    json!({"type": "tool_result", "id": id, "content": [{"type": "text", "text": text}], "isError": is_error})
-        .to_string()
+fn tool_result(id: &str, content: &[ToolContent], is_error: bool) -> String {
+    let content: Vec<Value> = content
+        .iter()
+        .map(|part| match part {
+            ToolContent::Text(text) => json!({"type": "text", "text": text}),
+            ToolContent::Image { media_type, data } => {
+                json!({"type": "image", "mediaType": media_type, "data": data})
+            }
+        })
+        .collect();
+    json!({"type": "tool_result", "id": id, "content": content, "isError": is_error}).to_string()
+}
+
+/// A result that's only `text`.
+fn said(text: &str) -> [ToolContent; 1] {
+    [ToolContent::Text(text.to_owned())]
 }
 
 /// Who the agent is, ahead of what the app tells every session.
@@ -321,7 +334,7 @@ impl Protocol for Pi {
     /// It asks for no permission: what's declined is its questions, or allowed
     /// without an answer to them.
     fn answer(&mut self, request: &PermissionRequest, _allow: bool) -> Vec<String> {
-        self.answer_app_tool(&request.id, "The user skipped the questions without answering.", true)
+        self.answer_app_tool(&request.id, &said("The user skipped the questions without answering."), true)
     }
 
     fn answer_prompt(&mut self, request: &PermissionRequest, answer: &PromptAnswer) -> Vec<String> {
@@ -333,11 +346,18 @@ impl Protocol for Pi {
             let answer = answer.map_or_else(|| "(no answer)".to_owned(), ar_agents::Answer::text);
             let _ = write!(text, "\n- {} {answer}", question.question);
         }
-        self.answer_app_tool(&request.id, &text, false)
+        self.answer_app_tool(&request.id, &said(&text), false)
     }
 
-    fn answer_app_tool(&mut self, id: &str, text: &str, is_error: bool) -> Vec<String> {
-        if self.settled { Vec::new() } else { vec![tool_result(id, text, is_error)] }
+    fn answer_app_tool(&mut self, id: &str, content: &[ToolContent], is_error: bool) -> Vec<String> {
+        if self.settled { Vec::new() } else { vec![tool_result(id, content, is_error)] }
+    }
+
+    fn app_tool_progress(&mut self, id: &str, text: &str) -> Vec<String> {
+        if self.settled {
+            return Vec::new();
+        }
+        vec![json!({"type": "tool_progress", "id": id, "text": text}).to_string()]
     }
 
     // The model and effort are picked with each turn's session.
@@ -419,13 +439,13 @@ impl Protocol for Pi {
                         prompt: Some(Prompt::Questions { questions }),
                     }));
                 }
-                None => decoded.replies.push(tool_result(&id, "There's no question to ask in that", true)),
+                None => decoded.replies.push(tool_result(&id, &said("There's no question to ask in that"), true)),
             },
             FromHelper::ToolCall { id, name, args } => {
                 if self.options.app_tools.iter().any(|tool| tool.name == name) {
                     events.push(Event::AppToolCall(AppToolCall { id, name, input: args }));
                 } else {
-                    decoded.replies.push(tool_result(&id, &format!("Agent Hub has no tool {name}"), true));
+                    decoded.replies.push(tool_result(&id, &said(&format!("Agent Hub has no tool {name}")), true));
                 }
             }
             FromHelper::ToolCancel { id } => events.push(Event::AppToolCancelled { id }),
@@ -570,14 +590,22 @@ mod tests {
         assert_eq!((decoded.events, decoded.replies), (vec![Event::AppToolCall(call)], Vec::new()));
         let content = json!([{"type": "text", "text": "Fix it"}]);
         assert_eq!(
-            sent(&pi.answer_app_tool("t1", "Fix it", false)),
+            sent(&pi.answer_app_tool("t1", &said("Fix it"), false)),
             json!({"type": "tool_result", "id": "t1", "content": content, "isError": false})
+        );
+        let image = [ToolContent::Image { media_type: "image/png".into(), data: "AQID".into() }];
+        let answered = sent(&pi.answer_app_tool("t1", &image, false));
+        assert_eq!(answered["content"], json!([{"type": "image", "mediaType": "image/png", "data": "AQID"}]));
+        assert_eq!(
+            sent(&pi.app_tool_progress("t1", "Half way")),
+            json!({"type": "tool_progress", "id": "t1", "text": "Half way"})
         );
         let cancelled = pi.decode(r#"{"type":"tool_cancel","id":"t2"}"#);
         assert_eq!(cancelled.events, [Event::AppToolCancelled { id: "t2".into() }]);
         // An answer that comes after the turn goes nowhere.
         pi.decode(r#"{"type":"settled"}"#);
-        assert_eq!(pi.answer_app_tool("t2", "late", false), Vec::<String>::new());
+        assert_eq!(pi.answer_app_tool("t2", &said("late"), false), Vec::<String>::new());
+        assert_eq!(pi.app_tool_progress("t2", "late"), Vec::<String>::new());
     }
 
     #[test]

@@ -110,6 +110,40 @@ pub(crate) fn forget(pid: u32) {
     save();
 }
 
+/// A process the app started that isn't an agent, such as a local MCP server
+/// of the app's own, followed as agents are: recorded on disk while it runs,
+/// ended with the app and reaped after a crash. It leads a process group of
+/// its own (which the caller sets as it starts it); dropping this ends the
+/// group and what it started, so drop it before the process is waited for.
+pub struct Supervised {
+    pid: u32,
+    exited: Arc<AtomicBool>,
+}
+
+impl Supervised {
+    /// Follows `pid`, started with `program`; `close_input` asks it to finish.
+    pub fn new(pid: u32, program: &Path, close_input: Box<dyn Fn() + Send>) -> Self {
+        let exited = Arc::new(AtomicBool::new(false));
+        follow(pid, program, exited.clone(), close_input);
+        Self { pid, exited }
+    }
+
+    /// To set once the process has ended, so quitting doesn't wait for it.
+    pub fn exited(&self) -> Arc<AtomicBool> {
+        self.exited.clone()
+    }
+}
+
+impl Drop for Supervised {
+    fn drop(&mut self) {
+        // Looked up while it runs, and so are its descendants' parents.
+        let started = started_by(self.pid);
+        kill_group(self.pid);
+        end(&started);
+        forget(self.pid);
+    }
+}
+
 /// Runs a one-off CLI command in its own supervised process group. Files
 /// collect its output so a child holding stdout open cannot block shutdown.
 pub fn run_command(command: &mut Command, timeout: Duration, stopping: impl Fn() -> bool) -> Result<Output> {

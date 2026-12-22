@@ -9,9 +9,11 @@
 //! runner reports where its thread stands as [`ThreadEvent`]s, which keep its
 //! task in step.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task, WeakEntity};
@@ -33,12 +35,13 @@ use ar_agents::transcript::{Activity, Continued, Item, Rewind, ToolStatus, Trans
 use ar_agents::usage::UsageUpdate;
 use ar_agents::{
     AgentKind, AppToolCall, Attachment, DetectedAgent, Event, Image, ModelOption, PermissionMode, PlanStep,
-    PromptAnswer, Session, StartOptions,
+    PromptAnswer, Session, StartOptions, ToolContent,
 };
 use ar_data::Entity as _;
 use ar_repo::worktree::{Kept, Landed, Removal};
 use ar_store::bots::{BotStore, HANDOFF_REQUEST, bot_prompt, handoff_prompt, needs_rollover, unread_reply_note};
 use ar_store::git_data::{self, GitAction, How, RemovalStatus, WorktreeRemoval};
+use ar_store::mcp::McpAction;
 use ar_store::policy::PolicyStore;
 use ar_store::thread_data::{self, StoredEntry, ThreadAction, TranscriptAction};
 use ar_store::threads::{
@@ -46,6 +49,7 @@ use ar_store::threads::{
     TitleSource, title_from, worktree_name,
 };
 use ar_tasks::sync::ThreadEvent;
+use ar_tools::gateway::{Caller, Follow};
 use ar_tools::tasks::ToolRole;
 use ar_tools::{ipc, mcp};
 
@@ -182,7 +186,10 @@ pub struct ThreadRunner {
     /// The tools of the thread's session: a bot's, its worker's or an agent's.
     tool_role: ToolRole,
     /// The calls of the app's tools the session waits on, by their ids.
-    app_calls: HashSet<String>,
+    app_calls: HashMap<String, CallGuard>,
+    /// The server and tool each tool of the user's MCP servers is, by the
+    /// name the app's own agent was given it under.
+    server_tools: HashMap<String, (String, String)>,
     store: ThreadStore,
     policies: PolicyStore,
     /// The rules the repo's sessions answer permission requests with.
@@ -583,7 +590,8 @@ impl ThreadRunner {
             app_socket,
             app_requests,
             tool_role: ToolRole::Agent,
-            app_calls: HashSet::new(),
+            app_calls: HashMap::new(),
+            server_tools: HashMap::new(),
             store,
             policies,
             policy,
@@ -1003,6 +1011,7 @@ impl ThreadRunner {
             return;
         }
         self.finished_at = Some(now());
+        crate::mcp::close_thread(&self.id);
         self.forget_restart();
         self.end_pause(cx);
         cx.emit(SaveThread);
@@ -1144,6 +1153,8 @@ impl ThreadRunner {
             RemovalStatus::Pending => self.end_session_for_removal(cx),
             RemovalStatus::Done => {
                 self.end_session_for_removal(cx);
+                // Its servers ran in the folder that's gone.
+                crate::mcp::close_thread(&self.id);
                 cx.emit(MoveWorkspace(None));
                 cx.emit(SaveThread);
             }
@@ -2640,6 +2651,13 @@ impl ThreadRunner {
         // Its last handoff is the session's first message, or else part of what it starts knowing.
         let handed_over = self.transcript.began_with_handoff();
         let bot_prompt = self.bot.as_ref().and_then(|bot| bot.prompt(handed_over));
+        // Its own agent has the user's MCP servers from the app too, their tools found by searching.
+        let user = if own { crate::mcp::user_tools(&crate::data::hub(cx)) } else { crate::mcp::UserTools::default() };
+        if user.unlisted {
+            // A server from before its tools were kept: they're there from the next turn.
+            crate::data::apply(ar_data::Actor::App, McpAction::Check, cx);
+        }
+        self.server_tools = user.routes;
         // The app's tools for the agent: the workspace, its changes, and showing files.
         // The app runs its own agent's itself, without a server.
         let tools = std::env::current_exe().ok().filter(|_| !own).map(|program| {
@@ -2656,7 +2674,7 @@ impl ThreadRunner {
             effort: self.effort_choice.clone(),
             permission_mode: Some(permission_mode()),
             mcp_servers: tools.into_iter().collect(),
-            app_tools: if own { mcp::catalog(role) } else { Vec::new() },
+            app_tools: if own { mcp::catalog(role).into_iter().chain(user.tools).collect() } else { Vec::new() },
             allowed_tools: mcp::tool_names(role)
                 .iter()
                 .map(|tool| format!("mcp__{}__{tool}", mcp::SERVER_NAME))
@@ -2671,6 +2689,11 @@ impl ThreadRunner {
                 let mut context = mcp::session_prompt(info.as_ref().unwrap_or(&folder.info), &scratch, role);
                 if own {
                     let _ = write!(context, "\n\n{}", mcp::SEARCH_GUIDANCE);
+                    if !user.servers.is_empty() {
+                        let names = user.servers.join(", ");
+                        let _ =
+                            write!(context, " The user's MCP servers ({names}) have tools too, found the same way.");
+                    }
                 }
                 bot_prompt.map_or(context.clone(), |bot| format!("{context}\n\n{bot}"))
             }),
@@ -2757,39 +2780,73 @@ impl ThreadRunner {
         }
     }
 
-    /// Runs a tool of the app's for its own agent as the tool server would, on
-    /// a thread of its own: it asks the app, whose answers come from this one.
+    /// Runs a tool the app runs for its own agent, on a thread of its own: one
+    /// of the app's as the tool server would (it asks the app, whose answers
+    /// come from this thread), or one of the user's MCP servers' over the
+    /// thread's connection to it.
     fn run_app_tool(&mut self, call: AppToolCall, cx: &mut Context<Self>) {
-        let host =
-            mcp::AppHost { app: self.app_requests.clone().map(ipc::App::Itself), thread: self.id.clone(), key: None };
-        let folder = self.folder.read(cx).path().to_path_buf();
-        let role = self.tool_role;
         let AppToolCall { id, name, input } = call;
-        self.app_calls.insert(id.clone());
-        let (done, answered) = async_channel::bounded(1);
-        let spawned = std::thread::Builder::new().name("app-tool".into()).spawn(move || {
-            let tool = mcp::tool_of(&name).unwrap_or(&name);
-            let _ = done.send_blocking(mcp::call(host, folder, role, tool, &input));
-        });
-        if let Err(err) = spawned {
+        let cancel = CallGuard::default();
+        let stopped = cancel.0.clone();
+        self.app_calls.insert(id.clone(), cancel);
+        let (said, heard) = async_channel::unbounded();
+        let folder = self.folder.read(cx).path().to_path_buf();
+        let run: Box<dyn FnOnce() + Send> = if let Some((server, tool)) = self.server_tools.get(&name).cloned() {
+            let pool = crate::mcp::pool(&crate::data::hub(cx));
+            let thread = self.id.clone();
+            Box::new(move || {
+                let caller = Caller { thread: &thread, folder: &folder };
+                let mut progress = |text| drop(said.send_blocking(AppCall::Progress(text)));
+                let follow = Follow { cancel: &stopped, progress: &mut progress };
+                let (content, is_error) = match pool.call_for(caller, &server, &tool, &input, follow) {
+                    Ok(answered) => crate::mcp::answered(&server, answered),
+                    Err(why) => (vec![ToolContent::Text(why)], true),
+                };
+                let _ = said.send_blocking(AppCall::Done(content, is_error));
+            })
+        } else {
+            let app = self.app_requests.clone().map(ipc::App::Itself);
+            let host = mcp::AppHost { app, thread: self.id.clone(), key: None };
+            let role = self.tool_role;
+            Box::new(move || {
+                let tool = mcp::tool_of(&name).unwrap_or(&name);
+                let done = mcp::call(host, folder, role, tool, &input);
+                let _ = said.send_blocking(AppCall::Done(vec![ToolContent::Text(done.text)], done.is_error));
+            })
+        };
+        if let Err(err) = std::thread::Builder::new().name("app-tool".into()).spawn(run) {
             tracing::error!("Could not start a thread for a tool call: {err}");
         }
         cx.spawn(async move |this, cx| {
-            let (text, is_error) = answered.recv().await.map_or_else(
-                |_| ("Agent Hub couldn't run the tool".to_owned(), true),
-                |done| (done.text, done.is_error),
-            );
-            let _ = this.update(cx, |this, _| {
-                // A stop, or the session's end, may have come first.
-                if this.app_calls.remove(&id)
-                    && let Some(session) = &this.session
-                    && let Err(err) = session.answer_app_tool(&id, &text, is_error)
-                {
-                    tracing::warn!(thread = %this.id, "Could not answer the agent's tool call: {err:#}");
+            loop {
+                let next = heard.recv().await.unwrap_or_else(|_| {
+                    AppCall::Done(vec![ToolContent::Text("Agent Hub couldn't run the tool".into())], true)
+                });
+                let done = matches!(next, AppCall::Done(..));
+                let told = this.update(cx, |this, _| this.tell_app_call(&id, next));
+                if done || told.is_err() {
+                    break;
                 }
-            });
+            }
         })
         .detach();
+    }
+
+    /// Passes on to the session how the call `id` is going, unless it was given up on.
+    fn tell_app_call(&mut self, id: &str, said: AppCall) {
+        // A stop, or the session's end, may have come first.
+        let waited = match said {
+            AppCall::Progress(_) => self.app_calls.contains_key(id),
+            AppCall::Done(..) => self.app_calls.remove(id).is_some(),
+        };
+        let Some(session) = self.session.as_ref().filter(|_| waited) else { return };
+        let told = match said {
+            AppCall::Progress(text) => session.app_tool_progress(id, &text),
+            AppCall::Done(content, is_error) => session.answer_app_tool(id, &content, is_error),
+        };
+        if let Err(err) = told {
+            tracing::warn!(thread = %self.id, "Could not answer the agent's tool call: {err:#}");
+        }
     }
 
     fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
@@ -3840,6 +3897,7 @@ impl ThreadRunner {
     /// Stops the process group before its chat's files and records are removed.
     /// No exit or delayed save from this session should reach the deleted chat.
     pub fn stop_for_delete(&mut self, cx: &mut Context<Self>) {
+        crate::mcp::close_thread(&self.id);
         self.stop_listening();
         self.stream_save = None;
         // Session's drop stops the supervised process group synchronously.
@@ -4187,6 +4245,22 @@ fn held_note(decided: &[ar_agents::transcript::Asked]) -> String {
         }
     }
     note
+}
+
+/// What a call of a tool the app runs has to say to the agent.
+enum AppCall {
+    Progress(String),
+    Done(Vec<ToolContent>, bool),
+}
+
+/// Held for as long as a call is waited on: dropping it stops the call.
+#[derive(Default)]
+struct CallGuard(Arc<AtomicBool>);
+
+impl Drop for CallGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Opens what the user decided on questions that waited through a restart.
@@ -4688,7 +4762,7 @@ mod handoff_tests {
             let cx = TestAppContext::single();
             let dir = tempfile::tempdir().unwrap();
             // The bot is this test's own; the settings are every test's.
-            let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
+            let hub = Arc::new(ar_data::Hub::in_memory().unwrap());
             all_agents_on();
             let bots = BotStore::new(hub.clone(), dir.path().join("bots"), dir.path().join("trash"));
             let new = NewBot { name: "Keeper".into(), ..NewBot::default() };
@@ -5183,7 +5257,7 @@ mod handoff_tests {
         let mut bench = Bench::new();
         bench.update(|runner, _| runner.bot = None);
         let book = bench.cx.update(|cx| {
-            crate::data::use_hub(std::sync::Arc::new(ar_data::Hub::in_memory().unwrap()), cx);
+            crate::data::use_hub(Arc::new(ar_data::Hub::in_memory().unwrap()), cx);
             UsageBook::init_without_connectors(cx)
         });
         hit_the_limit(&mut bench);
@@ -5403,7 +5477,7 @@ mod continue_tests {
         fn new(first: AgentKind, inside: &str) -> Self {
             let cx = TestAppContext::single();
             let dir = tempfile::tempdir().unwrap();
-            let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
+            let hub = Arc::new(ar_data::Hub::in_memory().unwrap());
             // The settings are every test's: both agents are on in all of them.
             all_agents_on();
             let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts");
@@ -5604,6 +5678,68 @@ mod continue_tests {
             matches!(runner.transcript.items.last(), Some(Item::Error { text, .. }) if text.contains("is gone"))
         });
         assert!(!bench.folder.join("hub-prompts.jsonl").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_apps_own_agent_calls_the_users_mcp_servers_over_the_threads_own_connection() {
+        use ar_store::mcp::{Health, McpServer, McpTool, PROBE_CONNECTOR, Probed, Transport};
+
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/fake-mcp.py");
+        let log = bench.folder.join("mcp.log");
+        let server = McpServer {
+            id: "runner-notes".into(),
+            name: "notes".into(),
+            transport: Transport::Stdio {
+                command: "python3".into(),
+                args: [script.display().to_string(), "--actions".into(), "--log".into(), log.display().to_string()]
+                    .into(),
+                env: Vec::new(),
+                cwd: None,
+            },
+            enabled: true,
+            shared: false,
+            created: 1,
+            imported_from: None,
+        };
+        let listed = ["add_note", "list_notes", "slow"].map(|name| McpTool {
+            name: name.into(),
+            description: "Does it.".into(),
+            schema: serde_json::json!({"type": "object"}),
+        });
+        let probed = Probed { health: Health::Connected, tools: 3, listed: listed.into(), error: None };
+        bench.cx.update(|cx| {
+            let hub = Arc::new(ar_data::Hub::in_memory().unwrap());
+            hub.apply(&ar_data::Actor::Operator, &McpAction::Save { server: server.clone() }).unwrap();
+            let probe = ar_data::Actor::Connector { name: PROBE_CONNECTOR.into() };
+            hub.apply(&probe, &McpAction::Probed { server: server.id.clone(), asked: 1, probed }).unwrap();
+            crate::data::use_hub(hub, cx);
+        });
+        bench.send(r#"call mcp__notes__add_note {"text":"milk"}"#);
+        bench.wait("the note", |runner| answered(runner, "Heard: Noted in notes: milk."));
+        // The server is named in what the turn knows, its tools are there to search, and it
+        // was started in the thread's folder, which holds the log it writes.
+        let started = started_in(&bench.folder);
+        let system = started["system"].as_str().unwrap();
+        assert!(system.contains("MCP servers (notes) have tools too"), "{system}");
+        assert!(started["tools"].as_array().unwrap().iter().any(|tool| tool == "mcp__notes__add_note"), "{started}");
+        // What it holds is there at the next turn, a process of the agent's later.
+        bench.send("call mcp__notes__list_notes {}");
+        bench.wait("the notes", |runner| answered(runner, "Heard: milk"));
+
+        // A stop gives up on the call, and the server is told.
+        bench.send(r#"call mcp__notes__slow {"seconds":30}"#);
+        bench.wait("the call", |runner| runner.app_calls.len() == 1);
+        std::thread::sleep(Duration::from_millis(500));
+        bench.runner.update(&mut bench.cx, ThreadRunner::stop);
+        bench.wait("the stop", |runner| runner.app_calls.is_empty() && !runner.is_busy());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !std::fs::read_to_string(&log).unwrap_or_default().contains("cancelled") {
+            assert!(Instant::now() < deadline, "the server wasn't told");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        crate::mcp::close_thread(&bench.read(|runner| runner.id.clone()));
     }
 
     #[test]
@@ -6007,7 +6143,7 @@ mod continue_tests {
     fn a_chat_with_no_repo_has_its_sessions_in_a_folder_of_its_own() {
         let cx = TestAppContext::single();
         let dir = tempfile::tempdir().unwrap();
-        let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
+        let hub = Arc::new(ar_data::Hub::in_memory().unwrap());
         let (no_repo, id) = (ar_store::settings::no_repo_dir(), ar_store::threads::new_thread_id(now_millis()));
         let own = ar_store::settings::no_repo_folder(&id);
         let runner = cx.update(|cx| {

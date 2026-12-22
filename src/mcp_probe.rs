@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, SyncError, Trigger};
 use ar_data::{Action, Effect, Entity as _};
 use ar_oauth::{Client, Discovery, Error as OauthError, Loopback, Pkce};
-use ar_store::mcp::{self as data, Health, McpAction, McpCheck, McpServer, Probed, Signed, Transport};
+use ar_store::mcp::{self as data, Health, McpAction, McpCheck, McpServer, McpTool, Probed, Signed, Transport};
 use ar_tools::gateway::{self, ProbeError};
 
 /// How often the probe looks at what's due.
@@ -75,15 +75,26 @@ fn pick<'a>(
 /// What connecting to `server` finds, as the gateway would.
 fn find_out(server: &McpServer) -> Probed {
     let Some((reach, ask)) = crate::mcp::reach(server) else {
-        return Probed { health: Health::Failed, tools: 0, error: Some("The server can't be set up".into()) };
+        return failed(Health::Failed, "The server can't be set up".into());
     };
     match gateway::probe(&reach.transport, &|name| reach.lookup(name), VERSION, Some(ask)) {
-        Ok(tools) => Probed { health: Health::Connected, tools: u32::try_from(tools).unwrap_or(u32::MAX), error: None },
-        Err(ProbeError::SignIn { .. }) => {
-            Probed { health: Health::NeedsSignIn, tools: 0, error: Some("It needs you to sign in".into()) }
-        }
-        Err(ProbeError::Failed(message)) => Probed { health: Health::Failed, tools: 0, error: Some(message) },
+        Ok(tools) => Probed {
+            health: Health::Connected,
+            tools: u32::try_from(tools.len()).unwrap_or(u32::MAX),
+            listed: tools
+                .into_iter()
+                .map(|tool| McpTool { name: tool.name, description: tool.description, schema: tool.schema })
+                .collect(),
+            error: None,
+        },
+        Err(ProbeError::SignIn { .. }) => failed(Health::NeedsSignIn, "It needs you to sign in".into()),
+        Err(ProbeError::Failed(message)) => failed(Health::Failed, message),
     }
+}
+
+/// What a probe that didn't connect found.
+fn failed(health: Health, error: String) -> Probed {
+    Probed { health, tools: 0, listed: Vec::new(), error: Some(error) }
 }
 
 /// Checks how the servers are doing.
@@ -132,13 +143,7 @@ impl Connector for ProbeConnector {
             let handles: Vec<_> = due.iter().map(|server| scope.spawn(|| find_out(server))).collect();
             handles
                 .into_iter()
-                .map(|handle| {
-                    handle.join().unwrap_or_else(|_| Probed {
-                        health: Health::Failed,
-                        tools: 0,
-                        error: Some("The check failed".into()),
-                    })
-                })
+                .map(|handle| handle.join().unwrap_or_else(|_| failed(Health::Failed, "The check failed".into())))
                 .collect()
         });
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
@@ -284,6 +289,7 @@ mod tests {
                 Transport::Stdio { command: "sh".into(), args: Vec::new(), env: Vec::new(), cwd: None }
             },
             enabled,
+            shared: false,
             created: 1,
             imported_from: None,
         }
@@ -345,7 +351,7 @@ mod tests {
     fn a_server_that_answers_is_connected_with_its_tool_count() {
         let dir = tempfile::tempdir().unwrap();
         let probed = find_out(&stdio_server(dir.path(), 3));
-        assert_eq!(probed, Probed { health: Health::Connected, tools: 3, error: None });
+        assert_eq!((probed.health, probed.tools, probed.listed.len(), &probed.error), (Health::Connected, 3, 3, &None));
     }
 
     #[cfg(unix)]

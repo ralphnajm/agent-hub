@@ -665,6 +665,17 @@ pub struct AppTool {
     pub searched: bool,
 }
 
+/// A part of what a call of an [`AppTool`] answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolContent {
+    Text(String),
+    Image {
+        media_type: String,
+        /// Base64.
+        data: String,
+    },
+}
+
 /// A call of an [`AppTool`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppToolCall {
@@ -806,7 +817,11 @@ pub trait Protocol: Send {
         self.answer(request, true)
     }
     /// Answers the call `id` of one of the app's tools ([`Event::AppToolCall`]).
-    fn answer_app_tool(&mut self, _id: &str, _text: &str, _is_error: bool) -> Vec<String> {
+    fn answer_app_tool(&mut self, _id: &str, _content: &[ToolContent], _is_error: bool) -> Vec<String> {
+        Vec::new()
+    }
+    /// Says how far the call `id` of one of the app's tools has got.
+    fn app_tool_progress(&mut self, _id: &str, _text: &str) -> Vec<String> {
         Vec::new()
     }
     /// Whether `rule` covers `request`. Without the agent's own rule
@@ -1227,10 +1242,17 @@ impl Session {
     }
 
     /// Answers the agent's call `id` of one of the app's tools ([`Event::AppToolCall`]).
-    pub fn answer_app_tool(&self, id: &str, text: &str, is_error: bool) -> Result<()> {
+    pub fn answer_app_tool(&self, id: &str, content: &[ToolContent], is_error: bool) -> Result<()> {
         let mut writer = self.writer.lock().unwrap();
-        let lines = writer.protocol.answer_app_tool(id, text, is_error);
+        let lines = writer.protocol.answer_app_tool(id, content, is_error);
         writer.write(&lines).context("Could not answer the agent")
+    }
+
+    /// Passes on how far the call `id` of one of the app's tools has got.
+    pub fn app_tool_progress(&self, id: &str, text: &str) -> Result<()> {
+        let mut writer = self.writer.lock().unwrap();
+        let lines = writer.protocol.app_tool_progress(id, text);
+        writer.write(&lines).context("Could not tell the agent")
     }
 
     /// Switches to the model `id`, one of the [`Event::Models`].

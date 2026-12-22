@@ -4,20 +4,23 @@
 //! other requests are. Header values go to `curl` in its configuration on
 //! standard input, never in its arguments.
 //!
-//! Only what the gateway needs: `initialize`, `tools/list` and `tools/call`.
+//! Only what the gateway and the pool need: `initialize`, `tools/list` and
+//! `tools/call`, with its progress and cancelling it.
 //! A server's own requests (sampling, roots, elicitation) are refused, apart
 //! from `ping`.
 
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read as _, Write as _};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use ar_agents::mcp::{GATEWAY_VARIABLE_PREFIX, PlannedTransport, RemoteKind};
+use ar_agents::supervisor::Supervised;
 
 /// How long a server has to start and say what it has.
 pub(crate) const CONNECT: Duration = Duration::from_secs(30);
@@ -31,6 +34,8 @@ pub(crate) enum Failure {
     Answer(String),
     /// The link is gone, or never was: the server is started again at its next use.
     Link(String),
+    /// Given up on because it was stopped; the link stands.
+    Cancelled,
     /// The server wants a sign-in the app can't give it (none, or one that ran out).
     /// `metadata` is the `resource_metadata` URL it named, if it did.
     Unauthorized { message: String, metadata: Option<String> },
@@ -40,6 +45,7 @@ impl Failure {
     pub(crate) fn message(&self) -> &str {
         match self {
             Self::Answer(message) | Self::Link(message) | Self::Unauthorized { message, .. } => message,
+            Self::Cancelled => "Stopped",
         }
     }
 }
@@ -47,6 +53,24 @@ impl Failure {
 /// Asks where a server's token is now, given the `Authorization` value it
 /// just refused (none if it was sent none): the value to send instead.
 pub type Ask = Arc<dyn Fn(Option<&str>) -> Option<String> + Send + Sync>;
+
+/// What follows a call while it runs: whether to give up on it, and what the
+/// server says of how far it got.
+pub(crate) struct Watch<'a> {
+    pub cancel: &'a AtomicBool,
+    pub progress: &'a mut dyn FnMut(String),
+}
+
+impl Watch<'_> {
+    fn stopped(watch: Option<&Self>) -> bool {
+        watch.is_some_and(|watch| watch.cancel.load(Ordering::Relaxed))
+    }
+}
+
+/// How often a wait looks whether it was stopped.
+const LOOK: Duration = Duration::from_millis(100);
+/// How long telling a server at a URL that a call is cancelled may take.
+const TELL: Duration = Duration::from_secs(5);
 
 /// A tool as its server lists it.
 #[derive(Debug, Clone, PartialEq)]
@@ -86,12 +110,24 @@ impl Client {
         version: &str,
         ask: Option<Ask>,
     ) -> Result<Self, Failure> {
+        Self::open(transport, lookup, version, ask, false)
+    }
+
+    /// [`Client::connect`], with a program it starts `supervised` as agents
+    /// are (`ar_agents::supervisor`), for one the app itself holds open.
+    pub(crate) fn open(
+        transport: &PlannedTransport,
+        lookup: &dyn Fn(&str) -> Option<String>,
+        version: &str,
+        ask: Option<Ask>,
+        supervised: bool,
+    ) -> Result<Self, Failure> {
         let valued = |pairs: &[(String, String)]| -> Vec<(String, String)> {
             pairs.iter().filter_map(|(name, variable)| Some((name.clone(), lookup(variable)?))).collect()
         };
         let link = match transport {
             PlannedTransport::Stdio { command, args, env, cwd } => {
-                Link::Stdio(Process::start(command, args, &valued(env), cwd.as_deref())?)
+                Link::Stdio(Process::start(command, args, &valued(env), cwd.as_deref(), supervised)?)
             }
             PlannedTransport::Remote { kind: RemoteKind::Http, url, headers } => {
                 Link::Http(Http { url: url.clone(), headers: valued(headers), session: None, protocol: None, ask })
@@ -126,7 +162,7 @@ impl Client {
             "capabilities": {},
             "clientInfo": { "name": "agent-hub", "version": version },
         });
-        let hello = client.request("initialize", &greeting, CONNECT)?;
+        let hello = client.request("initialize", &greeting, CONNECT, None)?;
         if let (Link::Http(http), Some(protocol)) = (&mut client.link, hello["protocolVersion"].as_str()) {
             http.protocol = Some(protocol.to_owned());
         }
@@ -143,7 +179,7 @@ impl Client {
         // A server that pages without end isn't followed forever.
         for _ in 0..50 {
             let params = cursor.as_ref().map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
-            let page = self.request("tools/list", &params, CONNECT)?;
+            let page = self.request("tools/list", &params, CONNECT, None)?;
             for tool in page["tools"].as_array().into_iter().flatten() {
                 let Some(name) = tool["name"].as_str() else { continue };
                 tools.push(Tool {
@@ -160,41 +196,91 @@ impl Client {
         Ok(tools)
     }
 
-    /// Calls the tool `name` with `arguments`: the server's answer, as it gave it.
-    pub(crate) fn call(&mut self, name: &str, arguments: &Value, within: Duration) -> Result<Value, Failure> {
-        self.request("tools/call", &json!({ "name": name, "arguments": arguments }), within)
+    /// A link to the same server that another call can use beside this one:
+    /// only for a server at a URL that gave out no session, so holds nothing
+    /// for the connection.
+    pub(crate) fn beside(&self) -> Option<Self> {
+        let Link::Http(http) = &self.link else { return None };
+        if http.session.is_some() {
+            return None;
+        }
+        Some(Self { link: Link::Http(http.clone()), next: self.next, instructions: self.instructions.clone() })
     }
 
-    fn request(&mut self, method: &str, params: &Value, within: Duration) -> Result<Value, Failure> {
+    /// Calls the tool `name` with `arguments`: the server's answer, as it gave
+    /// it. With a `watch`, the server is asked to say how far it got, and told
+    /// to stop if the call is.
+    pub(crate) fn call(
+        &mut self,
+        name: &str,
+        arguments: &Value,
+        within: Duration,
+        watch: Option<&mut Watch<'_>>,
+    ) -> Result<Value, Failure> {
+        let mut params = json!({ "name": name, "arguments": arguments });
+        if watch.is_some() {
+            // The request's own id names its progress.
+            params["_meta"] = json!({ "progressToken": self.next + 1 });
+        }
+        self.request("tools/call", &params, within, watch)
+    }
+
+    fn request(
+        &mut self,
+        method: &str,
+        params: &Value,
+        within: Duration,
+        mut watch: Option<&mut Watch<'_>>,
+    ) -> Result<Value, Failure> {
+        if Watch::stopped(watch.as_deref()) {
+            return Err(Failure::Cancelled);
+        }
         self.next += 1;
         let id = self.next;
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        match &mut self.link {
+        let answered = match &mut self.link {
             Link::Stdio(process) => {
                 process.send(&message)?;
                 let Process { incoming, stdin, .. } = process;
-                awaited(incoming, id, within, &mut |reply| {
-                    let _ = writeln!(stdin, "{reply}").and_then(|()| stdin.flush());
-                })
+                awaited(incoming, id, within, &mut |reply| drop(write_line(stdin, &reply)), watch)
             }
-            Link::Http(http) => {
-                let answer = http.post(&message, Some(id), within)?;
+            Link::Http(http) => http.post(&message, Some(id), within, watch).and_then(|answer| {
                 answer.map_or_else(|| Err(Failure::Link("The server didn't answer.".into())), |answer| settled(&answer))
-            }
+            }),
             Link::Sse(stream) => {
                 stream.post(&message, within)?;
                 // What the server asks of the client isn't answered over this kind.
-                awaited(&stream.incoming, id, within, &mut |_| {})
+                awaited(&stream.incoming, id, within, &mut |_| {}, watch.take())
             }
+        };
+        // A call given up on is one the server can stop working on.
+        let late = matches!(&answered, Err(Failure::Link(message)) if message.starts_with(LATE));
+        if late || matches!(answered, Err(Failure::Cancelled)) {
+            self.cancel(id);
         }
+        answered
+    }
+
+    fn cancel(&mut self, id: u64) {
+        let message = json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id } });
+        // Not waited on for long: the server may be the one that hangs.
+        let _ = match &mut self.link {
+            Link::Http(http) => http.post(&message, None, TELL, None).map(|_| ()),
+            Link::Sse(stream) => stream.post(&message, TELL),
+            Link::Stdio(process) => process.send(&message),
+        };
     }
 
     fn notify(&mut self, method: &str) -> Result<(), Failure> {
-        let message = json!({ "jsonrpc": "2.0", "method": method });
+        self.send(&json!({ "jsonrpc": "2.0", "method": method }))
+    }
+
+    /// Sends a message that gets no answer.
+    fn send(&mut self, message: &Value) -> Result<(), Failure> {
         match &mut self.link {
-            Link::Stdio(process) => process.send(&message),
-            Link::Http(http) => http.post(&message, None, CONNECT).map(|_| ()),
-            Link::Sse(stream) => stream.post(&message, CONNECT),
+            Link::Stdio(process) => process.send(message),
+            Link::Http(http) => http.post(message, None, CONNECT, None).map(|_| ()),
+            Link::Sse(stream) => stream.post(message, CONNECT),
         }
     }
 }
@@ -210,6 +296,22 @@ fn settled(message: &Value) -> Result<Value, Failure> {
     }
 }
 
+/// How a request that ran out of time starts to say so.
+const LATE: &str = "The server didn't answer within";
+
+/// What a `notifications/progress` for the request `id` says, if `message` is one.
+fn progress_of(message: &Value, id: u64) -> Option<String> {
+    let params = &message["params"];
+    if message["method"] != "notifications/progress" || params["progressToken"].as_u64() != Some(id) {
+        return None;
+    }
+    if let Some(text) = params["message"].as_str().filter(|text| !text.is_empty()) {
+        return Some(text.to_owned());
+    }
+    let done = params["progress"].as_f64()?;
+    Some(params["total"].as_f64().map_or_else(|| done.to_string(), |total| format!("{done}/{total}")))
+}
+
 /// Waits for the answer to the request `id` among what comes in, giving
 /// `reply` the answers to what the server asks meanwhile.
 fn awaited(
@@ -217,15 +319,20 @@ fn awaited(
     id: u64,
     within: Duration,
     reply: &mut dyn FnMut(Value),
+    mut watch: Option<&mut Watch<'_>>,
 ) -> Result<Value, Failure> {
     let deadline = Instant::now() + within;
     loop {
+        if Watch::stopped(watch.as_deref()) {
+            return Err(Failure::Cancelled);
+        }
         let left = deadline.saturating_duration_since(Instant::now());
-        let message = match incoming.recv_timeout(left) {
+        let message = match incoming.recv_timeout(if watch.is_some() { left.min(LOOK) } else { left }) {
             Ok(Incoming::Message(message)) => message,
             Ok(Incoming::Endpoint(_)) => continue,
+            Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => continue,
             Err(RecvTimeoutError::Timeout) => {
-                return Err(Failure::Link(format!("The server didn't answer within {} s.", within.as_secs())));
+                return Err(Failure::Link(format!("{LATE} {} s.", within.as_secs())));
             }
             Err(RecvTimeoutError::Disconnected) => return Err(Failure::Link("The server stopped.".into())),
         };
@@ -237,6 +344,10 @@ fn awaited(
                 } else {
                     json!({ "jsonrpc": "2.0", "id": asked, "error": { "code": -32601, "message": "Not supported" } })
                 });
+            } else if let Some(watch) = watch.as_deref_mut()
+                && let Some(said) = progress_of(&message, id)
+            {
+                (watch.progress)(said);
             }
             continue;
         }
@@ -249,8 +360,19 @@ fn awaited(
 /// A server the gateway started, talked to over its standard input and output.
 struct Process {
     child: Child,
-    stdin: ChildStdin,
+    /// Shared with what closes it as the app quits.
+    stdin: Input,
     incoming: Receiver<Incoming>,
+    /// What follows it, for one the app itself started.
+    supervised: Option<Supervised>,
+}
+
+type Input = Arc<Mutex<Option<ChildStdin>>>;
+
+fn write_line(stdin: &Input, message: &Value) -> std::io::Result<()> {
+    let mut stdin = stdin.lock().unwrap_or_else(PoisonError::into_inner);
+    let stdin = stdin.as_mut().ok_or_else(|| std::io::Error::other("closed"))?;
+    writeln!(stdin, "{message}").and_then(|()| stdin.flush())
 }
 
 impl Process {
@@ -259,6 +381,7 @@ impl Process {
         args: &[String],
         env: &[(String, String)],
         cwd: Option<&std::path::Path>,
+        supervised: bool,
     ) -> Result<Self, Failure> {
         let mut spawned = Command::new(command);
         spawned.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -272,11 +395,26 @@ impl Process {
         if let Some(cwd) = cwd {
             spawned.current_dir(cwd);
         }
+        #[cfg(unix)]
+        if supervised {
+            std::os::unix::process::CommandExt::process_group(&mut spawned, 0);
+        }
         let mut child = spawned.spawn().map_err(|err| Failure::Link(format!("Couldn't start {command}: {err}")))?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.kill();
             return Err(Failure::Link(format!("Couldn't talk to {command}.")));
         };
+        let stdin: Input = Arc::new(Mutex::new(Some(stdin)));
+        let supervised = supervised.then(|| {
+            let input = stdin.clone();
+            let close = move || {
+                if let Ok(mut input) = input.try_lock() {
+                    input.take();
+                }
+            };
+            Supervised::new(child.id(), std::path::Path::new(command), Box::new(close))
+        });
+        let exited = supervised.as_ref().map(Supervised::exited);
         let (sender, incoming) = mpsc::channel();
         let reader = std::thread::Builder::new().name("gateway-server".into()).spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
@@ -284,26 +422,29 @@ impl Process {
                 if let Ok(message) = serde_json::from_str(&line)
                     && sender.send(Incoming::Message(message)).is_err()
                 {
-                    break;
+                    return;
                 }
+            }
+            if let Some(exited) = exited {
+                exited.store(true, Ordering::Release);
             }
         });
         if let Err(err) = reader {
             let _ = child.kill();
             return Err(Failure::Link(format!("Couldn't listen to {command}: {err}")));
         }
-        Ok(Self { child, stdin, incoming })
+        Ok(Self { child, stdin, incoming, supervised })
     }
 
     fn send(&mut self, message: &Value) -> Result<(), Failure> {
-        writeln!(self.stdin, "{message}")
-            .and_then(|()| self.stdin.flush())
-            .map_err(|_| Failure::Link("The server stopped.".into()))
+        write_line(&self.stdin, message).map_err(|_| Failure::Link("The server stopped.".into()))
     }
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
+        // Its group, while its id is still its own.
+        self.supervised = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -466,6 +607,7 @@ impl<R: BufRead> Iterator for Events<R> {
 }
 
 /// A server at a URL that takes each message as a POST (streamable HTTP).
+#[derive(Clone)]
 struct Http {
     url: String,
     headers: Vec<(String, String)>,
@@ -480,8 +622,14 @@ struct Http {
 impl Http {
     /// Sends `message`; the answer to the request `id`, if it's one. A server
     /// that refuses the token is asked once more with the app's newer one.
-    fn post(&mut self, message: &Value, id: Option<u64>, within: Duration) -> Result<Option<Value>, Failure> {
-        match self.post_once(message, id, within) {
+    fn post(
+        &mut self,
+        message: &Value,
+        id: Option<u64>,
+        within: Duration,
+        mut watch: Option<&mut Watch<'_>>,
+    ) -> Result<Option<Value>, Failure> {
+        match self.post_once(message, id, within, watch.as_deref_mut()) {
             Err(Failure::Unauthorized { message: refused, metadata }) => {
                 let Some(ask) = self.ask.clone() else {
                     return Err(Failure::Unauthorized { message: refused, metadata });
@@ -496,13 +644,19 @@ impl Http {
                 };
                 self.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
                 self.headers.push(("Authorization".to_owned(), new));
-                self.post_once(message, id, within)
+                self.post_once(message, id, within, watch)
             }
             other => other,
         }
     }
 
-    fn post_once(&mut self, message: &Value, id: Option<u64>, within: Duration) -> Result<Option<Value>, Failure> {
+    fn post_once(
+        &mut self,
+        message: &Value,
+        id: Option<u64>,
+        within: Duration,
+        watch: Option<&mut Watch<'_>>,
+    ) -> Result<Option<Value>, Failure> {
         let mut headers = vec![
             ("Content-Type".to_owned(), "application/json".to_owned()),
             ("Accept".to_owned(), "application/json, text/event-stream".to_owned()),
@@ -514,43 +668,129 @@ impl Http {
         let args = ["--include", "--request", "POST", "--max-time", &limit, &self.url];
         let mut child = curl(&args, &headers, Some(&message.to_string()))?;
         let Some(stdout) = child.stdout.take() else { return Err(Failure::Link(curl_error(child))) };
-        let mut reader = BufReader::new(stdout);
-        let Some(head) = read_head(&mut reader) else { return Err(Failure::Link(curl_error(child))) };
-        if let Some(session) = head.session {
-            self.session = Some(session);
+        // Read beside the wait, which a stop can then cut short by ending curl.
+        let (sender, incoming) = mpsc::channel();
+        let reader = std::thread::Builder::new().name("gateway-post".into()).spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let Some(head) = read_head(&mut reader) else { return };
+            let stream = head.content_type.starts_with("text/event-stream");
+            let ok = (200..300).contains(&head.status);
+            if sender.send(Posted::Head(head)).is_err() {
+                return;
+            }
+            if ok && stream {
+                for (_, data) in (Events { reader }) {
+                    let Ok(message) = serde_json::from_str::<Value>(&data) else { continue };
+                    if sender.send(Posted::Event(message)).is_err() {
+                        return;
+                    }
+                }
+            } else {
+                let mut body = String::new();
+                let _ = reader.take(if ok { u64::MAX } else { 400 }).read_to_string(&mut body);
+                let _ = sender.send(Posted::Body(body));
+            }
+        });
+        if reader.is_err() {
+            return Err(Failure::Link(curl_error(child)));
         }
-        let answer = match (head.status, id) {
-            (401 | 403, _) => Err(Failure::Unauthorized {
-                message: format!("The server asks for a sign-in (HTTP {})", head.status),
-                metadata: head.resource_metadata,
-            }),
-            (status, _) if !(200..300).contains(&status) => {
-                let mut body = String::new();
-                let _ = reader.take(400).read_to_string(&mut body);
-                Err(Failure::Link(format!("HTTP {status} {}", body.trim()).trim().to_owned()))
+        let answer = Self::answer_of(&incoming, id, &mut self.session, within, watch);
+        match answer {
+            Ok(Answer::Is(answer)) => {
+                // A stream the server keeps open after its answer isn't waited on.
+                let _ = child.kill();
+                let _ = child.wait();
+                Ok(answer)
             }
-            (_, None) => Ok(None),
-            (_, Some(id)) if head.content_type.starts_with("text/event-stream") => Ok(Events { reader }
-                .filter_map(|(_, data)| serde_json::from_str::<Value>(&data).ok())
-                .find(|message| message.get("method").is_none() && message["id"].as_u64() == Some(id))),
-            (_, Some(id)) => {
-                let mut body = String::new();
-                let _ = reader.read_to_string(&mut body);
-                let message: Value = serde_json::from_str(&body)
-                    .map_err(|_| Failure::Link("The server's answer isn't JSON: is the URL an MCP server's?".into()))?;
-                // One answer, or (before 2025-06-18) a batch of them.
-                let found = match message {
-                    Value::Array(batch) => batch.into_iter().find(|message| message["id"].as_u64() == Some(id)),
-                    single => Some(single),
-                };
-                Ok(found)
+            Ok(Answer::None) => Err(Failure::Link(curl_error(child))),
+            Err(failure) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(failure)
             }
-        };
-        // A stream the server keeps open after its answer isn't waited on.
-        let _ = child.kill();
-        let _ = child.wait();
-        answer
+        }
     }
+
+    /// The answer to the request `id` in what comes back of a POST.
+    fn answer_of(
+        incoming: &Receiver<Posted>,
+        id: Option<u64>,
+        session: &mut Option<String>,
+        within: Duration,
+        mut watch: Option<&mut Watch<'_>>,
+    ) -> Result<Answer, Failure> {
+        let mut status = None;
+        let deadline = Instant::now() + within;
+        loop {
+            if Watch::stopped(watch.as_deref()) {
+                return Err(Failure::Cancelled);
+            }
+            let posted = match incoming.recv_timeout(LOOK) {
+                Ok(posted) => posted,
+                // curl has the same limit, in whole seconds: either ends it.
+                Err(_) if Instant::now() >= deadline => {
+                    return Err(Failure::Link(format!("{LATE} {} s.", within.as_secs())));
+                }
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return Ok(Answer::None),
+            };
+            match posted {
+                Posted::Head(head) => {
+                    if let Some(new) = head.session {
+                        *session = Some(new);
+                    }
+                    if matches!(head.status, 401 | 403) {
+                        return Err(Failure::Unauthorized {
+                            message: format!("The server asks for a sign-in (HTTP {})", head.status),
+                            metadata: head.resource_metadata,
+                        });
+                    }
+                    let ok = (200..300).contains(&head.status);
+                    if ok && id.is_none() {
+                        return Ok(Answer::Is(None));
+                    }
+                    status = Some(head.status);
+                }
+                Posted::Event(message) => {
+                    if message.get("method").is_none() && message["id"].as_u64() == id {
+                        return Ok(Answer::Is(Some(message)));
+                    }
+                    if let (Some(watch), Some(id)) = (watch.as_deref_mut(), id)
+                        && let Some(said) = progress_of(&message, id)
+                    {
+                        (watch.progress)(said);
+                    }
+                }
+                Posted::Body(body) => {
+                    if let Some(status) = status.filter(|status| !(200..300).contains(status)) {
+                        return Err(Failure::Link(format!("HTTP {status} {}", body.trim()).trim().to_owned()));
+                    }
+                    let message: Value = serde_json::from_str(&body).map_err(|_| {
+                        Failure::Link("The server's answer isn't JSON: is the URL an MCP server's?".into())
+                    })?;
+                    // One answer, or (before 2025-06-18) a batch of them.
+                    let found = match message {
+                        Value::Array(batch) => batch.into_iter().find(|message| message["id"].as_u64() == id),
+                        single => Some(single),
+                    };
+                    return Ok(Answer::Is(found));
+                }
+            }
+        }
+    }
+}
+
+/// What comes back of a POST, as it's read.
+enum Posted {
+    Head(Head),
+    Event(Value),
+    Body(String),
+}
+
+enum Answer {
+    Is(Option<Value>),
+    /// The response ended without one: curl says why.
+    None,
 }
 
 /// A server at a URL of the older kind: one stream of server-sent events
@@ -703,13 +943,13 @@ mod tests {
             sender.send(Incoming::Message(message)).unwrap();
         }
         let mut replies = Vec::new();
-        let answer = awaited(&incoming, 2, Duration::from_secs(1), &mut |reply| replies.push(reply));
+        let answer = awaited(&incoming, 2, Duration::from_secs(1), &mut |reply| replies.push(reply), None);
         assert_eq!(answer, Ok(json!("this one")));
         assert_eq!(replies[0], json!({"jsonrpc": "2.0", "id": 9, "result": {}}));
         assert_eq!(replies[1]["error"]["code"], -32601);
         // Nothing more comes: the server is taken for stopped.
         drop(sender);
-        let gone = awaited(&incoming, 3, Duration::from_secs(1), &mut |_| {});
+        let gone = awaited(&incoming, 3, Duration::from_secs(1), &mut |_| {}, None);
         assert_eq!(gone, Err(Failure::Link("The server stopped.".into())));
     }
 
@@ -734,13 +974,13 @@ mod tests {
 
     /// A server at `127.0.0.1` that answers as an MCP server does with the bearer
     /// `good` and with 401 to any other; each request's `Authorization` is pushed to the returned list.
-    fn stub_server(good: &'static str) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    fn stub_server(good: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
         use std::io::Read as _;
         use std::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -813,7 +1053,7 @@ mod tests {
     #[test]
     fn a_refused_token_is_replaced_with_the_apps_and_the_request_sent_again() {
         let (url, seen) = stub_server("Bearer new");
-        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let asked = Arc::new(Mutex::new(Vec::new()));
         let record = asked.clone();
         let ask: Ask = Arc::new(move |rejected| {
             record.lock().unwrap().push(rejected.map(str::to_owned));

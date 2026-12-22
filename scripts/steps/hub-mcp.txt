@@ -1,0 +1,88 @@
+# Agent Hub's own agent has the user's MCP servers from the app, by its real helper on its fake model (no network): a turn
+# is told only their names, finds their tools with tool_search, and calls them over a connection of the thread's own,
+# which keeps what the server holds from turn to turn. A picture reaches the model, a failure is said, a stop reaches the
+# server, and another thread has a server of its own. The server is scripts/fake-mcp.py, added in Settings.
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+# setup: cp "$ROOT/scripts/fake-mcp.py" "$XDG/../home/fake-mcp.py"
+# env: AGENT_HUB_PI_FAKE_MODEL=1
+# env: AGENT_HUB_PI_FAKE_LOG=$REPO/.git/requests.jsonl
+# env: AR_TEST_SETTINGS=agents
+text Search settings
+scroll 835 600 40
+settled
+click 1109 391
+within 20 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+scroll 800 500 30
+click Add
+text Command, or URL
+text Share between threads
+type notes
+key Tab
+type python3 ${HOME}/fake-mcp.py --actions --log ${HOME}/mcp.log
+shot form
+click Add
+entity mcp_server name=notes transport.type=stdio enabled=true
+# The app's check lists its tools, which are kept for the turns.
+within 30 sql SELECT json_array_length(body, '$.tools') FROM entities WHERE kind = 'mcp_tools' => 6
+click 25 66
+settled
+click 1085 484
+settled
+click 966 202
+text Message Hub
+key Escape
+click 835 444
+type call tool_search {"query": "notes slow picture broken whoami"}
+key Return
+item mcp__notes__add_note
+entity thread agent=hub state=idle
+# The first request named the server, and had none of its tools.
+sh head -1 "$REPO/.git/requests.jsonl" | grep -q 'MCP servers (notes) have tools too'
+sh ! head -1 "$REPO/.git/requests.jsonl" | grep -q 'mcp__notes__'
+click 835 795
+type call mcp__notes__add_note {"text": "buy milk"}
+key Return
+item Done: Noted in notes: buy milk.
+entity thread state=idle
+# The next turn is another helper's, and the server still holds the note.
+type call mcp__notes__list_notes {}
+key Return
+item Done: buy milk
+entity thread state=idle
+shot kept
+type call mcp__notes__picture {}
+key Return
+item Done: A red pixel.
+entity thread state=idle
+sh grep -q '"mimeType":"image/png"' "$REPO/.git/requests.jsonl"
+type call mcp__notes__broken {}
+key Return
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.label') = 'broken' AND json_extract(body, '$.status') = 'failed' => 1
+entity thread state=idle
+# A stop gives up on the call, and the server is told.
+type call mcp__notes__slow {"seconds": 60}
+key Return
+within 10 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.label') = 'slow' => 1
+wait 1000                     # nothing shows that the server has the call
+click 1175 834
+sh for n in $(seq 100); do grep -q cancelled "$HOME/mcp.log" && exit 0; sleep 0.1; done; exit 1
+entity thread state=idle
+shot stopped
+# Another thread has a server of its own.
+click Start a chat
+text Message Claude Code
+click Agent and model
+click Hub
+text Message Hub
+key Escape
+click Message Hub
+type call tool_search {"query": "notes"}
+key Return
+item mcp__notes__list_notes
+entity thread state=idle
+click 835 795
+type call mcp__notes__list_notes {}
+key Return
+item Done: No notes.
+shot other
+sh test "$(pgrep -f "^python3 $HOME/fake-mcp.py" | wc -l)" -ge 2

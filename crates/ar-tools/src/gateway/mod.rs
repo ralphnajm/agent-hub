@@ -18,8 +18,10 @@
 //! to each server by name ([`client`]).
 
 mod client;
+mod pool;
 
 pub use client::Ask;
+pub use pool::{Answered, Caller, Connected, Follow, Pool, PoolServer};
 
 use std::io::{BufRead as _, Write as _};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -34,6 +36,12 @@ use ar_agents::mcp::{
 };
 
 use client::{Client, Failure, Tool};
+
+impl From<Tool> for ToolInfo {
+    fn from(tool: Tool) -> Self {
+        Self { name: tool.name, description: tool.description, schema: tool.schema }
+    }
+}
 
 /// How long a tool of a server behind the gateway has to answer.
 const CALL: Duration = Duration::from_mins(10);
@@ -114,104 +122,6 @@ pub struct ToolInfo {
     pub schema: Value,
 }
 
-/// The user's MCP servers held open for calls: what the gateway process uses for a session, and the
-/// app for the scripts of its bots. A server starts (or is reached) at its first call and stays up,
-/// one call at a time, until [`Pool::close_idle`] or [`Pool::close`]; a broken link is made again at
-/// the next call, and one that can't be made is said so ("The MCP server X isn't available: …").
-pub struct Pool {
-    gateway: Gateway,
-}
-
-impl Pool {
-    /// A pool of `servers`, as version `version` of the app, with `lookup` giving the values of the
-    /// variables their transports name, and `asker` replacing a token a server refuses.
-    pub fn new(
-        servers: Vec<Planned>,
-        version: &str,
-        lookup: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
-        asker: Option<Asker>,
-    ) -> Self {
-        let mut gateway = Gateway::new(servers, version, lookup);
-        gateway.asker = asker;
-        Self { gateway }
-    }
-
-    /// The names of the servers, in the order they were given.
-    pub fn names(&self) -> Vec<String> {
-        self.gateway.backends.iter().map(|backend| backend.server.name.clone()).collect()
-    }
-
-    /// Calls `tool` of `server` with `arguments`: the server's own result (its `content`, and
-    /// `isError` if the tool failed).
-    ///
-    /// # Errors
-    /// Why there's no answer: no such server, or it isn't available.
-    pub fn call(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value, String> {
-        let Some(backend) = self.gateway.backend(server) else { return Err(self.gateway.unknown(server)) };
-        backend.call(tool, arguments, &self.gateway)
-    }
-
-    /// The tools `server` has, starting it if it isn't up.
-    ///
-    /// # Errors
-    /// No such server, or it isn't available.
-    pub fn tools(&self, server: &str) -> Result<Vec<ToolInfo>, String> {
-        let Some(backend) = self.gateway.backend(server) else { return Err(self.gateway.unknown(server)) };
-        // A listing that failed a while ago is tried again now: someone is asking.
-        let mut link = locked(&backend.link);
-        *locked(&backend.used) = Instant::now();
-        backend.connect(&mut link, &self.gateway);
-        drop(link);
-        match locked(&backend.listing).clone() {
-            Listing::Known { tools, .. } => Ok(tools
-                .into_iter()
-                .map(|tool| ToolInfo { name: tool.name, description: tool.description, schema: tool.schema })
-                .collect()),
-            Listing::Failed { reason, .. } => Err(format!("The MCP server {server} isn't available: {reason}")),
-            Listing::Unknown => Err(format!("The MCP server {server} isn't available: It didn't start.")),
-        }
-    }
-
-    /// Every server with its tools, as `agent-hub call --list` shows them: `{"servers": [...]}`, each
-    /// with its `server` name and its `tools`, or why it's `unavailable`. Starts those that aren't up.
-    pub fn listing(&self) -> Value {
-        let servers: Vec<Value> = self
-            .names()
-            .into_iter()
-            .map(|server| match self.tools(&server) {
-                Ok(tools) => {
-                    let tools: Vec<Value> = tools
-                        .into_iter()
-                        .map(|tool| {
-                            json!({ "name": tool.name, "description": tool.description, "input_schema": tool.schema })
-                        })
-                        .collect();
-                    json!({ "server": server, "tools": tools })
-                }
-                Err(reason) => json!({ "server": server, "unavailable": reason }),
-            })
-            .collect();
-        json!({ "servers": servers })
-    }
-
-    /// Stops the servers that haven't been used for `idle` and aren't in the middle of a call.
-    pub fn close_idle(&self, idle: Duration) {
-        for backend in &self.gateway.backends {
-            if locked(&backend.used).elapsed() >= idle
-                && let Ok(mut link) = backend.link.try_lock()
-                && link.take().is_some()
-            {
-                *locked(&backend.listing) = Listing::Unknown;
-            }
-        }
-    }
-
-    /// Stops the servers that aren't in the middle of a call.
-    pub fn close(&self) {
-        self.gateway.close();
-    }
-}
-
 struct Gateway {
     backends: Vec<Backend>,
     version: String,
@@ -269,8 +179,7 @@ pub enum ProbeError {
     Failed(String),
 }
 
-/// Connects to the server `transport` says, greets it and lists its tools:
-/// how many it has. The app's probe (Settings, and the sign-in) is the
+/// Connects to the server `transport` says, greets it and lists its tools. The app's probe (Settings, and the sign-in) is the
 /// gateway's own client, so its answer is the gateway's. `ask` replaces a
 /// token the server refuses.
 pub fn probe(
@@ -278,10 +187,10 @@ pub fn probe(
     lookup: &dyn Fn(&str) -> Option<String>,
     version: &str,
     ask: Option<Ask>,
-) -> Result<usize, ProbeError> {
+) -> Result<Vec<ToolInfo>, ProbeError> {
     let probed = Client::connect(transport, lookup, version, ask).and_then(|mut client| client.tools());
     match probed {
-        Ok(tools) => Ok(tools.len()),
+        Ok(tools) => Ok(tools.into_iter().map(ToolInfo::from).collect()),
         Err(Failure::Unauthorized { metadata, .. }) => Err(ProbeError::SignIn { metadata }),
         Err(failure) => Err(ProbeError::Failed(failure.message().to_owned())),
     }
@@ -335,12 +244,12 @@ impl Backend {
             };
             return Err(format!("The MCP server {} isn't available: {reason}", self.server.name));
         };
-        let answered = client.call(tool, arguments, CALL);
+        let answered = client.call(tool, arguments, CALL, None);
         *locked(&self.used) = Instant::now();
         match answered {
             Ok(answer) => Ok(answer),
             Err(Failure::Answer(message)) => Err(message),
-            Err(failure @ (Failure::Link(_) | Failure::Unauthorized { .. })) => {
+            Err(failure @ (Failure::Link(_) | Failure::Unauthorized { .. } | Failure::Cancelled)) => {
                 // Started again at its next use.
                 *link = None;
                 *locked(&self.listing) = Listing::Unknown;
@@ -952,48 +861,5 @@ read -r gone
         let call = ask(&gateway, "tools/call", &json!({"name": GATEWAY_CALL, "arguments": arguments}));
         assert_eq!(call["isError"], true);
         assert!(call["content"][0]["text"].as_str().unwrap().contains("isn't available"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_pool_calls_a_server_lists_its_tools_and_closes_it_when_idle() {
-        let dir = tempfile::tempdir().unwrap();
-        let pool = Pool::new(
-            vec![script(dir.path()), remote("down")],
-            "1.2.3",
-            |name| (name == "AGENT_HUB_GATEWAY_SECRET_0").then(|| "t0p".to_owned()),
-            None,
-        );
-        assert_eq!(pool.names(), ["notes", "down"]);
-        let said = pool.call("notes", "add_note", &json!({"text": "hi"})).unwrap();
-        assert!(said["content"][0]["text"].as_str().unwrap().starts_with("token=t0p"), "{said}");
-        let tools = pool.tools("notes").unwrap();
-        assert_eq!(tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), ["add_note", "list_notes"]);
-        assert_eq!(tools[0].description, "Adds a note.");
-        assert_eq!(tools[0].schema["properties"]["text"]["type"], "string");
-        // Not idle yet: the link stays. Idle: it's closed, and the next use starts it again.
-        pool.close_idle(Duration::from_mins(10));
-        assert!(locked(&pool.gateway.backends[0].link).is_some());
-        pool.close_idle(Duration::ZERO);
-        assert!(locked(&pool.gateway.backends[0].link).is_none());
-        // A server that isn't there, and one that's down, say so.
-        assert!(pool.call("calendar", "list", &json!({})).unwrap_err().contains("no MCP server named calendar"));
-        assert!(pool.call("down", "x", &json!({})).unwrap_err().contains("The MCP server down isn't available"));
-        assert!(pool.tools("down").unwrap_err().contains("isn't available"));
-        pool.close();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_pools_listing_has_every_server_with_its_tools_or_why_not() {
-        let dir = tempfile::tempdir().unwrap();
-        let pool = Pool::new(vec![script(dir.path()), remote("down")], "1.2.3", |_| None, None);
-        let listed = pool.listing();
-        assert_eq!(listed["servers"][0]["server"], "notes");
-        assert_eq!(listed["servers"][0]["tools"][0]["name"], "add_note");
-        assert_eq!(listed["servers"][0]["tools"][1]["name"], "list_notes");
-        assert_eq!(listed["servers"][1]["server"], "down");
-        assert!(listed["servers"][1]["unavailable"].as_str().unwrap().contains("isn't available"), "{listed}");
-        pool.close();
     }
 }

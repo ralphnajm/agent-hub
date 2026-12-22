@@ -10,7 +10,13 @@ Its tools: `add_note` (text) answers "Noted in <name>: <text>." and, when the
 server has `NOTES_TOKEN` (or was sent an `Authorization` header), " Token:
 <value>."; `list_notes` answers with the notes added. `--extra N` adds N more
 tools (`tool_1`…) with descriptions and schemas of an ordinary size, for
-measuring. Its instructions: "<name> keeps the user's notes. Add a note only
+measuring. `--actions` adds tools that act as real ones do: `whoami` answers its process
+and folder; `picture` answers a text and a small PNG; `broken` fails; `slow`
+(seconds) says how far it got, waits, and stops when the call is cancelled.
+`--stateless` has `--http` give out no session id. `--log FILE` also gets a
+line `cancelled` for each call cancelled.
+
+Its instructions: "<name> keeps the user's notes. Add a note only
 when the user asks for one.", and a paragraph more with `--extra`.
 
 With `--oauth` the server on `--http` is also its own authorization server, as
@@ -50,11 +56,49 @@ MORE = (" Records are found with a search before they're read or changed, and a 
         "trying another way around it.")
 
 
+# A red pixel.
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+
+
 class Notes:
-    def __init__(self, name, extra):
+    def __init__(self, name, extra, actions=False, log=None):
         self.name = name
         self.extra = extra
+        self.actions = actions
+        self.log = log
         self.notes = []
+        self.cancelled = {}
+
+    def note(self, line):
+        if self.log:
+            with open(self.log, "a") as file:
+                file.write(line + "\n")
+
+    def cancel(self, message):
+        """Takes a `notifications/cancelled`."""
+        if message.get("method") == "notifications/cancelled":
+            self.note("cancelled")
+            self.cancelled.setdefault(message["params"]["requestId"], threading.Event()).set()
+
+    def slow(self, message, send):
+        """Works for the seconds asked, saying how far it got with `send`; None once cancelled."""
+        params = message["params"]
+        seconds = float((params.get("arguments") or {}).get("seconds", 1))
+        token = (params.get("_meta") or {}).get("progressToken")
+        stop = self.cancelled.setdefault(message["id"], threading.Event())
+        steps = max(1, int(seconds * 5))
+        for step in range(1, steps + 1):
+            if stop.wait(seconds / steps):
+                return None
+            if token is not None:
+                send({"jsonrpc": "2.0", "method": "notifications/progress",
+                      "params": {"progressToken": token, "progress": step, "total": steps,
+                                 "message": f"Step {step} of {steps}"}})
+        return {"jsonrpc": "2.0", "id": message["id"],
+                "result": {"content": [{"type": "text", "text": f"Waited {seconds:g} s."}]}}
+
+    def is_slow(self, message):
+        return self.actions and message.get("method") == "tools/call" and message["params"].get("name") == "slow"
 
     def tools(self):
         tools = [
@@ -64,6 +108,12 @@ class Notes:
             {"name": "list_notes", "description": "Lists the user's notes, the oldest first.",
              "inputSchema": {"type": "object", "properties": {}}, "annotations": {"readOnlyHint": True}},
         ]
+        if self.actions:
+            for name, description in [("whoami", "Says which process answers, and in which folder."),
+                                      ("picture", "Answers a picture."), ("broken", "Fails."),
+                                      ("slow", "Takes its time.")]:
+                tools.append({"name": name, "description": description, "inputSchema": {
+                    "type": "object", "properties": {"seconds": {"type": "number"}}}})
         for n in range(1, self.extra + 1):
             tools.append({
                 "name": f"tool_{n}",
@@ -108,6 +158,13 @@ class Notes:
             text = f"Noted in {self.name}: {self.notes[-1]}." + (f" Token: {token}." if token else "")
         elif tool == "list_notes":
             text = "; ".join(self.notes) or "No notes."
+        elif self.actions and tool == "whoami":
+            text = f"pid {os.getpid()} in {os.path.basename(os.getcwd())}"
+        elif self.actions and tool == "picture":
+            return {"content": [{"type": "text", "text": "A red pixel."},
+                                {"type": "image", "mimeType": "image/png", "data": PNG}]}
+        elif self.actions and tool == "broken":
+            return {"content": [{"type": "text", "text": "It broke."}], "isError": True}
         elif tool and tool.startswith("tool_"):
             text = json.dumps({"id": arguments.get("id"), "tool": tool})
         else:
@@ -116,13 +173,24 @@ class Notes:
 
 
 def stdio(notes):
+    writing = threading.Lock()
+
+    def send(message):
+        if message is not None:
+            with writing:
+                sys.stdout.write(json.dumps(message) + "\n")
+                sys.stdout.flush()
+
     for line in sys.stdin:
         if not line.strip():
             continue
-        answer = notes.answer(json.loads(line))
-        if answer is not None:
-            sys.stdout.write(json.dumps(answer) + "\n")
-            sys.stdout.flush()
+        message = json.loads(line)
+        notes.cancel(message)
+        if notes.is_slow(message):
+            # Beside the reading, which hears of a cancel.
+            threading.Thread(target=lambda m=message: send(notes.slow(m, send)), daemon=True).start()
+        else:
+            send(notes.answer(message))
 
 
 class Oauth:
@@ -187,7 +255,7 @@ class Oauth:
         return 400, {"error": "invalid_grant", "error_description": "The grant is not valid."}
 
 
-def serve(notes, port, events, legacy, token, oauth=None):
+def serve(notes, port, events, legacy, token, oauth=None, stateless=False):
     streams = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -247,6 +315,23 @@ def serve(notes, port, events, legacy, token, oauth=None):
                 self.wfile.write(f"event: message\ndata: {json.dumps(answer)}\n\n".encode())
                 self.wfile.flush()
 
+        def stream_slow(self, message):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+
+            def send(event):
+                if event is not None:
+                    self.wfile.write(f"event: message\ndata: {json.dumps(event)}\n\n".encode())
+                    self.wfile.flush()
+
+            try:
+                send(notes.slow(message, send))
+            except OSError:
+                pass
+
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
             if oauth and self.path == "/register":
@@ -257,6 +342,9 @@ def serve(notes, port, events, legacy, token, oauth=None):
             if self.refused():
                 return
             message = json.loads(body)
+            notes.cancel(message)
+            if events and notes.is_slow(message):
+                return self.stream_slow(message)
             sent = self.headers.get("Authorization", "")
             answer = notes.answer(message, sent.removeprefix("Bearer ") or None)
             if legacy:
@@ -276,7 +364,8 @@ def serve(notes, port, events, legacy, token, oauth=None):
                 body, kind = json.dumps(answer).encode(), "application/json"
             self.send_response(200)
             self.send_header("Content-Type", kind)
-            self.send_header("Mcp-Session-Id", "session-1")
+            if not stateless:
+                self.send_header("Mcp-Session-Id", "session-1")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -302,12 +391,14 @@ def main():
     parser.add_argument("--expires", type=int, default=3600)
     parser.add_argument("--log")
     parser.add_argument("--revoke")
+    parser.add_argument("--actions", action="store_true")
+    parser.add_argument("--stateless", action="store_true")
     args = parser.parse_args()
-    notes = Notes(args.name, args.extra)
+    notes = Notes(args.name, args.extra, args.actions, args.log)
     if args.http or args.sse:
         port = args.http or args.sse
         oauth = Oauth(port, args.expires, args.log, args.revoke) if args.oauth else None
-        serve(notes, port, args.events, bool(args.sse), args.token, oauth)
+        serve(notes, port, args.events, bool(args.sse), args.token, oauth, args.stateless)
     else:
         stdio(notes)
 

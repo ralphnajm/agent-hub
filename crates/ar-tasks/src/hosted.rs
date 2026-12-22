@@ -13,6 +13,7 @@
 
 pub mod files;
 pub mod github_edits;
+pub mod images;
 pub mod linear_edits;
 pub mod linear_projects;
 pub mod linear_relations;
@@ -740,6 +741,9 @@ fn store_ticket(
         remote_updated: Some(ticket.updated),
         synced,
     });
+    if task.is_open() {
+        images::want(tx, [task.purpose.as_str()])?;
+    }
     // Nothing is written when nothing changed, so a page pulled again wakes no one.
     if existing.as_ref() == Some(&task) {
         return Ok(());
@@ -851,6 +855,7 @@ fn store_comments(
             }
         }
         let key = task.key();
+        let comments_of_issue = comments.clone();
         let kept: Vec<HistoryEntry> =
             tx.read().filter("json_extract(body, '$.task') = ?2", &[&key]).map_err(invalid)?;
         let mut fresh = Vec::new();
@@ -886,6 +891,9 @@ fn store_comments(
             });
         }
         append_history(tx, task, &fresh)?;
+        if tx.read().get::<Task>(&key).map_err(invalid)?.is_some_and(|task| task.is_open()) {
+            images::want(tx, comments_of_issue.iter().map(|comment| comment.body.as_str()))?;
+        }
     }
     Ok(())
 }

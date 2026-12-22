@@ -24,7 +24,9 @@ pub const TEST_CURL: &str = "AR_TEST_CURL";
 const TIMEOUT: u32 = 20;
 /// How long an upload may take, in seconds; one that stalls ends sooner.
 const UPLOAD_TIMEOUT: u32 = 600;
-/// An upload moving less than a byte a second for this long, in seconds, has stalled.
+/// How long a download of a file may take, in seconds; one that stalls ends sooner.
+const DOWNLOAD_TIMEOUT: u32 = 120;
+/// A transfer moving less than a byte a second for this long, in seconds, has stalled.
 const STALLED: u32 = 30;
 
 /// A request. Its `Debug` leaves out the headers, which hold the token.
@@ -40,6 +42,8 @@ pub struct Request {
     pub file: Option<PathBuf>,
     pub timeout: u32,
     follow_redirects: bool,
+    /// The most bytes of an answer that are taken.
+    max_bytes: Option<u64>,
 }
 
 impl fmt::Debug for Request {
@@ -59,6 +63,7 @@ impl Request {
             file: None,
             timeout: TIMEOUT,
             follow_redirects: false,
+            max_bytes: None,
         }
     }
 
@@ -121,11 +126,25 @@ impl Request {
             // A signed address may hold brackets, which curl would read as a pattern.
             config.push_str("globoff\n");
         }
+        if let Some(max) = self.max_bytes {
+            let _ =
+                writeln!(config, "max-filesize = \"{max}\"\nspeed-limit = \"1\"\nspeed-time = \"{STALLED}\"\ngloboff");
+        }
         if self.follow_redirects && self.method == "GET" && self.authorization.is_none() && self.headers.is_empty() {
             config.push_str("location\nproto = \"=https\"\nproto-redir = \"=https\"\nmax-redirs = 3\n");
         }
         config
     }
+}
+
+/// Whether `url` is an `https` address of exactly `host`: what may be sent that host's
+/// credentials. No user name or port, and nothing `curl` or a server could read as another
+/// address.
+pub fn is_at(url: &str, host: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    authority.eq_ignore_ascii_case(host)
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '{' | '}' | '[' | ']'))
 }
 
 /// `text` as curl's configuration quotes it.
@@ -346,6 +365,30 @@ impl Http {
         Ok(Response { body: String::from_utf8_lossy(&body).into_owned(), ..response })
     }
 
+    /// The file at `url`, of `max` bytes at most, asked for with `authorization`. A redirect
+    /// is followed by hand, without it: credentials go to the address they're for and no
+    /// further. The caller says whether `url` may have them ([`is_at`]).
+    pub fn download(
+        &self,
+        url: &str,
+        authorization: &str,
+        max: u64,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<(Response, Vec<u8>), Error> {
+        let file = |url: &str| Request { timeout: DOWNLOAD_TIMEOUT, max_bytes: Some(max), ..Request::get(url) };
+        let mut answer = self.exchange_until(&file(url).authorization(authorization), stop)?;
+        if matches!(answer.0.status, 301 | 302 | 303 | 307 | 308) {
+            let to = answer.0.header("location").filter(|to| to.starts_with("https://"));
+            let to = to.ok_or_else(|| Error::Failed("Redirected to an address that isn't https".into()))?;
+            answer = self.exchange_until(&file(to).follow_https_redirects(), stop)?;
+        }
+        // Older versions of curl only refuse what says how big it is.
+        if u64::try_from(answer.1.len()).unwrap_or(u64::MAX) > max {
+            return Err(Error::Failed("The file is too big".into()));
+        }
+        Ok(answer)
+    }
+
     fn exchange(&self, request: &Request) -> Result<(Response, Vec<u8>), Error> {
         self.exchange_until(request, &|| false)
     }
@@ -449,6 +492,55 @@ mod tests {
         let stopped = Http::with_curl(program).send_until(&request, &|| true);
         assert!(matches!(stopped, Err(Error::Offline(_))), "{stopped:?}");
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn credentials_are_for_exactly_their_host_over_https() {
+        assert!(is_at("https://github.com/user-attachments/assets/1", "github.com"));
+        assert!(is_at("https://GitHub.com/a?b=c", "github.com"));
+        for url in [
+            "http://github.com/a",
+            "https://github.com.evil.test/a",
+            "https://evilgithub.com/a",
+            "https://evil.test/github.com",
+            "https://evil.test?https://github.com",
+            "https://user@github.com/a",
+            "https://github.com@evil.test/a",
+            "https://github.com:8443/a",
+            "https://github.com\\@evil.test/a",
+            "https://github.com/{a,b}",
+            "https://github.com/[1-9]",
+            "https://github.com/a b",
+        ] {
+            assert!(!is_at(url, "github.com"), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_download_drops_the_credentials_at_a_redirect_and_is_capped() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("curl");
+        let log = dir.path().join("log");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\ninput=$(cat)\nprintf '%s\\n--\\n' \"$input\" >> '{log}'\ncase \"$input\" in *signed.test*) printf 'bytes\\n200';; *) printf '\\nheaders:{{\"location\":[\"https://signed.test/a?sig=1\"]}}\\n302';; esac\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let http = Http::with_curl(program);
+        let (response, bytes) = http.download("https://host.test/a", "Bearer SECRET", 100, &|| false).unwrap();
+        assert_eq!((response.status, bytes.as_slice()), (200, b"bytes".as_slice()));
+        let log = std::fs::read_to_string(log).unwrap();
+        let requests: Vec<&str> = log.split("\n--\n").filter(|request| !request.is_empty()).collect();
+        let [first, second] = requests[..] else { panic!("{log}") };
+        assert!(first.contains("SECRET") && !first.contains("location"), "{first}");
+        assert!(first.contains("max-filesize = \"100\""), "{first}");
+        assert!(!second.contains("SECRET") && !second.contains("Authorization"), "{second}");
+        let big = http.download("https://signed.test/a", "k", 3, &|| false);
+        assert!(matches!(big, Err(Error::Failed(_))), "{big:?}");
     }
 
     #[test]

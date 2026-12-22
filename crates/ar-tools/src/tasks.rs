@@ -600,14 +600,15 @@ fn answer(
                 }
             };
             // What the comment links itself is kept too.
-            let linked = match comment.map(|text| upload(&store, &text, folder, Some(id), role)) {
-                Some(Ok(linked)) => Some(linked),
-                Some(Err(err)) => {
-                    remove(&store);
-                    return Err(err);
-                }
-                None => None,
-            };
+            let linked =
+                match comment.map(|text| upload(&store, base.tasks().hosted_files(), &text, folder, Some(id), role)) {
+                    Some(Ok(linked)) => Some(linked),
+                    Some(Err(err)) => {
+                        remove(&store);
+                        return Err(err);
+                    }
+                    None => None,
+                };
             let comment = linked.as_ref().map(|linked| {
                 let embed = ar_tasks::files::embed(&file.name, &file.link(), file.is_image());
                 mentions::resolve(&format!("{}\n\n{embed}", linked.text.trim_end()), &mentionable)
@@ -660,7 +661,7 @@ fn answer(
                 new.estimate = Some(estimate_named(base.hub(), team.as_deref(), &estimate)?);
             }
             let store = base.files();
-            let upload = upload(&store, &new.purpose, folder, None, role)?;
+            let upload = upload(&store, base.tasks().hosted_files(), &new.purpose, folder, None, role)?;
             new.purpose.clone_from(&upload.text);
             new.files.clone_from(&upload.files);
             let created = base.apply(role, Op::Create(new)).map(|applied| applied.created);
@@ -714,7 +715,7 @@ fn answer(
                     uploads.push(None);
                     continue;
                 };
-                match upload(&store, text, folder, Some(id), role) {
+                match upload(&store, base.tasks().hosted_files(), text, folder, Some(id), role) {
                     Ok(upload) => uploads.push(Some(upload)),
                     Err(err) => {
                         uploads.iter().flatten().for_each(|upload| upload.discard(&store));
@@ -876,6 +877,7 @@ fn review_uploads(
     let home = store.review_home(base.tasks().review(id).ok_or("The review is gone")?);
     let mut uploads: Vec<ar_tasks::files::Upload> = Vec::new();
     for text in texts {
+        *text = base.tasks().hosted_files().addresses(text);
         match store.upload_in(text, folder, Some(&home), &role.actor(), 0) {
             Ok(upload) => {
                 text.clone_from(&upload.text);
@@ -1065,12 +1067,15 @@ fn plan_version_line(version: &PlanVersion) -> String {
 /// with the task ([`FileStore::upload`]).
 fn upload(
     store: &FileStore,
+    hosted: &HostedFiles,
     text: &str,
     folder: &Path,
     id: Option<TaskId>,
     role: &Role,
 ) -> std::result::Result<ar_tasks::files::Upload, String> {
-    store.upload(text, folder, id, &role.actor(), 0).map_err(|err| format!("{err}; nothing was changed"))
+    store
+        .upload(&hosted.addresses(text), folder, id, &role.actor(), 0)
+        .map_err(|err| format!("{err}; nothing was changed"))
 }
 
 /// Keeps the files of `upload`, whose text task `id` now has.

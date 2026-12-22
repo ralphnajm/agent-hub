@@ -4,6 +4,7 @@
 //! (`gh auth token`), asked when the connector needs it and again after
 //! GitHub refuses it, and never stored.
 
+mod images;
 mod pull;
 mod push;
 mod uploads;
@@ -20,6 +21,8 @@ use ar_data::{Action, Effect, Entity};
 use ar_http::pace::{Paced, Pacer};
 use ar_http::{Http, Request, Response};
 use ar_tasks::{Account, ConnectionAction, FileStore, Host, ReviewId};
+
+pub use images::images;
 
 const API: &str = "https://api.github.com";
 const MIN_GAP: Duration = Duration::from_millis(400);
@@ -50,6 +53,7 @@ pub fn gh_auth_token() -> Option<String> {
 }
 
 /// What the connector asks the app and the machine.
+#[derive(Clone)]
 pub struct Sources {
     /// The token the user saved.
     pub saved: Arc<dyn Fn() -> Option<String> + Send + Sync>,

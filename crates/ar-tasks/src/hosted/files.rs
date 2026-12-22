@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use crate::connection::connection;
 use crate::data::{HistoryEntry, invalid};
 use crate::files::{self, Embed, FileStore};
+use crate::hosted::images::{self, Fetch};
 use crate::model::{Task, TaskId};
 use crate::project_updates::ProjectUpdate;
 use crate::projects::{Project, ProjectId};
@@ -43,10 +44,22 @@ pub struct HostedFile {
     pub local: String,
     /// Unix seconds.
     pub at: i64,
+    /// Set for someone else's image while there's no copy of it yet
+    /// ([`crate::hosted::images`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch: Option<Fetch>,
+}
+
+impl HostedFile {
+    /// Whether its copy is one fetched into the cache, by its whole path, rather than one of
+    /// the kept files.
+    pub fn fetched(&self) -> bool {
+        Path::new(&self.local).is_absolute()
+    }
 }
 
 /// `url` without its query or fragment, which a host may change from one read to the next.
-fn key(url: &str) -> &str {
+pub(crate) fn key(url: &str) -> &str {
     url.split(['?', '#']).next().unwrap_or(url)
 }
 
@@ -78,9 +91,14 @@ impl HostedFiles {
         self.0.get(key(url))
     }
 
-    /// Where the local copy of what's at `url` is, if it's one of these.
+    /// The one at `url`, if there's a copy of it here.
+    fn copy(&self, url: &str) -> Option<&HostedFile> {
+        self.get(url).filter(|file| file.fetch.is_none())
+    }
+
+    /// Where the local copy of what's at `url` is, if there's one.
     pub fn path(&self, url: &str, store: &FileStore) -> Option<PathBuf> {
-        self.get(url).map(|file| files::resolve(store.root(), &file.local))
+        self.copy(url).map(|file| files::resolve(store.root(), &file.local))
     }
 
     /// The embeds of `text`, outside code, of addresses these have a copy of.
@@ -88,13 +106,18 @@ impl HostedFiles {
         if self.is_empty() {
             return Vec::new();
         }
-        files::shown_links(text).into_iter().filter(|embed| self.get(&embed.link).is_some()).collect()
+        files::shown_links(text).into_iter().filter(|embed| self.copy(&embed.link).is_some()).collect()
     }
 
-    /// `text` as what shows it reads it: each of these addresses it embeds linked as the file it
-    /// is (`files/<id>/<name>` where one of `dirs` has it, else its path), so it's drawn from here.
+    /// `text` as what shows it reads it: each of the uploaded files' addresses it embeds linked
+    /// as the file it is (`files/<id>/<name>` where one of `dirs` has it, else its path), so it's
+    /// drawn from here. Fetched images keep their address, which the views look up
+    /// ([`Self::path`]).
     pub fn localize(&self, text: &str, store: &FileStore, dirs: &[PathBuf]) -> String {
         self.replace(text, |file| {
+            if file.fetched() {
+                return None;
+            }
             let path = files::resolve(store.root(), &file.local);
             let own = dirs.iter().find_map(|dir| files::own_link(dir, &path));
             Some(own.unwrap_or_else(|| path.display().to_string()))
@@ -104,7 +127,28 @@ impl HostedFiles {
     /// `text` with each of these addresses it embeds linked by its local path, as agents read
     /// files.
     pub fn paths(&self, text: &str, store: &FileStore) -> String {
-        self.replace(text, |file| Some(files::resolve(store.root(), &file.local).display().to_string()))
+        let mut text = self.replace(text, |file| Some(files::resolve(store.root(), &file.local).display().to_string()));
+        // The `<img>` tags GitHub writes.
+        for image in images::shown(&text).into_iter().rev() {
+            let Some(path) = self.path(&image.url, store) else { continue };
+            if let Some(at) = text[image.range.clone()].find(&image.url) {
+                let start = image.range.start + at;
+                text.replace_range(start..start + image.url.len(), &path.display().to_string());
+            }
+        }
+        text
+    }
+
+    /// `text` with the path of a fetched image, as agents were given it, put back as its
+    /// address: a text they write goes to the host, and isn't a new file.
+    pub fn addresses(&self, text: &str) -> String {
+        let mut out = text.to_owned();
+        for file in self.0.values().filter(|file| file.fetched()) {
+            if out.contains(&file.local) {
+                out = out.replace(&format!("<{}>", file.local), &file.url).replace(&file.local, &file.url);
+            }
+        }
+        out
     }
 
     /// `text` without what it embeds of the file `file`, by its link or by an address of it.
@@ -118,7 +162,7 @@ impl HostedFiles {
     fn replace(&self, text: &str, to: impl Fn(&HostedFile) -> Option<String>) -> String {
         let mut text = text.to_owned();
         for embed in self.embeds(&text).into_iter().rev() {
-            let Some(target) = self.get(&embed.link).and_then(&to) else { continue };
+            let Some(target) = self.copy(&embed.link).and_then(&to) else { continue };
             text.replace_range(embed.range.clone(), &files::embed(&embed.name, &target, embed.image));
         }
         text
@@ -135,6 +179,7 @@ pub fn readable(text: &str, home: &Path, store: &FileStore, hosted: &HostedFiles
 /// uploaded there (by their link or path, as a draft or an agent's rewrite has them) linked by
 /// their address again, so it isn't a change, or a second upload.
 pub fn as_hosted(read: &Reader<'_>, host: Host, scope: &str, text: &str) -> Result<String, Error> {
+    let text = &HostedFiles::read(read)?.addresses(text);
     let links = files::shown_links(text);
     if !links.iter().any(|link| files::kept_tail(&link.link).is_some()) {
         return Ok(text.to_owned());
@@ -396,7 +441,14 @@ pub fn upload<E>(
     for (link, local, file) in waiting {
         let url = send(&file).map_err(Failed::Upload)?;
         let at = jiff::Timestamp::now().as_second();
-        ctx.apply(&HostedFileAction::Uploaded(HostedFile { url: url.clone(), host, scope: scope.clone(), local, at }))?;
+        ctx.apply(&HostedFileAction::Uploaded(HostedFile {
+            url: url.clone(),
+            host,
+            scope: scope.clone(),
+            local,
+            at,
+            fetch: None,
+        }))?;
         links.insert(link, url);
     }
     ctx.apply(&HostedFileAction::Linked { effect: effect.id.clone(), host, links })?;
@@ -419,6 +471,14 @@ pub enum HostedFileAction {
     /// The files a queued send embeds are at these addresses (by their link): the send, those
     /// queued after it that embed them too, and the texts kept here link them there.
     Linked { effect: String, host: Host, links: BTreeMap<String, String> },
+    /// Texts stored before images were fetched show these of `host`'s images.
+    Want { host: Host, texts: Vec<String> },
+    /// The image at `url` is now at `path`.
+    Fetched { url: String, path: String },
+    /// The image at this address couldn't be had: it's tried again later.
+    Unavailable(String),
+    /// The copy of the image at this address is gone: it's wanted again.
+    Lost(String),
 }
 
 impl Action for HostedFileAction {
@@ -426,6 +486,10 @@ impl Action for HostedFileAction {
         match self {
             Self::Uploaded(_) => "hosted_file.uploaded",
             Self::Linked { .. } => "hosted_file.linked",
+            Self::Want { .. } => "hosted_file.want",
+            Self::Fetched { .. } => "hosted_file.fetched",
+            Self::Unavailable(_) => "hosted_file.unavailable",
+            Self::Lost(_) => "hosted_file.lost",
         }
     }
 
@@ -440,6 +504,15 @@ impl Action for HostedFileAction {
                 Ok(())
             }
             Self::Linked { effect, host, links } => linked(tx, &connector, effect, *host, links),
+            Self::Want { host, texts } => {
+                let theirs = texts.iter().filter(|text| {
+                    images::shown(text).iter().any(|image| images::image_host(&image.url) == Some(*host))
+                });
+                images::want(tx, theirs.map(String::as_str))
+            }
+            Self::Fetched { url, path } => images::fetched(tx, url, path),
+            Self::Unavailable(url) => images::wanted_again(tx, url, true),
+            Self::Lost(url) => images::wanted_again(tx, url, false),
         }
     }
 }
@@ -579,6 +652,29 @@ mod tests {
     }
 
     #[test]
+    fn a_fetched_image_is_read_by_its_path_and_written_back_by_its_address() {
+        let url = "https://github.com/user-attachments/assets/1";
+        let store = FileStore::new("/data/tasks");
+        let file = |local: &str, fetch| HostedFile {
+            url: url.into(),
+            host: Host::Github,
+            scope: String::new(),
+            local: local.into(),
+            at: 0,
+            fetch,
+        };
+        let text = format!("![a]({url}) <img width=\"9\" src=\"{url}\">");
+        let wanted = HostedFiles::new([file("", Some(Fetch::default()))]);
+        assert_eq!(wanted.paths(&text, &store), text);
+        let hosted = HostedFiles::new([file("/cache/a.png", None)]);
+        // The views keep the address, and look it up.
+        assert_eq!(hosted.localize(&text, &store, &[]), text);
+        let read = hosted.paths(&text, &store);
+        assert_eq!(read, "![a](</cache/a.png>) <img width=\"9\" src=\"/cache/a.png\">");
+        assert_eq!(hosted.addresses(&read), text);
+    }
+
+    #[test]
     fn an_address_shows_and_reads_as_its_local_file() {
         let dir = tempfile::tempdir().unwrap();
         let store = FileStore::new(dir.path());
@@ -588,6 +684,7 @@ mod tests {
             scope: "linear".into(),
             local: "t3/files/1f/a.png".into(),
             at: 0,
+            fetch: None,
         }]);
         let text = "![a](https://h.test/u/1?signature=x) ![b](https://h.test/u/2)";
         let shown = hosted.localize(text, &store, &[store.task_dir(TaskId(3))]);

@@ -10,14 +10,15 @@
 
 use ar_tasks::FileStore;
 use ar_tasks::hosted::files::HostedFiles;
+use ar_tasks::hosted::images;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use gpui::{
-    AnyElement, App, ClipboardEntry, Context, ElementId, ImageFormat, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px,
+    AnyElement, App, ClipboardEntry, Context, Div, ElementId, ImageFormat, InteractiveElement as _, IntoElement,
+    ObjectFit, ParentElement as _, PathPromptOptions, RenderOnce, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{InlineToken, InlineTokenContext, InputContent, TextareaState};
@@ -161,24 +162,129 @@ pub(crate) fn inline_image(
     if !path.is_file() {
         return file_chip(id, path, name, None, gallery, cx);
     }
-    let (width, height) = fit(image_size(path));
-    let open = path.to_path_buf();
-    div()
+    image_frame(id, fit(image_size(path)), cx)
+        .on_click({
+            let open = path.to_path_buf();
+            move |_, window, cx| {
+                cx.stop_propagation();
+                lightbox::open_file(&open, &gallery, window, cx);
+            }
+        })
+        .child(img(path.to_path_buf()).size_full().object_fit(ObjectFit::Contain))
+        .into_any_element()
+}
+
+/// An inline image's frame: this wide and tall, or in the same shape and narrower where there's
+/// less room.
+fn image_frame(id: impl Into<ElementId>, (width, height): (f32, f32), cx: &App) -> Stateful<Div> {
+    let mut frame = div()
         .id(id)
-        .flex_none()
         .cursor_pointer()
         .rounded_lg()
         .overflow_hidden()
         .border_1()
         .border_color(cx.theme().border)
         .w(px(width))
-        .h(px(height))
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            lightbox::open_file(&open, &gallery, window, cx);
-        })
-        .child(img(path.to_path_buf()).size_full().object_fit(ObjectFit::Contain))
-        .into_any_element()
+        .max_w_full();
+    frame.style().aspect_ratio = Some(width / height);
+    frame
+}
+
+/// An image someone else put in a text on a host, drawn from the copy fetched in the
+/// background. Until there's one, its place is kept by a box that opens its address: of the
+/// size its `<img>` tag gives, else one it's then fitted into until the page is opened again,
+/// so nothing moves.
+#[derive(IntoElement)]
+pub(crate) struct HostImage {
+    pub id: ElementId,
+    pub url: String,
+    pub name: String,
+    /// The width and height its tag gives.
+    pub size: (Option<u32>, Option<u32>),
+    pub gallery: Arc<[Picture]>,
+}
+
+impl RenderOnce for HostImage {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let copy = host_copy(&self.url, cx);
+        let missing = copy.is_none();
+        let key = SharedString::from(format!("{:?} {}", self.id, self.url));
+        let reserved = *window.use_keyed_state(key, cx, |_, _| missing).read(cx);
+        #[allow(clippy::cast_precision_loss)]
+        let given = match self.size {
+            (Some(width), Some(height)) => Some(fit(Some((width as f32, height as f32)))),
+            _ => None,
+        };
+        let size = given.unwrap_or_else(|| match &copy {
+            Some(path) if !reserved => fit(image_size(path)),
+            _ => fit(None),
+        });
+        let frame = image_frame(self.id, size, cx);
+        let name = SharedString::from(self.name);
+        if let Some(path) = copy {
+            let gallery = self.gallery;
+            let open = path.clone();
+            frame
+                .role(gpui::Role::Image)
+                .aria_label(name)
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    lightbox::open_file(&open, &gallery, window, cx);
+                })
+                // In a box whose size was guessed, a small image isn't blown up to fill it.
+                .child(img(path).size_full().object_fit(if given.is_some() {
+                    ObjectFit::Contain
+                } else {
+                    ObjectFit::ScaleDown
+                }))
+        } else {
+            let url = self.url;
+            frame
+                .role(gpui::Role::Link)
+                .aria_label(SharedString::from(format!("Open {name}")))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(cx.theme().secondary)
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    cx.open_url(&url);
+                })
+                .child(icon(IconName::Image, IconSize::Lg).text_color(cx.theme().muted_foreground))
+        }
+    }
+}
+
+/// The copy here of the host's image at `url`, if there's one.
+fn host_copy(url: &str, cx: &App) -> Option<PathBuf> {
+    crate::tasks::hosted_files(cx).path(url, &FileStore::app()).filter(|path| path.is_file())
+}
+
+/// The copies of the hosts' images `text` shows, for the lightbox.
+pub(crate) fn host_pictures(text: &str, cx: &App) -> Vec<Picture> {
+    images::shown(text).iter().filter_map(|image| host_copy(&image.url, cx)).map(|path| Picture::file(&path)).collect()
+}
+
+/// The hosts' images `text` shows, by their addresses, with the size each is given.
+pub(crate) fn host_sizes(text: &str) -> HashMap<String, (Option<u32>, Option<u32>)> {
+    images::shown(text).into_iter().map(|image| (image.url, image.size)).collect()
+}
+
+/// What Markdown draws hosts' images from: their copies, never the network.
+#[derive(Clone)]
+pub(crate) struct HostSources(Arc<HostedFiles>);
+
+impl HostSources {
+    pub fn of(cx: &App) -> Self {
+        Self(crate::tasks::hosted_files(cx))
+    }
+
+    /// The source of the image at `uri`, if it's a host's. Without a copy it's drawn from
+    /// nothing, which shows as its name.
+    pub fn source(&self, uri: &str) -> Option<gpui::ImageSource> {
+        images::image_host(uri)?;
+        Some(gpui::ImageSource::from(self.0.path(uri, &FileStore::app()).unwrap_or_default()))
+    }
 }
 
 /// A file's icon, name and size. Images preview in the gallery, and other
@@ -286,7 +392,7 @@ struct CollapsedSection {
     files: Vec<TaskFile>,
 }
 
-impl gpui::RenderOnce for CollapsedSection {
+impl RenderOnce for CollapsedSection {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let open = window.use_keyed_state(SharedString::from(format!("{}-open", self.id)), cx, |_, _| false);
         let shown = *open.read(cx);
@@ -398,7 +504,10 @@ pub(crate) fn sections_of(text: &str) -> Vec<Part> {
 
 /// Markdown with its embedded files, without sections.
 fn plain_task_text(id: &str, text: &str, dir: &Path, files: &[TaskFile], cx: &App) -> AnyElement {
-    let gallery = ticket_images(dir, files);
+    let mut gallery = ticket_images(dir, files).to_vec();
+    gallery.extend(host_pictures(text, cx));
+    let gallery: Arc<[Picture]> = gallery.into();
+    let sizes = host_sizes(text);
     let mut blocks = v_flex().gap_2().min_w_0();
     for (number, block) in blocks_of(text, false).into_iter().enumerate() {
         let block_id = SharedString::from(format!("{id}-{number}"));
@@ -408,7 +517,10 @@ fn plain_task_text(id: &str, text: &str, dir: &Path, files: &[TaskFile], cx: &Ap
                 embeds.into_iter().enumerate().map(|(index, embed)| {
                     let path = files::resolve(dir, &embed.link);
                     let id = ElementId::NamedInteger(block_id.clone(), index as u64);
-                    if embed.image {
+                    if let Some(size) = sizes.get(&embed.link).copied() {
+                        let (url, name, gallery) = (embed.link, embed.name, gallery.clone());
+                        HostImage { id, url, name, size, gallery }.into_any_element()
+                    } else if embed.image {
                         inline_image(id, &path, &embed.name, gallery.clone(), cx)
                     } else {
                         let size = files.iter().find(|file| file.id == embed.file()).map(|file| file.size);
@@ -436,6 +548,7 @@ pub(super) fn ticket_images(dir: &Path, files: &[TaskFile]) -> Arc<[Picture]> {
 /// Markdown whose links and images to the ticket's files lead to them in `dir`,
 /// and whose ticket and review references open them.
 fn markdown(id: SharedString, text: &str, dir: &Path, gallery: Arc<[Picture]>, cx: &App) -> TextView {
+    let hosted = HostSources::of(cx);
     let images = dir.to_path_buf();
     let links = dir.to_path_buf();
     let text = crate::ui::chat::link_references(text, &crate::tasks::hosted_keys(cx));
@@ -443,9 +556,11 @@ fn markdown(id: SharedString, text: &str, dir: &Path, gallery: Arc<[Picture]>, c
     let view = TextView::markdown(id, SharedString::from(text))
         .markdown_extensions(MarkdownExtensions::default().parser_revision(1).plugin(mentions));
     crate::ui::chat::task_text_links(view)
-        .image_source(move |uri| match files::split_link(uri.as_ref()) {
-            Some(_) => gpui::ImageSource::from(files::resolve(&images, uri.as_ref())),
-            None => gpui::ImageSource::from(uri.clone()),
+        .image_source({
+            move |uri| match files::split_link(uri.as_ref()) {
+                Some(_) => gpui::ImageSource::from(files::resolve(&images, uri.as_ref())),
+                None => hosted.source(uri.as_ref()).unwrap_or_else(|| gpui::ImageSource::from(uri.clone())),
+            }
         })
         .on_link_click(move |url, _, window, cx| {
             if crate::ui::chat::open_internal(url, window, cx) {
@@ -483,7 +598,14 @@ pub(crate) fn blocks_of(text: &str, loose: bool) -> Vec<Block> {
             blocks.push(Block::Text(part[from..].to_owned()));
         }
     };
-    let embeds = if loose { files::shown_images(text) } else { files::shown_embeds(text) };
+    let mut embeds = if loose { files::shown_images(text) } else { files::shown_embeds(text) };
+    // A host's images too. One in a table or a link stays with the Markdown around it.
+    embeds.extend(images::shown(text).into_iter().filter_map(|image| {
+        let line = &text[text[..image.range.start].rfind('\n').map_or(0, |at| at + 1)..image.range.start];
+        let inside = line.trim_start().starts_with('|') || line.ends_with('[');
+        (!inside).then_some(files::Embed { range: image.range, name: image.name, link: image.url, image: true })
+    }));
+    embeds.sort_by_key(|embed| embed.range.start);
     for embed in embeds {
         let line_start = text[..embed.range.start].rfind('\n').map_or(0, |at| at + 1);
         let line_end = text[embed.range.end..].find('\n').map_or(text.len(), |at| embed.range.end + at);

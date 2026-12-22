@@ -24,6 +24,7 @@
 //! stores nothing and leaves the cursor where it was, so the next one resumes from there.
 
 mod avatars;
+mod images;
 mod push;
 mod push_projects;
 mod queries;
@@ -49,6 +50,8 @@ use ar_tasks::hosted::{PulledMilestone, PulledProject, PulledProjectUpdate};
 use ar_tasks::{Account, ConnectionAction, Host, Task, TaskId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub use images::images;
 
 pub(crate) const API: &str = "https://api.linear.app/graphql";
 /// How often the reference data is read again.

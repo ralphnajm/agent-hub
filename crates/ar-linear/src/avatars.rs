@@ -46,9 +46,10 @@ pub fn keep(http: &Http, key: &str, dir: &Path, people: &mut [PulledPerson]) {
 /// The request for a picture: with the key when it's one of Linear's uploads, which refuse
 /// anyone else; public otherwise, so the key never goes to another host.
 fn request(url: &str, key: &str) -> Option<Request> {
-    let rest = url.strip_prefix("https://")?;
-    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if host.eq_ignore_ascii_case(UPLOADS) {
+    if !url.starts_with("https://") {
+        return None;
+    }
+    if ar_http::is_at(url, UPLOADS) {
         Some(Request::get(url).authorization(key))
     } else {
         Some(Request::get(url).follow_https_redirects())

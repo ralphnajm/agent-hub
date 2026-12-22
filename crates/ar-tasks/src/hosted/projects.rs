@@ -185,6 +185,9 @@ fn store_project(
         remote_updated: Some(found.updated),
         synced,
     });
+    if !project.archived && !project.status.is_closed() {
+        super::images::want(tx, [project.description.as_str()])?;
+    }
     // Nothing is written when nothing changed, so a page pulled again wakes no one.
     if existing.as_ref() == Some(&project) {
         return Ok(Some(id));
@@ -229,6 +232,10 @@ fn store_update(
     found: &PulledProjectUpdate,
 ) -> Result<(), Refused> {
     let remote = RemoteId { id: Some(found.id.clone()), url: found.url.clone() };
+    let open = tx.read().get::<Project>(&project.key()).map_err(invalid)?;
+    if !found.archived && open.is_some_and(|project| !project.archived && !project.status.is_closed()) {
+        super::images::want(tx, [found.body.as_str()])?;
+    }
     let Some(existing) = update_by_remote(&tx.read(), &found.id)? else {
         let id = project_updates::next_id(tx)?;
         tx.put(&ProjectUpdate {

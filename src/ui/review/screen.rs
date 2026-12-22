@@ -3570,9 +3570,13 @@ impl Shown {
         let store = ar_tasks::FileStore::app();
         shown.gallery = texts
             .into_iter()
-            .flat_map(|text| ar_tasks::files::shown_images(&hosted.localize(text, &store, &shown.dirs)))
-            .filter(|embed| embed.image)
-            .map(|embed| shown.path(&embed.link))
+            .flat_map(|text| {
+                let local = ar_tasks::files::shown_images(&hosted.localize(text, &store, &shown.dirs));
+                let local = local.into_iter().filter(|embed| embed.image).map(|embed| shown.path(&embed.link));
+                let theirs = ar_tasks::hosted::images::shown(text);
+                let theirs = theirs.into_iter().filter_map(|image| hosted.path(&image.url, &store));
+                local.chain(theirs).collect::<Vec<_>>()
+            })
             .filter(|path| path.is_file())
             .map(|path| Picture::file(&path))
             .collect();
@@ -3597,20 +3601,25 @@ fn review_text(
     view: &WeakEntity<ReviewScreen>,
     cx: &App,
 ) -> AnyElement {
-    use crate::ui::attachments::{Block, blocks_of, file_chip, inline_image};
+    use crate::ui::attachments::{Block, HostImage, HostSources, blocks_of, file_chip, host_sizes, inline_image};
     let id: ElementId = id.into();
     let key = SharedString::from(format!("{id}"));
     // What it shows from a host is drawn from the copy here.
     let text = &crate::tasks::hosted_files(cx).localize(text, &ar_tasks::FileStore::app(), &shown.dirs);
+    let sizes = host_sizes(text);
     let mut blocks = v_flex().gap_2().min_w_0();
     for (number, block) in blocks_of(text, true).into_iter().enumerate() {
         let block_id = SharedString::from(format!("{key}-{number}"));
         blocks = match block {
             Block::Text(text) => {
                 let view = view.clone();
+                let hosted = HostSources::of(cx);
                 blocks.child(
                     TextView::markdown(block_id, SharedString::from(text))
                         .selectable(true)
+                        .image_source(move |uri| {
+                            hosted.source(uri.as_ref()).unwrap_or_else(|| gpui::ImageSource::from(uri.clone()))
+                        })
                         .on_link_click(move |url, _, window, cx| open_review_link(url, &view, window, cx)),
                 )
             }
@@ -3618,7 +3627,10 @@ fn review_text(
                 embeds.into_iter().enumerate().map(|(index, embed)| {
                     let path = shown.path(&embed.link);
                     let id = ElementId::NamedInteger(block_id.clone(), index as u64);
-                    if embed.image {
+                    if let Some(size) = sizes.get(&embed.link).copied() {
+                        let (url, name, gallery) = (embed.link, embed.name, shown.gallery.clone());
+                        HostImage { id, url, name, size, gallery }.into_any_element()
+                    } else if embed.image {
                         inline_image(id, &path, &embed.name, shown.gallery.clone(), cx)
                     } else {
                         file_chip(id, &path, &embed.name, None, shown.gallery.clone(), cx)

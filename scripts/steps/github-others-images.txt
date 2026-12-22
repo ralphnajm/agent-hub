@@ -1,0 +1,62 @@
+# Images other people attached on a pull request show inline and in the lightbox, a wide one
+# no wider than its card in the side-by-side diff. Until one is here its box keeps its place.
+# setup: git clone -q "$REPO" "$XDG/../github-source" && git -C "$XDG/../github-source" checkout -qb github-feature
+# setup: printf '\nThe GitHub pull request adds this line.\nSecond line of the patch.\n' >> "$XDG/../github-source/README.md" && git -C "$XDG/../github-source" commit -qam "A GitHub change"
+# setup: git -C "$XDG/../github-source" update-ref refs/pull/17/head HEAD && git -C "$XDG/../github-source" config uploadpack.allowReachableSHA1InWant true
+# setup: git -C "$REPO" remote add origin https://github.com/fixture/demo.git && git -C "$REPO" config "url.$XDG/../github-source.insteadOf" https://github.com/fixture/demo.git
+# setup: mkdir -p "$XDG/state" && printf initial > "$XDG/state/github-stage" && printf '%s %s\n' "$(git -C "$XDG/../github-source" rev-parse HEAD)" "$(git -C "$REPO" rev-parse main)" > "$XDG/state/github-commits"
+# setup: printf '#!/bin/sh\n[ "$1 $2" = "auth token" ] && { echo ghp_fixture; exit 0; }\nexit 1\n' > "$XDG/../bin/gh"
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# setup: touch "$XDG/state/github-others" "$XDG/state/images-hold"
+# setup: magick -size 320x120 gradient:"#2f5fd0-#8a4fe0" "$XDG/state/other-sketch.png" && magick -size 360x140 gradient:"#d05f2f-#e0a84f" "$XDG/state/other-shot.png" && magick -size 1600x400 gradient:"#1f8f6f-#8fd05f" "$XDG/state/other-wide.png"
+# setup: mkdir -p "$REPO/../inbox" && magick -size 1600x400 gradient:"#8f1f5f-#d05f8f" "$REPO/../inbox/wide.png"
+# env: GIT_ALLOW_PROTOCOL=file
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+within 30 entity review remote.key=demo#17 on.type=unlinked
+# Stored with the pull request as wanted, one record for each.
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'hosted_file' AND json_extract(body, '$.fetch') IS NOT NULL => 3
+click Reviews
+text demo#17 Import the demo patch
+key j
+key Return
+text Add a comment…
+text Open Their sketch
+settled
+shot waiting
+sh rm "$XDG/state/images-hold"
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'hosted_file' AND json_extract(body, '$.fetch') IS NULL => 3
+notext Open Their sketch
+settled
+shot arrived
+# A click opens it in the lightbox, where the others are too.
+click Their sketch
+settled
+shot lightbox
+key Escape
+click Files
+text Filter files
+settled
+shot files
+# A wide image of ours in a pending line comment and a pending reply shrinks to the card too.
+click 1007 332
+text Comment
+type Line:
+key Return
+copy image/png $REPO/../inbox/wide.png
+key ctrl+v
+file data/agent-hub/tasks/drafts/q1-review/files/*/Screenshot* PNG
+key ctrl+Return
+settled
+shot line-pending
+click Reply
+type Reply:
+key Return
+copy image/png $REPO/../inbox/wide.png
+key ctrl+v
+file data/agent-hub/tasks/drafts/q1-review/files/*/Screenshot* PNG
+key ctrl+Return
+settled
+shot replied

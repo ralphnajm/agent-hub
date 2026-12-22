@@ -9,6 +9,10 @@
 #
 # Files uploaded to either are counted and answered with an address of their own. State files
 # `github-read-only` (the account can't write to fixture/demo) and `github-upload-refuse`.
+#
+# Images other people attached: `github-others` adds some to pull request 17, and each is served
+# from `$XDG_STATE_HOME/<its name>.png` (GitHub's by way of a redirect, as GitHub does; Linear's
+# at uploads.linear.app/others/<name>) once no `images-hold` file is there.
 set -u
 
 here=$(dirname "$(readlink -f "$0")")
@@ -166,6 +170,14 @@ github_upload() {
     printf '{"url":"https://github.com/user-attachments/assets/upload-%s"}\n201' "$(wc -l < "$state/github-uploads")"
 }
 
+# Someone else's image: `<name>`'s bytes, once nothing holds them back.
+image() {
+    local state="${XDG_STATE_HOME:?}"
+    while [ -f "$state/images-hold" ]; do sleep 0.2; done
+    cat "$state/$1.png" || { printf '\n404'; return; }
+    printf '\nheaders:{"content-type":["image/png"]}\n200'
+}
+
 # Pull fixtures use only commits made inside this check's private Git repository.
 github_pull() {
     local state="${XDG_STATE_HOME:-}"
@@ -237,7 +249,7 @@ github_pull() {
         else
             sed -e "s/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/$head/g" \
                 -e "s/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/$base/g" "$root/crates/ar-github/tests/fixtures/$fixture.json"
-        fi
+        fi | if [ "${number:-}" = 17 ] && [ -f "$state/github-others" ]; then python3 "$here/fake-github-others.py"; else cat; fi
     fi
     [ -z "$headers" ] || printf '\nheaders:%s' "$headers"
     printf '\n200'
@@ -250,6 +262,21 @@ fi
 case "$url" in
     https://api.linear.app/graphql) linear ;;
     https://uploads.linear.test/put/*) linear_put ;;
+    # Linear's own uploads take the key; GitHub's take the token and answer with a signed
+    # address elsewhere, which gets neither.
+    https://uploads.linear.app/others/*)
+        [ "$auth" = lin_api_good ] || { echo "fake-curl: an image of Linear's asked for without the key" >&2; exit 2; }
+        image "${url##*/}"
+        ;;
+    https://github.com/user-attachments/assets/other-*)
+        [ "$auth" = "Bearer ghp_fixture" ] || [ "$auth" = "Bearer ghp_good" ] || { printf '\n404'; exit; }
+        printf '\nheaders:{"location":["https://objects.fixture.test/%s?sig=1"]}\n302' "${url##*/}"
+        ;;
+    https://objects.fixture.test/*)
+        [ -z "$auth" ] || { echo "fake-curl: a token went past the redirect" >&2; exit 2; }
+        name=${url##*/}
+        image "${name%%\?*}"
+        ;;
     https://uploads.github.com/user-attachments/assets\?*) github_upload ;;
     # A teammate's picture (their avatarUrl in the recorded users): an orange square.
     https://example.test/grace.png)

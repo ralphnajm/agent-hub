@@ -303,6 +303,12 @@ pub fn connectors(hub: &Arc<Hub>) -> Vec<Box<dyn Connector>> {
         cli: Arc::new(ar_github::gh_auth_token),
         repos: Arc::new(|| crate::data::settings().read(|settings| settings.repos.clone())),
     };
+    // The images other people put on either host, fetched into the cache.
+    let images = settings::cache_dir().join("hosted-files");
+    let linear_images = ar_linear::images(Arc::new(|| token(Host::Linear)), ar_http::Http::system(), images.clone())
+        .with_on_screen(Box::new(on_screen));
+    let github_images =
+        ar_github::images(github.clone(), ar_http::Http::system(), images).with_on_screen(Box::new(on_screen));
     vec![
         Box::new(
             ar_linear::LinearConnector::new(Arc::new(|| token(Host::Linear)))
@@ -310,5 +316,12 @@ pub fn connectors(hub: &Arc<Hub>) -> Vec<Box<dyn Connector>> {
                 .with_on_screen(Arc::new(crate::connectors::tasks_on_screen)),
         ),
         Box::new(ar_github::GithubConnector::new(github).with_on_screen(Arc::new(crate::connectors::on_screen))),
+        Box::new(linear_images),
+        Box::new(github_images),
     ]
+}
+
+/// The tickets and reviews on screen, whose images are fetched first.
+fn on_screen() -> (Vec<ar_tasks::TaskId>, Vec<ar_tasks::ReviewId>) {
+    (crate::connectors::tasks_on_screen(), crate::connectors::on_screen())
 }

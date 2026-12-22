@@ -118,6 +118,8 @@ pub fn named(hub: &Hub, text: &str) -> Result<ProjectId, String> {
 pub fn answer(hub: &Hub, files: &FileStore, role: &Role, folder: &Path, call: Call) -> Result<String, String> {
     // A text's local files are copied to be kept with its project before it's saved.
     let linked = |text: &str, home: Option<&Path>| {
+        // A fetched image is written by its address again, not copied as a file.
+        let text = &hub.read(HostedFiles::read).map_err(|err| err.to_string())?.addresses(text);
         files.upload_in(text, folder, home, &role.actor(), 0).map_err(|err| format!("{err}; nothing was changed"))
     };
     // Once saved, they're moved there; else dropped.

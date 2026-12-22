@@ -274,6 +274,9 @@ fn store_review(
     if let Some(remote) = &mut stored.remote {
         remote.synced = Some(tx.now());
     }
+    if stored.is_open() {
+        super::images::want(tx, super::images::review_texts(&stored))?;
+    }
     tx.put(&stored);
     if pulled.backfill && kept.is_none() && stored.awaits_operator() {
         crate::waiting::imported(tx, id)?;

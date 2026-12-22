@@ -240,6 +240,7 @@ impl WorkspaceView {
             _ => None,
         }));
         for slot in slots {
+            *slot = crate::tasks::hosted_files(cx).addresses(slot);
             match store.upload_in(slot, &from, home.as_deref(), &role.actor(), 0) {
                 Ok(upload) => {
                     slot.clone_from(&upload.text);

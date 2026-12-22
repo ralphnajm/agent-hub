@@ -911,3 +911,48 @@ mod github_push;
 mod milestones;
 mod projects;
 mod relations;
+
+/// Drops the records of images, as texts stored before there were any have none.
+#[derive(Debug)]
+struct Forget(Vec<String>);
+
+impl Action for Forget {
+    fn name(&self) -> &'static str {
+        "test.forget"
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        self.0.iter().for_each(|url| tx.delete::<files::HostedFile>(url));
+        Ok(())
+    }
+}
+
+#[test]
+fn a_pull_marks_the_images_of_open_items_and_stored_texts_are_scanned_once() {
+    use crate::hosted::files::{HostedFileAction, HostedFiles};
+    use crate::hosted::images;
+    let url = |n: u8| format!("https://uploads.linear.app/w/{n}");
+    let hub = hub();
+    let mut open = ticket("iss-1", "WW-1", "s-prog");
+    open.description = format!("![a]({})", url(1));
+    let mut done = ticket("iss-2", "WW-2", "s-done");
+    done.description = format!("![b]({})", url(2));
+    let mut pulled = page(vec![open, done]);
+    pulled.comments = vec![
+        comment("c-1", "iss-1", None, &format!("<img src=\"{}\">", url(3))),
+        comment("c-2", "iss-2", None, &format!("![d]({})", url(4))),
+    ];
+    store(&hub, pulled);
+    let wanted = |hub: &Hub| {
+        let files = hub.read(HostedFiles::read).unwrap();
+        (1..=4).filter(|n| files.get(&url(*n)).is_some_and(|file| file.fetch.is_some())).collect::<Vec<_>>()
+    };
+    assert_eq!(wanted(&hub), [1, 3]);
+
+    // What was stored before is found by the scan, of open items only.
+    hub.apply(&DataActor::App, &Forget(vec![url(1), url(3)])).unwrap();
+    let texts = hub.read(images::open_texts).unwrap();
+    let scan = HostedFileAction::Want { host: LINEAR, texts };
+    hub.apply(&DataActor::Connector { name: "linear-images".into() }, &scan).unwrap();
+    assert_eq!(wanted(&hub), [1, 3]);
+}

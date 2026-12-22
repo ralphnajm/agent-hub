@@ -14,6 +14,7 @@ notes of its GitHub release.
 - Cards and rows show their ticket's project, which opens it.
 - Images and files go into a review's text boxes as they do into a ticket's comments: paste, drop or pick them with the + button on a line comment, a reply, the overall comment, the summary and a comment you're editing. They show inline once posted, and the agent gets paths it can open.
 - Images and files in texts that live on GitHub or Linear now go there with them: they're uploaded as the text is sent and embedded where they were, in pull request comments, replies, reviews and descriptions, and in Linear comments, descriptions and project updates. They still show here, and agents can open them. A file the host won't take (no write access, too big, a type it refuses) is said when you add it or keeps the text unsent with the reason. A path merely written in a text is never uploaded.
+- Images other people add to pull requests and Linear issues show in place and in the lightbox, and agents reading those texts get a file they can open. They're fetched in the background, and until one is here its box keeps its place and opens it in the browser.
 - A project's update box takes pasted, dropped and picked files too.
 - Bots have avatars: a colored tile drawn from each bot's id, shown everywhere the bot appears. On a bot's settings page, click it (or drop an image on it) to shuffle it, choose a picture or go back to the default, and a bot can change its own.
 - Shift+P sets the project of the ticket you have open, and Shift+M its milestone.
@@ -35,6 +36,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- A wide image in a line comment or reply shrinks to its card in the side-by-side diff instead of running over its edge.
 - When Codex runs out of included 5-hour or weekly usage on a workspace plan, Agent Hub names the limit and its reset time. Paused chats pick up when the window resets.
 - Escape closes a ticket's page and goes back to where you opened it from.
 - A board column stays scrolled where you left it after you open a ticket or restart.

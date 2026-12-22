@@ -104,8 +104,27 @@ comments, issue descriptions, project descriptions and updates. What stays local
   holding the link and the texts stored here are rewritten to the address, so what a pull brings back is what
   is here: no edit of someone else's, no override. A text written later with the local link of an uploaded file
   is given its address again (`as_hosted`).
-- A hosted address is drawn from its copy (`HostedFiles::localize`), never fetched, and agents and tools read
-  it as the copy's path (`readable`). Images that other people put on a host aren't fetched.
+- An uploaded file's address is drawn from its copy (`HostedFiles::localize`), never fetched, and agents and tools read
+  it as the copy's path (`readable`).
+
+**Other people's images** ([`hosted::images`](../crates/ar-tasks/src/hosted/images.rs)). Images at Linear's
+uploads (`uploads.linear.app`) and GitHub's (`github.com/user-attachments/assets/`, as Markdown or `<img>`) are
+fetched, so they show without the UI ever going to the network. Images elsewhere, and others' videos and files,
+stay as written.
+
+- Storing what a host said marks the images of its open items as wanted: a `hosted_file` with no copy yet. Each
+  fetcher looks through the texts stored before once, a flag in its cursor.
+- A connector of its own for each host (`linear-images`, `github-images`) gets them, four at a time, what's on
+  screen first, so a big file holds up no sync. A GitHub image in a Linear ticket is the GitHub one's, and the
+  reverse; one whose host isn't connected waits.
+- Credentials go to the exact `https` host only (`ar_http::is_at`), and `Http::download` follows a redirect by
+  hand without them. Only PNG, JPEG, GIF and WebP up to 25 MB are kept. One that can't be had is tried again
+  after a minute, then twice as long each time, up to a day; an unreachable host counts against none.
+- Copies live in the cache (`hosted-files/`), linked by their whole path; a lost one is fetched again at the
+  next start. Agents read that path, and a text they write with it gets the address back
+  (`HostedFiles::addresses`).
+- Until an image is here, its box keeps its place and opens the address: the size of the `<img>` tag, else a
+  default one that the image is fitted into until the page is opened again, so nothing moves.
 
 ### Sync engine
 
@@ -1669,6 +1688,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/state/agent-hub/ui-state.json` | Where the user left the app (each repo's open thread and file viewer, the open task and bot, the sidebar, pane widths, filters, scroll positions, the window's position, unsent task drafts), as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 9 |
 | `~/.cache/agent-hub/agents/<agent>-<cli version>.json` | What each agent offered, as Agent Hub kept it before the data layer; no longer read or written (`hub.db` keeps it now) | 1 |
 | `~/.local/state/agent-hub/agents.json` | Supervisor's running-process record | Unversioned |
+| `~/.cache/agent-hub/hosted-files/<id>/image.<ext>` | Images other people put in texts on GitHub and Linear, fetched to show here; one that goes is fetched again at the next start | Unversioned |
 | `~/.cache/agent-hub/check-runs/<review>-<head>/` | The files of a review's head a check runs in (a plain copy, no `.git`), made for its first run and removed with its last live one; all removed at the app's start | Not versioned |
 | `~/.local/share/agent-hub/processes/<id>.log` | A process's raw terminal output, appended as it comes (a restart adds a line saying so); removed 7 days after it was last written | Unversioned |
 | `~/.local/state/agent-hub/app.lock` | Held by the running app, with its process ID, so a second launch hands over to it | Unversioned |

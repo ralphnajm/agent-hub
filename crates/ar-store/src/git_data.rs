@@ -667,9 +667,14 @@ mod tests {
         assert_eq!(remove_for_done_ticket(&hub, "t", &worktree, &[]), RemovalStatus::Done);
         assert!(!worktree.exists());
         assert!(!git_ok(&main, &["rev-parse", "--verify", "-q", "refs/heads/wt"]));
-        let listed =
-            std::process::Command::new("git").arg("-C").arg(&main).args(["worktree", "list"]).output().unwrap();
-        assert!(!String::from_utf8_lossy(&listed.stdout).contains("wt"));
+        // By its branch: the temporary folder's random name may hold "wt" too.
+        let listed = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&main)
+            .args(["worktree", "list", "--porcelain"])
+            .output()
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&listed.stdout).contains("refs/heads/wt"));
     }
 
     #[test]

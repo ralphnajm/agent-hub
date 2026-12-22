@@ -27,6 +27,9 @@ noentity review id=r1 reviewers.1.party.id=operator
 sh python3 scripts/mcp-call.py "Watcher chat" review_add_reviewer '{"review":"r1","reviewer":"operator","note":"The README wording is yours to settle."}' "Review CR-1 now waits on bot:watcher, the operator"
 entity review id=r1 reviewers.1.party.id=operator reviewers.1.added_by.id=watcher
 sql SELECT json_extract(body, '$.reviewers[1].note') FROM entities WHERE kind = 'review' AND id = 'r1' => The README wording is yours to settle.
+# The worker's chat is only read, so this is in one of the operator's own.
+click Start a chat
+click 835 444
 type Look at Review r1
 key Return
 item OK: Look at Review r1

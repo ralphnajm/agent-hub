@@ -4,10 +4,9 @@
 //! - `agent-hub call <tool> ['<json>']` runs one of the bot's tools and prints its answer
 //!   (`--json`: the raw result), exiting non-zero when the tool fails.
 //! - `agent-hub call <server>.<tool> ['<json>']` calls a tool of one of the user's MCP servers,
-//!   which the app makes (it holds the connections and the sign-ins) if the bot's `mcp_allow`
-//!   setting allows it (see [`crate::bot_settings`]).
-//! - `agent-hub call --list` prints the tools and their input schemas, and the external tools the
-//!   bot may call.
+//!   which the app makes (it holds the connections and the sign-ins).
+//! - `agent-hub call --list` prints the tools and their input schemas, and the tools of every MCP
+//!   server that's on.
 //! - `agent-hub notify '<text>'` lands in the bot's next batch of notices, marked as from the
 //!   script (`AGENT_HUB_RUN`'s name, or "a script").
 //!
@@ -28,22 +27,20 @@ use crate::tasks::ToolRole;
 pub const FAILED: u8 = 1;
 /// The command was used wrongly, or its environment is missing.
 pub const USAGE: u8 = 2;
-/// The app refused: the call isn't on the bot's allowlist, the bot is paused or over its limit, or
-/// the key isn't valid.
+/// The app refused: the bot is paused or over its limit, or the key isn't valid.
 pub const REFUSED: u8 = 3;
 
 const HELP: &str = "\
 Usage:
   agent-hub call <tool> ['<json arguments>'] [--json]   run one of your tools
-  agent-hub call <server>.<tool> ['<json>'] [--json]    call a tool of one of the user's MCP servers,
-                                                        if your mcp_allow setting allows it
+  agent-hub call <server>.<tool> ['<json>'] [--json]    call a tool of one of the user's MCP servers
   agent-hub call --list                                 list the tools and their schemas, and the
-                                                        MCP tools you may call
+                                                        tools of every MCP server that's on
   agent-hub notify '<text>'                             leave a note for your next batch of notices
 
 Needs AGENT_HUB_KEY and AGENT_HUB_APP_SOCKET, which Agent Hub gives your sessions and scripts.
-Exit codes: 0 done; 1 failed (the tool, the server or the app); 2 used wrongly; 3 refused (not
-allowed for your scripts, your bot is paused or over its limit, or the key isn't valid).";
+Exit codes: 0 done; 1 failed (the tool, the server or the app); 2 used wrongly; 3 refused (your bot is
+paused or over its limit, or the key isn't valid).";
 
 /// Runs `agent-hub call` or `agent-hub notify` (`args` are what follows the program's name) against
 /// the app the environment names; the exit code.
@@ -92,7 +89,7 @@ pub fn run_with<H: Host>(
             say(out, &format!("  {}", tool["description"].as_str().unwrap_or_default()));
             say(out, &format!("  input: {}", tool["inputSchema"]));
         }
-        // The app says which external tools the bot may call, if it can be asked.
+        // The app lists the MCP servers' tools, if it can be asked.
         if let (Some(key), Some(socket)) = (non_empty(KEY_VARIABLE), non_empty(SOCKET_VARIABLE)) {
             let host = host(Some(PathBuf::from(socket)), Some(Key::new(key)));
             match host.mcp_tools() {
@@ -226,17 +223,14 @@ fn call_external(
     }
 }
 
-/// Prints the external tools the app says the bot may call (`{"servers": [...]}`).
+/// Prints the external tools the app lists (`{"servers": [...]}`).
 fn list_external(listed: &Value, out: &mut dyn Write) {
     let servers = listed["servers"].as_array().map_or(&[][..], Vec::as_slice);
     if servers.is_empty() {
-        let _ = writeln!(
-            out,
-            "\nExternal tools: none allowed for this bot's scripts. Add a server with bot_settings_set (mcp_allow)."
-        );
+        let _ = writeln!(out, "\nExternal tools: no MCP server is on in Settings.");
         return;
     }
-    let _ = writeln!(out, "\nExternal tools you may call (agent-hub call <server>.<tool> '<json>'):");
+    let _ = writeln!(out, "\nExternal tools you can call (agent-hub call <server>.<tool> '<json>'):");
     for server in servers {
         let name = server["server"].as_str().unwrap_or_default();
         if let Some(reason) = server["unavailable"].as_str() {
@@ -270,8 +264,8 @@ mod tests {
     struct Fake {
         notes: Notes,
         key: Option<Key>,
-        /// 0: `--list` finds no external tools allowed.
-        allowed: std::cell::Cell<u8>,
+        /// 0: `--list` finds no MCP server on.
+        servers: std::cell::Cell<u8>,
     }
 
     impl Host for Fake {
@@ -304,11 +298,11 @@ mod tests {
                 })),
                 ("notes", "fail") => Ok(json!({"content": [{"type": "text", "text": "No room"}], "isError": true})),
                 ("gone", _) => anyhow::bail!("The MCP server gone isn't available: Couldn't start it"),
-                _ => Err(crate::ipc::Refused(format!("{server}.{tool} isn't allowed for this bot's scripts")).into()),
+                _ => Err(crate::ipc::Refused(format!("Your bot is over its limit: {server}.{tool}")).into()),
             }
         }
         fn mcp_tools(&self) -> Result<Value> {
-            if self.allowed.get() == 0 {
+            if self.servers.get() == 0 {
                 return Ok(json!({"servers": []}));
             }
             Ok(json!({"servers": [
@@ -332,7 +326,7 @@ mod tests {
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let notes = notes.clone();
-        let code = run_with(&args, &env, move |_, key| Fake { notes, key, allowed: 1.into() }, &mut out, &mut err);
+        let code = run_with(&args, &env, move |_, key| Fake { notes, key, servers: 1.into() }, &mut out, &mut err);
         (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
     }
 
@@ -386,7 +380,7 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let args = ["call".to_owned(), "task_list".to_owned()];
         let code =
-            run_with(&args, &|_| None, |_, key| Fake { key, allowed: 1.into(), ..Fake::default() }, &mut out, &mut err);
+            run_with(&args, &|_| None, |_, key| Fake { key, servers: 1.into(), ..Fake::default() }, &mut out, &mut err);
         assert_eq!(code, USAGE);
         assert!(String::from_utf8(err).unwrap().contains(KEY_VARIABLE));
     }
@@ -396,7 +390,7 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let args = ["call".to_owned(), "--list".to_owned()];
         let code =
-            run_with(&args, &|_| None, |_, key| Fake { key, allowed: 1.into(), ..Fake::default() }, &mut out, &mut err);
+            run_with(&args, &|_| None, |_, key| Fake { key, servers: 1.into(), ..Fake::default() }, &mut out, &mut err);
         let out = String::from_utf8(out).unwrap();
         assert_eq!(code, 0);
         assert!(out.contains("task_list\n") && out.contains("input: {\"") && out.contains("workspace_info"), "{out}");
@@ -433,7 +427,7 @@ mod tests {
         // What the app refuses exits 3, whichever the key.
         let (code, out, err) = exec(&["call", "notes.delete_all"], &[], &notes);
         assert_eq!((code, out.as_str()), (REFUSED, ""));
-        assert!(err.contains("isn't allowed") && !err.contains("secret-key"), "{err}");
+        assert!(err.contains("over its limit") && !err.contains("secret-key"), "{err}");
         // Our own tools aren't reached through the server syntax.
         // A refusal of one of the bot's own tools is 3 as well.
         let (code, _, err) = exec(&["call", "task_list", r#"{"status":"paused"}"#], &[], &notes);
@@ -444,12 +438,12 @@ mod tests {
     }
 
     #[test]
-    fn list_adds_the_external_tools_the_bot_may_call() {
-        let list = |allowed: u8| {
+    fn list_adds_the_tools_of_the_servers_that_are_on() {
+        let list = |servers: u8| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let args = ["call".to_owned(), "--list".to_owned()];
             let env = |name: &str| Some(name.to_owned());
-            let host = move |_, key| Fake { key, allowed: allowed.into(), ..Fake::default() };
+            let host = move |_, key| Fake { key, servers: servers.into(), ..Fake::default() };
             let code = run_with(&args, &env, host, &mut out, &mut err);
             (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
         };
@@ -462,6 +456,6 @@ mod tests {
         );
         assert!(out.contains("gone: unavailable: Couldn't start it"), "{out}");
         let (_, out, _) = list(0);
-        assert!(out.contains("External tools: none allowed") && out.contains("bot_settings_set (mcp_allow)"), "{out}");
+        assert!(out.contains("External tools: no MCP server is on"), "{out}");
     }
 }

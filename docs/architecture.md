@@ -1112,21 +1112,13 @@ A bot can call the app from its own shell and scripts, with no turn and no tool 
     `agent-hub` is refused. A call runs on a thread of its own, with the gateway's 10-minute cap,
     never on the UI thread. Each agent session's gateway process still starts its own copy of a stdio
     server.
-  - *The allowlist.* `Bot.mcp_allow` lists `server` (all its tools) or `server.tool`; empty (the
-    default) allows nothing. `Bot::may_call` is the one matcher, and `answer()` checks it before
-    anything connects. A refusal says how to ask ("Add `thunderbird` … with `bot_settings_set`
-    (`mcp_allow`)"), and reaches the bot as a notice once a minute at most.
-  - *The bot's own settings tools.* `bot_settings_get` and `bot_settings_set {id: "mcp_allow", value:
-    [..]}` (`ar_tools::bot_settings`; bot role only, acting on that bot alone) set the list directly,
-    checked as entries. A real change tells the operator once ("Maily can now call
-    thunderbird.search_messages from its scripts": a toast and a desktop notification); setting the same list
-    again changes and sends nothing. The operator edits the list in the bot's settings (MCP servers
-    for scripts), without a notice.
+  - *Which servers.* Every server that's on, as for an agent's gateway; a bot has no list of its own.
+    One turned off in Settings isn't in the pool, so a call of it fails (exit 1).
   - *Answers and exit codes.* `Response::Refused` answers every refusal on the socket (a key that is
-    unknown or ended, a paused bot, the rate limit, the allowlist); a tool or server failure stays
+    unknown or ended, a paused bot, the rate limit); a tool or server failure stays
     `Error`. Exit 0 done; 1 the server or app couldn't be reached, or the tool failed (`isError`);
-    2 wrong use; 3 refused (`agent-hub notify` too). `call --list` also lists the allowed servers'
-    tools (`server.tool`, description, input schema; an unreachable one is "unavailable: reason").
+    2 wrong use; 3 refused (`agent-hub notify` too). `call --list` also lists the tools of every
+    server that's on (`server.tool`, description, input schema; an unreachable one is "unavailable: reason").
   - *Visibility.* The app logs each call (bot, run, `server.tool`, outcome; never arguments, results
     or secrets); the script's own output is the rest of the trail. A call counts as one of the 60 a
     minute. A call already running when its bot is paused finishes and its answer is dropped, as the

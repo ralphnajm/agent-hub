@@ -45,9 +45,9 @@ pub enum Request {
     /// A script's note to its bot (`agent-hub notify`), from the script `from` if it says which.
     Notify { thread: String, text: String, from: Option<String> },
     /// A call of the tool `tool` of the user's MCP server `server` (`agent-hub call <server>.<tool>`)
-    /// by a bot's script (`from` names it), which the app makes if the bot's settings allow it.
+    /// by a bot's script (`from` names it), which the app makes.
     McpCall { thread: String, server: String, tool: String, arguments: serde_json::Value, from: Option<String> },
-    /// The tools of the MCP servers the bot's scripts may call (`agent-hub call --list`).
+    /// The tools of the MCP servers that are on, for a bot's scripts (`agent-hub call --list`).
     McpTools { thread: String },
 }
 

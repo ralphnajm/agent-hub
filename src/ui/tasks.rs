@@ -664,10 +664,6 @@ impl WorkspaceView {
         if ar_tools::settings::NAMES.contains(&tool) || ar_tools::integrations::NAMES.contains(&tool) {
             return self.app_tool(&caller, tool, arguments, cx);
         }
-        // A bot's own settings.
-        if ar_tools::bot_settings::NAMES.contains(&tool) {
-            return self.bot_settings_tool(thread, tool, arguments, cx);
-        }
         // A bot's automations have tools of their own.
         if tool.starts_with("automation_") {
             let bot = self.bot_of_thread(thread).cloned().ok_or("Only bots have automations")?;

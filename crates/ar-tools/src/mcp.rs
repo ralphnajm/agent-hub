@@ -114,11 +114,6 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "task_resume" => shown("Resumed a task's work", None),
         "task_start" => shown("Started a task", None),
         "automation_create" => shown("Made an automation", None),
-        "bot_settings_get" => shown("Read its own settings", None),
-        "bot_settings_set" if input.get("id").and_then(Value::as_str) == Some("mcp_allow") => {
-            shown("Changed its MCP allowlist", None)
-        }
-        "bot_settings_set" => shown("Changed its own settings", None),
         "automation_list" => shown("Listed the automations", None),
         "automation_update" => shown("Changed an automation", None),
         "automation_pause" => shown("Paused or resumed an automation", None),
@@ -263,7 +258,7 @@ pub trait Host {
     fn mcp_call(&self, _server: &str, _tool: &str, _arguments: Value, _from: Option<&str>) -> Result<Value> {
         bail!("Only a bot's scripts can call MCP servers")
     }
-    /// The tools of the MCP servers the bot's scripts may call, as the app lists them (JSON).
+    /// The tools of the MCP servers that are on, as the app lists them for a bot's scripts (JSON).
     fn mcp_tools(&self) -> Result<Value> {
         bail!("Only a bot's scripts can call MCP servers")
     }

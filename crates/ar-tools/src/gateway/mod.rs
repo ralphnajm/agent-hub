@@ -172,6 +172,28 @@ impl Pool {
         }
     }
 
+    /// Every server with its tools, as `agent-hub call --list` shows them: `{"servers": [...]}`, each
+    /// with its `server` name and its `tools`, or why it's `unavailable`. Starts those that aren't up.
+    pub fn listing(&self) -> Value {
+        let servers: Vec<Value> = self
+            .names()
+            .into_iter()
+            .map(|server| match self.tools(&server) {
+                Ok(tools) => {
+                    let tools: Vec<Value> = tools
+                        .into_iter()
+                        .map(|tool| {
+                            json!({ "name": tool.name, "description": tool.description, "input_schema": tool.schema })
+                        })
+                        .collect();
+                    json!({ "server": server, "tools": tools })
+                }
+                Err(reason) => json!({ "server": server, "unavailable": reason }),
+            })
+            .collect();
+        json!({ "servers": servers })
+    }
+
     /// Stops the servers that haven't been used for `idle` and aren't in the middle of a call.
     pub fn close_idle(&self, idle: Duration) {
         for backend in &self.gateway.backends {
@@ -958,6 +980,20 @@ read -r gone
         assert!(pool.call("calendar", "list", &json!({})).unwrap_err().contains("no MCP server named calendar"));
         assert!(pool.call("down", "x", &json!({})).unwrap_err().contains("The MCP server down isn't available"));
         assert!(pool.tools("down").unwrap_err().contains("isn't available"));
+        pool.close();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pools_listing_has_every_server_with_its_tools_or_why_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = Pool::new(vec![script(dir.path()), remote("down")], "1.2.3", |_| None, None);
+        let listed = pool.listing();
+        assert_eq!(listed["servers"][0]["server"], "notes");
+        assert_eq!(listed["servers"][0]["tools"][0]["name"], "add_note");
+        assert_eq!(listed["servers"][0]["tools"][1]["name"], "list_notes");
+        assert_eq!(listed["servers"][1]["server"], "down");
+        assert!(listed["servers"][1]["unavailable"].as_str().unwrap().contains("isn't available"), "{listed}");
         pool.close();
     }
 }

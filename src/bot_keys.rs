@@ -37,11 +37,6 @@ pub fn limit_notice_due(bot: &str) -> bool {
     guard().notice_due(bot, Instant::now())
 }
 
-/// Whether `bot` is to be told now that a script's call was refused: once a minute at most.
-pub fn refusal_notice_due(bot: &str) -> bool {
-    guard().notice_due(&format!("{bot}:refusal"), Instant::now())
-}
-
 /// Holds `bot`'s key while it's paused: calls with it are refused until [`resume`].
 pub fn suspend(bot: &str) {
     keys().suspend(bot);

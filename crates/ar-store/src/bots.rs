@@ -132,55 +132,9 @@ pub struct Bot {
     /// When it was deleted (Unix seconds), while it waits in the trash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted: Option<i64>,
-    /// The user's MCP servers and tools its scripts may call (`agent-hub call <server>.<tool>`): each
-    /// entry is `server` (all its tools) or `server.tool`. Empty: none (see [`Bot::may_call`]).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub mcp_allow: Vec<String>,
-}
-
-/// Why `entry` isn't an entry of [`Bot::mcp_allow`], if it isn't: `server` or `server.tool`, where a
-/// server's name is letters, digits, `-` and `_` (what the gateway names servers by), and a tool's
-/// name has no spaces or dots.
-///
-/// # Errors
-/// What's wrong with the entry.
-pub fn check_mcp_entry(entry: &str) -> Result<(), String> {
-    let (server, tool) = match entry.split_once('.') {
-        Some((server, tool)) => (server, Some(tool)),
-        None => (entry, None),
-    };
-    let word = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_');
-    if !word(server) {
-        return Err(format!("\"{entry}\" isn't a server or server.tool: a server's name is letters, digits, - and _"));
-    }
-    if tool.is_some_and(|tool| !word(tool)) {
-        return Err(format!("\"{entry}\" isn't a server or server.tool: a tool's name is letters, digits, - and _"));
-    }
-    Ok(())
 }
 
 impl Bot {
-    /// Whether its scripts may call `tool` of the MCP server `server`: it, or the whole server, is
-    /// in [`Bot::mcp_allow`].
-    pub fn may_call(&self, server: &str, tool: &str) -> bool {
-        self.mcp_allow.iter().any(|entry| match entry.split_once('.') {
-            Some((allowed, only)) => allowed == server && only == tool,
-            None => entry == server,
-        })
-    }
-
-    /// The servers [`Bot::mcp_allow`] names, once each.
-    pub fn mcp_servers(&self) -> Vec<&str> {
-        let mut servers: Vec<&str> = Vec::new();
-        for entry in &self.mcp_allow {
-            let server = entry.split_once('.').map_or(entry.as_str(), |(server, _)| server);
-            if !servers.contains(&server) {
-                servers.push(server);
-            }
-        }
-        servers
-    }
-
     /// When it leaves the trash for good, if it's deleted.
     pub fn purged_at(&self) -> Option<i64> {
         self.deleted.map(|deleted| deleted + TRASH_DAYS * 24 * 60 * 60)
@@ -411,7 +365,6 @@ impl BotStore {
             created: now,
             session_started: None,
             deleted: None,
-            mcp_allow: Vec::new(),
         };
         let home = self.home(&bot.id);
         std::fs::create_dir_all(home.join("memory"))?;
@@ -768,9 +721,8 @@ pub fn bot_prompt(
          routine checks that would otherwise cost you a turn. A script calls the app as you with \
          `agent-hub call <tool> '<json>'` (`agent-hub call --list` shows the tools) and wakes you with \
          `agent-hub notify '<text>'` only when something needs you. It can call the user's MCP servers too, with \
-         `agent-hub call <server>.<tool> '<json>'`, once you allow them with `bot_settings_set` (`mcp_allow`; \
-         nothing is allowed by default, and the user is told when you change it). To run one on a schedule, give \
-         an automation the RunScript action. They stop while you're paused.",
+         `agent-hub call <server>.<tool> '<json>'`: every server that's on, with nothing to allow first. To run one \
+         on a schedule, give an automation the RunScript action. They stop while you're paused.",
     );
     text.push_str(
         "\n\nA code review of a worker on your task waits on you, not on the user. Read it, and answer it \
@@ -1078,32 +1030,12 @@ mod tests {
     }
 
     #[test]
-    fn scripts_may_call_what_the_allowlist_names() {
-        let mut bot: Bot = serde_json::from_str(
-            r#"{"version":3,"id":"maily","name":"Maily","agent":"claude","thread":"maily","created":1}"#,
+    fn a_bot_saved_with_an_mcp_allow_list_still_loads() {
+        let bot: Bot = serde_json::from_str(
+            r#"{"version":3,"id":"maily","name":"Maily","agent":"claude","thread":"maily","created":1,
+                "mcp_allow":["thunderbird.search_messages"]}"#,
         )
         .unwrap();
-        assert!(!bot.may_call("thunderbird", "search_messages"), "nothing is allowed by default");
-        bot.mcp_allow = vec!["thunderbird.search_messages".into(), "notes".into()];
-        assert!(bot.may_call("thunderbird", "search_messages"));
-        assert!(!bot.may_call("thunderbird", "delete_message"));
-        assert!(bot.may_call("notes", "anything"));
-        assert!(!bot.may_call("notes2", "anything") && !bot.may_call("thunder", "search_messages"));
-        assert_eq!(bot.mcp_servers(), ["thunderbird", "notes"]);
-        // An old bot.json has no list.
-        let old: Bot =
-            serde_json::from_str(r#"{"version":3,"id":"a","name":"A","agent":"claude","thread":"a","created":1}"#)
-                .unwrap();
-        assert_eq!(old.mcp_allow.len(), 0);
-    }
-
-    #[test]
-    fn allowlist_entries_are_server_or_server_dot_tool() {
-        for good in ["thunderbird", "thunderbird.search_messages", "my-server.do_it2"] {
-            assert!(check_mcp_entry(good).is_ok(), "{good}");
-        }
-        for bad in ["", ".", "a.", ".b", "a.b.c", "a b", "a.b c", "*", "a/b"] {
-            assert!(check_mcp_entry(bad).is_err(), "{bad}");
-        }
+        assert_eq!(bot.id, "maily");
     }
 }

@@ -1,0 +1,37 @@
+# A rebase is judged by the review's own branch, whatever the repo's folder has checked out: one
+# that changes nothing in the branch's worktree keeps the approval and pins that branch, and one
+# that changes something takes the approval away. (The stand-in agent leaves this branch unmerged.)
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more" conflict-work
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"A small change"}' "Review CR-1 is open for the operator on AH-1"
+entity review id=r1 request.snapshot.branch=conflict-work request.pin.pinned=true
+click Tickets
+text Search tickets
+click Display options
+click List
+click AH-1 Check the demo
+text Open review
+click 700 131                 # Review row
+enabled Approve
+click Approve
+entity review id=r1 status=closed request.answer.verdict.type=approved
+# The folder goes to another branch, main moves on, and the branch is rebased in a worktree.
+sh cd "$REPO" && git checkout -q main && printf 'Elsewhere\n' > elsewhere.txt && git add elsewhere.txt && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Elsewhere on main" && git checkout -q -b other
+within 15 sql SELECT count(*) FROM entities WHERE kind = 'git_state' AND json_extract(body, '$.info.branch') = 'other' => 1
+sh git -C "$REPO" worktree add -q "$XDG/wt" conflict-work && git -C "$XDG/wt" -c user.name=Demo -c user.email=demo@example.com rebase -q main
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Rebased onto main."}' "moved to the rebased head silently"
+entity review id=r1 status=closed request.answer.verdict.type=approved request.snapshot.branch=conflict-work request.pin.pinned=true
+sh python3 -c 'import os, sqlite3, sys; db = sqlite3.connect("file:" + os.environ["HUB"] + "?mode=ro", uri=True); assert db.execute("SELECT json_extract(body, ?) FROM entities WHERE kind = ? AND id = ?", ("$.request.snapshot.head", "review", "r1")).fetchone() == (sys.argv[1],)' "$(git -C "$REPO" rev-parse conflict-work)"
+shot kept
+# Again, and this time the rebase comes with a change.
+sh cd "$REPO" && git checkout -q main && printf 'More\n' >> elsewhere.txt && git -c user.name=Demo -c user.email=demo@example.com commit -qam "More on main" && git checkout -q other
+sh cd "$XDG/wt" && git -c user.name=Demo -c user.email=demo@example.com rebase -q main && printf '\nOne more line.\n' >> README.md && git -c user.name=Demo -c user.email=demo@example.com commit -qam "One more line"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Rebased and added a line."}' "is updated"
+entity review id=r1 status=open request.snapshot.branch=conflict-work request.pin.pinned=true
+sql SELECT json_extract(body, '$.request.answer') IS NULL FROM entities WHERE kind = 'review' AND id = 'r1' => 1
+sh python3 -c 'import os, sqlite3, sys; db = sqlite3.connect("file:" + os.environ["HUB"] + "?mode=ro", uri=True); assert db.execute("SELECT json_extract(body, ?) FROM entities WHERE kind = ? AND id = ?", ("$.request.snapshot.head", "review", "r1")).fetchone() == (sys.argv[1],)' "$(git -C "$REPO" rev-parse conflict-work)"

@@ -571,7 +571,11 @@ review, as it does every ticket.
   it (`ReviewGitAction::Pinned`, which applies `Op::ReviewPinned`: the snapshot, the request's
   version, the threads started before the request followed to it, the files the update
   changed), or tells the agent why it couldn't (`PinFailed`, which applies `Op::ReviewPinFailed`
-  and sends a message to its thread). A new review that names no target is refused with the
+  and sends a message to its thread). An update that names no branch first looks at the
+  review's own (`review_git::moved`: the pinned branch's ref against the snapshot, never a
+  folder's checkout): with new commits there, that branch is what's pinned (`PinAsk::moved`), and
+  the same changes on a newer base are a plain rebase, which keeps the review's answers. Otherwise
+  the review follows the branch checked out in the folder. A new review that names no target is refused with the
   repository's local branches, as the folder's last read lists them (`GitState::branches`).
   Each request that asks for a pin is numbered (`ReviewRequest::pin`, a `PinState`, and
   `PinAsk::ask`): a result applies only to the request it was asked for, so a stale one (the

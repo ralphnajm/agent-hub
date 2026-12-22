@@ -273,21 +273,18 @@ impl WorkspaceView {
             }
         }
         let named = head.map(|head| head.branch);
-        // A plain rebase (the same changes on a newer base) moves the review silently.
-        if let (Some(review), Some(target)) = (current, target)
-            && review.remote.is_none()
-            && review.request.merged.is_none()
-            && !review.request.unpinned()
-            && let Some(snapshot) = &review.request.snapshot
-            && let Some(branch) = named.clone().or_else(|| state.as_ref().and_then(|state| state.info.branch.clone()))
-        {
-            new.rebase_only =
-                ar_repo::pinned::rebased_only(&folder, &branch, target, (&snapshot.base, &snapshot.head)).is_some();
-        }
+        // The review's own branch tells what changed, whatever the folder has checked out. A plain
+        // rebase (the same changes on a newer base) moves the review silently.
+        let moved = current
+            .zip(target)
+            .and_then(|(review, target)| review_git::moved(review, &folder, named.as_deref(), target));
+        new.rebase_only = moved.as_ref().is_some_and(|moved| moved.rebase_only);
+        let moved = moved.map(|moved| moved.branch).filter(|_| named.is_none());
         new.pin = Some(PinAsk {
             folder: folder.clone(),
             target: target.map(str::to_owned),
             branch: named.clone(),
+            moved: moved.clone(),
             threads: 0,
             ask: 0,
         });
@@ -312,7 +309,7 @@ impl WorkspaceView {
         }
         let on = review.ticket().map_or_default(|ticket| format!(" on {ticket}"));
         let wait = "End your turn now: the answer comes as your next message.";
-        let named = named.or_else(|| state.and_then(|state| state.info.branch));
+        let named = named.or(moved).or_else(|| state.and_then(|state| state.info.branch));
         let branch = named.map_or_default(|branch| format!(" of {branch}"));
         let pinning = format!(
             "Agent Hub is pinning the diff{branch} at its last commit now; if it can't, you'll hear why in a message."

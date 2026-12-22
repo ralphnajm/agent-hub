@@ -90,6 +90,7 @@ impl Fixture {
             folder: self.worktree.clone(),
             target: target.map(str::to_owned),
             branch: None,
+            moved: None,
             threads: 0,
             ask: 0,
         });
@@ -287,6 +288,74 @@ fn a_clean_rebase_keeps_an_approval_and_pins_the_new_head_quietly() {
     // The pin fills no other request's event.
     let Some(ReviewChange::Requested { version: first }) = events.first().copied().cloned() else { panic!() };
     assert_eq!(first.unwrap().head, old.head);
+}
+
+/// The agent, whose thread works in the main repository's folder, asks for its review again there.
+fn ask_again_from_main(f: &Fixture, id: ReviewId) -> Option<Moved> {
+    let moved = moved(&f.review(id), &f.main, None, "main");
+    let pin = PinAsk {
+        folder: f.main.clone(),
+        target: Some("main".into()),
+        branch: None,
+        moved: moved.as_ref().map(|moved| moved.branch.clone()),
+        threads: 0,
+        ask: 0,
+    };
+    let rebase_only = moved.as_ref().is_some_and(|moved| moved.rebase_only);
+    let new = NewReview { title: "Fix it".into(), pin: Some(pin), rebase_only, ..NewReview::default() };
+    let op = Op::RequestReview { review: new, texts: Texts::new() };
+    apply(&f.hub, &Role::Agent { thread: f.worker.clone() }, op);
+    f.connector_pins();
+    moved
+}
+
+/// An approved review of `work`, whose repository's folder then has `other` checked out, with
+/// a commit of its own, and whose `main` moved on.
+fn approved_with_another_branch_checked_out() -> (Fixture, ReviewId) {
+    let f = Fixture::new();
+    let id = f.ask(Some("main"));
+    f.connector_pins();
+    let answer = crate::model::ReviewAnswer {
+        verdict: Verdict::Approved,
+        comment: None,
+        line_comments: Vec::new(),
+        replies: Vec::new(),
+    };
+    apply(&f.hub, &Role::Operator, Op::Answer { id, answer });
+    commit(&f.main, "b.txt", "b\n", "Elsewhere");
+    git(&f.main, &["checkout", "-q", "-b", "other"]);
+    commit(&f.main, "c.txt", "c\n", "Something else");
+    (f, id)
+}
+
+#[test]
+fn a_clean_rebase_keeps_an_approval_with_another_branch_checked_out_in_the_folder() {
+    let (f, id) = approved_with_another_branch_checked_out();
+    git(&f.worktree, &["rebase", "-q", "main"]);
+    let head = git(&f.worktree, &["rev-parse", "HEAD"]);
+    assert_eq!(ask_again_from_main(&f, id), Some(Moved { branch: "work".into(), rebase_only: true }));
+
+    let review = f.review(id);
+    assert_eq!(review.state(), crate::model::ReviewState::Approved);
+    let snapshot = review.request.snapshot.as_ref().unwrap();
+    assert_eq!((snapshot.branch.as_deref(), &snapshot.head), (Some("work"), &head));
+    // The request named no branch, so the review isn't tied to one from now on.
+    assert_eq!(review.request.pin.as_ref().unwrap().branch, None);
+    // With nothing new on its branch, the review follows the folder, as before.
+    assert_eq!(moved(&review, &f.main, None, "main"), None);
+}
+
+#[test]
+fn a_rebase_that_changed_something_voids_an_approval_with_another_branch_checked_out() {
+    let (f, id) = approved_with_another_branch_checked_out();
+    git(&f.worktree, &["rebase", "-q", "main"]);
+    let head = commit(&f.worktree, "a.txt", "l1\nl2\nthree\nl4\nl5\n", "Change line 3 again");
+    assert_eq!(ask_again_from_main(&f, id), Some(Moved { branch: "work".into(), rebase_only: false }));
+
+    let review = f.review(id);
+    assert!(review.is_open() && review.request.answer.is_none(), "{:?}", review.state());
+    let snapshot = review.request.snapshot.as_ref().unwrap();
+    assert_eq!((snapshot.branch.as_deref(), &snapshot.head), (Some("work"), &head));
 }
 
 #[test]
@@ -686,6 +755,7 @@ impl Fixture {
             folder: self.main.clone(),
             target: Some("main".into()),
             branch: Some(branch.into()),
+            moved: None,
             threads: 0,
             ask: 0,
         };

@@ -240,9 +240,14 @@ pub struct PinAsk {
     pub target: Option<String>,
     /// The head branch the request named: then `folder` is the repository and
     /// the head is that branch's ref, whatever is checked out. None follows
-    /// the branch checked out in `folder`.
+    /// the branch checked out in `folder`, unless `moved` says otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// The review's own branch, when the request names none and that branch has
+    /// new commits ([`moved`]): its ref is the head for this request, whatever
+    /// `folder` has checked out. Unlike `branch`, later requests don't keep it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<String>,
     /// The review's last thread when it was asked: those after it were
     /// started on the work as it's pinned.
     #[serde(default)]
@@ -743,6 +748,34 @@ pub fn current(kept: &ReviewGit, tips: Option<&(String, String)>) -> bool {
     kept.error.is_none() && tips.is_some_and(|(head, base)| read == Some((head, base)))
 }
 
+/// Where a review's branch went since it was last pinned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Moved {
+    pub branch: String,
+    /// It holds the same changes on a newer base: a plain rebase.
+    pub rebase_only: bool,
+}
+
+/// Whether `review`'s branch (the one a request `named`, else the one pinned)
+/// has other commits in the repository of `folder` than those pinned, read
+/// from its ref and never from what a folder has checked out. None when it
+/// hasn't moved, is gone, or is the `target` itself.
+pub fn moved(review: &CodeReview, folder: &Path, named: Option<&str>, target: &str) -> Option<Moved> {
+    let request = &review.request;
+    if review.remote.is_some() || request.merged.is_some() {
+        return None;
+    }
+    let snapshot = request.snapshot.as_ref()?;
+    let branch = named.or_else(|| request.merges().map(|(branch, _)| branch))?;
+    if pinned::tips(folder, branch, target).ok()?.head == snapshot.head {
+        return None;
+    }
+    // Until its last request is pinned, there's nothing its answers were about to compare with.
+    let rebase_only =
+        !request.unpinned() && pinned::rebased_only(folder, branch, target, (&snapshot.base, &snapshot.head)).is_some();
+    Some(Moved { branch: branch.to_owned(), rebase_only })
+}
+
 /// Reads `review`'s work as git has it now, caching its diff in `cache`;
 /// `kept` is what was read before, which stays (with the error) when git
 /// can't be read.
@@ -879,8 +912,8 @@ pub struct Pinned {
     pub texts: Texts,
 }
 
-/// Pins review `review`'s work as `pin` asks: the head of the branch
-/// checked out in its folder against where it left the branch it merges
+/// Pins review `review`'s work as `pin` asks: the head of the branch it
+/// names (or else the one checked out in its folder) against where it left the branch it merges
 /// into, kept alive at `refs/agent-hub/reviews/<id>/head`, with its threads'
 /// files as they are there. With no target (a review from before they were
 /// asked for), the repository's default branch. Why it can't, otherwise.
@@ -894,7 +927,7 @@ pub fn pin(review: &CodeReview, pin: &PinAsk, cache: &Path, now: i64) -> Result<
             .and_then(|repo| repo.main_branch())
             .ok_or("There's no default branch to merge into: call request_review with a target")?,
     };
-    let pinned = match &pin.branch {
+    let pinned = match pin.branch.as_ref().or(pin.moved.as_ref()) {
         Some(branch) => pinned::pin_branch(&root, branch, &target),
         None => pinned::pin(&info, &target),
     }

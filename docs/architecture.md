@@ -954,7 +954,8 @@ and the thread.
 A thread has its agent on one end and its participants on the other
 (`ar_store::threads::Participants`, kept on the thread's record). A chat the operator starts
 and a bot's home thread include the operator. The operator can also join a chat by writing
-in it or answering a prompt. A ticket's executing thread has the ticket's assignee as its
+in it or answering a prompt. Retry sends the last message again with the origin and cards it had, so
+it joins the operator only when that message was theirs. A ticket's executing thread has the ticket's assignee as its
 participant ([`ar_tasks::participants`](../crates/ar-tasks/src/participants.rs)). Reassignment
 updates the stored participant in the task transaction. The live runner takes that party and
 forwards any outstanding requests to the new assignee. The operator can still answer directly
@@ -1022,15 +1023,19 @@ fields map onto ours one to one:
 ### Requests a thread waits on
 
 What a thread's agent waits on (a question or permission request: a tool call
-whose status is `Asking`) goes to its participants ([`ui::requests`](../src/ui/requests.rs),
-`participants::asked_of`). A thread working for a bot without the operator asks the bot: the
+whose status is `Asking`) goes to the bot the thread works for, else to the operator
+([`ui::requests`](../src/ui/requests.rs), `participants::asked_of`). A thread works for a bot
+when the bot started it, as the executing or planning thread of a ticket assigned to it
+(`Participants::works_for`). The operator talks to the bot, not to its workers, so writing or
+answering in such a thread makes them a participant without changing whom it asks. A bot's
+own thread is the operator's, and asks them. For a bot's worker, the
 app delivers the request into the bot's thread as a message (`Origin::Worker`, waking it,
 `ar_tools::threads::forwarded`: the thread, its task, the questions with their options, the
 tool and its input, and the request id) and notes it on the worker's runner
 (`ThreadRunner::route`). Such a request shows "Waiting on <bot>" in the worker, doesn't count
 toward the bot's "Needs you" (`ThreadRunner::asks_operator`) and sends no desktop notification;
 threads watching the worker hear of it as usual, but for the bot. When the bot can't take it
-(deleted, or its agent isn't enabled), and in any thread with the operator, the request asks
+(deleted, or its agent isn't enabled), and in a thread that works for no bot, the request asks
 the operator and notifies them.
 
 The bot decides with `thread_answer` or `thread_permit`, or asks the operator in

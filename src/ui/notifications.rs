@@ -551,15 +551,15 @@ mod tests {
     }
 
     #[test]
-    fn only_a_participating_operator_is_asked_in_a_thread() {
+    fn an_operator_who_joins_a_bots_worker_leaves_whom_it_works_for() {
         let chat = Participants::started_by(Participant::Operator);
         let mut for_bot = Participants::started_by(Participant::Bot("hubie".into()));
         assert!(chat.has_operator());
-        // A bot's worker asks its bot, until the operator writes in it or answers it.
+        assert_eq!(chat.works_for(), None);
         assert!(!for_bot.has_operator());
-        assert_eq!(for_bot.bot(), Some("hubie"));
         for_bot.join(Participant::Operator);
         assert!(for_bot.has_operator());
+        assert_eq!(for_bot.works_for(), Some("hubie"));
         assert_eq!(prompt_reason(None), "The agent is waiting for permission");
     }
 

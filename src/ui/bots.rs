@@ -308,12 +308,11 @@ impl WorkspaceView {
     }
 
     /// What a bot's task thread needs the operator for, as its row's tooltip
-    /// says it: a request that reaches them in a thread they take part in.
+    /// says it: a request that didn't go to the bot, which can't take it.
     pub(super) fn worker_asks(&self, thread: &ThreadRef, name: &str, cx: &App) -> Option<String> {
         let runner = self.runners.get(&thread.id)?.read(cx);
-        let request = runner.operator_request().map(|(_, request)| request);
-        let participants = self.thread_participants(&thread.repo, &thread.id, cx);
-        super::requests::worker_asks(request, participants).map(|request| super::requests::asks_line(name, request))
+        let (_, request) = runner.operator_request()?;
+        Some(super::requests::asks_line(name, request))
     }
 
     pub(super) fn bots_needing_operator(&self, cx: &App) -> usize {

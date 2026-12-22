@@ -184,7 +184,17 @@ impl Participants {
         self.0.contains(&Participant::Operator)
     }
 
-    /// The bot among them, if one is: the one its agent's questions go to.
+    /// The bot the thread's agent works for: the one that started it, as a
+    /// ticket thread's assignee does. A bot's own thread is the operator's,
+    /// and an operator who joins a thread doesn't change whom it works for.
+    pub fn works_for(&self) -> Option<&str> {
+        match self.starter()? {
+            Participant::Bot(id) => Some(id),
+            Participant::Operator => None,
+        }
+    }
+
+    /// The bot among them, if one is.
     pub fn bot(&self) -> Option<&str> {
         self.0.iter().find_map(|who| match who {
             Participant::Bot(id) => Some(id.as_str()),

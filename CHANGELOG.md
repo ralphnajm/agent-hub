@@ -37,6 +37,7 @@ notes of its GitHub release.
 ### Fixed
 
 - A wide image in a line comment or reply shrinks to its card in the side-by-side diff instead of running over its edge.
+- A bot's worker keeps asking its bot for answers and permissions after you've written in its thread, instead of asking you from then on. Retry on a turn that a ticket, another thread or the app started sends that message again as theirs, not as one you wrote.
 - When Codex runs out of included 5-hour or weekly usage on a workspace plan, Agent Hub names the limit and its reset time. Paused chats pick up when the window resets.
 - Escape closes a ticket's page and goes back to where you opened it from.
 - A board column stays scrolled where you left it after you open a ticket or restart.

@@ -496,8 +496,7 @@ impl ThreadRunner {
         let kind = meta.as_ref().map(|meta| meta.agent);
         let active = kind.and_then(|kind| agents.iter().position(|agent| agent.kind == kind)).unwrap_or_default();
         // What a bot's worker asks goes to the bot, as the agent asks again; the operator's questions wait to be answered.
-        let for_bot =
-            meta.as_ref().is_some_and(|meta| !meta.participants.has_operator() && meta.participants.bot().is_some());
+        let for_bot = meta.as_ref().is_some_and(|meta| meta.participants.works_for().is_some());
         let restart_message = meta
             .as_ref()
             .filter(|meta| meta.resume_on_start && meta.state == ThreadState::Interrupted && meta.paused.is_none())
@@ -1810,13 +1809,15 @@ impl ThreadRunner {
         self.pause_for_limit(Some(now() + 2 * 3600 + 10 * 60), self.transcript.busy, cx);
     }
 
-    /// The user's last message, with its files when it was sent in this run
-    /// of the app, else with its images.
+    /// The last message ([`Transcript::last_message_index`]) as it was sent:
+    /// with its files when the user sent it in this run of the app, else with
+    /// its images.
     pub fn last_message(&self) -> Option<Queued> {
-        let Item::User { text, images, .. } = &self.transcript.items[self.transcript.last_message_index()?] else {
+        let at = self.transcript.last_message_index()?;
+        let Item::User { text, images, origin, cards, .. } = &self.transcript.items[at] else {
             return None;
         };
-        if let Some(sent) = self.last_sent.as_ref().filter(|sent| &sent.text == text) {
+        if let Some(sent) = self.last_sent.as_ref().filter(|sent| &sent.text == text && sent.origin == *origin) {
             return Some(sent.clone());
         }
         Some(Queued {
@@ -1824,8 +1825,8 @@ impl ThreadRunner {
             text: text.clone(),
             attachments: Vec::new(),
             images: images.clone(),
-            origin: Origin::User,
-            cards: Vec::new(),
+            origin: *origin,
+            cards: cards.clone(),
             pauses: Vec::new(),
         })
     }
@@ -1942,12 +1943,20 @@ impl ThreadRunner {
         cx.emit(SaveThread);
     }
 
-    /// Sends the user's last message again, after its turn failed or was
-    /// stopped; what waits goes after it.
+    /// Sends the last message again, after its turn failed or was stopped;
+    /// what waits goes after it. It goes as what it was: the operator joins
+    /// the thread only for a message of their own, not for one from a ticket,
+    /// another thread or the app.
     pub fn retry(&mut self, cx: &mut Context<Self>) {
-        if let Some(last) = self.last_message() {
+        let Some(last) = self.last_message() else { return };
+        if last.origin == Origin::User {
             self.send_user(last.text, last.attachments, last.images, cx);
+            return;
         }
+        self.finished_at = None;
+        self.end_pause(cx);
+        let steps = self.delivery.deliver_first(Queued { id: message_id(), ..last });
+        self.run(steps, cx);
     }
 
     /// Sends a message from the app (a task, a comment, a review answer) as
@@ -4539,6 +4548,52 @@ mod handoff_tests {
         });
         assert!(page.contains("— Your session ended here at "), "{page}");
         assert!(page.contains("#3 [handoff to the fresh session, "), "{page}");
+    }
+
+    #[test]
+    fn retry_sends_a_tickets_message_again_as_the_tickets() {
+        let mut bench = Bench::new();
+        let worker = Participant::Bot("hubie".into());
+        bench.update(|runner, cx| {
+            runner.bot = None;
+            runner.set_task_party(Some(worker.clone()), cx);
+        });
+        let card = MessageCard { title: "AH-1".into(), text: "Do the work".into(), source: None };
+        bench.update(|runner, cx| runner.deliver_cards("the ticket".into(), Origin::Task, vec![card.clone()], cx));
+        bench.wait("the reply", |runner| answered(runner, "OK: the ticket"));
+        // In this run of the app, then as after a restart, when nothing sent is at hand.
+        for replies in [2, 3] {
+            bench.update(ThreadRunner::retry);
+            bench.wait("the reply to the retry", |runner| {
+                let answers = runner.transcript.items.iter().filter(|item| matches!(item, Item::Agent { .. }));
+                !runner.transcript.busy && answers.count() == replies
+            });
+            bench.update(|runner, _| runner.last_sent = None);
+        }
+        bench.read(|runner| {
+            assert_eq!(*runner.participants(), Participants::started_by(worker.clone()));
+            let sent: Vec<_> = runner
+                .transcript
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::User { text, origin, cards, .. } => Some((text.as_str(), *origin, cards.clone())),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sent, vec![("the ticket", Origin::Task, vec![card.clone()]); 3]);
+        });
+    }
+
+    #[test]
+    fn retry_sends_the_operators_own_message_again_as_theirs() {
+        let mut bench = Bench::new();
+        bench.send("hello");
+        bench.wait("the reply", |runner| answered(runner, "OK: hello"));
+        bench.update(ThreadRunner::retry);
+        bench.wait("the reply to the retry", |runner| !runner.transcript.busy && runner.transcript.items.len() == 4);
+        assert_eq!(bench.lines(), ["User: hello", "Agent: OK: hello", "User: hello", "Agent: OK: hello"]);
+        assert!(bench.read(|runner| runner.participants().has_operator()));
     }
 
     /// Has the thread's agent refused its turn for its usage limit, which

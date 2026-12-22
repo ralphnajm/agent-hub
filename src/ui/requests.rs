@@ -1,7 +1,7 @@
 //! What a thread's agent waits on (its questions, a tool it asks to
-//! run), asked of whom: a thread working for a bot, without the operator,
-//! asks the bot, as a message in the bot's thread that wakes it; any other
-//! asks the operator, and so does a bot's worker whose bot can't take it
+//! run), asked of whom: a thread working for a bot asks the bot, also after
+//! the operator wrote in it, as a message in the bot's thread that wakes it;
+//! any other asks the operator, and so does a bot's worker whose bot can't take it
 //! (deleted, or its agent unavailable). The bot decides with the deciding
 //! thread tools (`thread_answer`, `thread_permit`), carried
 //! out here, or asks the operator in its own thread first. The operator may
@@ -21,8 +21,7 @@ use ar_tools::threads as thread_tools;
 
 impl WorkspaceView {
     /// Sends `request`, new in `runner`'s thread `thread`, to whom it asks:
-    /// its bot, when it works for one without the operator and that bot can
-    /// take it. The bot's thread it went to; `None` when it asks the operator.
+    /// its bot, when it works for one and that bot can take it. The bot's thread it went to; `None` when it asks the operator.
     pub(super) fn route_request(
         &mut self,
         runner: &Entity<ThreadRunner>,
@@ -32,7 +31,7 @@ impl WorkspaceView {
     ) -> Option<String> {
         let participants = runner.read(cx).participants().clone();
         let AskedOf::Bot(id) = participants::asked_of(&participants, |id| self.bot_can_take(id)) else {
-            if let Some(bot) = participants.bot().filter(|_| !participants.has_operator()) {
+            if let Some(bot) = participants.works_for() {
                 tracing::warn!(thread = %thread.id, request = %request.id, bot, "No bot can take what its thread asks: it asks the operator");
             }
             return None;
@@ -130,15 +129,6 @@ impl WorkspaceView {
     }
 }
 
-/// What a worker's row shows it waits on the operator for: a request that
-/// reaches them, in a thread they take part in. Otherwise it's its bot's.
-pub(super) fn worker_asks<'a>(
-    request: Option<&'a PermissionRequest>,
-    participants: Option<&ar_store::threads::Participants>,
-) -> Option<&'a PermissionRequest> {
-    request.filter(|_| participants.is_some_and(ar_store::threads::Participants::has_operator))
-}
-
 /// What `name` asks the operator in `request`, as its row's tooltip says it.
 pub(super) fn asks_line(name: &str, request: &PermissionRequest) -> String {
     match &request.prompt {
@@ -159,7 +149,6 @@ pub(super) fn asks_line(name: &str, request: &PermissionRequest) -> String {
 #[cfg(test)]
 mod tests {
     use ar_agents::{Choice, Prompt, Question, ToolKind};
-    use ar_store::threads::{Participant, Participants};
 
     use super::*;
 
@@ -179,17 +168,6 @@ mod tests {
     fn question(text: &str) -> Question {
         let options = vec![Choice { label: "Yes".into(), description: String::new() }];
         Question { question: text.into(), header: String::new(), options, multiple: false }
-    }
-
-    #[test]
-    fn a_bots_worker_asking_permission_doesnt_need_the_operator() {
-        let permission = request(None, "cargo test");
-        let mut worker = Participants::started_by(Participant::Bot("hubie".into()));
-        assert_eq!(worker_asks(Some(&permission), Some(&worker)), None, "it's its bot's to decide");
-        // Once the operator takes part in it, it asks them on its own row.
-        worker.join(Participant::Operator);
-        assert_eq!(worker_asks(Some(&permission), Some(&worker)), Some(&permission));
-        assert_eq!(worker_asks(None, Some(&worker)), None);
     }
 
     #[test]

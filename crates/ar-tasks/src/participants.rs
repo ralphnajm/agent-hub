@@ -3,8 +3,9 @@
 //! A chat the operator starts and a bot's home thread include the operator.
 //! A task's executing thread works for the task's assignee. In other threads,
 //! the operator joins by writing or answering. Writing also joins a task thread.
-//! What a thread's agent asks (questions, a plan, a tool to run) goes to its
-//! participants: the operator if they're one, else its bot ([`asked_of`]).
+//! What a thread's agent asks (questions, a plan, a tool to run) goes to the
+//! bot it works for, whoever else takes part, else to the operator
+//! ([`asked_of`]).
 //! Who may decide it from another thread: that bot, or the agent that
 //! started the thread's task ([`may_decide`]).
 
@@ -113,20 +114,17 @@ pub(crate) fn resolve_bots(op: &mut Op, bots: &[Bot]) -> Result<(), TaskRefused>
 /// Whom a thread's agent asks what it needs decided.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AskedOf {
-    /// Its bot, by id: a thread working for a bot, without the operator.
+    /// Its bot, by id: a thread working for a bot.
     Bot(String),
-    /// The operator: they're a participant, or no bot can take it.
+    /// The operator: it works for no bot, or its bot can't take it.
     Operator,
 }
 
-/// Whom a thread with `participants` asks: the operator when they're one;
-/// else its bot, if that bot can take it now (`can_take`: it's there and
-/// its agent is available); else, falling back, the operator.
+/// Whom a thread with `participants` asks: the bot it works for
+/// ([`Participants::works_for`]), if that bot can take it now (`can_take`:
+/// it's there and its agent is available); else the operator.
 pub fn asked_of(participants: &Participants, can_take: impl Fn(&str) -> bool) -> AskedOf {
-    if participants.has_operator() {
-        return AskedOf::Operator;
-    }
-    match participants.bot() {
+    match participants.works_for() {
         Some(bot) if can_take(bot) => AskedOf::Bot(bot.to_owned()),
         _ => AskedOf::Operator,
     }
@@ -437,16 +435,25 @@ mod tests {
     }
 
     #[test]
-    fn a_bots_worker_asks_its_bot_unless_the_operator_is_in_it_or_the_bot_cant_take_it() {
+    fn a_bots_worker_asks_its_bot_also_after_the_operator_wrote_in_it() {
         let mut worker = Participants::started_by(Participant::Bot("hubie".into()));
         assert_eq!(asked_of(&worker, |_| true), AskedOf::Bot("hubie".into()));
+        worker.join(Participant::Operator);
+        assert_eq!(asked_of(&worker, |_| true), AskedOf::Bot("hubie".into()));
+    }
+
+    #[test]
+    fn the_operator_is_asked_when_the_bot_cant_take_it_and_in_threads_that_work_for_no_bot() {
+        let mut worker = Participants::started_by(Participant::Bot("hubie".into()));
+        worker.join(Participant::Operator);
         // The bot is gone, or its agent isn't available: the operator, after all.
         assert_eq!(asked_of(&worker, |_| false), AskedOf::Operator);
         assert_eq!(asked_of(&Participants::default(), |_| true), AskedOf::Operator);
         assert_eq!(asked_of(&Participants::started_by(Participant::Operator), |_| true), AskedOf::Operator);
-        // Once the operator steps in, the thread asks them.
-        worker.join(Participant::Operator);
-        assert_eq!(asked_of(&worker, |_| true), AskedOf::Operator);
+        // A bot's home thread is the operator's, though the bot takes part in it.
+        let mut home = Participants::started_by(Participant::Operator);
+        home.join(Participant::Bot("hubie".into()));
+        assert_eq!(asked_of(&home, |_| true), AskedOf::Operator);
     }
 
     #[test]

@@ -81,6 +81,7 @@ import ctypes as c
 import glob
 import json
 import os
+import re
 import shlex
 import sqlite3
 import subprocess
@@ -603,7 +604,7 @@ def run(steps, window, out, name):
         verbatim = line.lstrip().startswith(("type ", "clipboard ", "sql ", "file ", "log ", "sh ", "entity ",
                                              "noentity ", "item ", "noitem ", "text ", "notext ", "textcount ",
                                              "textmatch ", "enabled ", "disabled "))
-        line = line.rstrip("\n") if verbatim else line.split("#", 1)[0].rstrip()
+        line = line.rstrip("\n") if verbatim else re.split(r"(?:^|\s)#", line, maxsplit=1)[0].rstrip()
         if not line.strip():
             continue
         verb, _, rest = line.strip().partition(" ")
@@ -618,7 +619,6 @@ def run(steps, window, out, name):
                     raise AssertionError(error)
             elif verb in ("text", "notext", "textcount", "textmatch", "enabled", "disabled"):
                 from gi.repository import GLib
-                import re
 
                 count, label = rest.split(maxsplit=1) if verb == "textcount" else (None, rest)
                 pattern = re.compile(label) if verb == "textmatch" else None

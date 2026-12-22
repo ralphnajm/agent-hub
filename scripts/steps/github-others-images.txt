@@ -19,9 +19,8 @@ within 30 entity review remote.key=demo#17 on.type=unlinked
 # Stored with the pull request as wanted, one record for each.
 within 30 sql SELECT count(*) FROM entities WHERE kind = 'hosted_file' AND json_extract(body, '$.fetch') IS NOT NULL => 3
 click Reviews
-text demo#17 Import the demo patch
-key j
-key Return
+# Clicked, not reached by keys: the list's other pull request may still move above it.
+click demo#17 Import the demo patch
 text Add a comment…
 text Open Their sketch
 settled

@@ -248,7 +248,9 @@ impl WorkspaceView {
     ) -> Result<String, String> {
         let target = self.reachable_thread(caller, id)?;
         if self.workspace.thread(&target.repo, &target.id).is_some_and(|meta| meta.state == ThreadState::Done) {
-            return Err(format!("Thread {id} is done; ask the user to reopen it, or message another"));
+            return Err(format!(
+                "Thread {id} is done and takes no messages: comment on its ticket if it has one, or message another thread"
+            ));
         }
         self.link_guard.admit(&caller.id, &target.id, now())?;
         let from = self.thread_name(caller);

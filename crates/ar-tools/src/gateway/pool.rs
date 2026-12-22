@@ -295,7 +295,8 @@ impl Pool {
             // Found to hold nothing: it's the one every caller takes.
             if own.is_some() && link.as_ref().is_some_and(|open| open.client.beside().is_some()) {
                 server.stateless.store(true, Ordering::Relaxed);
-                let made = link.take();
+                // No thread's folder is the shared one's, or it would be made again there.
+                let made = link.take().map(|open| Open { folder: None, ..open });
                 if let Ok(mut shared) = server.slot(None).link.try_lock()
                     && shared.is_none()
                 {

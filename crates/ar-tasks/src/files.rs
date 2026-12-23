@@ -6,8 +6,9 @@
 //!
 //! A task's description and comments embed its files with Markdown links
 //! from the task's folder, usually each on a line of its own:
-//! `![shot.png](<files/<file>/shot.png>)` for an image, `[notes.pdf](<…>)`
-//! for anything else ([`embed`]). What's added while a text is written waits
+//! `![shot.png](<files/<file>/shot.png>)` for an image or a video, `[notes.pdf](<…>)`
+//! for anything else ([`embed`]). An image or video shows in place when it's written
+//! `![…]`, or as a link alone on its line ([`media_lines`]). What's added while a text is written waits
 //! in a draft's folder (`tasks/drafts/<draft>/files/…`) until the text is
 //! saved, then moves to the task's ([`FileStore::adopt`]): the links read the
 //! same in both. Agents read files by path, so the text they get links them
@@ -218,7 +219,7 @@ impl Staged {
 
     /// How a text embeds it.
     pub fn embed(&self) -> String {
-        embed(&self.name, &link(&self.id, &self.name), shows_as_image(media_type(&self.name)))
+        embed(&self.name, &link(&self.id, &self.name), media(&self.name).is_some())
     }
 }
 
@@ -290,8 +291,8 @@ pub fn resolve(dir: &Path, link: &str) -> PathBuf {
     link.split('/').fold(dir.to_path_buf(), |path, part| path.join(part))
 }
 
-/// How a text embeds the file `name` at `target`: as an image, shown where
-/// it is, or as a link.
+/// How a text embeds the file `name` at `target`: as an image or a video, shown
+/// where it is, or as a link.
 pub fn embed(name: &str, target: &str, image: bool) -> String {
     format!("{}[{name}](<{target}>)", if image { "!" } else { "" })
 }
@@ -326,23 +327,76 @@ pub fn shown_embeds(text: &str) -> Vec<Embed> {
     embeds(text).into_iter().filter(|embed| !in_code(&code, embed.range.start)).collect()
 }
 
-/// [`shown_embeds`], and the images `text` shows outside code by the absolute
-/// path of an existing image file on this machine, as texts written before
-/// their files were kept link them.
-pub fn shown_images(text: &str) -> Vec<Embed> {
-    let code = code_ranges(text);
-    links(text)
+/// [`shown_embeds`], and the images and videos `text` shows outside code by the
+/// absolute path of an existing file on this machine, as texts written before
+/// their files were kept, and outcomes, link them.
+pub fn shown_media(text: &str) -> Vec<Embed> {
+    let shown = shown_links(text);
+    let lines = media_lines(text);
+    shown
         .into_iter()
-        .filter(|embed| !in_code(&code, embed.range.start))
         .filter(|embed| {
             split_link(&embed.link).is_some()
-                || (embed.image
+                || ((embed.image || lines.contains(&embed.range))
                     && is_local(&embed.link)
-                    && shows_as_image(media_type(&embed.link))
+                    && media(&embed.link).is_some()
                     && Path::new(&embed.link).is_absolute()
                     && Path::new(&embed.link).is_file())
         })
         .collect()
+}
+
+/// What a file that shows in place is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Media {
+    Image,
+    Video,
+}
+
+/// Whether the file named `name` (or at that path) is an image or a video.
+pub fn media(name: &str) -> Option<Media> {
+    let media_type = media_type(name);
+    if shows_as_image(media_type) {
+        Some(Media::Image)
+    } else {
+        media_type.starts_with("video/").then_some(Media::Video)
+    }
+}
+
+/// What `link` leads to, by the file it names; an address on the web may only say in its text.
+pub(crate) fn linked_media(link: &Embed) -> Option<Media> {
+    media(&link.link).or_else(|| link.link.contains("://").then(|| media(&link.name)).flatten())
+}
+
+/// Where `text` has, outside code, the links and embeds of images and videos that are on a line
+/// holding nothing but such: those show where they are however they're written.
+pub fn media_lines(text: &str) -> Vec<Range<usize>> {
+    let links = shown_links(text);
+    let media: Vec<&Embed> = links.iter().filter(|link| linked_media(link).is_some()).collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let end = at + line.len();
+        let on: Vec<&&Embed> = media.iter().filter(|link| link.range.start >= at && link.range.end <= end).collect();
+        let mut rest = at;
+        let mut blank = !on.is_empty();
+        for link in &on {
+            blank &= text[rest..link.range.start].trim().is_empty();
+            rest = link.range.end;
+        }
+        if blank && text[rest..end].trim().is_empty() {
+            found.extend(on.iter().map(|link| link.range.clone()));
+        }
+        at = end;
+    }
+    found
+}
+
+/// Whether what's at `range` of `text` is all its line has.
+pub fn alone_on_line(text: &str, range: &Range<usize>) -> bool {
+    let start = text[..range.start].rfind('\n').map_or(0, |at| at + 1);
+    let end = text[range.end..].find('\n').map_or(text.len(), |at| range.end + at);
+    text[start..range.start].trim().is_empty() && text[range.end..end].trim().is_empty()
 }
 
 /// The Markdown images and links in `text`, in order, whatever they point
@@ -534,6 +588,7 @@ impl FileStore {
             .into_iter()
             .filter(|link| !in_code(&code, link.range.start) && is_local(&link.link))
             .collect();
+        let lines = media_lines(&upload.text);
         // Each file once, however often it's linked.
         let mut copied: Vec<(PathBuf, String)> = Vec::new();
         let mut replaced = Vec::new();
@@ -558,7 +613,7 @@ impl FileStore {
             };
             let name = target.rsplit('/').next().unwrap_or_default();
             let shown = if link.name.trim().is_empty() { name } else { link.name.as_str() };
-            let image = link.image && shows_as_image(media_type(name));
+            let image = media(name).is_some() && (link.image || lines.contains(&link.range));
             replaced.push((link.range, embed(shown, &target, image)));
         }
         for (range, embed) in replaced.into_iter().rev() {
@@ -630,18 +685,24 @@ pub fn without(text: &str, file: &str) -> String {
 
 /// `text` without the images and links `gone` says, and the lines they leave empty.
 pub(crate) fn without_where(text: &str, gone: impl Fn(&Embed) -> bool) -> String {
+    let ranges = shown_links(text).into_iter().filter(|embed| gone(embed)).map(|embed| embed.range);
+    without_ranges(text, ranges.collect())
+}
+
+/// `text` without what's at `ranges` (in order, none overlapping), and the lines that leaves empty.
+pub(crate) fn without_ranges(text: &str, ranges: Vec<Range<usize>>) -> String {
     let mut text = text.to_owned();
-    for embed in shown_links(&text).into_iter().rev().filter(|embed| gone(embed)) {
-        let start = text[..embed.range.start].rfind('\n').map_or(0, |at| at + 1);
-        let end = text[embed.range.end..].find('\n').map_or(text.len(), |at| embed.range.end + at);
-        let blank = text[start..embed.range.start].trim().is_empty() && text[embed.range.end..end].trim().is_empty();
+    for range in ranges.into_iter().rev() {
+        let start = text[..range.start].rfind('\n').map_or(0, |at| at + 1);
+        let end = text[range.end..].find('\n').map_or(text.len(), |at| range.end + at);
+        let blank = text[start..range.start].trim().is_empty() && text[range.end..end].trim().is_empty();
         if blank {
             // The line, with its line break.
             let end = if end < text.len() { end + 1 } else { end };
             let start = if end == text.len() && start > 0 { start - 1 } else { start };
             text.replace_range(start..end, "");
         } else {
-            text.replace_range(embed.range, "");
+            text.replace_range(range, "");
         }
     }
     text
@@ -679,7 +740,7 @@ pub fn media_type(name: &str) -> &'static str {
         "txt" | "log" => "text/plain",
         "csv" => "text/csv",
         "html" | "htm" => "text/html",
-        "mp4" => "video/mp4",
+        "mp4" | "m4v" => "video/mp4",
         "webm" => "video/webm",
         "mov" => "video/quicktime",
         _ => "application/octet-stream",
@@ -753,7 +814,7 @@ mod tests {
             old.display(),
             old.display()
         );
-        let shown = shown_images(&text);
+        let shown = shown_media(&text);
         let links: Vec<&str> = shown.iter().map(|embed| embed.link.as_str()).collect();
         assert_eq!(links, ["files/1/a.png", old.to_str().unwrap()]);
         assert_eq!(resolve(Path::new("/x"), &shown[1].link), old);
@@ -928,6 +989,40 @@ mod tests {
         let code: Vec<_> = code_ranges(text).into_iter().map(|range| &text[range]).collect();
         assert_eq!(code, ["`b`", "``d ` e``", "```\ng `h\n```\n"]);
         assert_eq!(code_ranges("x\n~~~\nopen"), vec![2..10]);
+    }
+
+    #[test]
+    fn a_link_alone_on_its_line_to_an_image_or_video_shows_in_place() {
+        let text = "[a.png](files/1/a.png)\n  [b.mp4](<files/2/b.mp4>) [c.gif](files/3/c.gif)  \n\
+                    See [d.png](files/4/d.png).\n- [e.png](files/5/e.png)\n| [f.png](files/6/f.png) |\n\
+                    `[g.png](files/7/g.png)`\n```\n[h.png](files/8/h.png)\n```\n[i.pdf](files/9/i.pdf)\n\
+                    [j.png](files/1/j.png) [k.pdf](files/2/k.pdf)\n[l.mov](https://h.test/u/1)\n\
+                    [a clip.m4v](files/3/l.M4V)";
+        let found: Vec<&str> = media_lines(text).into_iter().map(|range| &text[range]).collect();
+        assert_eq!(
+            found,
+            [
+                "[a.png](files/1/a.png)",
+                "[b.mp4](<files/2/b.mp4>)",
+                "[c.gif](files/3/c.gif)",
+                "[l.mov](https://h.test/u/1)",
+                "[a clip.m4v](files/3/l.M4V)",
+            ]
+        );
+    }
+
+    #[test]
+    fn what_an_agent_links_of_images_and_videos_is_kept_as_an_embed_where_it_shows() {
+        let (_dir, store, work) = agent_folder();
+        std::fs::write(work.join("demo.mp4"), b"clip").unwrap();
+        let text = "[before](shots/before.png)\n[demo](demo.mp4)\nSee [after](shots/after.png) and ![clip](demo.mp4).\n\
+                    ![log](notes.pdf)";
+        let upload = store.upload(text, &work, None, &Actor::Operator, 0).unwrap();
+        let found: Vec<(String, bool)> = embeds(&upload.text).into_iter().map(|e| (e.name, e.image)).collect();
+        let expected = [("before", true), ("demo", true), ("after", false), ("clip", true), ("log", false)];
+        assert_eq!(found, expected.map(|(name, image)| (name.to_owned(), image)), "{}", upload.text);
+        let staged = store.stage_bytes("new", "demo.webm", b"clip").unwrap();
+        assert!(staged.embed().starts_with("![demo.webm](<files/"), "{}", staged.embed());
     }
 
     #[test]

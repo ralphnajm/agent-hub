@@ -1,0 +1,66 @@
+# A video of ours goes to GitHub as its bare address on a line of its own, and still shows here
+# after a restart. Someone else's waits, then arrives, with its box where it was.
+# setup: git clone -q "$REPO" "$XDG/../github-source" && git -C "$XDG/../github-source" checkout -qb github-feature
+# setup: printf '\nThe GitHub pull request adds this line.\nSecond line of the patch.\n' >> "$XDG/../github-source/README.md" && git -C "$XDG/../github-source" commit -qam "A GitHub change"
+# setup: git -C "$XDG/../github-source" update-ref refs/pull/17/head HEAD && git -C "$XDG/../github-source" config uploadpack.allowReachableSHA1InWant true
+# setup: git -C "$REPO" remote add origin https://github.com/fixture/demo.git && git -C "$REPO" config "url.$XDG/../github-source.insteadOf" https://github.com/fixture/demo.git
+# setup: mkdir -p "$XDG/state" && printf initial > "$XDG/state/github-stage" && printf '%s %s\n' "$(git -C "$XDG/../github-source" rev-parse HEAD)" "$(git -C "$REPO" rev-parse main)" > "$XDG/state/github-commits"
+# setup: magick -size 320x120 gradient:"#2f5fd0-#8a4fe0" "$XDG/state/other-sketch.png" && magick -size 360x140 gradient:"#d05f2f-#e0a84f" "$XDG/state/other-shot.png" && magick -size 800x200 gradient:"#1f8f6f-#8fd05f" "$XDG/state/other-wide.png"
+# setup: printf '#!/bin/sh\n[ "$1 $2" = "auth token" ] && { echo ghp_fixture; exit 0; }\nexit 1\n' > "$XDG/../bin/gh"
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# setup: mkdir -p "$REPO/../inbox" && ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=640x360:rate=10 -t 3 -pix_fmt yuv420p "$REPO/../inbox/demo.mp4" && printf 'file://%s' "$REPO/../inbox/demo.mp4" > "$REPO/../inbox/demo.path"
+# env: GIT_ALLOW_PROTOCOL=file
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+within 30 entity review remote.key=demo#17 on.type=unlinked
+within 30 entity review remote.key=demo#19
+click Reviews
+settled
+click demo#17 Import the demo patch
+text Add a comment…
+click Add a comment…
+type Clip:
+key Return
+copy UTF8_STRING $REPO/../inbox/demo.path
+key ctrl+v
+file data/agent-hub/tasks/drafts/q1-review/files/*/demo.mp4 ftyp
+click Comment
+within 30 sql SELECT count(*) FROM outbox WHERE connector = 'github' AND kind = 'pr.comment' AND state = 'done' => 1
+# What was sent is the bare address in a paragraph of its own, and nothing of this machine.
+sh grep -q 'Clip:\\n\\nhttps://github.com/user-attachments/assets/upload-1\\n\\n<!--' "$XDG/state/github-mutations.jsonl"
+sh ! grep -q '](<*files/\|](<*/' "$XDG/state/github-mutations.jsonl"
+text Play demo.mp4
+within 30 file cache/agent-hub/video-stills/*.json "seconds"
+settled
+shot sent
+sh sleep 4
+restart
+click Reviews
+settled
+click demo#17 Import the demo patch
+text Play demo.mp4
+settled
+shot restarted
+# Someone adds a video: its box keeps its place and opens the address until it's here.
+sh touch "$XDG/state/github-others" "$XDG/state/github-others-video" "$XDG/state/images-hold" && ffmpeg -nostdin -v error -f lavfi -i smptebars=size=640x360:rate=10 -t 2 -pix_fmt yuv420p "$XDG/state/other-clip.mp4" && printf updated > "$XDG/state/github-stage"
+restart
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'hosted_file' AND json_extract(body, '$.fetch.video') = 1 => 1
+click Reviews
+settled
+click demo#17 Import the demo patch
+text Open video
+scroll 700 500 30
+settled
+shot waiting
+mark
+sh rm "$XDG/state/images-hold"
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'hosted_file' AND json_extract(body, '$.fetch') IS NOT NULL => 0
+text Play video
+notext Open video
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'hosted_file' AND json_extract(body, '$.local') LIKE '%/video.mp4' => 1
+settled
+shot arrived
+# What follows the video is where it was: its box was kept.
+unchanged 430 170 570 160

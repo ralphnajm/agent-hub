@@ -116,27 +116,45 @@ comments, issue descriptions, project descriptions and updates. What stays local
   holding the link and the texts stored here are rewritten to the address, so what a pull brings back is what
   is here: no edit of someone else's, no override. A text written later with the local link of an uploaded file
   is given its address again (`as_hosted`).
+- Each file is written in the form its host shows, by one function for new uploads and rewrites alike, so
+  rewriting a text doesn't change it. An image is `![name](url)`, and so is a video on Linear. GitHub has no
+  Markdown for a video player: a video on a line of its own is its bare address, in a paragraph of its own, and
+  one in a sentence is a plain link. Reading it back, a bare GitHub upload address alone on its line is that
+  file again. Linear's form for a video hasn't been confirmed against Linear.
 - An uploaded file's address is drawn from its copy (`HostedFiles::localize`), never fetched, and agents and tools read
   it as the copy's path (`readable`).
 
-**Other people's images** ([`hosted::images`](../crates/ar-tasks/src/hosted/images.rs)). Images at Linear's
-uploads (`uploads.linear.app`) and GitHub's (`github.com/user-attachments/assets/`, as Markdown or `<img>`) are
-fetched, so they show without the UI ever going to the network. Images elsewhere, and others' videos and files,
-stay as written.
+**Other people's images and videos** ([`hosted::images`](../crates/ar-tasks/src/hosted/images.rs)). Images and
+videos at Linear's uploads (`uploads.linear.app`) and GitHub's (`github.com/user-attachments/assets/`, as
+Markdown, `<img>` or a bare address) are fetched, so they show without the UI ever going to the network. Images
+elsewhere, and others' files, stay as written.
 
-- Storing what a host said marks the images of its open items as wanted: a `hosted_file` with no copy yet. Each
-  fetcher looks through the texts stored before once, a flag in its cursor.
+- Storing what a host said marks the images and videos of its open items as wanted: a `hosted_file` with no
+  copy yet. Each fetcher looks through the texts stored before once, and again when what it finds changes (a
+  number in its cursor).
 - A connector of its own for each host (`linear-images`, `github-images`) gets them, four at a time, what's on
-  screen first, so a big file holds up no sync. A GitHub image in a Linear ticket is the GitHub one's, and the
+  screen first and videos after images, so a big file holds up no sync. A GitHub image in a Linear ticket is the GitHub one's, and the
   reverse; one whose host isn't connected waits.
 - Credentials go to the exact `https` host only (`ar_http::is_at`), and `Http::download` follows a redirect by
-  hand without them. Only PNG, JPEG, GIF and WebP up to 25 MB are kept. One that can't be had is tried again
+  hand without them. Only PNG, JPEG, GIF, WebP, MP4, MOV and WebM up to 25 MB are kept, known by their bytes
+  and named for them (`image.png`, `video.mp4`). One that can't be had is tried again
   after a minute, then twice as long each time, up to a day; an unreachable host counts against none.
 - Copies live in the cache (`hosted-files/`), linked by their whole path; a lost one is fetched again at the
   next start. Agents read that path, and a text they write with it gets the address back
   (`HostedFiles::addresses`).
-- Until an image is here, its box keeps its place and opens the address: the size of the `<img>` tag, else a
-  default one that the image is fitted into until the page is opened again, so nothing moves.
+- Until a file is here, its box keeps its place and opens the address: the size of the `<img>` tag, else a
+  default one (16:9 for what's written as a video) that it's fitted into until the page is opened again, so
+  nothing moves.
+
+**Images and videos in place.** One rule says what shows where it is
+([`files::media_lines`](../crates/ar-tasks/src/files.rs)): an image or video written `![…]` anywhere, or linked
+alone on its line (a line holding only such links counts). It's applied as texts are read, so stored ones need
+no migration, and as an agent's text is kept. A video shows as a still with a play mark and its length, in a
+16:9 box whose size never depends on the file, and a click opens it in the system's player. Stills come from
+[`ar-video`](../crates/ar-video), which runs the machine's `ffmpeg` and `ffprobe` as processes (on `PATH`, or
+in Homebrew's folders on macOS), only on local files, with the demuxer the file's bytes call for, for ten
+seconds at most and two at a time. They're cached under `video-stills/`. Without ffmpeg a video has its box and
+still opens.
 
 ### Sync engine
 
@@ -235,13 +253,14 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-pty`](../crates/ar-pty) | Long-running commands in a pseudo-terminal each (`run`: a process group of its own, output appended to a log file, SIGTERM then SIGKILL to the group, stopping them all at quit), reading a PTY's output into styled lines as a terminal shows them (`screen`: ANSI colours, carriage returns, erased lines), a log's last lines or what came since a cursor (`log`), the local address a server shows (`url`), the shells of the terminals the user opens (`session`), a terminal's screen and scrollback over `alacritty_terminal` (`terminal`), and what a key sends to a terminal's program (`keys`). | None |
 | [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes, versioned migrations that back the file up first, and the runner of the app's data migrations (`data_migrations`). Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
 | [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, repo permission rules, reviewed marks, the app's MCP servers (`mcp`), git state and worktree removals (`git_data`), the sweep of the agents' worktrees (`worktree_sweep`), the processes agents and bots start (`processes`), and durable file helpers. | `ar-agents`, `ar-repo` |
-| [`ar-tasks`](../crates/ar-tasks) | The task model and the code reviews on tickets and threads (`review`), state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` checks usage for manual continuation offers, and `routing_history` records what ran on each ticket and how the work turned out. See [Routing](#routing). | `ar-agents`, `ar-data`, `ar-store` |
+| [`ar-tasks`](../crates/ar-tasks) | The task model and the code reviews on tickets and threads (`review`), state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` checks usage for manual continuation offers, and `routing_history` records what ran on each ticket and how the work turned out. See [Routing](#routing). | `ar-agents`, `ar-data`, `ar-store`, `ar-video` |
 | [`ar-orbs`](../crates/ar-orbs) | The animated orbs' geometry. The app renders it. | None |
+| [`ar-video`](../crates/ar-video) | What kind of video a file's bytes are, and, through the machine's `ffmpeg`, its length and a still of it. | None |
 | [`ar-syntax`](../crates/ar-syntax) | Syntax highlighting for every view that shows code: languages from file names, code fences, shebangs and commands; syntect's parse named with the theme's highlight names; a cache by content, parsing that carries on as a text grows, and diff rows with each hunk side parsed apart. The app colors it from the theme (`ui::syntax`). | None |
 | [`ar-doc`](../crates/ar-doc) | The document model behind the rich-text editor (`ui::doc_editor`): a document as a flat list of blocks (paragraphs, headings, list items, quotes, code, rules; tables, HTML and the rest ride along as source) with inline marks, read from Markdown (`parse`) and written back (`serialize`), and an `Editor`: a document with a selection, undo history, and the editing operations (typing, Markdown shortcuts, Enter, Backspace, marks, links, indent, copy and paste). | None |
 | [`ar-profiles`](../crates/ar-profiles) | Repo Git identities, GitHub commit author lookup and avatar caching. | `ar-store` |
 | [`ar-voice`](../crates/ar-voice) | Voice input: recording the microphone with the system's recorder command (`recorder`), WAV sizes and checks (`wav`), the `Transcriber` trait with a fake for tests, which transcriber the picked agent gets (`choose`: no agent offers speech-to-text to other apps, so it's OpenAI with the user's key), and OpenAI's transcription and cleanup through `curl`, the key on its standard input (`openai`). | `ar-agents` |
-| [`agent-hub`](../Cargo.toml) | Desktop startup, the processes connector (`src/processes.rs`), repo discovery, adapter selection, thread runners, the workspace and its GPUI views, the system keyring (`src/keyring.rs`), the MCP servers' secret values and import (`src/mcp.rs`), voice input's OpenAI key and recorder (`src/voice.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`), gateway (`--mcp-gateway`) and server launcher (`--mcp-env`). | `ar-agents`, `ar-claude`, `ar-codex`, `ar-pi`, `ar-orbs`, `ar-pty`, `ar-repo`, `ar-doc`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools`, `ar-voice` |
+| [`agent-hub`](../Cargo.toml) | Desktop startup, the processes connector (`src/processes.rs`), repo discovery, adapter selection, thread runners, the workspace and its GPUI views, the system keyring (`src/keyring.rs`), the MCP servers' secret values and import (`src/mcp.rs`), voice input's OpenAI key and recorder (`src/voice.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`), gateway (`--mcp-gateway`) and server launcher (`--mcp-env`). | `ar-agents`, `ar-claude`, `ar-codex`, `ar-pi`, `ar-orbs`, `ar-pty`, `ar-repo`, `ar-doc`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools`, `ar-video`, `ar-voice` |
 
 [`src/agents.rs`](../src/agents.rs) maps detected agents to adapters. The
 views in [`src/ui/`](../src/ui) consume agent-neutral events and transcript items.
@@ -2031,7 +2050,8 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/state/agent-hub/ui-state.json` | Where the user left the app (each repo's open thread and file viewer, the open task and bot, the sidebar, pane widths, filters, scroll positions, the window's position, unsent task drafts), as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 9 |
 | `~/.cache/agent-hub/agents/<agent>-<cli version>.json` | What each agent offered, as Agent Hub kept it before the data layer; no longer read or written (`hub.db` keeps it now) | 1 |
 | `~/.local/state/agent-hub/agents.json` | Supervisor's running-process record | Unversioned |
-| `~/.cache/agent-hub/hosted-files/<id>/image.<ext>` | Images other people put in texts on GitHub and Linear, fetched to show here; one that goes is fetched again at the next start | Unversioned |
+| `~/.cache/agent-hub/hosted-files/<id>/image.<ext>`, `video.<ext>` | Images and videos other people put in texts on GitHub and Linear, fetched to show here; one that goes is fetched again at the next start | Unversioned |
+| `~/.cache/agent-hub/video-stills/<key>.jpg`, `.json` | A video's still and what was found of it, keyed by its path, size and time of change; made again if gone | Unversioned |
 | `~/.cache/agent-hub/check-runs/<review>-<head>/` | The files of a review's head a check runs in (a plain copy, no `.git`), made for its first run and removed with its last live one; all removed at the app's start | Not versioned |
 | `~/.local/share/agent-hub/processes/<id>.log` | A process's raw terminal output, appended as it comes (a restart adds a line saying so); removed 7 days after it was last written | Unversioned |
 | `~/.local/state/agent-hub/app.lock` | Held by the running app, with its process ID, so a second launch hands over to it | Unversioned |

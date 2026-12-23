@@ -12,7 +12,8 @@
 #
 # Images other people attached: `github-others` adds some to pull request 17, and each is served
 # from `$XDG_STATE_HOME/<its name>.png` (GitHub's by way of a redirect, as GitHub does; Linear's
-# at uploads.linear.app/others/<name>) once no `images-hold` file is there.
+# at uploads.linear.app/others/<name>) once no `images-hold` file is there. A `<its name>.mp4`
+# there is served instead, as a video; `github-others-video` adds one to pull request 17.
 set -u
 
 here=$(dirname "$(readlink -f "$0")")
@@ -177,12 +178,14 @@ github_upload() {
     printf '{"url":"https://github.com/user-attachments/assets/upload-%s"}\n201' "$(wc -l < "$state/github-uploads")"
 }
 
-# Someone else's image: `<name>`'s bytes, once nothing holds them back.
+# Someone else's image or video: `<name>`'s bytes, once nothing holds them back.
 image() {
     local state="${XDG_STATE_HOME:?}"
     while [ -f "$state/images-hold" ]; do sleep 0.2; done
-    cat "$state/$1.png" || { printf '\n404'; return; }
-    printf '\nheaders:{"content-type":["image/png"]}\n200'
+    local file="$state/$1.png" type=image/png
+    [ ! -f "$state/$1.mp4" ] || { file="$state/$1.mp4"; type=video/mp4; }
+    cat "$file" || { printf '\n404'; return; }
+    printf '\nheaders:{"content-type":["%s"]}\n200' "$type"
 }
 
 # Pull fixtures use only commits made inside this check's private Git repository.

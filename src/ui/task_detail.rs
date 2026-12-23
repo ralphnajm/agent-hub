@@ -15,7 +15,6 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::dialog::{Confirm, DialogFooter};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::text::TextView;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use jiff::tz::TimeZone;
 
@@ -848,12 +847,13 @@ impl WorkspaceView {
                     }),
             )
             .when_some(task.outcome.clone().filter(|outcome| !outcome.trim().is_empty()), |this, outcome| {
-                this.child(
-                    v_flex()
-                        .gap_1()
-                        .child(section_heading("Outcome".into(), cx))
-                        .child(TextView::markdown("task-outcome", SharedString::from(outcome))),
-                )
+                this.child(v_flex().gap_1().child(section_heading("Outcome".into(), cx)).child(attachments::task_text(
+                    "task-outcome",
+                    &outcome,
+                    &task_files::ticket_dir(task.id),
+                    &task.files,
+                    cx,
+                )))
             })
             .when(!threads.is_empty(), |this| {
                 this.child(

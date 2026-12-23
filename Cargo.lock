@@ -132,6 +132,7 @@ dependencies = [
  "ar-syntax",
  "ar-tasks",
  "ar-tools",
+ "ar-video",
  "ar-voice",
  "async-channel",
  "ctrlc",
@@ -484,6 +485,7 @@ dependencies = [
  "ar-data",
  "ar-repo",
  "ar-store",
+ "ar-video",
  "jiff",
  "serde",
  "serde_json",
@@ -511,6 +513,16 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "ar-video"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]

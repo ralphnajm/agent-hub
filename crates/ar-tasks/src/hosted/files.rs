@@ -9,6 +9,7 @@
 //! can't be undone. A path merely written in a text is refused rather than sent.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use ar_data::sync::Context;
@@ -19,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::connection::connection;
 use crate::data::{HistoryEntry, invalid};
-use crate::files::{self, Embed, FileStore};
+use crate::files::{self, Embed, FileStore, Media};
 use crate::hosted::images::{self, Fetch};
 use crate::model::{Task, TaskId};
 use crate::project_updates::ProjectUpdate;
@@ -101,12 +102,21 @@ impl HostedFiles {
         self.copy(url).map(|file| files::resolve(store.root(), &file.local))
     }
 
-    /// The embeds of `text`, outside code, of addresses these have a copy of.
+    /// The embeds of `text`, outside code, of addresses these have a copy of: Markdown's, and a
+    /// GitHub upload's bare address on a line of its own, named as its copy is.
     pub fn embeds(&self, text: &str) -> Vec<Embed> {
         if self.is_empty() {
             return Vec::new();
         }
-        files::shown_links(text).into_iter().filter(|embed| self.copy(&embed.link).is_some()).collect()
+        let mut found: Vec<Embed> =
+            files::shown_links(text).into_iter().filter(|embed| self.copy(&embed.link).is_some()).collect();
+        found.extend(images::bare(text).into_iter().filter_map(|range| {
+            let url = &text[range.clone()];
+            let name = Path::new(&self.copy(url)?.local).file_name()?.to_string_lossy().into_owned();
+            Some(Embed { name, link: url.to_owned(), image: true, range })
+        }));
+        found.sort_by_key(|embed| embed.range.start);
+        found
     }
 
     /// `text` as what shows it reads it: each of the uploaded files' addresses it embeds linked
@@ -139,10 +149,17 @@ impl HostedFiles {
         text
     }
 
-    /// `text` with the path of a fetched image, as agents were given it, put back as its
-    /// address: a text they write goes to the host, and isn't a new file.
+    /// `text` with the path of a fetched image or video, as agents were given it, put back as
+    /// its address, in the form its host shows: a text they write goes to the host, and isn't a
+    /// new file.
     pub fn addresses(&self, text: &str) -> String {
         let mut out = text.to_owned();
+        let on_media = files::media_lines(text);
+        for link in files::shown_links(text).into_iter().rev() {
+            let Some(file) = self.0.values().find(|file| file.fetched() && file.local == link.link) else { continue };
+            let place = Place::of(text, &link, &on_media, false);
+            point(&mut out, &link, &file.url, files::media(&file.local), place, file.host);
+        }
         for file in self.0.values().filter(|file| file.fetched()) {
             if out.contains(&file.local) {
                 out = out.replace(&format!("<{}>", file.local), &file.url).replace(&file.local, &file.url);
@@ -154,9 +171,15 @@ impl HostedFiles {
     /// `text` without what it embeds of the file `file`, by its link or by an address of it.
     pub fn without(&self, text: &str, file: &str) -> String {
         let part = format!("/files/{file}/");
-        files::without_where(text, |embed| {
-            embed.file() == file || self.get(&embed.link).is_some_and(|hosted| hosted.local.contains(&part))
-        })
+        let hosted = |url: &str| self.get(url).is_some_and(|hosted| hosted.local.contains(&part));
+        let mut ranges: Vec<_> = files::shown_links(text)
+            .into_iter()
+            .filter(|embed| embed.file() == file || hosted(&embed.link))
+            .map(|embed| embed.range)
+            .collect();
+        ranges.extend(images::bare(text).into_iter().filter(|range| hosted(&text[range.clone()])));
+        ranges.sort_by_key(|range| range.start);
+        files::without_ranges(text, ranges)
     }
 
     fn replace(&self, text: &str, to: impl Fn(&HostedFile) -> Option<String>) -> String {
@@ -186,6 +209,8 @@ pub fn as_hosted(read: &Reader<'_>, host: Host, scope: &str, text: &str) -> Resu
     }
     let uploaded: Vec<HostedFile> =
         read.all::<HostedFile>()?.into_iter().filter(|file| file.host == host && file.scope == scope).collect();
+    let on_media = files::media_lines(text);
+    let written = text;
     let mut text = text.to_owned();
     for link in links.into_iter().rev() {
         let Some(tail) = files::kept_tail(&link.link) else { continue };
@@ -195,7 +220,8 @@ pub fn as_hosted(read: &Reader<'_>, host: Host, scope: &str, text: &str) -> Resu
                 && (files::split_link(&link.link).is_some() || Path::new(&link.link).ends_with(&file.local))
         });
         if let Some(file) = found {
-            retarget(&mut text, &link, &file.url);
+            let place = Place::of(written, &link, &on_media, true);
+            point(&mut text, &link, &file.url, files::media(&file.local), place, host);
         }
     }
     Ok(text)
@@ -233,30 +259,89 @@ fn retarget(text: &mut String, embed: &Embed, url: &str) {
     text.replace_range(start..start + length, &target);
 }
 
-/// `text` with the kept files it embeds linked by the addresses in `links` (by their link).
-/// GitHub has no Markdown for a video player: one on a line of its own is its bare address, in
-/// a paragraph of its own, which GitHub plays.
+/// Where a link stands in its text, for [`point`].
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    /// What it leads to shows where it is.
+    shows: bool,
+    /// Nothing else is on its line, but perhaps other images and videos.
+    alone: bool,
+    /// An address left bare is given a paragraph of its own.
+    paragraph: bool,
+}
+
+impl Place {
+    /// That of `link` in `text`, whose [`files::media_lines`] are `lines`.
+    fn of(text: &str, link: &Embed, lines: &[Range<usize>], paragraph: bool) -> Self {
+        let on_media_line = lines.contains(&link.range);
+        Self {
+            shows: link.image || on_media_line,
+            alone: on_media_line || files::alone_on_line(text, &link.range),
+            paragraph,
+        }
+    }
+}
+
+/// Points the link `link` of `text` at `url`, written as `host` shows the `media` it is. Every
+/// text that goes to a host is written here, so rewriting one doesn't change it. An image that
+/// shows in place is `![name](url)`, and so is a video on Linear. GitHub has no Markdown for a
+/// video player: one on a line of its own is its bare address, which GitHub plays, and one in a
+/// sentence is a plain link, as `![…]` would be a broken image there.
+fn point(text: &mut String, link: &Embed, url: &str, media: Option<Media>, place: Place, host: Host) {
+    match media.filter(|_| place.shows) {
+        Some(Media::Video) if host == Host::Github && place.alone => {
+            bare_address(text, &link.range, url, place.paragraph);
+        }
+        Some(Media::Video) if host == Host::Github => {
+            retarget(text, link, url);
+            if link.image {
+                text.remove(link.range.start);
+            }
+        }
+        Some(_) => {
+            retarget(text, link, url);
+            if !link.image {
+                text.insert(link.range.start, '!');
+            }
+        }
+        None => retarget(text, link, url),
+    }
+}
+
+/// Puts `url` on a line of its own where `range` of `text` is, with a blank line on each side
+/// of it when it's to be a `paragraph`.
+fn bare_address(text: &mut String, range: &Range<usize>, url: &str, paragraph: bool) {
+    let from = text[..range.start].trim_end_matches([' ', '\t']).len();
+    let to = text.len() - text[range.end..].trim_start_matches([' ', '\t']).len();
+    let head = &text[..from];
+    let before = match head.strip_suffix('\n') {
+        _ if head.is_empty() => "",
+        Some(above) if paragraph && !above.rsplit('\n').next().unwrap_or_default().trim().is_empty() => "\n",
+        Some(_) => "",
+        None if paragraph => "\n\n",
+        None => "\n",
+    };
+    let tail = text[to..].trim_start_matches('\r');
+    let after = match tail.strip_prefix('\n') {
+        _ if tail.is_empty() => "",
+        Some(below) if paragraph && !below.split('\n').next().unwrap_or_default().trim().is_empty() => "\n",
+        Some(_) => "",
+        None if paragraph => "\n\n",
+        None => "\n",
+    };
+    let written = format!("{before}{url}{after}");
+    text.replace_range(from..to, &written);
+}
+
+/// `text` with the kept files it embeds linked by the addresses in `links` (by their link), in
+/// the form `host` shows each ([`point`]).
 pub fn relink(text: &str, links: &BTreeMap<String, String>, host: Host) -> String {
+    let on_media = files::media_lines(text);
     let mut out = text.to_owned();
     for embed in files::shown_embeds(text).into_iter().rev() {
         let Some(url) = links.get(&embed.link) else { continue };
-        let line = out[..embed.range.start].rfind('\n').map_or(0, |at| at + 1);
-        let end = out[embed.range.end..].find('\n').map_or(out.len(), |at| embed.range.end + at);
-        let alone = out[line..embed.range.start].trim().is_empty() && out[embed.range.end..end].trim().is_empty();
-        if host == Host::Github && alone && files::media_type(&embed.link).starts_with("video/") {
-            let before = out[..line].strip_suffix('\n').map(|above| above.rsplit('\n').next().unwrap_or_default());
-            let after = out[end..].strip_prefix('\n').map(|below| below.split('\n').next().unwrap_or_default());
-            let mut bare = url.clone();
-            if after.is_some_and(|line| !line.trim().is_empty()) {
-                bare.push('\n');
-            }
-            if before.is_some_and(|line| !line.trim().is_empty()) {
-                bare.insert(0, '\n');
-            }
-            out.replace_range(line..end, &bare);
-        } else {
-            retarget(&mut out, &embed, url);
-        }
+        let place = Place::of(text, &embed, &on_media, true);
+        point(&mut out, &embed, url, files::media(&embed.link), place, host);
     }
     out
 }
@@ -628,13 +713,78 @@ mod tests {
     }
 
     #[test]
-    fn a_video_alone_on_its_line_is_its_bare_address_on_github() {
-        let links = links(&[("files/1f/a.mp4", "https://h.test/v")]);
-        let text = "Look:\n[a.mp4](<files/1f/a.mp4>)\nThen.";
-        assert_eq!(relink(text, &links, Host::Github), "Look:\n\nhttps://h.test/v\n\nThen.");
-        assert_eq!(relink("[a.mp4](<files/1f/a.mp4>)", &links, Host::Github), "https://h.test/v");
-        assert_eq!(relink(text, &links, Host::Linear), "Look:\n[a.mp4](https://h.test/v)\nThen.");
-        assert_eq!(relink("In [a](files/1f/a.mp4) line", &links, Host::Github), "In [a](https://h.test/v) line");
+    fn each_host_is_given_the_form_it_shows() {
+        let links = links(&[("files/1f/a.mp4", "https://h.test/v"), ("files/2e/b.png", "https://h.test/i")]);
+        let github = |text: &str| relink(text, &links, Host::Github);
+        let linear = |text: &str| relink(text, &links, Host::Linear);
+        for written in ["[a.mp4](<files/1f/a.mp4>)", "![a.mp4](<files/1f/a.mp4>)"] {
+            let text = format!("Look:\n{written}\nThen.");
+            assert_eq!(github(&text), "Look:\n\nhttps://h.test/v\n\nThen.");
+            assert_eq!(linear(&text), "Look:\n![a.mp4](https://h.test/v)\nThen.");
+            assert_eq!(github(written), "https://h.test/v");
+        }
+        assert_eq!(github("A\n\n![a](files/1f/a.mp4)\n\nB"), "A\n\nhttps://h.test/v\n\nB");
+        // In a sentence a video is a plain link on GitHub, and an image stays as it was written.
+        assert_eq!(github("In ![a](files/1f/a.mp4) line"), "In [a](https://h.test/v) line");
+        assert_eq!(github("In [a](files/1f/a.mp4) line"), "In [a](https://h.test/v) line");
+        assert_eq!(linear("In [a](files/1f/a.mp4) line"), "In [a](https://h.test/v) line");
+        assert_eq!(
+            github("In ![b](files/2e/b.png) and [b](files/2e/b.png)"),
+            "In ![b](https://h.test/i) and [b](https://h.test/i)"
+        );
+        // An image linked alone on its line shows, so it's sent as one that does.
+        assert_eq!(github("[b](files/2e/b.png)"), "![b](https://h.test/i)");
+        assert_eq!(github("[b](files/2e/b.png) [a](files/1f/a.mp4)"), "![b](https://h.test/i)\n\nhttps://h.test/v");
+    }
+
+    #[test]
+    fn a_video_read_by_an_agent_is_written_back_as_it_was() {
+        let url = "https://github.com/user-attachments/assets/1";
+        let linear = "https://uploads.linear.app/w/a";
+        let store = FileStore::new("/data/tasks");
+        let file = |url: &str, host, local: &str| HostedFile {
+            url: url.into(),
+            host,
+            scope: String::new(),
+            local: local.into(),
+            at: 0,
+            fetch: None,
+        };
+        let hosted = HostedFiles::new([
+            file(url, Host::Github, "/cache/1/video.mp4"),
+            file(linear, Host::Linear, "/cache/2/video.mp4"),
+        ]);
+        for text in [format!("Look:\n\n{url}\n\nThen."), format!("Look:\n{url}\nThen."), url.to_owned()] {
+            let read = hosted.paths(&text, &store);
+            assert!(read.contains("![video.mp4](</cache/1/video.mp4>)"), "{read}");
+            assert_eq!(hosted.addresses(&read), text);
+        }
+        assert_eq!(hosted.addresses("[the clip](/cache/1/video.mp4)"), url);
+        let text = format!("![demo.mp4]({linear})");
+        assert_eq!(hosted.addresses(&hosted.paths(&text, &store)), text);
+        // What leads nowhere here stays.
+        let other = "https://github.com/user-attachments/assets/2";
+        assert_eq!(hosted.paths(other, &store), other);
+    }
+
+    #[test]
+    fn our_own_video_on_github_reads_and_goes_back_as_its_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileStore::new(dir.path());
+        let url = "https://github.com/user-attachments/assets/upload-1";
+        let hosted = HostedFiles::new([HostedFile {
+            url: url.into(),
+            host: Host::Github,
+            scope: "o/demo".into(),
+            local: "t3/files/1f/demo.mp4".into(),
+            at: 0,
+            fetch: None,
+        }]);
+        let text = format!("Look:\n\n{url}\n\nThen.");
+        let shown = hosted.localize(&text, &store, &[store.task_dir(TaskId(3))]);
+        assert_eq!(shown, "Look:\n\n![demo.mp4](<files/1f/demo.mp4>)\n\nThen.");
+        assert_eq!(relink(&shown, &links(&[("files/1f/demo.mp4", url)]), Host::Github), text);
+        assert_eq!(hosted.without(&text, "1f"), "Look:\n\n\nThen.");
     }
 
     #[test]

@@ -14,6 +14,7 @@ ar-agents = { path = "../ar-agents" }
 ar-data = { path = "../ar-data" }
 ar-repo = { path = "../ar-repo" }
 ar-store = { path = "../ar-store" }
+ar-video = { path = "../ar-video" }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

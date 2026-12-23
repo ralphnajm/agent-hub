@@ -123,6 +123,7 @@ gpui_kit_assets::icon_assets!(
         Trash,
         UserPen,
         UserPlus,
+        Video,
         X,
         Zap
     ]

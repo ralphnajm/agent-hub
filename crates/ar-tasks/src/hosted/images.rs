@@ -1,5 +1,5 @@
-//! The images other people put in texts on a host, fetched so they show here without the UI
-//! ever going to the network. Storing what a host said marks the images of its open items as
+//! The images and videos other people put in texts on a host, fetched so they show here without
+//! the UI ever going to the network. Storing what a host said marks the images of its open items as
 //! wanted ([`want`]): a [`HostedFile`] with no copy yet. An [`ImageFetcher`] for each host
 //! gets them in the background, a few at a time, into the cache, what's on screen first; one
 //! that can't be had is tried again later, after longer each time.
@@ -7,7 +7,7 @@
 //! Only the hosts' own uploads are fetched ([`image_host`]); images elsewhere stay as written.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -28,7 +28,7 @@ use crate::projects::Project;
 use crate::remote::Host;
 use crate::review::{CodeReview, ReviewId};
 
-/// The largest image kept.
+/// The largest image or video kept.
 pub const MAX_BYTES: u64 = 25 * 1024 * 1024;
 /// How many are fetched at a time, so a big workspace fills in gradually.
 const PER_PULL: usize = 4;
@@ -40,13 +40,20 @@ const OFFLINE: Duration = Duration::from_mins(1);
 const LINEAR: &str = "https://uploads.linear.app/";
 const GITHUB: &str = "https://github.com/user-attachments/assets/";
 
-/// An image that isn't here yet.
+/// What of the texts stored is looked through when a fetcher first runs; raised when more of
+/// it is found, so it's looked through again.
+const SCAN: u32 = 1;
+
+/// An image or video that isn't here yet.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fetch {
     /// How often it couldn't be had.
     pub tries: u32,
     /// Not asked for again before this, in Unix seconds.
     pub next: i64,
+    /// Written as a video is, so it's fetched after the images waiting.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub video: bool,
 }
 
 /// The host whose upload `url` is, if it's one of the addresses fetched.
@@ -61,7 +68,7 @@ pub fn image_host(url: &str) -> Option<Host> {
     (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).then_some(Host::Github)
 }
 
-/// An image of a host's that a text shows.
+/// An image or video of a host's that a text shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
     /// Where it is in the text.
@@ -70,16 +77,50 @@ pub struct Shown {
     pub name: String,
     /// The size its `<img>` tag gives, in pixels.
     pub size: (Option<u32>, Option<u32>),
+    /// Written as a video is; what it is, only its copy says.
+    pub video: bool,
 }
 
-/// The hosts' images `text` shows outside code, in order: Markdown's, and the `<img>` tags
-/// GitHub's editor writes.
+/// The GitHub uploads whose bare address is all their line has, outside code: how GitHub
+/// writes a video.
+pub(crate) fn bare(text: &str) -> Vec<Range<usize>> {
+    if !text.contains(GITHUB) {
+        return Vec::new();
+    }
+    let code = files::code_ranges(text);
+    let mut found = Vec::new();
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let url = line.trim();
+        let start = at + (line.len() - line.trim_start().len());
+        if image_host(url) == Some(Host::Github) && !code.iter().any(|range| range.contains(&start)) {
+            found.push(start..start + url.len());
+        }
+        at += line.len();
+    }
+    found
+}
+
+/// The hosts' images and videos `text` shows outside code, in order: Markdown's images, its
+/// links alone on their line that are named as one, the `<img>` tags GitHub's editor writes and
+/// the bare addresses it writes videos as.
 pub fn shown(text: &str) -> Vec<Shown> {
+    let lines = files::media_lines(text);
     let mut found: Vec<Shown> = files::shown_links(text)
         .into_iter()
-        .filter(|link| link.image && image_host(&link.link).is_some())
-        .map(|link| Shown { range: link.range, url: link.link, name: link.name, size: (None, None) })
+        .filter(|link| image_host(&link.link).is_some() && (link.image || lines.contains(&link.range)))
+        .map(|link| {
+            let video = files::media(&link.name) == Some(files::Media::Video);
+            Shown { range: link.range, url: link.link, name: link.name, size: (None, None), video }
+        })
         .collect();
+    found.extend(bare(text).into_iter().map(|range| Shown {
+        url: text[range.clone()].to_owned(),
+        range,
+        name: "video".to_owned(),
+        size: (None, None),
+        video: true,
+    }));
     let code = files::code_ranges(text);
     let mut at = 0;
     while let Some(offset) = text[at..].find("<img") {
@@ -100,6 +141,7 @@ pub fn shown(text: &str) -> Vec<Shown> {
             url: url.to_owned(),
             name: of("alt").unwrap_or("image").to_owned(),
             size: (of("width").and_then(pixels), of("height").and_then(pixels)),
+            video: false,
         });
     }
     found.sort_by_key(|image| image.range.start);
@@ -141,8 +183,9 @@ fn tag(text: &str) -> Option<(Vec<(&str, &str)>, usize)> {
 /// Marks the images `texts` show as wanted, those not known yet.
 pub(crate) fn want<'a>(tx: &mut Tx<'_>, texts: impl IntoIterator<Item = &'a str>) -> Result<(), Refused> {
     let now = tx.now();
-    let urls: BTreeSet<String> = texts.into_iter().flat_map(shown).map(|image| image.url).collect();
-    for url in urls {
+    let urls: BTreeMap<String, bool> =
+        texts.into_iter().flat_map(shown).map(|image| (image.url, image.video)).collect();
+    for (url, video) in urls {
         let Some(host) = image_host(&url) else { continue };
         let wanted = HostedFile {
             url,
@@ -150,7 +193,7 @@ pub(crate) fn want<'a>(tx: &mut Tx<'_>, texts: impl IntoIterator<Item = &'a str>
             scope: String::new(),
             local: String::new(),
             at: now,
-            fetch: Some(Fetch::default()),
+            fetch: Some(Fetch { video, ..Fetch::default() }),
         };
         if tx.read().get::<HostedFile>(&ar_data::Entity::id(&wanted)).map_err(invalid)?.is_none() {
             tx.put(&wanted);
@@ -234,7 +277,7 @@ pub(crate) fn wanted_again(tx: &mut Tx<'_>, url: &str, failed: bool) -> Result<(
     let mut fetch = file.fetch.unwrap_or_default();
     if failed {
         let wait = BACK_OFF.0.saturating_mul(1 << fetch.tries.min(20)).min(BACK_OFF.1);
-        fetch = Fetch { tries: fetch.tries.saturating_add(1), next: tx.now() + wait };
+        fetch = Fetch { tries: fetch.tries.saturating_add(1), next: tx.now() + wait, ..fetch };
     }
     file.local.clear();
     file.fetch = Some(fetch);
@@ -242,7 +285,7 @@ pub(crate) fn wanted_again(tx: &mut Tx<'_>, url: &str, failed: bool) -> Result<(
     Ok(())
 }
 
-/// Why an image didn't come.
+/// Why a file didn't come.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Missed {
     /// The host wasn't reached: nothing is wrong with the image.
@@ -281,8 +324,9 @@ impl std::fmt::Debug for ImageFetcher {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Cursor {
-    /// The texts stored before images were fetched have been looked through.
-    scanned: bool,
+    /// How far the texts already stored have been looked through ([`SCAN`]).
+    #[serde(default)]
+    seen: u32,
 }
 
 impl ImageFetcher {
@@ -344,14 +388,14 @@ impl ImageFetcher {
         })
     }
 
-    /// Keeps `bytes`, if they're an image, as what's at `url`.
+    /// Keeps `bytes`, if they're an image or a video, as what's at `url`.
     fn keep(&self, url: &str, bytes: &[u8]) -> Result<String, Missed> {
-        let extension = extension(bytes).ok_or_else(|| Missed::Failed("Not an image".into()))?;
+        let (stem, extension) = kind(bytes).ok_or_else(|| Missed::Failed("Not an image or video".into()))?;
         let id = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_URL, crate::hosted::files::key(url).as_bytes());
         // A folder of its own, so the lightbox and agents see a short name.
         let dir = self.dir.join(id.simple().to_string());
-        let file = dir.join(format!("image.{extension}"));
-        let part = dir.join("image.part");
+        let file = dir.join(format!("{stem}.{extension}"));
+        let part = dir.join("part");
         let done = std::fs::create_dir_all(&dir)
             .and_then(|()| std::fs::write(&part, bytes))
             .and_then(|()| std::fs::rename(&part, &file));
@@ -368,10 +412,10 @@ impl ImageFetcher {
     fn fetch(&self, ctx: &mut Context<'_>) -> Result<(), Error> {
         let mut cursor: Cursor =
             ctx.cursor().cloned().and_then(|cursor| serde_json::from_value(cursor).ok()).unwrap_or_default();
-        if !cursor.scanned {
+        if cursor.seen < SCAN {
             let texts = ctx.read(open_texts)?;
             ctx.apply(&HostedFileAction::Want { host: self.host, texts })?;
-            cursor.scanned = true;
+            cursor.seen = SCAN;
             ctx.set_cursor(Some(json!(cursor)));
         }
         if !self.checked.replace(true) {
@@ -386,9 +430,10 @@ impl ImageFetcher {
         wanted.retain(|file| file.fetch.is_some_and(|fetch| fetch.next <= now));
         if wanted.len() > PER_PULL {
             let showing = self.showing(ctx)?;
-            // What's on screen, then what hasn't failed, then the newest.
+            // Images first; what's on screen, then what hasn't failed, then the newest.
             wanted.sort_by_key(|file| {
-                (!showing.contains(&file.url), file.fetch.map_or(0, |fetch| fetch.tries), -file.at)
+                let fetch = file.fetch.unwrap_or_default();
+                (fetch.video, !showing.contains(&file.url), fetch.tries, -file.at)
             });
         }
         for file in wanted.into_iter().take(PER_PULL) {
@@ -419,19 +464,20 @@ impl ImageFetcher {
     }
 }
 
-/// The extension of the image `bytes` are, if they're one the app shows.
-fn extension(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("png")
+/// What `bytes` are named, if they're an image or a video the app shows.
+fn kind(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    let image = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
     } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        Some("jpg")
+        "jpg"
     } else if bytes.starts_with(b"GIF8") {
-        Some("gif")
+        "gif"
     } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        Some("webp")
+        "webp"
     } else {
-        None
-    }
+        return ar_video::container(bytes).map(|container| ("video", container.extension()));
+    };
+    Some(("image", image))
 }
 
 impl Connector for ImageFetcher {
@@ -591,6 +637,25 @@ mod tests {
     }
 
     #[test]
+    fn a_video_is_found_where_github_writes_one_and_kept_as_one() {
+        let other = "https://github.com/user-attachments/assets/33333333-cccc";
+        let text = format!(
+            "Look:\n\n{ONE}\n\n[demo.mp4]({TWO})\nSee [clip.mov]({other}) and {other} here.\n\
+             [notes]({other})\n```\n{other}\n```"
+        );
+        let found = shown(&text);
+        let found: Vec<_> = found.iter().map(|image| (image.url.as_str(), image.video)).collect();
+        assert_eq!(found, [(ONE, true), (TWO, true)]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub(&[ONE.to_owned()]);
+        assert!(file(&hub, ONE).fetch.unwrap().video);
+        let mp4 = b"\0\0\0\x20ftypisomrest";
+        run(&hub, dir.path(), |_| Ok(mp4.to_vec()), |files, _| files.get(ONE).unwrap().fetch.is_none());
+        assert!(file(&hub, ONE).local.ends_with("video.mp4"));
+    }
+
+    #[test]
     fn what_cant_be_had_waits_longer_each_time_and_offline_is_no_fault() {
         let dir = tempfile::tempdir().unwrap();
         let hub = hub(&[format!("![a]({ONE})")]);
@@ -600,7 +665,7 @@ mod tests {
         run(&hub, dir.path(), |_| Ok(b"<html>".to_vec()), |files, _| files.get(ONE).unwrap().fetch.unwrap().tries == 1);
         let fetch = file(&hub, ONE).fetch.unwrap();
         assert!(fetch.next >= before + BACK_OFF.0, "{fetch:?}");
-        assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "only images are kept");
+        assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "only images and videos are kept");
         let actor = Actor::Connector { name: "github-images".into() };
         for _ in 0..20 {
             hub.apply(&actor, &HostedFileAction::Unavailable(ONE.into())).unwrap();

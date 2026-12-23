@@ -610,7 +610,8 @@ fn answer(
                     None => None,
                 };
             let comment = linked.as_ref().map(|linked| {
-                let embed = ar_tasks::files::embed(&file.name, &file.link(), file.is_image());
+                let embed =
+                    ar_tasks::files::embed(&file.name, &file.link(), ar_tasks::files::media(&file.name).is_some());
                 mentions::resolve(&format!("{}\n\n{embed}", linked.text.trim_end()), &mentionable)
             });
             if let Err(err) = base.apply(role, Op::AddFiles { id, files: vec![file.clone()], comment }) {
@@ -623,7 +624,7 @@ fn answer(
             if let Some(linked) = &linked {
                 keep(&store, linked, id);
             }
-            let embed = ar_tasks::files::embed(&file.name, &file.link(), file.is_image());
+            let embed = ar_tasks::files::embed(&file.name, &file.link(), ar_tasks::files::media(&file.name).is_some());
             Ok(format!(
                 "Added {} to {id}, kept at {}. Embed it in a text of {id} with {embed}",
                 file.name,
@@ -710,6 +711,7 @@ fn answer(
                 let (Change::Edit(Edit { purpose: Some(text), .. })
                 | Change::Comment(text)
                 | Change::CommentForOperator(text)
+                | Change::Complete(text)
                 | Change::Status { comment: Some(text), .. }) = change
                 else {
                     uploads.push(None);
@@ -1139,6 +1141,13 @@ fn apply_change(
         (Change::Edit(mut edit), Some(upload)) => {
             edit.purpose = Some(upload.text.clone());
             base.apply(role, Op::Edit { id, edit })?;
+            if files.is_empty() {
+                return Ok(());
+            }
+            Op::AddFiles { id, files, comment: None }
+        }
+        (Change::Complete(_), Some(upload)) => {
+            base.apply(role, Op::Complete { id, outcome: upload.text.clone() })?;
             if files.is_empty() {
                 return Ok(());
             }
@@ -2259,7 +2268,7 @@ fn full_in(tasks: &Tasks, task: &Task, extras: Extras<'_>, history: &[Entry], fi
         let _ = write!(text, "\nReview: {}", review_heading(review));
     }
     if let Some(outcome) = &task.outcome {
-        let _ = write!(text, "\n\nOutcome: {outcome}");
+        let _ = write!(text, "\n\nOutcome: {}", readable(outcome, &dir, files, tasks.hosted_files()));
     }
     // The last 20 entries, and every comment before them: comments are part of what to do.
     let recent = history.len().saturating_sub(20);
@@ -2395,7 +2404,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     let statuses = Status::ALL.map(status_name);
     let embeds = |text: &str| {
         format!(
-            "To show a screenshot or file in {text}, link it with Markdown where it belongs, as ![after](shots/after.png) or [log](/tmp/run.log), by an absolute path or one relative to the folder you work in: Agent Hub keeps a copy with the task."
+            "To show a screenshot or a video in {text}, embed it with Markdown on a line of its own, as ![after](shots/after.png) or ![demo](demo.mp4); link other files, as [log](/tmp/run.log). Give an absolute path or one relative to the folder you work in: Agent Hub keeps a copy with the task."
         )
     };
     let mut tools = vec![
@@ -2509,7 +2518,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_add_file",
-            "description": "Attaches a file to a task: Agent Hub keeps a copy with the task, which the operator sees on its page (an image shows as one) and task_get lists by its path. With a comment, it's posted as a comment showing the file; without, the file is only listed. Use it to show the operator a screenshot, a report or a log, or to hand another task's agent a file it needs. To link a thread instead, use task_attach. Its answer gives the Markdown that embeds the file, to place it in a later text of the task.",
+            "description": "Attaches a file to a task: Agent Hub keeps a copy with the task, which the operator sees on its page (an image or a video shows as one) and task_get lists by its path. With a comment, it's posted as a comment showing the file; without, the file is only listed. Use it to show the operator a screenshot, a report or a log, or to hand another task's agent a file it needs. To link a thread instead, use task_attach. Its answer gives the Markdown that embeds the file, to place it in a later text of the task.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2522,7 +2531,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_complete",
-            "description": "Completes a task with a short summary of its outcome: what was done, where (branch, files), and anything left. When someone else is its assignee (task_get says who), it's then in review, waiting on them; otherwise it's done. Complete your own task, the one you work on: a ticket's status is usually its owner's to move: its assignee's, or the agent's working on it for them. Anyone may still move it when it makes sense, such as when your answer to a blocked ticket's question settles it and you move it back; otherwise, on a ticket that isn't yours, comment or @-mention its owner rather than moving it. Nothing moves a ticket on its own but its code review and its own agent's work. Its owner, or the review integration, moves a task in review to done. While it's in review, the operator's comments on it come to you as messages: answer them with task_comment, and if they ask for more, do it and call task_complete again. When the operator tells you to skip the review, merge the work yourself where they say and complete the ticket: with an outcome saying where it landed, or, for a squash merge of your worktree's branch into its base, its id and the squash commit instead, which Agent Hub verifies. Ending your turn doesn't complete your task: it stays in development, and whoever runs it hears that you stopped. Use it when the work of your task is finished, as the last thing you do (or request_review, when the operator should look at it first). If you work for a bot, you have no request_review: complete when the work is committed on its branch and name the branch in outcome; the bot opens the review and passes on what comes back, and if it asks for changes, do them and complete again. While you wait for something running in the background, such as a test run, just end your turn: you're woken when it ends.",
+            "description": "Completes a task with a short summary of its outcome: what was done, where (branch, files), and anything left. When someone else is its assignee (task_get says who), it's then in review, waiting on them; otherwise it's done. Complete your own task, the one you work on: a ticket's status is usually its owner's to move: its assignee's, or the agent's working on it for them. Anyone may still move it when it makes sense, such as when your answer to a blocked ticket's question settles it and you move it back; otherwise, on a ticket that isn't yours, comment or @-mention its owner rather than moving it. Nothing moves a ticket on its own but its code review and its own agent's work. Its owner, or the review integration, moves a task in review to done. While it's in review, the operator's comments on it come to you as messages: answer them with task_comment, and if they ask for more, do it and call task_complete again. When the operator tells you to skip the review, merge the work yourself where they say and complete the ticket: with an outcome saying where it landed, or, for a squash merge of your worktree's branch into its base, its id and the squash commit instead, which Agent Hub verifies. Ending your turn doesn't complete your task: it stays in development, and whoever runs it hears that you stopped. Use it when the work of your task is finished, as the last thing you do (or request_review, when the operator should look at it first). If you work for a bot, you have no request_review: complete when the work is committed on its branch and name the branch in outcome; the bot opens the review and passes on what comes back, and if it asks for changes, do them and complete again. While you wait for something running in the background, such as a test run, just end your turn: you're woken when it ends. ".to_owned() + &embeds("its outcome"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -4156,6 +4165,32 @@ mod tests {
 
     /// Texts an agent writes with Markdown links to local files: `task_create`,
     /// `task_update` and `task_comment` keep the files and link them where they are.
+    #[test]
+    fn an_outcome_keeps_the_files_it_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("demo.mp4"), b"clip").unwrap();
+        let hub = std::sync::Arc::new(ar_data::Hub::open(&dir.path().join("hub.db")).unwrap());
+        let mut base = HubTasks::new(hub).unwrap();
+        let caller = ThreadRef { repo: repo.clone(), id: "worker".into() };
+        let agent = Role::Agent { thread: caller.clone() };
+        call(&mut base, &agent, &caller, "task_create", json!({"title": "Film it"})).unwrap();
+        let id = base.tasks().list(&Filter::default())[0].id;
+
+        let missing = json!({"id": id.to_string(), "outcome": "![gone](gone.mp4)"});
+        let err = call(&mut base, &agent, &caller, "task_complete", missing).unwrap_err();
+        assert!(err.contains("doesn't exist"), "{err}");
+        let done = json!({"id": id.to_string(), "outcome": "Done:\n\n[demo](demo.mp4)"});
+        call(&mut base, &agent, &caller, "task_complete", done).unwrap();
+        let task = base.tasks().get(id).unwrap().clone();
+        assert!(task.outcome.as_deref().unwrap().contains("![demo](<files/"), "{task:?}");
+        assert_eq!(task.files.len(), 1);
+        let read = call(&mut base, &agent, &caller, "task_get", json!({"id": id.to_string()})).unwrap();
+        let path = base.files().path(id, &task.files[0]);
+        assert!(read.contains(&format!("![demo](<{}>)", path.display())), "{read}");
+    }
+
     #[test]
     fn an_agent_embeds_local_files_in_its_texts() {
         let dir = tempfile::tempdir().unwrap();

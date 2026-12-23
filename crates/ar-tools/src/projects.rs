@@ -504,7 +504,7 @@ pub fn definitions() -> Vec<Value> {
             "Makes a project and returns it. Put tickets in it with the `project` of task_create or task_update.",
             json!({
                 "name": text("The project's name, which no other project in the lists has."),
-                "description": text("What it's for (markdown)."),
+                "description": text("What it's for (markdown). A screenshot or a video shows in place, embedded on a line of its own as ![demo](demo.mp4)."),
                 "lead": text(&format!("Who leads it: {lead}")),
                 "status": status,
                 "start": text(&date("When it starts,")),
@@ -521,7 +521,7 @@ pub fn definitions() -> Vec<Value> {
             json!({
                 "project": project,
                 "name": text("A new name."),
-                "description": text("A new description (markdown)."),
+                "description": text("A new description (markdown). A screenshot or a video shows in place, embedded on a line of its own as ![demo](demo.mp4)."),
                 "lead": nullable(&format!("Who leads it: {lead}")),
                 "status": status,
                 "start": nullable(&date("When it starts,")),
@@ -539,7 +539,7 @@ pub fn definitions() -> Vec<Value> {
             "Posts a written update on a project, as in Linear's project updates: what happened and where it stands, with its health. The project's health is its latest update's. Returns the update's id.",
             json!({
                 "project": project,
-                "body": text("The update (markdown)."),
+                "body": text("The update (markdown). A screenshot or a video shows in place, embedded on a line of its own as ![demo](demo.mp4)."),
                 "health": health.clone(),
             }),
             &["project", "body", "health"],
@@ -550,7 +550,7 @@ pub fn definitions() -> Vec<Value> {
             "Changes a project update's text or health; anyone may edit any update. Give only what changes.",
             json!({
                 "update": update,
-                "body": text("A new text (markdown)."),
+                "body": text("A new text (markdown). A screenshot or a video shows in place, embedded on a line of its own as ![demo](demo.mp4)."),
                 "health": health,
             }),
             &["update"],

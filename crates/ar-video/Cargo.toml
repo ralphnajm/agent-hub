@@ -1,0 +1,19 @@
+[package]
+name = "ar-video"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Videos: what their bytes are, how long they run and a still of each, through the machine's ffmpeg"
+license = "MIT"
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+uuid = { version = "1.29.3", features = ["v5"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

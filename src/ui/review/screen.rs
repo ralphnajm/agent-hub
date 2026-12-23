@@ -3768,10 +3768,13 @@ impl Shown {
         shown.gallery = texts
             .into_iter()
             .flat_map(|text| {
-                let local = ar_tasks::files::shown_images(&hosted.localize(text, &store, &shown.dirs));
-                let local = local.into_iter().filter(|embed| embed.image).map(|embed| shown.path(&embed.link));
+                let local = ar_tasks::files::shown_media(&hosted.localize(text, &store, &shown.dirs));
+                let is_image = |path: &str| ar_tasks::files::media(path) == Some(ar_tasks::files::Media::Image);
+                let local =
+                    local.into_iter().filter(|embed| is_image(&embed.link)).map(|embed| shown.path(&embed.link));
                 let theirs = ar_tasks::hosted::images::shown(text);
                 let theirs = theirs.into_iter().filter_map(|image| hosted.path(&image.url, &store));
+                let theirs = theirs.filter(|path| is_image(&path.to_string_lossy()));
                 local.chain(theirs).collect::<Vec<_>>()
             })
             .filter(|path| path.is_file())
@@ -3788,9 +3791,9 @@ impl Shown {
     }
 }
 
-/// A review's text: Markdown, with the images it embeds shown where they are (a file stored with
-/// the review, or an existing image's absolute path), each opening the review's images in the
-/// lightbox, and any other file it embeds on a line of its own as its chip.
+/// A review's text: Markdown, with the images and videos it embeds shown where they are (a file
+/// stored with the review, or an existing one's absolute path), each image opening the review's
+/// images in the lightbox, and any other file it embeds on a line of its own as its chip.
 fn review_text(
     id: impl Into<ElementId>,
     text: &str,
@@ -3798,14 +3801,14 @@ fn review_text(
     view: &WeakEntity<ReviewScreen>,
     cx: &App,
 ) -> AnyElement {
-    use crate::ui::attachments::{Block, HostImage, HostSources, blocks_of, file_chip, host_sizes, inline_image};
+    use crate::ui::attachments::{Block, HostSources, blocks_of, embedded, host_shown};
     let id: ElementId = id.into();
     let key = SharedString::from(format!("{id}"));
     // What it shows from a host is drawn from the copy here.
     let text = &crate::tasks::hosted_files(cx).localize(text, &ar_tasks::FileStore::app(), &shown.dirs);
-    let sizes = host_sizes(text);
+    let host = host_shown(text);
     let mut blocks = v_flex().gap_2().min_w_0();
-    for (number, block) in blocks_of(text, true).into_iter().enumerate() {
+    for (number, block) in blocks_of(text).into_iter().enumerate() {
         let block_id = SharedString::from(format!("{key}-{number}"));
         blocks = match block {
             Block::Text(text) => {
@@ -3824,14 +3827,7 @@ fn review_text(
                 embeds.into_iter().enumerate().map(|(index, embed)| {
                     let path = shown.path(&embed.link);
                     let id = ElementId::NamedInteger(block_id.clone(), index as u64);
-                    if let Some(size) = sizes.get(&embed.link).copied() {
-                        let (url, name, gallery) = (embed.link, embed.name, shown.gallery.clone());
-                        HostImage { id, url, name, size, gallery }.into_any_element()
-                    } else if embed.image {
-                        inline_image(id, &path, &embed.name, shown.gallery.clone(), cx)
-                    } else {
-                        file_chip(id, &path, &embed.name, None, shown.gallery.clone(), cx)
-                    }
+                    embedded(id, embed, &path, &host, None, shown.gallery.clone(), cx)
                 }),
             )),
         };

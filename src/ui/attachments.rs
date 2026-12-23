@@ -1,8 +1,9 @@
 //! Files added to what's written, and how they show. The message box and a
 //! ticket's texts (the new task dialog, its description and its comment box)
 //! take them the same ways: picked with the + button, pasted (a screenshot on
-//! the clipboard, or copied files) or dropped. Images show as images, other
-//! files as chips that open with the system's app.
+//! the clipboard, or copied files) or dropped. Images show as images, videos
+//! as a still with a play mark, other files as chips that open with the
+//! system's app.
 //!
 //! A ticket's text embeds its files with links ([`ar_tasks::files`]): in an
 //! editor each is a chip, and on the ticket's page each shows where it's
@@ -15,8 +16,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
+use ar_video::{Still, Stills, Tools};
+
 use gpui::{
-    AnyElement, App, ClipboardEntry, Context, Div, ElementId, ImageFormat, InteractiveElement as _, IntoElement,
+    AnyElement, App, Asset, ClipboardEntry, Context, Div, ElementId, ImageFormat, InteractiveElement as _, IntoElement,
     ObjectFit, ParentElement as _, PathPromptOptions, RenderOnce, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px,
 };
@@ -36,6 +39,10 @@ use ar_tasks::files::{self, Staged};
 /// How wide and tall an image in a ticket's text shows, at most.
 const IMAGE_WIDTH: f32 = 560.;
 const IMAGE_HEIGHT: f32 = 420.;
+/// A video's box, whatever the video's shape: 16:9, so nothing moves when its still comes.
+const VIDEO_SIZE: (f32, f32) = (IMAGE_WIDTH, IMAGE_WIDTH * 9. / 16.);
+/// The round mark over a video that says it plays.
+const PLAY_MARK: f32 = 52.;
 
 /// What the clipboard holds to attach.
 pub enum Clipped {
@@ -190,84 +197,243 @@ fn image_frame(id: impl Into<ElementId>, (width, height): (f32, f32), cx: &App) 
     frame
 }
 
-/// An image someone else put in a text on a host, drawn from the copy fetched in the
+/// The picture at `path` fitted into its frame, which must be `relative`. Laid out in the flow,
+/// a picture of another shape would take its own height and be cut off.
+fn fitted(path: PathBuf, fit: ObjectFit) -> impl IntoElement {
+    img(path).absolute().top_0().left_0().size_full().object_fit(fit)
+}
+
+/// The still of the video at a path, made in the background.
+struct VideoStill;
+
+impl Asset for VideoStill {
+    type Source = PathBuf;
+    type Output = Option<Still>;
+
+    fn load(path: Self::Source, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+        static STILLS: LazyLock<Arc<Stills>> =
+            LazyLock::new(|| Arc::new(Stills::new(ar_store::settings::cache_dir().join("video-stills"))));
+        async move {
+            let (sent, made) = async_channel::bounded(1);
+            // A thread of its own: it waits its turn, then on ffmpeg.
+            std::thread::spawn(move || {
+                let still = STILLS
+                    .still(&path, Tools::find().as_ref())
+                    .inspect_err(|err| tracing::debug!("No still of {}: {err}", path.display()));
+                let _ = sent.send_blocking(still.ok());
+            });
+            made.recv().await.ok().flatten()
+        }
+    }
+}
+
+/// A video shown where it's placed in a text: its still with a play mark and its length, in a
+/// box that's the same before there is one. A click opens it in the system's player.
+#[derive(IntoElement)]
+struct VideoBox {
+    id: ElementId,
+    path: PathBuf,
+    name: SharedString,
+    size: (f32, f32),
+}
+
+impl RenderOnce for VideoBox {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let made = window.use_asset::<VideoStill>(&self.path, cx);
+        // Without a still, once it's known there's none, the box says which video it is.
+        let unnamed = matches!(made, Some(None)).then(|| self.name.clone());
+        let still = made.flatten();
+        let theme = cx.theme();
+        let mark = theme.popover.opacity(0.94).blend(theme.overlay);
+        let ring = theme.ring;
+        let group = SharedString::from(format!("video {:?}", self.id));
+        let length = still.as_ref().and_then(|still| still.probe.seconds).map(ar_video::length_label);
+        let open = self.path;
+        image_frame(self.id, self.size, cx)
+            .group(group.clone())
+            .relative()
+            .role(gpui::Role::Button)
+            .aria_label(SharedString::from(format!("Play {}", self.name)))
+            .tab_index(0)
+            .hover(move |style| style.border_color(ring))
+            .focus_visible(move |style| style.border_color(ring))
+            .bg(cx.theme().secondary)
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                cx.open_with_system(&open);
+            })
+            .when_some(still, |frame, still| frame.child(fitted(still.path, ObjectFit::Contain)))
+            .child(
+                div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(
+                    div()
+                        .size(px(PLAY_MARK))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(mark)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .group_hover(group, move |style| style.border_color(ring))
+                        .child(icon(IconName::Play, IconSize::Lg).text_color(cx.theme().popover_foreground)),
+                ),
+            )
+            .when_some(unnamed, |frame, name| {
+                frame.child(
+                    div()
+                        .absolute()
+                        .left_3()
+                        .right_3()
+                        .bottom_2()
+                        .truncate()
+                        .text(Text::Sm, cx)
+                        .text_color(cx.theme().muted_foreground)
+                        .child(name),
+                )
+            })
+            .when_some(length, |frame, length| {
+                frame.child(
+                    div()
+                        .absolute()
+                        .right_2()
+                        .bottom_2()
+                        .px_1p5()
+                        .rounded_md()
+                        .bg(mark)
+                        .text(Text::Xs, cx)
+                        .text_color(cx.theme().popover_foreground)
+                        .child(SharedString::from(length)),
+                )
+            })
+    }
+}
+
+/// What a text shows from a host, by address: the size its tag gives, and whether it's written
+/// as a video is.
+pub(crate) type HostShown = HashMap<String, ((Option<u32>, Option<u32>), bool)>;
+
+/// A file a text embeds, shown where it is: an image or a video as itself, another file as its
+/// chip. `path` is where it is here, and `size` its size in bytes, if known.
+pub(crate) fn embedded(
+    id: ElementId,
+    embed: files::Embed,
+    path: &Path,
+    host: &HostShown,
+    size: Option<u64>,
+    gallery: Arc<[Picture]>,
+    cx: &App,
+) -> AnyElement {
+    if let Some((size, video)) = host.get(&embed.link).copied() {
+        return HostMedia { id, url: embed.link, name: embed.name, size, video, gallery }.into_any_element();
+    }
+    match files::media(&embed.link) {
+        Some(files::Media::Video) if path.is_file() => {
+            VideoBox { id, path: path.to_path_buf(), name: embed.name.into(), size: VIDEO_SIZE }.into_any_element()
+        }
+        Some(files::Media::Image) => inline_image(id, path, &embed.name, gallery, cx),
+        _ if embed.image => inline_image(id, path, &embed.name, gallery, cx),
+        _ => file_chip(id, path, &embed.name, size, gallery, cx),
+    }
+}
+
+/// An image or video someone else put in a text on a host, drawn from the copy fetched in the
 /// background. Until there's one, its place is kept by a box that opens its address: of the
 /// size its `<img>` tag gives, else one it's then fitted into until the page is opened again,
 /// so nothing moves.
 #[derive(IntoElement)]
-pub(crate) struct HostImage {
-    pub id: ElementId,
-    pub url: String,
-    pub name: String,
+struct HostMedia {
+    id: ElementId,
+    url: String,
+    name: String,
     /// The width and height its tag gives.
-    pub size: (Option<u32>, Option<u32>),
-    pub gallery: Arc<[Picture]>,
+    size: (Option<u32>, Option<u32>),
+    /// Written as a video is: only its copy says what it is.
+    video: bool,
+    gallery: Arc<[Picture]>,
 }
 
-impl RenderOnce for HostImage {
+impl RenderOnce for HostMedia {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let copy = host_copy(&self.url, cx);
         let missing = copy.is_none();
         let key = SharedString::from(format!("{:?} {}", self.id, self.url));
         let reserved = *window.use_keyed_state(key, cx, |_, _| missing).read(cx);
+        let video =
+            copy.as_ref().is_some_and(|path| files::media(&path.to_string_lossy()) == Some(files::Media::Video));
         #[allow(clippy::cast_precision_loss)]
         let given = match self.size {
             (Some(width), Some(height)) => Some(fit(Some((width as f32, height as f32)))),
             _ => None,
         };
+        // The box a video or an image not here yet starts with.
+        let guessed = if self.video { VIDEO_SIZE } else { fit(None) };
         let size = given.unwrap_or_else(|| match &copy {
-            Some(path) if !reserved => fit(image_size(path)),
-            _ => fit(None),
-        });
-        let frame = image_frame(self.id, size, cx);
-        let name = SharedString::from(self.name);
-        if let Some(path) = copy {
-            let gallery = self.gallery;
-            let open = path.clone();
-            frame
-                .role(gpui::Role::Image)
-                .aria_label(name)
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    lightbox::open_file(&open, &gallery, window, cx);
-                })
-                // In a box whose size was guessed, a small image isn't blown up to fill it.
-                .child(img(path).size_full().object_fit(if given.is_some() {
-                    ObjectFit::Contain
+            Some(path) if !reserved => {
+                if video {
+                    VIDEO_SIZE
                 } else {
-                    ObjectFit::ScaleDown
-                }))
-        } else {
-            let url = self.url;
-            frame
-                .role(gpui::Role::Link)
-                .aria_label(SharedString::from(format!("Open {name}")))
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(cx.theme().secondary)
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    cx.open_url(&url);
-                })
-                .child(icon(IconName::Image, IconSize::Lg).text_color(cx.theme().muted_foreground))
+                    fit(image_size(path))
+                }
+            }
+            _ => guessed,
+        });
+        let name = SharedString::from(self.name);
+        match copy {
+            Some(path) if video => VideoBox { id: self.id, path, name, size }.into_any_element(),
+            Some(path) => {
+                let gallery = self.gallery;
+                let open = path.clone();
+                image_frame(self.id, size, cx)
+                    .role(gpui::Role::Image)
+                    .aria_label(name)
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        lightbox::open_file(&open, &gallery, window, cx);
+                    })
+                    // In a box whose size was guessed, a small image isn't blown up to fill it.
+                    .relative()
+                    .child(fitted(path, if given.is_some() { ObjectFit::Contain } else { ObjectFit::ScaleDown }))
+                    .into_any_element()
+            }
+            None => {
+                let url = self.url;
+                let mark = if self.video { IconName::Video } else { IconName::Image };
+                image_frame(self.id, size, cx)
+                    .role(gpui::Role::Link)
+                    .aria_label(SharedString::from(format!("Open {name}")))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(cx.theme().secondary)
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        cx.open_url(&url);
+                    })
+                    .child(icon(mark, IconSize::Lg).text_color(cx.theme().muted_foreground))
+                    .into_any_element()
+            }
         }
     }
 }
 
-/// The copy here of the host's image at `url`, if there's one.
+/// The copy here of the host's image or video at `url`, if there's one.
 fn host_copy(url: &str, cx: &App) -> Option<PathBuf> {
     crate::tasks::hosted_files(cx).path(url, &FileStore::app()).filter(|path| path.is_file())
 }
 
 /// The copies of the hosts' images `text` shows, for the lightbox.
 pub(crate) fn host_pictures(text: &str, cx: &App) -> Vec<Picture> {
-    images::shown(text).iter().filter_map(|image| host_copy(&image.url, cx)).map(|path| Picture::file(&path)).collect()
+    images::shown(text)
+        .iter()
+        .filter_map(|image| host_copy(&image.url, cx))
+        .filter(|path| files::media(&path.to_string_lossy()) == Some(files::Media::Image))
+        .map(|path| Picture::file(&path))
+        .collect()
 }
 
-/// The hosts' images `text` shows, by their addresses, with the size each is given.
-pub(crate) fn host_sizes(text: &str) -> HashMap<String, (Option<u32>, Option<u32>)> {
-    images::shown(text).into_iter().map(|image| (image.url, image.size)).collect()
+/// What `text` shows from hosts, by address.
+pub(crate) fn host_shown(text: &str) -> HostShown {
+    images::shown(text).into_iter().map(|image| (image.url, (image.size, image.video))).collect()
 }
 
 /// What Markdown draws hosts' images from: their copies, never the network.
@@ -350,6 +516,8 @@ pub fn file_icon(path: &Path) -> IconName {
     let media_type = files::media_type(&path.to_string_lossy());
     if files::shows_as_image(media_type) {
         IconName::Image
+    } else if media_type.starts_with("video/") {
+        IconName::Video
     } else if media_type.starts_with("text/") || media_type == "application/pdf" {
         IconName::FileText
     } else {
@@ -357,9 +525,9 @@ pub fn file_icon(path: &Path) -> IconName {
     }
 }
 
-/// A ticket's text, its description or a comment: Markdown, with each file
-/// it embeds on a line of its own shown there (an image as itself, another
-/// file as its chip), found from `dir`, the ticket's folder. `files` are the
+/// A ticket's text, its description, a comment or its outcome: Markdown, with
+/// each file it embeds on a line of its own shown there (an image or a video as
+/// itself, another file as its chip), found from `dir`, the ticket's folder. `files` are the
 /// ticket's, for their sizes.
 pub fn task_text(id: &str, text: &str, dir: &Path, files: &[TaskFile], cx: &App) -> AnyElement {
     // What it shows from a host is drawn from the copy here.
@@ -507,9 +675,9 @@ fn plain_task_text(id: &str, text: &str, dir: &Path, files: &[TaskFile], cx: &Ap
     let mut gallery = ticket_images(dir, files).to_vec();
     gallery.extend(host_pictures(text, cx));
     let gallery: Arc<[Picture]> = gallery.into();
-    let sizes = host_sizes(text);
+    let host = host_shown(text);
     let mut blocks = v_flex().gap_2().min_w_0();
-    for (number, block) in blocks_of(text, false).into_iter().enumerate() {
+    for (number, block) in blocks_of(text).into_iter().enumerate() {
         let block_id = SharedString::from(format!("{id}-{number}"));
         blocks = match block {
             Block::Text(text) => blocks.child(markdown(block_id, &text, dir, gallery.clone(), cx)),
@@ -517,15 +685,8 @@ fn plain_task_text(id: &str, text: &str, dir: &Path, files: &[TaskFile], cx: &Ap
                 embeds.into_iter().enumerate().map(|(index, embed)| {
                     let path = files::resolve(dir, &embed.link);
                     let id = ElementId::NamedInteger(block_id.clone(), index as u64);
-                    if let Some(size) = sizes.get(&embed.link).copied() {
-                        let (url, name, gallery) = (embed.link, embed.name, gallery.clone());
-                        HostImage { id, url, name, size, gallery }.into_any_element()
-                    } else if embed.image {
-                        inline_image(id, &path, &embed.name, gallery.clone(), cx)
-                    } else {
-                        let size = files.iter().find(|file| file.id == embed.file()).map(|file| file.size);
-                        file_chip(id, &path, &embed.name, size, gallery.clone(), cx)
-                    }
+                    let size = files.iter().find(|file| file.id == embed.file()).map(|file| file.size);
+                    embedded(id, embed, &path, &host, size, gallery.clone(), cx)
                 }),
             )),
         };
@@ -582,9 +743,10 @@ pub(crate) enum Block {
 }
 
 /// `text` in blocks: its Markdown, and the files it embeds outside code,
-/// each where it is: an image anywhere, another file on a line of its own
-/// (a link inside a sentence stays a link).
-pub(crate) fn blocks_of(text: &str, loose: bool) -> Vec<Block> {
+/// each where it is: an `![…]` anywhere, another link alone on its line, or
+/// among only links to images and videos there (a link inside a sentence stays
+/// a link).
+pub(crate) fn blocks_of(text: &str) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
     let mut at = 0;
     let push_text = |blocks: &mut Vec<Block>, part: &str| match blocks.last_mut() {
@@ -598,20 +760,17 @@ pub(crate) fn blocks_of(text: &str, loose: bool) -> Vec<Block> {
             blocks.push(Block::Text(part[from..].to_owned()));
         }
     };
-    let mut embeds = if loose { files::shown_images(text) } else { files::shown_embeds(text) };
-    // A host's images too. One in a table or a link stays with the Markdown around it.
+    let mut embeds = files::shown_media(text);
+    // A host's images and videos too. One in a table or a link stays with the Markdown around it.
     embeds.extend(images::shown(text).into_iter().filter_map(|image| {
         let line = &text[text[..image.range.start].rfind('\n').map_or(0, |at| at + 1)..image.range.start];
         let inside = line.trim_start().starts_with('|') || line.ends_with('[');
         (!inside).then_some(files::Embed { range: image.range, name: image.name, link: image.url, image: true })
     }));
     embeds.sort_by_key(|embed| embed.range.start);
+    let lines = files::media_lines(text);
     for embed in embeds {
-        let line_start = text[..embed.range.start].rfind('\n').map_or(0, |at| at + 1);
-        let line_end = text[embed.range.end..].find('\n').map_or(text.len(), |at| embed.range.end + at);
-        let alone =
-            text[line_start..embed.range.start].trim().is_empty() && text[embed.range.end..line_end].trim().is_empty();
-        if !(alone || embed.image) {
+        if !(embed.image || lines.contains(&embed.range) || files::alone_on_line(text, &embed.range)) {
             continue;
         }
         push_text(&mut blocks, &text[at..embed.range.start]);
@@ -784,7 +943,7 @@ mod tests {
     fn a_text_shows_its_files_where_they_are() {
         let text = "Broken here:\n\n![a.png](<files/1/a.png>)\n\n[b.pdf](<files/2/b.pdf>)\nAfter, see [b.pdf](<files/2/b.pdf>).\n\
                     ```\n![c.png](<files/3/c.png>)\n```\n";
-        let blocks = blocks_of(text, false);
+        let blocks = blocks_of(text);
         assert_eq!(blocks.len(), 3, "{blocks:?}");
         assert_eq!(blocks[0], Block::Text("Broken here:\n\n".into()));
         let Block::Files(row) = &blocks[1] else { panic!("{blocks:?}") };
@@ -801,7 +960,7 @@ mod tests {
     fn an_image_inside_a_sentence_shows_there() {
         let text = "Before: ![a.png](<files/1/a.png>) after: ![b.png](<files/2/b.png>) ![c.png](files/3/c.png)\n\
                     and `![d.png](<files/4/d.png>)` in code.\n";
-        let blocks = blocks_of(text, false);
+        let blocks = blocks_of(text);
         assert_eq!(blocks.len(), 5, "{blocks:?}");
         assert_eq!(blocks[4], Block::Text("and `![d.png](<files/4/d.png>)` in code.\n".into()));
         assert_eq!(blocks[0], Block::Text("Before: ".into()));
@@ -810,9 +969,21 @@ mod tests {
         let Block::Files(row) = &blocks[3] else { panic!("{blocks:?}") };
         assert_eq!(row.iter().map(|embed| embed.name.as_str()).collect::<Vec<_>>(), ["b.png", "c.png"]);
         // What follows on the next line is text again; code shows as written.
-        let blocks = blocks_of("![a.png](<files/1/a.png>) x\nNext `![d.png](<files/4/d.png>)`\n", false);
+        let blocks = blocks_of("![a.png](<files/1/a.png>) x\nNext `![d.png](<files/4/d.png>)`\n");
         assert_eq!(blocks.len(), 2, "{blocks:?}");
         assert_eq!(blocks[1], Block::Text(" x\nNext `![d.png](<files/4/d.png>)`\n".into()));
+    }
+
+    #[test]
+    fn an_image_or_video_linked_alone_on_its_line_shows_there() {
+        let text = "[a.png](files/1/a.png) [b.mp4](files/2/b.mp4)\nSee [c.mp4](files/3/c.mp4).\n\
+                    - [d.mp4](files/4/d.mp4)\nhttps://github.com/user-attachments/assets/1\n";
+        let blocks = blocks_of(text);
+        let Block::Files(row) = &blocks[0] else { panic!("{blocks:?}") };
+        assert_eq!(row.iter().map(|embed| embed.name.as_str()).collect::<Vec<_>>(), ["a.png", "b.mp4"]);
+        let Block::Text(rest) = &blocks[1] else { panic!("{blocks:?}") };
+        assert!(rest.contains("See [c.mp4]") && rest.contains("- [d.mp4]"), "{rest}");
+        assert!(matches!(&blocks[2], Block::Files(row) if row[0].name == "video"), "{blocks:?}");
     }
 
     #[test]

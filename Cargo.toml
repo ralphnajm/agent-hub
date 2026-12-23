@@ -33,6 +33,7 @@ ar-store = { path = "crates/ar-store" }
 ar-syntax = { path = "crates/ar-syntax" }
 ar-tasks = { path = "crates/ar-tasks" }
 ar-tools = { path = "crates/ar-tools" }
+ar-video = { path = "crates/ar-video" }
 ar-voice = { path = "crates/ar-voice" }
 async-channel.workspace = true
 ctrlc = { version = "3.5.3", features = ["termination"] }

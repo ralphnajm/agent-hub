@@ -20,6 +20,9 @@ Then build and check from the checkout, directly on the host. rustup installs th
 and components `rust-toolchain.toml` asks for on first use. The first build also downloads the pinned
 tools of the Hub agent's helper into `target/helper-tools` (this needs `curl` and `unzip`).
 
+`ffmpeg` (with `ffprobe`) is optional: the app uses it for a video's still and length. The steps files that
+check videos (`scripts/steps/*media*.txt`) need it to make their clips.
+
 ```sh
 make build
 make check

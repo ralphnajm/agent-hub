@@ -1,7 +1,7 @@
 # The web tools of Agent Hub's own agent on GPT, by its real helper against a stand-in for OpenAI (scripts/fake-chatgpt.py,
 # which answers a search as the real one did): `search_web` shows as `WebSearch` with its sources first, and the reply's
 # link is one of them; `read_page` reads from a server on this machine that stands in for the made-up host pages.test,
-# shows as `WebFetch`, and refuses this machine's own addresses.
+# shows as `WebFetch`, and refuses this machine's own addresses. The conversation goes on after a restart.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
 # setup: chmod +x "$ROOT/scripts/fake-chatgpt.py" && ln -s "${BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/agent-hub}" "$HOME/agent-hub"
 # setup: mkdir -p "$HOME/openai" && nohup python3 "$ROOT/scripts/fake-chatgpt.py" "$FREE_PORT" "$HOME/openai" >"$HOME/openai/server.log" 2>&1 &
@@ -44,5 +44,16 @@ type read http://127.0.0.1:1/notes.html
 key Return
 within 30 entity thread agent=hub state=idle
 within 30 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%127.0.0.1 is a private address%' => 1
+# After a restart the conversation, with what was searched and read, goes on.
+restart
+entity thread agent=hub state=idle
+click 25 66
+settled
+click Stand-in chat
+text Message Hub
+click Message Hub
+type after the restart
+key Return
+within 30 item OK: after the restart
 shot end
 sh pkill -f "fake-chatgpt.py $FREE_PORT " || true

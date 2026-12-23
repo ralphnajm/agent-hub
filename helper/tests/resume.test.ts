@@ -14,7 +14,10 @@ class Conversation {
   private sessionId?: string;
   private readonly log: string;
 
-  constructor(readonly cwd: string) {
+  constructor(
+    readonly cwd: string,
+    private readonly env: Record<string, string> = {},
+  ) {
     this.log = join(cwd, "requests.jsonl");
   }
 
@@ -24,7 +27,7 @@ class Conversation {
   }
 
   async ask(text: string, model = "fake/echo") {
-    const turn = await ask(this.cwd, text, this.open(model), { AGENT_HUB_PI_FAKE_LOG: this.log });
+    const turn = await ask(this.cwd, text, this.open(model), { ...this.env, AGENT_HUB_PI_FAKE_LOG: this.log });
     await turn.ended();
     await this.keep(turn);
     return turn;
@@ -176,3 +179,15 @@ test("no session file is written anywhere", async () => {
   expect(files.filter((file) => file.endsWith(".jsonl"))).toEqual(["requests.jsonl"]);
   expect(files.some((file) => /sessions?$/.test(file))).toBe(false);
 });
+
+test("what a summary is made of starts each web result with where it came from", async () => {
+  using dir = folder();
+  const page = `<title>Long</title><p>${"word ".repeat(8000)}</p>`;
+  using server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response(page, { headers: { "content-type": "text/html" } }) });
+  const talk = new Conversation(dir.path, { AGENT_HUB_PAGE_HOST: `pages.test=127.0.0.1:${server.port}` });
+  await talk.ask(`call read_page {"url":"http://pages.test/long"}`);
+  for (const part of ["first", "second"]) await talk.ask(`${part}, take your time ${"filler ".repeat(6000)}`);
+  await talk.ask("go on", "fake/small");
+  const summarized = talk.requests().find(isSummary)!;
+  expect(summarized.messages.map(text).join("\n")).toContain("Source: http://pages.test/long");
+}, 60_000);

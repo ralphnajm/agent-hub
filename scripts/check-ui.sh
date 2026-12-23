@@ -10,7 +10,9 @@
 #   scripts/check-ui.sh [steps file...]
 #   JOBS=1 scripts/check-ui.sh      one at a time
 #   SLOTS=n                         cases running at once on the machine, across every
-#                                   suite and checkout (default: half the CPUs)
+#                                   suite and checkout (default: a quarter of the CPUs)
+#
+# On a systemd desktop a suite runs in the user's background slice, so the apps in use go first.
 #
 # Lines `# setup: command` in a steps file run before the app starts, with
 # $REPO, $XDG and $ROOT (this checkout) set (to seed tasks or files). Setup,
@@ -30,7 +32,7 @@ if [ "${1:-}" = --run-case ]; then
     # Each case waits for one of SLOTS places shared by every suite on this machine, from
     # any checkout: suites started side by side would otherwise run more apps than there
     # are CPUs for, and their steps would time out.
-    slots=${SLOTS:-$(($(nproc) / 2))}
+    slots=${SLOTS:-$(($(nproc) / 4))}
     ((slots >= 1)) || slots=1
     pool=${XDG_RUNTIME_DIR:-/tmp}/agent-hub-check-ui
     mkdir -p "$pool" || exit 1
@@ -138,6 +140,13 @@ for steps in "${files[@]}"; do
     fi
     names[$name]=1
 done
+
+# The desktop shares the CPUs between apps' groups, where `nice` counts only within one: the
+# background slice gives way to all of them. The same process goes on there, so Stop still ends it.
+background=(systemd-run --user --scope --quiet --collect --slice=background.slice)
+if [[ -z ${AR_UI_BACKGROUND:-} ]] && "${background[@]}" true 2> /dev/null; then
+    AR_UI_BACKGROUND=1 exec "${background[@]}" "$root/scripts/check-ui.sh" "$@"
+fi
 
 cpus=$(nproc)
 jobs=$((cpus / 2)); ((jobs >= 1)) || jobs=1; ((jobs <= 6)) || jobs=6

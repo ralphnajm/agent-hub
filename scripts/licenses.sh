@@ -7,6 +7,21 @@ if [ "$(cargo-about --version 2>/dev/null || true)" != "cargo-about $version" ];
     exit 1
 fi
 
+# Collecting the texts takes minutes of CPU. What made the notices right once does so again: a check
+# of the same inputs is skipped, in every worktree of the repo.
+inputs() {
+    { echo "$version"; git ls-files -z '*Cargo.toml' | xargs -0 cat Cargo.lock about.toml about.hbs helper/NOTICES.md \
+        THIRD-PARTY-NOTICES.md scripts/licenses.sh; } | sha256sum
+}
+checked=$(git rev-parse --git-common-dir 2>/dev/null || echo target)/agent-hub-licenses-checked
+if [ "${2:-}" = --check ]; then
+    now=$(inputs)
+    if [ "$(cat "$checked" 2>/dev/null || true)" = "$now" ]; then
+        echo "The third-party notices were checked with these inputs before."
+        exit 0
+    fi
+fi
+
 # The Hub agent's helper lists its own, checked by its build (scripts/build-helper.sh --check).
 [ "${2:-}" = --check ] || scripts/build-helper.sh --licenses
 
@@ -28,6 +43,8 @@ if [ "${2:-}" = --check ]; then
         echo "$notices is out of date. Run 'make licenses' and commit the result." >&2
         exit 1
     fi
+    # A sandbox may not let it be kept: then it's checked again next time.
+    (printf '%s\n' "$now" > "$checked") 2>/dev/null || true
 else
     chmod 644 "$tmp"
     mv -f "$tmp" "$notices"

@@ -93,7 +93,8 @@ and macOS; on other platforms the app builds without the helper, and only that a
 `make check-ui` clicks through the built app headless, running each steps file
 under `scripts/steps/` against a fresh demo repo and a stand-in for Claude Code
 that replays recorded sessions. Build first with `make build`. While working on a
-flow, run the steps files for that area. Run the full suite before merging.
+flow, run the steps files for that area and any others that go through what you
+changed. Whoever merges runs the full suite, once.
 
 ```sh
 make check-ui STEPS="scripts/steps/tasks-*.txt"
@@ -102,7 +103,9 @@ make check-ui JOBS=1
 ```
 
 By default, the runner uses half the available CPUs, rounded down, with one to six
-workers. Set `JOBS` to choose another limit. Each steps file gets a fresh repo
+workers. Set `JOBS` to choose another limit. Across every checkout, at most a
+quarter of the CPUs' worth of files run at once (`SLOTS`), in the user's systemd
+background slice, so the apps in use go first. Each steps file gets a fresh repo
 and its own Xvfb display, D-Bus session, and XDG directories. Setup lines
 (`# setup: command`), `sh` steps and the app share the fixture's `HOME` and Git
 config, seeded with the demo identity and `main` as the default branch. Results
@@ -159,7 +162,8 @@ name in Settings › Appearance › Theme file; it's used while the app is in th
 
 Run `make install-cargo-about` to install the pinned notice generator. Run `make licenses` whenever `Cargo.lock`,
 `about.toml`, or the bundled-asset notices in `about.hbs` change, and when the helper's packages or tools do: their part is
-`helper/NOTICES.md`, written by `helper/licenses.ts`.
+`helper/NOTICES.md`, written by `helper/licenses.ts`. `make check-licenses` skips what it already checked: it remembers its last
+good inputs in the repo's Git folder.
 
 ## Coming from Agent Review
 

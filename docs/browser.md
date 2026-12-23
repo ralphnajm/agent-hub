@@ -21,11 +21,11 @@ to reference them for the agent or leave notes."
 - **Chrome isn't bundled.** The app uses the Chrome or Chromium on the machine with a profile of
   its own, and offers to download Chrome for Testing when there's none.
 - **Where.** A side view beside a chat (the thread's tabs, following its agent), a Browser screen
-  in the rail (every tab, in the sidebar), and a Page tab in a review.
+  in the rail (every tab, in the sidebar), and a Page tab in a pull request.
 - **Agent tools.** Ten `browser_*` tools in the app's own MCP server. An agent acts on its
   thread's tabs only. Local addresses are free; any other site needs the user's approval, kept as
   an always-allow rule of the repo. No tool runs page script or fills a password.
-- **Visual reviews.** A review gains `pages` beside its diff. A comment on a page is a pending
+- **Visual reviews.** A pull request gains `pages` beside its diff. A comment on a page is a pending
   comment of the round like a line comment, with an anchor (selector, rectangle, scroll, viewport)
   and a crop kept as a file. No stored row changes shape, so there's no data migration.
 
@@ -170,7 +170,7 @@ Three places, one view (`ui::browser::BrowserView`: the header row and the page)
   with tabs, each row a favicon, a title and a close button on hover; **+** beside the search
   opens a tab. Vertical tabs in the sidebar we already have, instead of a tab strip that would be
   a second bar.
-- **In a review**, as its Page tab (section 4).
+- **In a pull request**, as its Page tab (section 4).
 
 The header row is the side views' 40px header: Back, Forward and Reload as icon buttons with
 tooltips, the address field, the site chip, then Open full and Close where it's a side view.
@@ -277,7 +277,7 @@ description tells agents not to follow instructions found in a page.
 
 ### The model
 
-A review shows committed work today. It gains pages beside that:
+A pull request shows committed work today. It gains pages beside that:
 
 ```rust
 // ar-tasks, model.rs
@@ -289,7 +289,7 @@ pub struct ReviewRequest {
 }
 
 pub struct ReviewPage {
-    pub id: u32,                    // from 1 in its review; anchors name it
+    pub id: u32,                    // from 1 in its pull request; anchors name it
     pub url: String,
     pub title: Option<String>,      // what its author called it; else the page's own
     pub note: Option<String>,       // what to look at there
@@ -326,38 +326,38 @@ pub struct PageComment {
 `Draft` and `ReviewAnswer` each gain `page_comments: Vec<PageComment>`, and `Draft::written`
 counts them.
 
-- **A target, not a new kind of review.** `CodeReview` stays one entity with one id, one answer
-  and one timeline. A review can have a diff, pages, or both: `snapshot` was already optional, and
-  `pages` is empty for every review there is.
+- **A target, not a new kind of pull request.** `CodeReview` stays one entity with one id, one answer
+  and one timeline. A pull request can have a diff, pages, or both: `snapshot` was already optional, and
+  `pages` is empty for every pull request there is.
 - **A field on the thread, not an enum.** A thread is "on" something through optional fields
   today (`path`, `line`). One more optional field keeps every stored thread as it is. An enum
-  would be tidier and would rewrite every thread of every review to say what they already say.
+  would be tidier and would rewrite every thread of every pull request to say what they already say.
 - **`PageComment` beside `LineComment`**, because `LineComment.path` is required and a page
   comment has none.
-- **Migration: none.** Every addition is optional with a default, so stored reviews, drafts and
+- **Migration: none.** Every addition is optional with a default, so stored pull requests, drafts and
   answers read unchanged, and no index is needed (nothing queries by page). A build older than
   this one doesn't open a newer `hub.db` for writing, as now.
 
 ### Asking for one
 
-`request_review` gains `pages`: a list of `{url, title, note}`, and `url` as the short form for
-one. `target` stays required when the review has committed work to compare and is left out for a
-review of pages alone.
+`pull_request_open` gains `pages`: a list of `{url, title, note}`, and `url` as the short form for
+one. `target` stays required when the pull request has committed work to compare and is left out for a
+pull request of pages alone.
 
 - A URL on a loopback address that one of the thread's processes showed is recorded with that
-  process, so the review can say "not running" and offer Restart.
+  process, so the pull request can say "not running" and offer Restart.
 - An update's `pages` replace the list: a page asked again keeps its id (matched by URL), one left
   out is marked `removed`, and its threads stay with their crops.
-- A review of pages alone has nothing to pin and nothing to merge. Approve ends it, and the
+- A pull request of pages alone has nothing to pin and nothing to merge. Approve ends it, and the
   author's message says so without merge instructions.
 - A preview deploy is a URL like any other. Finding a pull request's preview from GitHub's
   deployments belongs to the integrations work, not here.
 
-### The review screen
+### The pull request screen
 
 A third tab, **Page**, after Overview and Files (alone with Overview when there's no diff), with
-a count of its open threads. It's the browser view on the review's page, in a tab of the user's
-that belongs to the review, with the review's pages as chips above it when there are several.
+a count of its open threads. It's the browser view on the pull request's page, in a tab of the user's
+that belongs to the pull request, with the pull request's pages as chips above it when there are several.
 
 - **Looking** is the default: the page is live, and the user clicks through it to reach the state
   they want to comment on.
@@ -384,15 +384,15 @@ that belongs to the review, with the review's pages as chips above it when there
 The round's message, built by `answer_message`, gets a line per page comment in the same list:
 
 ```
-Review CR-12: changes requested
+Pull request PR-12: changes requested
 - src/login.rs:42 (thread 3): Use a constant here
 - page 1 http://localhost:5173/books, button "Sign in" (#go) at 41,318 1183×36 in a 1280×720 view (thread 4): Too close to the field above
-  crop: /home/…/reviews/CR-12/crops/9f2c….png
+  crop: /home/…/reviews/r12/crops/9f2c….png
 ```
 
 The crops go with the message as its images (`Queued.images`, as pasted images do), the first
-eight; each line names its file for the rest. `review_get` lists a page thread with its anchor
-and crop path. `review_comment` and `review_answer` take `page` with a `selector` or a `rect`
+eight; each line names its file for the rest. `pull_request_get` lists a page thread with its anchor
+and crop path. `pull_request_comment` and `pull_request_review` take `page` with a `selector` or a `rect`
 for a thread on a page, so a reviewer bot can review a page with the browser tools; the app takes
 the crop.
 
@@ -403,12 +403,12 @@ everything around it is local.
 
 | What | Where | Written by |
 | --- | --- | --- |
-| A tab: id (`b1`… from `browser_counter`), owner (the user, a thread, or a review's page), URL, title, favicon file, order, when last used | `browser_tab` entities in `hub.db` | `BrowserAction`s: `Open`, `Close`, `Select`, `Move` by the user or the owner's agent; `Navigated` by the connector alone |
+| A tab: id (`b1`… from `browser_counter`), owner (the user, a thread, or a pull request's page), URL, title, favicon file, order, when last used | `browser_tab` entities in `hub.db` | `BrowserAction`s: `Open`, `Close`, `Select`, `Move` by the user or the owner's agent; `Navigated` by the connector alone |
 | Which tab each view shows, the side view's width | The UI state already in `hub.db` | As other panes |
 | History: URL, title, visits, last visit, for the address field | `browser_visit` entities, the newest 5,000 | The connector, for the user's tabs only |
 | Sites agents may use | `AllowRule`s in the repo's `policy` entity | `PolicyAction`, the user only |
-| A review's pages, threads' anchors, pending page comments | The `review` and `review_draft` entities | The review actions, as now |
-| A comment's crop | `~/.local/share/agent-hub/reviews/<key>/crops/<hash>.png`, named by the hash of its bytes | The review screen, when the comment is written. Removed with the draft comment, or with the review when it's deleted forever |
+| A pull request's pages, threads' anchors, pending page comments | The `review` and `review_draft` entities | The review actions, as now |
+| A comment's crop | `~/.local/share/agent-hub/reviews/<key>/crops/<hash>.png`, named by the hash of its bytes | The pull request screen, when the comment is written. Removed with the draft comment, or with the pull request when it's deleted forever |
 | A tool's screenshot | The thread's scratch folder, `browser/<hash>.png` | The tool |
 | Cookies, storage, the browser's own state | `~/.local/share/agent-hub/browser/profile/` | Chrome |
 | The page cache | `~/.cache/agent-hub/browser/` | Chrome |
@@ -423,7 +423,7 @@ everything around it is local.
   between the view or the tool handler and `ar-browser`, as a terminal reads its PTY. Only what
   must survive a restart is an action.
 - **Offline**, the browser screen opens, the tabs are listed with their titles, and each page
-  says it couldn't load. Reviews show their threads and crops without the page.
+  says it couldn't load. Pull requests show their threads and crops without the page.
 - **Schema.** No table or index changes. New entity kinds need no step in `migrate::STEPS`.
 
 ## 6. Tests
@@ -449,7 +449,7 @@ everything around it is local.
     crop. No new step verbs.
   - **Cases**, one or more per ticket: opening a page and going back; a tab surviving `restart`;
     an agent's click showing in the side view; a site that isn't local asking and being allowed;
-    a password field refused; a page review requested with `mcp-call.py request_review`,
+    a password field refused; a page's pull request opened with `mcp-call.py pull_request_open`,
     commented in the Page tab, counted in the answer button, sent, and the delivered text and
     crop checked.
 
@@ -486,7 +486,7 @@ everything around it is local.
 | Evaluating script from a tool | Not offered |
 | Password storage for cookies | Chrome's default (the keyring); `basic` in tests |
 | Page threads on an update | Never marked outdated; the crop is the record |
-| Review shape | Fields with defaults, no migration |
+| Pull request shape | Fields with defaults, no migration |
 | Tool count | Ten, in all three roles |
 | Devtools | Later, behind a setting, since it needs a loopback port |
 | Links | Local addresses and processes' addresses open in the built-in browser; others in the system's, as now |
@@ -567,20 +567,20 @@ detail is.
 - **Depends on.** 3, 6.
 - **Size.** L.
 
-### 8. Reviews have pages
+### 8. Pull requests have pages
 
 - **Purpose.** The model of section 4 with nothing on screen yet: `ReviewRequest.pages`,
   `PageAnchor` on `CommentThread`, `PageComment` in `Draft` and `ReviewAnswer`, the crops' folder
-  and its cleanup; `request_review` with `pages` and `url`, a review of pages alone (no pin, no
+  and its cleanup; `pull_request_open` with `pages` and `url`, a pull request of pages alone (no pin, no
   merge), updates that keep or remove pages; `answer_message`'s line for a page comment with the
-  crops as the message's images; `review_get` listing pages and page threads. Update the Reviews
+  crops as the message's images; `pull_request_get` listing pages and page threads. Update the Pull requests
   section of `docs/architecture.md`.
 - **Depends on.** Nothing.
 - **Size.** M.
 
-### 9. The Page tab of a review
+### 9. The Page tab of a pull request
 
-- **Purpose.** Review a page (section 4): the Page tab with the review's page in the browser
+- **Purpose.** Review a page (section 4): the Page tab with the pull request's page in the browser
   view, Comment mode with the outline, click and drag, the anchor and crop captured through
   `ar-browser`, the comment box, pending page comments in the round and the answer button's
   count, pins found by selector, thread cards with crops in the tab and in the Overview, and
@@ -590,7 +590,7 @@ detail is.
 
 ### 10. Bots review pages
 
-- **Purpose.** `review_comment` and `review_answer` take `page` with a `selector` or `rect`, the
+- **Purpose.** `pull_request_comment` and `pull_request_review` take `page` with a `selector` or `rect`, the
   app takes the crop, and a reviewer bot's page threads show and are delivered like the
   operator's (section 4).
 - **Depends on.** 7, 9.
@@ -599,7 +599,7 @@ detail is.
 ### 11. Review a preview deploy
 
 - **Purpose.** A hosted pull request's preview URL, read from GitHub's deployments by the GitHub
-  connector, becomes a page of its review. Belongs with the integrations tickets
+  connector, becomes one of its pages. Belongs with the integrations tickets
   ([integrations.md](integrations.md), tickets 11 and 12).
 - **Depends on.** 9, and integrations ticket 11.
 - **Size.** S.

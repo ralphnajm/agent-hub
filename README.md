@@ -16,9 +16,9 @@ One coding agent in a terminal is useful. Five of them, in five terminals, are a
 who's stuck, what changed, what's ready to merge.
 
 Agent Hub is a desktop app that takes over that job. Say what you want. Bots split it into tickets, put Claude Code
-and Codex to work on them, check the results and come back with what needs you: a question, or a review.
+and Codex to work on them, check the results and come back with what needs you: a question, or a pull request.
 
-![A bot's chat: it split a request into tickets, two agents are building, and one review waits](data/screenshots/bot.png)
+![A bot's chat: it split a request into tickets, two agents are building, and one pull request waits](data/screenshots/bot.png)
 
 ## What you can do with it
 
@@ -42,20 +42,20 @@ back with a note. Building starts from a plan you agreed to.
 
 ### Review agents the way you review people
 
-Finished work arrives as a review, like a pull request: the diff, the commits, and threads you can comment in. Request
+Finished work arrives as a pull request: the diff, the commits, and threads you can comment in. Request
 changes and the agent answers and fixes. Approve and it merges. Give a repo required checks, and nothing merges until
 they pass.
 
-![A review: the changed files, side by side](data/screenshots/review.png)
+![A pull request: the changed files, side by side](data/screenshots/review.png)
 
 ### Keep Linear and GitHub, skip the tab switching
 
 Linear tickets and projects sync both ways, so an agent can work on a Linear ticket and your team sees it move. GitHub
-pull requests that need you show up beside your agents' reviews, and you can comment on, approve and merge them there.
+pull requests that need you show up beside your agents' own, and you can comment on, approve and merge them there.
 
 ### Let it run without you
 
-Bots work on a schedule or when something happens: an agent finishes, or a review starts waiting on you. They can write
+Bots work on a schedule or when something happens: an agent finishes, or a pull request starts waiting on you. They can write
 small scripts for routine checks, which cost no tokens and wake the bot only when something needs thought. You get a
 notification when it's your turn.
 
@@ -91,11 +91,11 @@ Then:
 
 - **Native and fast.** Written in Rust on [GPUI](https://www.gpui.rs), the GPU-accelerated UI framework of the Zed
   editor. No Electron.
-- **Local first.** Tickets, chats and reviews live in a database on your machine. The app works offline, and syncs with
+- **Local first.** Tickets, chats and pull requests live in a database on your machine. The app works offline, and syncs with
   Linear and GitHub in the background. Secrets stay in your system's keyring.
 - **Your agents, unmodified.** It drives the real command-line tools through their own structured protocols, and never
   edits their configuration.
-- **Open to agents.** What you can do with tickets, reviews and documents, agents can do too, through tools the app gives
+- **Open to agents.** What you can do with tickets, pull requests and documents, agents can do too, through tools the app gives
   them.
 
 To learn more, read the [architecture](docs/architecture.md), or [build it yourself](docs/development.md).

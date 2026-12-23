@@ -64,7 +64,7 @@ never for large fills.
 
 ### Code
 
-Code is highlighted wherever it shows (files, diffs, reviews, code blocks, tool output), all
+Code is highlighted wherever it shows (files, diffs, pull requests, code blocks, tool output), all
 through one highlighter (`ar-syntax`, colored in `ui::syntax`), in the theme's
 `highlight.syntax` colors: keywords magenta, functions blue, types cyan, strings green,
 numbers and constants amber, comments muted and italic; variables and punctuation keep the
@@ -219,7 +219,7 @@ icon stands only where no particular bot is meant.
   muted 14px row above its reply: a list icon, "Worked for 1m 12s · 8 tools", and a chevron; the whole row
   opens and closes it. Open, the steps hang in order off a hairline under the icon, 12px apart. While the
   turn runs it reads "Working… · 3 tools" with only the latest step under it. What waits on the user, the
-  questions asked and review cards stay outside it.
+  questions asked and pull request cards stay outside it.
 - **Selectable card** (Raised): mark, name, one line of muted metadata, and its checkbox; the
   accent border when selected.
 - **Chip** (Raised, radius 6): icon or thumbnail, a name, and an × that appears on hover.

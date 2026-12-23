@@ -79,7 +79,7 @@ with `PRAGMA incremental_vacuum` (the file is in incremental auto-vacuum since s
 
 ### Hosted items
 
-A ticket, document or review that lives on a host (Linear, GitHub) carries one
+A ticket, document or pull request that lives on a host (Linear, GitHub) carries one
 [`Remote`](../crates/ar-tasks/src/remote.rs) (`host`, `connection`, `id`, `key`, `url`, `scope`, the provider's
 updated time and when a pull last stored it); a local one carries none, so "local" is the absence of
 `remote`. Comments, threads and submitted rounds carry a [`RemoteId`](../crates/ar-tasks/src/remote.rs) (`id`,
@@ -193,7 +193,7 @@ when the connector's `Verified` (or `TokenRejected`) lands, so the UI reads loca
 waits on the network. What the user chooses stays on the `connection` (teams, which pull requests,
 status maps) except what belongs to a repo: whether its pull requests sync from GitHub is a
 `repo_sync` entity (`RepoSync`, keyed by the repo's folder, no row meaning on) written by
-`ConnectionAction::SetRepo` and read by the GitHub pull and the review store, so it needs no
+`ConnectionAction::SetRepo` and read by the GitHub pull and `StoreReviews`, so it needs no
 connection and outlasts one. The `2026_12_15_github_repo_sync_per_repo` migration moved it from
 the connection's `scope.repos_off`.
 
@@ -253,7 +253,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-pty`](../crates/ar-pty) | Long-running commands in a pseudo-terminal each (`run`: a process group of its own, output appended to a log file, SIGTERM then SIGKILL to the group, stopping them all at quit), reading a PTY's output into styled lines as a terminal shows them (`screen`: ANSI colours, carriage returns, erased lines), a log's last lines or what came since a cursor (`log`), the local address a server shows (`url`), the shells of the terminals the user opens (`session`), a terminal's screen and scrollback over `alacritty_terminal` (`terminal`), and what a key sends to a terminal's program (`keys`). | None |
 | [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes, versioned migrations that back the file up first, and the runner of the app's data migrations (`data_migrations`). Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
 | [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, repo permission rules, reviewed marks, the app's MCP servers (`mcp`), git state and worktree removals (`git_data`), the sweep of the agents' worktrees (`worktree_sweep`), the processes agents and bots start (`processes`), and durable file helpers. | `ar-agents`, `ar-repo` |
-| [`ar-tasks`](../crates/ar-tasks) | The task model and the code reviews on tickets and threads (`review`), state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` checks usage for manual continuation offers, and `routing_history` records what ran on each ticket and how the work turned out. See [Routing](#routing). | `ar-agents`, `ar-data`, `ar-store`, `ar-video` |
+| [`ar-tasks`](../crates/ar-tasks) | The task model and the pull requests on tickets and threads (`review`), state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` checks usage for manual continuation offers, and `routing_history` records what ran on each ticket and how the work turned out. See [Routing](#routing). | `ar-agents`, `ar-data`, `ar-store`, `ar-video` |
 | [`ar-orbs`](../crates/ar-orbs) | The animated orbs' geometry. The app renders it. | None |
 | [`ar-video`](../crates/ar-video) | What kind of video a file's bytes are, and, through the machine's `ffmpeg`, its length and a still of it. | None |
 | [`ar-syntax`](../crates/ar-syntax) | Syntax highlighting for every view that shows code: languages from file names, code fences, shebangs and commands; syntect's parse named with the theme's highlight names; a cache by content, parsing that carries on as a text grows, and diff rows with each hunk side parsed apart. The app colors it from the theme (`ui::syntax`). | None |
@@ -315,8 +315,8 @@ which reads the folders the app asks for (`GitAction::Ask`, a `git_request`): as
 opens and whenever its repository's files change (the watcher, on its own thread, once the
 first read named the git folder; it watches the shared refs too, so a branch moved anywhere,
 checked out or not, reads again). A repo's `Folder` is kept while the repo is open; any other
-(a worktree, a chat's own folder) only while a thread, panel or review holds it, and its watch
-goes with it (`ui::files::Folders`). The same connector reads reviews (see Reviews, Git through
+(a worktree, a chat's own folder) only while a thread, panel or pull request holds it, and its watch
+goes with it (`ui::files::Folders`). The same connector reads pull requests (see Pull requests, Git through
 the connector). The `Folder` model follows its folder's entity through a
 `Live` query, so the changes panel, the header's and message box's branch chips and the
 commits list show what was read last at once, offline too.
@@ -386,7 +386,7 @@ under the app's data directory.
 
 The thread runner passes one repo workflow section from `ar_tools::mcp::session_prompt` to both
 Claude Code and Codex through `system_prompt`. Task workers, chats and bot sessions in Git get it.
-Repo instructions come first. The section covers branches and worktrees, committed reviews,
+Repo instructions come first. The section covers branches and worktrees, committed work,
 rebasing before review and merge, squash-merging after approval and pushing only when asked.
 
 ## Processes
@@ -459,56 +459,57 @@ area ([`ui::terminal`](../src/ui/terminal/mod.rs)); a process (above) opens in t
   Ctrl+Shift+C and Ctrl+Shift+V copy and paste (bracketed when the program asks). Its visible
   lines are labels for screen readers and the UI checks.
 
-## Reviews
+## Pull requests
 
-A review is an entity of its own, like a pull request, never a task: a `CodeReview` (kind
-`review`, numbered from the `review_counter` entity and shown as `CR-1`, `CR-2`…; see Ticket and
-review keys below) in
+A pull request, local or on GitHub (told apart by its host), is an entity of its own, never a
+task; the code and storage still call them reviews. It's a `CodeReview` (kind `review`, numbered
+from the `review_counter` entity and shown as `PR-1`, `PR-2`…; see Ticket and pull request keys
+below) in
 [`ar_tasks::review`](../crates/ar-tasks/src/review.rs). It's on the ticket whose work it
-reviews (`ReviewOn::Ticket`), or, for work on no ticket, on the thread that asked for it
+holds (`ReviewOn::Ticket`), or, for work on no ticket, on the thread that asked for it
 (`ReviewOn::Thread`). It keeps its `reviewers`, whom it waits on (see Reviewers and answers below), the thread that asked
 (which hears the answers), its status (open, closed, cancelled) and its `ReviewRequest`
 (snapshot, threads, timeline, answer). It never shows on the board or in the task list.
 
-A ticket has one open review at a time, and the review drives it: `Op::RequestReview` moves
+A ticket has one open pull request at a time, and it drives the ticket: `Op::RequestReview` moves
 the ticket to In review, an answer requesting changes moves it back to In development, and its
-work landing on the base branch makes it Done. A request while the ticket's review is open (or
-approved and not merged yet) updates that review in place: same id, the new summary and
-comparison snapshot, and it waits on its reviewer again. A ticket whose review is over gets a
-new one; the ticket's page shows the current one in its Review row and folds the ones before
-under "Earlier reviews". Cancelling a ticket cancels its open review; deleting it hides its
-reviews, which come back with it or go when it's deleted forever. Every role sees every
-review, as it does every ticket.
+work landing on the base branch makes it Done. A request while the ticket's pull request is open (or
+approved and not merged yet) updates it in place: same id, the new summary and
+comparison snapshot, and it waits on its reviewer again. A ticket whose pull request is over gets a
+new one; the ticket's page shows the current one in a row under its title and folds the ones before
+under "Earlier pull requests". Cancelling a ticket cancels its open pull request; deleting it hides its
+pull requests, which come back with it or go when it's deleted forever. Every role sees every
+pull request, as it does every ticket.
 
 - **State.** `waiting_on` (reviewer or author), `answer` (the last verdict) and `merged` give
   the `ReviewState`: review requested, changes requested, approved, merged, closed, cancelled.
-  `Op::Answer` with `ChangesRequested` or `Commented` keeps the review open; `Approved`,
-  `Closed` and cancelling end it. Only a review that waits on the operator is highlighted in
+  `Op::Answer` with `ChangesRequested` or `Commented` keeps the pull request open; `Approved`,
+  `Closed` and cancelling end it. Only a pull request that waits on the operator is highlighted in
   the UI; changes requested, with the agent working, is neutral.
-- **Comments.** A comment on the review's conversation, as on a pull request's, is a
+- **Comments.** A comment on the pull request's conversation is a
   `ReviewChange::Comment` in its timeline: posted at once, by the operator from the Overview's
-  comment box or by anyone with `review_comment` naming no thread or file, on an open review or
+  comment box or by anyone with `pull_request_comment` naming no thread or file, on an open pull request or
   one that's over (not a cancelled one). It isn't a thread: nothing replies in it or resolves it,
-  and it's answered with another comment. It reaches the review's author (the thread that asked,
+  and it's answered with another comment. It reaches the pull request's author (the thread that asked,
   as a message, as answers do), its reviewers, and its ticket's assignee, watchers and the
   threads watching it, never whoever wrote it; the operator gets a desktop notification ("New
   comment"). The data migration `2026_12_09_general_comments_as_comments` made the threads on
-  the review as a whole that were such comments (started by `review_comment`, or by an Overview
+  the pull request as a whole that were such comments (started by `review_comment`, or by an Overview
   comment sent as an answer without a verdict that carried nothing else) comments, one for each
   thing said in them.
 - **Answers.** The thread that asked hears an answer with what to do next. The ticket's bot
-  assignee and its watching bots and threads hear who answered, which review and ticket, and the
+  assignee and its watching bots and threads hear who answered, which pull request and ticket, and the
   verdict, never whoever answered; a bot that asked hears it only in its thread. The operator gets
   no notification for this.
-- **Editing.** As on a pull request, the title and summary are rewritten (`Op::EditReview`, the
-  `review_update` tool, a field on the review screen) by the review's author (its `created_by`
+- **Editing.** As on GitHub, the title and summary are rewritten (`Op::EditReview`, the
+  `pull_request_update` tool, a field on the pull request screen) by its author (its `created_by`
   or requesting thread, so the bot that opened it), the operator and the app; the timeline
-  records `ReviewChange::Edited`, with no diff. `request_review` never touches the summary. A
+  records `ReviewChange::Edited`, with no diff. `pull_request_open` never touches the summary. A
   posted comment, a thread's reply or an answer's note is rewritten or deleted
-  (`Op::EditReviewComment`, `review_comment` with `comment`, the pencil and bin on the card) only
+  (`Op::EditReviewComment`, `pull_request_comment` with `comment`, the pencil and bin on the card) only
   by whoever wrote it. Comments carry no id: `ar_tasks::review_edit::CommentRef` names one by
   where it is (`t3.1`, thread 3's second comment; `c<unix second>` a conversation comment;
-  `a<unix second>` an answer's note), which `review_get` prints. Comments are only appended and
+  `a<unix second>` an answer's note), which `pull_request_get` prints. Comments are only appended and
   a deleted one stays as a tombstone (`deleted`, no text), so the names never move; deleting a
   thread's only comment removes the thread, as on GitHub. An edited one has `edited`.
   On a pull request from GitHub the operator's edits go out through `hosted::github_edits`
@@ -517,24 +518,24 @@ review, as it does every ticket.
   otherwise); a bot's or agent's go only as `for_operator`, and the title and summary of a
   teammate's pull request are the operator's alone. A comment still on its way to GitHub can't be
   rewritten until it's there, and one that never goes (a bot's) is rewritten here alone.
-- **Threads.** Comments on code are `CommentThread`s, numbered per review from 1, on a line or a
+- **Threads.** Comments on code are `CommentThread`s, numbered per pull request from 1, on a line or a
   range of lines of a file, or on a file, each with the lines it was written on. A round's
-  general comments are threads on the whole review. Its summary appears on the timeline.
+  general comments are threads on the whole pull request. Its summary appears on the timeline.
   Draft comments (`review_draft`) become threads or replies when the round is submitted.
   Either side replies and resolves (`Op::ReviewComment`: the thread cards
-  of the review screen, the `review_comment` tool); a reply to a resolved thread reopens it,
-  which is the only way to reopen one. A review that's over takes no more of these from agents,
+  of the pull request screen, the `pull_request_comment` tool); a reply to a resolved thread reopens it,
+  which is the only way to reopen one. A pull request that's over takes no more of these from agents,
   but the operator can still post in its threads and on its lines (a box kept through the
   answer). An update marks a thread
   `outdated` when its lines no longer read as they did (`RequestReview::texts` has the files as
   they are now); it stays, folded, with the code it was written on. Resolved threads fold too.
 - **Timeline.** What happens is a `ReviewEvent` in `timeline`: asked, asked again after an
   update (with the files that changed since), comments, every answer, threads started,
-  resolved and reopened by a reply, merged, cancelled. As on a pull request, pushing commits is
-  apart from saying something: what an update's `request_review` says is a comment of its own
+  resolved and reopened by a reply, merged, cancelled. As on GitHub, pushing commits is
+  apart from saying something: what an update's `pull_request_open` says is a comment of its own
   by its author right after the event (the data migration
   `2026_12_09_update_summaries_as_comments` split the updates that kept it inside them). The
-  Overview tab of the review screen is one stream in order of time, as a pull request's
+  Overview tab of the pull request screen is one stream in order of time, as GitHub's
   conversation: the commits of the snapshot (with their authors, kept when it's taken; faces
   from the profile connector) as rows pushed together, events as small rows on its line,
   comments and answers with a message as cards, and the threads an answer started under it,
@@ -546,28 +547,28 @@ review, as it does every ticket.
   A click outside a box closes it when it holds nothing unsent, after the click has done its own
   job (`close_unused`), and opening another box goes back to one with unsent text instead of
   replacing it. Ctrl+Enter sends the focused box, and otherwise answers.
-- **What it shows.** An open review compares the current head of the author's branch
-  with its merge-base against the local branch its approval squashes into, as in a GitHub
-  pull request. One function gives that branch (`Repo::review_base_branch`), for the
+- **What it shows.** An open pull request compares the current head of the author's branch
+  with its merge-base against the local branch its approval squashes into, as on GitHub. One function gives that branch
+  (`Repo::review_base_branch`), for the
   comparison, the merge check and the landing check alike. The author gives `target` in the
-  first `request_review`, either a local branch or a remote-tracking name such as `origin/main`
+  first `pull_request_open`, either a local branch or a remote-tracking name such as `origin/main`
   that resolves to local `main`. Updates can omit `target` and keep the original local branch. A
-  local branch strictly behind its remote-tracking branch is still what the review compares with; the header says so
+  local branch strictly behind its remote-tracking branch is still what it compares with; the header says so
   ("main is 3 commits behind origin/main", `Repo::behind`), and the app never fetches or
   moves it. The header shows where the work lands as two branch chips, `main ← work`, each
   copying its name. The comparison uses local Git refs and committed
-  content. The review screen follows those refs as they move. Each request records the target
+  content. The pull request screen follows those refs as they move. Each request records the target
   tip, merge base and head commit IDs in its timeline event, with the time of the request.
-  The Overview shows its short head ID and `review_get` lists the full record. Older requests
+  The Overview shows its short head ID and `pull_request_get` lists the full record. Older requests
   with no recorded version have no IDs on their events. The latest `ReviewSnapshot` keeps file
   blob IDs and commits for the timeline and comment anchors. The app keeps that snapshot's head
   alive at `refs/agent-hub/reviews/<id>/head`. Viewed marks are by blob ID.
-- **Git, through the connector.** The review screen, the ticket's Review row, hover cards and
-  the board read reviews from the local store only, and no review view or review or task tool
+- **Git, through the connector.** The pull request screen, the ticket's row, hover cards and
+  the board read pull requests from the local store only, and no view or tool of theirs or of tasks
   runs git: the `git` connector is the only caller
   ([`ar_tasks::review_git`](../crates/ar-tasks/src/review_git.rs), run from
-  [`src/connectors.rs`](../src/connectors.rs)). What reviews need of git is a `review_git`
-  entity per review in hub.db: the head and base refs with their commits, the range shown
+  [`src/connectors.rs`](../src/connectors.rs)). What pull requests need of git is a `review_git`
+  entity per pull request in hub.db: the head and base refs with their commits, the range shown
   (the pinned merge-base and the head), how far the base is behind its remote, the changed files
   with their stats and blob IDs, the commits, where the threads on lines are now when the branch
   moved since the request, whether merging it would conflict (with the files), the commit that landed the work, and the last error. Big content
@@ -575,31 +576,31 @@ review, as it does every ticket.
   and cached by commit or blob ID under the cache folder
   ([`ar_store::git_content`](../crates/ar-store/src/git_content.rs): a view applies
   `GitContentAction::Ask`, a `git_content_request`, and reads the cache when the request is
-  gone; kept 30 days). The connector reads a review when asked (`ReviewGitAction::Ask`, a
-  `review_git_request`: on `request_review`, and when the review screen opens), with a folder
+  gone; kept 30 days). The connector reads a pull request when asked (`ReviewGitAction::Ask`, a
+  `review_git_request`: on `pull_request_open`, and when the pull request screen opens), with a folder
   whose repository changed (the watcher sees refs move in the main checkout and linked
-  worktrees alike), and every minute for every open or approved, unmerged review, writing
-  only what changed. While a review is on screen (`connectors::OnScreen`), the connector
+  worktrees alike), and every minute for every open or approved, unmerged pull request, writing
+  only what changed. While a pull request is on screen (`connectors::OnScreen`), the connector
   also compares its branches' tips every 2 seconds, for moves no watcher sees (a repository
-  not open, or no inotify instances left); that writes nothing unless one moved. The first such pass fills the data of reviews from before. While a
+  not open, or no inotify instances left); that writes nothing unless one moved. The first such pass fills the data of pull requests from before. While a
   request waits, the screen shows "Updating…" over what it read last, never an empty screen.
-  `request_review` records the request (with the folder and target to pin, `PinAsk`; with `repo` and
+  `pull_request_open` records the request (with the folder and target to pin, `PinAsk`; with `repo` and
   `branch` the folder is the repo and the head is that branch's ref, whatever is checked out, kept in
   `PinState::branch` so updates keep it) and
-  answers at once with the review's id, saying the diff is being pinned; the connector pins
+  answers at once with the pull request's id, saying the diff is being pinned; the connector pins
   it (`ReviewGitAction::Pinned`, which applies `Op::ReviewPinned`: the snapshot, the request's
   version, the threads started before the request followed to it, the files the update
   changed), or tells the agent why it couldn't (`PinFailed`, which applies `Op::ReviewPinFailed`
   and sends a message to its thread). An update that names no branch first looks at the
-  review's own (`review_git::moved`: the pinned branch's ref against the snapshot, never a
+  pull request's own (`review_git::moved`: the pinned branch's ref against the snapshot, never a
   folder's checkout): with new commits there, that branch is what's pinned (`PinAsk::moved`), and
-  the same changes on a newer base are a plain rebase, which keeps the review's answers. Otherwise
-  the review follows the branch checked out in the folder. A new review that names no target is refused with the
+  the same changes on a newer base are a plain rebase, which keeps its answers. Otherwise
+  the pull request follows the branch checked out in the folder. A new pull request that names no target is refused with the
   repository's local branches, as the folder's last read lists them (`GitState::branches`).
   Each request that asks for a pin is numbered (`ReviewRequest::pin`, a `PinState`, and
   `PinAsk::ask`): a result applies only to the request it was asked for, so a stale one (the
   agent asked again meanwhile) is dropped and the newest fills its own timeline event. Until the
-  pin of the last request lands the review is unpinned: it can't be approved or merged, from the
+  pin of the last request lands the pull request is unpinned: it can't be approved or merged, from the
   screen, a card or a tool (the rules refuse `Verdict::Approved`, `Verdict::Merge` and
   `Op::ReviewMerged` with a message saying so, and the screen shows "Pinning the diff…" with
   Approve and Merge disabled). Its merge can't be reported either: `report_merge` and
@@ -610,57 +611,57 @@ review, as it does every ticket.
   then (or the one asked for before); a claim waiting on it is rejected with that reason.
 - **Merging.** The git connector checks the live target and head commits with
   [`git merge-tree --write-tree`](https://git-scm.com/docs/git-merge-tree), using a temporary
-  object store, as it reads the review (`ReviewGit::conflicts`). When either tip moves it checks again. The Overview lists conflicting files
+  object store, as it reads the pull request (`ReviewGit::conflicts`). When either tip moves it checks again. The Overview lists conflicting files
   and disables Merge while conflicts remain. Resolving them is the agent's job.
   Approving work on a branch of its own doesn't finish the ticket yet: the answer
   the agent gets (`sync::merge_instructions`) tells it to squash-merge the branch into its base
-  as one commit (no merge commit, no push) and to report the commit with `review_answer`
+  as one commit (no merge commit, no push) and to report the commit with `pull_request_review`
   (`verdict: "merged"`). The app records the claim (`report_merge` in
   [`src/ui/review/mod.rs`](../src/ui/review/mod.rs): a `merge_claim`); the git connector
   checks that the commit is on the target and matches a squash of the pinned head branch
   (`review_git::check`) and writes what it found, and the app, following that data, settles the
   claim (`review_git::SettleClaim`), which applies `Op::ReviewMerged` in the same write: the
-  review is over, the ticket done, and the timeline says "Merged as <short id>: <subject>". A
+  pull request is over, the ticket done, and the timeline says "Merged as <short id>: <subject>". A
   claim checked while the app was closed is settled when it starts. Each claim has an id of its
-  own, so a corrected claim about the same work is checked and answered apart. When Agent Hub saw the merge on the base branch first and closed the review itself, the agent's word is still claimed and checked against the pinned branches, and a claim of the same commit settles as gone through. The tool call
+  own, so a corrected claim about the same work is checked and answered apart. When Agent Hub saw the merge on the base branch first and closed it itself, the agent's word is still claimed and checked against the pinned branches, and a claim of the same commit settles as gone through. The tool call
   waits for that check without holding the UI (its answer is parked by claim id,
   `WorkspaceView::merge_answers`) and answers with the outcome; past 8
   seconds (the tool server waits 10) it says the check goes on, and a claim that doesn't hold
   then reaches the agent as a message. When the branch doesn't apply, the agent doesn't merge: it rebases,
-  commits and calls `request_review` again, which voids the approval, so the reviewer sees the
-  resolution first. "Merge" on the review screen (`Verdict::Merge`) asks for
+  commits and calls `pull_request_open` again, which voids the approval, so the reviewer sees the
+  resolution first. "Merge" on the pull request screen (`Verdict::Merge`) asks for
   the same without a review. A ticket has no Merge of its own: when the user tells its agent to skip the
   review, the agent merges where they say and finishes the ticket with `task_complete` (an outcome, or the
   squash commit of its worktree branch, claimed and verified the same way, `report_work_merge`). When the thread that asked is gone, the app starts one in the
   repo for the ticket's agent to do the merge.
-- **Following the branch.** Each read of a review by the git connector checks whether its
+- **Following the branch.** Each read of a pull request by the git connector checks whether its
   head is in its target branch, or a commit with the same change is (`pinned::branch_landed`,
   by ancestry or patch ID), and stores that commit (`landed`). The app follows the
-  `review_git` data (`follow_review_git`, no poll of its own): a review whose work landed
+  `review_git` data (`follow_review_git`, no poll of its own): one whose work landed
   closes as merged with that commit, whoever merged it.
-- **Reviewers and answers.** A review waits on its `reviewers` (`Reviewer`: a party, who
+- **Reviewers and answers.** A pull request waits on its `reviewers` (`Reviewer`: a party, who
   added them and their note). The first comes from where the work came from, never from its
-  author (`Run::first_reviewer`): the assignee of the ticket it's on; for a review on a
+  author (`Run::first_reviewer`): the assignee of the ticket it's on; for one on a
   thread, whoever started the thread (its first participant: the operator for their chats, a
-  bot for its threads). A review whose author would be its own first reviewer (a bot asking
+  bot for its threads). A pull request whose author would be its own first reviewer (a bot asking
   about its own ticket) waits on the operator. An agent working a bot's ticket has no
-  `request_review` (`Tasks::works_for_bot`; its session has the `worker` tool role, and the
-  core refuses the call): it finishes with `task_complete`, and the bot opens the review of
-  the ticket's work with `request_review` and `ticket`, so the bot is the requester and hears
+  `pull_request_open` (`Tasks::works_for_bot`; its session has the `worker` tool role, and the
+  core refuses the call): it finishes with `task_complete`, and the bot opens the pull request for
+  the ticket's work with `pull_request_open` and `ticket`, so the bot is the requester and hears
   the operator's answers and comments through the usual routing. Whoever asks again becomes
-  the requester. `request_review` has no reviewer to
+  the requester. `pull_request_open` has no reviewer to
   pick. Anyone but the author (`CodeReview::is_author`: who asked, or the agent of the thread
   that asked or works on its ticket) adds reviewers while it's open (`Op::AddReviewer`: the
-  `review_add_reviewer` tool, and Add reviewer on the review screen's Overview); it then waits
+  `pull_request_add_reviewer` tool, and Add reviewer on the pull request screen's Overview); it then waits
   on them too, the timeline says so, an added bot hears it with the note, and an added
-  operator finds it in To review, Waiting on me and `review_list`'s `pending_for_operator`. Reviewers
+  operator finds it in To review, Waiting on me and `pull_request_list`'s `pending_for_operator`. Reviewers
   only say whom a review waits on and who hears of it: any bot can comment, request changes
-  or approve any review. A conversation
-  agent records an answer the user gave in that conversation with `review_answer` (`approve`,
+  or approve any pull request. A conversation
+  agent records an answer the user gave in that conversation with `pull_request_review` (`approve`,
   `request_changes`, `close`), quoting the user's words in `note`. The timeline says
   "Approved by you in chat (recorded by <agent>)".
 - **Pending reviews.** A comment on a line, range or file always joins the pending round, as
-  do replies in existing threads. The review screen has one answer button: **Approve** with
+  do replies in existing threads. The pull request screen has one answer button: **Approve** with
   nothing pending, **Request changes · N** with N pending, each sending the round at once with
   no dialog. A comment in the Overview box posts immediately as a plain conversation comment.
   The `Commented` verdict and a draft's summary and overall text stay in the data layer for
@@ -670,15 +671,15 @@ review, as it does every ticket.
   queues the delivery in the same transaction. The review delivery connector acknowledges
   the outbox effect as it writes the local inbox item. The runner moves the inbox item into
   its durable queue or notice batch before sending. Reviewer tool comments reach the
-  author after 20 quiet seconds, with a two-minute cap. A bot hears when a review is ready
-  or updated, and hears the note when added. Conversation comments also reach the review's
+  author after 20 quiet seconds, with a two-minute cap. A bot hears when a pull request is ready
+  or updated, and hears the note when added. Conversation comments also reach the pull request's
   other participants and watchers. Author replies still reach reviewers, including a
-  desktop notification to the operator unless the review is on screen.
+  desktop notification to the operator unless the pull request is on screen.
 
-Reviews were tasks (a subtask of kind `review`, and before that one follow-up task a round).
+Pull requests were tasks (a subtask of kind `review`, and before that one follow-up task a round).
 The data migration `2026_12_08_reviews_as_their_own_entities` makes each of them, or each
-follow-up chain, one review entity, numbered in order of creation, with the task ids it had as
-`aliases`: "Review t71" in a chat, a link, `review_get t71` and the ticket's history still name
+follow-up chain, one `review` entity, numbered in order of creation, with the task ids it had as
+`aliases`: "Review t71" in a chat, a link, `pull_request_get t71` and the ticket's history still name
 it (`ReviewRef`), and `task_get t71` points to it. Their comments become threads (resolved where
 a later round no longer carried them, outdated otherwise) and their answers timeline events; a
 ticket keeps its newest open review open and the others are cancelled; drafts and history
@@ -691,7 +692,7 @@ remote-tracking base (`origin/main`, the default before) into the local branch i
 
 ### Repo checks
 
-A repo can say what a review's work must pass before it merges, as a repo on GitHub does with
+A repo can say what a pull request's work must pass before it merges, as a repo on GitHub does with
 its workflows and branch protection. The checks file is `.agent-hub/checks.json`, committed in
 the repo ([`ar_repo::checks`](../crates/ar-repo/src/checks.rs), which holds the types, the
 validation, the path filters and the JSON Schema that `repo_checks_get` answers with):
@@ -712,7 +713,7 @@ validation, the path filters and the JSON Schema that `repo_checks_get` answers 
 A check's `name` is unique (at most 60 characters) and its `command` runs through the shell
 (`sh -c`, as a process does) and passes on exit 0. `paths` are globs (`**` crosses folders, `*`
 and `?` don't cross a `/`, a leading `!` excludes): with none the check always runs, with some it
-runs only when the review changes a file that one matches and without a match it is *skipped*,
+runs only when the pull request changes a file that one matches and without a match it is *skipped*,
 as a workflow's path filters skip it. `dir` is relative to the repo's top (no `..`, nothing
 absolute), `env` is a map of strings (the file is committed: no secrets), `timeout_minutes` is
 1 to 240 (default 15) and `required` (default true) is whether a merge waits for it. `gate`
@@ -726,17 +727,17 @@ checks file therefore needs one ungated merge). A repo with no file at its base 
 all; an invalid one stops every merge, with its problems as the reason, until it's fixed.
 
 **Runs** (`ar_tasks::review_checks`): the `checks` connector (`src/checks.rs`) follows each local
-review the git connector follows that has a branch of its own and a pinned head. For each it
+pull request the git connector follows that has a branch of its own and a pinned head. For each it
 reads the file at the target's tip, fetches the base's remote (`git fetch <remote> <branch>`, the
 app's only fetch) when the file asks and the last fetch is over a minute old (without a remote
 the base is as fresh as it gets), counts the commits of the base's newest tip the head lacks, and
 records a `repo_checks` entity (the file or its problems, `fetched_at`, `fetch_error`, `behind`)
 and a `check_run` per check **for that head**: `queued`, or `skipped` when its paths match none
-of the review's changed files. A run's id is `<review>:<head>:<name>`, so a new head (the author
+of the pull request's changed files. A run's id is `<review>:<head>:<name>`, so a new head (the author
 asked again) has runs of its own and those of the old head go; a run's result is never read for
 another head. The queued runs run **one at a time per repository**: the head's files are
 exported into a plain copy (`git read-tree` and `checkout-index` with a temporary index, no
-`.git`, removed with the review's last live run) and the command runs in it as a process
+`.git`, removed with the pull request's last live run) and the command runs in it as a process
 (`ar_pty::run`, the output in `processes/check-<review>-<head>-<n>.log`, kept and pruned like a
 process's log) with `CI=true`, `AGENT_HUB_CHECK=<name>` and the check's `env`. A run is
 recorded as running before it starts, so one that ends at once isn't recorded over; one past its
@@ -748,12 +749,12 @@ a pull request, whose connector writes into the same list.
 
 **The merge gate** ([`ar_tasks::review_checks::gate`](../crates/ar-tasks/src/review_checks.rs)):
 one pure function, used by the data layer's task action for every route that approves or merges
-(the Merge and Approve buttons, `review_answer` with `approve`, an agent recording the operator's
+(the Merge and Approve buttons, `pull_request_review` with `approve`, an agent recording the operator's
 approval), and told which of the two it's asked for (`Gate`). Both are refused with
-`The merge gate refuses review CR-n: <reasons>…` unless the checks were read for the review's
+`The merge gate refuses pull request PR-n: <reasons>…` unless the checks were read for the pull request's
 current head and each required check passed (or was skipped) on that head; a check still queued or
 running is "waiting for check x". **Merging** (`Op::Answer` with any merging verdict but
-`Approved`, and a merge of a review nobody answered) also waits for the base to have been fetched
+`Approved`, and a merge of a pull request nobody answered) also waits for the base to have been fetched
 in the last two minutes (and without error) and for the head not to be behind the base's tip.
 **Approving** leaves those two out: the approval's message to the author says the branch is behind
 (`review_checks::behind`), the author rebases before merging, and a rebase that changes nothing
@@ -762,7 +763,7 @@ gated here. **Merge anyway** is the operator's alone (`Op::OverrideGate`, refuse
 anyone else): it records the reasons on the timeline (`ReviewChange::GateOverridden`) and lets
 that head through, and a new head needs a new override. The app can't stop an agent merging with
 git by hand, so a merge found on the base branch (an agent's `merged` report or the app seeing
-it) of a review that was never approved through the gate stands but is recorded as
+it) of a pull request that was never approved through the gate stands but is recorded as
 `ReviewChange::MergedWithoutGate` with the reasons.
 
 **GitHub's status checks** come in with the pull request's own read (`pull.graphql`, one
@@ -778,7 +779,7 @@ still `EXPECTED` (required checks that haven't reported), or more checks than we
 rollup isn't green, refuses the merge with its reason. Optional checks never stop it, and there's
 no *Merge anyway* for a pull request: GitHub enforces its own rules.
 
-The review screen's Overview shows a Checks section (each run's state, source, time and a log
+The pull request screen's Overview shows a Checks section (each run's state, source, time and a log
 opened by clicking its row, Run again, and the gate's reasons or "Ready to merge"); the repo's
 Settings has the gate switches, each check with its Required switch, and a form to add one,
 editing the file in the repo's checkout; `repo_checks_get` and `repo_checks_set` read and write
@@ -839,9 +840,9 @@ of the work live in the app's data and cache, never in the repository.
    none), or the agent's working on it for them. Anyone may still move it when it makes
    sense, such as whoever answers a Blocked ticket's question moving it back. The bot
    prompt and the `task_update` and `task_complete` descriptions say so. Nothing moves a
-   ticket on its own but the code review integration and its own worker's lifecycle.
+   ticket on its own but the pull request integration and its own worker's lifecycle.
    That's guidance only; nothing refuses a move.
-   There's no ticket approval, only the code review below. The operator answers an In review ticket in its comments: an operator
+   There's no ticket approval, only the pull request review below. The operator answers an In review ticket in its comments: an operator
    comment on it is delivered to the executing thread (`Effect::AnswerComment`), waking
    it if idle, with a hint to answer with `task_comment`, or to do more and complete it
    again. The turn the comment starts counts as `ThreadEvent::Corresponding`, as a
@@ -873,7 +874,7 @@ start, marks both interrupted with `resume_on_start`, and the runner sends the a
 restart message once.
 
 An agent's message can carry cards: a fenced `agent-hub-cards` block the chat draws as a widget,
-bound to the tickets and reviews it names when it's drawn. The format, and how its actions go
+bound to the tickets and pull requests it names when it's drawn. The format, and how its actions go
 through the app's own operations, are in [Cards in messages](message-cards.md).
 
 ### Agent Hub's own agent
@@ -975,7 +976,7 @@ the first of a name counts. The model sees their names and descriptions and read
 (`ipc::App::Itself`) instead of over the socket, and answers with `tool_result`. A stop sends `tool_cancel`: the answer
 is dropped, though a change already asked for is still made. Calls in one reply run one after the other.
 
-- The everyday tools (`EVERYDAY` in `ar_tools::mcp`: the ticket, its plan, comments and completion, the steps, reviews)
+- The everyday tools (`EVERYDAY` in `ar_tools::mcp`: the ticket, its plan, comments and completion, the steps, pull requests)
   are declared from the start. The others are declared only once pi's `tool_search` finds them, and stay so in later
   turns. `SEARCH_GUIDANCE`, in the system prompt, says what there is to search for.
 - Questions are the adapter's own tool, `ask_user`. It becomes a permission request with a `Prompt`, so it has the
@@ -1278,7 +1279,7 @@ and the thread.
 A thread has its agent on one end and its participants on the other
 (`ar_store::threads::Participants`, kept on the thread's record). A chat the operator starts
 and a bot's home thread are the operator's. A ticket's thread (its worker's, its planner's, and
-the one merging its review) has the ticket's assignee as its only participant
+the one merging its pull request) has the ticket's assignee as its only participant
 ([`ar_tasks::participants`](../crates/ar-tasks/src/participants.rs)). Nobody joins a thread
 later: `Participants::begin` names the operator only on a thread that has nobody yet.
 Reassignment updates the stored participant in the task transaction, and the live runner takes
@@ -1428,11 +1429,11 @@ reads and writes one JSON-RPC message per line over stdio.
 | `task_plan` | Reads a task's [Plan](#plans) (its current version, or the one asked for, with the list of versions), writes a new version (`plan`; approved when its assignee or the operator writes it, proposed otherwise: a ticket's planner writes its versions this way), or approves or sends back the proposed version (`decision`, with a `note`), which only its owner (assignee, or the operator) may: approving a plan being made moves the ticket to To do, and sending it back returns it to Planning with the note for its planner. `task_create` takes `plan` too. |
 | `task_add_file` | Copies a file (a path, relative to the caller's repo) into a task's files, on its own or with a comment that embeds it; the answer gives the Markdown that embeds it. `task_create`'s and `task_update`'s purpose, `task_update`'s comment (with a status change or without) and `task_comment`'s text do the same for each Markdown image or link to a local file (`FileStore::upload`), rewriting it to the stored file in place; a link to a missing file fails the call with nothing changed. |
 | `task_delete`, `task_restore` | Delete a task (optionally with its subtasks) or bring a deleted one back, with the subtasks deleted with it when asked. Tasks that waited for a deleted task no longer do. |
-| `request_review` | Asks for a review of the caller's committed work, as a pull request: opens its ticket's review (or, with no ticket, one on the calling thread), or updates the one already open (same id); a bot gives `ticket` for the work an agent did for it, which an agent working for a bot doesn't ask for itself (it has no `request_review`: it completes). It waits on whom the work is for (its ticket's assignee, or whoever started the thread), never on a reviewer the caller names: a `reviewer` argument is refused. The first request requires `target` (for example, `"target": "main"`). Updates keep the target and reviewers. Each request records the commit IDs of its comparison and the time. The answer comes back to the thread, each comment with its thread number, file and line (see [Reviews](#reviews)). |
-| `review_list`, `review_get` | List the reviews of every repo with their state, reviewers, open threads and last update, and read one (`CR-12`): what it shows, every thread with its replies and whether it's open, resolved or outdated, and its timeline with recorded request versions. A task id a review had before it was its own entity (`t71`) still reads it. The `task_*` tools never return reviews. |
-| `review_add_reviewer` | Asks another party (`operator`, `bot:<id>` or `person:<id>`) to review a review too, with an optional note: it then waits on them as well, and they hear of it. Refused for the review's author. |
-| `review_comment` | Comments on a review's conversation (no thread or path), replies in one of its threads, resolves it or opens it again, or starts a thread on a file, a line or a range of lines (`start_line`/`start_side` to `line`/`side`, as GitHub's API has them; a range can run from removed lines to added ones). Any bot or conversation agent can use it. Separate reviewer comments are batched before delivery. |
-| `review_answer` | A reviewer bot submits the round in one call with its verdict, comments and optional summary. Bots also use it to relay the user's review feedback from chat. Conversation agents can record the answer the user gave in that conversation (`approve`, `request_changes`, `close`), quoting their words in `note`. Report a verified squash merge with `merged` and the commit. |
+| `pull_request_open` | Opens a pull request for the caller's committed work: its ticket's (or, with no ticket, one on the calling thread), or updates the one already open (same id); a bot gives `ticket` for the work an agent did for it, which an agent working for a bot doesn't ask for itself (it has no `pull_request_open`: it completes). It waits on whom the work is for (its ticket's assignee, or whoever started the thread), never on a reviewer the caller names: a `reviewer` argument is refused. The first request requires `target` (for example, `"target": "main"`). Updates keep the target and reviewers. Each request records the commit IDs of its comparison and the time. The answer comes back to the thread, each comment with its thread number, file and line (see [Pull requests](#pull-requests)). |
+| `pull_request_list`, `pull_request_get` | List the pull requests of every repo with their state, reviewers, open threads and last update, and read one (`PR-12`): what it shows, every thread with its replies and whether it's open, resolved or outdated, and its timeline with recorded request versions. A task id a pull request had before it was its own entity (`t71`) still reads it. The `task_*` tools never return pull requests. These tools name one by `pull_request`. Their names and argument from before (`request_review`, `review_list`, `review_get`, `review_comment`, `review_update`, `review_answer`, `review_add_reviewer`; `review`) still work but aren't listed. |
+| `pull_request_add_reviewer` | Asks another party (`operator`, `bot:<id>` or `person:<id>`) to review a pull request too, with an optional note: it then waits on them as well, and they hear of it. Refused for its author. |
+| `pull_request_comment` | Comments on a pull request's conversation (no thread or path), replies in one of its threads, resolves it or opens it again, or starts a thread on a file, a line or a range of lines (`start_line`/`start_side` to `line`/`side`, as GitHub's API has them; a range can run from removed lines to added ones). Any bot or conversation agent can use it. Separate reviewer comments are batched before delivery. |
+| `pull_request_review` | A reviewer bot submits the round in one call with its verdict, comments and optional summary. Bots also use it to relay the user's review feedback from chat. Conversation agents can record the answer the user gave in that conversation (`approve`, `request_changes`, `close`), quoting their words in `note`. Report a verified squash merge with `merged` and the commit. |
 | `thread_list`, `thread_read` | List the other threads the caller may reach (bots and agents alike: those of every repo and every bot's own thread, which the thread tools also take as `bot:<id>` or the bot's name in any case) with their state, task and participants, and read a thread's conversation, or the caller's own when no thread is given (all of it, back past fresh sessions and compaction): numbered messages with their turn's time, the newest page, `before` to page back, `query` for the messages holding each word, and marks where a session ended or the context was summarized (`ar_tools::conversation`, bounded per message and per answer). |
 | `thread_stop` | Stops the turn another thread's agent is in, as the user's Stop does (`ThreadRunner::stop_for`): the turn ends, its running tools are killed, and the thread's line says who stopped it and why ("Stopped by Hubie: pausing all work"). What waits stays held, as after Stop, until a message from another thread or the user. Open to every thread the caller can reach. |
 | `thread_rename` | Renames a chat, the caller's own or one it reaches, to a title (`ThreadAction::Rename` with source `agent`). The name stands: the app's automatic naming never replaces it. |
@@ -1464,20 +1465,21 @@ agent role. The app derives the caller's role from the thread for each task requ
 #### Events that set automations off
 
 An automation can wait for an event instead of a time, written `on <thing> <what> [filter:value …]`,
-such as `on review answered author:me`, and stored as `{"type": "on", "event": "review.answered",
+such as `on pull request reviewed author:me`, and stored as `{"type": "on", "event": "pull_request.reviewed",
 "filters": {"author": "me"}}` (design: DOC-107). `ar_store::automation_events` lists the events and
 the filters each takes (`KINDS`), reads and writes the line, matches an `Event` and words both. Every
 filter given must match. A name or filter there isn't is refused on save with those there are; one
 stored by a later build reads and never matches. People and projects are stored by id
 (`operator`, `bot:<id>`, `person:<id>`, `p3`; `me` stays), which `ar_tasks::events::resolve` finds
-from the names people write.
+from the names people write. Lines and triggers that name the older `review` events (`answered` is now `reviewed`)
+still read, and `2026_12_23_pull_request_events` rewrites the stored ones.
 
 | Event | Raised from | Reaches |
 | --- | --- | --- |
 | `thread finished`, `failed`, `paused` | `follow_thread`, as the thread's runner says where it stands: a turn that went well; a turn or its agent that failed, not one someone stopped; a usage limit's pause, not someone's | Every thread; its ticket is the one it executes |
 | `thread asked` | `thread_prompt`, once as a question or a permission request appears, whomever it asks | As above |
 | `ticket created`, `status`, `assigned`, `commented`, `planned`, `updated` | `ar_tasks::events::observe`, in the transaction that adds to the ticket's history | Changes made here, by agents and bots, and what Linear pulls |
-| `review opened`, `updated`, `commented`, `answered`, `waiting`, `merged`, `closed` | `ar_tasks::events::observe`, in the transaction that changes the review | Changes made here, by agents and bots, and what GitHub pulls |
+| `pull request opened`, `updated`, `commented`, `reviewed`, `waiting`, `merged`, `closed` | `ar_tasks::events::observe`, in the transaction that changes the pull request | Changes made here, by agents and bots, and what GitHub pulls |
 | `project updated` | `ar_tasks::events::observe`, in the transaction that adds the update | Updates posted here, and what Linear pulls |
 | `document created`, `changed` | `ar_tasks::events::observe`, in the transaction that writes the version | Every new version but a ticket's plan's |
 | `integration sign_in` | `ar_tasks::events::observe`, in the transaction that changes the connection or the MCP server's state | GitHub, Linear and every MCP server |
@@ -1501,9 +1503,9 @@ from the names people write.
   the bot is told once (`NoteLimited`) and Upcoming says it's held. `events_timer` wakes the app for the next one due.
 - **A run** is `RunEvents`: it takes the events and records the run in one transaction, so none is told twice, and
   what waits outlives a restart. A message, or a task's purpose and the message about it, gets a sentence for each of
-  the first 10 events (`message`). A script starts in that transaction, once for each item (review, ticket, thread,
+  the first 10 events (`message`). A script starts in that transaction, once for each item (pull request, ticket, thread,
   repo) with that item's newest 20 events as a JSON array in `AGENT_HUB_EVENTS`, whatever fits one variable; also
-  `AGENT_HUB_REVIEW` when it's a review and `AGENT_HUB_UPDATED` (`1` or `0`) for `app started`. Items past
+  `AGENT_HUB_PULL_REQUEST` (and the older `AGENT_HUB_REVIEW`) when it's a pull request and `AGENT_HUB_UPDATED` (`1` or `0`) for `app started`. Items past
   `RUNS_AT_ONCE` wait their turn, and a paused bot's scripts wait for it to resume. Pausing or deleting an
   automation, changing its trigger or deleting its bot drops what waits.
 - **Other people's words.** A comment, title or name can come from anyone on a public repo. Titles and names are
@@ -1516,16 +1518,16 @@ from the names people write.
   `ticket created`, whoever it's assigned to. Watching, linked threads, a plan's answer, deleting and restoring say
   nothing. Linear doesn't say who changed an issue, so that's done by `host:linear`; a new issue and a comment have
   their person.
-- **What's new on a review** (`ar_tasks::events::reviews`). A pull writes the whole conversation again, so comments,
+- **What's new on a pull request** (`ar_tasks::events::reviews`). A pull writes the whole conversation again, so comments,
   answers and updates are told apart by comparing: by their id on GitHub, or, while only here, by who said it when, so
   an edit is no event. One new from GitHub that says the same as one that was only here and now isn't is that one,
-  sent: a bot's comment doesn't come back as the operator's. An answer with text is one `review answered` and one
-  `review commented`, with its line comments in them. GitHub doesn't say who pushed or whether it was a rebase, so any
-  push to a pull request is `review updated`; a local review's plain rebase says nothing.
+  sent: a bot's comment doesn't come back as the operator's. An answer with text is one `pull request reviewed` and one
+  `pull request commented`, with its line comments in them. GitHub doesn't say who pushed or whether it was a rebase, so any
+  push to one on GitHub is `pull request updated`; a local one's plain rebase says nothing.
 - **Old news.** What happened more than 24 hours ago (`NEWS_FOR`) is dropped when it's first seen, and a repo's first
   import raises nothing (`PulledReviews::backfill`, `Tx::put_unobserved`), nor does any page of Linear's imports
-  (`Pulled::backfill`, `Tx::unobserved`). `review waiting` is about now: it's raised for
-  each person or bot a review starts waiting on (`CodeReview::awaits`), however old the review is.
+  (`Pulled::backfill`, `Tx::unobserved`). `pull request waiting` is about now: it's raised for
+  each person or bot a pull request starts waiting on (`CodeReview::awaits`), however old it is.
 - **A new build.** `app started` says whether the app is another build than the last: the executable's size and
   modification time (`build_of`, which in an AppImage are those it was packaged with) against the `last_build`
   entity, noted by `NoteBuild` at each start.
@@ -2102,7 +2104,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/threads/<repo-hash>/<id>.queue.json` | Pending messages, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/threads/<repo-hash>/<id>.draft.json`, `new.draft.json` | The message being written in a thread, or in the repo's new thread, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/threads/<repo-hash>/<id>.scratch/` | Agent scratch files, pasted images in `attachments/`, and thread exports in `threads/` | File-specific |
-| `~/.local/share/agent-hub/reviewed/drafts/t<id>.json` | The comments written on an open review and not sent yet, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
+| `~/.local/share/agent-hub/reviewed/drafts/t<id>.json` | The comments written on an open pull request and not sent yet, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/reviewed/<repo-hash>.jsonl` | Reviewed marks (which versions of each repo's files the operator reviewed), as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 1 |
 | `~/.local/share/agent-hub/reviewed/blobs/` | The contents of each file version reviewed or asked to be reviewed, by git blob id, to show what changed since | Content-addressed |
 | `~/.local/share/agent-hub/bots/<id>/` | A bot's home: `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with, `checkpoint.md` (its last handoff to a fresh session), `avatar/` (the picture chosen for it, if any). Its definition is a `bot` entity in `hub.db` (changed by `BotAction`s); `bot.json` from before the data layer is imported once and no longer written. Its thread works in the bot's home folder. A bot isn't tied to repos: it works in any and keeps the repos it looks after in its memory; the data migration `2026_12_08_bots_without_access` drops the `access` older bots kept | 3 |
@@ -2113,7 +2115,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `$XDG_RUNTIME_DIR/agent-hub/mcp/` (the state folder's `run/` without one) | Each running Claude Code session's MCP configuration, naming variables rather than values; mode 0600, removed with the session and at startup | Unversioned |
 | `~/.local/share/agent-hub/chatgpt-sign-in.new.json`, `chatgpt-sign-in.json` | The [ChatGPT sign-in](#gpt-on-the-chatgpt-plan): one waiting to be kept, and the kept one where there's no system keyring; mode 0600 | 1 |
 | `~/.local/share/agent-hub/usage.json` | Each agent's plan usage, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
-| `~/.local/share/agent-hub/tasks/<id>/files/<file id>/<name>` | A task's attachments, copied in when added; the task's `files` in `hub.db` record each one's name, size, type, who added it and when, and its description and comments link them as `files/<file id>/<name>`. Kept while the task is deleted, so restoring it brings them back. Files pasted or dropped into a text not saved yet wait in `tasks/drafts/<draft>/files/`. Those of a review's text boxes share the draft `<review>-review` and move, as each text is posted, to the review's home: its ticket's folder, or `tasks/reviews/<review>/`. A project's descriptions and updates keep theirs in `tasks/projects/<P-n>/`, an update box's waiting in the draft `<project>-update`. A hosted text links an uploaded file by the host's address, and `hosted_file` entities in `hub.db` say which copy here each is ([Hosted items](#hosted-items)) | File-specific |
+| `~/.local/share/agent-hub/tasks/<id>/files/<file id>/<name>` | A task's attachments, copied in when added; the task's `files` in `hub.db` record each one's name, size, type, who added it and when, and its description and comments link them as `files/<file id>/<name>`. Kept while the task is deleted, so restoring it brings them back. Files pasted or dropped into a text not saved yet wait in `tasks/drafts/<draft>/files/`. Those of a pull request's text boxes share the draft `<review>-review` and move, as each text is posted, to the pull request's home: its ticket's folder, or `tasks/reviews/<review>/`. A project's descriptions and updates keep theirs in `tasks/projects/<P-n>/`, an update box's waiting in the draft `<project>-update`. A hosted text links an uploaded file by the host's address, and `hosted_file` entities in `hub.db` say which copy here each is ([Hosted items](#hosted-items)) | File-specific |
 | `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 2 |
 | `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task history and record log, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 2 |
 | `~/.local/state/agent-hub/ui-state.json` | Where the user left the app (each repo's open thread and file viewer, the open task and bot, the sidebar, pane widths, filters, scroll positions, the window's position, unsent task drafts), as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 9 |
@@ -2121,7 +2123,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/state/agent-hub/agents.json` | Supervisor's running-process record | Unversioned |
 | `~/.cache/agent-hub/hosted-files/<id>/image.<ext>`, `video.<ext>` | Images and videos other people put in texts on GitHub and Linear, fetched to show here; one that goes is fetched again at the next start | Unversioned |
 | `~/.cache/agent-hub/video-stills/<key>.jpg`, `.json` | A video's still and what was found of it, keyed by its path, size and time of change; made again if gone | Unversioned |
-| `~/.cache/agent-hub/check-runs/<review>-<head>/` | The files of a review's head a check runs in (a plain copy, no `.git`), made for its first run and removed with its last live one; all removed at the app's start | Not versioned |
+| `~/.cache/agent-hub/check-runs/<review>-<head>/` | The files of a pull request's head a check runs in (a plain copy, no `.git`), made for its first run and removed with its last live one; all removed at the app's start | Not versioned |
 | `~/.local/share/agent-hub/processes/<id>.log` | A process's raw terminal output, appended as it comes (a restart adds a line saying so); removed 7 days after it was last written | Unversioned |
 | `~/.local/state/agent-hub/app.lock` | Held by the running app, with its process ID, so a second launch hands over to it | Unversioned |
 | `~/.local/state/agent-hub/logs/` | Rolling application logs | Unversioned |
@@ -2176,11 +2178,11 @@ thread's scratch folder.
 
 The tasks live in the data layer ([`ar_tasks::data`](../crates/ar-tasks/src/data.rs)): a `task`
 entity per task (deleted ones too, with what restoring needs), a `task_entry` per history entry,
-the `task_counter`, and a `review` entity per code review with its `review_counter`, with expression indexes for the board's queries (status, kind of
+the `task_counter`, and a `review` entity per pull request with its `review_counter`, with expression indexes for the board's queries (status, kind of
 assignee, repo, parent, last change) and for a task's history.
 
 A repo's folder is `repo` in tools and stored state. Startup data migrations upgrade older
-ticket and review references, catalog rows, conversation and sidebar state, and settings.
+ticket and pull request references, catalog rows, conversation and sidebar state, and settings.
 Tools take a repo folder as `repo` and a Linear-style project by name or id as `project`.
 
 #### Projects
@@ -2234,38 +2236,38 @@ change that dropping a card on one makes, are in [`src/ui/grouping.rs`](../src/u
 `project` parameters of `task_create`, `task_update` (`null` takes a ticket out of its project) and
 `task_list`.
 
-#### Ticket and review keys
+#### Ticket and pull request keys
 
-A ticket is `AH-155` (Agent Hub) and a review `CR-9` (code review) wherever people and agents
+A ticket is `AH-155` (Agent Hub) and a pull request `PR-9` wherever (one on GitHub is `repo#123`) people and agents
 see or write one: the `Display` of `TaskId` and `ReviewId`, in the app, notices, tool output
 and tool descriptions. Their numbers are what they are. The store keeps the forms from before
 keys: `TaskId::key` (`t155`) and `ReviewId::key` (`r9`) are the ids of their rows, of history
 entries (`t155.00000003`), of what other rows say of them, of a ticket's files folder and of the
-ref that keeps what a review shows (`refs/agent-hub/reviews/r9/head`); serde writes those forms
-too. `FromStr` reads `AH-155` and `CR-9` in any case, and the old forms people, agents and
-older text still use (`t155`, `155`, `r9`, and `t12` for the review a task id once was): that's
-input read at the edge, not a second shape in the domain. The chat links `AH-155` and `CR-9`
-bare, and still links the old forms (`t155`, `Review r9`, `review:t12`,
+ref that keeps what a pull request shows (`refs/agent-hub/reviews/r9/head`); serde writes those forms
+too. `FromStr` reads `AH-155` and `PR-9` in any case, and the old forms people, agents and
+older text still use (`CR-9`, `t155`, `155`, `r9`, and `t12` for the pull request a task id once was): that's
+input read at the edge, not a second shape in the domain. The chat links `AH-155` and `PR-9`
+bare (a pull request's link is `agent-hub://pull-request/PR-9`), and still links the old forms (`CR-9`, `t155`, `Review r9`, `review:t12`,
 `agent-hub://ticket/t155`); no other tracker's key (`WW-9512`) links. The data migration
-`2026_12_10_ticket_and_review_keys` renames the old forms in tickets' and reviews' text. Every change is a
+`2026_12_10_ticket_and_review_keys` renames the old forms in tickets' and pull requests' text, and `2026_12_23_pull_request_keys` turns `CR-9` there into `PR-9`. Every change is a
 `TaskAction` for a role, which must be the action's actor: it loads the tasks in its
 transaction, runs the `ar_tasks` rules and permission checks on them, and writes back what
 changed with its history, or refuses and writes nothing. The app's `TaskBook`
 ([`src/tasks.rs`](../src/tasks.rs)) applies them as they're asked (so the next step sees the
 change at once) and follows the tasks through a `Live` query, which the board, the lists, the
-filters, the task page and the reviews read; a thread's events move its task through the same
+filters, the task page and the pull requests read; a thread's events move its task through the same
 actions. Reviewed marks (`reviewed_mark`, by repo) and review drafts (`review_draft`) change
 through `ReviewAction`s ([`ar_tasks::reviews`](../crates/ar-tasks/src/reviews.rs)), and
-answering a review is one action that moves the review and forgets its draft. The versions'
+reviewing a pull request is one action that moves it and forgets its draft. The versions'
 contents stay in `reviewed/blobs/`.
 
 A ticket's `assignee` is the operator, a bot, or unassigned. Its optional `agent` holds
 the agent kind, model and effort. Setting an agent fills any missing party from the caller.
 A bot configuring an agent takes ownership unless the operator holds the ticket. An agent is
 required to start work in In development. A completed ticket waits on its assignee when
-there is someone else to look at it. A code review starts out waiting on the ticket's assignee and
+there is someone else to look at it. A pull request starts out waiting on the ticket's assignee and
 can have more reviewers added. The board can filter by party and by agent or model, and Waiting on
-me follows the party, and the reviews with the operator among their reviewers.
+me follows the party, and the pull requests with the operator among their reviewers.
 
 `task_create` and `task_assign` accept `assignee` (`operator`, `bot:<name>` or
 `unassigned`) separately from `agent` (`claude` or `codex`), with optional `model`

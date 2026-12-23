@@ -1,12 +1,12 @@
 # Cards in messages
 
-Agents and bots show tickets and reviews as cards by putting a fenced block with the language
+Agents and bots show tickets and pull requests as cards by putting a fenced block with the language
 `agent-hub-cards` in a message, holding one JSON object. The app draws the block as a widget
 where it is in the message; the rest of the message stays Markdown. Sessions learn the format
 from the app's session prompt (`CARDS_GUIDANCE` in `crates/ar-tools/src/mcp.rs`), which carries
 one short example.
 
-The parser, the binding to tickets and reviews and the actions' rules are GPUI-free, in
+The parser, the binding to tickets and pull requests and the actions' rules are GPUI-free, in
 [`ar_tasks::widgets`](../crates/ar-tasks/src/widgets.rs); the chat draws them in
 [`ui::chat::cards`](../src/ui/chat/cards.rs), a block plugin of the agent's Markdown.
 
@@ -17,9 +17,9 @@ Following [Local first](architecture.md#local-first):
 - **Messages are stored as sent**, block and all, in the thread's transcript. Nothing about a
   card is stored apart from the message.
 - **Cards bind to the local store when they're drawn.** A card naming a ticket (`AH-154`) or a
-  review (`CR-12`) reads its title, status and review state from the tasks each time the message
+  pull request (`PR-12`) reads its title, status and review state from the tasks each time the message
   shows, not from what the agent wrote, so it stays right after the work moves on. An item
-  naming a ticket but no review shows the ticket's review. A ticket or review that isn't there
+  naming a ticket but no pull request shows the ticket's. A ticket or pull request that isn't there
   shows the agent's title, muted.
 - **Actions are local operations or messages**, never calls to a provider: the same operations
   as the app's own buttons (moving a ticket into development, sending a
@@ -32,7 +32,7 @@ Following [Local first](architecture.md#local-first):
   "kind": "work-items",
   "title": "Where things stand",
   "items": [
-    {"ticket": "AH-154", "review": "CR-12",
+    {"ticket": "AH-154", "pull_request": "PR-12",
      "facts": [{"label": "Preview", "value": "https://t154.example.com"}],
      "actions": [{"do": "open", "url": "https://t154.example.com", "label": "Try it"}]},
     {"ticket": "AH-160", "facts": [{"label": "Env", "value": "vault"}], "note": "not deployed",
@@ -45,7 +45,7 @@ Following [Local first](architecture.md#local-first):
 
 - `kind`: the widget. Only `work-items` exists; the parser and renderer take more kinds (a
   key/value summary, a choice list, a progress list) as new `Widget` variants.
-- `items`: at least one. Each names a `ticket`, a `review`, or both, or else has a `title` of its
+- `items`: at least one. Each names a `ticket`, a `pull_request`, or both, or else has a `title` of its
   own. `facts` are labelled values; a web address shows as a link. A fact with no value, or a
   dash (`—`), is left out: name a fact after what it holds ("Preview"), not a state. `note` is a short muted line. `actions`: up to 3, more are left out.
 - `actions` on the list show below it.
@@ -54,11 +54,12 @@ Following [Local first](architecture.md#local-first):
 ### Actions
 
 A fixed set; an action can't run anything the agent defines. On an item, an action acts on the
-item's ticket or review unless it names its own (`ticket`, `review`). `label` is optional.
+item's ticket or pull request unless it names its own (`ticket`, `pull_request`; the older field
+`review` still reads). `label` is optional.
 
 | `do` | Takes | What it does | Asks first |
 |---|---|---|---|
-| `open` | `url` (http or https), `thread`, `review` or `ticket` | opens it | no |
+| `open` | `url` (http or https), `thread`, `pull_request` or `ticket` | opens it | no |
 | `start` | a ticket | moves it into development, which starts its agent | no |
 | `continue` | a ticket | has its agent go on in the thread working on it (or starts it) | no |
 | `reply` | `message` | sends the message to the agent as the operator | no |
@@ -66,10 +67,10 @@ item's ticket or review unless it names its own (`ticket`, `review`). `label` is
 An action that changed something shows as done ("Started", "Continued", "Sent") once clicked.
 Where the store or the conversation says so, it shows done without being clicked, also after a
 restart: a ticket that started, a reply the operator already sent after
-the message. An action that can't be taken (the ticket is gone, the review is closed) is
+the message. An action that can't be taken (the ticket is gone, the pull request is closed) is
 disabled, saying why.
 
-There are no verdict actions: a review is answered on its own screen, and a card's review chip opens
+There are no verdict actions: a pull request is reviewed on its own screen, and a card's pull request chip opens
 it. Saved messages that still hold `approve` or `request_changes` render without them.
 
 ## Where cards don't show
@@ -79,6 +80,6 @@ it. Saved messages that still hold `approve` or `request_changes` render without
   shows as code, without the note.
 - A kind the app doesn't know shows its `fallback`, or else the code with a note.
 - Exports (a thread mentioned in another, as a Markdown file) show each block as its fallback:
-  the block's `fallback`, or a line an item (`- AH-154 · CR-12 · Preview: https://…`) with the
+  the block's `fallback`, or a line an item (`- AH-154 · PR-12 · Preview: https://…`) with the
   replies it offers.
 - Search, selection and copying read the same text.

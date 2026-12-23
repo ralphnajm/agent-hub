@@ -11,7 +11,7 @@ or bot.
 
 ## Summary
 
-- An item lives on exactly one host. A hosted ticket, project, document or review carries one
+- An item lives on exactly one host. A hosted ticket, project, document or pull request carries one
   `remote` value (host, id, key, URL, when it was synced); a local one carries none.
 - A provider is a connector on the sync engine we already have. No second abstraction: the
   engine's `Connector` trait already has pull, push, a schedule, a cursor and a status.
@@ -21,7 +21,7 @@ or bot.
   field: the remote value wins and a toast says so.
 - A ticket's repo folder is `repo`. Its Linear-style project, local or hosted, is `project`.
 - Hosted items keep their own keys (`WW-9514`, `agent-review#123`) and don't use up `AH-N` or
-  `CR-N` numbers.
+  `PR-N` numbers.
 
 ## What exists today
 
@@ -37,12 +37,12 @@ Everything below was read on `gpui-rewrite` at `2a4b4742`.
 | A ticket's reference to another tracker | `Task.external: Option<ExternalRef>` (`source`, `id`, `url`), [`crates/ar-tasks/src/model.rs`](../crates/ar-tasks/src/model.rs) | Nothing sets it |
 | A person's id in each tracker | `Person.external: BTreeMap<String, String>`, [`people.rs`](../crates/ar-tasks/src/people.rs) | Nothing sets it |
 | A host on rows | `host: Option<String>` on `ReviewRow` ([`src/ui/review_row.rs`](../src/ui/review_row.rs)) and on quick open's `Row` ([`src/quick_open.rs`](../src/quick_open.rs)) | Always `None` |
-| Repo folders | `repo` in tickets, reviews, thread references, settings, filters, and tools | Local (section 4) |
+| Repo folders | `repo` in tickets, pull requests, thread references, settings, filters, and tools | Local (section 4) |
 | Secrets in the system keyring, never in an action, effect or log | `keyring::Item` in [`src/keyring.rs`](../src/keyring.rs); `Kind::Secret` settings | Three items: MCP values, MCP sign-in tokens, the OpenAI key |
 | HTTP | `curl` and `gh` as subprocesses ([`ar-profiles`](../crates/ar-profiles), `src/update.rs`, `ar-voice`, the gateway's client). No HTTP crate, no async runtime | |
 | Settings → Integrations | `Tab::Integrations` in [`settings/schema.rs`](../crates/ar-data/src/settings/schema.rs), hidden while it has no settings | Empty |
 
-Not there yet: labels on tickets, projects as things of their own, a review on neither a ticket nor
+Not there yet: labels on tickets, projects as things of their own, a pull request on neither a ticket nor
 a thread (`ReviewOn` has `Ticket` and `Thread`), and any code that talks to Linear or to GitHub's
 pull requests.
 
@@ -124,8 +124,8 @@ pending ones. A connector's worker pulls and pushes in turn, so no edit is mid-s
 
 ### Keys
 
-Local tickets stay `AH-N`, local reviews `CR-N`. A hosted item shows its `remote.key` everywhere
-the app shows a key. It must not take an `AH` or `CR` number: importing a Linear workspace would
+Local tickets stay `AH-N`, local pull requests `PR-N`. A hosted item shows its `remote.key` everywhere
+the app shows a key. It must not take an `AH` or `PR` number: importing a Linear workspace would
 jump the next local ticket to `AH-9000`.
 
 - `TaskId` and `ReviewId` get a second namespace for hosted rows, numbered from their own counters
@@ -135,12 +135,12 @@ jump the next local ticket to `AH-9000`.
 - The remote key isn't the row id because it isn't stable: a Linear issue moved to another team
   gets a new identifier.
 - A hosted id never shows. What shows is the item's key: `Task::key()` gives `AH-155` or
-  `WW-9514`, `CodeReview::key()` gives `CR-9` or `agent-review#123`. Today that's the `Display` of
+  `WW-9514`, `CodeReview::key()` gives `PR-9` or `agent-review#123`. Today that's the `Display` of
   the id; with hosted rows it needs the entity, so call sites that print an id from an id alone
   move to the entity's key.
-- Reading a key at the edge (tools, links in chat, Ctrl+P): `AH-155` and `CR-9` as now; anything
+- Reading a key at the edge (tools, links in chat, Ctrl+P): `AH-155` and `PR-9` as now; anything
   else that looks like a key is looked up through `entities_by_remote_key`. A ticket also keeps
-  `aliases` (as `ReviewRequest::aliases` does for reviews): the identifiers Linear says it had
+  `aliases` (as `ReviewRequest::aliases` does for pull requests): the identifiers Linear says it had
   before, and its `AH-N` if it was moved to Linear (section 6). So chat links `WW-9514` once the
   ticket is in the store, which it doesn't today.
 - Documents: a Linear document has no identifier, and agents need a handle for `doc_get`, so it
@@ -252,7 +252,7 @@ providers' limits for one user.
 | --- | --- |
 | Items changed since the cursor (issues, comments, projects, documents; pull requests) | Every 60 s while connected |
 | Reference data (Linear teams, workflow states, labels, users; GitHub repo and viewer) | At start and every 15 min |
-| The hosted item on screen | Every 15 s while it's open, as the git connector does for a review on screen |
+| The hosted item on screen | Every 15 s while it's open, as the git connector does for a pull request on screen |
 | Now | After the connector's own push (`Trigger::Action`), when a hosted item opens (a `host_refresh_request` entity, as `git_request` works), when the window is focused after 5 minutes away, and Sync now in Settings |
 
 Both connectors read the rate-limit headers of each response and return `RetryAfter` or lengthen
@@ -324,7 +324,7 @@ action also queues the effect, so the two commit together.
 | `github` | `pr.thread.reply`, `pr.thread.resolve`, `pr.thread.unresolve` | `Op::ReviewComment` by the operator, or by a bot or agent with `for_operator` (`Op::ForOperator`); a bot's resolve without it is refused |
 | `github` | `pr.merge`, `pr.close` | Merge and Close, operator only |
 | `github` | `pr.update` (title, description) | Edits (not built yet) |
-| `github` | `pr.create` | Publishing a local review (section 6) |
+| `github` | `pr.create` | Publishing a local pull request (section 6) |
 
 A payload names the item and the field and carries the value. It never carries a token.
 
@@ -397,9 +397,9 @@ whichever is current. We don't merge text.
    reviews to timeline rounds and review threads to `CommentThread`s by their `RemoteId`, and
    writes a `review_git_request` naming the pull request's refs.
 4. **Git.** The git connector fetches the head and base commits into the app's own refs
-   (`refs/agent-hub/reviews/<id>/head` and `/base`; question 5) and reads the review as it reads
-   any other: files, stats, blob ids, conflicts. From here the review screen doesn't know the
-   review is hosted.
+   (`refs/agent-hub/reviews/<id>/head` and `/base`; question 5) and reads the pull request as it reads
+   any other: files, stats, blob ids, conflicts. From here the pull request screen doesn't know the
+   pull request is hosted.
 5. **Review.** Ralph comments on two lines and presses Request changes · 2. The round is stored
    locally at once (`ReviewChange::Submitted`), and a `pr.review` effect is queued with the event
    `REQUEST_CHANGES` and the two comments (path, line, side).
@@ -484,7 +484,7 @@ new `DocVersion` by the person who made it; saving here makes a version and queu
 | Number, node id, URL | `remote.key` (`<repo>#<n>`), `remote.id`, `remote.url` | |
 | Title, body | `title`, the request's `summary` | |
 | Author | `requester`: a person, through `accounts.github` | A new `Actor::Person` here too |
-| Base ← head | The review's branch pair | The base is the local branch of that name, as today |
+| Base ← head | The pull request's branch pair | The base is the local branch of that name, as today |
 | Requested reviewers | `reviewers` | Teams as reviewers aren't mapped |
 | Open / closed / merged | `ReviewStatus` and `merged` | |
 | Draft | Open, `waiting_on: Author` | Shown in the detail line as "Draft"; no new state |
@@ -495,11 +495,11 @@ new `DocVersion` by the person who made it; saving here makes a version and queu
 | Commits | The snapshot's commits | From git, after the fetch |
 | Merge | `Op::ReviewMerged` with the merge commit | Squash when the repo allows it, else the repo's default |
 | Mergeable / conflicts | `ReviewGit::conflicts` | Ours, from `git merge-tree`, as today |
-| Checks | One rolled-up state on the review (`checks`: passing, failing, running, none) | An icon in the review's header that opens the checks on GitHub |
+| Checks | One rolled-up state on the pull request (`checks`: passing, failing, running, none) | An icon in the pull request's header that opens the checks on GitHub |
 
 **Whom it waits on** follows from GitHub's data: a review requested from the viewer, or the
 viewer's own pull request with changes requested → the operator's side. That's what puts it under
-"Waiting on you" in the Reviews screen.
+"Waiting on you" on the Pull requests page.
 
 **A re-request** ends the wait on the author. GitHub keeps `reviewDecision` at
 `CHANGES_REQUESTED` after one, but takes a reviewer off `reviewRequests` when they submit a
@@ -510,21 +510,21 @@ needs stored ones corrected, the list doesn't say so (their rows are the same), 
 cursor carries the version it reads with (`READING` in `ar-github`), and raising it reads the
 open pull requests waiting on their author once more.
 
-**What a pull brings sets automations off** (`on review opened`, `commented`, `waiting` and the rest, see
-[Architecture](architecture.md#events-that-set-automations-off)), told apart by comparing the review before and after.
+**What a pull brings sets automations off** (`on pull request opened`, `commented`, `waiting` and the rest, see
+[Architecture](architecture.md#events-that-set-automations-off)), told apart by comparing the pull request before and after.
 A repo's first listing marks what it imports (`PulledReviews::backfill`), so none of it does, and what's dated more
 than a day ago doesn't either.
 
 **The ticket of a pull request**, first match:
 
 1. Its head branch is the branch of a ticket's executing thread, or the head of that ticket's
-   local review. That review *becomes* the hosted one (a ticket has one open review).
+   local pull request. That one *becomes* the hosted one (a ticket has one open pull request).
 2. The head branch or the title contains a key of a ticket in the store: `AH-123`, or a Linear
    identifier (`WW-9514`, also as Linear writes it in branch names, `ww-9514-…`).
-3. Neither: `ReviewOn::Unlinked`, a third variant. The review has no ticket; Link to ticket on
+3. Neither: `ReviewOn::Unlinked`, a third variant. The pull request has no ticket; Link to ticket on
    its page sets one.
 
-A linked pull request drives its ticket as a local review does: opened → In review, changes
+A linked pull request drives its ticket as a local one does: opened → In review, changes
 requested → In development, merged → Done. For a Linear ticket that status change then goes out
 through the `linear` connector like any other. The two connectors never talk to each other.
 
@@ -545,7 +545,7 @@ through the `linear` connector like any other. The two connectors never talk to 
 
 ### Repo folders
 
-A repo folder is `repo` in tickets, reviews, thread references and tools. Workspace state, settings,
+A repo folder is `repo` in tickets, pull requests, thread references and tools. Workspace state, settings,
 catalog entries and reviewed marks use the same terminology. Startup data migrations upgrade older
 rows and saved filters. Repo hashes and the folders named by them stay the same.
 
@@ -652,7 +652,7 @@ moving a teammate's ticket into development only changes its status. Giving it t
 and keeps the bot here, as the delegate. Starting an unassigned one assigns it to whoever starts it.
 
 A Linear ticket is worked directly, like any ticket: it takes a repo, an agent, planning,
-in_development and review, and its plan, worktree and review are its own. Nothing needs an Agent
+in_development and review, and its plan, worktree and pull request are its own. Nothing needs an Agent
 Hub ticket to stand for it. A local ticket can be its subtask (the subtask stays here, and the
 parent link with it), and a blocked-by relation with a local ticket stays here too.
 
@@ -669,7 +669,7 @@ local again, as Ralph asked.
 - New ticket: a host control beside Repo (Local, Linear), shown when a host with `create` is
   connected. Linear asks for the team. `task_create` gets `host` and `team`.
 - New project: the same control. New document: Local, or Linear with the project it goes in.
-- A pull request isn't created from nothing: it's a published review, below.
+- A GitHub pull request isn't created from nothing: it's a local one published, below.
 
 Creating on a host is local first: the item exists at once with `remote { host, id: None }` and an
 `issue.create` effect. Until the provider answers it has no key and shows its host chip in the
@@ -692,10 +692,10 @@ parent; labels follow with ticket 7.
   `AH-155` still opens it. (Built: the row keeps its id and gains `remote` and the alias, which
   keeps every reference valid without a rename pass; Keep as local doesn't write a history entry.) Its history, plan, files and threads stay as
   they are, locally.
-- **Publish as pull request** on a local review's page. Queues `pr.create` (base, head, title,
+- **Publish to GitHub** on a local pull request's page. Queues `pr.create` (base, head, title,
   summary). The branch has to be on the remote first: the git connector pushes the head branch to
   `origin`, which is new for the app and is done only on this explicit action (question 5). The
-  review keeps its threads; the open ones are sent as one review.
+  pull request keeps its threads; the open ones are sent as one review.
 - A local project moves to Linear the same way, with its Linear-capable tickets offered along.
 
 **Host → local: not offered.** Unlinking would leave the same ticket in two places going separate
@@ -746,7 +746,7 @@ before.
 - Repos are not in Integrations: each repo's own settings (Repos → the repo → Settings) has a
   "Sync pull requests from GitHub" switch when its `origin` is on github.com. It's a `RepoSync`
   entity (`repo_sync`, the repo's folder as its id; no row means on) that `ConnectionAction::SetRepo`
-  writes, and the GitHub pull and the review store read, so it outlasts a connection. Where GitHub
+  writes, and the GitHub pull and `StoreReviews` read, so it outlasts a connection. Where GitHub
   isn't enabled, the repo's settings point to Settings → Integrations instead.
 
 **Both** show Sync now and Disconnect in the dialog. Disconnect keeps the items already synced,
@@ -764,18 +764,18 @@ disabled controls say why on hover.
   from `remote`. The strings "github.com" and "linear.app" go.
 - **The mark.** A hosted item shows its host's logo, 14px, monochrome and tinted by the theme,
   from `assets/icons/hosts/` (as the agents' logos are; Lucide has no brand marks). No mark means
-  local. On rows (board cards, lists, Reviews, Ctrl+P, hover cards) it sits before the key. On a
-  ticket's, project's, document's or review's page it's a chip in the header: logo and key, and
-  clicking it opens the item on its host. It replaces the muted " · github.com" in the Reviews
+  local. On rows (board cards, lists, Pull requests, Ctrl+P, hover cards) it sits before the key. On a
+  ticket's, project's, document's or pull request's page it's a chip in the header: logo and key, and
+  clicking it opens the item on its host. It replaces the muted " · github.com" in the Pull requests
   row's detail line and the bordered text box in quick open.
 - **Filters.** A Host field in the ticket filters (`FIELDS` in
   [`task_filters.rs`](../src/ui/task_filters.rs)): Local, Linear. Project, Label and Team fields
-  beside it. The Reviews screen gets Host too.
-- **Reviews screen (AH-236).** Pull requests are reviews in its three sections, sorted with the
+  beside it. The Pull requests page gets Host too.
+- **Pull requests page (AH-236).** GitHub's are in its three sections, sorted with the
   local ones. Nothing else changes: the row is the same row with a mark.
-- **Review page.** The same page. Hosted differences: the header's chip, the checks icon, Merge
+- **Pull request page.** The same page. Hosted differences: the header's chip, the checks icon, Merge
   goes to GitHub, and the author is a person with a face.
-- **Ctrl+P (AH-237).** Hosted tickets, reviews and documents are in their tabs with their marks.
+- **Ctrl+P (AH-237).** Hosted tickets, pull requests and documents are in their tabs with their marks.
   Typing `WW-9514` or `#123` finds by remote key. It searches the local store only, as now.
 - **Documents.** Linear documents under the "Linear" folder, edited in the same editor.
 - **Projects.** A Projects entry in the rail: the list, and a project's page.
@@ -792,7 +792,7 @@ disabled controls say why on hover.
    days; an older one is fetched when something refers to it. Everything changed after connecting
    syncs regardless.
 2. **Agents' and bots' words:** on GitHub (Dec 15, AH-250) the same rule as Linear holds: a bot's
-   or agent's `review_comment` or `review_answer` stays local unless the call has `for_operator:
+   or agent's `pull_request_comment` or `pull_request_review` stays local unless the call has `for_operator:
    true`, and then goes as the operator, without a prefix, and shows here as "Posted to GitHub for
    you". Merge and close are the operator's alone. On Linear (Dec 15, AH-305) a bot is an extension of the operator, so what bots and agents do
    locally doesn't show there as their own activity: their comments stay in Agent Hub unless the
@@ -805,7 +805,7 @@ disabled controls say why on hover.
    a state for them.
 4. **A ticket in a project of another host:** allowed, kept locally and not sent.
 5. **Fetching and pushing:** fetch pull request commits into the app's own refs only
-   (`refs/agent-hub/reviews/…`); push one head branch only on Publish as pull request.
+   (`refs/agent-hub/reviews/…`); push one head branch only on Publish to GitHub.
 6. **Merging a pull request:** through GitHub (squash where the repo allows); the local base moves
    when you pull.
 
@@ -822,15 +822,15 @@ detail is.
 
 ### 2. Items have a host
 
-- **Purpose.** Give tickets, documents and reviews the identity of section 1, with nothing syncing
+- **Purpose.** Give tickets, documents and pull requests the identity of section 1, with nothing syncing
   yet. Add `Host`, `Remote` and `RemoteId` in `ar-tasks`; `remote` on `Task` (replacing
   `external`), `Document` and `CodeReview`; `RemoteId` on comments, threads and rounds; `accounts`
   on `Person` (replacing `external`); the two migrations and the two indexes. Add the hosted id
   namespaces (`h42`, `q42`) with their counters, the entity's key (`AH-155` or the remote key),
   key lookup at the edge through `entities_by_remote_key`, and `aliases` on tickets. In the UI,
   `ReviewRow.host` and quick open's `Row.host` become `Option<Host>` filled from `remote`, the
-  host mark and header chip of section 8 replace the text, and the ticket filters and the Reviews
-  screen get a Host field. Tested with hosted fixtures written straight into the store.
+  host mark and header chip of section 8 replace the text, and the ticket filters and the Pull requests
+  page get a Host field. Tested with hosted fixtures written straight into the store.
 - **Depends on.** 1.
 - **Size.** L.
 
@@ -944,10 +944,10 @@ detail is.
 - **Depends on.** 5 and 9.
 - **Size.** M.
 
-### 11. GitHub pull: pull requests as reviews
+### 11. GitHub pull: show pull requests
 
-- **Purpose.** Pull requests of the chosen repos appear as reviews on the Reviews screen and open
-  in the review page, read-only for now (sections 2 "Pull" and 3 "GitHub"). Add the `ar-github`
+- **Purpose.** Pull requests of the chosen repos appear on the Pull requests page and open
+  in the pull request page, read-only for now (sections 2 "Pull" and 3 "GitHub"). Add the `ar-github`
   crate (wire types, recorded fixtures): the per-repo list with ETags, one GraphQL read per
   changed pull request, and `PulledReview` stored as a `CodeReview` with its rounds, threads,
   comments, state, whom it waits on and the rolled-up checks. Add `ReviewOn::Unlinked`, the
@@ -966,18 +966,18 @@ detail is.
   and `pr.close`, storing each created thing's `RemoteId` with the ack and checking for the hidden
   effect marker before sending again. Merge goes through GitHub (squash where allowed); a refusal
   is a toast with GitHub's reason. A linked ticket follows its pull request's state.
-- **Built:** Dec 15. Differences from the plan: a GitHub review's pull refreshes through a
+- **Built:** Dec 15. Differences from the plan: a GitHub pull request's refreshes through a
   `RefreshReview` entity written with each ack (no `github.sent` trigger); the Merge method comes
   from GraphQL, not REST; Close has its own button.
 - **Depends on.** 11.
 - **Size.** L.
 
-### 13. Publish a review as a pull request
+### 13. Publish a local pull request to GitHub
 
-- **Purpose.** A local review can become a pull request (section 6). Publish as pull request on a
-  local review's page pushes its head branch to `origin` through the git connector (only on this
+- **Purpose.** A local pull request can move to GitHub (section 6). Publish to GitHub on a
+  local one's page pushes its head branch to `origin` through the git connector (only on this
   action), queues `pr.create` with the base, head, title and summary, sends its open threads as
-  one review, and turns the same review into the hosted one, `CR-N` kept as an alias.
+  one review, and turns the same pull request into the hosted one, `PR-N` kept as an alias.
 - **Depends on.** 12.
 - **Size.** M.
 

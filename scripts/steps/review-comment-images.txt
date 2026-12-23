@@ -9,13 +9,13 @@ click 835 444
 type image review
 key Return
 within 15 item OK: image review
-sh python3 scripts/mcp-call.py "image review" request_review '{"target":"main","title":"Shots","summary":"What it looks like:\n\n![](shots/summary.png)"}' "Review PR-1 is open"
-sh python3 scripts/mcp-call.py "image review" review_comment '{"review":"r1","text":"Compare:\n\n![after](shots/comment.png)"}' "Commented on review PR-1"
-sh python3 scripts/mcp-call.py "image review" review_comment "{\"review\":\"r1\",\"text\":\"Older: ![]($REPO/shots/old.png)\"}" "Commented on review PR-1"
+sh python3 scripts/mcp-call.py "image review" pull_request_open '{"target":"main","title":"Shots","summary":"What it looks like:\n\n![](shots/summary.png)"}' "Pull request PR-1 is open"
+sh python3 scripts/mcp-call.py "image review" pull_request_comment '{"pull_request":"r1","text":"Compare:\n\n![after](shots/comment.png)"}' "Commented on pull request PR-1"
+sh python3 scripts/mcp-call.py "image review" pull_request_comment "{\"pull_request\":\"r1\",\"text\":\"Older: ![]($REPO/shots/old.png)\"}" "Commented on pull request PR-1"
 file data/agent-hub/tasks/reviews/r1/files/*/summary.png PNG
 file data/agent-hub/tasks/reviews/r1/files/*/comment.png PNG
 # A missing file fails the call and changes nothing.
-sh python3 scripts/mcp-call.py "image review" review_comment '{"review":"r1","text":"Also ![gone](shots/gone.png)"}' 2>&1 | grep -q "shots/gone.png (.*) doesn't exist; nothing was changed"
+sh python3 scripts/mcp-call.py "image review" pull_request_comment '{"pull_request":"r1","text":"Also ![gone](shots/gone.png)"}' 2>&1 | grep -q "shots/gone.png (.*) doesn't exist; nothing was changed"
 sql SELECT json_array_length(json_extract(body, '$.request.timeline')) FROM entities WHERE kind = 'review' AND id = 'r1' => 3
 type Review r1
 key Return

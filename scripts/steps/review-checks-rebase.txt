@@ -10,7 +10,7 @@ key Return
 item OK: review the demo
 sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"Says more."}' "Review PR-1 is open for the operator on AH-1"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"target":"main","title":"Check the demo","summary":"Says more."}' "Pull request PR-1 is open for the operator on AH-1"
 entity review id=r1 request.snapshot.base_branch=main request.snapshot.branch=conflict-work
 click Tickets
 text Search tickets
@@ -24,7 +24,7 @@ disabled Approve
 described Approve => The merge gate: check unit failed
 shot failed
 sh cd "$REPO" && rm BROKEN && git add -A && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Fix the check"
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Fixed."}' "is updated"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Check the demo","summary":"Fixed."}' "is updated"
 within 60 text Ready to merge
 sh cd "$REPO" && git checkout -q main && printf 'Elsewhere\n' > elsewhere.txt && git add elsewhere.txt && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Elsewhere on main" && git checkout -q conflict-work
 within 60 textmatch Can't merge yet.*behind main by 1 commit.*
@@ -66,9 +66,9 @@ within 30 sql SELECT count(*) FROM entities WHERE kind = 'review' AND body LIKE 
 notext Cancel
 # The author (the stand-in agent leaves a branch of this name unmerged) rebases: the same changes, so the approval stays, and the merge is no breach.
 sh cd "$REPO" && git -c user.name=Demo -c user.email=demo@example.com rebase -q main conflict-work
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Rebased onto main."}' "moved to the rebased head silently"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Check the demo","summary":"Rebased onto main."}' "moved to the rebased head silently"
 entity review id=r1 status=closed request.answer.verdict.type=approved
 sh cd "$REPO" && git checkout -q main && git merge -q --squash conflict-work && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Say more"
-sh python3 scripts/mcp-call.py "review the demo" review_answer "{\"review\":\"PR-1\",\"verdict\":\"merged\",\"commit\":\"$(git -C "$REPO" rev-parse HEAD)\"}"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_review "{\"pull_request\":\"PR-1\",\"verdict\":\"merged\",\"commit\":\"$(git -C "$REPO" rev-parse HEAD)\"}"
 within 30 entity task id=t1 status=done
 sql SELECT count(*) FROM entities WHERE kind = 'review' AND body LIKE '%merged_without_gate%' => 0

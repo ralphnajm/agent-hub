@@ -9,7 +9,7 @@
 //! starting the agents of tasks moved into development.
 //!
 //! A task goes to review only when its agent completes it (`task_complete`)
-//! or asks for a review (`request_review`). A turn ending doesn't: the agent
+//! or asks for a review (`pull_request_open`). A turn ending doesn't: the agent
 //! may still be at work, waiting on something it runs in the background. When
 //! it stopped with nothing running, the task is marked idle and whoever runs
 //! it hears ([`Effect::Stalled`]).
@@ -487,7 +487,7 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(R
                 let Some((thread, said)) = said.and_then(|thread| Some((thread, thread.comments.last()?))) else {
                     continue;
                 };
-                let name = format!("thread {number} of review {id} ({})", thread.place());
+                let name = format!("thread {number} of pull request {id} ({})", thread.place());
                 // A thread starting on both sides of the diff comes with its lines.
                 let lines = if *new { thread.excerpt_block("") } else { String::new() };
                 if from_author {
@@ -498,7 +498,7 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(R
                     }
                 } else if let Some(thread) = to_requester {
                     let text = format!(
-                        "{} said in {name}: {}{lines}\n\nReply there, or resolve it, with review_comment.",
+                        "{} said in {name}: {}{lines}\n\nReply there, or resolve it, with pull_request_comment.",
                         capitalised(&actor_name(actor)),
                         said.text
                     );
@@ -517,7 +517,8 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(R
             }
             // A bot asked to review hears of it; the operator sees it waiting on them.
             ReviewNews::Opened => {
-                let text = format!("Review {id} ({}) is ready for you. Use review_get to read it.", review.title);
+                let text =
+                    format!("Pull request {id} ({}) is ready for you. Use pull_request_get to read it.", review.title);
                 for to in bots() {
                     effects.push(Effect::ReviewNotify { review: *id, to: to.clone(), text: text.clone() });
                 }
@@ -528,7 +529,7 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(R
                 };
                 let said = note.as_ref().map_or_default(|note| format!(": {note}"));
                 let text = format!(
-                    "{} asked you to review {id} ({}) too{said}\n\nUse review_get to read it.",
+                    "{} asked you to pull request {id} ({}) too{said}\n\nUse pull_request_get to read it.",
                     capitalised(&actor_name(actor)),
                     review.title
                 );
@@ -542,7 +543,7 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(R
                     _ => None,
                 };
                 let said = summary.map_or_default(|summary| format!(": {summary}"));
-                let text = format!("Review {id} ({}) was updated{said}", review.title);
+                let text = format!("Pull request {id} ({}) was updated{said}", review.title);
                 for to in bots() {
                     effects.push(Effect::ReviewNotify { review: *id, to: to.clone(), text: text.clone() });
                 }
@@ -550,7 +551,7 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(R
             // A requester needs to know that the answer they asked for won't come.
             ReviewNews::Cancelled => {
                 if let Some(thread) = to_requester {
-                    let text = format!("Review {id} ({}) was cancelled", review.title);
+                    let text = format!("Pull request {id} ({}) was cancelled", review.title);
                     effects.push(Effect::ReviewNotify { review: *id, to: Actor::Agent { thread }, text });
                 }
             }
@@ -573,11 +574,11 @@ fn commented(
     text: &str,
 ) -> Vec<Effect> {
     let id = review.id;
-    let said = format!("{} commented on review {id} ({}): {text}", capitalised(&actor_name(actor)), review.title);
+    let said = format!("{} commented on pull request {id} ({}): {text}", capitalised(&actor_name(actor)), review.title);
     let mut effects = Vec::new();
     let author = requester.map(|thread| Actor::Agent { thread });
     if let Some(Actor::Agent { thread }) = &author {
-        let text = format!("{said}\n\nAnswer with review_comment, naming no thread, if it needs an answer.");
+        let text = format!("{said}\n\nAnswer with pull_request_comment, naming no thread, if it needs an answer.");
         effects.push(if *actor == Actor::Operator {
             Effect::ReviewDeliverQuiet { review: id, thread: thread.clone(), text }
         } else {
@@ -613,7 +614,7 @@ fn outcome(
     let Some(ticket) = review.ticket().and_then(|ticket| tasks.get(ticket)) else { return Vec::new() };
     let id = review.id;
     let text = format!(
-        "{} answered review {id} ({}) of {}: {}",
+        "{} answered pull request {id} ({}) of {}: {}",
         capitalised(&actor_name(actor)),
         review.title,
         ticket.known_key(),
@@ -1025,8 +1026,10 @@ pub fn answer_message(id: ReviewId, request: &ReviewRequest, repo: Option<&Path>
         ReviewChange::Submitted { verdict, comment, threads, round, .. } => Some((verdict, comment, threads, round)),
         _ => None,
     });
-    let Some((verdict, comment, threads, round)) = answer else { return format!("Review {id} has no answer yet") };
-    let mut text = format!("Review {id}: {}", verdict.label());
+    let Some((verdict, comment, threads, round)) = answer else {
+        return format!("Pull request {id} has no answer yet");
+    };
+    let mut text = format!("Pull request {id}: {}", verdict.label());
     if let Some(comment) = comment.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         let _ = write!(text, "\n\n{comment}");
     }
@@ -1087,15 +1090,15 @@ pub fn answer_message(id: ReviewId, request: &ReviewRequest, repo: Option<&Path>
     } else if !verdict.ends() && by_bot {
         let _ = write!(
             text,
-            "\n\nPass it on with thread_send to its thread; when it completes again, call request_review with the \
+            "\n\nPass it on with thread_send to its thread; when it completes again, call pull_request_open with the \
              ticket to ask again."
         );
     } else if !verdict.ends() {
         let _ = write!(
             text,
-            "\n\nWhen you make a change as asked, resolve its thread with review_comment (review \"{id}\", the thread number, resolve: true, no text). \
+            "\n\nWhen you make a change as asked, resolve its thread with pull_request_comment (pull_request \"{id}\", the thread number, resolve: true, no text). \
              Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment. \
-             Commit the changes and call request_review again with one update of a few lines, without repeating each thread."
+             Commit the changes and call pull_request_open again with one update of a few lines, without repeating each thread."
         );
     }
     text
@@ -1112,9 +1115,9 @@ pub fn merge_instructions(id: ReviewId, branch: &str, base: &str, repo: Option<&
         "{in_repo}Squash-merge {branch} into {base} as one commit. Before running `git merge --squash {branch}` and `git commit`, \
          fast-forward {base} from its upstream if it has one. Stop if {base} \
          has diverged or its checkout is dirty. If the branch needs a rebase or the squash doesn't apply cleanly, \
-         rebase onto {base} and call request_review again: a rebase that changes nothing is \
-         followed silently, while one whose conflicts you resolved asks the reviewer to look again. Once merged, call review_answer with \
-         review \"{id}\", verdict \"merged\" and the commit's id."
+         rebase onto {base} and call pull_request_open again: a rebase that changes nothing is \
+         followed silently, while one whose conflicts you resolved asks the reviewer to look again. Once merged, call pull_request_review with \
+         pull_request \"{id}\", verdict \"merged\" and the commit's id."
     )
 }
 
@@ -1932,13 +1935,13 @@ mod tests {
             replies: Vec::new(),
         };
         let applied = tasks.apply(&Role::Operator, Op::Answer { id, answer }, 4).unwrap();
-        let text = "Review PR-1: changes requested\n\nClose, but not yet.\n\n\
+        let text = "Pull request PR-1: changes requested\n\nClose, but not yet.\n\n\
                     - src/login.rs:42 (thread 1): Check for None\n- README.md (thread 2): Say how\n\
                     - src/user.rs:L45–R894 (thread 3): Why one?\n  ```diff\n  -let a = 1;\n  -let b = 2;\n  \
                     +let ab = (1, 2);\n  ```\n\n\
-                    When you make a change as asked, resolve its thread with review_comment (review \"PR-1\", the thread number, resolve: true, no text). \
+                    When you make a change as asked, resolve its thread with pull_request_comment (pull_request \"PR-1\", the thread number, resolve: true, no text). \
                     Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment. \
-                    Commit the changes and call request_review again with one update of a few lines, without repeating each thread.";
+                    Commit the changes and call pull_request_open again with one update of a few lines, without repeating each thread.";
         assert!(
             effects_of(&tasks, &applied).contains(&Effect::ReviewRound {
                 review: id,
@@ -1960,7 +1963,7 @@ mod tests {
         assert!(effects_of(&tasks, &applied).contains(&Effect::ReviewRound {
             review: id,
             thread: thread("a"),
-            text: "Review PR-1: approved".into()
+            text: "Pull request PR-1: approved".into()
         }));
     }
 
@@ -2000,8 +2003,8 @@ mod tests {
             [Effect::ReviewDeliver {
                 review: id,
                 thread: thread("a"),
-                text: "The operator said in thread 1 of review PR-1 (src/login.rs:42): It can, after logout\n\n\
-                       Reply there, or resolve it, with review_comment."
+                text: "The operator said in thread 1 of pull request PR-1 (src/login.rs:42): It can, after logout\n\n\
+                       Reply there, or resolve it, with pull_request_comment."
                     .into()
             }]
         );
@@ -2055,11 +2058,11 @@ mod tests {
                 Effect::ReviewDeliverQuiet {
                     review: id,
                     thread: thread("a"),
-                    text: "The operator commented on review PR-1 (Login fix): Why a new table?\n\n\
-                           Answer with review_comment, naming no thread, if it needs an answer."
+                    text: "The operator commented on pull request PR-1 (Login fix): Why a new table?\n\n\
+                           Answer with pull_request_comment, naming no thread, if it needs an answer."
                         .into()
                 },
-                to_hubie("The operator commented on review PR-1 (Login fix): Why a new table?"),
+                to_hubie("The operator commented on pull request PR-1 (Login fix): Why a new table?"),
             ]
         );
         // The agent's reaches the operator, its reviewer, as a notification, and the bot; not itself.
@@ -2068,7 +2071,7 @@ mod tests {
             effects_of(&tasks, &applied),
             [
                 Effect::ReviewNotify { review: id, to: Actor::Operator, text: "New comment".into() },
-                to_hubie("The agent of thread a commented on review PR-1 (Login fix): The old one is shared"),
+                to_hubie("The agent of thread a commented on pull request PR-1 (Login fix): The old one is shared"),
             ]
         );
         // A bot's reaches the author and the operator, not the bot.
@@ -2102,7 +2105,7 @@ mod tests {
         assert!(effects_of(&tasks, &applied).contains(&Effect::ReviewNotify {
             review: id,
             to: Actor::Bot { id: "reviewer".into() },
-            text: "Review PR-1 (Login fix) is ready for you. Use review_get to read it.".into()
+            text: "Pull request PR-1 (Login fix) is ready for you. Use pull_request_get to read it.".into()
         }));
         let bot = Role::Bot { id: "reviewer".into() };
         let changes =
@@ -2115,7 +2118,7 @@ mod tests {
         assert!(effects_of(&tasks, &applied).contains(&Effect::ReviewNotify {
             review: id,
             to: Actor::Bot { id: "reviewer".into() },
-            text: "Review PR-1 (Login fix) was updated: Tested".into()
+            text: "Pull request PR-1 (Login fix) was updated: Tested".into()
         }));
         // A bot asked to review it too hears so, with what it was told.
         let add = Op::AddReviewer { id, party: Party::Bot { id: "second".into() }, note: Some("Check the SQL".into()) };
@@ -2125,9 +2128,10 @@ mod tests {
             [Effect::ReviewNotify {
                 review: id,
                 to: Actor::Bot { id: "second".into() },
-                text: "The operator asked you to review PR-1 (Login fix) too: Check the SQL\n\nUse review_get to \
+                text:
+                    "The operator asked you to pull request PR-1 (Login fix) too: Check the SQL\n\nUse pull_request_get to \
                        read it."
-                    .into()
+                        .into()
             }]
         );
     }
@@ -2150,10 +2154,10 @@ mod tests {
         let for_bot = NewTask { assignee: Assignee::Bot { id: "hubie".into() }, ..new("Fix login") };
         let work = started(&mut tasks, &Role::Operator, for_bot, "worker");
         let worker = Role::Agent { thread: thread("worker") };
-        // The worker has no request_review: it completes, and the bot opens the review.
+        // The worker has no pull_request_open: it completes, and the bot opens the review.
         let refused = tasks.apply(&worker, review("Login fix"), 3);
         let Err(crate::Refused::NotAllowed(said)) = refused else { panic!("{refused:?}") };
-        assert_eq!(said, "You work for hubie: finish with task_complete; hubie opens the review.");
+        assert_eq!(said, "You work for hubie: finish with task_complete; hubie opens the pull request.");
         tasks.apply(&worker, Op::Complete { id: work, outcome: "On the branch fix".into() }, 4).unwrap();
         assert_eq!(tasks.get(work).unwrap().status, Status::InReview);
 
@@ -2200,7 +2204,7 @@ mod tests {
             _ => None,
         });
         let text = text.unwrap();
-        assert!(text.contains("Review PR-1: changes requested") && text.contains("Nearly"), "{text}");
+        assert!(text.contains("Pull request PR-1: changes requested") && text.contains("Nearly"), "{text}");
         assert!(text.contains("Note in your memory anything this shows about how they want work done"), "{text}");
         assert!(text.contains("thread_send") && !text.contains("resolve its thread"), "{text}");
         assert_eq!(tasks.get(work).unwrap().status, Status::InDevelopment);
@@ -2239,7 +2243,7 @@ mod tests {
         let effects = effects_of(&tasks, &applied);
         assert_eq!(
             heard_the_outcome(&effects),
-            [(bot("genie"), "The operator answered review PR-1 (Login fix) of AH-1: approved".to_owned())]
+            [(bot("genie"), "The operator answered pull request PR-1 (Login fix) of AH-1: approved".to_owned())]
         );
         // The requester hears it as before, once.
         assert_eq!(effects.iter().filter(|effect| reaches(std::slice::from_ref(effect), &thread("a"))).count(), 1);
@@ -2261,7 +2265,7 @@ mod tests {
         let answer = ReviewAnswer { verdict: Verdict::ChangesRequested, comment: Some("Nearly".into()), ..approval() };
         let applied = tasks.apply(&Role::Operator, Op::Answer { id, answer }, 5).unwrap();
         let effects = effects_of(&tasks, &applied);
-        let text = "The operator answered review PR-1 (Login fix) of AH-1: changes requested".to_owned();
+        let text = "The operator answered pull request PR-1 (Login fix) of AH-1: changes requested".to_owned();
         assert_eq!(
             heard_the_outcome(&effects),
             [(bot("hubie"), text.clone()), (Actor::Agent { thread: thread("chat") }, text)]
@@ -2326,7 +2330,7 @@ mod tests {
             panic!("the agent is told: {:?}", effects_of(&tasks, &applied))
         };
         assert_eq!(*to, thread("a"));
-        assert!(text.starts_with("Review PR-1: approved\n\nSquash-merge fix into main as one commit"), "{text}");
+        assert!(text.starts_with("Pull request PR-1: approved\n\nSquash-merge fix into main as one commit"), "{text}");
         assert!(text.contains("verdict \"merged\""), "{text}");
         // Approved, the work isn't done before it's merged.
         assert_eq!(tasks.get(work).unwrap().status, Status::InReview);
@@ -2373,7 +2377,7 @@ mod tests {
         assert!(effects_of(&tasks, &applied).contains(&Effect::ReviewNotify {
             review: id,
             to: Actor::Agent { thread: thread("a") },
-            text: "Review PR-1 (Login fix) was cancelled".into()
+            text: "Pull request PR-1 (Login fix) was cancelled".into()
         }));
     }
 

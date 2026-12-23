@@ -16,7 +16,7 @@
 //!   screen opens; the connector also reads every followed review again when
 //!   a folder of its repository is read (the watcher saw its refs move) and
 //!   once a minute, comparing two commit ids first.
-//! - **Pinning** ([`PinAsk`]): `request_review` records the request with
+//! - **Pinning** ([`PinAsk`]): `pull_request_open` records the request with
 //!   what to pin, numbered ([`crate::model::PinState`]), in the same action;
 //!   the connector pins the branch's head ([`pin`]) and applies
 //!   [`crate::Op::ReviewPinned`], or tells the agent why it couldn't, for
@@ -475,7 +475,7 @@ impl Action for ReviewGitAction {
         match self {
             Self::Ask { review } => {
                 if !app {
-                    return Err(Refused::NotAllowed("Only the app asks for a review to be read".into()));
+                    return Err(Refused::NotAllowed("Only the app asks for a pull request to be read".into()));
                 }
                 let id = review.key();
                 let pin = tx.read().get::<ReviewGitRequest>(&id).map_err(invalid)?.and_then(|asked| asked.pin);
@@ -551,8 +551,8 @@ impl Action for ReviewGitAction {
                 let tasks = crate::data::load(&tx.read()).map_err(invalid)?;
                 if let Some(thread) = tasks.requester(*review) {
                     let text = format!(
-                        "Agent Hub couldn't pin what review {review} shows: {error}\n\nFix that, then call \
-                         request_review again."
+                        "Agent Hub couldn't pin what pull request {review} shows: {error}\n\nFix that, then call \
+                         pull_request_open again."
                     );
                     crate::review_delivery::deliver(tx, *review, thread, text)?;
                 }
@@ -691,8 +691,8 @@ fn keep_and_tell(tx: &mut Tx<'_>, git: &ReviewGit) -> Result<(), Refused> {
                     let short = &behind.tip[..behind.tip.len().min(8)];
                     let plural = if commits == 1 { "" } else { "s" };
                     let text = format!(
-                        "Review {}: {branch} is {commits} commit{plural} behind {target} ({short}). Rebase it onto \
-                         {target} and the review will update by itself. Agent Hub doesn't rebase for you.",
+                        "Pull request {}: {branch} is {commits} commit{plural} behind {target} ({short}). Rebase it onto \
+                         {target} and the pull request will update by itself. Agent Hub doesn't rebase for you.",
                         review.id
                     );
                     crate::review_delivery::deliver(tx, git.review, thread, text)?;
@@ -925,7 +925,7 @@ pub fn pin(review: &CodeReview, pin: &PinAsk, cache: &Path, now: i64) -> Result<
         None => Repo::discover(&root)
             .ok()
             .and_then(|repo| repo.main_branch())
-            .ok_or("There's no default branch to merge into: call request_review with a target")?,
+            .ok_or("There's no default branch to merge into: call pull_request_open with a target")?,
     };
     let pinned = match pin.branch.as_ref().or(pin.moved.as_ref()) {
         Some(branch) => pinned::pin_branch(&root, branch, &target),
@@ -934,7 +934,7 @@ pub fn pin(review: &CodeReview, pin: &PinAsk, cache: &Path, now: i64) -> Result<
     .map_err(|err| err.to_string())?;
     let texts = texts(&root, &pinned.head, review.request.threads.iter());
     if let Err(err) = pinned::keep(&root, &pinned::head_ref(&review.id.key()), &pinned.head) {
-        tracing::warn!("Couldn't keep the head of review {}: {err:#}", review.id);
+        tracing::warn!("Couldn't keep the head of pull request {}: {err:#}", review.id);
     }
     let version =
         ReviewVersion { target_tip: pinned.target_tip, merge_base: pinned.base.clone(), head: pinned.head.clone() };
@@ -987,7 +987,7 @@ fn verify(claim: &MergeClaim, review: Option<&CodeReview>) -> Result<ClaimOutcom
     let commit = claim.commit.as_str();
     match &claim.of {
         Claimed::Review { review: id } => {
-            let review = review.ok_or_else(|| format!("There's no review {id}"))?;
+            let review = review.ok_or_else(|| format!("There's no pull request {id}"))?;
             // Its pin failed (one still running waits, in `check`): no branches to check against.
             if let Some(reason) = review.request.unpinned_merge_reason(id) {
                 return Err(reason);
@@ -995,8 +995,8 @@ fn verify(claim: &MergeClaim, review: Option<&CodeReview>) -> Result<ClaimOutcom
             let (branch, target) = review
                 .request
                 .merges()
-                .ok_or_else(|| format!("Review {id} has no branch of its own to merge into another"))?;
-            let folder = review.repo.as_deref().ok_or_else(|| format!("Review {id} has no repository"))?;
+                .ok_or_else(|| format!("Pull request {id} has no branch of its own to merge into another"))?;
+            let folder = review.repo.as_deref().ok_or_else(|| format!("Pull request {id} has no repository"))?;
             let repo = Repo::discover(folder).map_err(|err| format!("{err:#}"))?;
             let found = verified_merge(&repo, commit, Some(target))?;
             let head = repo.resolve(&format!("refs/heads/{branch}")).map_err(|err| err.to_string())?;

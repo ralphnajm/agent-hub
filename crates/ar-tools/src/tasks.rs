@@ -36,8 +36,8 @@ use ar_tasks::{
 pub enum ToolRole {
     /// An agent working in a thread.
     Agent,
-    /// An agent working for a bot: an agent's tools without `request_review`,
-    /// since the bot opens the review of its work.
+    /// An agent working for a bot: an agent's tools without `pull_request_open`,
+    /// since the bot opens the pull request of its work.
     Worker,
     /// A bot, which plans as tasks and hands them to agents.
     Bot,
@@ -85,13 +85,13 @@ const AGENT_TOOLS: &[&str] = &[
     "task_restore",
     "task_pause",
     "task_resume",
-    "request_review",
-    "review_list",
-    "review_get",
-    "review_comment",
-    "review_update",
-    "review_answer",
-    "review_add_reviewer",
+    "pull_request_open",
+    "pull_request_list",
+    "pull_request_get",
+    "pull_request_comment",
+    "pull_request_update",
+    "pull_request_review",
+    "pull_request_add_reviewer",
     "thread_list",
     "thread_read",
     "thread_send",
@@ -107,8 +107,8 @@ const AGENT_TOOLS: &[&str] = &[
     "process_stop",
     "task_assign",
 ];
-/// An agent working for a bot has no `request_review`: it finishes with
-/// `task_complete`, and the bot opens the review.
+/// An agent working for a bot has no `pull_request_open`: it finishes with
+/// `task_complete`, and the bot opens the pull request.
 const WORKER_TOOLS: &[&str] = &[
     "task_get",
     "task_list",
@@ -123,12 +123,12 @@ const WORKER_TOOLS: &[&str] = &[
     "task_restore",
     "task_pause",
     "task_resume",
-    "review_list",
-    "review_get",
-    "review_comment",
-    "review_update",
-    "review_answer",
-    "review_add_reviewer",
+    "pull_request_list",
+    "pull_request_get",
+    "pull_request_comment",
+    "pull_request_update",
+    "pull_request_review",
+    "pull_request_add_reviewer",
     "thread_list",
     "thread_read",
     "thread_send",
@@ -159,13 +159,13 @@ const BOT_TOOLS: &[&str] = &[
     "task_pause",
     "task_resume",
     "task_assign",
-    "request_review",
-    "review_list",
-    "review_get",
-    "review_comment",
-    "review_update",
-    "review_answer",
-    "review_add_reviewer",
+    "pull_request_open",
+    "pull_request_list",
+    "pull_request_get",
+    "pull_request_comment",
+    "pull_request_update",
+    "pull_request_review",
+    "pull_request_add_reviewer",
     "automation_create",
     "automation_list",
     "automation_update",
@@ -326,7 +326,7 @@ pub struct ReviewFilter {
     pending_for_operator: bool,
 }
 
-/// Where a review stands, as `review_list` filters by it.
+/// Where a review stands, as `pull_request_list` filters by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ReviewStatus {
@@ -558,7 +558,7 @@ fn answer(
             let Some(task) = tasks.get(id) else {
                 // A review that was a task is named by the id it had.
                 return Err(match review_named(tasks, ReviewRef::Task(id)) {
-                    Ok(review) => format!("{id} is Review {}: read it with review_get", review.id),
+                    Ok(review) => format!("{id} is pull request {}: read it with pull_request_get", review.id),
                     Err(_) => format!("There's no task {id}"),
                 });
             };
@@ -743,7 +743,7 @@ fn answer(
             Ok(line(task) + &delegation_note(task, assigned))
         }
         Call::Review { .. } | Call::ReviewMerged { .. } | Call::WorkMerged { .. } => {
-            Err("Only the app opens reviews and verifies merges".into())
+            Err("Only the app opens pull requests and verifies merges".into())
         }
         Call::Pause { .. } | Call::Resume { .. } => Err("Only the app pauses and resumes work".into()),
         Call::Plan { id, act } => {
@@ -772,7 +772,7 @@ fn answer(
             let done = base.apply(role, if for_operator { Op::ForOperator(Box::new(op)) } else { op }).map(|_| ());
             keep_review_texts(base, id, texts, done.is_ok());
             done?;
-            Ok(format!("Edited review {id}{host}"))
+            Ok(format!("Edited pull request {id}{host}"))
         }
         Call::ReviewEditComment { review, comment, mut text, for_operator } => {
             let id = review_named(base.tasks(), review)?.id;
@@ -783,13 +783,13 @@ fn answer(
             let done = base.apply(role, if for_operator { Op::ForOperator(Box::new(op)) } else { op }).map(|_| ());
             keep_review_texts(base, id, texts, done.is_ok());
             done?;
-            Ok(format!("{} comment {comment} of review {id}{host}", if deleted { "Deleted" } else { "Edited" }))
+            Ok(format!("{} comment {comment} of pull request {id}{host}", if deleted { "Deleted" } else { "Edited" }))
         }
         Call::ReviewAddReviewer { review, party, note } => {
             let id = review_named(base.tasks(), review)?.id;
             base.apply(role, Op::AddReviewer { id, party: party.clone(), note })?;
-            let review = base.tasks().review(id).ok_or("The review is gone")?;
-            Ok(format!("Review {id} now waits on {}", reviewer_names(review)))
+            let review = base.tasks().review(id).ok_or("The pull request is gone")?;
+            Ok(format!("Pull request {id} now waits on {}", reviewer_names(review)))
         }
         Call::ReviewAnswer { review, mut answer, for_operator } => {
             let id = review_named(base.tasks(), review)?.id;
@@ -802,7 +802,7 @@ fn answer(
             let done = base.apply(role, if for_operator { Op::ForOperator(Box::new(op)) } else { op }).map(|_| ());
             keep_review_texts(base, id, texts, done.is_ok());
             done?;
-            let review = base.tasks().review(id).ok_or("The review is gone")?.clone();
+            let review = base.tasks().review(id).ok_or("The pull request is gone")?.clone();
             // What its requester is told, which is what to do next when that's the caller.
             let behind = base.hub().read(|read| ar_tasks::review_checks::behind(read, &review));
             let behind = behind.map_err(|err| err.to_string())?;
@@ -827,7 +827,7 @@ fn host_note(tasks: &Tasks, id: ReviewId, role: &Role, for_operator: bool) -> St
     }
 }
 
-/// Comments on review `id` as `review_comment` says, with `text` already uploaded.
+/// Comments on review `id` as `pull_request_comment` says, with `text` already uploaded.
 #[allow(clippy::too_many_arguments)]
 fn review_comment(
     base: &mut impl TaskBase,
@@ -844,7 +844,7 @@ fn review_comment(
     let host = host_note(base.tasks(), id, role, for_operator);
     if thread.is_none() && path.as_deref().is_none_or(|path| path.trim().is_empty()) {
         base.apply(role, wrap(Op::ReviewComment { id, thread, text, resolve, path, lines, code: None }))?;
-        return Ok(format!("Commented on review {id}{host}"));
+        return Ok(format!("Commented on pull request {id}{host}"));
     }
     let said = text.as_deref().is_some_and(|text| !text.trim().is_empty());
     // A reply to a resolved thread opens it again: say so.
@@ -855,14 +855,14 @@ fn review_comment(
     let before = resolved(base.tasks());
     base.apply(role, wrap(Op::ReviewComment { id, thread, text, resolve, path, lines, code: None }))?;
     let changed = before.is_some() && resolved(base.tasks()) != before;
-    let request = &base.tasks().review(id).ok_or("The review is gone")?.request;
+    let request = &base.tasks().review(id).ok_or("The pull request is gone")?.request;
     // A new thread is the last one.
     let thread = thread.or_else(|| request.threads.last().map(|thread| thread.id)).unwrap_or_default();
     let state = request.thread(thread).map_or("open", thread_state);
     Ok(match (said, resolve.is_some() || changed) {
-        (true, true) => format!("Said in thread {thread} of review {id}, now {state}{host}"),
-        (true, false) => format!("Said in thread {thread} of review {id}{host}"),
-        (false, _) => format!("Thread {thread} of review {id} is {state}{host}"),
+        (true, true) => format!("Said in thread {thread} of pull request {id}, now {state}{host}"),
+        (true, false) => format!("Said in thread {thread} of pull request {id}{host}"),
+        (false, _) => format!("Thread {thread} of pull request {id} is {state}{host}"),
     })
 }
 
@@ -878,7 +878,7 @@ fn review_uploads(
     texts: Vec<&mut String>,
 ) -> std::result::Result<Vec<ar_tasks::files::Upload>, String> {
     let store = base.files();
-    let home = store.review_home(base.tasks().review(id).ok_or("The review is gone")?);
+    let home = store.review_home(base.tasks().review(id).ok_or("The pull request is gone")?);
     let mut uploads: Vec<ar_tasks::files::Upload> = Vec::new();
     for text in texts {
         *text = base.tasks().hosted_files().addresses(text);
@@ -897,7 +897,7 @@ fn review_uploads(
     }
     // What GitHub won't take is said now, rather than when it's sent.
     if for_operator || *role == Role::Operator {
-        let review = base.tasks().review(id).ok_or("The review is gone")?;
+        let review = base.tasks().review(id).ok_or("The pull request is gone")?;
         let refused = base.hub().read(|read| {
             for file in uploads.iter().flat_map(|upload| &upload.files) {
                 if let Some(why) = ar_tasks::hosted::files::review_refusal(read, review, &file.name, file.size)? {
@@ -1190,7 +1190,7 @@ fn blocking_hint(err: String, status: Status, mentionable: &[Mentionable]) -> St
 /// The review `name` names (its id, or a task id it had when reviews were
 /// tasks).
 pub fn review_named(tasks: &Tasks, name: ReviewRef) -> std::result::Result<&CodeReview, String> {
-    tasks.review_named(name).ok_or(format!("There's no review {name}"))
+    tasks.review_named(name).ok_or(format!("There's no pull request {name}"))
 }
 
 fn thread_state(thread: &ar_tasks::model::CommentThread) -> &'static str {
@@ -1207,9 +1207,9 @@ fn thread_state(thread: &ar_tasks::model::CommentThread) -> &'static str {
 pub fn resolve_keys(read: &ar_data::Reader<'_>, tool: &str, arguments: &Value) -> Value {
     let mut resolved = arguments.clone();
     let Some(object) = resolved.as_object_mut() else { return resolved };
-    let review_tool = tool.starts_with("review_");
+    let review_tool = tool.starts_with("pull_request_");
     for (name, value) in object.iter_mut() {
-        let is_review = name == "review" || (name == "id" && review_tool);
+        let is_review = name == "pull_request" || (name == "id" && review_tool);
         let is_task = !is_review
             && matches!(
                 name.as_str(),
@@ -1254,7 +1254,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
     }
     let args = Args(arguments);
     // A review's id is a review id rather than a task's.
-    let id = if tool == "review_get" { None } else { args.task("id")? };
+    let id = if tool == "pull_request_get" { None } else { args.task("id")? };
     Ok(match tool {
         "task_get" => Call::Get(id),
         "task_delete" => Call::Delete {
@@ -1430,7 +1430,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             let outcome = args.text("outcome").context("outcome is missing")?.to_owned();
             Call::Change { id, changes: vec![Change::Complete(outcome)] }
         }
-        "request_review" => {
+        "pull_request_open" => {
             let request = ReviewRequest {
                 summary: args.text("summary").context("summary is missing")?.to_owned(),
                 items: review_items(arguments.get("items"))?,
@@ -1443,8 +1443,8 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 .map(str::to_owned);
             if arguments.get("reviewer").is_some() {
                 bail!(
-                    "A review waits on whom the work is for (its ticket's assignee, or whoever started this thread), \
-                     not on whom you pick: leave out reviewer. They can add reviewers with review_add_reviewer."
+                    "A pull request waits on whom the work is for (its ticket's assignee, or whoever started this thread), \
+                     not on whom you pick: leave out reviewer. They can add reviewers with pull_request_add_reviewer."
                 );
             }
             let branch = arguments
@@ -1470,21 +1470,21 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 branch,
             }
         }
-        "review_list" => Call::ReviewList(ReviewFilter {
+        "pull_request_list" => Call::ReviewList(ReviewFilter {
             status: serde_json::from_value(arguments["status"].clone())
                 .context("status is open, changes_requested, approved, merged or closed")?,
             ticket: args.task("ticket")?,
             repo: args.repo().map(PathBuf::from),
             pending_for_operator: args.flag("pending_for_operator").unwrap_or(false),
         }),
-        "review_get" => Call::ReviewGet(args.review("id")?),
-        "review_update" => Call::ReviewUpdate {
-            review: args.review("review")?,
+        "pull_request_get" => Call::ReviewGet(args.review("id")?),
+        "pull_request_update" => Call::ReviewUpdate {
+            review: args.review("pull_request")?,
             title: args.text("title").map(str::to_owned),
             summary: args.text("summary").map(str::to_owned),
             for_operator: args.flag("for_operator").unwrap_or(false),
         },
-        "review_comment" if arguments.get("comment").is_some() => {
+        "pull_request_comment" if arguments.get("comment").is_some() => {
             let comment = args.text("comment").context("comment is a comment id such as t3.1")?;
             let delete = args.flag("delete").unwrap_or(false);
             let text = args.text("text").map(str::to_owned);
@@ -1498,14 +1498,14 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 bail!("Give text to rewrite the comment, or delete: true to delete it");
             }
             Call::ReviewEditComment {
-                review: args.review("review")?,
+                review: args.review("pull_request")?,
                 comment: comment.parse().map_err(|error: String| anyhow::anyhow!(error))?,
                 text,
                 for_operator: args.flag("for_operator").unwrap_or(false),
             }
         }
-        "review_comment" => Call::ReviewComment {
-            review: args.review("review")?,
+        "pull_request_comment" => Call::ReviewComment {
+            review: args.review("pull_request")?,
             thread: arguments.get("thread").and_then(Value::as_u64),
             text: args.text("text").map(str::to_owned),
             resolve: args.flag("resolve"),
@@ -1513,8 +1513,8 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             lines: lines_of(arguments)?,
             for_operator: args.flag("for_operator").unwrap_or(false),
         },
-        "review_add_reviewer" => Call::ReviewAddReviewer {
-            review: args.review("review")?,
+        "pull_request_add_reviewer" => Call::ReviewAddReviewer {
+            review: args.review("pull_request")?,
             party: args
                 .text("reviewer")
                 .and_then(party)
@@ -1522,8 +1522,8 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 .context("reviewer is operator, bot:<id> or person:<id>")?,
             note: args.text("note").map(str::to_owned),
         },
-        "review_answer" => {
-            let review = args.review("review")?;
+        "pull_request_review" => {
+            let review = args.review("pull_request")?;
             let verdict = match args.text("verdict").context("verdict is missing")? {
                 "comment" => Verdict::Commented,
                 "approve" => Verdict::Approved,
@@ -1597,7 +1597,7 @@ fn lines_of(arguments: &Value) -> Result<Option<LineRange>> {
     }))
 }
 
-/// The items of a `request_review` call.
+/// The items of a `pull_request_open` call.
 fn review_items(items: Option<&Value>) -> Result<Vec<ReviewItem>> {
     let Some(items) = items else { return Ok(Vec::new()) };
     let items = items.as_array().context("items is a list")?;
@@ -1986,7 +1986,7 @@ fn review_lines(tasks: &Tasks, filter: &ReviewFilter) -> String {
         .collect();
     reviews.sort_by_key(|review| std::cmp::Reverse((review.created, review.id)));
     if reviews.is_empty() {
-        return "No reviews.".into();
+        return "No pull requests.".into();
     }
     reviews
         .into_iter()
@@ -2015,7 +2015,7 @@ fn review_heading(review: &CodeReview) -> String {
         ReviewState::Chose(choice) => format!("chose {choice}"),
         other => other.label().to_lowercase(),
     };
-    format!("Review {} · {on} · {} [{state}]", review.key(), review.title)
+    format!("Pull request {} · {on} · {} [{state}]", review.key(), review.title)
 }
 
 /// A review in full: what it asks, the work it shows, its threads with
@@ -2265,7 +2265,7 @@ fn full_in(tasks: &Tasks, task: &Task, extras: Extras<'_>, history: &[Entry], fi
         let _ = write!(text, "\nPlan{document}: {} (read it with task_plan)", shown.collect::<Vec<_>>().join("; "));
     }
     if let Some(review) = tasks.review_of(task.id) {
-        let _ = write!(text, "\nReview: {}", review_heading(review));
+        let _ = write!(text, "\nPull request: {}", review_heading(review));
     }
     if let Some(outcome) = &task.outcome {
         let _ = write!(text, "\n\nOutcome: {}", readable(outcome, &dir, files, tasks.hosted_files()));
@@ -2461,7 +2461,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "milestone": id("Its milestone, by name or id (M-3), one of the project's: project_get lists them. It needs project."),
                     "estimate": { "type": ["integer", "string"], "description": "How big it is: a whole number on the team's scale or, where the scale is t-shirt sizes, a size such as S (S is 2: XS 1, S 2, M 3, L 5, XL 8). On a Linear ticket it must be one of the scale of its team; a local ticket takes any whole number." },
                     "review": id("Deprecated: an agent's finished work goes to the task's assignee, waiting in review on them. A party given here (operator or bot:<name>) is added as a watcher instead; none adds nobody."),
-                    "host": { "type": "string", "enum": ["local", "linear"], "default": "local", "description": "Where the ticket lives: local (default), or linear to make it a Linear issue, which replaces creating it through the Linear MCP: it appears here at once and gets its key (WW-9514) when Linear answers. It needs Linear connected in Settings → Integrations; its repo, agent and plan stay local. A Linear ticket's parent must be a Linear ticket too, but a local ticket can be a subtask of a Linear one (it stays here). A Linear ticket is worked directly, like any ticket: assign it to the operator or a bot, give it a repo and move it to planning or in_development; its plan, worktree and review are its own. Don't make an Agent Hub ticket to stand for a Linear one. A bot given as assignee is kept here as the delegate, and Linear shows the operator." },
+                    "host": { "type": "string", "enum": ["local", "linear"], "default": "local", "description": "Where the ticket lives: local (default), or linear to make it a Linear issue, which replaces creating it through the Linear MCP: it appears here at once and gets its key (WW-9514) when Linear answers. It needs Linear connected in Settings → Integrations; its repo, agent and plan stay local. A Linear ticket's parent must be a Linear ticket too, but a local ticket can be a subtask of a Linear one (it stays here). A Linear ticket is worked directly, like any ticket: assign it to the operator or a bot, give it a repo and move it to planning or in_development; its plan, worktree and pull request are its own. Don't make an Agent Hub ticket to stand for a Linear one. A bot given as assignee is kept here as the delegate, and Linear shows the operator." },
                     "team": id("With host linear: the Linear team's key (WW), name or id; it may be left out when only one team is on."),
                     "plan": id("The ticket's Plan (markdown), when you already know how the work should go: the approach and its steps. Written by the ticket's assignee (or the operator) it's approved at once, and its agent builds it when the ticket moves to in_development; anyone else's waits on the assignee's approval. Leave it out to plan later (move the ticket to planning) or to have the agent build from the purpose."),
                 },
@@ -2484,7 +2484,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_update",
-            "description": "Changes a task's details, dependencies or status, or starts or stops watching it. Use it to keep the task current and to start work. Moving a task to in_development starts its assigned agent on behalf of the assignee, in a thread of its own (a worktree when its agent can make one). A task without an agent uses the default agent. An agent works only on a ticket assigned to the operator or a bot (starting an unassigned one assigns it to you): moving a teammate's to in_development changes its status and starts nothing, until it's reassigned with task_assign. Moving a task to planning starts its planner, a separate Claude Code run on Opus that reads the code and writes the ticket's plan (see task_plan), then blocks the ticket on its owner; approving the plan moves it to to_do, and in_development builds it: its agent never plans. A ticket can go to in_development with no plan at all, and its agent builds from the purpose. Moving it to in_development again has its thread go on if a usage limit paused it and the agent's usage says the limit is gone; until then the answer says when it resets. Record dependencies on other tasks with add_blocked_by and explain why in a comment. A task can start with open blockers. When a task needs a response from someone (the operator, or a bot) that should be on record, such as a decision, access or an answer only a person can give, move it to blocked with a comment that mentions them, written @you for the operator or @ and a bot's name or id (@hubie), and asks what it needs: they hear of it. The first of them to answer in a comment is shown on it, which stays blocked: its owner and the thread working on it (which keeps its session) get the answer as a message, and its owner moves it back to the status it had once the work can go on (whoever answered may move it back too, when their answer settles it). For a quick question to your bot, use thread_send instead. A ticket's status is usually its owner's to move: its assignee's, or the agent's working on it for them. Anyone may still move it when it makes sense, such as when your answer to a blocked ticket's question settles it and you move it back; otherwise, on a ticket that isn't yours, comment or @-mention its owner rather than moving it. Nothing moves a ticket on its own but its code review and its own agent's work. Anyone can still read, comment on and change any ticket's fields, and reopen a closed one. Finish your own work with task_complete. ".to_owned() + &embeds("a new purpose or comment"),
+            "description": "Changes a task's details, dependencies or status, or starts or stops watching it. Use it to keep the task current and to start work. Moving a task to in_development starts its assigned agent on behalf of the assignee, in a thread of its own (a worktree when its agent can make one). A task without an agent uses the default agent. An agent works only on a ticket assigned to the operator or a bot (starting an unassigned one assigns it to you): moving a teammate's to in_development changes its status and starts nothing, until it's reassigned with task_assign. Moving a task to planning starts its planner, a separate Claude Code run on Opus that reads the code and writes the ticket's plan (see task_plan), then blocks the ticket on its owner; approving the plan moves it to to_do, and in_development builds it: its agent never plans. A ticket can go to in_development with no plan at all, and its agent builds from the purpose. Moving it to in_development again has its thread go on if a usage limit paused it and the agent's usage says the limit is gone; until then the answer says when it resets. Record dependencies on other tasks with add_blocked_by and explain why in a comment. A task can start with open blockers. When a task needs a response from someone (the operator, or a bot) that should be on record, such as a decision, access or an answer only a person can give, move it to blocked with a comment that mentions them, written @you for the operator or @ and a bot's name or id (@hubie), and asks what it needs: they hear of it. The first of them to answer in a comment is shown on it, which stays blocked: its owner and the thread working on it (which keeps its session) get the answer as a message, and its owner moves it back to the status it had once the work can go on (whoever answered may move it back too, when their answer settles it). For a quick question to your bot, use thread_send instead. A ticket's status is usually its owner's to move: its assignee's, or the agent's working on it for them. Anyone may still move it when it makes sense, such as when your answer to a blocked ticket's question settles it and you move it back; otherwise, on a ticket that isn't yours, comment or @-mention its owner rather than moving it. Nothing moves a ticket on its own but its pull request and its own agent's work. Anyone can still read, comment on and change any ticket's fields, and reopen a closed one. Finish your own work with task_complete. ".to_owned() + &embeds("a new purpose or comment"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2531,7 +2531,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_complete",
-            "description": "Completes a task with a short summary of its outcome: what was done, where (branch, files), and anything left. When someone else is its assignee (task_get says who), it's then in review, waiting on them; otherwise it's done. Complete your own task, the one you work on: a ticket's status is usually its owner's to move: its assignee's, or the agent's working on it for them. Anyone may still move it when it makes sense, such as when your answer to a blocked ticket's question settles it and you move it back; otherwise, on a ticket that isn't yours, comment or @-mention its owner rather than moving it. Nothing moves a ticket on its own but its code review and its own agent's work. Its owner, or the review integration, moves a task in review to done. While it's in review, the operator's comments on it come to you as messages: answer them with task_comment, and if they ask for more, do it and call task_complete again. When the operator tells you to skip the review, merge the work yourself where they say and complete the ticket: with an outcome saying where it landed, or, for a squash merge of your worktree's branch into its base, its id and the squash commit instead, which Agent Hub verifies. Ending your turn doesn't complete your task: it stays in development, and whoever runs it hears that you stopped. Use it when the work of your task is finished, as the last thing you do (or request_review, when the operator should look at it first). If you work for a bot, you have no request_review: complete when the work is committed on its branch and name the branch in outcome; the bot opens the review and passes on what comes back, and if it asks for changes, do them and complete again. While you wait for something running in the background, such as a test run, just end your turn: you're woken when it ends. ".to_owned() + &embeds("its outcome"),
+            "description": "Completes a task with a short summary of its outcome: what was done, where (branch, files), and anything left. When someone else is its assignee (task_get says who), it's then in review, waiting on them; otherwise it's done. Complete your own task, the one you work on: a ticket's status is usually its owner's to move: its assignee's, or the agent's working on it for them. Anyone may still move it when it makes sense, such as when your answer to a blocked ticket's question settles it and you move it back; otherwise, on a ticket that isn't yours, comment or @-mention its owner rather than moving it. Nothing moves a ticket on its own but its pull request and its own agent's work. Its owner, or its pull request's merge, moves a task in review to done. While it's in review, the operator's comments on it come to you as messages: answer them with task_comment, and if they ask for more, do it and call task_complete again. When the operator tells you to skip the review, merge the work yourself where they say and complete the ticket: with an outcome saying where it landed, or, for a squash merge of your worktree's branch into its base, its id and the squash commit instead, which Agent Hub verifies. Ending your turn doesn't complete your task: it stays in development, and whoever runs it hears that you stopped. Use it when the work of your task is finished, as the last thing you do (or pull_request_open, when the operator should look at it first). If you work for a bot, you have no pull_request_open: complete when the work is committed on its branch and name the branch in outcome; the bot opens the pull request and passes on what comes back, and if it asks for changes, do them and complete again. While you wait for something running in the background, such as a test run, just end your turn: you're woken when it ends. ".to_owned() + &embeds("its outcome"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2610,17 +2610,17 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     if role != ToolRole::Worker {
         tools.push(json!({
-        "name": "request_review",
-        "description": "Use it to open or update the code review of your ticket's work (or of this thread's, when you have no ticket), like a pull request. Commit your work on its branch, fetch the target branch if needed, and rebase onto the latest target before requesting review. On the first request, set target to the branch to merge into, such as main. Updates keep the stored target and can omit it; after a failed pin, give the target again. Each request records the target tip, merge base, head and time. The review compares the committed head branch to the target from their shared ancestor and shows new commits as the head moves. It answers at once with the review's id while Agent Hub pins the diff at the head's last commit; if that fails, you hear why in a message. To review a branch of any repo Agent Hub knows, with or without a ticket (a bot from a folder that isn't a repo, say), give repo and branch: the review is of that branch against target, and it's on the ticket when you give one, else on this thread. Call again to ask the reviewers to look again. If you only rebased onto the latest target and the changes are the same (no conflict resolution, no new commits), the review moves to the new head silently: call it anyway so the review follows the branch: reviewers' answers stay and nobody is asked again; a rebase that changed anything asks them to look again. Give one update of a few lines summarizing the round without repeating each thread. It waits on whom your work is for: your ticket's assignee, or, without a ticket, whoever started this thread; a bot asking about its own ticket's work goes to the operator. You don't pick the reviewer and can't add reviewers to your own review. If you work for a bot you don't call this: finish with task_complete and the bot opens the review. As a bot, give ticket to open or update the review of the work of a ticket an agent worked on for you (its branch is the one that agent's folder has checked out); whoever asks again becomes the one who hears the answers. End your turn after calling. The answer comes as your next message, with comments or instructions for squash-merging approved work. ".to_owned() + &embeds("its summary"),
+        "name": "pull_request_open",
+        "description": "Use it to open or update the pull request of your ticket's work (or of this thread's, when you have no ticket), or to ask for its review again. Commit your work on its branch, fetch the target branch if needed, and rebase onto the latest target before opening it. On the first request, set target to the branch to merge into, such as main. Updates keep the stored target and can omit it; after a failed pin, give the target again. Each request records the target tip, merge base, head and time. The pull request compares the committed head branch to the target from their shared ancestor and shows new commits as the head moves. It answers at once with the pull request's key while Agent Hub pins the diff at the head's last commit; if that fails, you hear why in a message. To open one for a branch of any repo Agent Hub knows, with or without a ticket (a bot from a folder that isn't a repo, say), give repo and branch: the pull request is of that branch against target, and it's on the ticket when you give one, else on this thread. Call again to ask the reviewers to look again. If you only rebased onto the latest target and the changes are the same (no conflict resolution, no new commits), the pull request moves to the new head silently: call it anyway so the pull request follows the branch: reviewers' answers stay and nobody is asked again; a rebase that changed anything asks them to look again. Give one update of a few lines summarizing the round without repeating each thread. It waits on whom your work is for: your ticket's assignee, or, without a ticket, whoever started this thread; a bot asking about its own ticket's work goes to the operator. You don't pick the reviewer and can't add reviewers to your own pull request. If you work for a bot you don't call this: finish with task_complete and the bot opens the pull request. As a bot, give ticket to open or update the pull request of the work of a ticket an agent worked on for you (its branch is the one that agent's folder has checked out); whoever asks again becomes the one who hears the answers. End your turn after calling. The answer comes as your next message, with comments or instructions for squash-merging approved work. ".to_owned() + &embeds("its summary"),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "title": id("What to review, in a few words."),
-                "summary": id("What you did and why, what to look at first, and anything you're unsure of (markdown). For an update, summarize the round in a few lines without repeating each thread: it's posted as a comment and never replaces the review's summary (use review_update for that)."),
-                "target": id("The branch to merge into, such as main. Required for a new review. Updates keep the original target."),
+                "title": id("The pull request's title: what to review, in a few words."),
+                "summary": id("What you did and why, what to look at first, and anything you're unsure of (markdown). For an update, summarize the round in a few lines without repeating each thread: it's posted as a comment and never replaces the pull request's summary (use pull_request_update for that)."),
+                "target": id("The branch to merge into, such as main. Required for a new pull request. Updates keep the original target."),
                 "repo": id("The folder of a repo Agent Hub knows, to review a branch of it: give it with branch. No ticket, worktree or checkout is needed, and your own folder doesn't matter. Updates keep it."),
-                "branch": id("The head branch to review, compared with target in repo. The review reads this branch, never what a folder has checked out. Updates keep it."),
-                "ticket": id("The ticket whose work to review, such as AH-42, when it isn't the one you work on: a bot names the ticket its agent finished. The review shows the branch that ticket's agent works on."),
+                "branch": id("The head branch to review, compared with target in repo. The pull request reads this branch, never what a folder has checked out. Updates keep it."),
+                "ticket": id("The ticket whose work to review, such as AH-42, when it isn't the one you work on: a bot names the ticket its agent finished. The pull request shows the branch that ticket's agent works on."),
                 "items": {
                     "type": "array",
                     "description": "What to look at, most important first.",
@@ -2644,76 +2644,76 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     }
     tools.push(json!({
-        "name": "review_list",
-        "description": "Lists reviews in all repos, newest first, with their ticket (or the thread that asked, when there's none), title, state (open: waiting on its reviewers; changes requested: waiting on its author; approved, merged, closed), reviewers, open threads and last update. A ticket has one review, which stays open through updates. Use it to find a review or see what is pending for the operator. Write CR-12 in chat to link to that review, and a ticket's id, such as AH-42, to link to its ticket.",
+        "name": "pull_request_list",
+        "description": "Lists pull requests in all repos, newest first, with their ticket (or the thread that asked, when there's none), title, state (open: waiting on its reviewers; changes requested: waiting on its author; approved, merged, closed), reviewers, open threads and last update. A ticket has one pull request, which stays open through updates. Use it to find a pull request or see what is pending for the operator. A local one's key is PR-12; one on GitHub is repo#123, never PR-123. Write PR-12 in chat to link to that pull request, and a ticket's id, such as AH-42, to link to its ticket.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "status": { "type": "string", "enum": ["open", "changes_requested", "approved", "merged", "closed"] },
-                "ticket": id("Only reviews on this ticket, such as AH-42."),
-                "repo": id("Only this repo's reviews, by its folder."),
-                "pending_for_operator": { "type": "boolean", "description": "Only open reviews waiting for the operator: the operator is one of their reviewers." },
+                "ticket": id("Only pull requests on this ticket, such as AH-42."),
+                "repo": id("Only this repo's pull requests, by its folder."),
+                "pending_for_operator": { "type": "boolean", "description": "Only open pull requests waiting for the operator: the operator is one of their reviewers." },
             },
         },
         "annotations": { "readOnlyHint": true },
     }));
     tools.push(json!({
-        "name": "review_get",
-        "description": "Reads a review: its ticket, state, reviewers (whom it waits on, who added them and what they said), the commits it shows, summary and items, every comment thread (its number, file and line, whether it's open, resolved or outdated, and what was said in it, replies included), and what happened to it in order (asked, updated, answered, commented on its conversation, merged). For each recorded request, the history lists the head, target tip, merge base and time. Use it to read a review by id. Write CR-12 in chat to link to it, or use a Markdown link like [the login review](agent-hub://review/CR-12).",
+        "name": "pull_request_get",
+        "description": "Reads a pull request: its ticket, state, reviewers (whom it waits on, who added them and what they said), the commits it shows, summary and items, every comment thread (its number, file and line, whether it's open, resolved or outdated, and what was said in it, replies included), and what happened to it in order (asked, updated, answered, commented on its conversation, merged). For each recorded request, the history lists the head, target tip, merge base and time. Use it to read a pull request by its key. Write PR-12 in chat to link to it, or use a Markdown link like [the login change](agent-hub://pull-request/PR-12).",
         "inputSchema": {
             "type": "object",
-            "properties": { "id": id("The review's id, such as CR-12 (a task id it had before reviews had their own, such as t12, names it too).") },
+            "properties": { "id": id("The pull request's key: PR-12, or repo#123 for one on GitHub (never PR-123).") },
             "required": ["id"],
         },
         "annotations": { "readOnlyHint": true },
     }));
     tools.push(json!({
-        "name": "review_comment",
-        "description": "Comments on a review. Without a thread or path, it posts a comment on the review's conversation, as on a pull request's: to its author, its reviewers and its ticket's assignee and watchers; such a comment isn't a thread, so it isn't resolved, and it's answered with another comment. With a thread, it replies in that comment thread (on a file, or what came with an answer), or resolves it; with a path and no thread, it starts a thread on that file and line. For feedback, collect it and submit it with review_answer; separate comments are batched before delivery. Any bot or conversation agent can use it. Use it as the author to resolve a thread with resolve: true and no text after making the change as asked. Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment. A reply to a resolved thread opens it again. On a pull request from GitHub, what you write stays in Agent Hub; set for_operator only when the operator asked you to post it on GitHub, for example \"review this PR for me, then post your comments\": it then goes as the operator, and resolving a thread there needs it too. No effect on a review that isn't from GitHub. What you say doesn't change who the review waits on: after changing the work, commit and call request_review again. ".to_owned() + &embeds("a comment"),
+        "name": "pull_request_comment",
+        "description": "Comments on a pull request. Without a thread or path, it posts a comment on its conversation: to its author, its reviewers and its ticket's assignee and watchers; such a comment isn't a thread, so it isn't resolved, and it's answered with another comment. With a thread, it replies in that comment thread (on a file, or what came with an answer), or resolves it; with a path and no thread, it starts a thread on that file and line. For feedback, collect it and submit it with pull_request_review; separate comments are batched before delivery. Any bot or conversation agent can use it. Use it as the author to resolve a thread with resolve: true and no text after making the change as asked. Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment. A reply to a resolved thread opens it again. On a pull request from GitHub, what you write stays in Agent Hub; set for_operator only when the operator asked you to post it on GitHub, for example \"review this PR for me, then post your comments\": it then goes as the operator, and resolving a thread there needs it too. No effect on a pull request that isn't from GitHub. What you say doesn't change who the pull request waits on: after changing the work, commit and call pull_request_open again. ".to_owned() + &embeds("a comment"),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "review": id("The review's id, such as CR-12 (a task id it had before reviews had their own, such as t12, names it too)."),
-                "comment": id("To edit or delete a comment you wrote instead of posting one: its id, as review_get lists it (t3.1 for the second comment in thread 3, c1766300000 for a conversation comment, a1766300000 for an answer's note). Give text to rewrite it, or delete: true. Only its writer may; an edited comment shows as edited, and deleting a thread's only comment removes the thread, otherwise it shows as deleted in place."),
+                "pull_request": id("The pull request's key: PR-12, or repo#123 for one on GitHub (never PR-123)."),
+                "comment": id("To edit or delete a comment you wrote instead of posting one: its id, as pull_request_get lists it (t3.1 for the second comment in thread 3, c1766300000 for a conversation comment, a1766300000 for an answer's note). Give text to rewrite it, or delete: true. Only its writer may; an edited comment shows as edited, and deleting a thread's only comment removes the thread, otherwise it shows as deleted in place."),
                 "delete": { "type": "boolean", "description": "With comment: delete it." },
-                "thread": { "type": "integer", "minimum": 1, "description": "The thread's number, as the review's answer and review_get give it. Leave out to comment on the review's conversation, or, with a path, to start a thread on a file." },
+                "thread": { "type": "integer", "minimum": 1, "description": "The thread's number, as the review and pull_request_get give it. Leave out to comment on the pull request's conversation, or, with a path, to start a thread on a file." },
                 "text": id("What to say (markdown)."),
                 "resolve": { "type": "boolean", "description": "With a thread, true resolves it. Omit text when you made the change as asked. A reply alone opens a resolved thread again." },
-                "for_operator": { "type": "boolean", "description": "Post it on the pull request in GitHub as the operator. Only when the operator asked for it; otherwise leave it out. No effect on a review that isn't from GitHub." },
+                "for_operator": { "type": "boolean", "description": "Post it on the pull request in GitHub as the operator. Only when the operator asked for it; otherwise leave it out. No effect on a pull request that isn't from GitHub." },
                 "path": id("For a new thread on a file: its path."),
                 "line": { "type": "integer", "minimum": 1, "description": "For a new thread on a file: the line, or the last line of a range." },
                 "side": side_property("The side of the diff that line is on: RIGHT (the default) for an added or unchanged line, numbered in the file as it is, or LEFT for a removed line, numbered as it was."),
                 "start_line": { "type": "integer", "minimum": 1, "description": "For a range of lines: its first line, numbered on start_side." },
                 "start_side": side_property("The side start_line is on, when it isn't side's: a range from a removed line (LEFT) to an added line (RIGHT) covers the lines between them as a unified diff shows them."),
             },
-            "required": ["review"],
+            "required": ["pull_request"],
         },
     }));
     tools.push(json!({
-        "name": "review_update",
-        "description": "Rewrites a review's title or summary (its description), as editing a pull request does; the history records that it was edited, without a diff. Use it to correct a summary that no longer describes the work. Only the review's author (the agent or bot that opened it) and the operator may. request_review never changes the summary: an update's few lines are a comment of their own, so rewrite the summary here when the design changed. On a pull request from GitHub, the title and summary go there as the operator's: set for_operator only when the operator asked you to, and without it the edit is refused. No effect on where a review from GitHub stands otherwise. ".to_owned() + &embeds("its summary"),
+        "name": "pull_request_update",
+        "description": "Rewrites a pull request's title or summary (its description); the history records that it was edited, without a diff. Use it to correct a summary that no longer describes the work. Only its author (the agent or bot that opened it) and the operator may. pull_request_open never changes the summary: an update's few lines are a comment of their own, so rewrite the summary here when the design changed. On a pull request from GitHub, the title and summary go there as the operator's: set for_operator only when the operator asked you to, and without it the edit is refused. No effect on where one from GitHub stands otherwise. ".to_owned() + &embeds("its summary"),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "review": id("The review's id, such as CR-12 (a task id it had before reviews had their own, such as t12, names it too)."),
+                "pull_request": id("The pull request's key: PR-12, or repo#123 for one on GitHub (never PR-123)."),
                 "title": id("The new title, in a few words. Leave out to keep it."),
                 "summary": id("The new summary (markdown), replacing the old one whole. Leave out to keep it."),
-                "for_operator": { "type": "boolean", "description": "Send the edit to the pull request on GitHub as the operator. Only when the operator asked for it; required for a review from GitHub." },
+                "for_operator": { "type": "boolean", "description": "Send the edit to the pull request on GitHub as the operator. Only when the operator asked for it; required for a pull request from GitHub." },
             },
-            "required": ["review"],
+            "required": ["pull_request"],
         },
     }));
     tools.push(json!({
-        "name": "review_answer",
-        "description": "Use it to submit one review round with every finding in comments and an optional summary in note. As a reviewer bot, use one call with comment, approve or request_changes. When relaying the user's chat feedback, collect it into one review_answer call with comments so the author hears it in one turn. As an agent in a conversation, record an answer only when the user gave it in this conversation (approve when they approved the work or told you to merge it, request_changes when they asked for changes, close when the work is dropped or replaced), with their words quoted in note. As the author, use review_comment to resolve threads without text when you make the requested change. Leave a brief reply only when you have something to discuss. Use request_review for one short update on the round. A review's comments are for the people who read the review: as a bot, give your own agent its instructions (how to rework, which checks to run, when to stop and ask) with thread_send, never in the review, and don't repeat there what the operator already said on it. As a bot, you hear the operator's answer to a review you requested as a message: hand what needs doing to your agent (thread_send), and when it completes again call request_review with the ticket. After you squash-merged an approved review's branch into its base branch as one commit (or the user told you to merge it without a review), report it with verdict merged and the commit: the review is then over and its ticket done. Until Agent Hub has pinned the diff of the last request_review, approve and merged return an error saying so: try again once it's pinned. Where the repo has a checks file (repo_checks_get), approve is refused, with the reasons, until every required check passed on the review's current head, and merge also until the base branch was fetched just now and the branch has the base's newest commits: rebase an approved branch that's behind before merging it (a rebase that changes nothing keeps the approval); only the operator can merge anyway, and a merge made by hand without that is recorded on the review. Unless the user told you to merge without a review, don't merge work whose conflict resolution the reviewer hasn't seen: after a rebase whose conflicts you resolved, commit and call request_review again instead (a rebase that changed nothing needs no new review: request_review moves the review to the new head silently). On a pull request from GitHub, your answer stays in Agent Hub; set for_operator only when the operator asked you to post it on GitHub, for example \"review this PR for me, then post your comments\": the whole round then goes as one review from the operator. Merging and closing a pull request is the operator's alone. No effect on a review that isn't from GitHub. ".to_owned() + &embeds("its note and comments"),
+        "name": "pull_request_review",
+        "description": "Use it to submit one review round with every finding in comments and an optional summary in note. As a reviewer bot, use one call with comment, approve or request_changes. When relaying the user's chat feedback, collect it into one pull_request_review call with comments so the author hears it in one turn. As an agent in a conversation, record a review only when the user gave it in this conversation (approve when they approved the work or told you to merge it, request_changes when they asked for changes, close when the work is dropped or replaced), with their words quoted in note. As the author, use pull_request_comment to resolve threads without text when you make the requested change. Leave a brief reply only when you have something to discuss. Use pull_request_open for one short update on the round. A review's comments are for the people who read the pull request: as a bot, give your own agent its instructions (how to rework, which checks to run, when to stop and ask) with thread_send, never in the pull request, and don't repeat there what the operator already said on it. As a bot, you hear the operator's review of a pull request you opened as a message: hand what needs doing to your agent (thread_send), and when it completes again call pull_request_open with the ticket. After you squash-merged an approved pull request's branch into its base branch as one commit (or the user told you to merge it without a review), report it with verdict merged and the commit: the pull request is then over and its ticket done. Until Agent Hub has pinned the diff of the last pull_request_open, approve and merged return an error saying so: try again once it's pinned. Where the repo has a checks file (repo_checks_get), approve is refused, with the reasons, until every required check passed on the pull request's current head, and merge also until the base branch was fetched just now and the branch has the base's newest commits: rebase an approved branch that's behind before merging it (a rebase that changes nothing keeps the approval); only the operator can merge anyway, and a merge made by hand without that is recorded on the pull request. Unless the user told you to merge without a review, don't merge work whose conflict resolution the reviewer hasn't seen: after a rebase whose conflicts you resolved, commit and call pull_request_open again instead (a rebase that changed nothing needs no new review: pull_request_open moves the pull request to the new head silently). On a pull request from GitHub, your answer stays in Agent Hub; set for_operator only when the operator asked you to post it on GitHub, for example \"review this PR for me, then post your comments\": the whole round then goes as one review from the operator. Merging and closing a pull request is the operator's alone. No effect on a pull request that isn't from GitHub. ".to_owned() + &embeds("its note and comments"),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "review": id("The review's id, such as CR-12 (a task id it had before reviews had their own, such as t12, names it too)."),
+                "pull_request": id("The pull request's key: PR-12, or repo#123 for one on GitHub (never PR-123)."),
                 "verdict": { "type": "string", "enum": ["comment", "approve", "request_changes", "close", "merged"] },
                 "note": id("What goes with the answer. Recording the user's answer: their words, quoted. Closing: why."),
                 "commit": id("For merged: the id of the one commit the work became on the base branch."),
-                "for_operator": { "type": "boolean", "description": "Post the round on the pull request in GitHub as the operator, as one review. Only when the operator asked for it; otherwise leave it out. No effect on a review that isn't from GitHub." },
+                "for_operator": { "type": "boolean", "description": "Post the round on the pull request in GitHub as the operator, as one review. Only when the operator asked for it; otherwise leave it out. No effect on a pull request that isn't from GitHub." },
                 "comments": {
                     "type": "array",
                     "description": "All feedback in this round. Give a path for a file or line comment, a thread number for a reply, or just text for the review as a whole.",
@@ -2733,20 +2733,20 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     },
                 },
             },
-            "required": ["review", "verdict"],
+            "required": ["pull_request", "verdict"],
         },
     }));
     tools.push(json!({
-        "name": "review_add_reviewer",
-        "description": "Asks someone else to review a review too, like adding a reviewer to a pull request: it then waits on them as well, and they hear of it with your note (the operator finds it among what needs them). A review starts out waiting on whom its work is for. Use it when they want another look, such as a bot deciding the operator should review its worker's work. Its author can't add reviewers to its own review. Anyone can still read, comment on and answer any review.",
+        "name": "pull_request_add_reviewer",
+        "description": "Asks someone else to review a pull request too, adding them as a reviewer: it then waits on them as well, and they hear of it with your note (the operator finds it among what needs them). A pull request starts out waiting on whom its work is for. Use it when they want another look, such as a bot deciding the operator should review its worker's work. Its author can't add reviewers to its own pull request. Anyone can still read, comment on and review any pull request.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "review": id("The review's id, such as CR-12."),
+                "pull_request": id("The pull request's key: PR-12, or repo#123 for one on GitHub."),
                 "reviewer": id("Whom to add: operator, bot:<id> (or its name) or person:<id>."),
                 "note": id("What to tell them: why they should look, and at what."),
             },
-            "required": ["review", "reviewer"],
+            "required": ["pull_request", "reviewer"],
         },
     }));
     tools.extend(crate::threads::definitions());
@@ -2771,7 +2771,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
 /// The bot's tools for its automations: what makes it act without being asked.
 fn automation_definitions() -> Vec<Value> {
     let text = |what: &str| json!({ "type": "string", "description": what });
-    let trigger = "When it runs, as one line: every 30m, every 2h or every 1d; cron <minute> <hour> <day> <month> <weekday> in the user's time zone (cron 0 9 * * 1-5 is weekdays at 9:00); at 2026-12-02 09:00 for once; or on an event, on <event> [filter:value …], which every filter given must match. Events: on thread finished (its agent ended a turn), on thread failed, on thread paused (by a usage limit), on thread asked (a question or for permission), on ticket created, on ticket status (it moved; from:, to: a status), on ticket assigned (its assignee changed), on ticket commented, on ticket planned (a plan version was written), on ticket updated (any other field), on review opened, on review updated (new commits, or asked again), on review commented, on review answered (to: approved, changes_requested, commented, merge, closed or chose), on review waiting (it starts waiting on someone; waiting_on:), on review merged, on review closed (without a merge), on project updated (an update was posted), on document created, on document changed (a new version; a ticket's plan is ticket planned), on integration sign_in (GitHub, Linear or an MCP server needs a sign-in), on files changed (repo:, and path: a glob), on app started (once each start; with max_runs 1, the next start only). Filters, where the event has it: by: (who did it), author: (who made the ticket, review, document or update, or the ticket a thread works on), reviewer:, assignee:, repo:<folder>, project:, host: (local, github, linear; a sign-in's is github or linear), ticket:<key>, review:<key>. People are me (you), operator, a bot, or a teammate by name or login; by: also takes anyone, agent and app. What you did yourself doesn't count unless you say by:me or by:anyone. Quote a value with spaces. Such as on review answered author:me, or on ticket status to:done project:\"New site\". You're told what happened in one message for events that come together; a script runs once for each item, with its events as a JSON array in AGENT_HUB_EVENTS (and AGENT_HUB_REVIEW, AGENT_HUB_UPDATED). At most one run a minute and 30 an hour; the rest wait.";
+    let trigger = "When it runs, as one line: every 30m, every 2h or every 1d; cron <minute> <hour> <day> <month> <weekday> in the user's time zone (cron 0 9 * * 1-5 is weekdays at 9:00); at 2026-12-02 09:00 for once; or on an event, on <event> [filter:value …], which every filter given must match. Events: on thread finished (its agent ended a turn), on thread failed, on thread paused (by a usage limit), on thread asked (a question or for permission), on ticket created, on ticket status (it moved; from:, to: a status), on ticket assigned (its assignee changed), on ticket commented, on ticket planned (a plan version was written), on ticket updated (any other field), on pull request opened, on pull request updated (new commits, or asked again), on pull request commented, on pull request reviewed (to: approved, changes_requested, commented, merge, closed or chose), on pull request waiting (it starts waiting on someone; waiting_on:), on pull request merged, on pull request closed (without a merge), on project updated (an update was posted), on document created, on document changed (a new version; a ticket's plan is ticket planned), on integration sign_in (GitHub, Linear or an MCP server needs a sign-in), on files changed (repo:, and path: a glob), on app started (once each start; with max_runs 1, the next start only). Filters, where the event has it: by: (who did it), author: (who made the ticket, pull request, document or update, or the ticket a thread works on), reviewer:, assignee:, repo:<folder>, project:, host: (local, github, linear; a sign-in's is github or linear), ticket:<key>, pull_request:<key>. People are me (you), operator, a bot, or a teammate by name or login; by: also takes anyone, agent and app. What you did yourself doesn't count unless you say by:me or by:anyone. Quote a value with spaces. Such as on pull request reviewed author:me, or on ticket status to:done project:\"New site\". You're told what happened in one message for events that come together; a script runs once for each item, with its events as a JSON array in AGENT_HUB_EVENTS (and AGENT_HUB_PULL_REQUEST, AGENT_HUB_UPDATED). At most one run a minute and 30 an hour; the rest wait.";
     let what = json!({
         "message": text("What you're told when it runs: a reminder of what to do then."),
         "task": {
@@ -2806,7 +2806,7 @@ fn automation_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "automation_create",
-            "description": "Makes an automation: a message to yourself, a task, or a script of yours to run (script), at set times, on a loop, or when something happens in Agent Hub. It runs while Agent Hub is open; a time that comes while it's closed runs at its next start, saying it's late. Use it for work that recurs or that waits for an event, instead of remembering to check. For a check that's a few lines of logic (is Codex still limited? is a review still waiting?), write a script in scripts/ and run it with script: it costs no turn, and wakes you only when it calls agent-hub notify or fails.",
+            "description": "Makes an automation: a message to yourself, a task, or a script of yours to run (script), at set times, on a loop, or when something happens in Agent Hub. It runs while Agent Hub is open; a time that comes while it's closed runs at its next start, saying it's late. Use it for work that recurs or that waits for an event, instead of remembering to check. For a check that's a few lines of logic (is Codex still limited? is a pull request still waiting?), write a script in scripts/ and run it with script: it costs no turn, and wakes you only when it calls agent-hub notify or fails.",
             "inputSchema": { "type": "object", "properties": create, "required": ["name", "trigger"] },
         }),
         json!({
@@ -2872,7 +2872,7 @@ mod tests {
     /// `role` asks for a review of work in `repo`: from a chat of its own, if not an agent's.
     fn ask_for_review(base: &mut HubTasks, role: &Role, title: &str, repo: &Path) -> ReviewId {
         let Call::Review { mut new, .. } = parse(
-            "request_review",
+            "pull_request_open",
             &json!({
                 "title": title, "summary": "Check the redirect",
                 "items": [
@@ -2991,10 +2991,10 @@ mod tests {
         let bot = Role::Bot { id: "planner".into() };
 
         let pending = json!({"pending_for_operator": true, "ticket": ticket});
-        let list = call(&mut base, &agent, &caller, "review_list", pending.clone()).unwrap();
+        let list = call(&mut base, &agent, &caller, "pull_request_list", pending.clone()).unwrap();
         assert!(
             list.starts_with(&format!(
-                "Review {review} · Ticket {ticket} · First pass [open] · reviewers: the operator · 0 open threads"
+                "Pull request {review} · Ticket {ticket} · First pass [open] · reviewers: the operator · 0 open threads"
             )),
             "{list}"
         );
@@ -3002,14 +3002,18 @@ mod tests {
 
         changes_requested(&mut base, review);
         // Waiting on its author, it's no longer pending for the operator.
-        assert_eq!(call(&mut base, &agent, &caller, "review_list", pending.clone()).unwrap(), "No reviews.");
-        let changes = call(&mut base, &bot, &caller, "review_list", json!({"status": "changes_requested"})).unwrap();
+        assert_eq!(
+            call(&mut base, &agent, &caller, "pull_request_list", pending.clone()).unwrap(),
+            "No pull requests."
+        );
+        let changes =
+            call(&mut base, &bot, &caller, "pull_request_list", json!({"status": "changes_requested"})).unwrap();
         assert!(
             changes.contains("[changes requested] · reviewers: the operator · 1 open thread")
                 && changes.lines().count() == 1,
             "{changes}"
         );
-        let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
+        let detail = call(&mut base, &agent, &caller, "pull_request_get", json!({"id": review})).unwrap();
         for expected in [
             "Check the redirect",
             "Diff: login.rs:2",
@@ -3025,37 +3029,40 @@ mod tests {
 
         // Asking again is the same review, pending again.
         assert_eq!(ask_for_review(&mut base, &agent, "Follow-up", &caller.repo), review);
-        let list = call(&mut base, &agent, &caller, "review_list", pending).unwrap();
-        assert!(list.starts_with(&format!("Review {review} · Ticket {ticket} · First pass [open]")), "{list}");
+        let list = call(&mut base, &agent, &caller, "pull_request_list", pending).unwrap();
+        assert!(list.starts_with(&format!("Pull request {review} · Ticket {ticket} · First pass [open]")), "{list}");
 
         // Every repo's reviews are listed and read, by bots and agents alike.
         let elsewhere = ask_for_review(&mut base, &Role::Operator, "Other repo", &other_repo);
         let on_repo = json!({"repo": other_repo, "status": "open"});
         for role in [&agent, &bot] {
-            let seen = call(&mut base, role, &caller, "review_list", on_repo.clone()).unwrap();
-            assert!(seen.starts_with(&format!("Review {elsewhere}")) && seen.lines().count() == 1, "{seen}");
-            let all = call(&mut base, role, &caller, "review_list", json!({"status": "open"})).unwrap();
-            assert!(all.contains(&format!("Review {review}")) && all.contains(&format!("Review {elsewhere}")), "{all}");
-            let detail = call(&mut base, role, &caller, "review_get", json!({"id": elsewhere})).unwrap();
+            let seen = call(&mut base, role, &caller, "pull_request_list", on_repo.clone()).unwrap();
+            assert!(seen.starts_with(&format!("Pull request {elsewhere}")) && seen.lines().count() == 1, "{seen}");
+            let all = call(&mut base, role, &caller, "pull_request_list", json!({"status": "open"})).unwrap();
+            assert!(
+                all.contains(&format!("Pull request {review}")) && all.contains(&format!("Pull request {elsewhere}")),
+                "{all}"
+            );
+            let detail = call(&mut base, role, &caller, "pull_request_get", json!({"id": elsewhere})).unwrap();
             assert!(detail.contains("Other repo"), "{detail}");
         }
         // A ticket's id doesn't name its review, nor does its old form.
-        assert!(parse("review_get", &json!({"id": ticket.to_string()})).is_err());
+        assert!(parse("pull_request_get", &json!({"id": ticket.to_string()})).is_err());
         for (id, shown) in [(ticket.key(), ticket.key()), ("r999".into(), "PR-999".into())] {
             assert_eq!(
-                call(&mut base, &agent, &caller, "review_get", json!({"id": id})),
-                Err(format!("There's no review {shown}"))
+                call(&mut base, &agent, &caller, "pull_request_get", json!({"id": id})),
+                Err(format!("There's no pull request {shown}"))
             );
         }
-        assert!(parse("review_get", &json!({"id": "x1"})).is_err());
+        assert!(parse("pull_request_get", &json!({"id": "x1"})).is_err());
 
         let answer =
             ReviewAnswer { verdict: Verdict::Approved, comment: None, line_comments: Vec::new(), replies: Vec::new() };
         base.apply(&Role::Operator, Op::Answer { id: review, answer }).unwrap();
-        let list = call(&mut base, &agent, &caller, "review_list", json!({"status": "approved"})).unwrap();
-        assert!(list.starts_with(&format!("Review {review}")) && list.contains("[approved]"), "{list}");
-        assert!(parse("review_list", &json!({"status": "done"})).is_err());
-        assert!(parse("review_get", &json!({})).is_err());
+        let list = call(&mut base, &agent, &caller, "pull_request_list", json!({"status": "approved"})).unwrap();
+        assert!(list.starts_with(&format!("Pull request {review}")) && list.contains("[approved]"), "{list}");
+        assert!(parse("pull_request_list", &json!({"status": "done"})).is_err());
+        assert!(parse("pull_request_get", &json!({})).is_err());
     }
 
     #[test]
@@ -3065,12 +3072,12 @@ mod tests {
         changes_requested(&mut base, review);
 
         let reply = json!({
-            "review": review, "thread": 1, "resolve": true,
+            "pull_request": review, "thread": 1, "resolve": true,
             "text": "I covered the fallback instead because the redirect already has a test."
         });
         assert_eq!(
-            call(&mut base, &agent, &caller, "review_comment", reply).unwrap(),
-            format!("Said in thread 1 of review {review}, now resolved")
+            call(&mut base, &agent, &caller, "pull_request_comment", reply).unwrap(),
+            format!("Said in thread 1 of pull request {review}, now resolved")
         );
         let request = base.tasks().review(review).unwrap().request.clone();
         let thread = request.thread(1).unwrap();
@@ -3080,20 +3087,20 @@ mod tests {
         assert!(request.open_threads().next().is_none());
 
         // Opening it again takes a reply, not a flag.
-        let reopen = json!({"review": review, "thread": 1, "resolve": false});
-        assert!(call(&mut base, &agent, &caller, "review_comment", reopen).is_err());
+        let reopen = json!({"pull_request": review, "thread": 1, "resolve": false});
+        assert!(call(&mut base, &agent, &caller, "pull_request_comment", reopen).is_err());
         // Replying opens it again; it starts a thread of its own on a line, and reads them back.
-        let reply = json!({"review": review, "thread": 1, "text": "Do you want a separate test for logout?"});
+        let reply = json!({"pull_request": review, "thread": 1, "text": "Do you want a separate test for logout?"});
         assert_eq!(
-            call(&mut base, &agent, &caller, "review_comment", reply).unwrap(),
-            format!("Said in thread 1 of review {review}, now open")
+            call(&mut base, &agent, &caller, "pull_request_comment", reply).unwrap(),
+            format!("Said in thread 1 of pull request {review}, now open")
         );
-        let new = json!({"review": review, "text": "Should this move?", "path": "login.rs", "line": 9});
+        let new = json!({"pull_request": review, "text": "Should this move?", "path": "login.rs", "line": 9});
         assert_eq!(
-            call(&mut base, &agent, &caller, "review_comment", new).unwrap(),
-            format!("Said in thread 2 of review {review}")
+            call(&mut base, &agent, &caller, "pull_request_comment", new).unwrap(),
+            format!("Said in thread 2 of pull request {review}")
         );
-        let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
+        let detail = call(&mut base, &agent, &caller, "pull_request_get", json!({"id": review})).unwrap();
         for expected in [
             "- Thread 1 · login.rs:2-4 [open]\n    [t1.0] the operator: Cover the redirect\n    [t1.1] the agent of thread session: I covered the fallback instead because the redirect already has a test.\n    [t1.2] the agent of thread session: Do you want a separate test for logout?",
             "- Thread 2 · login.rs:9 [open]\n    [t2.0] the agent of thread session: Should this move?",
@@ -3103,10 +3110,10 @@ mod tests {
             assert!(detail.contains(expected), "{detail}");
         }
         // What isn't there is said, not made up.
-        let missing = json!({"review": review, "thread": 9, "text": "?"});
-        let refused = call(&mut base, &agent, &caller, "review_comment", missing).unwrap_err();
+        let missing = json!({"pull_request": review, "thread": 9, "text": "?"});
+        let refused = call(&mut base, &agent, &caller, "pull_request_comment", missing).unwrap_err();
         assert!(refused.contains("has no thread 9"), "{refused}");
-        assert!(parse("review_comment", &json!({"thread": 1})).is_err());
+        assert!(parse("pull_request_comment", &json!({"thread": 1})).is_err());
     }
 
     #[test]
@@ -3115,51 +3122,51 @@ mod tests {
         let agent = Role::Agent { thread: caller.clone() };
         changes_requested(&mut base, review);
 
-        let update = json!({"review": review, "title": "Login redirect", "summary": "The new design"});
+        let update = json!({"pull_request": review, "title": "Login redirect", "summary": "The new design"});
         assert_eq!(
-            call(&mut base, &agent, &caller, "review_update", update).unwrap(),
-            format!("Edited review {review}")
+            call(&mut base, &agent, &caller, "pull_request_update", update).unwrap(),
+            format!("Edited pull request {review}")
         );
         let edited = base.tasks().review(review).unwrap().clone();
         assert_eq!((edited.title.as_str(), edited.request.summary.as_str()), ("Login redirect", "The new design"));
-        let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
+        let detail = call(&mut base, &agent, &caller, "pull_request_get", json!({"id": review})).unwrap();
         assert!(detail.contains("edited the title and summary") && detail.contains("The new design"), "{detail}");
-        assert!(call(&mut base, &agent, &caller, "review_update", json!({"review": review})).is_err());
+        assert!(call(&mut base, &agent, &caller, "pull_request_update", json!({"pull_request": review})).is_err());
 
-        let reply = json!({"review": review, "thread": 1, "text": "First"});
-        call(&mut base, &agent, &caller, "review_comment", reply).unwrap();
-        let edit = json!({"review": review, "comment": "t1.1", "text": "Second"});
+        let reply = json!({"pull_request": review, "thread": 1, "text": "First"});
+        call(&mut base, &agent, &caller, "pull_request_comment", reply).unwrap();
+        let edit = json!({"pull_request": review, "comment": "t1.1", "text": "Second"});
         assert_eq!(
-            call(&mut base, &agent, &caller, "review_comment", edit).unwrap(),
-            format!("Edited comment t1.1 of review {review}")
+            call(&mut base, &agent, &caller, "pull_request_comment", edit).unwrap(),
+            format!("Edited comment t1.1 of pull request {review}")
         );
-        let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
+        let detail = call(&mut base, &agent, &caller, "pull_request_get", json!({"id": review})).unwrap();
         assert!(detail.contains("[t1.1] the agent of thread session (edited): Second"), "{detail}");
         // The operator's comment isn't the agent's to touch.
-        let theirs = json!({"review": review, "comment": "t1.0", "delete": true});
-        assert!(call(&mut base, &agent, &caller, "review_comment", theirs).is_err());
-        let delete = json!({"review": review, "comment": "t1.1", "delete": true});
+        let theirs = json!({"pull_request": review, "comment": "t1.0", "delete": true});
+        assert!(call(&mut base, &agent, &caller, "pull_request_comment", theirs).is_err());
+        let delete = json!({"pull_request": review, "comment": "t1.1", "delete": true});
         assert_eq!(
-            call(&mut base, &agent, &caller, "review_comment", delete).unwrap(),
-            format!("Deleted comment t1.1 of review {review}")
+            call(&mut base, &agent, &caller, "pull_request_comment", delete).unwrap(),
+            format!("Deleted comment t1.1 of pull request {review}")
         );
-        let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
+        let detail = call(&mut base, &agent, &caller, "pull_request_get", json!({"id": review})).unwrap();
         assert!(detail.contains("[t1.1] the agent of thread session: (deleted)"), "{detail}");
 
         // A call says either the new text or a delete, and not what a new comment says.
         for bad in [
-            json!({"review": review, "comment": "t1.1"}),
-            json!({"review": review, "comment": "t1.1", "text": "x", "delete": true}),
-            json!({"review": review, "comment": "t1.1", "text": "x", "thread": 1}),
-            json!({"review": review, "comment": "nope", "text": "x"}),
+            json!({"pull_request": review, "comment": "t1.1"}),
+            json!({"pull_request": review, "comment": "t1.1", "text": "x", "delete": true}),
+            json!({"pull_request": review, "comment": "t1.1", "text": "x", "thread": 1}),
+            json!({"pull_request": review, "comment": "nope", "text": "x"}),
         ] {
-            assert!(parse("review_comment", &bad).is_err(), "{bad}");
+            assert!(parse("pull_request_comment", &bad).is_err(), "{bad}");
         }
         let tools = definitions(ToolRole::Agent);
-        let update = tools.iter().find(|tool| tool["name"] == "review_update").unwrap();
+        let update = tools.iter().find(|tool| tool["name"] == "pull_request_update").unwrap();
         let description = update["description"].as_str().unwrap();
-        assert!(description.contains("for_operator") && description.contains("request_review"), "{description}");
-        let comment = tools.iter().find(|tool| tool["name"] == "review_comment").unwrap();
+        assert!(description.contains("for_operator") && description.contains("pull_request_open"), "{description}");
+        let comment = tools.iter().find(|tool| tool["name"] == "pull_request_comment").unwrap();
         assert!(comment["inputSchema"]["properties"]["comment"].is_object());
     }
 
@@ -3168,30 +3175,35 @@ mod tests {
         let (_dir, mut base, caller, review) = base_with_review();
         let agent = Role::Agent { thread: caller.clone() };
         let across = json!({
-            "review": review, "text": "Both of these?", "path": "login.rs",
+            "pull_request": review, "text": "Both of these?", "path": "login.rs",
             "start_line": 45, "start_side": "LEFT", "line": 894, "side": "RIGHT"
         });
-        call(&mut base, &agent, &caller, "review_comment", across).unwrap();
+        call(&mut base, &agent, &caller, "pull_request_comment", across).unwrap();
         let thread = base.tasks().review(review).unwrap().request.threads.last().unwrap().clone();
         assert_eq!(thread.lines(), Some(LineRange::new(true, 45, false, 894)));
         // The side of a range's start is its end's unless said; one line has one side.
-        let Call::ReviewComment { lines, .. } =
-            parse("review_comment", &json!({"review": "r1", "path": "a", "start_line": 9, "line": 3, "side": "left"}))
-                .unwrap()
-        else {
+        let Call::ReviewComment { lines, .. } = parse(
+            "pull_request_comment",
+            &json!({"pull_request": "r1", "path": "a", "start_line": 9, "line": 3, "side": "left"}),
+        )
+        .unwrap() else {
             panic!("a comment")
         };
         assert_eq!(lines, Some(LineRange::new(true, 3, true, 9)));
         let Call::ReviewComment { lines, .. } =
-            parse("review_comment", &json!({"review": "r1", "path": "a", "line": 3, "start_side": "LEFT"})).unwrap()
+            parse("pull_request_comment", &json!({"pull_request": "r1", "path": "a", "line": 3, "start_side": "LEFT"}))
+                .unwrap()
         else {
             panic!("a comment")
         };
         assert_eq!(lines, Some(LineRange::one(false, 3)));
-        assert!(parse("review_comment", &json!({"review": "r1", "path": "a", "line": 3, "side": "UP"})).is_err());
-        assert!(parse("review_comment", &json!({"review": "r1", "path": "a", "start_line": 3})).is_err());
+        assert!(
+            parse("pull_request_comment", &json!({"pull_request": "r1", "path": "a", "line": 3, "side": "UP"}))
+                .is_err()
+        );
+        assert!(parse("pull_request_comment", &json!({"pull_request": "r1", "path": "a", "start_line": 3})).is_err());
 
-        // review_get shows a range across both sides with the lines it was written on.
+        // pull_request_get shows a range across both sides with the lines it was written on.
         let comment = LineComment::on(
             "login.rs".into(),
             Some(LineRange::new(true, 2, false, 3)),
@@ -3205,7 +3217,7 @@ mod tests {
             replies: Vec::new(),
         };
         base.apply(&Role::Operator, Op::Answer { id: review, answer }).unwrap();
-        let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
+        let detail = call(&mut base, &agent, &caller, "pull_request_get", json!({"id": review})).unwrap();
         let expected = "- Thread 2 · login.rs:L2–R3 [open]\n    ```diff\n    -if a {}\n    -if b {}\n    +if a || b {}\n    \
                         ```\n    [t2.0] the operator: One check?";
         assert!(detail.contains(expected), "{detail}");
@@ -3216,16 +3228,16 @@ mod tests {
     fn a_comment_without_a_thread_is_posted_on_the_reviews_conversation() {
         let (_dir, mut base, caller, review) = base_with_review();
         let agent = Role::Agent { thread: caller.clone() };
-        let comment = json!({"review": review, "text": "Kept the old table: it's shared"});
+        let comment = json!({"pull_request": review, "text": "Kept the old table: it's shared"});
         assert_eq!(
-            call(&mut base, &agent, &caller, "review_comment", comment).unwrap(),
-            format!("Commented on review {review}")
+            call(&mut base, &agent, &caller, "pull_request_comment", comment).unwrap(),
+            format!("Commented on pull request {review}")
         );
         let request = &base.tasks().review(review).unwrap().request;
         assert_eq!(request.threads, Vec::new(), "no thread to resolve");
-        let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
+        let detail = call(&mut base, &agent, &caller, "pull_request_get", json!({"id": review})).unwrap();
         assert!(detail.contains("the agent of thread session commented: Kept the old table: it's shared"), "{detail}");
-        assert!(call(&mut base, &agent, &caller, "review_comment", json!({"review": review})).is_err());
+        assert!(call(&mut base, &agent, &caller, "pull_request_comment", json!({"pull_request": review})).is_err());
     }
 
     #[test]
@@ -3237,33 +3249,33 @@ mod tests {
         let review = ask_for_review(&mut base, &agent, "Search", &caller.repo);
         assert!(base.tasks().review(review).unwrap().awaits_operator());
 
-        let comment = json!({"review": review, "verdict": "comment", "note": "Checking the search"});
-        call(&mut base, &bot, &caller, "review_answer", comment).unwrap();
+        let comment = json!({"pull_request": review, "verdict": "comment", "note": "Checking the search"});
+        call(&mut base, &bot, &caller, "pull_request_review", comment).unwrap();
         assert_eq!(base.tasks().review(review).unwrap().state(), ReviewState::WaitingOnReviewer);
         let changes = json!({
-            "review": review, "verdict": "request_changes", "note": "Nearly",
+            "pull_request": review, "verdict": "request_changes", "note": "Nearly",
             "comments": [{"path": "search.rs", "line": 3, "text": "Name it"}]
         });
-        let told = call(&mut base, &bot, &caller, "review_answer", changes).unwrap();
-        assert!(told.starts_with(&format!("Review {review}: changes requested\n\nNearly")), "{told}");
+        let told = call(&mut base, &bot, &caller, "pull_request_review", changes).unwrap();
+        assert!(told.starts_with(&format!("Pull request {review}: changes requested\n\nNearly")), "{told}");
         assert!(told.contains("- search.rs:3 (thread 1): Name it"), "{told}");
-        let resolve = json!({"review": review, "thread": 1, "resolve": true});
+        let resolve = json!({"pull_request": review, "thread": 1, "resolve": true});
         assert_eq!(
-            call(&mut base, &agent, &worker, "review_comment", resolve).unwrap(),
-            format!("Thread 1 of review {review} is resolved")
+            call(&mut base, &agent, &worker, "pull_request_comment", resolve).unwrap(),
+            format!("Thread 1 of pull request {review} is resolved")
         );
         let thread = base.tasks().review(review).unwrap().request.thread(1).unwrap();
         assert!(thread.resolved);
         assert_eq!(thread.comments.len(), 1);
         let round = json!({
-            "review": review, "verdict": "approve", "note": "The search is ready",
+            "pull_request": review, "verdict": "approve", "note": "The search is ready",
             "comments": [{"text": "Good across all files"}, {"thread": 1, "text": "Thanks", "resolve": true}]
         });
-        let told = call(&mut base, &bot, &caller, "review_answer", round).unwrap();
+        let told = call(&mut base, &bot, &caller, "pull_request_review", round).unwrap();
         assert_eq!(
             told,
             format!(
-                "Review {review}: approved\n\nThe search is ready\n\n- the review (thread 2): Good across all files\n- search.rs:3 (thread 1): Thanks"
+                "Pull request {review}: approved\n\nThe search is ready\n\n- the review (thread 2): Good across all files\n- search.rs:3 (thread 1): Thanks"
             )
         );
         let thread = base.tasks().review(review).unwrap().request.thread(1).unwrap();
@@ -3291,23 +3303,24 @@ mod tests {
 
         // The worker can't pick its reviewer, and has no review to ask for: it completes.
         let picked = json!({"title": "Search", "summary": "Ready", "reviewer": "operator"});
-        assert!(parse("request_review", &picked).unwrap_err().to_string().contains("leave out reviewer"));
+        assert!(parse("pull_request_open", &picked).unwrap_err().to_string().contains("leave out reviewer"));
         let asked = Op::RequestReview {
             review: NewReview { title: "Search".into(), ..NewReview::default() },
             texts: std::collections::BTreeMap::default(),
         };
         let refused = format!("{:?}", base.apply(&agent, asked).unwrap_err());
         assert!(
-            refused.contains("You work for hubie: finish with task_complete; hubie opens the review."),
+            refused.contains("You work for hubie: finish with task_complete; hubie opens the pull request."),
             "{refused}"
         );
 
         // Its bot opens the review of the ticket's work, by the ticket: it's pending for the operator.
         let bot = Role::Bot { id: "hubie".into() };
-        let Call::Review { mut new, .. } =
-            parse("request_review", &json!({"title": "Search", "summary": "Ready", "target": "main", "ticket": work}))
-                .unwrap()
-        else {
+        let Call::Review { mut new, .. } = parse(
+            "pull_request_open",
+            &json!({"title": "Search", "summary": "Ready", "target": "main", "ticket": work}),
+        )
+        .unwrap() else {
             panic!("a review request")
         };
         assert_eq!(new.ticket, Some(work));
@@ -3318,15 +3331,18 @@ mod tests {
         assert!(base.tasks().review(review).unwrap().awaits_operator());
         assert_eq!(base.tasks().requester(review), Some(caller.clone()));
         let pending = json!({"pending_for_operator": true, "ticket": work});
-        let list = call(&mut base, &agent, &worker, "review_list", pending).unwrap();
+        let list = call(&mut base, &agent, &worker, "pull_request_list", pending).unwrap();
         assert!(list.contains(&review.to_string()), "{list}");
         // The worker can't add reviewers to it either.
         store_bot(base.hub(), "other");
-        let add = json!({"review": review, "reviewer": "bot:other"});
+        let add = json!({"pull_request": review, "reviewer": "bot:other"});
         let refused =
-            carry_out(&mut base, &agent, &worker, &worker.repo, parse("review_add_reviewer", &add).unwrap()).unwrap();
+            carry_out(&mut base, &agent, &worker, &worker.repo, parse("pull_request_add_reviewer", &add).unwrap())
+                .unwrap();
         assert!(refused.unwrap_err().contains("is yours"));
-        assert!(parse("review_add_reviewer", &json!({"review": review, "reviewer": "unassigned"})).is_err());
+        assert!(
+            parse("pull_request_add_reviewer", &json!({"pull_request": review, "reviewer": "unassigned"})).is_err()
+        );
     }
 
     #[test]
@@ -3334,30 +3350,31 @@ mod tests {
         let (_dir, mut base, caller, review) = base_with_review();
         let agent = Role::Agent { thread: caller.clone() };
         // Not on its own account.
-        let unsaid = json!({"review": review, "verdict": "approve"});
-        let refused = call(&mut base, &agent, &caller, "review_answer", unsaid).unwrap_err();
-        assert!(refused.contains("record the user's answer only when they gave it"), "{refused}");
+        let unsaid = json!({"pull_request": review, "verdict": "approve"});
+        let refused = call(&mut base, &agent, &caller, "pull_request_review", unsaid).unwrap_err();
+        assert!(refused.contains("record the user's review only when they gave it"), "{refused}");
 
-        let said = json!({"review": review, "verdict": "approve", "note": "\"Ok you can commit to main\""});
-        let told = call(&mut base, &agent, &caller, "review_answer", said).unwrap();
-        assert!(told.starts_with(&format!("Review {review}: approved")), "{told}");
+        let said = json!({"pull_request": review, "verdict": "approve", "note": "\"Ok you can commit to main\""});
+        let told = call(&mut base, &agent, &caller, "pull_request_review", said).unwrap();
+        assert!(told.starts_with(&format!("Pull request {review}: approved")), "{told}");
         assert_eq!(base.tasks().review(review).unwrap().state(), ReviewState::Approved);
-        let detail = call(&mut base, &agent, &caller, "review_get", json!({"id": review})).unwrap();
+        let detail = call(&mut base, &agent, &caller, "pull_request_get", json!({"id": review})).unwrap();
         let line =
             "the agent of thread session answered for the user, in chat, approved: \"Ok you can commit to main\"";
         assert!(detail.contains(line), "{detail}");
 
         // Closing says why.
         let second = ask_for_review(&mut base, &Role::Operator, "Another", &caller.repo);
-        let close = json!({"review": second, "verdict": "close", "note": "\"Drop it\": replaced by t9"});
-        let told = call(&mut base, &agent, &caller, "review_answer", close).unwrap();
-        assert_eq!(told, format!("Review {second}: closed\n\n\"Drop it\": replaced by t9"));
+        let close = json!({"pull_request": second, "verdict": "close", "note": "\"Drop it\": replaced by t9"});
+        let told = call(&mut base, &agent, &caller, "pull_request_review", close).unwrap();
+        assert_eq!(told, format!("Pull request {second}: closed\n\n\"Drop it\": replaced by t9"));
         assert_eq!(base.tasks().review(second).unwrap().state(), ReviewState::Closed);
         // A merge is the app's to look up in the repository.
-        let merged = parse("review_answer", &json!({"review": review, "verdict": "merged", "commit": "abc1234"}));
+        let merged =
+            parse("pull_request_review", &json!({"pull_request": review, "verdict": "merged", "commit": "abc1234"}));
         assert_eq!(merged.unwrap(), Call::ReviewMerged { review: review.into(), commit: "abc1234".into() });
-        assert!(parse("review_answer", &json!({"review": review, "verdict": "merged"})).is_err());
-        assert!(parse("review_answer", &json!({"review": review, "verdict": "lgtm"})).is_err());
+        assert!(parse("pull_request_review", &json!({"pull_request": review, "verdict": "merged"})).is_err());
+        assert!(parse("pull_request_review", &json!({"pull_request": review, "verdict": "lgtm"})).is_err());
     }
 
     #[test]
@@ -3419,26 +3436,28 @@ mod tests {
             Call::Change { id: Some(TaskId(4)), changes: vec![Change::CommentForOperator("Post it".into())] }
         );
         let Call::ReviewComment { for_operator, .. } =
-            parse("review_comment", &json!({"review": "q1", "text": "Post it", "for_operator": true})).unwrap()
+            parse("pull_request_comment", &json!({"pull_request": "q1", "text": "Post it", "for_operator": true}))
+                .unwrap()
         else {
             panic!("a review comment")
         };
         assert!(for_operator);
         let Call::ReviewComment { for_operator, .. } =
-            parse("review_comment", &json!({"review": "q1", "text": "Local"})).unwrap()
+            parse("pull_request_comment", &json!({"pull_request": "q1", "text": "Local"})).unwrap()
         else {
             panic!("a review comment")
         };
         assert!(!for_operator);
-        let Call::ReviewAnswer { for_operator, .. } =
-            parse("review_answer", &json!({"review": "q1", "verdict": "comment", "note": "x", "for_operator": true}))
-                .unwrap()
-        else {
+        let Call::ReviewAnswer { for_operator, .. } = parse(
+            "pull_request_review",
+            &json!({"pull_request": "q1", "verdict": "comment", "note": "x", "for_operator": true}),
+        )
+        .unwrap() else {
             panic!("a review answer")
         };
         assert!(for_operator);
         let tools = definitions(ToolRole::Bot);
-        for name in ["review_comment", "review_answer"] {
+        for name in ["pull_request_comment", "pull_request_review"] {
             let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
             assert_eq!(tool["inputSchema"]["properties"]["for_operator"]["type"], "boolean");
             let description = tool["description"].as_str().unwrap();
@@ -3489,7 +3508,7 @@ mod tests {
         );
 
         let call = parse(
-            "request_review",
+            "pull_request_open",
             &json!({
                 "title": "Login fix",
                 "summary": "Fixed the redirect.",
@@ -3506,18 +3525,20 @@ mod tests {
                 ReviewItem::Link { url: "http://localhost:3000".into() }
             ]
         );
-        assert!(parse("request_review", &json!({"title": "x"})).is_err());
+        assert!(parse("pull_request_open", &json!({"title": "x"})).is_err());
         let Call::Review { new, branch, .. } = parse(
-            "request_review",
+            "pull_request_open",
             &json!({"title": "x", "summary": "y", "target": "main", "repo": "/work/wg", "branch": "polish"}),
         )
         .unwrap() else {
             panic!("a review")
         };
         assert_eq!((new.repo, branch), (Some("/work/wg".into()), Some("polish".to_owned())));
-        let empty = parse("request_review", &json!({"title": "x", "summary": "y", "branch": " "}));
+        let empty = parse("pull_request_open", &json!({"title": "x", "summary": "y", "branch": " "}));
         assert!(empty.unwrap_err().to_string().contains("branch must name a branch"));
-        assert!(parse("request_review", &json!({"title": "x", "summary": "y", "items": [{"type": "pdf"}]})).is_err());
+        assert!(
+            parse("pull_request_open", &json!({"title": "x", "summary": "y", "items": [{"type": "pdf"}]})).is_err()
+        );
     }
 
     #[test]
@@ -3974,12 +3995,13 @@ mod tests {
         // An agent working for a bot finishes with task_complete: the bot opens the review.
         assert_eq!(ToolRole::parse("worker"), Some(ToolRole::Worker));
         assert!(ToolRole::Worker.tools().contains(&"task_complete"));
-        assert!(!ToolRole::Worker.tools().contains(&"request_review"));
+        assert!(!ToolRole::Worker.tools().contains(&"pull_request_open"));
         assert!(
-            ToolRole::Agent.tools().contains(&"request_review") && ToolRole::Bot.tools().contains(&"request_review")
+            ToolRole::Agent.tools().contains(&"pull_request_open")
+                && ToolRole::Bot.tools().contains(&"pull_request_open")
         );
         let mut worker: Vec<&str> = ToolRole::Worker.tools().to_vec();
-        worker.push("request_review");
+        worker.push("pull_request_open");
         worker.sort_unstable();
         let mut agent: Vec<&str> = ToolRole::Agent.tools().to_vec();
         agent.sort_unstable();
@@ -4103,7 +4125,7 @@ mod tests {
         assert_eq!(base.tasks().get(id).unwrap().files.len(), 2);
     }
 
-    /// `review_comment` and `review_answer` keep the files their texts link with the review's
+    /// `pull_request_comment` and `pull_request_review` keep the files their texts link with the review's
     /// ticket and link them as a task's comments do; a missing file changes nothing.
     #[test]
     fn an_agent_embeds_local_files_in_its_review_texts() {
@@ -4130,8 +4152,8 @@ mod tests {
             (embed, path)
         };
 
-        let comment = json!({"review": review, "text": "Look: ![](shots/one.png)"});
-        call(&mut base, &agent, &caller, "review_comment", comment).unwrap();
+        let comment = json!({"pull_request": review, "text": "Look: ![](shots/one.png)"});
+        call(&mut base, &agent, &caller, "pull_request_comment", comment).unwrap();
         let text = said(&base).pop().unwrap();
         assert!(text.starts_with("Look: ![one.png](<files/"), "{text}");
         let (embed, path) = linked(&text);
@@ -4139,12 +4161,12 @@ mod tests {
         assert_eq!(std::fs::read(path).unwrap(), b"one");
 
         let answer = json!({
-            "review": review,
+            "pull_request": review,
             "verdict": "request_changes",
             "note": "See ![two](shots/two.png)",
             "comments": [{"path": "login.rs", "line": 2, "text": "Here: ![](shots/one.png)"}],
         });
-        call(&mut base, &agent, &caller, "review_answer", answer).unwrap();
+        call(&mut base, &agent, &caller, "pull_request_review", answer).unwrap();
         let all = said(&base);
         for text in &all[all.len() - 2..] {
             assert!(!text.contains("shots/"), "{text}");
@@ -4153,11 +4175,11 @@ mod tests {
 
         // A missing file refuses the call with nothing changed.
         let before = base.tasks().review(review).unwrap().clone();
-        let comment = json!({"review": review, "text": "![ok](shots/one.png) ![gone](shots/gone.png)"});
-        let err = call(&mut base, &agent, &caller, "review_comment", comment).unwrap_err();
+        let comment = json!({"pull_request": review, "text": "![ok](shots/one.png) ![gone](shots/gone.png)"});
+        let err = call(&mut base, &agent, &caller, "pull_request_comment", comment).unwrap_err();
         assert!(err.contains("shots/gone.png") && err.contains("nothing was changed"), "{err}");
-        let answer = json!({"review": review, "verdict": "comment", "note": "![gone](shots/gone.png)"});
-        assert!(call(&mut base, &agent, &caller, "review_answer", answer).is_err());
+        let answer = json!({"pull_request": review, "verdict": "comment", "note": "![gone](shots/gone.png)"});
+        assert!(call(&mut base, &agent, &caller, "pull_request_review", answer).is_err());
         assert_eq!(base.tasks().review(review).unwrap(), &before);
         let drafts = base.files().root().join("drafts");
         assert!(!drafts.exists() || std::fs::read_dir(&drafts).unwrap().count() == 0);

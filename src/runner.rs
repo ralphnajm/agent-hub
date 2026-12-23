@@ -980,7 +980,7 @@ impl ThreadRunner {
         bot.is_none()
     }
 
-    /// Whether the thread works a bot's ticket: it has no `request_review`, and finishes with
+    /// Whether the thread works a bot's ticket: it has no `pull_request_open`, and finishes with
     /// `task_complete` for the bot to open the review.
     fn works_for_bot(&self) -> bool {
         matches!(self.task_party, Some(Participant::Bot(_)))
@@ -2818,6 +2818,11 @@ impl ThreadRunner {
                     && (folder.info.root.is_none() || folder.path() != path))
                     .then(|| ar_repo::files::WorkspaceInfo::of(path));
                 let mut context = mcp::session_prompt(info.as_ref().unwrap_or(&folder.info), &scratch, role);
+                // A conversation from before may still call the tools by their old names, which the
+                // agent can refuse without asking the app. A bot's prompt says so itself.
+                if !self.fresh_session && bot_prompt.is_none() {
+                    let _ = write!(context, "\n\n{}", ar_store::bots::RENAMED_TOOLS);
+                }
                 if own {
                     let _ = write!(context, "\n\n{}", mcp::SEARCH_GUIDANCE);
                     if !user.servers.is_empty() {
@@ -6180,7 +6185,7 @@ mod continue_tests {
         let started = started_in(&bench.folder);
         assert!(started["system"].as_str().unwrap().ends_with(mcp::SEARCH_GUIDANCE));
         let tools = started["tools"].as_array().unwrap();
-        assert!(tools.contains(&"mcp__agent-hub__request_review".into()) && tools.contains(&"ask_user".into()));
+        assert!(tools.contains(&"mcp__agent-hub__pull_request_open".into()) && tools.contains(&"ask_user".into()));
         // What the app refuses, the agent hears.
         bench.send("call mcp__agent-hub__task_delete {}");
         bench.wait("the refusal", |runner| answered(runner, "Refused: Not yours"));
@@ -6201,7 +6206,7 @@ mod continue_tests {
         bench.runner.update(&mut bench.cx, |runner, cx| runner.deliver("one".into(), Origin::Task, cx));
         bench.wait("the reply", |runner| answered(runner, "OK: one"));
         let tools = started_in(&bench.folder)["tools"].clone();
-        assert!(!tools.as_array().unwrap().contains(&"mcp__agent-hub__request_review".into()));
+        assert!(!tools.as_array().unwrap().contains(&"mcp__agent-hub__pull_request_open".into()));
     }
 
     #[test]

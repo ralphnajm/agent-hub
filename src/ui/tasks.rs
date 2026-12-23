@@ -280,8 +280,9 @@ impl WorkspaceView {
                     let worked = to == Status::InReview
                         && self.tasks.tasks().get(task).is_some_and(|task| task.threads.executing.is_some());
                     let outcome = if worked {
-                        let hint =
-                            format!("Open its review with request_review (ticket {group}) when it should be reviewed.");
+                        let hint = format!(
+                            "Open its pull request with pull_request_open (ticket {group}) when it should be reviewed."
+                        );
                         Some(outcome.map_or(hint.clone(), |outcome| format!("{outcome}\n\n{hint}")))
                     } else {
                         outcome
@@ -508,7 +509,7 @@ impl WorkspaceView {
             runner.in_worktree = false;
         });
         if let Err(err) = self.apply_task(&Role::App, Op::ReviewRequester { id, thread }, cx) {
-            tracing::warn!("Couldn't give review {id} its merging thread: {err}");
+            tracing::warn!("Couldn't give pull request {id} its merging thread: {err}");
         }
         Some(runner)
     }
@@ -516,7 +517,8 @@ impl WorkspaceView {
     /// The card a message about review `id` shows as in its thread.
     pub(super) fn review_card(&self, id: ReviewId, text: String) -> MessageCard {
         let review = self.tasks.tasks().review(id);
-        let title = review.map_or_else(|| format!("Review {id}"), |review| format!("Review {id} · {}", review.title));
+        let title = review
+            .map_or_else(|| format!("Pull request {id}"), |review| format!("Pull request {id} · {}", review.title));
         MessageCard { title, text, source: None }
     }
 
@@ -763,9 +765,9 @@ impl WorkspaceView {
         }
     }
 
-    /// `review_get`'s answer with the review's checks and what the merge gate stops it on.
+    /// `pull_request_get`'s answer with the review's checks and what the merge gate stops it on.
     fn with_checks(&self, tool: &str, arguments: &serde_json::Value, answer: String) -> String {
-        if tool != "review_get" {
+        if tool != "pull_request_get" {
             return answer;
         }
         let name = arguments.get("id").and_then(serde_json::Value::as_str).and_then(|id| id.parse().ok());

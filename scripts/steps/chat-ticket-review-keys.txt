@@ -8,7 +8,7 @@ key Return
 item OK: hello there
 sh python3 scripts/mcp-call.py "hello there" task_create '{"title":"Check the greeting"}' "Made AH-1"
 sh python3 scripts/mcp-call.py "hello there" task_attach '{"id":"AH-1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "hello there" request_review '{"target":"main","title":"Check the greeting","summary":"Greets by name now."}' "Review PR-1 is open"
+sh python3 scripts/mcp-call.py "hello there" request_review '{"target":"main","title":"Check the greeting","summary":"Greets by name now."}' "Pull request PR-1 is open"
 sh python3 scripts/mcp-call.py "hello there" review_get '{"id":"cr-1"}' "Check the greeting"
 sh python3 scripts/mcp-call.py "hello there" pull_request_get '{"id":"pr-1"}' "Check the greeting"
 type PR-1, AH-1, WW-9512 or PR-9999, was CR-1?

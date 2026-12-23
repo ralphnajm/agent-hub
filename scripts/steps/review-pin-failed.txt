@@ -8,15 +8,15 @@ key Return
 item OK: review the demo
 sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Says more.","target":"nowhere"}' "Agent Hub is pinning the diff of work"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Check the demo","summary":"Says more.","target":"nowhere"}' "Agent Hub is pinning the diff of work"
 within 15 sql SELECT json_extract(body, '$.request.pin.error') IS NOT NULL FROM entities WHERE kind = 'review' AND id = 'r1' => 1
 sql SELECT json_type(body, '$.request.snapshot') IS NULL FROM entities WHERE kind = 'review' AND id = 'r1' => 1
 # The agent hears why in a message, and stops idle after it: its ticket shows that above the Review row.
 within 30 sql SELECT json_extract(body, '$.idle') FROM entities WHERE kind = 'task' AND id = 't1' => 1
 # A merge reported meanwhile, of the review or of the ticket by commit, is refused at once with why:
 # there's nothing to check it against, and no claim is left waiting for a pin that won't come.
-sh python3 scripts/mcp-call.py "review the demo" review_answer "{\"review\":\"PR-1\",\"verdict\":\"merged\",\"commit\":\"$(git -C "$REPO" rev-parse HEAD)\"}" 2>&1 | grep -q "failed: Review PR-1 has no pinned diff: .*nowhere.*Ask for the review again with request_review"
-sh python3 scripts/mcp-call.py "review the demo" task_complete "{\"id\":\"AH-1\",\"commit\":\"$(git -C "$REPO" rev-parse HEAD)\"}" 2>&1 | grep -q "failed: Review PR-1 has no pinned diff"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_review "{\"pull_request\":\"PR-1\",\"verdict\":\"merged\",\"commit\":\"$(git -C "$REPO" rev-parse HEAD)\"}" 2>&1 | grep -q "failed: Pull request PR-1 has no pinned diff: .*nowhere.*Ask for its review again with pull_request_open"
+sh python3 scripts/mcp-call.py "review the demo" task_complete "{\"id\":\"AH-1\",\"commit\":\"$(git -C "$REPO" rev-parse HEAD)\"}" 2>&1 | grep -q "failed: Pull request PR-1 has no pinned diff"
 sql SELECT count(*) FROM entities WHERE kind = 'merge_claim' => 0
 sql SELECT json_extract(body, '$.status') != 'done' FROM entities WHERE kind = 'task' AND id = 't1' => 1
 click Tickets
@@ -28,7 +28,7 @@ click 700 162
 textmatch Couldn't pin the diff: .*nowhere.*
 shot failed
 # Asked again with the right target, it's pinned against that one.
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Right target.","target":"main"}' "is updated"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Check the demo","summary":"Right target.","target":"main"}' "is updated"
 within 15 sql SELECT json_extract(body, '$.request.pin.pinned') FROM entities WHERE kind = 'review' AND id = 'r1' => 1
 entity review id=r1 request.snapshot.base_branch=main
 notext Pinning the diff…

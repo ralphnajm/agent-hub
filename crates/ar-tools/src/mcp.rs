@@ -52,7 +52,7 @@ pub fn tool_names(role: ToolRole) -> Vec<&'static str> {
 pub enum Described {
     /// Shown elsewhere already (the plan has a card of its own).
     Hidden,
-    /// A request for review, shown as the review's card.
+    /// A pull request opened or updated, shown as its card.
     Review,
     /// A few words, and the file it's about, if any (`path` or `path:line`).
     Shown { title: &'static str, file: Option<String> },
@@ -136,13 +136,13 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "thread_answer" => shown("Answered another thread", None),
         "thread_permit" => shown("Decided another thread's tool", None),
         "thread_continue_with" => shown("Continued another thread with another agent", None),
-        "request_review" => Some(Described::Review),
-        "review_list" => shown("Listed the reviews", None),
-        "review_get" => shown("Read a review", None),
-        "review_comment" => shown("Commented on a review", None),
-        "review_update" => shown("Edited a review", None),
-        "review_answer" => shown("Answered a review", None),
-        "review_add_reviewer" => shown("Added a reviewer", None),
+        "pull_request_open" => Some(Described::Review),
+        "pull_request_list" => shown("Listed pull requests", None),
+        "pull_request_get" => shown("Read a pull request", None),
+        "pull_request_comment" => shown("Commented on a pull request", None),
+        "pull_request_update" => shown("Edited a pull request", None),
+        "pull_request_review" => shown("Reviewed a pull request", None),
+        "pull_request_add_reviewer" => shown("Added a reviewer", None),
         "usage_status" => shown("Checked the agents' usage", None),
         "process_start" => shown("Started a process", None),
         "process_list" => shown("Listed the processes", None),
@@ -170,11 +170,11 @@ Follow the repo's AGENTS.md or CLAUDE.md first. A Linear (WW-…) ticket is an A
 Never edit files on the base branch in the main checkout. Use your own branch and your own worktree when you have one.
 If a chat starts in the main checkout, create a branch or worktree before your first edit.
 Your work is done when it merges into the repo's main branch, unless the task or user names another base.
-Commit on your branch in the repo's commit style. Reviews show committed work only.
-Before requesting review and again before merging, fetch if there's a remote and rebase onto the latest base.
+Commit on your branch in the repo's commit style. Pull requests show committed work only.
+Before opening a pull request and again before merging, fetch if there's a remote and rebase onto the latest base.
 Resolve conflicts yourself. If you're stuck, ask the user or the bot that runs the task. Merge only from an up-to-date branch.
-Use request_review when the change should be reviewed. Set target to the base branch on the first request. Updates keep that target. Review is the default for tasks.
-When you make a review change as asked, resolve the thread without a reply.
+Use pull_request_open when the change should be reviewed. Set target to the base branch on the first request. Updates keep that target. A pull request is the default for tasks.
+When you make a change a review asked for, resolve its thread without a reply.
 Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment.
 When asking for another review, summarize the round in a few lines without repeating each thread.
 Small fixes the user asks you to merge directly can skip review.
@@ -189,8 +189,8 @@ fn repo_guidance(role: ToolRole) -> String {
     }
     REPO_GUIDANCE
         .replace(
-            "Use request_review when the change should be reviewed. Set target to the base branch on the first request. Updates keep that target. Review is the default for tasks.",
-            "You work for a bot: when the work is committed on your branch, finish with task_complete and name the branch in the outcome. The bot opens the review and passes on what comes back; if it asks for changes, make them, commit and complete again.",
+            "Use pull_request_open when the change should be reviewed. Set target to the base branch on the first request. Updates keep that target. A pull request is the default for tasks.",
+            "You work for a bot: when the work is committed on your branch, finish with task_complete and name the branch in the outcome. The bot opens the pull request and passes on what comes back; if it asks for changes, make them, commit and complete again.",
         )
         .replace("When asking for another review, summarize the round in a few lines without repeating each thread.\n", "")
 }
@@ -198,10 +198,10 @@ fn repo_guidance(role: ToolRole) -> String {
 /// How agents show tickets and reviews as cards in their messages
 /// ([`ar_tasks::widgets`]), with one short example.
 const CARDS_GUIDANCE: &str = r#"## Cards in your messages
-To show tickets and reviews as cards the user can act on (a status, say), put a fenced block with the language agent-hub-cards in your message, holding JSON. The app reads each ticket's title and status and each review's state live: give only what it doesn't know, such as facts (a label and a value, such as a preview's URL; one without a value is left out) and a note, and up to 3 actions an item.
-An action's "do" is open (its ticket or review, or a "url" or "thread"), start or continue (a ticket), or reply (a "message" the user sends you by clicking it). Actions on an item act on its ticket or review. The row itself opens its review, or its ticket without one, so give no open action for that.
+To show tickets and pull requests as cards the user can act on (a status, say), put a fenced block with the language agent-hub-cards in your message, holding JSON. The app reads each ticket's title and status and each pull request's state live: give only what it doesn't know, such as facts (a label and a value, such as a preview's URL; one without a value is left out) and a note, and up to 3 actions an item.
+An action's "do" is open (its ticket or pull request, or a "url" or "thread"), start or continue (a ticket), or reply (a "message" the user sends you by clicking it). Actions on an item act on its ticket or pull request. The row itself opens its pull request, or its ticket without one, so give no open action for that.
 ```agent-hub-cards
-{"kind": "work-items", "items": [{"ticket": "AH-154", "review": "CR-12", "facts": [{"label": "Preview", "value": "https://ah-154.example.com"}]}, {"ticket": "AH-160", "note": "not deployed", "actions": [{"do": "start"}]}], "actions": [{"do": "reply", "label": "Start the rest", "message": "Start AH-157 and AH-159"}]}
+{"kind": "work-items", "items": [{"ticket": "AH-154", "pull_request": "PR-12", "facts": [{"label": "Preview", "value": "https://ah-154.example.com"}]}, {"ticket": "AH-160", "note": "not deployed", "actions": [{"do": "start"}]}], "actions": [{"do": "reply", "label": "Start the rest", "message": "Start AH-157 and AH-159"}]}
 ```"#;
 
 /// What the app adds to every session's system prompt: context only (where
@@ -438,16 +438,16 @@ const EVERYDAY: [&str; 9] = [
     "task_update",
     "task_comment",
     "task_complete",
-    "request_review",
-    "review_get",
-    "review_comment",
+    "pull_request_open",
+    "pull_request_get",
+    "pull_request_comment",
 ];
 
 /// What an agent with the [`catalog`] is told of the tools it finds by
 /// searching, as nothing else says there are any.
 pub const SEARCH_GUIDANCE: &str = "\
 You're shown only the Agent Hub tools you need most. It has more, which tool_search finds and loads: the folder you \
-work in and its changes, showing the user a file, tickets (listing, making, assigning, pausing), reviews, other \
+work in and its changes, showing the user a file, tickets (listing, making, assigning, pausing), pull requests, other \
 threads and this conversation's earlier messages, processes that keep running after your turn, projects, documents, \
 repo checks, settings, integrations and the agents' usage. Search before you say something can't be done.";
 
@@ -848,11 +848,11 @@ mod tests {
         let host = || FakeHost { folder: None, revealed: RefCell::default(), plans: RefCell::default() };
         let run =
             |role, tool: &str| super::call(host(), std::env::temp_dir(), role, tool, &json!({"pull_request": "PR-3"}));
-        for tool in ["review_get", "pull_request_get"] {
-            assert_eq!(run(ToolRole::Worker, tool).text, r#"review_get {"review":"PR-3"}"#);
+        for tool in ["pull_request_get", "pull_request_get"] {
+            assert_eq!(run(ToolRole::Worker, tool).text, r#"pull_request_get {"pull_request":"PR-3"}"#);
         }
         // A bot's worker has no way to open a pull request, whatever it calls the tool.
-        for tool in ["request_review", "pull_request_open"] {
+        for tool in ["pull_request_open", "pull_request_open"] {
             let refused = run(ToolRole::Worker, tool);
             assert!(refused.is_error && refused.text.starts_with("Unknown tool"), "{}", refused.text);
             assert!(!run(ToolRole::Agent, tool).is_error);
@@ -987,7 +987,7 @@ mod tests {
                 let message = format!("{envelope:?}");
                 let response = match envelope.request {
                     Request::Task { tool, .. } if tool.starts_with("task_") => Response::Text { text: message },
-                    Request::Task { tool, .. } if tool.starts_with("review_") => Response::Refused { message },
+                    Request::Task { tool, .. } if tool.starts_with("pull_request_") => Response::Refused { message },
                     _ => Response::Error { message },
                 };
                 let _ = answer.send_blocking(response);
@@ -1022,8 +1022,8 @@ mod tests {
         }
         // An agent working for a bot isn't given, and is refused, what asks for a review.
         let names = |role| catalog(role).into_iter().map(|tool| tool.name).collect::<Vec<_>>();
-        assert!(names(ToolRole::Agent).contains(&"mcp__agent-hub__request_review".to_owned()));
-        assert!(!names(ToolRole::Worker).contains(&"mcp__agent-hub__request_review".to_owned()));
+        assert!(names(ToolRole::Agent).contains(&"mcp__agent-hub__pull_request_open".to_owned()));
+        assert!(!names(ToolRole::Worker).contains(&"mcp__agent-hub__pull_request_open".to_owned()));
         // What it's told of at the start is there to call.
         assert_eq!(catalog(ToolRole::Agent).iter().filter(|tool| !tool.searched).count(), EVERYDAY.len());
     }
@@ -1123,7 +1123,7 @@ mod tests {
         assert!(prompt.contains("scratch pad") && prompt.contains("/data/t1.scratch"), "{prompt}");
         assert!(prompt.contains(REPO_GUIDANCE), "{prompt}");
         for guidance in [
-            "When you make a review change as asked, resolve the thread without a reply.",
+            "When you make a change a review asked for, resolve its thread without a reply.",
             "Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment.",
             "When asking for another review, summarize the round in a few lines without repeating each thread.",
         ] {
@@ -1136,8 +1136,8 @@ mod tests {
         assert!(
             worker.contains("You work for a bot: when the work is committed on your branch, finish with task_complete")
         );
-        assert!(!worker.contains("Use request_review") && !worker.contains("asking for another review"), "{worker}");
-        assert!(worker.contains("When you make a review change as asked, resolve the thread without a reply."));
+        assert!(!worker.contains("Use pull_request_open") && !worker.contains("asking for another review"), "{worker}");
+        assert!(worker.contains("When you make a change a review asked for, resolve its thread without a reply."));
 
         let checkout = WorkspaceInfo {
             folder: PathBuf::from("/p/app"),

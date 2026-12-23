@@ -57,7 +57,7 @@ sh python3 scripts/mcp-call.py "Watcher chat" task_comment '{"id":"t1","text":"P
 # Another bot asks about the ticket's work, so the review waits on the bot the ticket is for.
 sh python3 scripts/mcp-call.py "review the demo" thread_send '{"thread":"@Keeper chat","message":"Look at the demo ticket."}'
 within 30 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000b-1-0' AND body LIKE '%Look at the demo ticket.%' => 1
-sh python3 scripts/mcp-call.py "Keeper chat" request_review "{\"ticket\": \"t1\", \"repo\": \"$REPO\", \"branch\": \"work\", \"target\": \"main\", \"title\": \"Check the demo\", \"summary\": \"Says more.\"}" "Review PR-1 is open for the bot watcher on AH-1"
+sh python3 scripts/mcp-call.py "Keeper chat" pull_request_open "{\"ticket\": \"t1\", \"repo\": \"$REPO\", \"branch\": \"work\", \"target\": \"main\", \"title\": \"Check the demo\", \"summary\": \"Says more.\"}" "Pull request PR-1 is open for the bot watcher on AH-1"
 # The worker's chat is only read, so this is in one of the operator's own.
 click Start a chat
 click 835 444

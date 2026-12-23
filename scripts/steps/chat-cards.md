@@ -2,7 +2,7 @@ Here's where the greeting work stands:
 
 ```agent-hub-cards
 {"kind": "work-items", "title": "Greeting work", "items": [
-  {"ticket": "AH-1", "review": "PR-1", "facts": [{"label": "Preview", "value": "https://t1.preview.example.com"}],
+  {"ticket": "AH-1", "pull_request": "PR-1", "facts": [{"label": "Preview", "value": "https://t1.preview.example.com"}],
    "actions": [{"do": "open"}, {"do": "open", "url": "https://t1.preview.example.com", "label": "Try it"}]},
   {"ticket": "AH-2", "facts": [{"label": "Preview", "value": "—"}], "note": "vault only, not deployed",
    "actions": [{"do": "start"}]},

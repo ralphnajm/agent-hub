@@ -89,7 +89,7 @@ fn ask(
 }
 
 /// A review of `work`'s work, asked (or asked again) by `role`: a bot
-/// (an agent working for a bot has no `request_review`).
+/// (an agent working for a bot has no `pull_request_open`).
 fn ask_work_as(
     tasks: &mut Tasks,
     role: &Role,

@@ -5,11 +5,11 @@ click 835 444
 type hello there
 key Return
 item OK: hello there
-sh ! python3 scripts/mcp-call.py "hello there" request_review '{"title":"Check the demo","summary":"Updates the demo."}' > "$XDG/missing-target" 2>&1
-sh grep -F 'request_review requires target for a new review. Local branches: main, alternative, work. Include {"target":"main"}' "$XDG/missing-target"
+sh ! python3 scripts/mcp-call.py "hello there" pull_request_open '{"title":"Check the demo","summary":"Updates the demo."}' > "$XDG/missing-target" 2>&1
+sh grep -F 'pull_request_open requires target for a new pull request. Local branches: main, alternative, work. Include {"target":"main"}' "$XDG/missing-target"
 sql SELECT count(*) FROM entities WHERE kind = 'review' => 0
 sh git -C "$REPO" rev-parse HEAD main > "$XDG/first-version"
-sh python3 scripts/mcp-call.py "hello there" request_review '{"title":"Check the demo","summary":"Updates the demo.","target":"main"}' "Review PR-1 is open for the operator"
+sh python3 scripts/mcp-call.py "hello there" pull_request_open '{"title":"Check the demo","summary":"Updates the demo.","target":"main"}' "Pull request PR-1 is open for the operator"
 type Look at Review r1
 key Return
 item OK: Look at Review r1
@@ -35,11 +35,11 @@ entity review id=r1 status=open
 # Update without a target. Both versions keep the complete comparison from their request.
 sh printf 'One more tip.\n' >> "$REPO/tips.md"
 sh scripts/commit-work.sh "$REPO" "Add a tip"
-sh python3 scripts/mcp-call.py "hello there" request_review '{"title":"Check the demo","summary":"Added a tip."}' "Review PR-1 is updated"
+sh python3 scripts/mcp-call.py "hello there" pull_request_open '{"title":"Check the demo","summary":"Added a tip."}' "Pull request PR-1 is updated"
 entity review id=r1 request.snapshot.base_branch=main
 textmatch Claude Code asked you to review · [0-9a-f]{7}
 textmatch Claude Code asked you to review again · [0-9a-f]{7}
-sh python3 scripts/mcp-call.py "hello there" review_get '{"id":"r1"}' > "$XDG/review-get"
+sh python3 scripts/mcp-call.py "hello there" pull_request_get '{"id":"r1"}' > "$XDG/review-get"
 sh old_head=$(sed -n '1p' "$XDG/first-version"); old_target=$(sed -n '2p' "$XDG/first-version"); grep -E "Unix time [0-9]+, head $old_head, target tip $old_target, merge base $old_target" "$XDG/review-get"
 sh head=$(git -C "$REPO" rev-parse HEAD); target=$(git -C "$REPO" rev-parse main); base=$(git -C "$REPO" merge-base main HEAD); grep -E "Unix time [0-9]+, head $head, target tip $target, merge base $base" "$XDG/review-get"
 # Resolve on the head branch without asking again. The live check clears,
@@ -48,4 +48,4 @@ sh cp "$XDG/main/README.md" "$REPO/README.md"
 sh scripts/commit-work.sh "$REPO" "Resolve the title conflict"
 notext This branch has conflicts with main
 enabled Merge
-sh python3 scripts/mcp-call.py "hello there" review_get '{"id":"r1"}' | diff "$XDG/review-get" -
+sh python3 scripts/mcp-call.py "hello there" pull_request_get '{"id":"r1"}' | diff "$XDG/review-get" -

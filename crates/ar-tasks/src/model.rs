@@ -784,10 +784,10 @@ impl ReviewRequest {
         }
         Some(match self.pin_error() {
             Some(error) => format!(
-                "Review {id}'s diff couldn't be pinned ({error}): it can't be approved or merged until its author \
-                 calls request_review again"
+                "Pull request {id}'s diff couldn't be pinned ({error}): it can't be approved or merged until its author \
+                 calls pull_request_open again"
             ),
-            None => format!("Review {id} is still pinning its diff: approve or merge it once it's pinned"),
+            None => format!("Pull request {id} is still pinning its diff: approve or merge it once it's pinned"),
         })
     }
 
@@ -799,10 +799,10 @@ impl ReviewRequest {
         }
         Some(match self.pin_error() {
             Some(error) => format!(
-                "Review {id} has no pinned diff: {}. Ask for the review again with request_review.",
+                "Pull request {id} has no pinned diff: {}. Ask for its review again with pull_request_open.",
                 error.trim().trim_end_matches('.')
             ),
-            None => format!("Review {id} is still pinning its diff: report the merge once it's pinned."),
+            None => format!("Pull request {id} is still pinning its diff: report the merge once it's pinned."),
         })
     }
 

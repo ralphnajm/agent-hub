@@ -82,11 +82,11 @@ Each user message plays a recorded turn picked by a word in it:
     whoami             the reply "I am <name>.", the bot its system prompt says it is,
                        or "I am nobody's bot."
     whereami           the reply "I am in <folder>.", the folder the session runs in
-    Squash-merge <branch> into <base> … review "<id>" or task_complete with id "<id>"
+    Squash-merge <branch> into <base> … pull_request "<id>" or task_complete with id "<id>"
                        (an approved review's answer, ar_tasks::sync::merge_instructions)
                        it merges the branch into the base branch as one commit in
                        its folder and reports the commit with Agent Hub's
-                       review_answer tool: the reply "Merged as <commit>. <the
+                       pull_request_review tool: the reply "Merged as <commit>. <the
                        tool's answer>", or "Couldn't merge: <why>" (it doesn't
                        merge a branch with `conflict` in its name; with `late` in
                        it, it reports only once the app has seen the merge itself)
@@ -439,7 +439,7 @@ class Session:
             # Says so only once Agent Hub has seen the merge on its own and closed the review.
             self.until_merged(review)
         if review:
-            answer = self.call_tool("review_answer", {"review": review, "verdict": "merged", "commit": commit})
+            answer = self.call_tool("pull_request_review", {"pull_request": review, "verdict": "merged", "commit": commit})
             return f"Merged as {commit[:7]}. {answer}"
         return self.call_tool("task_complete", {"id": ticket, "commit": commit})
 
@@ -763,7 +763,7 @@ class Session:
         text = re.sub(r"(hasn't answered your last update).*?\n(Your last update)", r"\1. \2", text, count=1, flags=re.S)
         # The note after an answer is echoed behind the message, so the message still reads first.
         text = re.sub(r"^(You answered the user)[^\n]*\n+(.*)", r"\2 [\1]", text, flags=re.S)
-        if re.match(r"Review (?:PR-|CR-|r)\d+: (?:changes requested|comments)\n\n", text):
+        if re.match(r"Pull request (?:PR-|r)\d+: (?:changes requested|comments)\n\n", text):
             # Match fixture keywords in the review feedback, without the app's instructions at the end.
             lowered = text.rsplit("\n\n", 1)[0].lower()
         if "spend limit" in lowered or self.spend_until > time.time():
@@ -784,7 +784,7 @@ class Session:
         if "Reply from thread " in text and "**Checked:** the index is ready." in text:
             return self.reply(["Noted."], 0.01)
         merge = re.search(r"Squash-merge (\S+) into (\S+) as one commit", text)
-        review = re.search(r'review_answer with review "([\w-]+)"', text)
+        review = re.search(r'pull_request_review with pull_request "([\w-]+)"', text)
         ticket = re.search(r'task_complete with id "([\w-]+)"', text)
         if merge and (review or ticket):
             return self.reply(

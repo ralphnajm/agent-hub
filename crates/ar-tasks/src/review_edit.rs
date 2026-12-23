@@ -47,7 +47,7 @@ impl FromStr for CommentRef {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Self, String> {
-        let bad = || format!("{text:?} isn't a comment id: review_get lists them, such as t3.1 or c1766300000");
+        let bad = || format!("{text:?} isn't a comment id: pull_request_get lists them, such as t3.1 or c1766300000");
         let text = text.trim();
         let (kind, rest) = text.split_at_checked(1).ok_or_else(bad)?;
         let (first, second) = match rest.split_once('.') {
@@ -147,13 +147,13 @@ pub(crate) fn rewrite(
 ) -> Result<Rewrote, Refused> {
     let id = review.id;
     if review.status == crate::review::ReviewStatus::Cancelled {
-        return Err(Refused::Invalid(format!("Review {id} is cancelled")));
+        return Err(Refused::Invalid(format!("Pull request {id} is cancelled")));
     }
     let text = text.map(str::trim);
     if text == Some("") {
         return Err(Refused::Invalid("The comment is empty: delete it instead".into()));
     }
-    let gone = || Refused::Invalid(format!("Review {id} has no comment {comment}: review_get lists them"));
+    let gone = || Refused::Invalid(format!("Pull request {id} has no comment {comment}: pull_request_get lists them"));
     let request = &mut review.request;
     match comment {
         CommentRef::Thread { thread: number, index } => {

@@ -2,7 +2,7 @@ I split it into tickets and put agents on them. Search is built and waits on you
 
 ```agent-hub-cards
 {"kind": "work-items", "title": "Search and sharing", "items": [
-  {"ticket": "AH-1", "review": "PR-1", "note": "I checked it first: 4 tests pass, and search is indexed"},
+  {"ticket": "AH-1", "pull_request": "PR-1", "note": "I checked it first: 4 tests pass, and search is indexed"},
   {"ticket": "AH-2"},
   {"ticket": "AH-3"},
   {"ticket": "AH-4", "note": "starts when the share link is in"},

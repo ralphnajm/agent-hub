@@ -14,7 +14,7 @@ sh python3 scripts/mcp-call.py "views fixture" task_update '{"id": "t1", "status
 sh python3 scripts/mcp-call.py "views fixture" task_update '{"id": "t2", "status": "done"}'
 sh python3 scripts/mcp-call.py "views fixture" task_create '{"title": "Check the greeting"}'
 sh python3 scripts/mcp-call.py "views fixture" task_attach '{"id": "t3", "executing": true}' in_development
-sh python3 scripts/mcp-call.py "views fixture" request_review '{"target": "main", "title": "Check the greeting", "summary": "Names the demo now."}' "Review PR-1 is open for the operator on AH-3"
+sh python3 scripts/mcp-call.py "views fixture" pull_request_open '{"target": "main", "title": "Check the greeting", "summary": "Names the demo now."}' "Pull request PR-1 is open for the operator on AH-3"
 sh python3 scripts/mcp-call.py "views fixture" task_create '{"title": "Plan the release"}'
 sh python3 scripts/mcp-call.py "views fixture" task_update '{"id": "t4", "status": "backlog"}'
 entity task "title=Pick a logo" status=done

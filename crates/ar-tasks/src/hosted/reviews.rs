@@ -824,7 +824,7 @@ impl Action for LinkReview {
             .filter(|review| review.remote.is_some() && review.on == ReviewOn::Unlinked)
             .ok_or_else(|| Refused::Invalid("This pull request no longer needs a ticket".into()))?;
         if review.is_open() && tasks.open_review_of(ticket).is_some() {
-            return Err(Refused::Invalid(format!("{} already has an open review", tasks.key_of(ticket))));
+            return Err(Refused::Invalid(format!("{} already has an open pull request", tasks.key_of(ticket))));
         }
         review.on = ReviewOn::Ticket { ticket };
         tx.put(&review);
@@ -1147,7 +1147,7 @@ mod tests {
         store(vec![pulled(3, &branch, "A change", &url_key)]);
         assert_eq!(linked(&hub, "node3"), Some(branchy));
 
-        // A ticket that already has an open review isn't linked a second time.
+        // A ticket that already has an open pull request isn't linked a second time.
         store(vec![pulled(6, "again", "A change", &described_key)]);
         assert_eq!(linked(&hub, "node6"), None);
 

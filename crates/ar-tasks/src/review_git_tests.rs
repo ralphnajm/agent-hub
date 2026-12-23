@@ -79,7 +79,7 @@ impl Fixture {
         self.hub.read(|read| of(read, id)).unwrap().unwrap()
     }
 
-    /// The agent asks for a review of its worktree's work, as `request_review` does.
+    /// The agent asks for a review of its worktree's work, as `pull_request_open` does.
     fn ask(&self, target: Option<&str>) -> ReviewId {
         self.ask_rebased(target, false)
     }
@@ -401,7 +401,9 @@ fn a_pin_that_fails_tells_the_agent_why() {
     let committed = fixture.hub.apply(&connector(), &failed).unwrap();
     let told: Vec<_> = committed.effects.iter().map(|effect| effect.payload["text"].as_str().unwrap()).collect();
     assert_eq!(told.len(), 1);
-    assert!(told[0].starts_with(&format!("Agent Hub couldn't pin what review {id} shows: No branch named nowhere")));
+    assert!(
+        told[0].starts_with(&format!("Agent Hub couldn't pin what pull request {id} shows: No branch named nowhere"))
+    );
     assert_eq!(committed.effects[0].payload["thread"]["id"], "w");
     assert!(fixture.git_of(id).error.is_some());
     assert!(!fixture.hub.read(book).unwrap().is_updating(id));
@@ -653,8 +655,11 @@ fn a_merge_claim_on_a_review_whose_pin_failed_is_answered_with_why() {
     assert!(fixture.review(id).request.pin_error().is_some());
     // The claim doesn't wait for a pin that won't come: it's rejected, saying what to do.
     let Some(ClaimOutcome::Rejected { message }) = check_claim(&fixture, "c1") else { panic!("left waiting") };
-    assert!(message.starts_with(&format!("Review {id} has no pinned diff: No branch named nowhere")), "{message}");
-    assert!(message.ends_with("Ask for the review again with request_review."), "{message}");
+    assert!(
+        message.starts_with(&format!("Pull request {id} has no pinned diff: No branch named nowhere")),
+        "{message}"
+    );
+    assert!(message.ends_with("Ask for its review again with pull_request_open."), "{message}");
     assert_eq!(settle(&fixture, "c1").result.err(), Some(message.clone()));
     // A claim the app would record now is refused at once, the same way, the ticket's own included.
     assert_eq!(fixture.review(id).request.unpinned_merge_reason(id), Some(message.clone()));
@@ -666,7 +671,7 @@ fn a_merge_claim_on_a_review_whose_pin_failed_is_answered_with_why() {
     fixture.connector_pins();
     assert_eq!(fixture.review(id).request.unpinned_merge_reason(id), None);
     let refused = fixture.tasks().work_merge_refusal(fixture.ticket).unwrap();
-    assert!(refused.contains("report a review's merge with review_answer"), "{refused}");
+    assert!(refused.contains("report a pull request's merge with pull_request_review"), "{refused}");
 }
 
 #[test]
@@ -939,7 +944,7 @@ fn a_branch_behind_its_target_says_how_far_and_tells_its_author_once_per_move() 
     assert_eq!(
         told[0],
         format!(
-            "Review {id}: work is 1 commit behind main ({}). Rebase it onto main and the review will update by \
+            "Pull request {id}: work is 1 commit behind main ({}). Rebase it onto main and the pull request will update by \
              itself. Agent Hub doesn't rebase for you.",
             &tip[..8]
         )

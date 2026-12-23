@@ -479,7 +479,7 @@ impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotFound(id) => write!(f, "There's no task {id}"),
-            Self::NoReview(id) => write!(f, "There's no review {id}"),
+            Self::NoReview(id) => write!(f, "There's no pull request {id}"),
             Self::NotAllowed(why) | Self::Invalid(why) => f.write_str(why),
         }
     }
@@ -862,7 +862,7 @@ impl Tasks {
         }
         (task.status == Status::Cancelled || review.is_some()).then(|| {
             format!(
-                "{id} can't be recorded as merged by commit: report a review's merge with review_answer, or \
+                "{id} can't be recorded as merged by commit: report a pull request's merge with pull_request_review, or \
                  complete {id} with an outcome saying where the work landed"
             )
         })
@@ -1030,7 +1030,7 @@ impl Run<'_> {
                 | Op::EditReview { .. }
                 | Op::EditReviewComment { .. }) => self.op(inner, default_agent, thread_meta),
                 _ => Err(Refused::Invalid(
-                    "Only review comments, edits and answers can be posted for the operator".into(),
+                    "Only a pull request's comments, edits and reviews can be posted for the operator".into(),
                 )),
             },
             Op::Create(new) => self.create(new),
@@ -1513,12 +1513,12 @@ impl Run<'_> {
         texts: &Texts,
         thread_meta: &impl Fn(&ThreadRef) -> Result<Option<ThreadMeta>, Refused>,
     ) -> Result<(), Refused> {
-        let title = non_empty(&new.title, "A review needs a title")?;
+        let title = non_empty(&new.title, "A pull request needs a title")?;
         if let Actor::Agent { thread } = &self.actor
             && let Some(bot) = self.tasks.works_for_bot(thread)
         {
             return Err(Refused::NotAllowed(format!(
-                "You work for {bot}: finish with task_complete; {bot} opens the review."
+                "You work for {bot}: finish with task_complete; {bot} opens the pull request."
             )));
         }
         let thread = new.thread.clone().or_else(|| match &self.actor {
@@ -1540,7 +1540,7 @@ impl Run<'_> {
         let pin = new.pin.take();
         if let Some(current) = self.tasks.review_for_request(&on) {
             if current.remote.is_some() {
-                return Err(Refused::NotAllowed(format!("{} is a read-only hosted review", current.key())));
+                return Err(Refused::NotAllowed(format!("{} is a read-only hosted pull request", current.key())));
             }
             let id = current.id;
             let request = std::mem::take(&mut new.request);
@@ -1548,7 +1548,7 @@ impl Run<'_> {
             if pin.as_ref().is_some_and(|pin| pin.branch.is_some())
                 && let Some(repo) = new.repo.take()
             {
-                self.tasks.reviews.get_mut(&id).expect("the review was found").repo = Some(repo);
+                self.tasks.reviews.get_mut(&id).expect("the pull request was found").repo = Some(repo);
             }
             if new.rebase_only {
                 self.rebase_review(id, request, pin.as_ref(), texts);
@@ -1627,14 +1627,14 @@ impl Run<'_> {
         let working = review.ticket().and_then(|ticket| self.tasks.get(ticket)?.threads.executing.as_ref());
         if !matches!(self.actor, Actor::Operator | Actor::App) && review.is_author(&self.actor, working) {
             return Err(Refused::NotAllowed(format!(
-                "Review {id} is yours: it waits on whom your work is for, and they add reviewers"
+                "Pull request {id} is yours: it waits on whom your work is for, and they add reviewers"
             )));
         }
         if !review.is_open() {
-            return Err(Refused::Invalid(format!("Review {id} is {}", review.state().label().to_lowercase())));
+            return Err(Refused::Invalid(format!("Pull request {id} is {}", review.state().label().to_lowercase())));
         }
         if review.has_reviewer(&party) {
-            return Err(Refused::Invalid(format!("They already review {id}")));
+            return Err(Refused::Invalid(format!("They already pull request {id}")));
         }
         let note = note.map(|note| note.trim().to_owned()).filter(|note| !note.is_empty());
         let (at, by) = (self.now, self.actor.clone());
@@ -1661,7 +1661,7 @@ impl Run<'_> {
         texts: &Texts,
     ) {
         let (at, by) = (self.now, self.actor.clone());
-        let review = self.tasks.reviews.get_mut(&id).expect("the review was found");
+        let review = self.tasks.reviews.get_mut(&id).expect("the pull request was found");
         review.status = ReviewStatus::Open;
         // Whoever asks again hears the answers from now on.
         if asker.is_some() {
@@ -1716,7 +1716,7 @@ impl Run<'_> {
         texts: &Texts,
     ) {
         let (at, by) = (self.now, self.actor.clone());
-        let review = self.tasks.reviews.get_mut(&id).expect("the review was found");
+        let review = self.tasks.reviews.get_mut(&id).expect("the pull request was found");
         review.updated = at;
         let request = &mut review.request;
         if let Some(pin) = pin {
@@ -1802,10 +1802,10 @@ impl Run<'_> {
         let (at, by) = (self.now, self.actor.clone());
         let review = self.review_ref(id)?;
         if let Some(merged) = &review.request.merged {
-            return Err(Refused::Invalid(format!("Review {id} is already merged as {}", merged.short_id())));
+            return Err(Refused::Invalid(format!("Pull request {id} is already merged as {}", merged.short_id())));
         }
         if !review.is_open() && !review.request.answer.as_ref().is_some_and(|answer| answer.verdict.merges()) {
-            return Err(Refused::Invalid(format!("Review {id} is {}", review.state().label().to_lowercase())));
+            return Err(Refused::Invalid(format!("Pull request {id} is {}", review.state().label().to_lowercase())));
         }
         if let Some(reason) = review.request.unpinned_reason(id) {
             return Err(Refused::Invalid(reason));
@@ -1850,10 +1850,10 @@ impl Run<'_> {
         let (at, by) = (self.now, self.actor.clone());
         let review = self.open_review(id)?;
         if head.is_empty() || review.snapshot.as_ref().is_none_or(|snapshot| snapshot.head != head) {
-            return Err(Refused::Invalid(format!("Review {id} has a newer head: look at its checks again")));
+            return Err(Refused::Invalid(format!("Pull request {id} has a newer head: look at its checks again")));
         }
         if reasons.is_empty() {
-            return Err(Refused::Invalid(format!("Nothing stops review {id} at the merge gate")));
+            return Err(Refused::Invalid(format!("Nothing stops pull request {id} at the merge gate")));
         }
         review.gate_override = Some(head);
         let what = ReviewChange::GateOverridden { reasons, note: note.trim().to_owned() };
@@ -1889,14 +1889,14 @@ impl Run<'_> {
     /// Review `id`, to change.
     fn review_mut(&mut self, id: ReviewId) -> Result<&mut CodeReview, Refused> {
         self.review_ref(id)?;
-        Ok(self.tasks.reviews.get_mut(&id).expect("the review was found"))
+        Ok(self.tasks.reviews.get_mut(&id).expect("the pull request was found"))
     }
 
     /// The open review `id`, to change.
     fn open_review(&mut self, id: ReviewId) -> Result<&mut ReviewRequest, Refused> {
         let state = self.review_ref(id)?.state();
         if !state.is_open() {
-            return Err(Refused::Invalid(format!("Review {id} is {}", state.label().to_lowercase())));
+            return Err(Refused::Invalid(format!("Pull request {id} is {}", state.label().to_lowercase())));
         }
         Ok(&mut self.review_mut(id)?.request)
     }
@@ -1936,7 +1936,9 @@ impl Run<'_> {
             return Err(Refused::Invalid("Say something in the thread, or resolve it".into()));
         }
         let Some(thread) = request.threads.iter_mut().find(|thread| thread.id == number) else {
-            return Err(Refused::Invalid(format!("Review {id} has no thread {number}: review_get lists its threads")));
+            return Err(Refused::Invalid(format!(
+                "Pull request {id} has no thread {number}: pull_request_get lists its threads"
+            )));
         };
         let replied = text.is_some();
         let resolved = thread.reply(text.map(|text| ThreadComment::new(by.clone(), at, text)), resolve);
@@ -1955,14 +1957,14 @@ impl Run<'_> {
     /// Rewrites review `id`'s title and summary.
     fn edit_review(&mut self, id: ReviewId, title: Option<String>, summary: Option<String>) -> Result<(), Refused> {
         let (at, by) = (self.now, self.actor.clone());
-        let title = title.map(|title| non_empty(&title, "A review needs a title")).transpose()?;
+        let title = title.map(|title| non_empty(&title, "A pull request needs a title")).transpose()?;
         let summary = summary.map(|summary| summary.trim().to_owned());
         if title.is_none() && summary.is_none() {
             return Err(Refused::Invalid("Say the new title or summary".into()));
         }
         let review = self.review_mut(id)?;
         if review.status == ReviewStatus::Cancelled {
-            return Err(Refused::Invalid(format!("Review {id} is cancelled")));
+            return Err(Refused::Invalid(format!("Pull request {id} is cancelled")));
         }
         let new_title = title.filter(|title| *title != review.title);
         let new_summary = summary.filter(|summary| *summary != review.request.summary);
@@ -2007,7 +2009,7 @@ impl Run<'_> {
         let text = text.ok_or_else(|| Refused::Invalid("Say what to comment, or which thread to reply in".into()))?;
         let review = self.review_mut(id)?;
         if review.status == ReviewStatus::Cancelled {
-            return Err(Refused::Invalid(format!("Review {id} is cancelled")));
+            return Err(Refused::Invalid(format!("Pull request {id} is cancelled")));
         }
         review.request.timeline.push(ReviewEvent {
             at,
@@ -2447,11 +2449,11 @@ impl Run<'_> {
             return Err(Refused::Invalid(reason));
         }
         if verdict == Verdict::Merge && request.merges().is_none() {
-            return Err(Refused::Invalid(format!("Review {id} has no branch of its own to merge")));
+            return Err(Refused::Invalid(format!("Pull request {id} has no branch of its own to merge")));
         }
         for reply in &replies {
             if request.thread(reply.thread).is_none() {
-                return Err(Refused::Invalid(format!("Review {id} has no thread {}", reply.thread)));
+                return Err(Refused::Invalid(format!("Pull request {id} has no thread {}", reply.thread)));
             }
         }
         if line_comments.iter().any(|comment| comment.text.trim().is_empty())

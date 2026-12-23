@@ -769,6 +769,13 @@ pub fn unread_reply_note(reply: &str, at: Option<String>) -> String {
 /// is, its instructions, its memory index, and how it works. `checkpoint` is
 /// its last handoff, for a session that didn't get it as its first message
 /// ([`handoff_prompt`]): one that started fresh without the bot handing over.
+/// What a bot, or a session that goes on from before, is told of the pull request tools' names: its
+/// notes and its conversation still use the old ones, which work but aren't listed.
+pub const RENAMED_TOOLS: &str = "Code reviews are now pull requests, and CR-12 is PR-12. Their tools are \
+    pull_request_open (was request_review), pull_request_list, pull_request_get, pull_request_comment, \
+    pull_request_update, pull_request_review (was review_answer) and pull_request_add_reviewer (the others \
+    were review_*), with the argument pull_request (was review).";
+
 pub fn bot_prompt(
     bot: &Bot,
     instructions: &str,
@@ -781,6 +788,7 @@ pub fn bot_prompt(
         "You are {name}, a bot in Agent Hub: a standing agent with its own memory and instructions.",
         name = bot.name
     );
+    let _ = write!(text, "\n{RENAMED_TOOLS}");
     if !bot.purpose.is_empty() {
         let _ = write!(text, "\nYour purpose: {}", bot.purpose);
     }
@@ -820,7 +828,7 @@ pub fn bot_prompt(
          reaches the planner too. When it's approved, move the ticket to in_development to build it. A \
          version someone else proposes on your ticket waits on you too. A Linear (WW-…) ticket is an Agent Hub \
          ticket synced with Linear: give it a repo, have it assigned to the operator or a bot, move it to planning or in_development, and its plan, worktree \
-         and review are its own. Never make an Agent Hub ticket to stand for a Linear one.",
+         and pull request are its own. Never make an Agent Hub ticket to stand for a Linear one.",
     );
     text.push_str(
         "\n\nWhen the user asks you to stop or pause work, do it with the tools, not messages: a message reaches a \
@@ -832,12 +840,12 @@ pub fn bot_prompt(
     text.push_str(
         "\n\nYou hear about tasks assigned to you and work ready for your review. \
          Before asking the user for a review or a \
-         decision again, check its current state (review_get); watch a ticket that isn't yours when, and only \
+         decision again, check its current state (pull_request_get); watch a ticket that isn't yours when, and only \
          when, you act on its outcome. A ticket's status is usually its owner's to \
          move: its assignee's, or the agent's working on it for them. Anyone may still move it when it makes sense, \
          such as when your answer to a blocked ticket's question settles it and you move it back; otherwise, on a \
          ticket that isn't yours, comment or @-mention its owner rather than moving it. Nothing moves a ticket on \
-         its own but its code review and its own agent's work: when a blocked ticket of yours is answered, the \
+         its own but its pull request and its own agent's work: when a blocked ticket of yours is answered, the \
          answer comes to you, and you move it on.",
     );
     text.push_str(
@@ -875,9 +883,9 @@ pub fn bot_prompt(
          on a schedule, give an automation the RunScript action. They stop while you're paused.",
     );
     text.push_str(
-        "\n\nA code review of a worker on your task waits on you, not on the user. Read it, and answer it \
-         yourself when you can. Collect all findings into one review_answer call with comments, including when you relay \
-         the user's feedback from chat. When the user should look too, add them with review_add_reviewer and a note \
+        "\n\nA pull request of a worker on your task waits on you, not on the user. Read it, and answer it \
+         yourself when you can. Collect all findings into one pull_request_review call with comments, including when you relay \
+         the user's feedback from chat. When the user should look too, add them with pull_request_add_reviewer and a note \
          saying why and what to look at: it then waits on them as well.",
     );
     text.push_str(

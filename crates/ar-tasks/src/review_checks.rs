@@ -360,7 +360,7 @@ pub fn evaluate<R: std::borrow::Borrow<CheckRun>>(
     if to == Gate::Merge && file.gate.require_rebased && checks.behind > 0 {
         let commits = if checks.behind == 1 { "1 commit" } else { &format!("{} commits", checks.behind) };
         reasons.push(format!(
-            "the branch is behind {} by {commits}: rebase it, then ask for the review again",
+            "the branch is behind {} by {commits}: rebase it, then ask for its review again",
             checks.base
         ));
     }
@@ -379,7 +379,7 @@ pub fn evaluate<R: std::borrow::Borrow<CheckRun>>(
     reasons
 }
 
-/// What `review_get` says of a review's checks: each run of its current head, and what the merge
+/// What `pull_request_get` says of a review's checks: each run of its current head, and what the merge
 /// gate stops it on; none when the repo's checks file asks nothing of it and GitHub has none read.
 pub fn describe(review: &CodeReview, book: &Book, now: i64) -> Option<String> {
     let head = &review.request.snapshot.as_ref()?.head;
@@ -418,13 +418,16 @@ pub fn describe(review: &CodeReview, book: &Book, now: i64) -> Option<String> {
 
 /// The refusal of a merge on GitHub for `reasons` (never empty).
 pub fn hosted_refusal(id: ReviewId, reasons: &[String]) -> String {
-    format!("GitHub's required checks stop merging review {id}: {}. Ask again once they pass.", reasons.join("; "))
+    format!(
+        "GitHub's required checks stop merging pull request {id}: {}. Ask again once they pass.",
+        reasons.join("; ")
+    )
 }
 
 /// The refusal for `reasons` (never empty), for an agent or a tooltip.
 pub fn refusal(id: ReviewId, reasons: &[String]) -> String {
     format!(
-        "The merge gate refuses review {id}: {}. Fix that and ask again; only the operator can merge anyway.",
+        "The merge gate refuses pull request {id}: {}. Fix that and ask again; only the operator can merge anyway.",
         reasons.join("; ")
     )
 }

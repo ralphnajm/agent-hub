@@ -214,7 +214,7 @@ impl Reviews {
                 store.discard(&name)
             };
             if let Err(err) = dropped {
-                tracing::warn!("Couldn't drop the files of the draft of review {id}: {err}");
+                tracing::warn!("Couldn't drop the files of the draft of pull request {id}: {err}");
             }
             if commented && !draft.overall.is_empty() {
                 let overall = std::mem::take(&mut draft.overall);
@@ -382,7 +382,7 @@ impl Reviews {
         let draft = self.drafts.get(&id).filter(|draft| **draft != Draft::default());
         let draft = draft.and_then(|draft| serde_json::to_value(draft).ok());
         if let Err(err) = data::hub(cx).apply(&Actor::Operator, &ReviewAction::Draft { review: id, draft }) {
-            tracing::error!("Couldn't save the draft of review {id}: {err}");
+            tracing::error!("Couldn't save the draft of pull request {id}: {err}");
         }
     }
 

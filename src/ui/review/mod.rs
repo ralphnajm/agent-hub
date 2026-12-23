@@ -1,4 +1,4 @@
-//! Review requests at work: an agent's `request_review` call opens the
+//! Review requests at work: an agent's `pull_request_open` call opens the
 //! review of the ticket its thread works on (or of the thread's own work,
 //! when it works on none), or updates the one already open and records the
 //! branch comparison at that point.
@@ -33,13 +33,13 @@ use ar_tasks::review_git::{self, ClaimOutcome, Claimed, MergeClaim, PinAsk, Revi
 use ar_tasks::review_threads::Texts;
 use ar_tasks::{Actor, CodeReview, NewReview, Op, Party, ReviewId, ReviewOn, ReviewRef, Role, TaskId, ThreadRef};
 
-/// What `request_review` answers a new review that names no target, with
+/// What `pull_request_open` answers a new review that names no target, with
 /// the repository's local `branches` (its default first) to choose from.
 fn missing_review_target(branches: &[String]) -> String {
     let example = serde_json::json!({"target": branches.first().map_or("main", String::as_str)});
     let choices =
         if branches.is_empty() { String::new() } else { format!(" Local branches: {}.", branches.join(", ")) };
-    format!("request_review requires target for a new review.{choices} Include {example} in the call.")
+    format!("pull_request_open requires target for a new pull request.{choices} Include {example} in the call.")
 }
 
 /// The branch a request for review `current` (none for a new one) pins its
@@ -89,7 +89,7 @@ fn resolve_head(
     };
     let repo = repo.or(stored.map(|(repo, _)| repo)).or(ticket_repo).unwrap_or(own);
     if let Some((was, _)) = stored.filter(|(was, _)| *was != repo) {
-        return Err(format!("This review is of {}: ask for a new one to review {}", was.display(), repo.display()));
+        return Err(format!("This pull request is of {}: open a new one to review {}", was.display(), repo.display()));
     }
     if !known.iter().any(|known| known == repo) {
         let list = if known.is_empty() {
@@ -299,8 +299,8 @@ impl WorkspaceView {
                 return Err(err.to_string());
             }
         };
-        let id = applied.review.ok_or("The review wasn't made")?;
-        let review = self.tasks.tasks().review(id).ok_or("The review wasn't made")?;
+        let id = applied.review.ok_or("The pull request wasn't made")?;
+        let review = self.tasks.tasks().review(id).ok_or("The pull request wasn't made")?;
         let home = store.review_home(review);
         for upload in &uploads {
             if let Err(err) = upload.keep_in(&store, &home) {
@@ -316,13 +316,13 @@ impl WorkspaceView {
         );
         if quiet && !applied.review_opened {
             return Ok(format!(
-                "Review {id}{on} moved to the rebased head silently: the changes are the same, so nobody is asked again \
+                "Pull request {id}{on} moved to the rebased head silently: the changes are the same, so nobody is asked again \
                  and its answers stay. {pinning} If it was approved, merge it once it's pinned; otherwise {}",
                 "End your turn: the answer comes as your next message."
             ));
         }
         if !applied.review_opened {
-            return Ok(format!("Review {id}{on} is updated and waits for its reviewer again. {wait} {pinning}"));
+            return Ok(format!("Pull request {id}{on} is updated and waits for its reviewer again. {wait} {pinning}"));
         }
         let reviewers: Vec<String> = review
             .reviewers
@@ -333,7 +333,7 @@ impl WorkspaceView {
                 Party::Person { .. } => "the operator".to_owned(),
             })
             .collect();
-        Ok(format!("Review {id} is open for {}{on}. {wait} {pinning}", reviewers.join(" and ")))
+        Ok(format!("Pull request {id} is open for {}{on}. {wait} {pinning}", reviewers.join(" and ")))
     }
 
     /// The agent of `caller` says the work of `review` is on its base branch
@@ -351,7 +351,7 @@ impl WorkspaceView {
     ) -> Result<String, String> {
         let review = ar_tools::tasks::review_named(self.tasks.tasks(), review)?;
         if review.remote.is_some() {
-            return Err(format!("{} is a read-only hosted review", review.key()));
+            return Err(format!("{} is a read-only hosted pull request", review.key()));
         }
         let (id, request) = (review.id, &review.request);
         if let Some(merged) = &request.merged {
@@ -360,10 +360,10 @@ impl WorkspaceView {
             // checked, as any claim is, and hears it went through.
             let claimed = commit.trim();
             if claimed.len() < 7 || !merged.commit.starts_with(claimed) {
-                return Err(format!("Review {id} is already merged as {}", merged.short_id()));
+                return Err(format!("Pull request {id} is already merged as {}", merged.short_id()));
             }
         } else if !review.is_open() && !request.awaits_merge() {
-            return Err(format!("Review {id} is {}", review.state().label().to_lowercase()));
+            return Err(format!("Pull request {id} is {}", review.state().label().to_lowercase()));
         } else if let Some(reason) = request.unpinned_merge_reason(id) {
             // Nothing to check the merge against until it's pinned: said now, not after a check that can't come.
             return Err(reason);
@@ -376,7 +376,7 @@ impl WorkspaceView {
         let of = Claimed::Review { review: id };
         self.claim_merge(role, caller, of, commit, cx)?;
         Ok(format!(
-            "Agent Hub is checking that {commit} squash-merges{into}: review {id} closes as merged once it does, \
+            "Agent Hub is checking that {commit} squash-merges{into}: pull request {id} closes as merged once it does, \
              and you'll hear in a message if it doesn't."
         ))
     }
@@ -460,7 +460,7 @@ impl WorkspaceView {
             let answered = match (settled.result, claim.outcome.clone(), &claim.of) {
                 (Err(message), ..) => Err(message),
                 (Ok(_), Some(ClaimOutcome::Verified { commit, short, subject, .. }), Claimed::Review { review }) => {
-                    tracing::info!("The merge of review {review} as {commit} is verified");
+                    tracing::info!("The merge of pull request {review} as {commit} is verified");
                     Ok(merged_answer(*review, &short, &subject, ticket))
                 }
                 (Ok(_), Some(ClaimOutcome::Verified { short, base, .. }), Claimed::Work { .. }) => {
@@ -479,7 +479,7 @@ impl WorkspaceView {
                 // The call answered before the check: its agent hears in a message.
                 (Err(message), None) => match &claim.of {
                     Claimed::Review { review } => {
-                        let text = format!("Agent Hub couldn't verify the merge of review {review}: {message}");
+                        let text = format!("Agent Hub couldn't verify the merge of pull request {review}: {message}");
                         self.deliver_review(&claim.thread, *review, text, cx);
                     }
                     Claimed::Work { task } => {
@@ -490,10 +490,10 @@ impl WorkspaceView {
             }
         }
         for (id, landed) in review_git::found_merges(self.tasks.tasks(), book) {
-            tracing::info!("The work of review {id} is on its base branch as {}", landed.commit);
+            tracing::info!("The work of pull request {id} is on its base branch as {}", landed.commit);
             let merged = Op::ReviewMerged { id, commit: landed.commit, subject: landed.subject };
             if let Err(err) = self.apply_task(&Role::App, merged, cx) {
-                tracing::warn!("Couldn't close the merged review {id}: {err}");
+                tracing::warn!("Couldn't close the merged pull request {id}: {err}");
             }
         }
     }
@@ -616,7 +616,7 @@ impl WorkspaceView {
             ReviewEvent::AddReviewer { id, party } => {
                 let add = Op::AddReviewer { id: *id, party: party.clone(), note: None };
                 if let Err(err) = self.apply_task(&Role::Operator, add, cx) {
-                    tracing::error!("Couldn't add a reviewer to review {id}: {err}");
+                    tracing::error!("Couldn't add a reviewer to pull request {id}: {err}");
                 }
             }
         }
@@ -810,7 +810,7 @@ impl WorkspaceView {
             summary: String::new(),
             status: ToolStatus::Done,
             output: Some(output.to_owned()),
-            label: "request_review".to_owned(),
+            label: "pull_request_open".to_owned(),
             server: Some(ar_tools::mcp::SERVER_NAME.to_owned()),
             input: "{}".to_owned(),
             subagent: None,
@@ -904,7 +904,7 @@ pub(crate) fn facts(review: &CodeReview, now: i64) -> String {
 /// What an agent hears once its merge of `review` is in.
 fn merged_answer(review: ReviewId, short: &str, subject: &str, ticket: Option<TaskId>) -> String {
     let done = ticket.map_or_default(|ticket| format!(" {ticket} is done."));
-    format!("Review {review} is merged as {short}: {subject}.{done}")
+    format!("Pull request {review} is merged as {short}: {subject}.{done}")
 }
 
 /// `path` relative to `folder`, as agents may give it absolute or with `./`.
@@ -946,7 +946,9 @@ mod tests {
         assert!(err(head(None, Some("polish"), None, None)).contains("doesn't know the repo /home/genie"));
         assert!(err(head(Some(&wg), None, None, None)).contains("Name the branch to review in /work/wg"));
         let other = PathBuf::from("/work/other");
-        assert!(err(head(Some(&other), None, Some((&wg, "polish")), None)).contains("This review is of /work/wg"));
+        assert!(
+            err(head(Some(&other), None, Some((&wg, "polish")), None)).contains("This pull request is of /work/wg")
+        );
     }
 
     #[test]

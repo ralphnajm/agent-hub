@@ -24,7 +24,7 @@ pub fn get(folder: &Path) -> Result<String, String> {
         "file": file,
         "problems": problems,
         "schema": checks::schema(),
-        "note": "A review runs the file as it is on its base branch's tip, so a change takes effect once the branch that changes it has merged.",
+        "note": "A pull request runs the file as it is on its base branch's tip, so a change takes effect once the branch that changes it has merged.",
     });
     serde_json::to_string_pretty(&answer).map_err(|err| err.to_string())
 }
@@ -47,7 +47,7 @@ pub fn set(folder: &Path, arguments: &Value) -> Result<String, String> {
         .map_err(|problems| format!("The checks file is invalid, nothing was written:\n- {}", problems.join("\n- ")))?;
     checks::write(&repo.root, &file).map_err(|err| format!("Couldn't write the checks file: {err:#}"))?;
     Ok(format!(
-        "Wrote {} ({} checks). It's in your checkout: commit it with your work. Reviews run the file as it is on \
+        "Wrote {} ({} checks). It's in your checkout: commit it with your work. Pull requests run the file as it is on \
          their base branch, so it takes effect once the branch that has it has merged.",
         repo.root.join(checks::FILE).display(),
         file.checks.len()
@@ -55,16 +55,16 @@ pub fn set(folder: &Path, arguments: &Value) -> Result<String, String> {
 }
 
 const FORMAT: &str = r#"The checks file is JSON: {"version": 1, "gate": {"fetch_base": true, "require_rebased": true}, "checks": [ ... ]}.
-`gate` (both default true): a merge waits for the base branch to have been fetched just now (fetch_base) and for the branch to have all the base's newest commits (require_rebased). Each check has `name` (unique, at most 60 characters), `command` (run by the shell in a plain copy of the review's head, without .git; it passes when it exits 0), and optionally `paths` (globs ** * ? of changed files; a leading ! excludes; with none the check always runs, otherwise it's skipped when the review changes no file one matches, as a workflow's path filters do), `dir` (relative to the repository's top, no ..), `env` (strings; the file is committed, so no secrets), `timeout_minutes` (1 to 240, default 15) and `required` (default true: a merge waits for it to pass). Checks run one at a time per repository, when a review is requested and again for each new head, an approval is refused until every required check passed on the review's current head, and a merge (the Merge button, an agent's merge) also until the base was fetched and the branch is rebased on it; the operator can merge anyway, which the review records.
+`gate` (both default true): a merge waits for the base branch to have been fetched just now (fetch_base) and for the branch to have all the base's newest commits (require_rebased). Each check has `name` (unique, at most 60 characters), `command` (run by the shell in a plain copy of the pull request's head, without .git; it passes when it exits 0), and optionally `paths` (globs ** * ? of changed files; a leading ! excludes; with none the check always runs, otherwise it's skipped when the pull request changes no file one matches, as a workflow's path filters do), `dir` (relative to the repository's top, no ..), `env` (strings; the file is committed, so no secrets), `timeout_minutes` (1 to 240, default 15) and `required` (default true: a merge waits for it to pass). Checks run one at a time per repository, when a pull request is opened and again for each new head, an approval is refused until every required check passed on the pull request's current head, and a merge (the Merge button, an agent's merge) also until the base was fetched and the branch is rebased on it; the operator can merge anyway, which the pull request records.
 Example: {"version": 1, "checks": [{"name": "rust tests", "command": "cargo test --workspace", "paths": ["crates/**", "src/**", "Cargo.*"], "timeout_minutes": 30}, {"name": "docs", "command": "make docs-check", "paths": ["docs/**"], "required": false}]}"#;
 
 /// The tools' definitions, as the tool server lists them.
 pub fn definitions() -> Vec<Value> {
     let get_description = format!(
-        "Reads the repository's checks file (.agent-hub/checks.json in the checkout you work in): the checks a review's work must pass before it merges. Answers its path, whether it exists, the parsed file, any problems with it, and its JSON schema.\n{FORMAT}"
+        "Reads the repository's checks file (.agent-hub/checks.json in the checkout you work in): the checks a pull request's work must pass before it merges. Answers its path, whether it exists, the parsed file, any problems with it, and its JSON schema.\n{FORMAT}"
     );
     let set_description = format!(
-        "Writes the repository's checks file in the checkout you work in, validated against its schema (every problem is reported with where, and nothing is written when there are any). Give the whole `checks` list (and `gate` if you change it): it replaces the file's. Commit the file with your work; reviews read it from the base branch, so it takes effect once the branch that has it has merged. To set a repo up from its GitHub workflows: read .github/workflows/*.yml, make one check per job (or per `run:` step worth its own result) with `command` set to its commands joined by && (steps that only set up the toolchain or cache are left out), map `on.pull_request.paths` (and paths-ignore as !globs) to `paths`, `env:` to `env`, `timeout-minutes` to `timeout_minutes`, and read the repo's rules (CONTRIBUTING, branch protection) for what's required; .github is never edited.\n{FORMAT}"
+        "Writes the repository's checks file in the checkout you work in, validated against its schema (every problem is reported with where, and nothing is written when there are any). Give the whole `checks` list (and `gate` if you change it): it replaces the file's. Commit the file with your work; pull requests read it from the base branch, so it takes effect once the branch that has it has merged. To set a repo up from its GitHub workflows: read .github/workflows/*.yml, make one check per job (or per `run:` step worth its own result) with `command` set to its commands joined by && (steps that only set up the toolchain or cache are left out), map `on.pull_request.paths` (and paths-ignore as !globs) to `paths`, `env:` to `env`, `timeout-minutes` to `timeout_minutes`, and read the repo's rules (CONTRIBUTING, branch protection) for what's required; .github is never edited.\n{FORMAT}"
     );
     vec![
         json!({

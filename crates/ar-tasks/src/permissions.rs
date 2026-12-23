@@ -87,7 +87,7 @@ fn admit_for(tasks: &Tasks, role: &Role, op: Op, for_operator: bool) -> Result<O
                 Op::ReviewComment { .. } | Op::Answer { .. } | Op::EditReview { .. } | Op::EditReviewComment { .. }
             );
         if review.remote.is_some() && !answered_here {
-            return Err(Refused::NotAllowed(format!("{} is a read-only hosted review", review.key())));
+            return Err(Refused::NotAllowed(format!("{} is a read-only hosted pull request", review.key())));
         }
         admit_review_edit(review, role, &op, for_operator)?;
     }
@@ -101,7 +101,7 @@ fn admit_for(tasks: &Tasks, role: &Role, op: Op, for_operator: bool) -> Result<O
         return Err(Refused::NotAllowed("Only Agent Hub starts a ticket's planner".into()));
     }
     if matches!(op, Op::OverrideGate { .. }) && *role != Role::Operator {
-        return Err(Refused::NotAllowed("Only the operator lets a review through the merge gate anyway".into()));
+        return Err(Refused::NotAllowed("Only the operator lets a pull request through the merge gate anyway".into()));
     }
     match role {
         Role::Operator | Role::App => Ok(op),
@@ -211,7 +211,7 @@ fn referenced(op: &Op) -> Vec<TaskId> {
 }
 
 fn only_the_app() -> Refused {
-    Refused::NotAllowed("Only Agent Hub pins what a review shows".into())
+    Refused::NotAllowed("Only Agent Hub pins what a pull request shows".into())
 }
 
 /// Fill in the repo and parent an agent left out.
@@ -263,13 +263,13 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
         Op::Answer { ref answer, .. } => {
             if matches!(answer.verdict, Verdict::Merge | Verdict::Commented) {
                 return Err(Refused::NotAllowed(
-                    "Agents record an approval, a request for changes or a closing; comments go in review_comment"
+                    "Agents record an approval, a request for changes or a closing; comments go in pull_request_comment"
                         .into(),
                 ));
             }
             if answer.comment.as_deref().is_none_or(|note| note.trim().is_empty()) {
                 return Err(Refused::NotAllowed(
-                    "Agents don't answer reviews: record the user's answer only when they gave it in this \
+                    "Agents don't review pull requests: record the user's review only when they gave it in this \
                      conversation, with their words in the note"
                         .into(),
                 ));

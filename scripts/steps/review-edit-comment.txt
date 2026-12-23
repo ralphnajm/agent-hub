@@ -8,7 +8,7 @@ key Return
 item OK: review the demo
 sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"An old design"}' "Review PR-1 is open for the operator on AH-1"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"target":"main","title":"Check the demo","summary":"An old design"}' "Pull request PR-1 is open for the operator on AH-1"
 click Tickets
 text Search tickets
 click Display options
@@ -39,7 +39,7 @@ notext Looks good now.
 sql SELECT count(*) FROM entities, json_each(body, '$.request.timeline') WHERE entities.kind = 'review' AND entities.id = 'r1' AND json_extract(value, '$.event') = 'comment' AND json_extract(value, '$.deleted') = 1 => 1
 # The agent starts a thread; the operator replies, edits the reply and deletes it: it shows as
 # deleted in place, and the thread stays.
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Why this line?","path":"README.md","line":1}' "Said in thread 1 of review PR-1"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_comment '{"pull_request":"r1","text":"Why this line?","path":"README.md","line":1}' "Said in thread 1 of pull request PR-1"
 click Thread on README.md:1: Why this line?
 click Reply
 type Because it is the demo.
@@ -56,10 +56,10 @@ notext You: Because it is the whole demo.
 text You: deleted
 shot reply-deleted
 sql SELECT json_array_length(json_extract(body, '$.request.threads[0].comments')) FROM entities WHERE kind = 'review' AND id = 'r1' => 2
-# The agent edits its own comment by the id review_get lists, and deleting a thread's only
+# The agent edits its own comment by the id pull_request_get lists, and deleting a thread's only
 # comment removes the thread.
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"A lone note","path":"README.md","line":2}' "Said in thread 2 of review PR-1"
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","comment":"t2.0","text":"A lone note, rewritten"}' "Edited comment t2.0 of review PR-1"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_comment '{"pull_request":"r1","text":"A lone note","path":"README.md","line":2}' "Said in thread 2 of pull request PR-1"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_comment '{"pull_request":"r1","comment":"t2.0","text":"A lone note, rewritten"}' "Edited comment t2.0 of pull request PR-1"
 sql SELECT json_extract(body, '$.request.threads[1].comments[0].text') FROM entities WHERE kind = 'review' AND id = 'r1' => A lone note, rewritten
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","comment":"t2.0","delete":true}' "Deleted comment t2.0 of review PR-1"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_comment '{"pull_request":"r1","comment":"t2.0","delete":true}' "Deleted comment t2.0 of pull request PR-1"
 sql SELECT json_array_length(json_extract(body, '$.request.threads')) FROM entities WHERE kind = 'review' AND id = 'r1' => 1

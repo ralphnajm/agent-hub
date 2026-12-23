@@ -74,6 +74,14 @@ function credits(has: unknown, unlimited: unknown, balance: unknown): Limits["cr
 
 const present = <T>(values: (T | undefined)[]) => values.filter((value): value is T => value !== undefined);
 
+/** A report with a window used up says that the plan's limit is: past it the account may spend credits by itself. */
+function full(limits: Limits): Limits {
+  const used = limits.windows.filter((window) => window.usedPercent >= 100);
+  if (used.length === 0) return limits;
+  const until = Math.max(0, ...used.map((window) => window.resetsAt ?? 0));
+  return { ...limits, limited: true, ...(until ? { until } : {}) };
+}
+
 /** The `x-codex-*` headers of a response. */
 export function fromHeaders(headers: Record<string, string>): Limits | undefined {
   const read = (slot: LimitWindow["id"]) => {
@@ -87,7 +95,7 @@ export function fromHeaders(headers: Record<string, string>): Limits | undefined
     headers["x-codex-credits-unlimited"],
     headers["x-codex-credits-balance"],
   );
-  return { windows, ...(paid ? { credits: paid } : {}) };
+  return full({ windows, ...(paid ? { credits: paid } : {}) });
 }
 
 /** When a refusal for the plan's limit says work goes on, in Unix seconds. */
@@ -134,11 +142,11 @@ export function fromEvent(data: unknown): Limits | undefined {
   const plan = text(event.plan_type);
   const paid = object(event.credits);
   const read_credits = paid && credits(paid.has_credits, paid.unlimited, paid.balance);
-  return {
+  return full({
     windows: present([read("primary"), read("secondary")]),
     ...(plan ? { plan } : {}),
     ...(read_credits ? { credits: read_credits } : {}),
-  };
+  });
 }
 
 /** The whole answer of `wham/usage`. */
@@ -154,26 +162,40 @@ export function fromUsage(body: unknown): Limits {
   const paid = object(answer?.credits);
   const read_credits = paid && credits(paid.has_credits, paid.unlimited, paid.balance);
   const allowed = flag(rate?.allowed);
-  // Credits let work go on past the plan's limits.
-  const limited =
-    allowed === undefined ? undefined : !allowed && !(read_credits?.unlimited || read_credits?.has);
-  const windows = present([read("primary"), read("secondary")]);
-  const until = limited
-    ? Math.max(0, ...windows.filter((window) => window.usedPercent >= 100).map((window) => window.resetsAt ?? 0))
-    : 0;
-  return {
-    windows,
+  // Credits don't lift it: Hub holds there rather than spend them.
+  return full({
+    windows: present([read("primary"), read("secondary")]),
     complete: true,
     ...(plan ? { plan } : {}),
     ...(read_credits ? { credits: read_credits } : {}),
-    ...(limited === undefined ? {} : { limited }),
-    ...(until ? { until } : {}),
+    ...(allowed === undefined ? {} : { limited: !allowed }),
+  });
+}
+
+/** Why nothing is sent to ChatGPT at a used-up limit. */
+export const HELD =
+  "The ChatGPT plan's usage limit is used up, so Hub sends it nothing until it resets: that could spend credits";
+
+/**
+ * The used-up limit that holds requests to ChatGPT, since the account may then
+ * spend credits by itself. `note` takes what the turn's requests say of the
+ * plan's limits; `known` is what the app last heard before the turn.
+ */
+export function guard(known?: Limits) {
+  let used = known;
+  return {
+    note(limits: Limits) {
+      if (limits.limited) used = limits;
+      // A report without windows says only that a request was refused.
+      else if (limits.windows.length > 0) used = undefined;
+    },
+    /** The report that holds requests now, until its reset. */
+    held: () => (used && !(used.until && used.until <= Date.now() / 1000) ? used : undefined),
   };
 }
 
 /** How long a search may take. */
 const SEARCH_MS = 30_000;
-const USED_UP = "The ChatGPT plan's limit is used up, so Hub doesn't search: a search now could spend credits";
 const CHANGED = "ChatGPT's search answered in a way Hub doesn't know: it may have changed";
 
 /** The answer of `codex/alpha/search`: its sources, and its text without the marks it cites them by. */
@@ -189,59 +211,52 @@ export function fromSearch(body: unknown): Found {
   return { sources, text: output.replace(/\uE200[^\uE201]*\uE201 ?/g, "") };
 }
 
-/**
- * The search of the ChatGPT plan, at the address the Codex CLI searches at.
- * `note` takes what the turn's requests say of the plan's limits: at a used-up
- * one nothing is searched, since the account may then spend credits by itself.
- */
-export function searcher(of: { model: string; sessionId: string; access: () => Promise<string | undefined> }) {
-  let usedUp = false;
-  return {
-    note({ windows, limited }: Limits) {
-      // A report without windows says only that a request was refused.
-      if (windows.length > 0) usedUp = limited === true || windows.some((window) => window.usedPercent >= 100);
-      else if (limited) usedUp = true;
-    },
-    search: (async (query, domains, signal) => {
-      if (usedUp) throw new Error(USED_UP);
-      const access = await of.access();
-      if (!access) throw new Error("Hub isn't signed in to ChatGPT");
-      const stop = AbortSignal.any([AbortSignal.timeout(SEARCH_MS), ...(signal ? [signal] : [])]);
-      let response: Response;
-      let body: unknown;
-      try {
-        response = await fetch(`${BACKEND}/codex/alpha/search`, {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${access}`,
-            "chatgpt-account-id": accountId(access) ?? "",
-            originator: "pi",
-            "content-type": "application/json",
-          },
-          // Never the conversation: the query is all a search is told.
-          body: JSON.stringify({
-            id: of.sessionId,
-            model: of.model,
-            commands: { search_query: [{ q: query, ...(domains ? { domains } : {}) }] },
-            settings: { external_web_access: true },
-            max_output_tokens: 4000,
-          }),
-          signal: stop,
-        });
-        body = response.ok ? await response.json().catch(() => undefined) : await response.body?.cancel();
-      } catch (error) {
-        if (signal?.aborted) throw new Error("Stopped");
-        if (stop.aborted) throw new Error(`The search took longer than ${SEARCH_MS / 1000} s`);
-        throw new Error(`The search didn't reach ChatGPT: ${error instanceof Error ? error.message : error}`);
-      }
-      if (response.status === 429) {
-        usedUp = true;
-        throw new Error("The ChatGPT plan's limit refused the search");
-      }
-      // The body of a failure isn't repeated: it may name the account.
-      if (!response.ok) throw new Error(`ChatGPT's search answered ${response.status}`);
-      return fromSearch(body);
-    }) satisfies Search,
+/** The search of the ChatGPT plan, at the address the Codex CLI searches at. */
+export function searcher(of: {
+  model: string;
+  sessionId: string;
+  access: () => Promise<string | undefined>;
+  plan: ReturnType<typeof guard>;
+}): Search {
+  return async (query, domains, signal) => {
+    if (of.plan.held()) throw new Error(HELD);
+    const access = await of.access();
+    if (!access) throw new Error("Hub isn't signed in to ChatGPT");
+    const stop = AbortSignal.any([AbortSignal.timeout(SEARCH_MS), ...(signal ? [signal] : [])]);
+    let response: Response;
+    let body: unknown;
+    try {
+      response = await fetch(`${BACKEND}/codex/alpha/search`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${access}`,
+          "chatgpt-account-id": accountId(access) ?? "",
+          originator: "pi",
+          "content-type": "application/json",
+        },
+        // Never the conversation: the query is all a search is told.
+        body: JSON.stringify({
+          id: of.sessionId,
+          model: of.model,
+          commands: { search_query: [{ q: query, ...(domains ? { domains } : {}) }] },
+          settings: { external_web_access: true },
+          max_output_tokens: 4000,
+        }),
+        signal: stop,
+      });
+      body = response.ok ? await response.json().catch(() => undefined) : await response.body?.cancel();
+    } catch (error) {
+      if (signal?.aborted) throw new Error("Stopped");
+      if (stop.aborted) throw new Error(`The search took longer than ${SEARCH_MS / 1000} s`);
+      throw new Error(`The search didn't reach ChatGPT: ${error instanceof Error ? error.message : error}`);
+    }
+    if (response.status === 429) {
+      if (!of.plan.held()) of.plan.note({ windows: [], limited: true });
+      throw new Error("The ChatGPT plan's limit refused the search");
+    }
+    // The body of a failure isn't repeated: it may name the account.
+    if (!response.ok) throw new Error(`ChatGPT's search answered ${response.status}`);
+    return fromSearch(body);
   };
 }
 

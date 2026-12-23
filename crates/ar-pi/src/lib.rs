@@ -490,6 +490,14 @@ impl Protocol for Pi {
             let discover = self.options.models.is_empty();
             open["claude"] = json!({"command": claude.display().to_string(), "models": kept, "discover": discover});
         }
+        if let Some(used) = &self.options.used_up {
+            let windows: Vec<Value> = used
+                .window
+                .iter()
+                .map(|(id, label)| json!({"id": id, "label": label, "usedPercent": 100, "resetsAt": used.until}))
+                .collect();
+            open["usedUp"] = json!({"windows": windows, "limited": true, "until": used.until});
+        }
         if let Some(token) = &self.token {
             open["token"] = token_json(token);
             self.secrets.push(token.access.clone());
@@ -715,6 +723,7 @@ fn tool_call(id: String, name: String, args: &Value) -> ToolCall {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ar_agents::usage::UsedUp;
     use ar_agents::{AppTool, Image};
 
     /// A sign-in that's there or not, for the adapter.
@@ -798,6 +807,18 @@ mod tests {
         let labels: Vec<&str> = update.windows.iter().map(|window| window.label.as_str()).collect();
         assert_eq!((update.plan.as_deref(), labels), (Some("plus"), vec!["5-hour", "Weekly"]));
         assert!(!update.credits.as_ref().unwrap().enabled);
+    }
+
+    #[test]
+    fn a_turn_opens_with_the_used_up_limit_that_holds_it() {
+        let used = UsedUp { window: Some(("primary".into(), "5-hour".into())), until: Some(4_102_444_800) };
+        let mut pi = Pi::new(StartOptions { used_up: Some(used), ..StartOptions::default() }, "/w".into());
+        let window = json!({"id": "primary", "label": "5-hour", "usedPercent": 100, "resetsAt": 4_102_444_800_i64});
+        assert_eq!(
+            sent(&pi.handshake())["usedUp"],
+            json!({"windows": [window], "limited": true, "until": 4_102_444_800_i64})
+        );
+        assert!(sent(&Pi::default().handshake()).get("usedUp").is_none());
     }
 
     #[test]

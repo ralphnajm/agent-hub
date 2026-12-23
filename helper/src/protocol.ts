@@ -101,6 +101,8 @@ export interface Open {
   tools: AppTool[];
   token?: Token;
   claude?: Claude;
+  /** ChatGPT's used-up limit as the app last heard of it: nothing is sent there until it resets. */
+  usedUp?: Limits;
   /** The conversation so far, as `entry` messages gave it. */
   entries: SessionEntry[];
 }

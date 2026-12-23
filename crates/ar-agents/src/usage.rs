@@ -164,6 +164,15 @@ pub struct ResetRequest {
     pub idempotency_key: String,
 }
 
+/// A used-up limit of a plan, as its last usage report shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsedUp {
+    /// The id and label of the full window that resets last, when one is full.
+    pub window: Option<(String, String)>,
+    /// When the plan takes work again, when it says.
+    pub until: Option<i64>,
+}
+
 /// An agent's usage, as the app keeps it: the signed-in account's.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageStatus {
@@ -245,6 +254,19 @@ impl UsageStatus {
     /// When the agent takes work again, if it's limited at `now` and says.
     pub fn limited_until(&self, now: i64) -> Option<i64> {
         self.limited.as_ref().filter(|_| self.is_limited(now)).and_then(|limited| limited.until)
+    }
+
+    /// The used-up limit that holds the agent at `now`, if one does.
+    pub fn used_up(&self, now: i64) -> Option<UsedUp> {
+        self.is_limited(now).then(|| {
+            let full = self.windows.iter().filter(|window| window.used_at(now) >= 100.0);
+            UsedUp {
+                window: full
+                    .max_by_key(|window| window.resets_at)
+                    .map(|window| (window.id.clone(), window.label.clone())),
+                until: self.limited_until(now),
+            }
+        })
     }
 
     /// The window with the least left at `now`, which limits the agent first.
@@ -406,6 +428,9 @@ mod tests {
         assert_eq!(status.limited_until(20), Some(500));
         assert_eq!(status.used_percent(20), Some(100.0));
         assert!(!status.is_limited(500));
+        let used = status.used_up(20).unwrap();
+        assert_eq!((used.window.map(|(id, _)| id), used.until), (Some("primary".to_owned()), Some(500)));
+        assert_eq!(status.used_up(500), None);
         // A time it gives wins; saying it isn't limited clears it.
         status.apply(UsageUpdate { limited: Some(true), limited_until: Some(700), ..Default::default() }, 30);
         assert_eq!(status.limited_until(30), Some(700));

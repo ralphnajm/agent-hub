@@ -975,6 +975,9 @@ pub struct StartOptions {
     /// With `resume`: the agent's conversation so far, for one whose
     /// conversation the app stores ([`ContextEntry::json`], in order).
     pub context: Vec<String>,
+    /// The used-up limit of the plan the session runs on, for one that keeps
+    /// from sending it anything until it resets (Agent Hub's own on `ChatGPT`).
+    pub used_up: Option<usage::UsedUp>,
     /// How much the agent may do without asking; its own default when unset.
     pub permission_mode: Option<PermissionMode>,
     /// The session works on a ticket: it gets the agent's helpers for a

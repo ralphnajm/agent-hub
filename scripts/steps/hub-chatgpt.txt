@@ -1,7 +1,8 @@
 # Agent Hub's own agent on the ChatGPT plan, by its real helper against a stand-in for OpenAI (scripts/fake-chatgpt.py):
 # signed out until `agent-hub sign-in chatgpt` runs in a terminal, which the running app takes up by itself; a turn on GPT
 # with a token it has to refresh first; a turn the plan's limit refuses pauses the thread, which keeps across a restart and
-# goes on by itself once the limit resets. No token or account detail is in the app's logs, session traces or data.
+# goes on by itself once the limit resets; a used-up window on an account with credits, where nothing more is sent, neither
+# by the turn that saw it nor by a new chat, until both go on after the reset. No token or account detail is in the app's logs, session traces or data.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
 # setup: chmod +x "$ROOT/scripts/fake-chatgpt.py" && ln -s "${BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/agent-hub}" "$HOME/agent-hub"
 # setup: mkdir -p "$HOME/openai" && nohup python3 "$ROOT/scripts/fake-chatgpt.py" "$FREE_PORT" "$HOME/openai" >"$HOME/openai/server.log" 2>&1 &
@@ -55,6 +56,37 @@ shot restarted
 within 120 item OK: Your last turn was cut short
 entity thread agent=hub state=idle
 shot resumed
+# The answer says the window is used up, and credits would pay from here: the turn's search and its next request are held.
+click 25 66
+settled
+click Stand-in chat
+click Message Hub
+type search how to spend credits
+key Return
+within 30 entity thread "title=Stand-in chat" state=paused
+textmatch Hub hit its 5-hour limit \(resets .*\)\.
+shot held
+# A new chat sends nothing either, and isn't named by a model meanwhile.
+click 25 66
+settled
+click Start a chat
+text Message Claude Code
+click Agent and model
+click Hub
+text Message Hub
+key Escape
+click Message Hub
+type another chat
+key Return
+within 30 entity thread "title=another chat" agent=hub state=paused
+sh ! grep -qE '^(charged|search )|another chat' "$HOME/openai/requests.log"
+shot held-new
+# Both go on after the reset.
+within 120 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'app' AND json_extract(body, '$.text') LIKE 'Your last turn was cut short%' => 3
+within 60 entity thread "title=Stand-in chat" state=idle
+within 60 sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.meta.pause') IS NOT NULL => 0
+sh ! grep -q '^charged' "$HOME/openai/requests.log"
+shot held-resumed
 # Nothing secret was written anywhere but the sign-in's own file.
 sh ls "$XDG/state/agent-hub/traces"/*.jsonl >/dev/null && grep -q 'Session started' "$XDG"/state/agent-hub/logs/*.log
 sh printf '%s\n' private.person@example.com acct-private-1234 >>"$HOME/openai/secrets" && ! grep -rIaF -f "$HOME/openai/secrets" "$XDG/state" "$XDG/data" "$XDG/cache" --exclude='chatgpt-sign-in*' -l

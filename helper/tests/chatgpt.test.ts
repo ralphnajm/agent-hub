@@ -116,6 +116,18 @@ test("the limits are read from headers, events and the usage answer, and nothing
   expect(fromEvent({ type: "response.output_text.delta" })).toBeUndefined();
 });
 
+test("a used-up window is a limit, also when credits would pay past it", () => {
+  const until = 4102444800;
+  const paid = { "x-codex-credits-has-credits": "True", "x-codex-credits-unlimited": "False" };
+  expect(fromHeaders({ ...HEADERS, ...paid, "x-codex-primary-used-percent": "100" })).toMatchObject({ limited: true, until });
+  const primary = { used_percent: 100, window_minutes: 300, reset_at: until };
+  expect(fromEvent({ type: "codex.rate_limits", rate_limits: { primary } })).toMatchObject({ limited: true, until });
+  const credits = { has_credits: true, unlimited: false, balance: "9" };
+  const window = { used_percent: 100, limit_window_seconds: 18000, reset_at: until };
+  expect(fromUsage({ rate_limit: { allowed: true, primary_window: window }, credits })).toMatchObject({ limited: true, until });
+  expect(fromUsage({ rate_limit: { allowed: false }, credits })).toMatchObject({ limited: true });
+});
+
 test("a turn runs on the plan's newest Sol, and reports its limits", async () => {
   using openai = standInFor();
   using dir = folder();
@@ -147,6 +159,20 @@ test.each([false, true])("a refusal for the plan's limit is told with when it en
   expect((await turn.until("settled")).error).toContain("usage limit");
   // pi doesn't try a plan's limit again.
   expect(openai.seen.filter((request) => request.path.endsWith("/responses")).length).toBeLessThanOrEqual(2);
+});
+
+test.each([false, true])("at a used-up limit nothing is sent, until its reset (websocket: %p)", async (websocket) => {
+  using openai = standInFor({ websocket });
+  using dir = folder();
+  const usedUp = { windows: [], limited: true, until: 4102444800 };
+  const held = await ask(dir.path, "hello", { token: token("first"), usedUp }, openai.env);
+  expect((await held.until("settled")).error).toContain("usage limit is used up");
+  expect(held.all("limits")).toEqual([{ type: "limits", limits: usedUp }]);
+  expect(openai.seen).toEqual([]);
+  const past = { ...usedUp, until: Math.floor(Date.now() / 1000) - 1 };
+  const sent = await ask(dir.path, "hello", { token: token("first"), usedUp: past }, openai.env);
+  expect((await sent.until("settled")).error).toBeUndefined();
+  expect(openai.seen.length).toBeGreaterThan(0);
 });
 
 test("a token about to expire is asked of the app", async () => {

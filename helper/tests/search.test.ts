@@ -155,6 +155,9 @@ test("at a used-up limit nothing is searched", async () => {
   const turn = await run(openai);
   expect(openai.searched).toEqual([]);
   expect(turn.all("tool_end")[0]!.output).toContain("limit is used up");
+  // Nor is the model asked what to do with that.
+  expect(openai.asked).toHaveLength(1);
+  expect((await turn.until("settled")).error).toContain("usage limit is used up");
 });
 
 test("an answer of an unknown shape, or a failure, is an error the turn goes on from", async () => {

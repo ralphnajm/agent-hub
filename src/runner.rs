@@ -32,7 +32,7 @@ use ar_agents::handoff::{Continuation, HANDOFF_CAP, continuation_prompt};
 use ar_agents::policy::ToolPolicy;
 use ar_agents::title::TitleRequest;
 use ar_agents::transcript::{Activity, Continued, Item, Rewind, ToolStatus, Transcript};
-use ar_agents::usage::UsageUpdate;
+use ar_agents::usage::{UsageUpdate, UsedUp};
 use ar_agents::{
     AgentKind, AppToolCall, Attachment, DetectedAgent, Event, Image, ModelOption, PermissionMode, PlanStep,
     PromptAnswer, Session, StartOptions, ToolContent,
@@ -802,6 +802,16 @@ impl ThreadRunner {
         UsageBook::global(cx)?.read(cx).held_until(plan)
     }
 
+    /// The `ChatGPT` plan's used-up limit, as its last usage report shows:
+    /// Agent Hub's own agent sends it nothing until it resets, as the account
+    /// may spend credits by itself.
+    fn gpt_used_up(&self, cx: &App) -> Option<UsedUp> {
+        if self.agent_kind() != Some(AgentKind::Hub) {
+            return None;
+        }
+        UsageBook::global(cx)?.read(cx).status(AgentKind::Hub)?.used_up(now())
+    }
+
     /// The model the agent reported, using its picker id when known.
     pub(crate) fn reported_model(&self) -> Option<String> {
         self.transcript.current_model().map(|model| model.id.clone()).or_else(|| self.transcript.model.clone())
@@ -921,6 +931,10 @@ impl ThreadRunner {
     /// the background; the first line stays its name until one comes, and if
     /// none does.
     fn name_after_first_turn(&mut self, cx: &mut Context<Self>) {
+        // Its chats are named by a model of the ChatGPT plan's, which would spend credits too.
+        if self.gpt_used_up(cx).is_some() {
+            return;
+        }
         let (Some(request), Some(agent)) = (self.title_request(), self.agents.get(self.active).cloned()) else {
             return;
         };
@@ -2799,6 +2813,7 @@ impl ThreadRunner {
         let _ = std::fs::create_dir_all(&scratch);
         self.fresh_session = self.transcript.session_id.is_none();
         let mut options = StartOptions {
+            used_up: self.gpt_used_up(cx),
             resume: self.transcript.session_id.clone(),
             model: self.model_choice.clone(),
             models: self.catalog.read(cx).models.get(&agent.kind).cloned().unwrap_or_default(),

@@ -893,7 +893,7 @@ and `--title` are the [account's](#gpt-on-the-chatgpt-plan); anything else is a 
 ([`protocol.ts`](../helper/src/protocol.ts), [`ar_pi::wire`](../crates/ar-pi/src/wire.rs); change both together):
 
 - App to helper: `open` (folder, model, effort, system prompt, tools, stored entries, the `claude` command and its
-  found models), `prompt`, `steer`, `recall`,
+  found models, ChatGPT's used-up limit), `prompt`, `steer`, `recall`,
   `tool_progress`, `tool_result`, `token`, `token_failed`, `abort`.
 - Helper to app: `ready`, the text, thinking and tool messages, `tool_call`, `tool_cancel`, `entry`, `steered`,
   `token_needed`, `limits`, `usage`, `compacted`, and last, always and once, `settled`.
@@ -995,8 +995,8 @@ and shown as `WebFetch` (and `WebSearch`) as the other agents' are.
   - *GPT* posts to `backend-api/codex/alpha/search` with the plan's sign-in, where the Codex CLI searches
     ([`chatgpt.ts`](../helper/src/chatgpt.ts)), with 30 s for the answer. It's an alpha interface: an answer of another
     shape is an error the turn goes on from, and no other service is tried. Its refused token and 429 are handled as a
-    model request's. Nothing is searched once a reply of the turn showed a used-up limit, since the account can then
-    spend credits by itself. How a search counts against the plan isn't stated anywhere.
+    model request's. A used-up limit holds searches as it holds the model's requests
+    ([below](#gpt-on-the-chatgpt-plan)). How a search counts against the plan isn't stated anywhere.
   - *Claude* runs a short `claude -p` of its own ([`claude.ts`](../helper/src/claude.ts)): Haiku with only `WebSearch`,
     no settings, MCP servers, skills or saved session, in the empty `pi/search` folder and the helper's process group,
     with 60 s for the answer. It gets no `ANTHROPIC_API_KEY`, and doesn't run at all where Claude Code would bill an
@@ -1073,6 +1073,18 @@ and the app share. Secrets go to and from it on stdin and stdout, never in argum
 - **Usage** is the plan's, shown and acted on as [every agent's](#usage-limits). Usage is kept by agent, and
   `AgentKind::plan` says whose record a thread reads and writes: Hub's for a GPT model, Claude Code's for a Claude one,
   none for another. Agent Hub's own agent is never offered to continue another's limited work.
+- **Usage credits.** Past a limit the account may go on by spending credits it has, by itself, so Hub sends the
+  backend nothing at a used-up one, with or without credits. A report with a window at 100% says the plan is limited
+  until it resets, whether it comes from headers, a stream event or the usage answer. The helper then holds every
+  further request of the turn, its summaries' and searches' too, on either transport
+  (`guard` in [`chatgpt.ts`](../helper/src/chatgpt.ts)); the app gives each new turn what its usage record says
+  (`StartOptions::used_up`, `open.usedUp`), and asks for no chat name meanwhile. A held request fails the turn as a
+  refusal does: the thread pauses and goes on by itself after the reset, and Resume now pauses it again until then.
+  What can still be charged, **before the app has seen the limit**:
+  - the request that crosses it, and its search;
+  - one request of each turn or chat name when the limit was used up elsewhere (Codex, ChatGPT, another computer)
+    since the app last read it;
+  - one request of each turn running beside the one that saw it, since a running helper isn't told.
 - **Chat names** come from the plan's smallest model at low effort (`--title`), for chats on Claude too; signed out of
   ChatGPT, a chat keeps its first line.
 - **Stand-in.** `AGENT_HUB_CHATGPT_URL`, taken only as an `http` address of this machine, sends the sign-in and the

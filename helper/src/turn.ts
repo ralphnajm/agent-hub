@@ -28,6 +28,8 @@ import {
   fromEvent,
   fromHeaders,
   fromRefusal,
+  guard,
+  HELD,
   PROVIDER as CHATGPT,
   redirect,
   redirectFetch,
@@ -296,10 +298,18 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
     : [];
   const search = open.tools.some((tool) => tool.searched);
   if (search) extensionFactories.push(createToolSearchExtension());
-  let chatgpt: ReturnType<typeof searcher> | undefined;
+  const chatgpt = guard(open.usedUp);
+  // Every request to a model goes through here, a turn's and a summary's, over HTTP or a websocket.
+  const stream = modelRuntime.streamSimple.bind(modelRuntime);
+  modelRuntime.streamSimple = (model, context, options) => {
+    const held = model.provider === CHATGPT ? chatgpt.held() : undefined;
+    if (!held) return stream(model, context, options);
+    send({ type: "limits", limits: held });
+    throw new Error(HELD);
+  };
   const limits = (limits: Limits | undefined) => {
     if (!limits) return;
-    chatgpt?.note(limits);
+    chatgpt.note(limits);
     send({ type: "limits", limits });
   };
   extensionFactories.push(limitReports(limits));
@@ -336,19 +346,20 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
   const reached = at && model.provider === CHATGPT ? { ...model, baseUrl: `${at}/backend-api` } : model;
   const sessionManager = SessionManager.inMemory(open.cwd, { id: open.sessionId }, open.entries);
   onEntry(sessionManager, (entry) => send({ type: "entry", format: CURRENT_SESSION_VERSION, entry }));
+  let webSearch = claudeSearch;
   if (model.provider === CHATGPT) {
     const access = async () => {
       const credential = await credentials.modify(CHATGPT);
       return credential?.type === "oauth" ? credential.access : undefined;
     };
-    chatgpt = searcher({ model: model.id, sessionId: sessionManager.getSessionId(), access });
+    webSearch = searcher({ model: model.id, sessionId: sessionManager.getSessionId(), access, plan: chatgpt });
   }
   const { session } = await createAgentSessionFromServices({
     services,
     sessionManager,
     model: reached,
     thinkingLevel: open.effort,
-    customTools: [...recordedBash(open.cwd), ...webTools(chatgpt?.search ?? claudeSearch), ...open.tools.map((tool) => tools.define(tool))],
+    customTools: [...recordedBash(open.cwd), ...webTools(webSearch), ...open.tools.map((tool) => tools.define(tool))],
   });
   // A conversation from before there was something to search for goes on with the tools it had.
   if (search) session.setActiveToolsByName([...session.getActiveToolNames(), SEARCH]);

@@ -5,7 +5,9 @@ signing in with a code, refreshing the token, the plan's usage and the model's r
     fake-chatgpt.py PORT FOLDER
 
 A message `hit the limit` uses up the plan's 5-hour window for 20 s, during which every
-request is refused as the real one refuses it. `search <query>` and `read <url>` have the model
+request is refused as the real one refuses it. A message with `spend credits` in it gets its
+answer with that window reported used up for 60 s; the account has credits, so what's asked
+meanwhile is answered too, and noted as `charged` in `requests.log`. `search <query>` and `read <url>` have the model
 call `search_web` or `read_page`, and answer with what came back once it has; a search answers
 as the real one did (helper/tests/fixtures/search-chatgpt.json). Anything else is answered
 `OK: <message>`. `/notes.html` is a web page to read.
@@ -59,7 +61,7 @@ def named(authorization):
         return "none"
 
 
-state = {"limited_until": 0, "was_limited": False, "refresh": None, "asked": time.time()}
+state = {"spending_until": 0, "limited_until": 0, "was_limited": False, "refresh": None, "asked": time.time()}
 
 
 def grant(name, expires_in):
@@ -71,15 +73,17 @@ def grant(name, expires_in):
 
 def usage():
     limited = time.time() < state["limited_until"]
-    reset = int(state["limited_until"]) if limited else int(time.time()) + 18000
-    window = {"used_percent": 100 if limited else 7, "limit_window_seconds": 18000, "reset_at": reset}
+    spending = time.time() < state["spending_until"]
+    until = state["spending_until"] if spending else state["limited_until"]
+    reset = int(until) if limited or spending else int(time.time()) + 18000
+    window = {"used_percent": 100 if limited or spending else 7, "limit_window_seconds": 18000, "reset_at": reset}
     return {
         "user_id": "user-private",
         "account_id": ACCOUNT,
         "email": EMAIL,
         "plan_type": "plus",
         "rate_limit": {"allowed": not limited, "limit_reached": limited, "primary_window": window},
-        "credits": {"has_credits": False, "unlimited": False, "balance": "0"},
+        "credits": {"has_credits": spending, "unlimited": False, "balance": "9" if spending else "0"},
     }
 
 
@@ -200,6 +204,11 @@ class OpenAI(BaseHTTPRequestHandler):
                 "resets_at": int(state["limited_until"]),
             }
             return self.answer(429, {"error": error})
+        # Past the limit, the account's credits pay: a request the app was to hold.
+        if time.time() < state["spending_until"]:
+            note("requests.log", f"charged {text[:40]!r}")
+        elif "spend credits" in text:
+            state["spending_until"] = int(time.time()) + 60
         reply = "Stand-in chat" if "Write a short title" in text else f"OK: {text}"
         output, tool = result(parsed), wanted(text)
         if tool and output is None and reply != "Stand-in chat":
@@ -211,7 +220,14 @@ class OpenAI(BaseHTTPRequestHandler):
                 reply = f"Found it: {cited.group(1) if cited else output[:200]}"
             sent = events(reply)
         stream = "".join(f"data: {json.dumps(event)}\n\n" for event in sent)
-        headers = [("x-codex-primary-used-percent", "7"), ("x-codex-primary-window-minutes", "300")]
+        spending = time.time() < state["spending_until"]
+        headers = [
+            ("x-codex-primary-used-percent", "100" if spending else "7"),
+            ("x-codex-primary-window-minutes", "300"),
+        ]
+        if spending:
+            headers.append(("x-codex-primary-reset-at", str(state["spending_until"])))
+            headers += [("x-codex-credits-has-credits", "True"), ("x-codex-credits-unlimited", "False")]
         self.answer(200, stream, "text/event-stream", headers)
 
 

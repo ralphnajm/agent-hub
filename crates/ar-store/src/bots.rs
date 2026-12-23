@@ -84,7 +84,8 @@ pub const COMPACT_REQUEST: &str = "Agent Hub: the older part of this conversatio
      First bring your memory files up to date with what should outlast this and later summaries: what you decided \
      and why, what you learned, how you work with the user.\n\n\
      Then reply with the summary, and nothing else. Write it to yourself: what you're doing, what you're waiting for \
-     and from whom, what to do next, and any command you left running in the background. Leave out what your memory \
+     and from whom, what to do next, and any command you left running in the background. Where you're still on \
+     something you were asked, quote the ask word for word. Leave out what your memory \
      already holds. Don't take up your work in this reply: you go on with it after.";
 
 /// What stands for the summarized part of a bot's conversation, around the

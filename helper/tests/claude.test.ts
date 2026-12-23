@@ -236,3 +236,81 @@ test("no claude is left after the helper is killed", async () => {
   process.kill(-turn.pid, "SIGKILL");
   await until(() => !alive(dir.requests()[0]!.pid));
 });
+
+/** The searches Claude Code was asked for. */
+const searched = (dir: ReturnType<typeof claudeFolder>) =>
+  dir.requests().filter((request) => "search" in request) as unknown as {
+    pid: number;
+    pgid: number;
+    model: string;
+    search: object;
+    cwd: string;
+    args: string[];
+    env: string[];
+  }[];
+
+test("Claude searches in a claude of its own, with only WebSearch and no API key", async () => {
+  using dir = claudeFolder();
+  const turn = await claudeTurn(dir, "search rust 1.90", { ANTHROPIC_API_KEY: "sk-private", CLAUDE_CODE_EXTRA_BODY: "{}" });
+  expect(turn.all("settled")[0]!.error).toBeUndefined();
+  const [end] = turn.all("tool_end");
+  expect(end!.isError).toBe(false);
+  expect(end!.output).toStartWith("Web search: rust 1.90\n");
+  expect(end!.output).toContain("Sources:\n1. [Announcing Rust 1.90.0](https://blog.rust-lang.org/2025/09/18/Rust-1.90.0/)\n2. ");
+  expect(end!.output).toContain("The official Rust 1.90.0 announcement");
+  const [run] = searched(dir);
+  expect(run).toMatchObject({ model: "haiku", search: { query: "rust 1.90" }, cwd: join(dir.path, "agent-dir/search") });
+  expect(run!.args.join(" ")).toContain("--tools WebSearch --allowedTools WebSearch --setting-sources  --strict-mcp-config");
+  expect(run!.args).toContain("--no-session-persistence");
+  expect(run!.env).not.toContain("ANTHROPIC_API_KEY");
+  expect(run!.env).not.toContain("CLAUDE_CODE_EXTRA_BODY");
+  expect(run!.pgid).not.toBe(run!.pid);
+  expect(alive(run!.pid)).toBe(false);
+  expect(readdirSync(run!.cwd)).toEqual([]);
+  expect(turn.all("limits").length).toBeGreaterThanOrEqual(3);
+});
+
+test("a charged search stops the turn and holds Claude, also with the guard lifted in the shell", async () => {
+  using dir = claudeFolder();
+  const turn = await claudeTurn(dir, "search paid", { PI_CLAUDE_CODE_ALLOW_USAGE_CREDITS: "1" });
+  expect(turn.all("tool_end")[0]!.isError).toBe(true);
+  expect(turn.all("settled")[0]!.error).toStartWith("Claude Code billing: a request was charged");
+  expect(turn.all("limits").some((said) => said.charged!?.until! > Date.now() / 1000)).toBe(true);
+  // The request that asked for the search, and the search: nothing after.
+  expect(dir.requests()).toHaveLength(2);
+  expect(dir.requests().filter((request) => alive(request.pid))).toEqual([]);
+});
+
+test.each([
+  ["search refused", "The search stopped at the Claude plan's limit"],
+  ["search signed out", "The search failed: Not logged in"],
+  ["search api key", "billed apart from your plan"],
+  ["search nothing", "No results."],
+])("%p says what happened", async (message, said) => {
+  using dir = claudeFolder();
+  const turn = await claudeTurn(dir, message);
+  expect(turn.all("tool_end")[0]!.output).toContain(said);
+});
+
+test("Claude Code set to bill elsewhere doesn't search", async () => {
+  using dir = claudeFolder();
+  const turn = new Turn(dir.path, { ...dir.env, CLAUDE_CODE_USE_BEDROCK: "1" });
+  turn.send(open(dir.path, { model: SONNET, claude: { command: FAKE, models: await kept(dir) } }));
+  turn.send({ type: "prompt", text: "search rust" });
+  await turn.until("settled");
+  expect(searched(dir)).toEqual([]);
+});
+
+test.each(["stop", "kill"])("a %p during a search leaves no claude", async (how) => {
+  using dir = claudeFolder();
+  const turn = new Turn(dir.path, dir.env, true);
+  turn.send(open(dir.path, { model: SONNET, claude: { command: FAKE, models: await kept(dir) } }));
+  turn.send({ type: "prompt", text: "search stuck" });
+  await until(() => searched(dir).length > 0);
+  const [{ pid }] = searched(dir) as unknown as [{ pid: number }];
+  if (how === "stop") turn.send({ type: "abort" });
+  // As the app ends a helper that doesn't: the whole group.
+  else process.kill(-turn.pid, "SIGKILL");
+  await turn.ended();
+  await until(() => !alive(pid));
+});

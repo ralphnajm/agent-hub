@@ -975,6 +975,13 @@ and shown as `WebFetch` (and `WebSearch`) as the other agents' are.
     shape is an error the turn goes on from, and no other service is tried. Its refused token and 429 are handled as a
     model request's. Nothing is searched once a reply of the turn showed a used-up limit, since the account can then
     spend credits by itself. How a search counts against the plan isn't stated anywhere.
+  - *Claude* runs a short `claude -p` of its own ([`claude.ts`](../helper/src/claude.ts)): Haiku with only `WebSearch`,
+    no settings, MCP servers, skills or saved session, in the empty `pi/search` folder and the helper's process group,
+    with 60 s for the answer. It gets no `ANTHROPIC_API_KEY`, and doesn't run at all where Claude Code would bill an
+    API key or a cloud provider. What's taken is the tool's structured result, not Haiku's words about it. Its
+    `rate_limit_event`s go through the [usage credits guard](#claude-through-pi-claude-code) as a turn's do: a charged
+    search stops the turn and holds Claude, and as with any request, that one can be charged before it's seen. A search
+    counts toward the plan's limits.
 - `read_page(url, offset?)` reads in a process of its own, `agent-hub-pi --read-page` ([`page.ts`](../helper/src/page.ts)),
   since converting a page can take forever: it's killed after 30 s or by a stop, gets no token and an environment with
   nothing in it, and keeps no cookies or files.

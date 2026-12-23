@@ -1,16 +1,24 @@
 // Claude in a turn, through pi-claude-code: each request runs `claude -p` with
 // the user's login, and pi runs the tools. This adds what Hub needs around it:
-// the found model list, what Claude says of the plan's limits, and the usage
-// credits guard. The build patches the extension to call `hubClaude`
+// the found model list, what Claude says of the plan's limits, the usage
+// credits guard, and the search of the plan. The build patches the extension to call `hubClaude`
 // (build.ts).
+import { mkdirSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { type Model, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
-import { discoverClaudeModels, getClaudeStatus } from "@earendil-works/pi-claude-code/src/claude-cli.ts";
+import {
+  discoverClaudeModels,
+  getClaudeStatus,
+  killProcessTree,
+  spawnCommand,
+} from "@earendil-works/pi-claude-code/src/claude-cli.ts";
 import {
   CLAUDE_CODE_MODELS,
   type DiscoveredClaudeModel,
   modelFromDiscovery,
 } from "@earendil-works/pi-claude-code/src/model-catalog.ts";
 import type { Charged, LimitWindow, Limits, ModelInfo } from "./protocol.ts";
+import type { Found, Search } from "./web.ts";
 
 export const PROVIDER = "claude-code";
 
@@ -97,10 +105,14 @@ const CHARGED =
 export function hooks(report: (limits: Limits, charged?: Charged) => void) {
   let charged = false;
   let refused = false;
+  let full = false;
   return {
+    /** Whether a request now could be refused, or paid from usage credits. */
+    usedUp: () => charged || refused || full,
     rateLimit(info: RateLimitInfo) {
       const limits = fromRateLimit(info);
       refused = limits.limited === true;
+      if (limits.windows.length > 0) full = limits.windows.some((window) => window.usedPercent >= 100);
       charged ||= info.isUsingOverage === true;
       report(limits, info.isUsingOverage ? { until: info.resetsAt } : undefined);
     },
@@ -110,5 +122,140 @@ export function hooks(report: (limits: Limits, charged?: Charged) => void) {
     },
     /** A request's error, as the turn says it. pi retries none that names a quota. */
     error: (message: string) => (refused ? `Claude Code plan limit (quota exceeded): ${message}` : message),
+  };
+}
+
+/** How long a search may take. */
+const SEARCH_MS = 60_000;
+const ASK = "Call WebSearch exactly once with the query and allowed_domains you're given, unchanged. Then answer: done.";
+
+/** The environment of a search: nothing that bills anywhere but the plan, and nothing of the user's added to it. */
+export function searchEnvironment(env: Record<string, string | undefined>): Record<string, string> {
+  const other = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
+  const set = [...other, "ANTHROPIC_FOUNDRY_API_KEY"].filter((name) => env[name] && !/^(0|false|no|off)$/i.test(env[name]!));
+  if (set.length > 0) throw new Error(`Hub doesn't search with ${set.join(" or ")} set: it wouldn't use your Claude plan`);
+  const kept = Object.entries(env).filter(
+    (entry): entry is [string, string] =>
+      entry[1] !== undefined && !["ANTHROPIC_API_KEY", "CLAUDE_CODE_EXTRA_BODY"].includes(entry[0].toUpperCase()),
+  );
+  return {
+    ...Object.fromEntries(kept),
+    DISABLE_AUTOUPDATER: "1",
+    DISABLE_ERROR_REPORTING: "1",
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
+    CLAUDE_CODE_DISABLE_CLAUDE_MDS: "1",
+    CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL: "1",
+    CLAUDE_CODE_MAX_RETRIES: "0",
+  };
+}
+
+type Line = {
+  type?: string;
+  subtype?: string;
+  is_error?: boolean;
+  result?: unknown;
+  apiKeySource?: string;
+  rate_limit_info?: RateLimitInfo;
+  message?: { content?: unknown };
+  tool_use_result?: unknown;
+};
+
+/** What `WebSearch` gave: the links of its results, and what it wrote about them. */
+export function fromToolResult(result: unknown): Found | undefined {
+  const rows = (result as { results?: unknown } | undefined)?.results;
+  if (!Array.isArray(rows)) return undefined;
+  const sources: Found["sources"] = [];
+  const text: string[] = [];
+  for (const row of rows) {
+    if (typeof row === "string") text.push(row);
+    const links = (row as { content?: unknown } | null)?.content;
+    for (const link of Array.isArray(links) ? links : []) {
+      const { title, url } = link as { title?: unknown; url?: unknown };
+      if (typeof url === "string") sources.push({ url, ...(typeof title === "string" ? { title } : {}) });
+    }
+  }
+  return { sources, text: text.join("\n\n") };
+}
+
+/**
+ * The search of the Claude plan: a short `claude -p` of its own with only
+ * `WebSearch` on, run by Haiku, as Claude Code searches. It loads no settings,
+ * MCP servers or skills, keeps no session, and stays in the helper's process
+ * group, so whatever ends the helper ends it. `folder` is empty, and stays so.
+ */
+export function searcher(of: { command: string; folder: string; plan: ReturnType<typeof hooks> }): Search {
+  return async (query, domains, signal) => {
+    of.plan.gate();
+    if (of.plan.usedUp()) throw new Error("The Claude plan's limit is used up, so Hub doesn't search");
+    const env = searchEnvironment(process.env);
+    signal?.throwIfAborted();
+    mkdirSync(of.folder, { recursive: true });
+    const args = ["-p", "--model", "haiku", "--tools", "WebSearch", "--allowedTools", "WebSearch"];
+    args.push("--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence");
+    args.push("--system-prompt", ASK, "--output-format", "stream-json", "--verbose");
+    const child = spawnCommand(of.command, args, { cwd: of.folder, env, stdio: ["pipe", "pipe", "ignore"] });
+    const stop = AbortSignal.any([AbortSignal.timeout(SEARCH_MS), ...(signal ? [signal] : [])]);
+    const kill = () => killProcessTree(child);
+    stop.addEventListener("abort", kill, { once: true });
+    const failed = new Promise<never>((_, reject) => child.once("error", reject));
+    let found: Found | undefined;
+    let why: string | undefined;
+    const answer = async () => {
+      // It may be gone before it reads: what it said tells.
+      child.stdin!.on("error", () => {});
+      child.stdin!.end(JSON.stringify({ query, ...(domains ? { allowed_domains: domains } : {}) }));
+      let asked = 0;
+      for await (const text of createInterface({ input: child.stdout!, crlfDelay: Infinity })) {
+        let line: Line;
+        try {
+          line = JSON.parse(text);
+        } catch {
+          continue;
+        }
+        const blocks = Array.isArray(line.message?.content) ? (line.message.content as Record<string, unknown>[]) : [];
+        if (line.type === "system" && line.subtype === "init" && line.apiKeySource && line.apiKeySource !== "none") {
+          why = "Claude Code would search with an API key, which is billed apart from your plan";
+          break;
+        }
+        if (line.type === "rate_limit_event" && line.rate_limit_info) {
+          of.plan.rateLimit(line.rate_limit_info);
+          // Charged: nothing more is asked, and the turn's next request fails on it.
+          if (line.rate_limit_info.isUsingOverage) {
+            why = "The search was charged to Claude usage credits";
+            break;
+          }
+        }
+        if (line.type === "assistant") {
+          // One search: a second isn't waited for.
+          asked += blocks.filter((block) => block.type === "tool_use").length;
+          if (asked > 1) break;
+        }
+        if (line.type === "user") {
+          const block = blocks.find((block) => block.type === "tool_result");
+          if (block?.is_error) why = String(block.content).slice(0, 300);
+          else found ??= fromToolResult(line.tool_use_result);
+        }
+        if (line.type === "result") {
+          if (line.is_error && !found) why ??= String(line.result ?? line.subtype).split("\n")[0]!.slice(0, 300);
+          break;
+        }
+      }
+    };
+    try {
+      await Promise.race([answer(), failed]);
+    } catch (error) {
+      why = error instanceof Error ? error.message : String(error);
+    } finally {
+      stop.removeEventListener("abort", kill);
+      kill();
+      if (child.exitCode === null && child.signalCode === null) {
+        await new Promise((ended) => (child.once("exit", ended), child.once("error", ended)));
+      }
+    }
+    if (signal?.aborted) throw new Error("Stopped");
+    if (of.plan.usedUp() && why) throw new Error(`The search stopped at the Claude plan's limit: ${why}`);
+    if (found) return found;
+    if (stop.aborted) throw new Error(`The search took longer than ${SEARCH_MS / 1000} s`);
+    throw new Error(why ? `The search failed: ${why}` : "Claude Code ended without searching: it may have changed");
   };
 }

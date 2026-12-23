@@ -25,7 +25,13 @@ a turn, by a word in the last message:
     third party      refused as a third-party app
     slow             never answers
     run `<command>`  asks for that bash call, and replies with what it gave
+    search <query>   asks for that search_web call, and replies with what it gave
     anything else    "Claude: <message> (after <n> messages)"
+
+As its search runs it (`--tools WebSearch`), it gives the recorded search
+(helper/tests/fixtures/search-claude.jsonl), changed by a word in the query:
+`paid` charged, `refused` refused, `signed out`, `nothing` found, `api key`
+billed by one, `stuck` never ends.
 
 With `FAKE_CLAUDE_LOG`, each such request adds a line to that file: its process,
 process group, model and the pi-claude-code variables it got.
@@ -974,6 +980,37 @@ def reply_with(model, block, stop_reason):
     emit({"type": "assistant", "message": {**message, "content": [block], "stop_reason": stop_reason}})
 
 
+def pi_search(args):
+    """The search of Agent Hub's own agent: the recorded one, changed by a word in the query."""
+    asked = json.loads(sys.stdin.read())
+    query = asked["query"]
+    log = os.environ.get("FAKE_CLAUDE_LOG")
+    if log:
+        with open(log, "a", encoding="utf-8") as file:
+            file.write(json.dumps({"pid": os.getpid(), "pgid": os.getpgrp(), "model": args[args.index("--model") + 1],
+                                   "search": asked, "cwd": os.getcwd(), "args": args, "env": sorted(os.environ)}) + "\n")
+    recorded = Path(__file__).resolve().parent.parent / "helper/tests/fixtures/search-claude.jsonl"
+    for line in map(json.loads, recorded.read_text(encoding="utf-8").splitlines()):
+        kind = line["type"]
+        if kind == "system" and "api key" in query:
+            line["apiKeySource"] = "ANTHROPIC_API_KEY"
+        elif kind == "rate_limit_event":
+            info = line["rate_limit_info"]
+            info["resetsAt"] = info["unifiedWindows"]["five_hour"]["resetsAt"] = int(time.time()) + 3600
+            if "paid" in query:
+                info.update(isUsingOverage=True, overageStatus="allowed")
+            elif "refused" in query:
+                info["status"] = "rejected"
+        elif kind == "user" and "nothing" in query:
+            line["tool_use_result"]["results"] = []
+        elif kind == "user" and ("refused" in query or "signed out" in query):
+            return emit({"type": "result", "subtype": "success", "is_error": True,
+                         "result": "Not logged in" if "signed out" in query else "You've hit your limit"})
+        emit(line)
+        if kind == "assistant" and "stuck" in query:
+            time.sleep(600)
+
+
 def pi_turn(args):
     """One request of a turn of Agent Hub's own agent."""
     model = args[args.index("--model") + 1]
@@ -1021,11 +1058,18 @@ def pi_turn(args):
         emit({"type": "result", "subtype": "success", "is_error": True, "result": refused})
         return
     command = re.search(r"run `(.+)`", message)
+    search = re.match(r"search (.+)", message)
     if "slow" in message:
         time.sleep(600)
     if command and not results:
         call = {"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex, "name": "mcp__pi__bash",
                 "input": {"command": command.group(1)}}
+        reply_with(model, call, "tool_use")
+        emit({"type": "result", "subtype": "error_max_turns", "is_error": True})
+        return
+    if search and not results:
+        call = {"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex, "name": "mcp__pi__search_web",
+                "input": {"query": search.group(1)}}
         reply_with(model, call, "tool_use")
         emit({"type": "result", "subtype": "error_max_turns", "is_error": True})
         return
@@ -1082,6 +1126,8 @@ def main():
         auth(args[1:])
     elif args[:1] == ["mcp"]:
         print("No MCP servers configured.")
+    elif "--tools" in args and args[args.index("--tools") + 1] == "WebSearch":
+        pi_search(args)
     elif "--strict-mcp-config" in args and "dontAsk" in args:
         (pi_turn if "--system-prompt-file" in args else pi_models)(args)
     else:

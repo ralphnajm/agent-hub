@@ -2,6 +2,7 @@
 // prompt until pi settles, and exits. Nothing is kept on disk.
 import { createInterface } from "node:readline";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type AssistantMessage, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth";
 import {
@@ -36,7 +37,7 @@ import { prepare } from "./environment.ts";
 import { FAKE_MODEL, fakeProvider } from "./fake.ts";
 import { skillFolders, withImports } from "./instructions.ts";
 import type { AppTool, Content, FromApp, FromHelper, Image, Limits, ModelInfo, Open } from "./protocol.ts";
-import { webTools } from "./web.ts";
+import { type Search, webTools } from "./web.ts";
 
 /** pi's own tools, always in this order: the provider's cache depends on it. */
 const TOOLS = ["read", "write", "edit", "grep", "find", "ls", "bash"];
@@ -266,10 +267,12 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
   const id = open.model ?? models[0]?.id;
   const claude = id?.startsWith(`${CLAUDE}/`);
   if (claude && !open.claude) throw new Error("Claude Code isn't installed");
+  let claudeSearch: Search | undefined;
   if (claude) {
-    (globalThis as { hubClaude?: unknown }).hubClaude = claudePlan.hooks((limits, charged) =>
-      send({ type: "limits", provider: CLAUDE, limits, charged }),
-    );
+    const plan = claudePlan.hooks((limits, charged) => send({ type: "limits", provider: CLAUDE, limits, charged }));
+    (globalThis as { hubClaude?: unknown }).hubClaude = plan;
+    const folder = join(open.agentDir, "search");
+    claudeSearch = claudePlan.searcher({ command: open.claude!.command, folder, plan });
   }
   const extensionFactories: ExtensionFactory[] = claude
     ? [(await import("@earendil-works/pi-claude-code/src/index.ts")).default as ExtensionFactory]
@@ -328,7 +331,7 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
     sessionManager,
     model: reached,
     thinkingLevel: open.effort,
-    customTools: [...webTools(chatgpt?.search), ...open.tools.map((tool) => tools.define(tool))],
+    customTools: [...webTools(chatgpt?.search ?? claudeSearch), ...open.tools.map((tool) => tools.define(tool))],
   });
   // A conversation from before there was something to search for goes on with the tools it had.
   if (search) session.setActiveToolsByName([...session.getActiveToolNames(), SEARCH]);

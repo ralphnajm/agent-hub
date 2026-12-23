@@ -1,6 +1,6 @@
 # Agent Hub's own agent on Claude, by its real helper and pi-claude-code against a stand-in Claude Code
 # (scripts/fake-claude.py, on a plan) and a stand-in OpenAI: one thread goes from GPT to Claude and back, keeping its
-# conversation; Claude's usage is Claude Code's record, read while that agent is off; a reply charged to usage credits
+# conversation; it searches there with a claude of its own; Claude's usage is Claude Code's record, read while that agent is off; a reply charged to usage credits
 # pauses the thread and holds Claude turns over a restart, with the guard lifted in the app's environment. No claude
 # process is left behind.
 # setup: ln -s "${BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/agent-hub}" "$HOME/agent-hub"
@@ -51,6 +51,15 @@ key Return
 within 30 item Claude: hello claude (after 1 messages)
 within 30 entity thread agent=hub state=idle
 sh ! pgrep -f -- "fake-claude.py .*--system-prompt-file" | while read -r pid; do grep -q "\"pid\": $pid," "$XDG/state/claude.jsonl" && echo "$pid"; done | grep .
+# Claude searches through a claude of its own, with only WebSearch on.
+click Message Hub
+type search rust release notes
+key Return
+within 30 item Done: Web search: rust release notes
+within 30 entity thread agent=hub state=idle
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%WebSearch%' AND body LIKE '%Announcing Rust 1.90.0](https://blog.rust-lang.org/%' => 1
+sh grep -q '"search": {"query": "rust release notes"}' "$XDG/state/claude.jsonl"
+shot claude-searched
 # Claude's plan usage is Claude Code's record, read though that agent is off.
 within 30 sql SELECT json_extract(body, '$.status.windows[0].label') FROM entities WHERE kind = 'usage' AND id = 'claude' => 5-hour
 shot claude

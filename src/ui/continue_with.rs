@@ -11,7 +11,7 @@ use super::workspace::WorkspaceView;
 use crate::agents;
 use crate::runner::ContinueWith;
 use ar_agents::transcript::Continued;
-use ar_tasks::{AgentSpec, Op, Role, ThreadRef, participants, sync};
+use ar_tasks::{AgentSpec, Op, Role, Status, Task, ThreadRef, participants, sync};
 
 impl WorkspaceView {
     /// Carries `thread` on with the agent, model and effort of `to`, for
@@ -88,6 +88,10 @@ impl WorkspaceView {
                 "Thread {id} doesn't work for you: only its participant (the user, or the bot whose task it is) or whoever runs its task continues it with another agent"
             ));
         }
+        // The runner's refusal is the operator's: an agent can't message a done thread.
+        if runner.read(cx).is_done() {
+            return Err(done_refusal(id, self.tasks.tasks().executed_by(&target)));
+        }
         let start = if runner.read(cx).keeps_conversation(to.agent) {
             "with the conversation as it is"
         } else {
@@ -104,5 +108,43 @@ impl WorkspaceView {
             "Thread {id} goes on with {} in place of {}, in the same folder, {start}.{task} thread_watch tells you when it ends its turn.",
             mark.with, mark.from
         ))
+    }
+}
+
+/// Why `thread_continue_with` refuses done thread `id`, and what its caller can
+/// do about the work on `ticket`, the one the thread executes: `thread_send`
+/// refuses a done thread, so the way on is to start the ticket again.
+fn done_refusal(id: &str, ticket: Option<&Task>) -> String {
+    let Some(ticket) = ticket.filter(|ticket| ticket.no_agent_starts().is_none()) else {
+        return format!(
+            "Thread {id} is done and can't be continued: make a ticket for what's left (task_create) and start it"
+        );
+    };
+    let key = ticket.known_key();
+    // Only a move into in_development starts it.
+    let back = if ticket.status == Status::InDevelopment { "to to_do and back " } else { "back " };
+    format!(
+        "Thread {id} is done and can't be continued as it is: to take up its work, move {key} {back}to \
+         in_development (task_update). To hand it to another agent, set that agent first (task_assign): the move \
+         then starts it in a thread of its own"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ar_tasks::{NewTask, Tasks};
+
+    #[test]
+    fn a_done_threads_refusal_says_what_an_agent_can_do() {
+        let mut tasks = Tasks::default();
+        let new = NewTask { title: "Work".into(), ..NewTask::default() };
+        let id = tasks.apply(&Role::Operator, Op::Create(new), 1).unwrap().created.unwrap();
+        tasks.apply(&Role::Operator, Op::SetStatus { id, status: Status::Done, comment: None }, 2).unwrap();
+        let refusal = done_refusal("w1", tasks.get(id));
+        assert!(refusal.contains(&format!("move {id} back to in_development")), "{refusal}");
+        assert!(refusal.contains("task_assign") && !refusal.contains("send it a message"), "{refusal}");
+        // Without a ticket to start again, the work gets a new one.
+        assert!(done_refusal("w1", None).contains("task_create"));
     }
 }

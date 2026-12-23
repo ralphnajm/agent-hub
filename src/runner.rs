@@ -6619,6 +6619,11 @@ mod continue_tests {
         assert_eq!(bench.session_id(), session);
         assert_eq!(bench.read(ThreadRunner::agent_kind), Some(AgentKind::Claude));
         assert!(!bench.lines().iter().any(|line| line.starts_with("Continued with")));
+
+        // Done, the operator's own thread reopens with their message, so that's what they're told.
+        bench.runner.update(&mut bench.cx, ThreadRunner::mark_done);
+        let refusal = bench.continue_with(&to(AgentKind::Codex), None).unwrap_err();
+        assert!(refusal.contains("send it a message to reopen it"), "{refusal}");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 import { createInterface } from "node:readline";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type AssistantMessage, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import { type AssistantMessage, getCurrentSystemMessage, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth";
 import {
   CURRENT_SESSION_VERSION,
@@ -179,6 +179,26 @@ function rooted(entries: SessionEntry[]): SessionEntry[] {
   return [root, { ...first, parentId: id }, ...entries.slice(1)];
 }
 
+/** The prompt section a bot is told of itself in. */
+const BOT = "bot";
+
+/**
+ * A bot's own part of the prompt: the one its conversation already has, else
+ * `prompt`. Kept as it is from turn to turn, so what the bot writes to its
+ * memory doesn't change what the provider has cached.
+ */
+const botSection =
+  (prompt: string): ExtensionFactory =>
+  (pi) => {
+    pi.on("before_agent_start", (event, ctx) => {
+      const messages = ctx.sessionManager.buildSessionProjection().messages;
+      const stored = getCurrentSystemMessage(messages)?.sections?.[BOT];
+      // pi stores a section inside its tags.
+      const kept = stored?.slice(`<${BOT}>\n`.length, -`\n</${BOT}>`.length);
+      event.systemPromptOptions.sections = { ...event.systemPromptOptions.sections, [BOT]: kept ?? prompt };
+    });
+  };
+
 /** The app's tools, as pi's custom tools: a call waits for the app's result. */
 class AppTools {
   private readonly calls = new Map<
@@ -330,6 +350,7 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
     send({ type: "limits", limits });
   };
   extensionFactories.push(limitReports(limits));
+  if (open.bot) extensionFactories.push(botSection(open.bot.prompt));
   watchRequests(credentials, limits);
   const services = await createAgentSessionServices({
     cwd: open.cwd,

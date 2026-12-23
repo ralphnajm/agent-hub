@@ -430,7 +430,8 @@ pub fn definitions(role: ToolRole) -> Value {
 
 /// The tools an agent whose tools the app runs itself is told of from the start:
 /// what a turn on a ticket or a chat usually needs. The others it finds by
-/// searching ([`catalog`]), so they cost its first request nothing.
+/// searching ([`catalog`]), so they cost its first request nothing. A bot's
+/// are [`BOT_EVERYDAY`].
 const EVERYDAY: [&str; 9] = [
     "set_steps",
     "task_get",
@@ -441,6 +442,23 @@ const EVERYDAY: [&str; 9] = [
     "pull_request_open",
     "pull_request_get",
     "pull_request_comment",
+];
+
+/// [`EVERYDAY`] for a bot, which hands out work, follows it and answers for it.
+const BOT_EVERYDAY: [&str; 13] = [
+    "task_get",
+    "task_list",
+    "task_create",
+    "task_assign",
+    "task_plan",
+    "task_update",
+    "task_comment",
+    "thread_list",
+    "thread_read",
+    "thread_send",
+    "pull_request_open",
+    "pull_request_get",
+    "pull_request_review",
 ];
 
 /// What an agent with the [`catalog`] is told of the tools it finds by
@@ -455,6 +473,7 @@ repo checks, settings, integrations and the agents' usage. Search before you say
 /// itself: those of [`definitions`], named as an MCP server's are.
 pub fn catalog(role: ToolRole) -> Vec<AppTool> {
     let definitions = definitions(role);
+    let everyday: &[&str] = if role == ToolRole::Bot { &BOT_EVERYDAY } else { &EVERYDAY };
     let text = |tool: &Value, key: &str| tool[key].as_str().unwrap_or_default().to_owned();
     definitions.as_array().map_or_default(|tools| {
         tools
@@ -462,7 +481,7 @@ pub fn catalog(role: ToolRole) -> Vec<AppTool> {
             .map(|tool| {
                 let name = text(tool, "name");
                 AppTool {
-                    searched: !EVERYDAY.contains(&name.as_str()),
+                    searched: !everyday.contains(&name.as_str()),
                     name: format!("mcp__{SERVER_NAME}__{name}"),
                     description: text(tool, "description"),
                     input_schema: tool["inputSchema"].clone(),
@@ -1024,8 +1043,10 @@ mod tests {
         let names = |role| catalog(role).into_iter().map(|tool| tool.name).collect::<Vec<_>>();
         assert!(names(ToolRole::Agent).contains(&"mcp__agent-hub__pull_request_open".to_owned()));
         assert!(!names(ToolRole::Worker).contains(&"mcp__agent-hub__pull_request_open".to_owned()));
-        // What it's told of at the start is there to call.
-        assert_eq!(catalog(ToolRole::Agent).iter().filter(|tool| !tool.searched).count(), EVERYDAY.len());
+        // What each is told of at the start is there to call.
+        let told = |role| catalog(role).into_iter().filter(|tool| !tool.searched).count();
+        assert_eq!(told(ToolRole::Agent), EVERYDAY.len());
+        assert_eq!(told(ToolRole::Bot), BOT_EVERYDAY.len());
     }
 
     #[test]

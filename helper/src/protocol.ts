@@ -105,6 +105,8 @@ export interface Open {
   usedUp?: Limits;
   /** The conversation so far, as `entry` messages gave it. */
   entries: SessionEntry[];
+  /** For a bot's own thread: what it's told of itself. */
+  bot?: { prompt: string };
 }
 
 export type FromApp =

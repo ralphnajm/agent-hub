@@ -967,6 +967,11 @@ pub struct StartOptions {
     pub allowed_tools: Vec<String>,
     /// Added to the agent's own system prompt: what the app tells every session.
     pub system_prompt: Option<String>,
+    /// What a bot is told of itself, for an agent that keeps it apart from
+    /// `system_prompt` (the app's own): its conversation keeps the first one
+    /// it was given, so editing the bot's memory doesn't change what every
+    /// later request starts with. The others get it in `system_prompt`.
+    pub bot_prompt: Option<String>,
     /// Folders outside the working folder the agent may use too, such as the
     /// thread's scratch pad.
     pub extra_dirs: Vec<PathBuf>,

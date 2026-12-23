@@ -2845,8 +2845,12 @@ impl ThreadRunner {
                             write!(context, " The user's MCP servers ({names}) have tools too, found the same way.");
                     }
                 }
-                bot_prompt.map_or(context.clone(), |bot| format!("{context}\n\n{bot}"))
+                match &bot_prompt {
+                    Some(bot) if !own => format!("{context}\n\n{bot}"),
+                    _ => context,
+                }
             }),
+            bot_prompt: bot_prompt.filter(|_| own),
             // A bot keeps its memory in its home, without asking each time.
             // The bot's own session, and no other (never a worker's or a chat's), gets the bot's key
             // and the shim on its PATH, to call the app from its shell (`agent-hub call`).
@@ -5126,6 +5130,12 @@ mod handoff_tests {
         bench.send("hello");
         bench.wait("Hub's reply", |runner| answered(runner, "OK: hello"));
         assert!(bench.read(|runner| runner.offers(AgentKind::Hub)));
+        // It's given who it is apart from what every turn is told.
+        let log = bench.bots.home(&bench.bots.list()[0].id).join("hub-prompts.jsonl");
+        let log = std::fs::read_to_string(log).unwrap();
+        let prompt: serde_json::Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+        assert!(prompt["bot"].as_str().unwrap().starts_with("You are Keeper"), "{prompt}");
+        assert!(!prompt["system"].as_str().unwrap().contains("You are Keeper"), "{prompt}");
         let small = onto(AgentKind::Hub, Some("fake/small"));
         bench.update(|runner, cx| runner.continue_with(&small, None, None, cx)).unwrap();
         let claude = onto(AgentKind::Claude, None);

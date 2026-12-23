@@ -66,7 +66,8 @@ def turn():
     with open(os.path.join(opened["cwd"], "hub-prompts.jsonl"), "a") as log:
         log.write(json.dumps({"text": text, "pid": os.getpid(), "session": opened.get("sessionId"),
                               "model": opened.get("model"), "before": before, "cwd": os.getcwd(),
-                              "system": opened["systemPrompt"], "tools": [tool["name"] for tool in opened["tools"]],
+                              "system": opened["systemPrompt"], "bot": (opened.get("bot") or {}).get("prompt"),
+                              "tools": [tool["name"] for tool in opened["tools"]],
                               }) + "\n")
     models = [{"id": f"fake/{name.lower()}", "name": name, "efforts": []} for name in ("Echo", "Small")]
     say({"type": "ready", "sessionId": opened.get("sessionId", "hub-session"), "model": opened.get("model", "fake/echo"),

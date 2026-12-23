@@ -935,6 +935,10 @@ model changes, summaries). The helper reports each as pi adds it, the app keeps 
   sent it, though the chat shows it. A tool call without its result is sent with "No result provided".
 - pi stores a message only once it takes it in, which is after a summary it makes first. What the chat has and the
   entries don't goes along with the next message (`Unheard`), marked as not having arrived.
+- A bot's part of the prompt (who it is, its instructions and memory: `StartOptions::bot_prompt`) goes to the helper
+  apart from the rest, and is a section of pi's prompt of its own. pi keeps sections in the conversation, and the
+  helper reuses the one there is (`botSection` in `helper/src/turn.ts`), so editing the bot's memory doesn't change
+  what every later request starts with and undo the provider's cache. A conversation that starts anew gets today's.
 - A summary (compaction) is one more entry. The ones it stands for stay stored and aren't sent to the model, nor to
   the next helper: `thread_data::context` reads from the end back to the first entry the last summary keeps
   (`ContextEntry::keeps`), so a long conversation costs no more to open. pi reads the tools a conversation has from its
@@ -980,9 +984,10 @@ the first of a name counts. The model sees their names and descriptions and read
 (`ipc::App::Itself`) instead of over the socket, and answers with `tool_result`. A stop sends `tool_cancel`: the answer
 is dropped, though a change already asked for is still made. Calls in one reply run one after the other.
 
-- The everyday tools (`EVERYDAY` in `ar_tools::mcp`: the ticket, its plan, comments and completion, the steps, pull requests)
-  are declared from the start. The others are declared only once pi's `tool_search` finds them, and stay so in later
-  turns. `SEARCH_GUIDANCE`, in the system prompt, says what there is to search for.
+- The everyday tools (`EVERYDAY` in `ar_tools::mcp`: the ticket, its plan, comments and completion, the steps, pull requests;
+  for a bot `BOT_EVERYDAY`: tickets, other threads and pull requests) are declared from the start. The others are
+  declared only once pi's `tool_search` finds them, and stay so in later turns. `SEARCH_GUIDANCE`, in the system
+  prompt, says what there is to search for.
 - Questions are the adapter's own tool, `ask_user`. It becomes a permission request with a `Prompt`, so it has the
   same card, notification and routing to a bot as Claude Code's.
 - Plans are approved on the ticket, through `task_plan`, as for every agent; there's no plan mode in a chat.

@@ -87,6 +87,28 @@ test("a turn goes on from exactly what the last one was sent", async () => {
   }
 });
 
+test("a bot keeps the part about itself it first got", async () => {
+  using dir = folder();
+  const log = join(dir.path, "requests.jsonl");
+  const talk: SessionEntry[] = [];
+  let sessionId: string | undefined;
+  const turn = async (text: string, prompt: string) => {
+    const env = { AGENT_HUB_PI_FAKE_LOG: log };
+    const turn = await ask(dir.path, text, { bot: { prompt }, entries: talk, sessionId }, env);
+    await turn.ended();
+    sessionId = (await turn.until("ready")).sessionId;
+    talk.push(...turn.all("entry").map(({ entry }) => entry));
+    return JSON.parse(readFileSync(log, "utf8").trim().split("\n").at(-1)!) as Request;
+  };
+  const first = await turn("one", "You are Keeper.\nMemory: nothing yet.");
+  // Its memory changed meanwhile: what was sent is sent again as it was, and nothing about it.
+  const second = await turn("two", "You are Keeper.\nMemory: the index.");
+  expect(second.messages.slice(0, first.messages.length)).toEqual(first.messages);
+  expect(second.messages.slice(first.messages.length).map((message) => message.role)).toEqual(["assistant", "user"]);
+  expect(JSON.stringify(first)).toContain("Memory: nothing yet.");
+  expect(JSON.stringify(second)).not.toContain("Memory: the index.");
+});
+
 test("killed while it writes, it goes on from the message", async () => {
   using dir = folder();
   const talk = new Conversation(dir.path);

@@ -474,6 +474,9 @@ impl Protocol for Pi {
             "systemPrompt": system_prompt(self.options.system_prompt.as_deref()),
             "tools": tools,
         });
+        if let Some(prompt) = &self.options.bot_prompt {
+            open["bot"] = json!({"prompt": prompt});
+        }
         let named =
             [("sessionId", &self.options.resume), ("model", &self.options.model), ("effort", &self.options.effort)];
         for (key, value) in named {
@@ -907,6 +910,7 @@ mod tests {
             model: Some("fake/echo".into()),
             effort: Some("high".into()),
             system_prompt: Some("The workspace is demo.".into()),
+            bot_prompt: Some("You are Keeper.".into()),
             data_dir: Some("/data/pi".into()),
             ..StartOptions::default()
         };
@@ -920,9 +924,11 @@ mod tests {
         );
         let prompt = open["systemPrompt"].as_str().unwrap();
         assert!(prompt.starts_with("You are Hub, ") && prompt.ends_with("\n\nThe workspace is demo."));
+        assert_eq!(open["bot"], json!({"prompt": "You are Keeper."}));
         // A new conversation names no session, and leaves the model to the helper.
         let open = sent(&Pi::default().handshake());
         assert!(open.get("sessionId").is_none() && open.get("model").is_none() && open.get("effort").is_none());
+        assert!(open.get("bot").is_none());
     }
 
     #[test]

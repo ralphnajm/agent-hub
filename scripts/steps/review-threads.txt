@@ -11,7 +11,7 @@ key Return
 item OK: review the demo
 sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the greeting"}'
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the greeting","summary":"Greets by name now."}' "Review CR-1 is open for the operator on AH-1"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the greeting","summary":"Greets by name now."}' "Review PR-1 is open for the operator on AH-1"
 entity task id=t1 status=in_review
 click Tickets
 text Search tickets
@@ -19,7 +19,7 @@ click Display options
 click List
 sql SELECT json_extract(body, '$.value.tasks.items[0].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list
 entity review id=r1 on.ticket=t1
-textmatch Review CR-1 · .*
+textmatch Review PR-1 · .*
 click AH-1 Check the greeting
 textcount 1 Open review
 text Waiting on you
@@ -51,10 +51,10 @@ text Changes requested
 shot changes-requested
 # The agent replies in the thread on line 7, changes line 3 and asks again:
 # the same review, updated, and the user's turn again.
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","thread":1,"text":"Kept hello: it matches the README."}' "Said in thread 1 of review CR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","thread":1,"text":"Kept hello: it matches the README."}' "Said in thread 1 of review PR-1"
 sh printf 'fn main() {\n    println!("demo, changed");\n    greet(&signed_in());\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$REPO/src/main.rs"
 sh scripts/commit-work.sh "$REPO" "Greet the signed-in user"
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the greeting","summary":"Greets the signed-in user now."}' "Review CR-1 on AH-1 is updated"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the greeting","summary":"Greets the signed-in user now."}' "Review PR-1 on AH-1 is updated"
 sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
 entity task id=t1 status=in_review
 text Waiting on you
@@ -92,7 +92,7 @@ click 760 163
 text You: Greet the user by their name.
 shot outdated
 # The agent made the requested change. Resolve with no text and keep only the original comment.
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","thread":2,"resolve":true}' "Thread 2 of review CR-1 is resolved"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","thread":2,"resolve":true}' "Thread 2 of review PR-1 is resolved"
 sql SELECT json_extract(body, '$.request.threads[1].resolved') || ':' || json_array_length(body, '$.request.threads[1].comments') FROM entities WHERE kind = 'review' AND id = 'r1' => 1:1
 # Resolved, with its lines gone from the diff, it leaves Files; the Overview keeps it.
 notext Thread on src/main.rs:3

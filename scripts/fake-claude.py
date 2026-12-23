@@ -446,7 +446,7 @@ class Session:
     def until_merged(self, review):
         """Waits (up to 30 s) for the app's data to have `review` merged."""
         hub = Path(os.environ["XDG_DATA_HOME"]) / "agent-hub" / "hub.db"
-        stored = "r" + re.sub(r"\D", "", review)  # CR-3 is r3 in the store
+        stored = "r" + re.sub(r"\D", "", review)  # PR-3 is r3 in the store
         deadline = time.time() + 30
         while time.time() < deadline:
             with sqlite3.connect(f"file:{hub}?mode=ro", uri=True) as db:
@@ -763,7 +763,7 @@ class Session:
         text = re.sub(r"(hasn't answered your last update).*?\n(Your last update)", r"\1. \2", text, count=1, flags=re.S)
         # The note after an answer is echoed behind the message, so the message still reads first.
         text = re.sub(r"^(You answered the user)[^\n]*\n+(.*)", r"\2 [\1]", text, flags=re.S)
-        if re.match(r"Review (?:CR-|r)\d+: (?:changes requested|comments)\n\n", text):
+        if re.match(r"Review (?:PR-|CR-|r)\d+: (?:changes requested|comments)\n\n", text):
             # Match fixture keywords in the review feedback, without the app's instructions at the end.
             lowered = text.rsplit("\n\n", 1)[0].lower()
         if "spend limit" in lowered or self.spend_until > time.time():

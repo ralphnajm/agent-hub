@@ -9,7 +9,7 @@ key Return
 item OK: review the demo
 sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the greeting"}'
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the greeting","summary":"Greets by name now."}' "Review CR-1 is open for the operator on AH-1"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the greeting","summary":"Greets by name now."}' "Review PR-1 is open for the operator on AH-1"
 entity task id=t1 status=in_review
 click Tickets
 text Search tickets
@@ -17,7 +17,7 @@ click Display options
 click List
 sql SELECT json_extract(body, '$.value.tasks.items[0].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list
 entity review id=r1 on.ticket=t1
-textmatch Review CR-1 · .*
+textmatch Review PR-1 · .*
 click AH-1 Check the greeting
 textcount 1 Open review
 text Waiting on you
@@ -43,11 +43,11 @@ key ctrl+Return
 text Request changes · 1
 click Request changes · 1
 entity review id=r1 status=open request.waiting_on=author
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","thread":1,"text":"Kept hello: it matches the README."}' "Said in thread 1 of review CR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","thread":1,"text":"Kept hello: it matches the README."}' "Said in thread 1 of review PR-1"
 # It changes the commented line too, so the thread is outdated.
 sh printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hi {name}");\n}\n' > "$REPO/src/main.rs"
 sh scripts/commit-work.sh "$REPO" "Say hi"
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the greeting","summary":"Said hi."}' "Review CR-1 on AH-1 is updated"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the greeting","summary":"Said hi."}' "Review PR-1 on AH-1 is updated"
 entity task id=t1 status=in_review
 textcount 1 Open review
 text Waiting on you

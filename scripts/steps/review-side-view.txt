@@ -5,12 +5,12 @@ click 835 444
 type hello there
 key Return
 item OK: hello there
-sh python3 scripts/mcp-call.py "hello there" request_review '{"target":"main","title": "Check the greeting", "summary": "Greets by name now.", "items": [{"type": "file", "path": "src/main.rs"}]}' "Review CR-1 is open for the operator. End your turn"
+sh python3 scripts/mcp-call.py "hello there" request_review '{"target":"main","title": "Check the greeting", "summary": "Greets by name now.", "items": [{"type": "file", "path": "src/main.rs"}]}' "Review PR-1 is open for the operator. End your turn"
 entity review id=r1 on.type=thread status=open
 type Look at Review r1
 key Return
 item OK: Look at Review r1
-click 600 395                 # the reply's Review CR-1
+click 600 395                 # the reply's Review PR-1
 text Open full
 text Close review
 text Approve

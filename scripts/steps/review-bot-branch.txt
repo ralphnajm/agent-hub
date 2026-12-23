@@ -17,13 +17,13 @@ sh python3 scripts/mcp-call.py "Watcher chat" request_review "{\"repo\":\"$REPO\
 sh python3 scripts/mcp-call.py "Watcher chat" request_review "{\"repo\":\"$REPO\",\"target\":\"main\",\"title\":\"Say more\",\"summary\":\"Says more.\"}" 2>&1 | grep -q "Name the branch to review"
 noentity review id=r1
 # It opens on the bot's thread, with the branch it named, though main is what's checked out.
-sh python3 scripts/mcp-call.py "Watcher chat" request_review "{\"repo\":\"$REPO\",\"branch\":\"polish\",\"target\":\"main\",\"title\":\"Say more\",\"summary\":\"Says more.\"}" "Review CR-1 is open for the operator. End your turn now"
+sh python3 scripts/mcp-call.py "Watcher chat" request_review "{\"repo\":\"$REPO\",\"branch\":\"polish\",\"target\":\"main\",\"title\":\"Say more\",\"summary\":\"Says more.\"}" "Review PR-1 is open for the operator. End your turn now"
 entity review id=r1 on.type=thread on.thread.id=19d0000000a-1-0 request.pin.branch=polish
 within 15 entity review id=r1 request.pin.pinned=true request.snapshot.branch=polish request.snapshot.base_branch=main
 sql SELECT json_array_length(json_extract(body, '$.request.snapshot.files')) FROM entities WHERE kind = 'review' AND id = 'r1' => 1
 sh test "$(git -C "$REPO" branch --show-current)" = main
 # An update without repo and branch keeps both.
-sh python3 scripts/mcp-call.py "Watcher chat" request_review '{"title":"Say more","summary":"Says it again."}' "Review CR-1 is updated"
+sh python3 scripts/mcp-call.py "Watcher chat" request_review '{"title":"Say more","summary":"Says it again."}' "Review PR-1 is updated"
 entity review id=r1 request.pin.branch=polish request.pin.ask=2
 within 15 entity review id=r1 request.pin.pinned=true
 # The diff is the branch's.

@@ -31,7 +31,7 @@ click Board
 wait 1500
 shot board
 click Reviews
-click CR-1 Search and page through books
+click PR-1 Search and page through books
 text Files
 wait 1000
 shot overview

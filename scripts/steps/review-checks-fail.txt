@@ -8,7 +8,7 @@ key Return
 item OK: review the demo
 sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"Says more."}' "Review CR-1 is open for the operator on AH-1"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"Says more."}' "Review PR-1 is open for the operator on AH-1"
 entity review id=r1 request.snapshot.base_branch=main request.snapshot.branch=work
 click Tickets
 text Search tickets
@@ -25,11 +25,11 @@ disabled Approve
 text Merge anyway
 shot blocked
 # review_get tells an agent the same.
-sh python3 scripts/mcp-call.py "review the demo" review_get '{"id":"CR-1"}' "Merge gate: stopped by check unit failed"
+sh python3 scripts/mcp-call.py "review the demo" review_get '{"id":"PR-1"}' "Merge gate: stopped by check unit failed"
 click unit, failed
 text Check log
 file **/check-*.log broken
-sh python3 scripts/mcp-call.py "review the demo" review_answer '{"review":"CR-1","verdict":"approve","note":"The user said to merge it."}' > "$XDG/gate.txt" 2>&1; grep -q "failed: The merge gate refuses review CR-1: .*check unit failed" "$XDG/gate.txt" || { cat "$XDG/gate.txt"; false; }
+sh python3 scripts/mcp-call.py "review the demo" review_answer '{"review":"PR-1","verdict":"approve","note":"The user said to merge it."}' > "$XDG/gate.txt" 2>&1; grep -q "failed: The merge gate refuses review PR-1: .*check unit failed" "$XDG/gate.txt" || { cat "$XDG/gate.txt"; false; }
 entity review id=r1 status=open
 # Re-running a check runs it again.
 click Run again

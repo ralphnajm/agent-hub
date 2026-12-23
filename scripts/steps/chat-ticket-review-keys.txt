@@ -1,6 +1,6 @@
-# Ticket and review keys link in chat: AH-1 opens its ticket and CR-1 its
-# review. Another tracker's key (WW-9512) and a review there isn't (CR-9999)
-# stay plain. Tools take the keys too.
+# Ticket and pull request keys link in chat: AH-1 opens its ticket and PR-1,
+# or CR-1 as it was called, its pull request. Another tracker's key (WW-9512)
+# and a pull request there isn't (PR-9999) stay plain. Tools take both too.
 # setup: printf 'fn main() { println!("changed"); }\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
 click 835 444
 type hello there
@@ -8,15 +8,16 @@ key Return
 item OK: hello there
 sh python3 scripts/mcp-call.py "hello there" task_create '{"title":"Check the greeting"}' "Made AH-1"
 sh python3 scripts/mcp-call.py "hello there" task_attach '{"id":"AH-1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "hello there" request_review '{"target":"main","title":"Check the greeting","summary":"Greets by name now."}' "Review CR-1 is open"
+sh python3 scripts/mcp-call.py "hello there" request_review '{"target":"main","title":"Check the greeting","summary":"Greets by name now."}' "Review PR-1 is open"
 sh python3 scripts/mcp-call.py "hello there" review_get '{"id":"cr-1"}' "Check the greeting"
-type CR-1, AH-1, WW-9512 or CR-9999?
+sh python3 scripts/mcp-call.py "hello there" pull_request_get '{"id":"pr-1"}' "Check the greeting"
+type PR-1, AH-1, WW-9512 or PR-9999, was CR-1?
 key Return
-item OK: CR-1, AH-1, WW-9512 or CR-9999?
+item OK: PR-1, AH-1, WW-9512 or PR-9999, was CR-1?
 shot keys
 # Another tracker's key and a review there isn't open nothing.
 click 612 395                 # WW-9512
-click 740 395                 # CR-9999
+click 740 395                 # PR-9999
 notext Approve
 notext Open review
 # A key's hover card names it.
@@ -25,7 +26,12 @@ text Ticket AH-1 Check the greeting · In development
 move 1000 600
 notext Ticket AH-1 Check the greeting · In development
 # The review's key opens the review beside the chat; Escape closes it.
-click 521 395                 # CR-1
+click 521 395                 # PR-1
+text Open full
+key Escape
+notext Open full
+# So does the key it had.
+click 823 395                 # CR-1
 text Open full
 key Escape
 notext Open full

@@ -7,14 +7,14 @@ key Return
 item OK: review the demo
 sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"The payment test"}' "Review CR-1"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the demo","summary":"The payment test"}' "Review PR-1"
 click Tickets
 text Search tickets
 click Display options
 click List
 sql SELECT json_extract(body, '$.value.tasks.items[0].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list
 entity review id=r1 on.ticket=t1
-textmatch Review CR-1 · .*
+textmatch Review PR-1 · .*
 click AH-1 Check the demo
 textcount 1 Open review
 click 700 131                 # Review row
@@ -36,13 +36,13 @@ text Request changes · 1
 click 600 700
 key ctrl+Return
 entity review id=r1 request.waiting_on=author status=open
-sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review CR-1: changes requested%Please update the payment test.%' => 1
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%Review PR-1: changes requested%Please update the payment test.%' => 1
 # Requesting changes sends the ticket back to development.
 entity task id=t1 status=in_development
 sh printf 'assert second_version\n' > "$REPO/tests/payment_requests/integration/test_payment_requests_with_a_very_long_filename.py"
 sh printf '\n// New in the update.\n' >> "$REPO/src/main.rs"
 sh scripts/commit-work.sh "$REPO" "Update the payment test"
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Updated the payment test"}' "Review CR-1 on AH-1 is updated"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the demo","summary":"Updated the payment test"}' "Review PR-1 on AH-1 is updated"
 sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
 entity task id=t1 status=in_review
 text Waiting on you

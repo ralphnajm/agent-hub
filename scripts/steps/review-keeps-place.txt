@@ -8,29 +8,29 @@ key Return
 item OK: review the demo
 sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the lines"}'
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the lines","summary":"Longer files."}' "Review CR-1 is open for the operator on AH-1"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"target":"main","title":"Check the lines","summary":"Longer files."}' "Review PR-1 is open for the operator on AH-1"
 entity task id=t1 status=in_review
 click Tickets
 text Search tickets
 click Display options
 click List
-textmatch Review CR-1 · .*
+textmatch Review PR-1 · .*
 click AH-1 Check the lines
 text Waiting on you
 click 700 131
 # The Overview: a thread on a line, opened in place, then comments after it to
 # make the page long, and scrolled until the thread is above what's shown.
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Is this line needed?","path":"README.md","line":3}' "Said in thread 1 of review CR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Is this line needed?","path":"README.md","line":3}' "Said in thread 1 of review PR-1"
 text Claude Code commented on README.md:3
 click Thread on README.md:3: Is this line needed?
 text Resolve
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"First thought."}' "Commented on review CR-1"
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Second thought."}' "Commented on review CR-1"
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Third thought."}' "Commented on review CR-1"
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Fourth thought."}' "Commented on review CR-1"
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Fifth thought."}' "Commented on review CR-1"
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Sixth thought."}' "Commented on review CR-1"
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Seventh thought."}' "Commented on review CR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"First thought."}' "Commented on review PR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Second thought."}' "Commented on review PR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Third thought."}' "Commented on review PR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Fourth thought."}' "Commented on review PR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Fifth thought."}' "Commented on review PR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Sixth thought."}' "Commented on review PR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Seventh thought."}' "Commented on review PR-1"
 sql SELECT json_array_length(json_extract(body, '$.request.timeline')) FROM entities WHERE kind = 'review' AND id = 'r1' => 9
 scroll 700 500 15
 settled
@@ -38,8 +38,8 @@ mark
 shot scrolled
 # The agent replies in the open thread, above what's read: its card grows,
 # and a comment after it lands at the end. What's shown stays where it was.
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","thread":1,"text":"Kept it: it matches the README."}' "Said in thread 1 of review CR-1"
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Eighth thought."}' "Commented on review CR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","thread":1,"text":"Kept it: it matches the README."}' "Said in thread 1 of review PR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Eighth thought."}' "Commented on review PR-1"
 changed 290 700 780 170
 unchanged 290 100 780 600
 shot replied
@@ -55,8 +55,8 @@ mark
 shot files
 # A comment on the file above, and one lower in this file, move nothing: the
 # list's count on README.md says the update is in.
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Nine thought.","path":"README.md","line":5}' "Said in thread 2 of review CR-1"
-sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Ten thought.","path":"src/main.rs","line":60}' "Said in thread 3 of review CR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Nine thought.","path":"README.md","line":5}' "Said in thread 2 of review PR-1"
+sh python3 scripts/mcp-call.py "review the demo" review_comment '{"review":"r1","text":"Ten thought.","path":"src/main.rs","line":60}' "Said in thread 3 of review PR-1"
 changed 255 128 90 22
 unchanged 360 100 900 760
 shot commented
@@ -66,7 +66,7 @@ settled
 mark
 sh printf 'A line above.\n' >> "$REPO/README.md"
 sh scripts/commit-work.sh "$REPO" "Add a line above"
-sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the lines","summary":"A line more."}' "Review CR-1 on AH-1 is updated"
+sh python3 scripts/mcp-call.py "review the demo" request_review '{"title":"Check the lines","summary":"A line more."}' "Review PR-1 on AH-1 is updated"
 log Kept the review's place at src/main.rs
 text Collapse src/main.rs
 unchanged 360 100 900 760

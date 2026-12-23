@@ -18,7 +18,7 @@ sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status
 entity thread "title=Task AH-1: Probe the job" state=idle
 # The worker completes, and its bot opens the review of its work: it's idle, not in review, and the review waits on you.
 sh python3 scripts/mcp-call.py "Task AH-1: Probe the job" task_complete '{"outcome":"Said hello."}'
-sh python3 scripts/mcp-call.py "hello watcher" request_review '{"ticket":"t1","target":"main","title": "Look at the job", "summary": "Said hello."}' "Review CR-1 is open for the operator"
+sh python3 scripts/mcp-call.py "hello watcher" request_review '{"ticket":"t1","target":"main","title": "Look at the job", "summary": "Said hello."}' "Review PR-1 is open for the operator"
 entity review id=r1 requester.id=19d0000000a-1-0 reviewers.0.party.id=operator
 entity thread "title=Task AH-1: Probe the job" state=idle
 sh python3 scripts/mcp-call.py "hello watcher" thread_list '{}' "[idle] Task AH-1: Probe the job (Claude Code), works on AH-1"

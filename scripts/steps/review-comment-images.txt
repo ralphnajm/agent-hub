@@ -9,9 +9,9 @@ click 835 444
 type image review
 key Return
 within 15 item OK: image review
-sh python3 scripts/mcp-call.py "image review" request_review '{"target":"main","title":"Shots","summary":"What it looks like:\n\n![](shots/summary.png)"}' "Review CR-1 is open"
-sh python3 scripts/mcp-call.py "image review" review_comment '{"review":"r1","text":"Compare:\n\n![after](shots/comment.png)"}' "Commented on review CR-1"
-sh python3 scripts/mcp-call.py "image review" review_comment "{\"review\":\"r1\",\"text\":\"Older: ![]($REPO/shots/old.png)\"}" "Commented on review CR-1"
+sh python3 scripts/mcp-call.py "image review" request_review '{"target":"main","title":"Shots","summary":"What it looks like:\n\n![](shots/summary.png)"}' "Review PR-1 is open"
+sh python3 scripts/mcp-call.py "image review" review_comment '{"review":"r1","text":"Compare:\n\n![after](shots/comment.png)"}' "Commented on review PR-1"
+sh python3 scripts/mcp-call.py "image review" review_comment "{\"review\":\"r1\",\"text\":\"Older: ![]($REPO/shots/old.png)\"}" "Commented on review PR-1"
 file data/agent-hub/tasks/reviews/r1/files/*/summary.png PNG
 file data/agent-hub/tasks/reviews/r1/files/*/comment.png PNG
 # A missing file fails the call and changes nothing.

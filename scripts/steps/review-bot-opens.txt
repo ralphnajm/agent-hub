@@ -18,7 +18,7 @@ sh python3 scripts/mcp-call.py "review the demo" task_complete '{"outcome":"Says
 entity task id=t1 status=in_review
 within 28 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%Open its review with request_review (ticket AH-1)%' => 1
 # The bot opens it, as the one who asked, and it waits on you.
-sh python3 scripts/mcp-call.py "Watcher chat" request_review '{"ticket":"t1","target":"main","title":"Check the demo","summary":"Says more."}' "Review CR-1 is open for the operator on AH-1"
+sh python3 scripts/mcp-call.py "Watcher chat" request_review '{"ticket":"t1","target":"main","title":"Check the demo","summary":"Says more."}' "Review PR-1 is open for the operator on AH-1"
 entity review id=r1 on.ticket=t1 requester.id=19d0000000a-1-0 reviewers.0.party.id=operator
 noentity review id=r1 reviewers.1.party.id=watcher
 click Tickets
@@ -26,7 +26,7 @@ text Search tickets
 click All tickets
 click Display options
 click List
-textmatch Review CR-1 · .*
+textmatch Review PR-1 · .*
 click AH-1 Check the demo
 text Open review
 click 700 131
@@ -44,6 +44,6 @@ text Request changes · 1
 click Request changes · 1
 entity review id=r1 status=open request.waiting_on=author
 # The bot's chat gets the round, with what to do about it; the worker's thread gets nothing.
-within 28 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'review_round' AND json_extract(body, '$.text') LIKE 'Review CR-1: changes requested%Mention the wording.%Note in your memory%' => 1
+within 28 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'review_round' AND json_extract(body, '$.text') LIKE 'Review PR-1: changes requested%Mention the wording.%Note in your memory%' => 1
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.origin') = 'review_round' AND owner != '19d0000000a-1-0' => 0
 entity task id=t1 status=in_development

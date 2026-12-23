@@ -13,7 +13,7 @@
 text Search settings
 scroll 835 600 40
 settled
-click 1109 391
+click 1109 317
 # Signed out: it says so until there's a sign-in.
 within 20 sql SELECT json_extract(body, '$.readiness') LIKE '%sign-in chatgpt%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
 shot signed-out

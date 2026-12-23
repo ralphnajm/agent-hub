@@ -76,12 +76,7 @@ impl Adapter for ClaudeAdapter {
             Some(_) => {}
             None => return Readiness::Unknown(format!("Couldn't read the version of {}", agent.path.display())),
         }
-        let output = std::process::Command::new(&agent.path)
-            .args(["auth", "status"])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output();
-        match output.ok().and_then(|output| serde_json::from_slice::<wire::AuthStatus>(&output.stdout).ok()) {
+        match auth_status(&agent.path) {
             Some(status) if status.logged_in => Readiness::Ready,
             Some(_) => Readiness::SignedOut { command: "claude auth login".to_owned() },
             None => Readiness::Unknown("Couldn't ask Claude Code whether it's signed in".to_owned()),
@@ -149,6 +144,10 @@ impl Adapter for ClaudeAdapter {
         session
     }
 
+    fn needs_sign_in(&self, error: &str) -> Option<ar_agents::Subscription> {
+        unsigned(&error.to_lowercase()).then_some(ar_agents::Subscription::Claude)
+    }
+
     fn transient_error(&self, error: &str) -> bool {
         // Both texts Claude Code gives when it gave up waiting on its refresh lock.
         error.to_lowercase().contains("another claude code process is refreshing")
@@ -166,8 +165,8 @@ impl Adapter for ClaudeAdapter {
 
     fn hint(&self, error: &str) -> Option<String> {
         let error = error.to_lowercase();
-        let hint = if error.contains("/login") || error.contains("invalid api key") || error.contains("not logged in") {
-            "Sign Claude Code in: run `claude auth login` in a terminal, then send your message again."
+        let hint = if unsigned(&error) {
+            "Sign in to Claude, then send your message again."
         } else if error.contains("selected model") {
             "Pick another model from the model menu, then send your message again."
         } else if ["usage limit", "rate limit", "session limit", "weekly limit", "spend limit"]
@@ -187,6 +186,37 @@ impl Adapter for ClaudeAdapter {
         };
         Some(hint.to_owned())
     }
+}
+
+/// Whether `error`, in lower case, is Claude Code saying it isn't signed in.
+pub fn unsigned(error: &str) -> bool {
+    ["/login", "invalid api key", "not logged in"].iter().any(|said| error.contains(said))
+}
+
+/// How long `claude auth` is given to answer.
+const AUTH_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The arguments that sign Claude Code in to a Claude plan, opening the
+/// browser. It prints the address to open by hand, and reads the code that
+/// page ends on from its input.
+pub const SIGN_IN_ARGS: [&str; 3] = ["auth", "login", "--claudeai"];
+
+/// Asks the Claude Code at `program` whether it's signed in, and as whom. Its
+/// credentials stay its own: nothing here reads them.
+pub fn auth_status(program: &Path) -> Option<wire::AuthStatus> {
+    let mut command = std::process::Command::new(program);
+    command.args(["auth", "status"]);
+    let output = ar_agents::supervisor::run_command(&mut command, AUTH_WITHIN, || false).ok()?;
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+/// Signs the Claude Code at `program` out, everywhere it's used on this computer.
+pub fn sign_out(program: &Path) -> anyhow::Result<()> {
+    let mut command = std::process::Command::new(program);
+    command.args(["auth", "logout"]);
+    let output = ar_agents::supervisor::run_command(&mut command, AUTH_WITHIN, || false)?;
+    anyhow::ensure!(output.status.success(), "Claude Code didn't sign out");
+    Ok(())
 }
 
 /// The stream-json protocol of one session.
@@ -1383,7 +1413,7 @@ mod tests {
     #[test]
     fn says_what_to_do_about_known_errors() {
         assert!(
-            ClaudeAdapter.hint("Invalid API key · Please run /login").is_some_and(|h| h.contains("claude auth login"))
+            ClaudeAdapter.hint("Invalid API key · Please run /login").is_some_and(|h| h.contains("Sign in to Claude"))
         );
         assert!(
             ClaudeAdapter.hint("There's an issue with the selected model").is_some_and(|h| h.contains("model menu"))

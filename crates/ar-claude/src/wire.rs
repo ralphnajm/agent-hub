@@ -480,6 +480,9 @@ pub struct AuthStatus {
     #[serde(default)]
     pub logged_in: bool,
     pub auth_method: Option<String>,
+    pub email: Option<String>,
+    /// The Claude plan it's signed in to; none with a login billed by the token.
+    pub subscription_type: Option<String>,
 }
 
 /// A question of the `AskUserQuestion` tool's input.

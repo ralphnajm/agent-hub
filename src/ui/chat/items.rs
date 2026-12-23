@@ -29,6 +29,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::lightbox::Picture;
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::subscriptions::{self, Spot, Subscription};
 use crate::ui::syntax;
 use ar_agents::ToolKind;
 use ar_agents::transcript::{Activity, Item, ToolStatus};
@@ -174,6 +175,34 @@ fn retry_button(index: usize, view: &Entity<ChatView>, cx: &App) -> Option<Butto
                 view.update(cx, |this, cx| this.runner.update(cx, ThreadRunner::retry));
             }),
     )
+}
+
+/// Sign in, on the thread's last error when that's what it asks for.
+fn sign_in_buttons(
+    error: &str,
+    index: usize,
+    view: &Entity<ChatView>,
+    cx: &App,
+) -> (Option<Subscription>, Vec<Button>) {
+    let chat = view.read(cx);
+    let thread = chat.thread(cx);
+    if chat.read_only(cx) || thread.is_done() || index + 1 != thread.transcript.items.len() {
+        return (None, Vec::new());
+    }
+    let Some(which) = thread
+        .agents
+        .get(thread.active())
+        .and_then(|agent| crate::agents::adapter(agent.kind))
+        .and_then(|adapter| adapter.needs_sign_in(error))
+    else {
+        return (None, Vec::new());
+    };
+    // Signed in to ChatGPT since, Retry is all it takes. Claude Code may say
+    // it's signed in while what it has doesn't work.
+    if which == Subscription::ChatGpt && !subscriptions::lacks(which, cx) {
+        return (None, Vec::new());
+    }
+    (Some(which), subscriptions::buttons(which, Spot::Thread { id: "error", named: false }, cx))
 }
 
 /// Whether `item` stays out of the conversation as the user sees it: where a
@@ -492,8 +521,10 @@ fn render_content(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity
                     .children(retry_button(index, view, cx)),
             )
             .into_any_element(),
-        Item::Error { text: error, hint } => row
-            .child(
+        Item::Error { text: error, hint } => {
+            let (needed, buttons) = sign_in_buttons(error, index, view, cx);
+            let waiting = needed.and_then(|which| subscriptions::waiting(which, cx)).map(|(line, _)| line);
+            row.child(
                 h_flex()
                     .items_start()
                     .gap_2()
@@ -510,20 +541,35 @@ fn render_content(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity
                             .min_w_0()
                             .gap_1()
                             .child(find::text(("error", index), error, index, Part::Text, view, cx))
-                            .when_some(hint.as_deref().filter(|_| !view.read(cx).read_only(cx)), |this, hint| {
-                                this.child(div().text_color(theme.muted_foreground).child(find::text(
-                                    ("error-hint", index),
-                                    hint,
-                                    index,
-                                    Part::Hint,
-                                    view,
-                                    cx,
-                                )))
-                            }),
+                            // While a sign-in waits, what to do about it.
+                            .when_some(waiting.as_deref(), |this, line| {
+                                this.child(div().text_color(theme.muted_foreground).child(line.to_owned()))
+                            })
+                            .when_some(
+                                hint.as_deref().filter(|_| waiting.is_none() && !view.read(cx).read_only(cx)),
+                                |this, hint| {
+                                    this.child(div().text_color(theme.muted_foreground).child(find::text(
+                                        ("error-hint", index),
+                                        hint,
+                                        index,
+                                        Part::Hint,
+                                        view,
+                                        cx,
+                                    )))
+                                },
+                            ),
                     )
-                    .child(div().flex_none().min_h(px(28.)).children(retry_button(index, view, cx))),
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap_1()
+                            .min_h(px(28.))
+                            .children(buttons)
+                            .children(retry_button(index, view, cx)),
+                    ),
             )
-            .into_any_element(),
+            .into_any_element()
+        }
     }
 }
 

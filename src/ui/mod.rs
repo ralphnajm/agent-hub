@@ -284,6 +284,7 @@ pub fn run(agents: Vec<DetectedAgent>, repo: Option<PathBuf>) {
         // The MCP servers' values, before a thread resumes; the agents' own servers come in the first time.
         crate::mcp::init(cx);
         crate::chatgpt::init(cx);
+        subscriptions::init(cx);
         // Stop the agents an earlier run left behind, record ours, and end them when the app quits.
         let record = store::state_dir().join("agents.json");
         let reaped = supervisor::reap_orphans(&record);

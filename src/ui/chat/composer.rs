@@ -23,6 +23,8 @@ use crate::ui::attachments::{self, Clipped};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sidebar::path_name;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::subscriptions::{self as sign_in, Spot, Subscription};
+use ar_agents::AgentKind;
 use ar_agents::{Readiness, StepStatus};
 use ar_repo::worktree::{Kept, Landed};
 
@@ -216,8 +218,28 @@ impl ChatView {
                     .into_any_element(),
             );
         }
+        let mut buttons = Vec::new();
         let message = match self.catalog.read(cx).readiness.get(&agent.kind)? {
             Readiness::Ready | Readiness::Unknown(_) => return None,
+            // Signed in from here; Codex in its own CLI.
+            Readiness::SignedOut { .. } if agent.kind != AgentKind::Codex => {
+                let subscriptions: &[Subscription] = if agent.kind == AgentKind::Claude {
+                    &[Subscription::Claude]
+                } else {
+                    &[Subscription::ChatGpt, Subscription::Claude]
+                };
+                let hub = agent.kind == AgentKind::Hub;
+                for which in subscriptions {
+                    if !hub || sign_in::lacks(*which, cx) {
+                        let place = Spot::Thread { id: "composer", named: hub };
+                        buttons.extend(sign_in::buttons(*which, place, cx));
+                    }
+                }
+                subscriptions
+                    .iter()
+                    .find_map(|which| sign_in::waiting(*which, cx))
+                    .map_or_else(|| format!("{name} isn't signed in."), |(line, _)| line)
+            }
             Readiness::SignedOut { command } => {
                 format!("{name} isn't signed in. Run `{command}` in a terminal, then send your message.")
             }
@@ -238,7 +260,8 @@ impl ChatView {
                 .border_color(theme.warning)
                 .text(Text::Sm, cx)
                 .child(icon(IconName::TriangleAlert, IconSize::Md).text_color(theme.warning))
-                .child(SharedString::from(message))
+                .child(div().flex_1().min_w_0().child(SharedString::from(message)))
+                .children(buttons)
                 .into_any_element(),
         )
     }

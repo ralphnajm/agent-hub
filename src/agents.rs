@@ -11,7 +11,7 @@ static HUB: ar_pi::PiAdapter = ar_pi::PiAdapter::new(&crate::chatgpt::ACCOUNT, c
 
 /// The `claude` that turns of Agent Hub's own agent on Claude run: the
 /// settings' command, else the one found, whether or not Claude Code is on.
-fn claude_command() -> Option<std::path::PathBuf> {
+pub fn claude_command() -> Option<std::path::PathBuf> {
     let set = crate::data::settings().read(|settings| settings.agent_defaults(AgentKind::Claude).path);
     set.filter(|path| path.is_file()).or_else(|| ar_agents::program_path(AgentKind::Claude))
 }

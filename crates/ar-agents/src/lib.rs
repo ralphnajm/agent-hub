@@ -30,6 +30,23 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use title::TitleRequest;
 
+/// A subscription the user signs in to from the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Subscription {
+    ChatGpt,
+    /// Claude Code's sign-in.
+    Claude,
+}
+
+impl Subscription {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ChatGpt => "ChatGPT",
+            Self::Claude => "Claude",
+        }
+    }
+}
+
 /// A coding agent the app knows about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -128,6 +145,11 @@ pub trait Adapter: Send + Sync {
     /// What the user can do about an error the agent reported, if the
     /// adapter knows; shown with the error.
     fn hint(&self, _error: &str) -> Option<String> {
+        None
+    }
+
+    /// The subscription to sign in to for `error`, when that's what it takes.
+    fn needs_sign_in(&self, _error: &str) -> Option<Subscription> {
         None
     }
 

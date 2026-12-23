@@ -477,13 +477,11 @@ impl WorkspaceView {
         UsageBook::init(agents::for_usage(&enabled_agents, &detected), cx);
         // Signing in to ChatGPT, or the sign-in running out, changes what Hub offers and reads.
         let sign_in = crate::chatgpt::changes(cx);
-        cx.observe(&sign_in, |this: &mut Self, _, cx| {
-            if let Some(agent) = this.agents.iter().find(|agent| agent.kind == AgentKind::Hub).cloned() {
-                this.ask_models_of(&agent, cx);
-                if let Some(book) = UsageBook::global(cx) {
-                    book.update(cx, |book, cx| book.refresh(agent.kind, cx));
-                }
-            }
+        cx.observe(&sign_in, |this: &mut Self, _, cx| this.ask_again(&[AgentKind::Hub], cx)).detach();
+        // Claude Code's sign-in is its own and Hub's.
+        let claude_sign_in = super::subscriptions::global(cx);
+        cx.subscribe(&claude_sign_in, |this: &mut Self, _, _: &super::subscriptions::SignInChanged, cx| {
+            this.ask_again(&[AgentKind::Claude, AgentKind::Hub], cx);
         })
         .detach();
         let status_bar = cx.new(StatusBar::new);
@@ -897,6 +895,17 @@ impl WorkspaceView {
     pub(super) fn ask_models_of(&self, agent: &DetectedAgent, cx: &mut Context<Self>) {
         let repo = self.workspace.active().map_or_default(Path::to_path_buf);
         data::apply(Actor::App, CatalogAction::Ask { agent: agent.kind, repo, asked: Asked::Offer }, cx);
+    }
+
+    /// Asks the agents of `kinds` again what they offer and how their limits
+    /// stand, after a sign-in changed.
+    fn ask_again(&self, kinds: &[AgentKind], cx: &mut Context<Self>) {
+        for agent in self.agents.iter().filter(|agent| kinds.contains(&agent.kind)) {
+            self.ask_models_of(agent, cx);
+            if let Some(book) = UsageBook::global(cx) {
+                book.update(cx, |book, cx| book.refresh(agent.kind, cx));
+            }
+        }
     }
 
     /// Opens `repo`, with the thread last open in it, or a new one.
@@ -1657,6 +1666,8 @@ impl WorkspaceView {
     /// Opens the app's settings and their category sidebar.
     pub(super) fn open_app_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ensure_app_settings(window, cx);
+        // Signed in or out elsewhere since.
+        super::subscriptions::global(cx).update(cx, super::subscriptions::Subscriptions::read_claude);
         self.sidebar.visible = true;
         self.show_rail(Rail::Settings, cx);
     }

@@ -40,7 +40,7 @@ impl SettingsPage {
         // An integration that's on says how it's doing where its description was.
         let host = integrations::host_of(&def.kind);
         // A subscription's row says its state.
-        let subscription = subscriptions::of(&def.kind).map(|which| self.subscription_line(which, cx));
+        let subscription = subscriptions::of(&def.kind).map(|which| self.subscription_line(def, which, cx));
         let description = subscription
             .as_ref()
             .map(|(line, _)| line.clone())
@@ -293,7 +293,7 @@ impl SettingsPage {
             }
             Kind::Secret { .. } => self.render_secret(def, cx),
             Kind::Subscription(_) => match subscriptions::of(&def.kind) {
-                Some(which) => self.render_subscription_control(which, cx),
+                Some(which) => self.render_subscription_control(def, which, cx),
                 None => div().into_any_element(),
             },
             Kind::Integration(_) => match integrations::host_of(&def.kind) {

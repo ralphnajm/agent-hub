@@ -1028,6 +1028,11 @@ does between two models of one provider. [`claude.ts`](../helper/src/claude.ts) 
   model is on the other plan, the thread isn't paused: the turn fails, and the next message goes on the picked model.
 - **Environment.** The helper goes without `PI_CLAUDE_CODE_ALLOW_USAGE_CREDITS`, which would lift the guard,
   `PI_CLAUDE_CODE_COMMAND` (the app sets the command itself), `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`.
+- **Signing in** is Claude Code's: the app runs `claude auth login --claudeai` (supervised, as the ChatGPT
+  sign-in), which opens the browser, takes the address it prints to copy and writes a pasted code to its input;
+  `claude auth status` says the state and `claude auth logout` signs out, after asking, as that's everywhere on the
+  computer. The app never reads Claude's credentials. A thread that needs either sign-in has its button
+  (`Adapter::needs_sign_in`).
 - **Sign-in and errors** are the plan's: the sign-in gate, the retry of a transient failure and the hints are Claude
   Code's. A refusal of third-party use says to go on with Claude Code, and a failure that looks like a changed CLI
   names the version last tested (`ar_pi::TESTED_CLAUDE`), since Claude Code updates itself.

@@ -5,6 +5,9 @@ under crates/ar-claude/tests/fixtures/<version>/. It never reaches a model.
 
     fake-claude.py --version        the recorded version
     fake-claude.py auth status      signed in; to the plan `FAKE_CLAUDE_PLAN` names, if it's set
+    fake-claude.py auth login       signs in the account in the folder `FAKE_CLAUDE_ACCOUNT`, as if the browser came
+    fake-claude.py auth logout      back after a moment, or with `browser-stays` in it once the code `good-code` is
+                                    typed; signs it out. With the folder set, `auth status` says what these left
     fake-claude.py -p ...           a stream-json session
     fake-claude.py -p ... -- PROMPT   with no stream-json: the one-shot request that
                                       names a chat, which answers the message's first
@@ -1032,16 +1035,43 @@ def pi_turn(args):
     emit({"type": "result", "subtype": "success", "is_error": False})
 
 
+def auth(args):
+    folder = os.environ.get("FAKE_CLAUDE_ACCOUNT")
+    signed_in = Path(folder, "signed-in") if folder else None
+    if args[:1] == ["status"]:
+        if signed_in and not signed_in.exists():
+            print(json.dumps({"loggedIn": False, "authMethod": "none"}))
+            sys.exit(1)
+        plan = os.environ.get("FAKE_CLAUDE_PLAN")
+        print(json.dumps({"loggedIn": True, "authMethod": "claude.ai",
+                          **({"email": "claude.person@example.com"} if signed_in else {}),
+                          **({"subscriptionType": plan} if plan else {})}))
+    elif args[:2] == ["login", "--claudeai"] and signed_in:
+        print("Opening browser to sign in\u2026\nIf the browser didn't open, visit:\n"
+              "https://claude.example/oauth/authorize?state=private-state", flush=True)
+        print("Paste code here if prompted > ", end="", flush=True)
+        if Path(folder, "browser-stays").exists():
+            if sys.stdin.readline().strip() != "good-code":
+                sys.exit(1)
+        else:
+            time.sleep(1)
+        signed_in.touch()
+        print("\nLogin successful.")
+    elif args[:1] == ["logout"] and signed_in:
+        signed_in.unlink(missing_ok=True)
+        print("Successfully logged out from your Anthropic account.")
+    else:
+        sys.exit(1)
+
+
 def main():
     args = sys.argv[1:]
     if "-p" in args and "--input-format" not in args and "<first_message>" in args[-1]:
         name_chat(args)
     elif "--version" in args or "-v" in args:
         print(f"{VERSION} (Claude Code)")
-    elif args[:2] == ["auth", "status"]:
-        plan = os.environ.get("FAKE_CLAUDE_PLAN")
-        print(json.dumps({"loggedIn": True, "authMethod": "claude.ai",
-                          **({"subscriptionType": plan} if plan else {})}))
+    elif args[:1] == ["auth"]:
+        auth(args[1:])
     elif args[:1] == ["mcp"]:
         print("No MCP servers configured.")
     elif "--strict-mcp-config" in args and "dontAsk" in args:

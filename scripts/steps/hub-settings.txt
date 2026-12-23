@@ -10,14 +10,14 @@ shot off
 scroll 835 600 40
 settled
 shot row
-click 1109 391
+click 1109 317
 within 20 sql SELECT user_version FROM pragma_user_version => 13
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["claude","hub"]
 # One backup, of the version before, which a user going back can use.
 sh ls "$(dirname "$HUB")"/hub.db.v12-*.bak
 within 20 sql SELECT body LIKE '%sign-in chatgpt%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
 shot on
-click 1109 391
+click 1109 317
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["claude"]
 sql SELECT user_version FROM pragma_user_version => 13
 sh test "$(ls "$(dirname "$HUB")"/*.bak | wc -l)" = 1

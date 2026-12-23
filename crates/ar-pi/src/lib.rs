@@ -28,7 +28,7 @@ use ar_agents::usage::{Credits, UsageUpdate, UsageWindow, clock_time, limit_text
 use ar_agents::{
     AccessToken, Adapter, AgentKind, AppToolCall, Attachment, Choice, Compaction, ContextEntry, ContextUsage, Decoded,
     DetectedAgent, Event, FileEdit, ModelOption, PermissionMode, PermissionRequest, Prompt, PromptAnswer, Protocol,
-    Question, Readiness, Session, StartOptions, ToolCall, ToolContent, ToolKind, WorkUsage,
+    Question, Readiness, Session, StartOptions, Subscription, ToolCall, ToolContent, ToolKind, WorkUsage,
 };
 use wire::FromHelper;
 
@@ -237,8 +237,10 @@ impl Adapter for PiAdapter {
     }
 
     fn hint(&self, error: &str) -> Option<String> {
-        let unsigned = error.contains("signed in to ChatGPT") || error.contains("ChatGPT sign-in");
-        let claude = if error.contains("charged to Claude usage credits") {
+        let claude_unsigned = self.needs_sign_in(error) == Some(Subscription::Claude);
+        let claude = if claude_unsigned {
+            "Sign in to Claude, then send your message again."
+        } else if error.contains("charged to Claude usage credits") {
             "Turn usage credits off at claude.ai/settings/usage to keep this from happening. Continue with… Claude \
              Code goes on in the same folder."
         } else if error.contains("did not accept this request on your Claude plan limits") {
@@ -253,9 +255,20 @@ impl Adapter for PiAdapter {
                  folder."
             ));
         } else {
-            return unsigned.then(|| "Sign in to ChatGPT, then send your message again.".to_owned());
+            return (self.needs_sign_in(error) == Some(Subscription::ChatGpt))
+                .then(|| "Sign in to ChatGPT, then send your message again.".to_owned());
         };
         Some(claude.to_owned())
+    }
+
+    fn needs_sign_in(&self, error: &str) -> Option<Subscription> {
+        // With no sign-in at all there's no model to run on; GPT is its default.
+        if ["signed in to ChatGPT", "ChatGPT sign-in", "no model to run on"].iter().any(|said| error.contains(said)) {
+            return Some(Subscription::ChatGpt);
+        }
+        // What Claude Code says of its own sign-in, passed on by the helper.
+        let error = error.to_lowercase();
+        ["please run /login", "not logged in"].iter().any(|said| error.contains(said)).then_some(Subscription::Claude)
     }
 
     fn usage(&self, agent: &DetectedAgent) -> anyhow::Result<Option<UsageUpdate>> {
@@ -830,6 +843,11 @@ mod tests {
         assert_eq!(adapter.name_chat(&agent, &request).unwrap(), None);
         let hint = adapter.hint("Hub isn't signed in to ChatGPT").unwrap();
         assert_eq!(hint, "Sign in to ChatGPT, then send your message again.");
+        for said in ["Hub has no model to run on yet", "The ChatGPT sign-in ran out"] {
+            assert_eq!(adapter.needs_sign_in(said), Some(Subscription::ChatGpt), "{said}");
+        }
+        assert_eq!(adapter.needs_sign_in("Not logged in · Please run /login"), Some(Subscription::Claude));
+        assert_eq!(adapter.needs_sign_in("The model is overloaded"), None);
         assert_eq!(adapter.hint("The fake model failed"), None);
     }
 

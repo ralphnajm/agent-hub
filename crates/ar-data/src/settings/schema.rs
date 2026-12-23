@@ -430,32 +430,48 @@ fn build() -> Vec<Def> {
             serde_json::to_value(kind).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
         defs.extend(
             [
-                Def::new(format!("agents.{key}.enabled"), Agents, "Enabled", Kind::AgentSwitch(kind)).describe(
+                Some(Def::new(format!("agents.{key}.enabled"), Agents, "Enabled", Kind::AgentSwitch(kind)).describe(
                     if own {
                         "Experimental: Agent Hub's own agent. Once on, earlier versions can't open your data".to_owned()
                     } else {
                         format!("Use {name} in Agent Hub")
                     },
+                )),
+                Some(
+                    Def::new(
+                        format!("agent_defaults.{key}.path"),
+                        Agents,
+                        "Command",
+                        Kind::Path { placeholder: "Found on PATH" },
+                    )
+                    .describe(format!("The {name} CLI the app runs")),
                 ),
-                Def::new(
-                    format!("agent_defaults.{key}.path"),
-                    Agents,
-                    "Command",
-                    Kind::Path { placeholder: "Found on PATH" },
-                )
-                .describe(format!("The {name} CLI the app runs")),
-                Def::new(format!("agents.{key}.access"), Agents, "Permission mode", Kind::Info)
-                    .describe("Not set by the mode for all agents"),
-                Def::new(format!("agents.{key}.version"), Agents, "Version", Kind::Info),
+                Some(
+                    Def::new(format!("agents.{key}.access"), Agents, "Permission mode", Kind::Info)
+                        .describe("Not set by the mode for all agents"),
+                ),
+                Some(Def::new(format!("agents.{key}.version"), Agents, "Version", Kind::Info)),
+                Some(match kind {
+                    AgentKind::Hub => Def::new("agents.hub.chatgpt", Agents, "ChatGPT", Kind::Subscription("chatgpt"))
+                        .describe("Sign in to the ChatGPT plan it runs GPT on"),
+                    AgentKind::Claude => {
+                        Def::new("agents.claude.status", Agents, "Claude", Kind::Subscription("claude"))
+                            .describe("Claude Code's sign-in")
+                    }
+                    AgentKind::Codex => Def::new(format!("agents.{key}.status"), Agents, "Sign-in", Kind::Info)
+                        .describe("Whether the CLI is signed in"),
+                }),
                 if own {
-                    Def::new("agents.hub.chatgpt", Agents, "ChatGPT", Kind::Subscription("chatgpt"))
-                        .describe("Sign in to the ChatGPT plan it runs GPT on")
+                    Some(
+                        Def::new("agents.hub.claude", Agents, "Claude", Kind::Subscription("claude"))
+                            .describe("The Claude plan it runs Claude on, as Claude Code is signed in"),
+                    )
                 } else {
-                    Def::new(format!("agents.{key}.status"), Agents, "Sign-in", Kind::Info)
-                        .describe("Whether the CLI is signed in")
+                    None
                 },
             ]
             .into_iter()
+            .flatten()
             // Agent Hub's own agent comes with the app, so there's no command to pick; the
             // others follow the mode for all agents.
             .filter(|def| !def.id.ends_with(if own { ".path" } else { ".access" }))

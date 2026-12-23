@@ -292,6 +292,9 @@ impl ChatView {
         // The workspace's files, for links to them and the `@` picker.
         folder.update(cx, Folder::index);
         let folder_observer = cx.observe(&folder, |this, _, cx| this.folder_changed(cx));
+        // A sign-in that's waiting shows where the thread asks for it.
+        let sign_ins = crate::ui::subscriptions::global(cx);
+        subscriptions.push(cx.observe(&sign_ins, |_, _, cx| cx.notify()));
         // Redraw when the models arrive, for the model picker, and search
         // again when the commands do, for an open picker.
         subscriptions.push(cx.observe(&catalog, |this, _, cx| {

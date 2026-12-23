@@ -15,7 +15,7 @@ scroll 835 600 40
 settled
 # Hub is off: there's nothing to sign in yet.
 disabled Sign in to ChatGPT
-click 1109 391
+click 1109 317
 within 20 enabled Sign in to ChatGPT
 settled
 shot signed-out
@@ -71,6 +71,46 @@ sh for pid in $(pgrep -f -- "[-]-sign-in browser"); do tr '\0' '\n' <"/proc/$pid
 restart
 sh ! { for pid in $(pgrep -f -- "[-]-sign-in browser"); do tr '\0' '\n' <"/proc/$pid/environ"; done 2>/dev/null | grep -qx "AGENT_HUB_CHATGPT_CALLBACK=$AGENT_HUB_CHATGPT_CALLBACK"; }
 sh python3 -c "import socket; socket.socket().bind(('$AGENT_HUB_CHATGPT_CALLBACK', 1455))"
+# A thread on Hub says it needs a sign-in, and offers it: before a turn above the composer, and on a turn that failed.
+sh rm "$HOME/openai/browser-stays"
+click 25 66
+settled
+click Start a chat
+text Message Claude Code
+click Agent and model
+click Hub
+text Message Hub
+key Escape
+within 30 text Sign in to ChatGPT
+text Sign in to Claude
+settled
+shot banner
+click Sign in to ChatGPT
+within 30 notext Sign in to ChatGPT
+click Message Hub
+type hello there
+key Return
+within 30 item OK: hello there
+within 30 entity thread agent=hub state=idle
+key ctrl+comma
+click Agents settings
+settled
+scroll 835 600 40
+settled
+click Sign out of ChatGPT
+within 10 text Sign in to ChatGPT
+click 25 66
+settled
+click Message Hub
+type and again
+key Return
+within 30 item Hub has no model to run on yet
+# Above the composer and on the failed turn.
+within 10 textcount 2 Sign in to ChatGPT
+settled
+shot failed-turn
+click 1075 405
+within 30 notext Sign in to ChatGPT
 # No token or account detail is in the app's logs.
 sh ! grep -rIaF -f "$HOME/openai/secrets" "$XDG/state" "$XDG/cache" -l
 sh ! grep -rIaF -e private.person@example.com -e acct-private-1234 "$XDG/state" "$XDG/data" "$XDG/cache" -l

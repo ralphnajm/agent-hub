@@ -1,0 +1,59 @@
+# Claude Code's sign-in from Agent Hub, against the fake `claude`'s account: the row in Settings signs in by itself,
+# asks before it signs out, copies the link and takes a pasted code when the browser doesn't open, and Cancel leaves
+# no process. A thread that needs the sign-in says so, without a command, and signs in from there.
+# setup: mkdir -p "$HOME/claude-account" && printf good-code >"$HOME/claude-account/code"
+# env: FAKE_CLAUDE_ACCOUNT=$HOME/claude-account
+# env: FAKE_CLAUDE_PLAN=max
+# env: AGENT_HUB_LOG=trace
+# The chat, signed out: it offers Sign in, and it's gone once the browser is done.
+text Message Claude Code
+within 30 text Sign in to Claude
+settled
+shot banner
+click Sign in to Claude
+within 30 notext Cancel Claude sign-in
+within 30 notext Sign in to Claude
+file $HOME/claude-account/signed-in
+key ctrl+comma
+click Agents settings
+settled
+scroll 835 600 40
+settled
+within 20 text Sign out of Claude
+settled
+shot signed-in
+# Signing out asks first: it's Claude Code's sign-in, used beyond the app.
+click last Sign out of Claude
+text Confirm signing out of Claude
+file $HOME/claude-account/signed-in
+settled
+shot confirm
+click last Stay signed in to Claude
+file $HOME/claude-account/signed-in
+click last Sign out of Claude
+click last Confirm signing out of Claude
+within 20 text Sign in to Claude
+sh test ! -e "$HOME/claude-account/signed-in"
+# A browser that doesn't open: the link, and the code the page gives, pasted.
+sh touch "$HOME/claude-account/browser-stays"
+click last Sign in to Claude
+within 20 enabled Copy Claude sign-in link
+settled
+shot waiting
+click last Copy Claude sign-in link
+clipboard https://claude.example/oauth/authorize?state=private-state
+copy text/plain $HOME/claude-account/code
+click last Paste Claude code
+within 20 text Sign out of Claude
+file $HOME/claude-account/signed-in
+click last Sign out of Claude
+click last Confirm signing out of Claude
+within 20 text Sign in to Claude
+click last Sign in to Claude
+within 20 text Cancel Claude sign-in
+sh for pid in $(pgrep -f -- "[f]ake-claude.py auth login"); do tr '\0' '\n' <"/proc/$pid/environ"; done 2>/dev/null | grep -qx "FAKE_CLAUDE_ACCOUNT=$FAKE_CLAUDE_ACCOUNT"
+click last Cancel Claude sign-in
+within 20 text Sign in to Claude
+sh ! { for pid in $(pgrep -f -- "[f]ake-claude.py auth login"); do tr '\0' '\n' <"/proc/$pid/environ"; done 2>/dev/null | grep -qx "FAKE_CLAUDE_ACCOUNT=$FAKE_CLAUDE_ACCOUNT"; }
+# Neither the account nor the sign-in's address is in what the app keeps.
+sh ! grep -rIaF -e claude.person@example.com -e private-state "$XDG/state" "$XDG/data" "$XDG/cache" -l

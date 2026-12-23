@@ -839,20 +839,16 @@ mod tests {
         (result["content"][0]["text"].as_str().unwrap().to_owned(), result["isError"].as_bool().unwrap_or(false))
     }
 
-    /// The task tools end to end: the agent's tool server asks the app over its
-    /// socket, and the app (here, a fake one with a session's thread) carries
-    /// the calls out as task actions on the data layer, as the agent.
-    #[cfg(unix)]
     #[test]
     fn a_pull_request_tool_answers_to_either_name_and_its_role_still_holds() {
         let host = || FakeHost { folder: None, revealed: RefCell::default(), plans: RefCell::default() };
         let run =
             |role, tool: &str| super::call(host(), std::env::temp_dir(), role, tool, &json!({"pull_request": "PR-3"}));
-        for tool in ["pull_request_get", "pull_request_get"] {
+        for tool in ["pull_request_get", "review_get"] {
             assert_eq!(run(ToolRole::Worker, tool).text, r#"pull_request_get {"pull_request":"PR-3"}"#);
         }
         // A bot's worker has no way to open a pull request, whatever it calls the tool.
-        for tool in ["pull_request_open", "pull_request_open"] {
+        for tool in ["pull_request_open", "request_review"] {
             let refused = run(ToolRole::Worker, tool);
             assert!(refused.is_error && refused.text.starts_with("Unknown tool"), "{}", refused.text);
             assert!(!run(ToolRole::Agent, tool).is_error);
@@ -860,6 +856,10 @@ mod tests {
         }
     }
 
+    /// The task tools end to end: the agent's tool server asks the app over its
+    /// socket, and the app (here, a fake one with a session's thread) carries
+    /// the calls out as task actions on the data layer, as the agent.
+    #[cfg(unix)]
     #[test]
     fn the_task_tools_change_the_data_as_the_calling_agent() {
         use std::sync::Arc;

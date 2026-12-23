@@ -765,10 +765,6 @@ pub fn unread_reply_note(reply: &str, at: Option<String>) -> String {
     )
 }
 
-/// What a bot's sessions start with, after the app's own context: who it
-/// is, its instructions, its memory index, and how it works. `checkpoint` is
-/// its last handoff, for a session that didn't get it as its first message
-/// ([`handoff_prompt`]): one that started fresh without the bot handing over.
 /// What a bot, or a session that goes on from before, is told of the pull request tools' names: its
 /// notes and its conversation still use the old ones, which work but aren't listed.
 pub const RENAMED_TOOLS: &str = "Code reviews are now pull requests, and CR-12 is PR-12. Their tools are \
@@ -776,6 +772,10 @@ pub const RENAMED_TOOLS: &str = "Code reviews are now pull requests, and CR-12 i
     pull_request_update, pull_request_review (was review_answer) and pull_request_add_reviewer (the others \
     were review_*), with the argument pull_request (was review).";
 
+/// What a bot's sessions start with, after the app's own context: who it
+/// is, its instructions, its memory index, and how it works. `checkpoint` is
+/// its last handoff, for a session that didn't get it as its first message
+/// ([`handoff_prompt`]): one that started fresh without the bot handing over.
 pub fn bot_prompt(
     bot: &Bot,
     instructions: &str,

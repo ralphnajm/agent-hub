@@ -278,7 +278,7 @@ impl ChatView {
         let transcript = self.transcript(cx);
         let mut group = fold::run_at(&transcript.items, index).unwrap_or(index..index + 1);
         // A match in a turn's closed work opens it.
-        if let Some(worked) = super::worked::worked_at(&transcript.items, index, transcript.busy) {
+        if let Some(worked) = self.worked_at(index, cx) {
             group = group.start.min(worked.range.start)..group.end.max(worked.range.end);
         }
         // Or the folded replies of a bot's chat.

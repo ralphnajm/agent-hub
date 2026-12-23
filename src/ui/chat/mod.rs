@@ -125,6 +125,9 @@ pub struct ChatView {
     /// The turns whose work the user opened, by the place in the whole
     /// conversation of their first item; kept with the app's UI state.
     worked_open: std::collections::BTreeSet<usize>,
+    /// The place up to which turns had ended when last seen, in a bot's chat,
+    /// to fold what it said in one that ends.
+    ended_before: usize,
     /// The batches of updates the user opened, by their place in the conversation.
     updates_open: std::collections::BTreeSet<usize>,
     /// Whether the agent was working on a turn when last seen, to show the
@@ -174,6 +177,11 @@ impl ChatView {
             )
         };
         let busy = runner.read(cx).is_busy();
+        // A turn that runs as the chat opens folds when it ends.
+        let ended_before = {
+            let transcript = &runner.read(cx).transcript;
+            transcript.offset + transcript.turn_start().unwrap_or(transcript.items.len())
+        };
         let (read_only, body_focus) = (runner.read(cx).works_for().is_some(), cx.focus_handle());
         let worked_open =
             crate::ui::places::store().read(|state| state.worked_open.get(&id).cloned()).unwrap_or_default();
@@ -330,6 +338,7 @@ impl ChatView {
             unfolded: std::collections::HashSet::new(),
             earlier_open: std::collections::HashSet::new(),
             worked_open,
+            ended_before,
             updates_open,
             busy,
             full_output: std::collections::HashSet::new(),
@@ -852,6 +861,7 @@ impl ChatView {
             }
             scroller.remeasure_items(first.min(known)..known.min(count), cx);
         });
+        self.turns_moved(cx);
         self.update_find_documents(first, false, cx);
         cx.notify();
     }
@@ -860,14 +870,14 @@ impl ChatView {
     /// it's in, or the run before it that it ends (the agent's words after a
     /// run end it, and give it its time).
     fn worked_start(&self, index: usize, cx: &App) -> Option<usize> {
-        let transcript = self.transcript(cx);
-        let at = |index| worked::worked_at(&transcript.items, index, transcript.busy).map(|worked| worked.range.start);
+        let at = |index| self.worked_at(index, cx).map(|worked| worked.range.start);
         at(index).into_iter().chain(index.checked_sub(1).and_then(at)).min()
     }
 
     /// The turn that ended shows its work closed, without its latest step.
     fn busy_changed(&mut self, cx: &mut Context<Self>) {
         let busy = self.thread(cx).is_busy();
+        self.turns_moved(cx);
         if std::mem::replace(&mut self.busy, busy) == busy {
             return;
         }
@@ -877,7 +887,7 @@ impl ChatView {
         let start = items
             .iter()
             .rposition(|item| matches!(item, ar_agents::transcript::Item::Tool(_)))
-            .and_then(|tool| worked::worked_at(items, tool, true))
+            .and_then(|tool| worked::worked_at(items, tool, true, None))
             .map_or(last, |worked| worked.range.start);
         let count = items.len() + 1;
         let start = self.earlier_start(start, cx).unwrap_or(start);

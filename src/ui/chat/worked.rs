@@ -3,22 +3,27 @@
 //! says shows between those rows, as it would on its own, and its reply after
 //! the last. While the turn runs, its last row says so and shows the latest
 //! step under it.
+//!
+//! In a bot's own chat, a turn that has ended folds what the bot said on the
+//! way too, so only its final message shows: the last one before each message
+//! to it, and before anything else that ends a turn. Cards in a message keep it
+//! shown. Every other conversation keeps what the agent said.
 
 use std::ops::Range;
 use std::path::Path;
 
 use gpui::{
     App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, accesskit::Role, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
-use super::marks::{duration, render_thinking};
+use super::marks::{duration, render_compacted, render_thinking};
 use super::tool::{Place, place, render_tool};
 use super::{COLUMN, ChatView};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_agents::transcript::Item;
+use ar_agents::transcript::{Item, ToolStatus};
 
 /// The space between the steps of an open row.
 const STEP_GAP: f32 = 12.;
@@ -30,12 +35,45 @@ enum Step {
     Call,
     /// A call that shows nowhere, such as setting the plan.
     Hidden,
+    /// In a bot's own chat, what it said on the way to its final message.
+    Note,
+    /// Where such a turn's conversation was compacted.
+    Compaction,
 }
 
-/// What `item` is to the turn's work; `None` for what shows on its own, the
-/// agent's words among them, which ends the run of steps before it.
-fn step(item: &Item) -> Option<Step> {
-    match item {
+/// Whether `item` ends what came before it: a message to the agent, a turn
+/// stopped or failed, or a fresh session.
+pub(super) fn ends_turn(item: &Item) -> bool {
+    matches!(item, Item::User { .. } | Item::Notice { .. } | Item::Error { .. } | Item::FreshSession { .. })
+}
+
+/// Whether the item at `index` is something the agent said before its final
+/// message, in a turn that ended: one of the first `ended` items.
+fn is_note(items: &[Item], index: usize, ended: usize) -> bool {
+    let Some(Item::Agent { text, .. }) = items.get(index) else { return false };
+    if index >= ended || text.contains(ar_tasks::widgets::LANGUAGE) {
+        return false;
+    }
+    let rest = &items[index + 1..ended.min(items.len())];
+    let rest = &rest[..rest.iter().position(ends_turn).unwrap_or(rest.len())];
+    // Words that follow one another are one message, so the final one is more than what's right after.
+    let apart = rest.iter().position(|item| !matches!(item, Item::Agent { .. }));
+    apart.is_some_and(|at| {
+        rest[at..].iter().any(|item| matches!(item, Item::Agent { text, .. } if !text.trim().is_empty()))
+    })
+}
+
+/// What the item at `index` is to the turn's work; `None` for what shows on
+/// its own, which ends the run of steps before it. `ended`, in a bot's own
+/// chat, is how many of the items are of turns that ended; elsewhere `None`,
+/// and what the agent says always shows.
+fn step(items: &[Item], index: usize, ended: Option<usize>) -> Option<Step> {
+    let folded = ended.is_some_and(|ended| index < ended);
+    match items.get(index)? {
+        Item::Agent { .. } => ended.filter(|&ended| is_note(items, index, ended)).map(|_| Step::Note),
+        Item::Compacted { .. } if folded => Some(Step::Compaction),
+        // Questions held from before a restart wait for an answer.
+        Item::Tool(tool) if ended.is_some() && matches!(tool.status, ToolStatus::Held(_)) => None,
         Item::Thinking { .. } => Some(Step::Thought),
         Item::Tool(tool) => match place(tool) {
             Place::Work => Some(Step::Call),
@@ -46,7 +84,7 @@ fn step(item: &Item) -> Option<Step> {
     }
 }
 
-/// A run of a turn's thoughts and tool calls, folded into one row.
+/// A run of a turn's work, folded into one row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Worked {
     /// Its items, from its first step to its last. Its first item's place in
@@ -71,29 +109,33 @@ impl Worked {
             1 => "1 tool".to_owned(),
             n => format!("{n} tools"),
         };
-        match self.seconds {
-            _ if self.live => format!("Working… · {tools}"),
-            None => format!("Worked · {tools}"),
-            Some(0) => format!("Worked briefly · {tools}"),
-            Some(seconds) => format!("Worked for {} · {tools}", duration(seconds)),
-        }
+        let worked = match self.seconds {
+            _ if self.live => "Working…".to_owned(),
+            None => "Worked".to_owned(),
+            Some(0) => "Worked briefly".to_owned(),
+            Some(seconds) => format!("Worked for {}", duration(seconds)),
+        };
+        // A bot's notes alone called no tools.
+        if self.tools == 0 { worked } else { format!("{worked} · {tools}") }
     }
 }
 
 /// The run of work the item at `index` is in, if it folds: one with at least
-/// a tool call. A run of thoughts alone shows as its "Thought for 3s" lines,
-/// which take less room than a row. `busy`: whether the agent is working on a turn.
-pub(super) fn worked_at(items: &[Item], index: usize, busy: bool) -> Option<Worked> {
-    step(items.get(index)?)?;
-    let start = items[..index].iter().rposition(|item| step(item).is_none()).map_or(0, |at| at + 1);
-    let end = items[index..].iter().position(|item| step(item).is_none()).map_or(items.len(), |at| index + at);
+/// a tool call or a bot's note. A run of thoughts alone shows as its "Thought
+/// for 3s" lines, which take less room than a row. `busy`: whether the agent is
+/// working on a turn; `ended` as for [`step`].
+pub(super) fn worked_at(items: &[Item], index: usize, busy: bool, ended: Option<usize>) -> Option<Worked> {
+    let step = |at| step(items, at, ended);
+    step(index)?;
+    let start = (0..index).rev().find(|&at| step(at).is_none()).map_or(0, |at| at + 1);
+    let end = (index..items.len()).find(|&at| step(at).is_none()).unwrap_or(items.len());
     let range = start..end;
-    let tools = items[range.clone()].iter().filter(|item| step(item) == Some(Step::Call)).count();
-    if tools == 0 {
+    let tools = range.clone().filter(|&at| step(at) == Some(Step::Call)).count();
+    if tools == 0 && !range.clone().any(|at| step(at) == Some(Step::Note)) {
         return None;
     }
     let latest =
-        range.clone().rev().find(|&at| matches!(step(&items[at]), Some(Step::Call | Step::Thought))).unwrap_or(end - 1);
+        range.clone().rev().find(|&at| matches!(step(at), Some(Step::Call | Step::Thought))).unwrap_or(end - 1);
     // From the user's message or the agent's words before it to its words after it.
     let before = match start.checked_sub(1).map(|at| &items[at]) {
         Some(Item::User { at, .. } | Item::Agent { at, .. }) => *at,
@@ -116,23 +158,79 @@ pub(super) fn leads_to_words(items: &[Item], index: usize) -> bool {
 /// Whether the agent's words at `index` come right before more of its turn's
 /// work (a run of it, or a thought), which then sits a little further below
 /// them than they sit below the work before. Turns stay further apart.
-pub(super) fn leads_to_work(items: &[Item], index: usize, busy: bool) -> bool {
-    matches!(items.get(index + 1), Some(Item::Thinking { .. })) || worked_at(items, index + 1, busy).is_some()
+pub(super) fn leads_to_work(items: &[Item], index: usize, busy: bool, ended: Option<usize>) -> bool {
+    matches!(items.get(index + 1), Some(Item::Thinking { .. })) || worked_at(items, index + 1, busy, ended).is_some()
 }
 
 impl ChatView {
+    /// In a bot's own chat, how many of the items at hand are of turns that
+    /// ended, whose notes fold; `None` elsewhere.
+    pub(super) fn ended(&self, cx: &App) -> Option<usize> {
+        if !self.thread(cx).is_bot_home() {
+            return None;
+        }
+        let transcript = self.transcript(cx);
+        let running = transcript.turn_start().filter(|_| transcript.busy);
+        Some(running.map_or(transcript.items.len(), |start| start.min(transcript.items.len())))
+    }
+
+    /// The run of work the item at `index` is in here ([`worked_at`]).
+    pub(super) fn worked_at(&self, index: usize, cx: &App) -> Option<Worked> {
+        let transcript = self.transcript(cx);
+        worked_at(&transcript.items, index, transcript.busy, self.ended(cx))
+    }
+
+    /// The places in the conversation of the items in `range` the user opened
+    /// work at: more than one once a turn's rows became one.
+    fn opened_in(&self, range: &Range<usize>, cx: &App) -> Vec<usize> {
+        let offset = self.transcript(cx).offset;
+        self.worked_open.range(offset + range.start..offset + range.end).copied().collect()
+    }
+
     /// Whether the user opened the run of work, or find shows a match in it.
     pub(super) fn worked_is_open(&self, worked: &Worked, cx: &App) -> bool {
-        let start = self.transcript(cx).offset + worked.range.start;
-        self.worked_open.contains(&start) || self.find_item().is_some_and(|item| worked.range.contains(&item))
+        !self.opened_in(&worked.range, cx).is_empty()
+            || self.find_item().is_some_and(|item| worked.range.contains(&item))
+    }
+
+    /// A turn that ended folds what a bot said in it. What the user is reading
+    /// further up stays open, so they keep their place.
+    pub(super) fn turns_moved(&mut self, cx: &mut Context<Self>) {
+        let offset = self.transcript(cx).offset;
+        let Some(ended) = self.ended(cx).map(|ended| offset + ended) else { return };
+        let before = std::mem::replace(&mut self.ended_before, ended);
+        if ended <= before {
+            return;
+        }
+        let items = &self.transcript(cx).items;
+        let before = before.saturating_sub(offset).min(items.len());
+        let from = items[..before].iter().rposition(ends_turn).unwrap_or(0);
+        let count = items.len();
+        let scroller = self.scroller.read(cx);
+        let top = scroller.logical_scroll_top().item_ix;
+        let reading = !scroller.is_following_tail() && (from..count).contains(&top);
+        if let Some(worked) = self.worked_at(top, cx).filter(|_| reading)
+            && !self.worked_is_open(&worked, cx)
+            && worked.range.clone().any(|at| is_note(&self.transcript(cx).items, at, ended - offset))
+        {
+            self.worked_open.insert(offset + worked.range.start);
+            self.save_worked_open();
+        }
+        self.scroller.update(cx, |scroller, cx| {
+            let known = scroller.item_count();
+            scroller.remeasure_items(from.min(known)..count.min(known), cx);
+        });
     }
 
     /// Opens or closes the run of work in `range`, as the thread keeps it: by
     /// its first item's place in the conversation.
     fn toggle_worked(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
-        let start = self.transcript(cx).offset + range.start;
-        if !self.worked_open.remove(&start) {
-            self.worked_open.insert(start);
+        let opened = self.opened_in(&range, cx);
+        if opened.is_empty() {
+            self.worked_open.insert(self.transcript(cx).offset + range.start);
+        }
+        for start in opened {
+            self.worked_open.remove(&start);
         }
         self.save_worked_open();
         self.scroller.update(cx, |scroller, cx| scroller.remeasure_items(range, cx));
@@ -158,6 +256,8 @@ fn render_header(worked: &Worked, open: bool, view: &Entity<ChatView>, cx: &App)
     let (view, range) = (view.clone(), worked.range.clone());
     h_flex()
         .id(("worked", worked.range.start))
+        .role(Role::Button)
+        .aria_label(SharedString::from(worked.label()))
         .gap_1p5()
         .min_h(px(28.))
         .cursor_pointer()
@@ -195,6 +295,10 @@ pub(super) fn render(
             Item::Tool(tool) if place(tool) == Place::Hidden && view.read(cx).find_item() != Some(index) => None,
             Item::Tool(tool) => super::items::render_call(tool, index, cwd, cx, view),
             Item::Thinking { text, seconds } => Some(render_thinking(text, *seconds, index, cx, view)),
+            Item::Agent { text, .. } => Some(super::items::render_agent(text, index, true, view, cx)),
+            Item::Compacted { manual, tokens_before, tokens_after } => {
+                Some(render_compacted(*manual, *tokens_before, *tokens_after, cx))
+            }
             _ => None,
         }
     } else if shows_latest {
@@ -242,7 +346,7 @@ pub(super) fn render(
 mod tests {
     use super::*;
     use ar_agents::ToolKind;
-    use ar_agents::transcript::{Tool, ToolStatus};
+    use ar_agents::transcript::Tool;
 
     fn tool(kind: ToolKind) -> Item {
         Item::Tool(Box::new(Tool {
@@ -297,52 +401,52 @@ mod tests {
             said("Sure.", 201),
         ];
         // Each run counts its own tools and time, from the words before it to those after it.
-        let first = worked_at(&items, 2, false).unwrap();
+        let first = worked_at(&items, 2, false, None).unwrap();
         assert_eq!((first.range.clone(), first.tools, first.latest, first.live), (1..4, 2, 3, false));
         assert_eq!(first.label(), "Worked for 40s · 2 tools");
-        assert_eq!(worked_at(&items, 1, false), Some(first));
-        let second = worked_at(&items, 5, false).unwrap();
+        assert_eq!(worked_at(&items, 1, false, None), Some(first));
+        let second = worked_at(&items, 5, false, None).unwrap();
         assert_eq!((second.range.clone(), second.label()), (5..6, "Worked for 10s · 1 tool".to_owned()));
-        let third = worked_at(&items, 7, false).unwrap();
+        let third = worked_at(&items, 7, false, None).unwrap();
         assert_eq!((third.range.clone(), third.label()), (7..9, "Worked for 22s · 1 tool".to_owned()));
         // What the agent says shows on its own, between the runs and after the last.
         for at in [0, 4, 6, 9, 10, 11] {
-            assert_eq!(worked_at(&items, at, false), None, "item {at}");
+            assert_eq!(worked_at(&items, at, false, None), None, "item {at}");
         }
     }
 
     #[test]
     fn thoughts_alone_show_as_they_are() {
         let items = vec![user(100), thought(), said("Here's the plan", 110), thought(), tool(ToolKind::Read)];
-        assert_eq!(worked_at(&items, 1, false), None);
-        assert_eq!(worked_at(&items, 3, false).unwrap().range, 3..5);
+        assert_eq!(worked_at(&items, 1, false, None), None);
+        assert_eq!(worked_at(&items, 3, false, None).unwrap().range, 3..5);
     }
 
     #[test]
     fn a_running_turn_shows_it_works() {
         let mut items = vec![user(100), thought(), tool(ToolKind::Search), tool(ToolKind::Read)];
-        let worked = worked_at(&items, 1, true).unwrap();
+        let worked = worked_at(&items, 1, true, None).unwrap();
         assert_eq!((worked.range.clone(), worked.latest, worked.live), (1..4, 3, true));
         assert_eq!(worked.label(), "Working… · 2 tools");
         // Once the agent says something, that run is done, though the turn runs on.
         items.push(said("Still going", 130));
-        let done = worked_at(&items, 1, true).unwrap();
+        let done = worked_at(&items, 1, true, None).unwrap();
         assert!(!done.live);
         assert_eq!(done.label(), "Worked for 30s · 2 tools");
         // The run after its words is the live one, starting where it did as it grows.
         items.push(tool(ToolKind::Run));
-        let live = worked_at(&items, 5, true).unwrap();
+        let live = worked_at(&items, 5, true, None).unwrap();
         assert_eq!((live.range.clone(), live.live, live.label()), (5..6, true, "Working… · 1 tool".to_owned()));
         items.push(tool(ToolKind::Edit));
-        assert_eq!(worked_at(&items, 6, true).unwrap().range, 5..7);
+        assert_eq!(worked_at(&items, 6, true, None).unwrap().range, 5..7);
         // An older turn doesn't run.
         items.extend([said("Done", 160), user(170), tool(ToolKind::Run)]);
-        assert!(!worked_at(&items, 5, true).unwrap().live);
-        assert!(worked_at(&items, 9, true).unwrap().live);
+        assert!(!worked_at(&items, 5, true, None).unwrap().live);
+        assert!(worked_at(&items, 9, true, None).unwrap().live);
         // Without the times, as in older threads, it just says it worked.
         items[4] = Item::Agent { text: "Still going".into(), at: None };
-        assert_eq!(worked_at(&items, 1, false).unwrap().label(), "Worked · 2 tools");
-        assert_eq!(worked_at(&items, 5, false).unwrap().label(), "Worked · 2 tools");
+        assert_eq!(worked_at(&items, 1, false, None).unwrap().label(), "Worked · 2 tools");
+        assert_eq!(worked_at(&items, 5, false, None).unwrap().label(), "Worked · 2 tools");
     }
 
     #[test]
@@ -361,10 +465,68 @@ mod tests {
             });
         }
         let items = vec![user(100), tool(ToolKind::Read), asking, tool(ToolKind::Edit)];
-        assert_eq!(worked_at(&items, 1, true).unwrap().range, 1..2);
-        assert_eq!(worked_at(&items, 2, true), None);
-        assert_eq!(worked_at(&items, 3, true).unwrap().range, 3..4);
+        assert_eq!(worked_at(&items, 1, true, None).unwrap().range, 1..2);
+        assert_eq!(worked_at(&items, 2, true, None), None);
+        assert_eq!(worked_at(&items, 3, true, None).unwrap().range, 3..4);
         // Without the user's message just before it, how long isn't known.
-        assert_eq!(worked_at(&items, 3, false).unwrap().seconds, None);
+        assert_eq!(worked_at(&items, 3, false, None).unwrap().seconds, None);
+    }
+
+    /// Where the row of each item starts, `None` for what shows on its own.
+    fn rows(items: &[Item], ended: usize) -> Vec<Option<usize>> {
+        (0..items.len()).map(|at| worked_at(items, at, false, Some(ended)).map(|worked| worked.range.start)).collect()
+    }
+
+    #[test]
+    fn a_bots_notes_fold_once_its_turn_ended() {
+        let items = vec![
+            user(100),                // 0
+            said("Looking.", 101),    // 1
+            tool(ToolKind::Read),     // 2
+            said("Found it.", 110),   // 3
+            tool(ToolKind::Edit),     // 4
+            said("Fixed", 140),       // 5
+            said("and pushed.", 141), // 6
+        ];
+        let all = items.len();
+        assert_eq!(rows(&items, all), [None, Some(1), Some(1), Some(1), Some(1), None, None]);
+        assert_eq!(worked_at(&items, 1, false, Some(all)).unwrap().label(), "Worked for 40s · 2 tools");
+        // While it runs, and in other chats, what it says shows.
+        let running = [None, None, Some(2), None, Some(4), None, None];
+        assert_eq!(rows(&items, 0), running);
+        assert_eq!(
+            (0..all).map(|at| worked_at(&items, at, false, None).map(|w| w.range.start)).collect::<Vec<_>>(),
+            running
+        );
+        // Notes alone call no tools.
+        let talk = vec![user(100), said("One moment.", 101), thought(), said("Done.", 130)];
+        assert_eq!(worked_at(&talk, 1, false, Some(4)).unwrap().label(), "Worked for 30s");
+    }
+
+    #[test]
+    fn a_reply_to_each_message_stays_and_so_does_what_needs_the_user() {
+        let cards = "```agent-hub-cards\n{}\n```";
+        let items = vec![
+            user(100),                  // 0
+            said("Checking.", 101),     // 1
+            tool(ToolKind::Run),        // 2
+            said("It passes.", 110),    // 3
+            user(111),                  // 4: sent mid-turn
+            tool(ToolKind::Run),        // 5
+            said(cards, 112),           // 6
+            tool(ToolKind::Run),        // 7
+            said("Both pass.", 120),    // 8
+            user(130),                  // 9
+            said("Trying.", 131),       // 10
+            tool(ToolKind::Run),        // 11
+            said("Still trying.", 140), // 12
+            tool(ToolKind::Run),        // 13
+            Item::Notice { text: "Stopped".into() },
+        ];
+        let got = rows(&items, items.len());
+        // The last words before the user's next message stay, as do cards.
+        assert_eq!(got[..9], [None, Some(1), Some(1), None, None, Some(5), None, Some(7), None]);
+        // A stopped turn keeps its last message.
+        assert_eq!(got[9..], [None, Some(10), Some(10), None, Some(13), None]);
     }
 }

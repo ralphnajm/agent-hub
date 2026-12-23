@@ -1091,6 +1091,15 @@ operator's message answers it: it always shows, and only the ones after it (*upd
 - **Batches fold too.** A batch of notices (`ar_agents::delivery::is_batch`) is one row in a bot's own chat
   ("2 updates: AH-315, AH-313"), which opens to its cards; which are open is kept in `UiState::updates_open`.
   The transcript, and so what the bot got and `thread_read` gives, is the batch as it was.
+- **A turn that ended folds its notes too.** `ui::chat::worked` folds a turn's thoughts and tool calls into
+  "Worked for …" rows, with what the agent says between them. In a bot's own chat, once the turn is over, what the
+  bot said before its final message is part of the row too, so one row opens to the notes and calls in order. The last
+  message before each message to the bot (the operator's or the app's), before a stop or an error, and before a fresh
+  session stays, as does a message with cards, and what asks or asked the operator. `Transcript::turn_start` (not
+  stored) is where the running turn begins, whose messages all show. A turn the agent starts by itself, with no
+  message, is kept apart only while it runs: afterwards it reads as part of the turn before. An open row stays open
+  when rows merge, and one the operator is reading, scrolled up, opens rather than move under them. It is display
+  only: find opens the row holding its match, and copying, exports and `thread_read` are as before.
 
 ### A bot's fresh sessions
 

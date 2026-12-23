@@ -367,7 +367,8 @@ fn render_content(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity
     }
     // Each run of the turn's thoughts and tool calls folds into a row; the agent's words show between them.
     let transcript = view.read(cx).transcript(cx);
-    if let Some(worked) = worked::worked_at(&transcript.items, index, transcript.busy) {
+    let ended = view.read(cx).ended(cx);
+    if let Some(worked) = worked::worked_at(&transcript.items, index, transcript.busy, ended) {
         return worked::render(item, index, &worked, cwd, cx, view);
     }
     match item {
@@ -480,7 +481,7 @@ fn render_content(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity
             .into_any_element()
         }
         // A turn reads as one block: its words sit close to the work around them.
-        Item::Agent { text, .. } if worked::leads_to_work(&transcript.items, index, transcript.busy) => {
+        Item::Agent { text, .. } if worked::leads_to_work(&transcript.items, index, transcript.busy, ended) => {
             row.pb_3().child(render_agent(text, index, true, view, cx)).into_any_element()
         }
         // In a bot's own chat, the reply that closes a turn says whose it is, from its first word.

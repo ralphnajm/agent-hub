@@ -1,0 +1,38 @@
+# In a bot's own chat, a turn that ended folds what the bot said on the way into
+# its Worked row, leaving its final message: while it runs, its messages show.
+# The row opens to the notes and tool calls in order. A message sent mid-turn
+# stays, with the last words before it.
+# The fake Claude's narrate turn: two calls, words, one call, words, two calls, the reply.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click 25 65
+text Start a chat
+click Watcher
+text Message Claude Code
+click 835 444
+type narrate and hold the build
+key Return
+within 20 item sleep 30
+text Working… · 2 tools
+# Running: a row for each stretch of work, with the bot's words between them.
+textmatch Worked (for .*|briefly) · 1 tool
+# Sent mid-turn: it's taken in as the long call ends, and stays where it came.
+click 835 795
+type also check the lint
+key Return
+within 60 item The build passes. Noted: also check the lint
+# Ended: one row up to the message, the last words before it, the message, a row and the reply.
+textmatch Worked (for .*|briefly) · 3 tools
+textmatch Worked( for .*| briefly)? · 2 tools
+notext Working… · 2 tools
+notext Worked for 2s · 1 tool
+settled
+mark
+shot finished
+# The first row opens to the notes and calls in order, and closes again.
+click 560 183
+move 835 760
+changed 472 200 728 200
+shot opened
+click 560 183
+move 835 760
+restored 472 160 728 400

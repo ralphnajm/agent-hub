@@ -278,6 +278,9 @@ pub struct Transcript {
     pub offset: usize,
     /// Whether the agent is working on a turn.
     pub busy: bool,
+    /// The place in the conversation of the running turn's first item; not
+    /// kept, and `None` between turns.
+    turn: Option<usize>,
     pub session_id: Option<String>,
     /// The agent's last message the conversation can be rewound to.
     pub checkpoint: Option<String>,
@@ -334,6 +337,20 @@ impl Transcript {
         self.len() == 0
     }
 
+    /// Where the running turn begins among the items at hand: its message, or
+    /// what the agent did first when it went on by itself. `None` while no
+    /// turn runs, or one with nothing to show yet.
+    pub fn turn_start(&self) -> Option<usize> {
+        self.turn.filter(|_| self.busy).map(|turn| turn.saturating_sub(self.offset))
+    }
+
+    /// Notes that a turn starts with the next item, unless one already runs.
+    fn start_turn(&mut self) {
+        if !self.busy || self.turn.is_none() {
+            self.turn = Some(self.len());
+        }
+    }
+
     /// Marks the tool calls still running or waiting as interrupted, a
     /// subagent's too.
     fn interrupt(&mut self, hold_questions: bool) {
@@ -379,6 +396,7 @@ impl Transcript {
         let rewind = self.rewind_point(index)?.clone();
         self.items.truncate(index);
         self.busy = false;
+        self.turn = None;
         match &rewind {
             Rewind::After(id) => self.checkpoint = Some(id.clone()),
             Rewind::Start => {
@@ -413,6 +431,7 @@ impl Transcript {
             None if !replied && self.session_id.is_none() => Some(Rewind::Start),
             None => None,
         };
+        self.start_turn();
         self.items.push(Item::User { text, attachments, images, rewind, origin, cards, at: now() });
         self.busy = true;
     }
@@ -456,6 +475,7 @@ impl Transcript {
                 | Event::ThinkingDelta(_)
                 | Event::ToolCall(_)
         ) {
+            self.start_turn();
             self.busy = true;
         }
         let changed = self.apply_event(event);
@@ -562,6 +582,7 @@ impl Transcript {
             }
             Event::TurnFinished { error } => {
                 self.busy = false;
+                self.turn = None;
                 error.map(|error| self.push(Item::Error { text: error, hint: None }))
             }
             Event::Models(models) => {
@@ -635,6 +656,7 @@ impl Transcript {
             }
             Event::Exited { error } => {
                 self.busy = false;
+                self.turn = None;
                 self.interrupt(false);
                 let error = error.unwrap_or_else(|| "The agent has stopped.".to_owned());
                 Some(self.push(Item::Error { text: error, hint: None }))
@@ -1530,5 +1552,25 @@ mod tests {
         let handed_over = vec![user(Origin::App), agent("two reviews wait"), fresh, agent("three reviews wait")];
         assert_eq!(updates_in(&handed_over, 0..4, false), vec![0..2, 2..4]);
         assert_eq!(unanswered_reply(&handed_over[..3]), Some(("two reviews wait", Some(5))));
+    }
+
+    #[test]
+    fn a_running_turn_starts_with_its_message_or_its_first_work() {
+        let mut chat = Transcript::default();
+        assert_eq!(chat.turn_start(), None);
+        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        chat.apply(Event::TextDelta("Looking.".into()));
+        chat.push_steered("also".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        assert_eq!(chat.turn_start(), Some(0));
+        chat.apply(Event::TurnFinished { error: None });
+        assert_eq!(chat.turn_start(), None);
+        // The agent going on by itself starts a turn with no message.
+        chat.apply(Event::TextDelta("The job passed.".into()));
+        assert_eq!(chat.turn_start(), Some(3));
+        // Places at hand move as earlier items come.
+        chat.offset = 2;
+        chat.apply(Event::TurnFinished { error: None });
+        chat.push_user("again".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        assert_eq!(chat.turn_start(), Some(4));
     }
 }

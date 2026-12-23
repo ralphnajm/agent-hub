@@ -263,7 +263,7 @@ fn sign_in_once(
     };
     let pkce = Pkce::new();
     let state = ar_oauth::state();
-    ar_oauth::open_in_browser(&ar_oauth::authorize_url(found, &client, &pkce, &state)?)?;
+    crate::browser::open(&ar_oauth::authorize_url(found, &client, &pkce, &state)?)?;
     let code = loopback.wait(&state, ar_oauth::SIGN_IN_WITHIN)?;
     let grant = ar_oauth::exchange_code(http, found, &client, &code, &pkce)?;
     Ok((client, grant))

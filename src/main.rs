@@ -3,6 +3,7 @@
 
 mod agents;
 mod bot_keys;
+mod browser;
 mod chatgpt;
 mod checks;
 mod clock;

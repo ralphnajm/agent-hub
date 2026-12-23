@@ -443,10 +443,15 @@ pub fn refresh(http: &Http, found: &Discovery, client: &Client, old: &Grant) -> 
     grant(&token_request(http, &found.server.token_endpoint, &form)?, Some(token))
 }
 
-/// Opens `url` in the user's browser (in debug builds, the program `AR_TEST_BROWSER` names).
+/// The program that stands in for the browser: the one `AR_TEST_BROWSER` names, in debug builds.
+pub fn test_browser() -> Option<std::ffi::OsString> {
+    if cfg!(debug_assertions) { std::env::var_os(TEST_BROWSER) } else { None }
+}
+
+/// Opens `url` in the user's browser, or in the [`test_browser`]. The app opens
+/// pages through its window system instead, which can bring the browser forward.
 pub fn open_in_browser(url: &str) -> Result<(), Error> {
-    let test = if cfg!(debug_assertions) { std::env::var_os(TEST_BROWSER) } else { None };
-    let mut command = if let Some(program) = test {
+    let mut command = if let Some(program) = test_browser() {
         Command::new(program)
     } else if cfg!(target_os = "macos") {
         Command::new("open")

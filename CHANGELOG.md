@@ -59,6 +59,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- Signing in to ChatGPT or an MCP server brings the browser to the front, instead of opening the page in a window behind Agent Hub.
 - A rebase that changes nothing keeps a review's approval whatever branch the repo's folder has checked out, and the review goes on showing its own branch instead of that one.
 - What a bot's worker asks no longer comes to you when the bot's agent is disabled or not installed. It waits for the bot, whose row says it needs you and why, and reaches it once its agent is back.
 - Work paused while it waited to try again after a sign-in error carries on when it's resumed, instead of staying idle.

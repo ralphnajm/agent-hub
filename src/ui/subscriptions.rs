@@ -298,7 +298,7 @@ impl Subscriptions {
 
     /// Opens the sign-in page, and keeps its address for the user to copy.
     fn open(&mut self, which: Subscription, url: String, cx: &mut Context<Self>) {
-        if let Err(err) = ar_oauth::open_in_browser(&url) {
+        if let Err(err) = crate::browser::open(&url) {
             tracing::warn!("Couldn't open a browser to sign in: {err}");
             toast(Notification::error("Couldn't open the browser: copy the link instead"), cx);
         }

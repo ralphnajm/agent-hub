@@ -1,7 +1,8 @@
 //! The app's pool of the user's MCP servers against `scripts/fake-mcp.py`, a server that keeps notes.
 #![cfg(unix)]
 
-use std::net::TcpListener;
+use std::io::{Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -232,7 +233,17 @@ impl Remote {
             .spawn()
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
-        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        // Until it answers: a connection alone can meet the socket the port came from, which another
+        // test's process holds for a moment while it starts, or itself.
+        let answers = || -> std::io::Result<bool> {
+            let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+            stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+            stream.write_all(b"OPTIONS / HTTP/1.0\r\n\r\n")?;
+            let mut start = [0; 5];
+            stream.read_exact(&mut start)?;
+            Ok(&start == b"HTTP/")
+        };
+        while !answers().unwrap_or(false) {
             assert!(Instant::now() < deadline, "the server didn't start");
             std::thread::sleep(Duration::from_millis(50));
         }

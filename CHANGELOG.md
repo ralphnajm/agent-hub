@@ -64,6 +64,8 @@ notes of its GitHub release.
 
 - Signing in to ChatGPT or an MCP server brings the browser to the front, instead of opening the page in a window behind Agent Hub.
 - Screen readers say what each switch is for, in Settings and elsewhere: for example, "Enable Codex", "Require unit", or "Sync pull requests from GitHub".
+- Agents that start or stop at the same moment no longer garble the record that lets Agent Hub stop the ones left running after a crash.
+- An automation that runs a script shows its time limit as "Time limit: 5m", instead of words that read as if it had failed.
 - A rebase that changes nothing keeps a review's approval whatever branch the repo's folder has checked out, and the review goes on showing its own branch instead of that one.
 - What a bot's worker asks no longer comes to you when the bot's agent is disabled or not installed. It waits for the bot, whose row says it needs you and why, and reaches it once its agent is back.
 - Work paused while it waited to try again after a sign-in error carries on when it's resumed, instead of staying idle.

@@ -265,7 +265,7 @@ impl WorkspaceView {
                 let label = automation.action.script_label().unwrap_or_default();
                 let command = std::iter::once(label).chain(args.iter().cloned()).collect::<Vec<_>>().join(" ");
                 let limit = timeout_minutes.unwrap_or(ar_store::automations::DEFAULT_TIMEOUT);
-                ("Runs the script:", command, Some(format!("Stopped and failed after {limit}m")))
+                ("Runs the script:", command, Some(format!("Time limit: {limit}m")))
             }
         };
         let schedule = match &automation.trigger {

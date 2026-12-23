@@ -384,9 +384,13 @@ fn runs(pid: u32, program: &Path) -> bool {
     })
 }
 
-/// Writes the running agents to the record, if there is one.
+/// Writes the running agents to the record, if there is one. One write at a time, each with the
+/// agents as they are once it's its turn: two at once would share the temporary file, and the
+/// later could write an older list.
 fn save() {
+    static SAVING: Mutex<()> = Mutex::new(());
     let Some(path) = RECORD.get() else { return };
+    let _saving = SAVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let agents: Vec<RecordedAgent> = LIVE
         .lock()
         .unwrap()

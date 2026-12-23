@@ -48,6 +48,6 @@ within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND 
 click Disk check
 textmatch .+: Failed: exit 3
 text disk is full
-text Stopped and failed after 5m
+text Time limit: 5m
 shot popover-failed
 key Escape

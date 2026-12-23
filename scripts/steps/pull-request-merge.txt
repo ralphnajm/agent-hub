@@ -1,0 +1,58 @@
+# A review shows committed work, even when the checkout has pending edits.
+# "Merge" on the tab row merges it without a review: the agent
+# squash-merges the branch into main as one commit and reports it, the review
+# closes as merged and the ticket is done. The ticket's page shows its review
+# in the Review row, never as a task of its own.
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh printf '\nNot committed yet.\n' >> "$REPO/README.md"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"target":"main","title":"Check the demo","summary":"Says more."}' "Pull request PR-1 is open for the operator on AH-1"
+entity task id=t1 status=in_review
+sh git -C "$REPO" diff -- README.md | grep -q '^+Not committed yet.'
+sh scripts/commit-work.sh "$REPO" "Say even more"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Check the demo","summary":"Says more."}' "Pull request PR-1 on AH-1 is updated"
+click Tickets
+text Search tickets
+click Display options
+click List
+sql SELECT json_extract(body, '$.value.tasks.items[0].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list
+entity review id=r1 on.ticket=t1
+text Search tickets
+click AH-1 Check the demo
+textcount 1 Open pull request
+notext Merge                   # merging happens in the review
+notext Approve
+notext Cancel task
+# Details › Id is the only copy button.
+textcount 1 Copy ticket ID
+shot ticket
+click 700 131                 # Review row
+click Files
+text Filter files
+text Merge
+shot files
+click Merge
+within 30 entity task id=t1 status=done
+entity review id=r1 status=closed
+sql SELECT json_extract(body, '$.request.merged.subject') FROM entities WHERE kind = 'review' AND id = 'r1' => Merge the work of work
+sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
+sh test "$(git -C "$REPO" rev-list --count main)" = 2
+sh test -z "$(git -C "$REPO" rev-list --merges main)"
+text Merged
+notext Merge
+shot merged
+# The merged review still opens, and its timeline says how it went.
+click 700 131                 # the merged review row
+click Files
+text Filter files
+text Collapse README.md
+click 102 61
+text You asked for the merge, without a review
+# Merged, its conversation still takes comments, as a merged pull request's does.
+text Add a comment…
+shot overview

@@ -1,0 +1,39 @@
+# A review follows a named target and live committed head. Neither the work
+# already on the target nor dirty files belong in the comparison.
+# setup: git -C "$REPO" checkout -qb release && printf 'Release notes\n' > "$REPO/release-only.txt" && "$ROOT/scripts/commit-work.sh" "$REPO" "Start the release" release && printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
+click 835 444
+type review the release
+key Return
+item OK: review the release
+sh python3 scripts/mcp-call.py "review the release" task_create '{"title":"Check the release work"}'
+sh python3 scripts/mcp-call.py "review the release" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the release" pull_request_open '{"title":"Check the release work","summary":"Updates the demo.","target":"release"}' "Pull request PR-1 is open for the operator on AH-1"
+entity review id=r1 request.snapshot.base_branch=release request.snapshot.branch=work
+sh test "$(git -C "$REPO" rev-parse release)" != "$(git -C "$REPO" rev-parse main)"
+click Tickets
+text Search tickets
+click Display options
+click List
+sql SELECT json_extract(body, '$.value.tasks.items[0].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list
+textmatch Pull request PR-1 · .*
+click AH-1 Check the release work
+text Open pull request
+click 700 131
+click Files
+text Collapse README.md
+notext Collapse release-only.txt
+sh printf 'Follow-up\n' > "$REPO/follow-up.txt" && scripts/commit-work.sh "$REPO" "Add follow-up" && printf 'Draft\n' > "$REPO/draft.txt"
+within 15 text Collapse follow-up.txt
+notext Collapse draft.txt
+# The snapshot still belongs to the original request.
+sql SELECT json_array_length(json_extract(body, '$.request.snapshot.files')) FROM entities WHERE kind = 'review' AND id = 'r1' => 1
+# An update also keeps the original target when the caller supplies another.
+sh python3 scripts/mcp-call.py "review the release" pull_request_open '{"title":"Check the release work","summary":"Adds a follow-up.","target":"main"}' "Pull request PR-1 on AH-1 is updated"
+entity review id=r1 request.snapshot.base_branch=release
+# The fake agent uses the stored target when it squashes.
+click Merge
+within 30 entity review id=r1 status=closed
+entity task id=t1 status=done
+sh test "$(git -C "$REPO" rev-list --count main)" = 1
+sh test "$(git -C "$REPO" log -1 --format=%s release)" = "Merge the work of work"
+sh test "$(git -C "$REPO" show release:follow-up.txt)" = Follow-up

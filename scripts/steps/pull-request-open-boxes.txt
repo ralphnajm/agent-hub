@@ -1,0 +1,63 @@
+# Open boxes on a review's Overview. A click outside an untouched one closes it and still does its
+# own job; one with unsent text stays. The author pushing and asking again several times, and
+# resolving the thread being replied in, neither hides the reply box nor turns Approve off, and the
+# answer goes without the reply, which is still there to post.
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"target":"main","title":"Check the demo","summary":"A small change"}' "Pull request PR-1 is open for the operator on AH-1"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_comment '{"pull_request":"r1","path":"README.md","line":5,"text":"Is this enough?"}' "PR-1"
+click Tickets
+text Search tickets
+click Display options
+click List
+click AH-1 Check the demo
+text Open pull request
+click 700 131                 # Review row
+text Approve
+# An untouched summary box: the click elsewhere closes it and opens Files.
+click Edit summary
+text Cancel
+click Files
+text More about the demo.
+click Overview
+text Edit summary
+notext Cancel
+# A reply with text in it stays.
+textmatch Thread on README.md.*Is this enough.*
+click 700 396                 # The thread's card
+text Reply
+click Reply
+type It will do.
+shot replying
+click Files
+text More about the demo.
+click Overview
+text Cancel
+enabled Approve
+# Several updates in a row, and the thread resolved meanwhile.
+sh printf '\nTwo.\n' >> "$REPO/README.md" && scripts/commit-work.sh "$REPO" "Two"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Check the demo","summary":"Two."}' "is updated"
+sh printf '\nThree.\n' >> "$REPO/README.md" && scripts/commit-work.sh "$REPO" "Three"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Check the demo","summary":"Three."}' "is updated"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_comment '{"pull_request":"r1","thread":1,"resolve":true}' "PR-1"
+sh printf '\nFour.\n' >> "$REPO/README.md" && scripts/commit-work.sh "$REPO" "Four"
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Check the demo","summary":"Four."}' "is updated"
+within 30 entity review id=r1 request.pin.ask=4 request.pin.pinned=true
+text Cancel
+within 30 enabled Approve
+settled
+shot updated
+# Ctrl+Enter outside a box answers, with a box open.
+click 90 700                 # Empty space, out of the reply box
+key ctrl+Return
+entity review id=r1 status=closed
+text Cancel
+sql SELECT count(*) FROM entities WHERE kind = 'review' AND body LIKE '%It will do.%' => 0
+shot approved
+click last Reply
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'review' AND body LIKE '%It will do.%' => 1

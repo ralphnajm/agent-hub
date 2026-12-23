@@ -10,7 +10,7 @@ sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","execut
 sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Check the greeting","summary":"Names the demo now.","target":"main"}' "Pull request PR-1 is open for the operator on AH-1"
 entity task id=t1 status=in_review
 click Tickets
-text Review PR-1 · Waiting on you · Open the review
+text Pull request PR-1 · Waiting on you · Open the pull request
 notext Review requested
 hscroll 800 400 20             # the board, to In review
 shot board

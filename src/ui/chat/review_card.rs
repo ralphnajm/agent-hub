@@ -37,7 +37,7 @@ pub(super) fn render(name: ReviewRef, index: usize, cx: &App, view: &Entity<Chat
     let mut facts = Vec::new();
     if total > 0 {
         facts.push(if waits_on_you {
-            format!("{reviewed} of {total} files reviewed")
+            format!("{reviewed} of {total} files viewed")
         } else {
             format!("{total} {}", if total == 1 { "file" } else { "files" })
         });

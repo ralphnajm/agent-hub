@@ -16,7 +16,7 @@
 window
 within 30 entity review remote.key=demo#17 on.type=unlinked
 within 30 entity review remote.key=demo#19
-click Reviews
+click Pull requests
 settled
 click demo#17 Import the demo patch
 text Add a comment…
@@ -37,7 +37,7 @@ settled
 shot sent
 sh sleep 4
 restart
-click Reviews
+click Pull requests
 settled
 click demo#17 Import the demo patch
 text Play demo.mp4
@@ -47,7 +47,7 @@ shot restarted
 sh touch "$XDG/state/github-others" "$XDG/state/github-others-video" "$XDG/state/images-hold" && ffmpeg -nostdin -v error -f lavfi -i smptebars=size=640x360:rate=10 -t 2 -pix_fmt yuv420p "$XDG/state/other-clip.mp4" && printf updated > "$XDG/state/github-stage"
 restart
 within 30 sql SELECT count(*) FROM entities WHERE kind = 'hosted_file' AND json_extract(body, '$.fetch.video') = 1 => 1
-click Reviews
+click Pull requests
 settled
 click demo#17 Import the demo patch
 text Open video

@@ -52,7 +52,7 @@ key Return
 item OK: GitHub pull fixture chat
 sh python3 scripts/mcp-call.py "GitHub pull fixture chat" task_create '{"title":"Ticket for the patch"}'
 entity task id=t1
-click Reviews
+click Pull requests
 text Waiting on you · 2
 text demo#17 Import the demo patch
 key j

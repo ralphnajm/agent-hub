@@ -439,7 +439,7 @@ impl WorkspaceView {
         if picker.found.is_empty() {
             let none = match picker.trigger {
                 Trigger::Party => "No one by that name",
-                Trigger::Reference => "No ticket or review by that id or title",
+                Trigger::Reference => "No ticket or pull request by that id or title",
             };
             list = list.child(div().px_2().py_1().text(Text::Sm, cx).text_color(theme.muted_foreground).child(none));
         }

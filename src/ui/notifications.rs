@@ -307,7 +307,7 @@ impl WorkspaceView {
         if let Some(review) = self.tasks.tasks().review(id)
             && !shown
         {
-            let title = format!("Review {}: {}", review.key(), review.title);
+            let title = format!("{}: {}", review.key(), review.title);
             self.desktop_notify(title, reason.into(), Opens::Review(id), cx);
         }
     }

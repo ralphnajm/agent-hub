@@ -25,7 +25,7 @@ text Leave a comment…
 notext Approve
 notext No reviewer
 notext Merge
-notext Open review
+notext Open pull request
 notext Cancel task
 shot sidebar-in-review
 scroll 700 600 10             # down to the comment box

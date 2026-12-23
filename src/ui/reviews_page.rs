@@ -43,7 +43,7 @@ pub struct ReviewsPage {
 impl ReviewsPage {
     pub fn new(query: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) -> Self {
         let history_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search review history").default_value(query));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search pull request history").default_value(query));
         cx.subscribe(&history_input, |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.sidebar.review_history_query = input.read(cx).value().to_string();
@@ -322,7 +322,9 @@ impl WorkspaceView {
                     .track_scroll(&self.sidebar_scroll[&Rail::Reviews])
                     .children(list)
                     .when(total == 0, |list| {
-                        list.child(div().px_3().py_2().text_color(theme.muted_foreground).child("No open reviews"))
+                        list.child(
+                            div().px_3().py_2().text_color(theme.muted_foreground).child("No open pull requests"),
+                        )
                     }),
             )
             .into_any_element()
@@ -359,9 +361,14 @@ impl WorkspaceView {
         }
         let has_results = !rows.is_empty();
         let body = if done == 0 {
-            history_empty(IconName::Archive, "No reviews in history", "Reviews appear here when they're done.", cx)
+            history_empty(
+                IconName::Archive,
+                "No pull requests in history",
+                "Pull requests appear here when they're done.",
+                cx,
+            )
         } else if rows.is_empty() {
-            history_empty(IconName::Search, "No matching reviews", "Try different words.", cx)
+            history_empty(IconName::Search, "No matching pull requests", "Try different words.", cx)
         } else {
             v_flex()
                 .w_full()
@@ -382,7 +389,7 @@ impl WorkspaceView {
         let screen = self.sidebar.review.and_then(|id| self.reviews_page.screen(ReviewId(id)).cloned());
         match screen {
             Some(screen) => screen.update(cx, |screen, cx| screen.render_header(cx)),
-            None if self.review_history_showing() => history_header("Review history", cx),
+            None if self.review_history_showing() => history_header("Pull request history", cx),
             None => h_flex()
                 .flex_1()
                 .min_w_0()
@@ -391,7 +398,7 @@ impl WorkspaceView {
                 .gap_2()
                 .text(Text::Sm, cx)
                 .child(icon(IconName::GitPullRequest, IconSize::Sm).text_color(cx.theme().muted_foreground))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Reviews"))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("Pull requests"))
                 .into_any_element(),
         }
     }
@@ -404,8 +411,8 @@ impl WorkspaceView {
             None if self.review_history_showing() => return self.render_review_history(cx),
             None => empty_state(
                 IconName::GitPullRequest,
-                "No review open",
-                "Pick a review from the list, or press Enter on one.",
+                "No pull request open",
+                "Pick a pull request from the list, or press Enter on one.",
                 None,
                 cx,
             )

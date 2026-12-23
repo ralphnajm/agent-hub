@@ -32,7 +32,7 @@ key Escape
 sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.key') = 'WW-9514' => 1
 sql SELECT id FROM entities WHERE kind = 'review' AND json_extract(body, '$.remote.host') = 'github' => q1
 # Reviews: the pull request is a review with its key.
-click Reviews
+click Pull requests
 textmatch agent-review.123 Pull request on GitHub
 notext q1 Pull request on GitHub
 shot reviews

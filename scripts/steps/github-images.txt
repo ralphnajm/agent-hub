@@ -14,7 +14,7 @@
 window
 within 30 entity review remote.key=demo#17 on.type=unlinked
 within 30 entity review remote.key=demo#19
-click Reviews
+click Pull requests
 # Clicked, not reached by keys: the list's other pull request may arrive above or below it.
 settled
 click demo#17 Import the demo patch
@@ -72,7 +72,7 @@ sql SELECT count(*) FROM entities WHERE kind = 'hosted_file' => 3
 # After the pull that follows and a restart the images still show, from the copies here.
 sh sleep 4
 restart
-click Reviews
+click Pull requests
 # Clicked, not reached by keys: the list's other pull request may arrive above or below it.
 settled
 click demo#17 Import the demo patch

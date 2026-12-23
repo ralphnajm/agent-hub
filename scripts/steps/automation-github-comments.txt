@@ -14,7 +14,7 @@
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md" && printf '%s' '{"version":1,"next":3,"items":[{"id":"a1","name":"Comments","trigger":{"type":"on","event":"review.commented","filters":{}},"action":{"type":"message","text":"Read it"},"created":0},{"id":"a2","name":"Opened","trigger":{"type":"on","event":"review.opened","filters":{}},"action":{"type":"message","text":"A new one"},"created":0}]}' > "$XDG/data/agent-hub/bots/watcher/automations.json"
 window
 within 30 entity review remote.key=demo#17 on.type=unlinked
-click Reviews
+click Pull requests
 text demo#17 Import the demo patch
 key j
 key Return

@@ -35,7 +35,7 @@ file state/fake-github.ops 304
 wait 2000
 sql SELECT json_extract(body, '$.runs') FROM entities WHERE kind = 'automation' => 1
 click Done
-click Reviews
+click Pull requests
 text Waiting on you · 1
 text demo#19 Bring the notes up to date
 key j

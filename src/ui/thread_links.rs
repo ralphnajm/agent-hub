@@ -159,7 +159,7 @@ impl WorkspaceView {
                 }
                 if let Some(review) = self.tasks.tasks().review_asked_by(&thread) {
                     let _ =
-                        write!(line, ", asked for review {} ({})", review.id, review.state().label().to_lowercase());
+                        write!(line, ", opened pull request {} ({})", review.id, review.state().label().to_lowercase());
                 }
                 if let Some(bot) = self.bot_of_thread(&meta.id) {
                     let _ = write!(line, ", the bot {}'s own thread (bot:{})", bot.name, bot.id);

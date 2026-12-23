@@ -991,7 +991,7 @@ impl WorkspaceView {
                         cx.notify();
                     }))
                     .child(icon(if shown { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm))
-                    .child(SharedString::from(format!("Earlier reviews · {}", earlier.len()))),
+                    .child(SharedString::from(format!("Earlier pull requests · {}", earlier.len()))),
             );
             if shown {
                 section = section.children(earlier.into_iter().map(|review| Self::review_row(host, review, now, cx)));
@@ -1011,7 +1011,7 @@ impl WorkspaceView {
         h_flex()
             .id(SharedString::from(format!("review-{id}")))
             .role(gpui::accesskit::Role::Link)
-            .aria_label("Open review")
+            .aria_label("Open pull request")
             .aria_description(SharedString::from(format!("{} {} · {state} · {facts}", review.key(), review.title)))
             .hover_card(Link::Review(id.into()))
             .gap_2()

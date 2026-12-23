@@ -71,7 +71,7 @@ text Ticket AH-1 Check the demo · In review
 shot hover-ticket
 key Escape
 move 650 182                  # the review link
-text Review PR-1 Check the demo · Review requested
+text Pull request PR-1 Check the demo · Review requested
 shot hover-review
 key Escape
 click 25 105                  # Tasks

@@ -19,10 +19,10 @@ text Try it
 notext Open
 # Clicking the row opens the review in the side view.
 click Work item PR-1 Check the greeting · Waiting on you · Ticket AH-1 In review
-text Close review
+text Close pull request
 text Open full
-click Close review
-notext Close review
+click Close pull request
+notext Close pull request
 text Work item AH-4 Log each greeting · Done
 text Work item AH-5 Write the greeting copy · To do
 shot cards

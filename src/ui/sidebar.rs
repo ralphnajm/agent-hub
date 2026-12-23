@@ -220,7 +220,7 @@ impl WorkspaceView {
             .child(entry(
                 "rail-reviews",
                 IconName::GitPullRequest,
-                "Reviews",
+                "Pull requests",
                 Rail::Reviews,
                 self.reviews_waiting_on_me(),
                 cx,

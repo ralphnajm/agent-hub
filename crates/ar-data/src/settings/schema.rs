@@ -54,7 +54,7 @@ impl Tab {
             Self::Appearance => "Appearance",
             Self::Agents => "Agents",
             Self::Integrations => "Integrations",
-            Self::Tasks => "Tasks and reviews",
+            Self::Tasks => "Tasks and pull requests",
             Self::Keyboard => "Keyboard",
             Self::Storage => "Storage",
             Self::About => "About",
@@ -239,7 +239,7 @@ pub fn shortcuts() -> Vec<(&'static str, &'static str, String)> {
         ("toggle_terminal", "Toggle terminal", "ctrl-`".into()),
         ("show_shortcuts", "Shortcuts", secondary("/")),
         ("open_settings", "Settings", secondary(",")),
-        ("next_review", "Next review waiting on you", secondary("shift-r")),
+        ("next_review", "Next pull request waiting on you", secondary("shift-r")),
         ("quick_open", "Search", secondary("p")),
         ("fixed.filter_tasks", "Filter tasks", "f".into()),
         ("fixed.search_tasks", "Find in thread or search tasks", "ctrl-f".into()),
@@ -492,7 +492,7 @@ fn build() -> Vec<Def> {
     }
     defs.extend([
         Def::new("storage.data", Storage, "Data folder", Kind::Action { button: "Open" })
-            .describe("Threads, tasks, reviews and bots"),
+            .describe("Threads, tasks, pull requests and bots"),
         Def::new("storage.settings", Storage, "Settings folder", Kind::Action { button: "Open" })
             .describe("Settings and themes"),
         Def::new("storage.caches", Storage, "Caches", Kind::Action { button: "Clear" })

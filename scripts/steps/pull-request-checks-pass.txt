@@ -1,0 +1,37 @@
+# A repo with a checks file (.agent-hub/checks.json, committed on main) gets its checks run on a
+# review's pinned head: the Overview's Checks section shows each with its state, a check whose
+# path filters match nothing the review changes is skipped, and with the required ones passed (and
+# nothing to fetch or rebase) the review is ready to merge: Merge works, the agent squash-merges.
+# setup: cd "$REPO" && mkdir -p .agent-hub && printf '%s\n' '{"version":1,"checks":[{"name":"unit","command":"echo unit ok"},{"name":"docs","command":"false","paths":["docs/**"]},{"name":"lint","command":"echo linting","required":false}]}' > .agent-hub/checks.json && git add -A && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Add the checks" && printf '\nMore about the demo.\n' >> README.md && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check the demo"}'
+sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"target":"main","title":"Check the demo","summary":"Says more."}' "Pull request PR-1 is open for the operator on AH-1"
+entity review id=r1 request.snapshot.base_branch=main request.snapshot.branch=work
+click Tickets
+text Search tickets
+click Display options
+click List
+click AH-1 Check the demo
+text Open pull request
+click 700 131                 # Review row
+within 60 text Ready to merge
+sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'check_run' AND json_extract(body, '$.name') = 'unit' => passed
+sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'check_run' AND json_extract(body, '$.name') = 'docs' => skipped
+sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'check_run' AND json_extract(body, '$.name') = 'lint' => passed
+text unit, passed
+text docs, skipped
+sql SELECT json_extract(body, '$.reason') FROM entities WHERE kind = 'check_run' AND json_extract(body, '$.name') = 'docs' => No changed file matches its paths
+shot checks
+# A row opens the check's log.
+click unit, passed
+text Check log
+file **/check-*.log unit ok
+shot log
+click Merge
+within 30 entity task id=t1 status=done
+entity review id=r1 status=closed
+sql SELECT count(*) FROM entities WHERE kind = 'review' AND json_extract(body, '$.request.timeline') LIKE '%merged_without_gate%' => 0

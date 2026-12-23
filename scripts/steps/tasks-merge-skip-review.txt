@@ -19,7 +19,7 @@ click AH-1 Update the demo
 text Leave a comment…
 notext Merge
 notext Code
-notext Open review
+notext Open pull request
 shot ticket
 # The operator tells the agent to merge without a review, in a comment.
 click 600 615                 # the comment box

@@ -14,7 +14,7 @@
 # env: AR_TEST_SETTINGS=integrations
 window
 within 30 entity review remote.key=demo#17 on.type=unlinked
-click Reviews
+click Pull requests
 text demo#17 Import the demo patch
 key j
 key Return

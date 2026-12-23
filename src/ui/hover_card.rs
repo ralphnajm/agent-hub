@@ -463,7 +463,7 @@ impl Card {
     pub fn label(&self) -> String {
         let kind = match self.kind {
             Kind::Ticket => "Ticket",
-            Kind::Review => "Review",
+            Kind::Review => "Pull request",
             Kind::Document => "Document",
             Kind::Thread(_) => "Thread",
             Kind::File => "File",
@@ -582,7 +582,7 @@ pub fn ticket_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, now: i64) -> Ca
             1 => " · 1 open thread".to_owned(),
             open => format!(" · {open} open threads"),
         };
-        facts.push(fact("Review", format!("{} · {}{threads}", review.key(), state.label())));
+        facts.push(fact("Pull request", format!("{} · {}{threads}", review.key(), state.label())));
     }
     // Whether its plan waits on approval, or is approved.
     if let Some(plan) = tasks.plan(id)
@@ -716,7 +716,7 @@ pub fn thread_card(facts: Option<&ThreadFacts>, now: i64) -> Card {
         lines.push(fact("Works on", format!("{task} {title}")));
     }
     if let Some((review, review_state)) = &facts.review {
-        lines.push(fact("Review", format!("{review} · {review_state}")));
+        lines.push(fact("Pull request", format!("{review} · {review_state}")));
     }
     let title = facts.title.trim();
     Card {

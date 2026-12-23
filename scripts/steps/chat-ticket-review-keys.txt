@@ -19,7 +19,7 @@ shot keys
 click 612 395                 # WW-9512
 click 740 395                 # PR-9999
 notext Approve
-notext Open review
+notext Open pull request
 # A key's hover card names it.
 move 567 395                  # AH-1
 text Ticket AH-1 Check the greeting · In development
@@ -37,7 +37,7 @@ key Escape
 notext Open full
 # The ticket's key opens the ticket page.
 click 567 395                 # AH-1
-text Open review
+text Open pull request
 notext Filter files
 # Beside the chat it has the menu of its own page. It isn't a bot's: its thread is in the page.
 click Ticket options

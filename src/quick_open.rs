@@ -35,7 +35,7 @@ impl Tab {
             Self::Files => "Files",
             Self::Tickets => "Tickets",
             Self::Documents => "Documents",
-            Self::Reviews => "Reviews",
+            Self::Reviews => "Pull requests",
             Self::Conversations => "Conversations",
         }
     }

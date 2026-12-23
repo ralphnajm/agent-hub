@@ -792,7 +792,7 @@ impl WorkspaceView {
                     self.open_review(id, window, cx);
                 }
             }
-            Err(err) => tracing::warn!("The test review wasn't made: {err}"),
+            Err(err) => tracing::warn!("The test pull request wasn't made: {err}"),
         }
         // `AR_TEST_TASKS=1`: the Tasks view instead, with the ticket and its review marker on the board.
         if std::env::var_os("AR_TEST_TASKS").is_some() {

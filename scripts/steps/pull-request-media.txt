@@ -1,0 +1,42 @@
+# Images and videos show in place in a review's summary, conversation comment, line comment and
+# reply, written as a link alone on a line or as an embed; a click on a video opens it.
+# setup: mkdir -p "$REPO/shots" && magick -size 360x160 gradient:'#2f5fd0-#8a4fe0' "$REPO/shots/shot.png"
+# setup: ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=640x360:rate=10 -t 3 -pix_fmt yuv420p "$REPO/shots/summary.mp4" && ffmpeg -nostdin -v error -f lavfi -i smptebars=size=640x360:rate=10 -t 2 -pix_fmt yuv420p "$REPO/shots/talk.mp4"
+# setup: cp "$REPO/shots/talk.mp4" "$REPO/shots/line.mp4" && cp "$REPO/shots/summary.mp4" "$REPO/shots/reply.mp4"
+# setup: printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "%s/../opened.txt"\n' "$REPO" > "$REPO/../bin/xdg-open" && chmod +x "$REPO/../bin/xdg-open"
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
+# env: PATH=$REPO/../bin:$PATH
+click 835 444
+type media review
+key Return
+within 15 item OK: media review
+sh python3 scripts/mcp-call.py "media review" pull_request_open '{"target":"main","title":"Clips","summary":"What it does:\n\n[summary](shots/summary.mp4)"}' "Pull request PR-1 is open"
+sh python3 scripts/mcp-call.py "media review" pull_request_comment '{"pull_request":"r1","text":"Compare:\n\n[still](shots/shot.png)\n\n![talk](shots/talk.mp4)"}' "Commented on pull request PR-1"
+sh python3 scripts/mcp-call.py "media review" pull_request_comment '{"pull_request":"r1","path":"README.md","line":3,"text":"Here:\n\n[line](shots/line.mp4)"}'
+sh python3 scripts/mcp-call.py "media review" pull_request_comment '{"pull_request":"r1","thread":1,"text":"And again:\n\n[reply](shots/reply.mp4)"}'
+file data/agent-hub/tasks/reviews/r1/files/*/reply.mp4 ftyp
+type Review r1
+key Return
+within 15 item OK: Review r1
+click 1150 317
+text Open full
+click Open full
+text Play summary
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'review' AND json_extract(body, '$.request.summary') LIKE '%![summary](<files/%' => 1
+within 30 file cache/agent-hub/video-stills/*.json "seconds"
+settled
+shot summary
+click Play summary
+file $REPO/../opened.txt /summary.mp4
+scroll 700 500 10
+text Play talk
+settled
+shot comments
+click Files
+text Filter files
+settled
+shot files
+text Play line
+text Play reply
+settled
+shot thread

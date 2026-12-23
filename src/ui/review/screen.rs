@@ -505,12 +505,13 @@ pub fn event_line(
     let recorded = matches!(event.by, Actor::Agent { .. });
     let whom = |added: &Party| if added.is_operator() { "you".to_owned() } else { party(added) };
     match &event.what {
-        ReviewChange::Requested { version: None } => (IconName::Eye, format!("{who} asked for a review")),
+        ReviewChange::Requested { version: None } => (IconName::Eye, format!("{who} opened the pull request")),
         ReviewChange::Requested { .. } | ReviewChange::Updated { .. } => {
             let names: Vec<String> = reviewers.iter().map(whom).collect();
             let again = if matches!(event.what, ReviewChange::Updated { .. }) { " again" } else { "" };
             let mut line = match names.as_slice() {
-                [] => format!("{who} asked for a review{again}"),
+                [] if again.is_empty() => format!("{who} opened the pull request"),
+                [] => format!("{who} asked for a review again"),
                 [one] => format!("{who} asked {one} to review{again}"),
                 [rest @ .., last] => format!("{who} asked {} and {last} to review{again}", rest.join(", ")),
             };
@@ -535,7 +536,7 @@ pub fn event_line(
             let did = match verdict {
                 Verdict::Approved => "approved".to_owned(),
                 Verdict::ChangesRequested => "requested changes".to_owned(),
-                Verdict::Closed => "closed the review".to_owned(),
+                Verdict::Closed => "closed the pull request".to_owned(),
                 Verdict::Merge => "asked for the merge, without a review".to_owned(),
                 Verdict::Commented => "commented".to_owned(),
                 Verdict::Chose(choice) => format!("chose {choice}"),
@@ -573,7 +574,7 @@ pub fn event_line(
         ReviewChange::MergedWithoutGate { reasons } => {
             (IconName::TriangleAlert, format!("Merged with the merge gate unsatisfied: {}", reasons.join("; ")))
         }
-        ReviewChange::Cancelled => (IconName::CircleX, format!("{who} cancelled the review")),
+        ReviewChange::Cancelled => (IconName::CircleX, format!("{who} cancelled the pull request")),
     }
 }
 
@@ -980,7 +981,7 @@ impl ReviewScreen {
                 let files = diff.files();
                 let mut parsed: HashMap<String, DiffFile> = DiffFile::parse(&diff.patch)
                     .unwrap_or_else(|err| {
-                        tracing::warn!("Couldn't read the review's diff: {err}");
+                        tracing::warn!("Couldn't read the pull request's diff: {err}");
                         Vec::new()
                     })
                     .into_iter()
@@ -1752,7 +1753,7 @@ impl ReviewScreen {
                     .icon(icon(IconName::X, IconSize::Md))
                     .ghost()
                     .small()
-                    .accessibility_label("Close review")
+                    .accessibility_label("Close pull request")
                     .tooltip("Close (Esc)")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ScreenEvent::Close))),
             )
@@ -1872,7 +1873,7 @@ impl ReviewScreen {
                     .on_click(move |_, _, cx| cx.open_url(&url))
             }))
             .children(hosted.map(|(remote, key)| crate::ui::host_mark::host_chip("review-host".into(), &remote, &key)))
-            .child(pane_toggle(Pane::ReviewProperties, Side::Right, "review properties"))
+            .child(pane_toggle(Pane::ReviewProperties, Side::Right, "pull request properties"))
             .into_any_element()
     }
 
@@ -2548,7 +2549,7 @@ impl ReviewScreen {
                     .into_any_element();
             }
             Some(Ok(loaded)) if loaded.commits == 0 => {
-                let (title, hint) = ("No commits yet", "Reviews show committed changes only.");
+                let (title, hint) = ("No commits yet", "Pull requests show committed changes only.");
                 return div()
                     .id("review-no-commits")
                     .role(gpui::Role::Status)
@@ -2804,7 +2805,7 @@ impl ReviewScreen {
         let theme = cx.theme().clone();
         let checks = self.render_checks(cx);
         let Some(task) = self.reviews.read(cx).get(self.id).cloned() else {
-            return empty_state(IconName::Eye, "No review", "The review isn't there anymore.", None, cx)
+            return empty_state(IconName::Eye, "No pull request", "The pull request isn't there anymore.", None, cx)
                 .into_any_element();
         };
         let (task, request) = (&task, &task.request);
@@ -3132,7 +3133,8 @@ impl ReviewScreen {
             .filter(|reviewer| reviewer.added_by.is_none())
             .map(|reviewer| reviewer.party.clone())
             .collect();
-        let place = |thread: u64| request.thread(thread).map_or_else(|| "the review".to_owned(), CommentThread::place);
+        let place =
+            |thread: u64| request.thread(thread).map_or_else(|| "the pull request".to_owned(), CommentThread::place);
         let mut shown = HashSet::new();
         let images = Shown::of(review, &[], &crate::tasks::hosted_files(cx));
         let mut rows = Vec::new();
@@ -4270,7 +4272,7 @@ fn render_note(note: &Note, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyEle
                     .child(icon(IconName::MessageSquare, IconSize::Sm).text_color(theme.primary))
                     .child(div().flex_1().min_w_0().text(Text::Xs, cx).text_color(theme.muted_foreground).child(
                         SharedString::from(if comment.path.is_empty() {
-                            "The review".to_owned()
+                            "The pull request".to_owned()
                         } else {
                             target.place()
                         }),

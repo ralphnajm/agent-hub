@@ -1932,7 +1932,7 @@ fn review_mark(review: &CodeReview, cx: &mut Context<WorkspaceView>) -> impl Int
     let words = crate::ui::review::state_words(review);
     let key = review.key();
     let review = review.id;
-    let label = SharedString::from(format!("Review {key} · {words} · Open the review"));
+    let label = SharedString::from(format!("Pull request {key} · {words} · Open the pull request"));
     h_flex()
         .id(SharedString::from(format!("review-mark-{review}")))
         .role(gpui::Role::Link)

@@ -498,7 +498,7 @@ impl GitConnector {
             actions.push(if let Some(asked) = &request.pin {
                 match review_git::pin(review, asked, &self.cache, started) {
                     Ok(review_git::Pinned { git, snapshot, texts }) => {
-                        tracing::info!("Pinned review {}", review.id);
+                        tracing::info!("Pinned pull request {}", review.id);
                         if let Some(pinned) = review_git::pinned_as(review, asked.ask, &snapshot.0) {
                             pinned_now.insert(review.id, pinned);
                         }
@@ -506,7 +506,7 @@ impl GitConnector {
                         Box::new(ReviewGitAction::Pinned { git, snapshot, texts, ask: asked.ask })
                     }
                     Err(error) => {
-                        tracing::info!("Couldn't pin review {}: {error}", review.id);
+                        tracing::info!("Couldn't pin pull request {}: {error}", review.id);
                         Box::new(ReviewGitAction::PinFailed { review: review.id, error, ask: asked.ask })
                     }
                 }

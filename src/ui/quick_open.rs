@@ -480,7 +480,7 @@ impl QuickOpen {
                 Tab::Files => "No files",
                 Tab::Tickets => "No tickets",
                 Tab::Documents => "No documents",
-                Tab::Reviews => "No reviews",
+                Tab::Reviews => "No pull requests",
                 Tab::Conversations => "No conversations",
             })
         } else {

@@ -18,7 +18,7 @@ shot ticket
 move 1000 600
 notext Ticket AH-1 Check the greeting · In review
 move 688 182                  # the review link
-text Review PR-1 Check the greeting · Review requested
+text Pull request PR-1 Check the greeting · Review requested
 shot review
 move 790 182                  # the file link
 text File src/extra.rs · Added
@@ -52,10 +52,10 @@ shot page-history
 key Escape
 notext Ticket AH-1 Check the greeting · In review
 move 546 452                  # the comment's Review PR-1
-text Review PR-1 Check the greeting · Review requested
+text Pull request PR-1 Check the greeting · Review requested
 shot page-comment
 key Escape
-notext Review PR-1 Check the greeting · Review requested
+notext Pull request PR-1 Check the greeting · Review requested
 move 1140 480                 # Relations: blocked by AH-1
 text Ticket AH-1 Check the greeting · In review
 shot page-relation
@@ -65,15 +65,15 @@ move 776 84                   # Subtask of AH-1
 text Ticket AH-1 Check the greeting · In review
 shot page-parent
 click 776 84
-textcount 1 Open review
+textcount 1 Open pull request
 notext Ticket AH-1 Check the greeting · In review
 move 856 131                  # the review row
-text Review PR-1 Check the greeting · Review requested
+text Pull request PR-1 Check the greeting · Review requested
 shot page-review
 # Escape closes the card, and only it: the page stays.
 key Escape
-notext Review PR-1 Check the greeting · Review requested
-text Open review
+notext Pull request PR-1 Check the greeting · Review requested
+text Open pull request
 move 746 294                  # the subtask row
 text Ticket AH-2 Write the card tests · To do
 shot page-subtask

@@ -17,15 +17,15 @@ click Display options
 click List
 sql SELECT json_extract(body, '$.value.tasks.items[0].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list
 entity review id=r1 on.ticket=t1
-textmatch Review PR-1 · .*
+textmatch Pull request PR-1 · .*
 click AH-1 Check the greeting
 # Waiting on you: said in the muted words, with no chip or call to action.
-textcount 1 Open review
+textcount 1 Open pull request
 textcount 1 Waiting on you
 notext Review requested
 shot waiting
 move 640 131                  # the review row
-text Review PR-1 Check the greeting · Review requested
+text Pull request PR-1 Check the greeting · Review requested
 shot waiting-hover
 # The whole row opens the review; approving it merges the work.
 click 640 131
@@ -35,7 +35,7 @@ click Approve
 within 30 entity task id=t1 status=done
 entity review id=r1 status=closed request.answer.verdict.type=approved
 # Back on the ticket, the same row says it's merged, once.
-textcount 1 Open review
+textcount 1 Open pull request
 textcount 1 Merged
 notext Waiting on you
 notext Approved

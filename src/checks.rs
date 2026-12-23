@@ -153,7 +153,7 @@ impl ChecksConnector {
             let exported = review
                 .repo
                 .as_deref()
-                .ok_or_else(|| anyhow::anyhow!("The review has no repository"))
+                .ok_or_else(|| anyhow::anyhow!("The pull request has no repository"))
                 .and_then(Repo::discover)
                 .and_then(|repo| repo.export_tree(&run.head, &dir));
             if let Err(err) = exported {

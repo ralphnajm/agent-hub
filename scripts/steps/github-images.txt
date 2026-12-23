@@ -13,10 +13,11 @@
 # env: AR_TEST_SETTINGS=integrations
 window
 within 30 entity review remote.key=demo#17 on.type=unlinked
+within 30 entity review remote.key=demo#19
 click Reviews
-text demo#17 Import the demo patch
-key j
-key Return
+# Clicked, not reached by keys: the list's other pull request may arrive above or below it.
+settled
+click demo#17 Import the demo patch
 text Approve
 text Add a comment…
 click Add a comment…
@@ -72,9 +73,9 @@ sql SELECT count(*) FROM entities WHERE kind = 'hosted_file' => 3
 sh sleep 4
 restart
 click Reviews
-text demo#17 Import the demo patch
-key j
-key Return
+# Clicked, not reached by keys: the list's other pull request may arrive above or below it.
+settled
+click demo#17 Import the demo patch
 text Add a comment…
 settled
 shot restarted

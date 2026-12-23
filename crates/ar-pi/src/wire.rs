@@ -71,6 +71,11 @@ pub enum FromHelper {
         tokens_before: Option<u64>,
         tokens_after: Option<u64>,
     },
+    /// A bot's conversation is about to be compacted: `text` is what it wrote
+    /// for after. Answered with `handoff_done`.
+    Handoff {
+        text: Option<String>,
+    },
     /// The turn is over, and so is the process: always the last message.
     Settled {
         error: Option<String>,

@@ -74,6 +74,31 @@ pub const HANDOFF_REQUEST: &str = "Agent Hub: your session is about to give way 
      prompt you'd want to start from: what you're doing, what you're waiting for and from whom, and what to do \
      next. Leave out what your memory already holds.";
 
+/// [`HANDOFF_REQUEST`] for Agent Hub's own agent, whose conversation is
+/// compacted in place: the recent messages stay, and its reply stands for the
+/// older ones.
+pub const COMPACT_REQUEST: &str = "Agent Hub: the older part of this conversation is about to be summarized, because it has \
+     grown large or has run for a long time. The most recent messages stay as they are; of what came before, you'll \
+     have only what you reply now, your instructions and your memory. The user sees neither this message nor your \
+     reply, and isn't waiting for you.\n\n\
+     First bring your memory files up to date with what should outlast this and later summaries: what you decided \
+     and why, what you learned, how you work with the user.\n\n\
+     Then reply with the summary, and nothing else. Write it to yourself: what you're doing, what you're waiting for \
+     and from whom, what to do next, and any command you left running in the background. Leave out what your memory \
+     already holds. Don't take up your work in this reply: you go on with it after.";
+
+/// What stands for the summarized part of a bot's conversation, around the
+/// `handoff` it wrote in answer to [`COMPACT_REQUEST`].
+pub fn compacted_prompt(handoff: &str) -> String {
+    format!(
+        "Agent Hub: what came before was summarized in the handoff you wrote, below, and your instructions and \
+         memory were read again. The user sees none of this: carry on, and write to them only what they need to \
+         know or decide. Your earlier conversation is still there: look things up in it with thread_read, without a \
+         thread.\n\n# Your handoff\n\n{}",
+        handoff.trim()
+    )
+}
+
 /// The first message of a bot's fresh session: `handoff`, what its last
 /// session wrote for it in answer to [`HANDOFF_REQUEST`]. It doesn't show in
 /// the bot's thread either.

@@ -474,8 +474,9 @@ impl Protocol for Pi {
             "systemPrompt": system_prompt(self.options.system_prompt.as_deref()),
             "tools": tools,
         });
-        if let Some(prompt) = &self.options.bot_prompt {
-            open["bot"] = json!({"prompt": prompt});
+        if let Some(bot) = &self.options.bot {
+            let handoff = json!({"request": bot.handoff_request, "threshold": bot.handoff_at, "due": bot.handoff_due});
+            open["bot"] = json!({"prompt": bot.prompt, "handoff": handoff});
         }
         let named =
             [("sessionId", &self.options.resume), ("model", &self.options.model), ("effort", &self.options.effort)];
@@ -542,6 +543,17 @@ impl Protocol for Pi {
             return Vec::new();
         }
         vec![json!({"type": "tool_progress", "id": id, "text": text}).to_string()]
+    }
+
+    fn answer_handoff(&mut self, prompt: &str, summary: Option<&str>) -> Vec<String> {
+        if self.settled {
+            return Vec::new();
+        }
+        let mut done = json!({"type": "handoff_done", "prompt": prompt});
+        if let Some(summary) = summary {
+            done["summary"] = json!(summary);
+        }
+        vec![done.to_string()]
     }
 
     fn give_token(&mut self, token: Result<&AccessToken, &str>) -> Vec<String> {
@@ -666,6 +678,7 @@ impl Protocol for Pi {
             FromHelper::Compacted { tokens_before, tokens_after } => {
                 events.push(Event::Compacted(Compaction { manual: false, tokens_before, tokens_after }));
             }
+            FromHelper::Handoff { text } => events.push(Event::Handoff { text }),
             FromHelper::Settled { error } => {
                 self.settled = true;
                 events.push(Event::TurnFinished { error });
@@ -910,7 +923,12 @@ mod tests {
             model: Some("fake/echo".into()),
             effort: Some("high".into()),
             system_prompt: Some("The workspace is demo.".into()),
-            bot_prompt: Some("You are Keeper.".into()),
+            bot: Some(ar_agents::BotSession {
+                prompt: "You are Keeper.".into(),
+                handoff_request: "Hand over.".into(),
+                handoff_at: 150_000,
+                handoff_due: true,
+            }),
             data_dir: Some("/data/pi".into()),
             ..StartOptions::default()
         };
@@ -924,7 +942,8 @@ mod tests {
         );
         let prompt = open["systemPrompt"].as_str().unwrap();
         assert!(prompt.starts_with("You are Hub, ") && prompt.ends_with("\n\nThe workspace is demo."));
-        assert_eq!(open["bot"], json!({"prompt": "You are Keeper."}));
+        let handoff = json!({"request": "Hand over.", "threshold": 150_000, "due": true});
+        assert_eq!(open["bot"], json!({"prompt": "You are Keeper.", "handoff": handoff}));
         // A new conversation names no session, and leaves the model to the helper.
         let open = sent(&Pi::default().handshake());
         assert!(open.get("sessionId").is_none() && open.get("model").is_none() && open.get("effort").is_none());
@@ -1059,6 +1078,17 @@ mod tests {
         assert!(matches!(&decoded.events[1], Event::ContextEntry(entry) if entry.keeps.as_deref() == Some("a")));
         assert_eq!(pi.decode(r#"{"type":"entry","format":3,"entry":{}}"#), Decoded::default());
         assert_eq!(sent(&Pi::default().handshake())["entries"], json!([]));
+    }
+
+    #[test]
+    fn a_handoff_is_told_and_answered() {
+        let mut pi = Pi::default();
+        let decoded = pi.decode(r#"{"type":"handoff","text":"Watch t3."}"#);
+        assert_eq!(decoded.events, [Event::Handoff { text: Some("Watch t3.".into()) }]);
+        assert_eq!(pi.decode(r#"{"type":"handoff"}"#).events, [Event::Handoff { text: None }]);
+        let done = sent(&pi.answer_handoff("You are Keeper.", Some("Watch t3.")));
+        assert_eq!(done, json!({"type": "handoff_done", "prompt": "You are Keeper.", "summary": "Watch t3."}));
+        assert!(sent(&pi.answer_handoff("You are Keeper.", None)).get("summary").is_none());
     }
 
     #[test]

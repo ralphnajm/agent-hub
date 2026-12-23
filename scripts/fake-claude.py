@@ -24,7 +24,8 @@ a turn, by a word in the last message:
     credits          answered, but charged to usage credits
     third party      refused as a third-party app
     slow             never answers
-    run `<command>`  asks for that bash call, and replies with what it gave
+    run `<command>`  asks for that bash call, and replies with what it gave; with `heavy` too, the
+                     call comes with a context of 100,000 tokens
     search <query>   asks for that search_web call, and replies with what it gave
     anything else    "Claude: <message> (after <n> messages)"
 
@@ -963,9 +964,9 @@ def said(frame):
     return "".join(block.get("text", "") for block in content if block.get("type") == "text")
 
 
-def reply_with(model, block, stop_reason):
+def reply_with(model, block, stop_reason, input_tokens=10):
     """One response as Claude Code streams it, then whole."""
-    usage = {"input_tokens": 10, "output_tokens": 5}
+    usage = {"input_tokens": input_tokens, "output_tokens": 5}
     message = {"id": "msg_" + uuid.uuid4().hex, "type": "message", "role": "assistant", "model": model,
                "content": [], "stop_reason": None, "usage": usage}
     empty, delta = block, None
@@ -1070,7 +1071,8 @@ def pi_turn(args):
     if command and not results:
         call = {"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex, "name": "mcp__pi__bash",
                 "input": {"command": command.group(1)}}
-        reply_with(model, call, "tool_use")
+        # `heavy` in the message: the context reported with the call is 100,000 tokens.
+        reply_with(model, call, "tool_use", 100_000 if "heavy" in message else 10)
         emit({"type": "result", "subtype": "error_max_turns", "is_error": True})
         return
     if search and not results:

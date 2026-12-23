@@ -6,6 +6,8 @@ as `helper/src/protocol.ts` has it. A word in the message picks the turn:
 - `take`: takes that message in, and replies to both
 - `slow`: works until it's stopped
 - `die`: ends without settling
+- `fills`, first in the message, in a bot's thread: hands over as the helper does before compacting, waiting for
+  the app's answer, which it adds to `hub-handoffs.jsonl`, and replies `OK: <message>`
 - `lost`, first in the message: ends before the message is in the conversation
 - `fail`: settles with an error
 - `hit the limit`, first in the message: the ChatGPT plan refuses it until an hour from now
@@ -67,6 +69,7 @@ def turn():
         log.write(json.dumps({"text": text, "pid": os.getpid(), "session": opened.get("sessionId"),
                               "model": opened.get("model"), "before": before, "cwd": os.getcwd(),
                               "system": opened["systemPrompt"], "bot": (opened.get("bot") or {}).get("prompt"),
+                              "handoff": (opened.get("bot") or {}).get("handoff", {}).get("due"),
                               "tools": [tool["name"] for tool in opened["tools"]],
                               }) + "\n")
     models = [{"id": f"fake/{name.lower()}", "name": name, "efforts": []} for name in ("Echo", "Small")]
@@ -104,6 +107,14 @@ def turn():
         answer = hear()
         reply(f"{answer['type']}: {answer.get('error', '')}")
         say({"type": "settled"})
+    elif picks.startswith("fills"):
+        # As before a compaction, mid-turn: nothing of the handoff itself is told, only that it was written.
+        say({"type": "handoff", "text": "Carry on: watch the index."})
+        answer = hear()
+        if not answer or answer.get("type") != "handoff_done":
+            return
+        with open(os.path.join(opened["cwd"], "hub-handoffs.jsonl"), "a") as log:
+            log.write(json.dumps(answer) + "\n")
     elif "die" in picks:
         sys.exit(3)
     if picks.startswith("call "):

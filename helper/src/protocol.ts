@@ -86,6 +86,20 @@ export interface Image {
 
 export type Content = { type: "text"; text: string } | ({ type: "image" } & Image);
 
+/** A bot's own thread. */
+export interface Bot {
+  /** What it's told of itself. */
+  prompt: string;
+  handoff: {
+    /** What it's asked before its conversation is compacted; its reply is the summary. */
+    request: string;
+    /** The context, in tokens, past which it is. */
+    threshold: number;
+    /** Compact before this turn's message, however small the context: it has run long enough. */
+    due?: boolean;
+  };
+}
+
 /** The first message: what the turn runs with. */
 export interface Open {
   type: "open";
@@ -105,8 +119,8 @@ export interface Open {
   usedUp?: Limits;
   /** The conversation so far, as `entry` messages gave it. */
   entries: SessionEntry[];
-  /** For a bot's own thread: what it's told of itself. */
-  bot?: { prompt: string };
+  /** For a bot's own thread. */
+  bot?: Bot;
 }
 
 export type FromApp =
@@ -122,6 +136,11 @@ export type FromApp =
   | { type: "token"; token: Token }
   /** The answer to `token_needed` when there's none to give. */
   | { type: "token_failed"; provider: string; error: string }
+  /**
+   * The answer to `handoff`: what the bot is told of itself from here on, and what stands for the compacted part of
+   * its conversation when it wrote something.
+   */
+  | { type: "handoff_done"; prompt: string; summary?: string }
   | { type: "abort" };
 
 export interface ModelInfo {
@@ -156,7 +175,13 @@ export type FromHelper =
   | { type: "token_needed"; provider: string; refused?: number }
   /** `provider` is whose plan's they are: ChatGPT's when left out. */
   | { type: "limits"; limits: Limits; provider?: string; charged?: Charged }
+  /** Without `context` for a request beside the conversation, such as a bot's handoff. */
   | { type: "usage"; tokens: number; costUsd: number; context?: { used: number; max: number } }
   | { type: "compacted"; tokensBefore?: number; tokensAfter?: number }
+  /**
+   * A bot's conversation is about to be compacted, or has run long enough to start over: `text` is what it wrote for
+   * after, none when it couldn't. Answered with `handoff_done`.
+   */
+  | { type: "handoff"; text?: string }
   /** The turn is over and so is this process: always the last message. */
   | { type: "settled"; error?: string };

@@ -567,6 +567,12 @@ pub enum Event {
     TokenNeeded {
         refused: Option<i64>,
     },
+    /// A bot's conversation is about to be compacted, or has run long enough
+    /// to start over ([`BotSession`]): `text` is what the bot wrote for
+    /// after, none when it couldn't. Answer with [`Session::answer_handoff`].
+    Handoff {
+        text: Option<String>,
+    },
     /// The outcome of a short session asked to redeem one reset.
     LimitResetApplied(Result<(), String>),
     /// The agent wrote a message the conversation can later be rewound to,
@@ -625,6 +631,23 @@ pub struct ContextEntry {
     /// The entry, to the letter: written again from parsed values, a tool
     /// call's input could change, and with it what the model is sent.
     pub json: String,
+}
+
+/// A bot's own thread, as the app's own agent runs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotSession {
+    /// What it's told of itself. Its conversation keeps the first one it was
+    /// given until it's compacted, so editing the bot's memory doesn't change
+    /// what every later request starts with.
+    pub prompt: String,
+    /// What it's asked before its conversation is compacted: its reply is
+    /// what stands for the part summarized ([`Event::Handoff`]).
+    pub handoff_request: String,
+    /// The context, in tokens, past which that is.
+    pub handoff_at: u64,
+    /// Whether to compact before this turn's message, however small the
+    /// context: the bot has run long enough.
+    pub handoff_due: bool,
 }
 
 /// What a session offers the user and the agent.
@@ -890,6 +913,12 @@ pub trait Protocol: Send {
     fn give_token(&mut self, _token: Result<&AccessToken, &str>) -> Vec<String> {
         Vec::new()
     }
+    /// Answers [`Event::Handoff`] with what the bot is told of itself from
+    /// here on, and with what stands for the summarized part of its
+    /// conversation; none leaves that to the agent.
+    fn answer_handoff(&mut self, _prompt: &str, _summary: Option<&str>) -> Vec<String> {
+        Vec::new()
+    }
     /// A line sent to the agent as a session trace may keep it: without the
     /// secrets it holds.
     fn traced<'a>(&self, line: &'a str) -> Cow<'a, str> {
@@ -967,11 +996,10 @@ pub struct StartOptions {
     pub allowed_tools: Vec<String>,
     /// Added to the agent's own system prompt: what the app tells every session.
     pub system_prompt: Option<String>,
-    /// What a bot is told of itself, for an agent that keeps it apart from
-    /// `system_prompt` (the app's own): its conversation keeps the first one
-    /// it was given, so editing the bot's memory doesn't change what every
-    /// later request starts with. The others get it in `system_prompt`.
-    pub bot_prompt: Option<String>,
+    /// A bot's own thread, for an agent that compacts its conversation in
+    /// place (the app's own). The others get what a bot is told of itself in
+    /// `system_prompt`, and the app gives their sessions way to fresh ones.
+    pub bot: Option<BotSession>,
     /// Folders outside the working folder the agent may use too, such as the
     /// thread's scratch pad.
     pub extra_dirs: Vec<PathBuf>,
@@ -1382,6 +1410,13 @@ impl Session {
         let mut writer = self.writer.lock().unwrap();
         let lines = writer.protocol.give_token(token);
         writer.write(&lines).context("Could not give the agent a token")
+    }
+
+    /// Answers [`Event::Handoff`].
+    pub fn answer_handoff(&self, prompt: &str, summary: Option<&str>) -> Result<()> {
+        let mut writer = self.writer.lock().unwrap();
+        let lines = writer.protocol.answer_handoff(prompt, summary);
+        writer.write(&lines).context("Could not answer the agent's handoff")
     }
 
     /// Passes on how far the call `id` of one of the app's tools has got.

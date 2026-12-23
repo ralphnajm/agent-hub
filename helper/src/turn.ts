@@ -3,7 +3,7 @@
 import { createInterface } from "node:readline";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type AssistantMessage, getCurrentSystemMessage, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import { type AssistantMessage, getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth";
 import {
   CURRENT_SESSION_VERSION,
@@ -21,6 +21,7 @@ import {
   SettingsManager,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { botSection, Handoff } from "./bot.ts";
 import * as claudePlan from "./claude.ts";
 import {
   accountId,
@@ -50,6 +51,8 @@ const SEARCH = "tool_search";
 export const COMMANDS = "AGENT_HUB_COMMANDS";
 const CLAUDE = claudePlan.PROVIDER;
 const NO_MODEL = "Hub has no model to run on yet";
+/** How much room pi keeps free by default: it compacts a context that leaves less. */
+const RESERVE = 16_384;
 
 export async function runtime(credentials: AppCredentials) {
   const runtime = await ModelRuntime.create({ credentials, modelsPath: null, allowModelNetwork: false });
@@ -179,26 +182,6 @@ function rooted(entries: SessionEntry[]): SessionEntry[] {
   return [root, { ...first, parentId: id }, ...entries.slice(1)];
 }
 
-/** The prompt section a bot is told of itself in. */
-const BOT = "bot";
-
-/**
- * A bot's own part of the prompt: the one its conversation already has, else
- * `prompt`. Kept as it is from turn to turn, so what the bot writes to its
- * memory doesn't change what the provider has cached.
- */
-const botSection =
-  (prompt: string): ExtensionFactory =>
-  (pi) => {
-    pi.on("before_agent_start", (event, ctx) => {
-      const messages = ctx.sessionManager.buildSessionProjection().messages;
-      const stored = getCurrentSystemMessage(messages)?.sections?.[BOT];
-      // pi stores a section inside its tags.
-      const kept = stored?.slice(`<${BOT}>\n`.length, -`\n</${BOT}>`.length);
-      event.systemPromptOptions.sections = { ...event.systemPromptOptions.sections, [BOT]: kept ?? prompt };
-    });
-  };
-
 /** The app's tools, as pi's custom tools: a call waits for the app's result. */
 class AppTools {
   private readonly calls = new Map<
@@ -309,6 +292,7 @@ class Steers {
   }
 }
 
+/** Opens the turn's session, and for a bot's thread the handoff that goes with it. */
 async function open(open: Open, credentials: AppCredentials, tools: AppTools, send: (message: FromHelper) => void) {
   if (open.token) credentials.give(open.token);
   const modelRuntime = await runtime(credentials);
@@ -323,9 +307,13 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
   const id = open.model ?? models[0]?.id;
   const claude = id?.startsWith(`${CLAUDE}/`);
   if (claude && !open.claude) throw new Error("Claude Code isn't installed");
+  let handoff: Handoff | undefined;
   let claudeSearch: Search | undefined;
   if (claude) {
-    const plan = claudePlan.hooks((limits, charged) => send({ type: "limits", provider: CLAUDE, limits, charged }));
+    const plan = claudePlan.hooks((limits, charged) => {
+      if (handoff && (limits?.limited || charged)) handoff.limited = true;
+      send({ type: "limits", provider: CLAUDE, limits, charged });
+    });
     (globalThis as { hubClaude?: unknown }).hubClaude = plan;
     const folder = join(open.agentDir, "search");
     claudeSearch = claudePlan.searcher({ command: open.claude!.command, folder, plan });
@@ -346,61 +334,85 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
   };
   const limits = (limits: Limits | undefined) => {
     if (!limits) return;
+    if (handoff && limits.limited) handoff.limited = true;
     chatgpt.note(limits);
     send({ type: "limits", limits });
   };
   extensionFactories.push(limitReports(limits));
   if (open.bot) extensionFactories.push(botSection(open.bot.prompt));
   watchRequests(credentials, limits);
-  const services = await createAgentSessionServices({
-    cwd: open.cwd,
-    agentDir: open.agentDir,
-    modelRuntime,
-    // The tools are chosen here and not in the session's `tools`: with that, pi neither registers the ones to
-    // search for nor takes up the ones an earlier turn found.
-    settingsManager: SettingsManager.inMemory({
-      steeringMode: "all",
-      defaultTools: search ? [...TOOLS, SEARCH] : TOOLS,
-    }),
-    // A repo's own `.pi` is never loaded.
-    resourceLoaderOptions: {
-      extensionFactories,
-      noExtensions: true,
-      // pi's own places for them; ours are the agents' shared ones.
-      noSkills: true,
-      additionalSkillPaths: skillFolders(open.cwd),
-      agentsFilesOverride: ({ agentsFiles }) => ({ agentsFiles: withImports(agentsFiles) }),
-      noPromptTemplates: true,
-      noThemes: true,
-      systemPrompt: open.systemPrompt,
-      appendSystemPrompt: [],
-    },
-  });
   const slash = id?.indexOf("/") ?? -1;
-  const model = id && modelRuntime.getModel(id.slice(0, slash), id.slice(slash + 1));
-  if (!model) throw new Error(id ? `Hub has no model ${id}` : NO_MODEL);
-  if (model.provider === CHATGPT && !open.token) throw new Error("Hub isn't signed in to ChatGPT");
-  const at = standIn();
-  const reached = at && model.provider === CHATGPT ? { ...model, baseUrl: `${at}/backend-api` } : model;
+  let webSearch = claudeSearch;
+
+  /** A session on `sessionManager`'s conversation: the turn's, or one beside it that writes a bot's handoff. */
+  const start = async (sessionManager: SessionManager, handingOver?: Handoff, compacts = true) => {
+    const settingsManager = SettingsManager.inMemory({
+      steeringMode: "all",
+      // The tools are chosen here and not in the session's `tools`: with that, pi neither registers the ones to
+      // search for nor takes up the ones an earlier turn found.
+      defaultTools: search ? [...TOOLS, SEARCH] : TOOLS,
+      ...(compacts ? {} : { compaction: { enabled: false } }),
+    });
+    const services = await createAgentSessionServices({
+      cwd: open.cwd,
+      agentDir: open.agentDir,
+      modelRuntime,
+      settingsManager,
+      // A repo's own `.pi` is never loaded.
+      resourceLoaderOptions: {
+        extensionFactories: handingOver ? [...extensionFactories, handingOver.extension] : extensionFactories,
+        noExtensions: true,
+        // pi's own places for them; ours are the agents' shared ones.
+        noSkills: true,
+        additionalSkillPaths: skillFolders(open.cwd),
+        agentsFilesOverride: ({ agentsFiles }) => ({ agentsFiles: withImports(agentsFiles) }),
+        noPromptTemplates: true,
+        noThemes: true,
+        systemPrompt: open.systemPrompt,
+        appendSystemPrompt: [],
+      },
+    });
+    const model = id && modelRuntime.getModel(id.slice(0, slash), id.slice(slash + 1));
+    if (!model) throw new Error(id ? `Hub has no model ${id}` : NO_MODEL);
+    if (model.provider === CHATGPT && !open.token) throw new Error("Hub isn't signed in to ChatGPT");
+    const at = standIn();
+    const reached = at && model.provider === CHATGPT ? { ...model, baseUrl: `${at}/backend-api` } : model;
+    if (open.bot && compacts) {
+      // pi compacts what leaves less than the reserve free; a bot hands over at its threshold.
+      const reserveTokens = Math.max(RESERVE, model.contextWindow - open.bot.handoff.threshold);
+      settingsManager.applyOverrides({ compaction: { reserveTokens } });
+    }
+    if (model.provider === CHATGPT && !webSearch) {
+      const access = async () => {
+        const credential = await credentials.modify(CHATGPT);
+        return credential?.type === "oauth" ? credential.access : undefined;
+      };
+      webSearch = searcher({ model: model.id, sessionId: sessionManager.getSessionId(), access, plan: chatgpt });
+    }
+    const { session } = await createAgentSessionFromServices({
+      services,
+      sessionManager,
+      model: reached,
+      thinkingLevel: open.effort,
+      customTools: [...recordedBash(open.cwd), ...webTools(webSearch), ...open.tools.map((tool) => tools.define(tool))],
+    });
+    // A conversation from before there was something to search for goes on with the tools it had.
+    if (search) session.setActiveToolsByName([...session.getActiveToolNames(), SEARCH]);
+    return session;
+  };
+
   const sessionManager = SessionManager.inMemory(open.cwd, { id: open.sessionId }, rooted(open.entries));
   onEntry(sessionManager, (entry) => send({ type: "entry", format: CURRENT_SESSION_VERSION, entry }));
-  let webSearch = claudeSearch;
-  if (model.provider === CHATGPT) {
-    const access = async () => {
-      const credential = await credentials.modify(CHATGPT);
-      return credential?.type === "oauth" ? credential.access : undefined;
-    };
-    webSearch = searcher({ model: model.id, sessionId: sessionManager.getSessionId(), access, plan: chatgpt });
+  if (open.bot) {
+    const { request } = open.bot.handoff;
+    handoff = new Handoff(send, async (entries, signal) => {
+      // The same conversation, under the same id, so the provider has it cached.
+      const copy = SessionManager.inMemory(open.cwd, { id: sessionManager.getSessionId() }, [...entries]);
+      return reply(await start(copy, undefined, false), request, signal, send);
+    });
   }
-  const { session } = await createAgentSessionFromServices({
-    services,
-    sessionManager,
-    model: reached,
-    thinkingLevel: open.effort,
-    customTools: [...recordedBash(open.cwd), ...webTools(webSearch), ...open.tools.map((tool) => tools.define(tool))],
-  });
-  // A conversation from before there was something to search for goes on with the tools it had.
-  if (search) session.setActiveToolsByName([...session.getActiveToolNames(), SEARCH]);
+  const session = await start(sessionManager, handoff);
+  if (handoff) handoff.session = session;
   send({
     type: "ready",
     sessionId: sessionManager.getSessionId(),
@@ -408,11 +420,35 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
     effort: session.supportsThinking() ? session.thinkingLevel : undefined,
     models,
   });
-  return session;
+  return { session, handoff };
+}
+
+/** What `session` replies to `request`, if it does; its use of the plan is told, and nothing else of it. */
+async function reply(session: AgentSession, request: string, signal: AbortSignal, send: (message: FromHelper) => void) {
+  const stop = () => void session.abort();
+  signal.addEventListener("abort", stop, { once: true });
+  session.subscribe((event) => {
+    if (event.type !== "message_end" || event.message.role !== "assistant") return;
+    const { usage } = event.message;
+    send({ type: "usage", tokens: usage.totalTokens, costUsd: usage.cost.total });
+  });
+  try {
+    if (signal.aborted) return;
+    await session.prompt(request, { expandPromptTemplates: false });
+    if (failure(session)) return;
+    const last = session.messages.findLast((message) => message.role === "assistant") as AssistantMessage | undefined;
+    const text = last?.content.map((block) => (block.type === "text" ? block.text : "")).join("");
+    return text?.trim() || undefined;
+  } catch (error) {
+    console.error(`The bot couldn't write its handoff: ${message(error)}`);
+  } finally {
+    signal.removeEventListener("abort", stop);
+    session.dispose();
+  }
 }
 
 /** Passes on what pi says as the turn runs. */
-function report(session: AgentSession, steers: () => Steers, send: (message: FromHelper) => void) {
+function report(session: AgentSession, steers: () => Steers, send: (message: FromHelper) => void, bot: boolean) {
   let prompted = false;
   return (event: AgentSessionEvent) => {
     switch (event.type) {
@@ -452,13 +488,27 @@ function report(session: AgentSession, steers: () => Steers, send: (message: Fro
         break;
       }
       case "compaction_end":
-        if (event.result) {
+        // A bot's own thread shows nothing of it.
+        if (event.result && !bot) {
           const { tokensBefore, estimatedTokensAfter } = event.result;
           send({ type: "compacted", tokensBefore, tokensAfter: estimatedTokensAfter });
         }
         break;
     }
   };
+}
+
+/**
+ * Compacts a bot's conversation before the turn's message, as it has run long
+ * enough. With nothing to compact, only its part of the prompt is renewed.
+ */
+async function startOver(session: AgentSession, handoff: Handoff) {
+  try {
+    await session.compact();
+  } catch (error) {
+    // Stopped or put off, it waits for a later turn; else the handoff is done and the turn goes on.
+    if (!handoff.asked && /nothing to compact|already compacted/i.test(message(error))) await handoff.refresh();
+  }
 }
 
 /** Why the turn failed, when its last reply says it did. */
@@ -484,6 +534,7 @@ export async function run(): Promise<void> {
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 
   let session: AgentSession | undefined;
+  let handoff: Handoff | undefined;
   let steers: Steers | undefined;
   let aborted = false;
   const opened = Promise.withResolvers<Open>();
@@ -512,6 +563,8 @@ export async function run(): Promise<void> {
         return credentials.give(message.token);
       case "token_failed":
         return credentials.fail(message.provider, message.error);
+      case "handoff_done":
+        return handoff?.done(message);
       case "abort":
         aborted = true;
         void session?.abort();
@@ -520,6 +573,7 @@ export async function run(): Promise<void> {
   // The app closes the input to end the session: a turn still running stops.
   lines.on("close", () => {
     ended.resolve("ended");
+    handoff?.ended();
     void session?.abort();
   });
 
@@ -527,14 +581,16 @@ export async function run(): Promise<void> {
     const first = await Promise.race([opened.promise, ended.promise]);
     if (first === "ended") return;
     prepare(process.env, first.agentDir);
-    session = await open(first, credentials, tools, send);
+    ({ session, handoff } = await open(first, credentials, tools, send));
     const prompt = await Promise.race([prompted.promise, ended.promise]);
     if (prompt === "ended") return;
     if (aborted) throw new Error("Stopped");
     const started = Promise.withResolvers<void>();
     steers = new Steers(session, send, started.promise);
     for (const act of early.splice(0)) act();
-    session.subscribe(report(session, () => steers!, send));
+    session.subscribe(report(session, () => steers!, send, !!handoff));
+    if (handoff && first.bot!.handoff.due) await startOver(session, handoff);
+    if (aborted) throw new Error("Stopped");
     await session.prompt(prompt.text, {
       images: images(prompt.images),
       expandPromptTemplates: false,

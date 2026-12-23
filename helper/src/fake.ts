@@ -63,6 +63,9 @@ export function fakeProvider() {
     if (said.includes("find")) return use("find", { pattern: "*.md", path: "." });
     if (said === "recite") return fauxAssistantMessage("a word or two ".repeat(2400));
     if (said.includes("slow")) return use("bash", { command: "sleep 3; echo slept" }, fauxText("One moment."));
+    // Once: what pi sends again after compacting has room.
+    if (said.includes("overflow") && !asked.some((one) => one.startsWith("The conversation history before")))
+      return fauxAssistantMessage([], { stopReason: "error", errorMessage: "prompt is too long: 300000 tokens > 200000 maximum" });
     const own = tools.find((name) => name.startsWith("mcp__"));
     if (said.includes("app tool") && own) return use(own, { asked: said });
     if (said.includes("fail")) return fauxAssistantMessage([], { stopReason: "error", errorMessage: "The fake model failed" });

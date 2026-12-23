@@ -34,14 +34,15 @@ use ar_agents::title::TitleRequest;
 use ar_agents::transcript::{Activity, Continued, Item, Rewind, ToolStatus, Transcript};
 use ar_agents::usage::{UsageUpdate, UsedUp};
 use ar_agents::{
-    AgentKind, AppToolCall, Attachment, DetectedAgent, Event, Image, ModelOption, PermissionMode, PlanStep,
+    AgentKind, AppToolCall, Attachment, BotSession, DetectedAgent, Event, Image, ModelOption, PermissionMode, PlanStep,
     PromptAnswer, Session, StartOptions, ToolContent,
 };
 use ar_data::Entity as _;
 use ar_pi::account::Account as _;
 use ar_repo::worktree::{Kept, Landed, Removal};
 use ar_store::bots::{
-    BotStore, HANDOFF_REQUEST, answered_note, bot_prompt, handoff_prompt, needs_rollover, unread_reply_note,
+    BotStore, COMPACT_REQUEST, HANDOFF_REQUEST, ROLLOVER_TOKENS, answered_note, bot_prompt, compacted_prompt,
+    handoff_prompt, needs_rollover, unread_reply_note,
 };
 use ar_store::git_data::{self, GitAction, How, RemovalStatus, WorktreeRemoval};
 use ar_store::mcp::McpAction;
@@ -453,6 +454,17 @@ struct Handoff {
     turn: Transcript,
     /// The user stopped it: the session stays.
     stopped: bool,
+}
+
+/// The context, in tokens, past which a bot on Agent Hub's own agent hands
+/// over. A debug build takes it from `AGENT_HUB_HANDOFF_AT`, for checks and
+/// trials that can't fill a context.
+fn handoff_at() -> u64 {
+    #[cfg(debug_assertions)]
+    if let Some(at) = std::env::var("AGENT_HUB_HANDOFF_AT").ok().and_then(|at| at.parse().ok()) {
+        return at;
+    }
+    ROLLOVER_TOKENS
 }
 
 /// A bot's thread: its sessions start with the bot's instructions and
@@ -2880,7 +2892,7 @@ impl ThreadRunner {
                     _ => context,
                 }
             }),
-            bot_prompt: bot_prompt.filter(|_| own),
+            bot: bot_prompt.filter(|_| own).map(|prompt| self.bot_session(prompt)),
             // A bot keeps its memory in its home, without asking each time.
             // The bot's own session, and no other (never a worker's or a chat's), gets the bot's key
             // and the shim on its PATH, to call the app from its shell (`agent-hub call`).
@@ -3120,6 +3132,7 @@ impl ThreadRunner {
         let event = match event {
             Event::AppToolCall(call) => return self.run_app_tool(call, cx),
             Event::TokenNeeded { refused } => return self.give_token(refused, cx),
+            Event::Handoff { text } => return self.hand_over_in_place(text),
             Event::AppToolCancelled { id } => {
                 self.app_calls.remove(&id);
                 return;
@@ -3456,6 +3469,10 @@ impl ThreadRunner {
         let (Some(bot), Some(session)) = (&self.bot, &self.session) else {
             return;
         };
+        // Agent Hub's own agent compacts its conversation in place instead ([`Self::hand_over_in_place`]).
+        if self.agent_kind() == Some(AgentKind::Hub) {
+            return;
+        }
         let quiet = self.handoff.is_none()
             && !self.handoff_put_off
             && !self.transcript.busy
@@ -4182,6 +4199,46 @@ impl ThreadRunner {
             self.transcript.effort = Some(effort.to_owned());
         }
         cx.notify();
+    }
+
+    /// What a turn of Agent Hub's own agent in a bot's thread starts with. Its
+    /// age counts from its first turn since it started here or was switched.
+    fn bot_session(&self, prompt: String) -> BotSession {
+        let started = self.bot.as_ref().and_then(|bot| {
+            let started = bot.session_started();
+            if started.is_none() && !self.fresh_session {
+                bot.set_session_started(Some(now()));
+            }
+            started
+        });
+        BotSession {
+            prompt,
+            handoff_request: COMPACT_REQUEST.to_owned(),
+            handoff_at: handoff_at(),
+            handoff_due: needs_rollover(0, started, now()),
+        }
+    }
+
+    /// A bot on Agent Hub's own agent wrote its handoff (`text`, none if it
+    /// couldn't), in the middle of a turn or before one: kept as its
+    /// checkpoint, and answered with its instructions and memory as they are
+    /// now. Nothing of it shows.
+    fn hand_over_in_place(&mut self, text: Option<String>) {
+        let Some(bot) = &self.bot else { return };
+        if let Some(text) = &text
+            && let Err(err) = bot.store.set_checkpoint(&bot.id, text)
+        {
+            tracing::error!("Could not save the bot {}'s handoff: {err}", bot.id);
+        }
+        bot.set_session_started(Some(now()));
+        tracing::info!(bot = %bot.id, handed_over = text.is_some(), "Bot's conversation is compacted");
+        // Its last handoff is in the summary when it wrote one now.
+        let prompt = bot.prompt(text.is_some()).unwrap_or_default();
+        let summary = text.map(|text| compacted_prompt(&text));
+        if let Some(Err(err)) = self.session.as_ref().map(|session| session.answer_handoff(&prompt, summary.as_deref()))
+        {
+            tracing::warn!("Could not answer the bot's handoff: {err:#}");
+        }
     }
 
     /// Switches the running session to the app's permission mode when it
@@ -5175,6 +5232,50 @@ mod handoff_tests {
         let claude = onto(AgentKind::Claude, None);
         bench.update(|runner, cx| runner.continue_with(&claude, None, None, cx)).unwrap();
         assert!(!bench.read(|runner| runner.offers(AgentKind::Hub)));
+    }
+
+    #[test]
+    fn a_bot_on_the_apps_own_agent_hands_over_in_place() {
+        let mut bench = Bench::new();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/fake-hub.py");
+        let claude = bench.read(|runner| runner.agents[0].clone());
+        let hub = DetectedAgent { kind: AgentKind::Hub, path, version: None };
+        bench.update(|runner, cx| {
+            runner.know_agents(&[claude, hub]);
+            runner.select_agent(1, cx);
+        });
+        let id = bench.bots.list()[0].id.clone();
+        let home = bench.bots.home(&id);
+        let logged = |name: &str| -> Vec<serde_json::Value> {
+            let log = std::fs::read_to_string(home.join(name)).unwrap_or_default();
+            log.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+        };
+        bench.send("hello");
+        bench.wait("the reply", |runner| answered(runner, "OK: hello"));
+        std::fs::write(bench.bots.memory_dir(&id).join("MEMORY.md"), "The index matters.").unwrap();
+        // A week later, it's due: its age counts again once it has handed over.
+        let mut bot = bench.bots.get(&id).unwrap();
+        bot.session_started = Some(now() - ar_store::bots::ROLLOVER_AGE);
+        bench.bots.save(&bot).unwrap();
+        bench.send("fills the context");
+        bench.wait("the reply", |runner| answered(runner, "OK: fills the context"));
+
+        let prompts = logged("hub-prompts.jsonl");
+        assert_eq!(prompts[0]["handoff"], serde_json::json!(false));
+        assert_eq!(prompts[1]["handoff"], serde_json::json!(true));
+        assert_eq!(bench.bots.checkpoint(&id).as_deref(), Some("Carry on: watch the index."));
+        assert!(bench.bots.get(&id).unwrap().session_started.unwrap() >= now() - 60);
+        let done = &logged("hub-handoffs.jsonl")[0];
+        let summary = done["summary"].as_str().unwrap();
+        assert!(summary.ends_with("Carry on: watch the index."), "{summary}");
+        let prompt = done["prompt"].as_str().unwrap();
+        assert!(prompt.contains("The index matters.") && !prompt.contains("Carry on"), "{prompt}");
+        // Nothing of it shows, and the conversation goes on as it was.
+        let lines = bench.lines();
+        assert_eq!(
+            lines,
+            ["User: hello", "Agent: OK: hello", "User: fills the context", "Agent: OK: fills the context"]
+        );
     }
 
     #[test]

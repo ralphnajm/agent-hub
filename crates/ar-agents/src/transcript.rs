@@ -639,7 +639,8 @@ impl Transcript {
             | Event::BackgroundWork { .. }
             | Event::AppToolCall(_)
             | Event::AppToolCancelled { .. }
-            | Event::TokenNeeded { .. } => None,
+            | Event::TokenNeeded { .. }
+            | Event::Handoff { .. } => None,
             Event::ThinkingStarted => {
                 self.thinking_since = Some(std::time::Instant::now());
                 Some(self.push(Item::Thinking { text: String::new(), seconds: None }))

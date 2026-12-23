@@ -897,7 +897,8 @@ and `--title` are the [account's](#gpt-on-the-chatgpt-plan); anything else is a 
   found models, ChatGPT's used-up limit), `prompt`, `steer`, `recall`,
   `tool_progress`, `tool_result`, `token`, `token_failed`, `abort`.
 - Helper to app: `ready`, the text, thinking and tool messages, `tool_call`, `tool_cancel`, `entry`, `steered`,
-  `token_needed`, `limits`, `usage`, `compacted`, and last, always and once, `settled`.
+  `token_needed`, `limits`, `usage`, `compacted`, `handoff` (answered by the app's `handoff_done`), and last, always
+  and once, `settled`.
 
 **One helper per turn.** `settled` ends the turn and the session in one step (`Protocol::ends_with_turn`). The delivery
 then has no session, so whatever waits starts a new helper rather than going to one that's exiting, and a message sent
@@ -936,10 +937,11 @@ model changes, summaries). The helper reports each as pi adds it, the app keeps 
   sent it, though the chat shows it. A tool call without its result is sent with "No result provided".
 - pi stores a message only once it takes it in, which is after a summary it makes first. What the chat has and the
   entries don't goes along with the next message (`Unheard`), marked as not having arrived.
-- A bot's part of the prompt (who it is, its instructions and memory: `StartOptions::bot_prompt`) goes to the helper
-  apart from the rest, and is a section of pi's prompt of its own. pi keeps sections in the conversation, and the
-  helper reuses the one there is (`botSection` in `helper/src/turn.ts`), so editing the bot's memory doesn't change
-  what every later request starts with and undo the provider's cache. A conversation that starts anew gets today's.
+- A bot's part of the prompt (who it is, its instructions and memory: `StartOptions::bot`) goes to the helper apart
+  from the rest, and is a section of pi's prompt of its own. pi keeps sections in the conversation, and the helper
+  reuses the one there is (`botSection` in `helper/src/bot.ts`), so editing the bot's memory doesn't change what every
+  later request starts with and undo the provider's cache. A conversation that starts anew gets today's, as does a
+  compaction ([A bot's fresh sessions](#a-bots-fresh-sessions)).
 - A summary (compaction) is one more entry. The ones it stands for stay stored and aren't sent to the model, nor to
   the next helper: `thread_data::context` reads from the end back to the first entry the last summary keeps
   (`ContextEntry::keeps`), so a long conversation costs no more to open. pi reads the tools a conversation has from its
@@ -1242,6 +1244,26 @@ over to a fresh one (`ThreadRunner::hand_over_if_due`), out of sight:
 
 A runner follows one session at a time by a count (`listening`): the events of a session it
 ended, its exit included, are never heard, even those already waiting when it ended.
+
+**A bot on Agent Hub's own agent** keeps one session's conversation, since each turn is a process of its own and pi can
+compact a conversation in place, also in the middle of a turn. The handoff is what stands for the compacted part
+(`helper/src/bot.ts`):
+
+1. The runner gives the helper `bot` in `open` (`ar_agents::BotSession`): the part of the prompt about the bot, the
+   request (`COMPACT_REQUEST`), the threshold (150,000 tokens; `AGENT_HUB_HANDOFF_AT` in a debug build) and whether it's
+   due by age, a week. The helper raises pi's reserve so that pi compacts at the threshold, and compacts before the
+   turn's message when it's due.
+2. In pi's `session_before_compact`, the helper runs a second session on a copy of the conversation, with the same
+   session id, prompt and tools, so the provider has it cached. It's asked for the handoff, and can use its tools to
+   save to memory. Its text, tools and entries are reported to nobody; its use of the plan is.
+3. The helper sends `handoff` with the reply. The runner writes `checkpoint.md`, rereads `instructions.md` and
+   `MEMORY.md`, and answers `handoff_done` with the bot's part of the prompt as of now and the summary
+   (`compacted_prompt`). The helper puts that part in the conversation and gives pi the summary. The turn goes on, and a
+   bot's thread shows no "Compacted" mark.
+4. Every compaction renews the bot's part, since it takes the provider's cache anyway: also when the bot couldn't write
+   a handoff, or the conversation overflowed and it isn't asked, where pi's own summary stands. A stop or a used-up limit
+   cancels the compaction and puts it off to a later turn. With nothing old enough to compact, a bot that's due only
+   gets its part renewed.
 
 ### Continuing a thread with another agent
 

@@ -1587,7 +1587,7 @@ mod tests {
             env: Vec::new(),
             allowed_tools: vec!["mcp__tools__a".into(), "mcp__tools__b".into()],
             system_prompt: Some("You're in Agent Hub.".into()),
-            bot_prompt: None,
+            bot: None,
             extra_dirs: vec![PathBuf::from("/scratch/t1")],
             worktree: None,
             resume_at: Some("m1".into()),

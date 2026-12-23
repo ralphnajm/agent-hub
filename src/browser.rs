@@ -3,10 +3,22 @@
 //! It goes through GPUI (`App::open_url`), which on Wayland asks the
 //! compositor for an activation token from the user's click and hands it to
 //! the browser. Without one, the page loads in a window that stays behind.
+//!
+//! A command that opens a page itself, such as Claude Code's sign-in, is given
+//! the app as its `BROWSER` ([`relay`]): that run of the app only hands the
+//! address back ([`hand_over`]), and the app that runs opens it.
 
+use std::ffi::OsStr;
+use std::path::Path;
+use std::process::{Command, ExitCode};
 use std::sync::OnceLock;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 
 use gpui::App;
+
+/// Set for a command given a [`relay`]: the file its page's address goes to.
+const HANDOVER: &str = "AGENT_HUB_BROWSER_PAGE";
 
 /// Where the app's thread takes the pages to open from, once the app runs.
 static PAGES: OnceLock<async_channel::Sender<String>> = OnceLock::new();
@@ -33,4 +45,66 @@ pub fn open(url: &str) -> Result<(), ar_oauth::Error> {
         return Ok(());
     }
     ar_oauth::open_in_browser(url)
+}
+
+/// Opens the pages a command asks its browser for, until dropped.
+pub struct Relay {
+    _open: mpsc::Sender<()>,
+}
+
+/// Has `command` hand the page it would open in a browser to the app, which
+/// opens it with [`open`]. Without one, the command opens it itself.
+pub fn relay(command: &mut Command) -> Option<Relay> {
+    // Gone when an update replaced the app under it.
+    let app = std::env::current_exe().ok().filter(|app| app.is_file())?;
+    let folder = tempfile::tempdir().inspect_err(|err| tracing::warn!("Couldn't relay to the browser: {err}")).ok()?;
+    let page = folder.path().join("page");
+    command.env("BROWSER", app).env(HANDOVER, &page);
+    let (open_until, dropped) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _folder = folder;
+        while dropped.recv_timeout(Duration::from_millis(50)) == Err(RecvTimeoutError::Timeout) {
+            let Ok(url) = std::fs::read_to_string(&page) else { continue };
+            let _ = std::fs::remove_file(&page);
+            if let Err(err) = open(&url) {
+                tracing::warn!("Couldn't open a browser to sign in: {err}");
+            }
+        }
+    });
+    Some(Relay { _open: open_until })
+}
+
+/// What this run of the app does as a command's browser: hands the address it
+/// was given to the app that asked. None when it was run as anything else.
+pub fn hand_over() -> Option<ExitCode> {
+    let file = std::env::var_os(HANDOVER)?;
+    let url = std::env::args_os().nth(1)?;
+    write_page(Path::new(&file), &url)
+}
+
+fn write_page(file: &Path, url: &OsStr) -> Option<ExitCode> {
+    // Claude Code quotes the address on Windows.
+    let url = url.to_str()?.trim_matches('"');
+    if !url.starts_with("https://") {
+        return None;
+    }
+    // Renamed into place, so it's never read half written.
+    let part = file.with_extension("part");
+    let written = std::fs::write(&part, url).and_then(|()| std::fs::rename(&part, file));
+    Some(if written.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hands_over_web_addresses_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("page");
+        assert!(write_page(&file, OsStr::new("--mcp-tools")).is_none());
+        assert!(!file.exists());
+        assert!(write_page(&file, OsStr::new("\"https://example.com/?a=1&b=2\"")).is_some());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "https://example.com/?a=1&b=2");
+    }
 }

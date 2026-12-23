@@ -1,10 +1,13 @@
-# Claude Code's sign-in from Agent Hub, against the fake `claude`'s account: the row in Settings signs in by itself,
+# Claude Code's sign-in from Agent Hub, against the fake `claude`'s account: the app opens the page Claude Code
+# would have, the row in Settings signs in by itself,
 # asks before it signs out, copies the link and takes a pasted code when the browser doesn't open, and Cancel leaves
 # no process. A thread that needs the sign-in says so, without a command, and signs in from there.
 # setup: mkdir -p "$HOME/claude-account" && printf good-code >"$HOME/claude-account/code"
 # env: FAKE_CLAUDE_ACCOUNT=$HOME/claude-account
 # env: FAKE_CLAUDE_PLAN=max
 # env: AGENT_HUB_LOG=trace
+# setup: mkdir -p "$HOME/bin" && printf '#!/bin/sh\nprintf "%%s\\n" "$1" >>"$HOME/opened"\n' >"$HOME/bin/fake-browser" && chmod +x "$HOME/bin/fake-browser"
+# env: AR_TEST_BROWSER=$HOME/bin/fake-browser
 # The chat, signed out: it offers Sign in, and it's gone once the browser is done.
 text Message Claude Code
 within 30 text Sign in to Claude
@@ -14,6 +17,8 @@ click Sign in to Claude
 within 30 notext Cancel Claude sign-in
 within 30 notext Sign in to Claude
 file $HOME/claude-account/signed-in
+# The app opened the page that comes back by itself, not the one for pasting a code.
+sh test "$(cat "$HOME/opened")" = "https://claude.example/oauth/authorize?callback=localhost&state=private-state"
 key ctrl+comma
 click Agents settings
 settled

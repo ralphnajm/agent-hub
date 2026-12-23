@@ -243,12 +243,15 @@ impl Subscriptions {
         };
         let mut command = std::process::Command::new(&claude);
         command.args(ar_claude::SIGN_IN_ARGS).current_dir(std::env::temp_dir());
+        // The address it opens comes back by itself; the one it prints ends on a code to paste.
+        let relay = crate::browser::relay(&mut command);
         let (control, said) = match login_process::start(command, WITHIN) {
             Ok(started) => started,
             Err(err) => return self.fail(which, format!("Claude Code didn't start: {err}"), cx),
         };
         self.claude.flow = Some(Flow { control, link: None, paste: true });
         cx.spawn(async move |this, cx| {
+            let _relay = relay;
             while let Ok(said) = said.recv().await {
                 match said {
                     // Only the address is taken from what it prints, and none of it is logged.

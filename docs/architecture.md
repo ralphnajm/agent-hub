@@ -1029,7 +1029,9 @@ does between two models of one provider. [`claude.ts`](../helper/src/claude.ts) 
 - **Environment.** The helper goes without `PI_CLAUDE_CODE_ALLOW_USAGE_CREDITS`, which would lift the guard,
   `PI_CLAUDE_CODE_COMMAND` (the app sets the command itself), `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`.
 - **Signing in** is Claude Code's: the app runs `claude auth login --claudeai` (supervised, as the ChatGPT
-  sign-in), which opens the browser, takes the address it prints to copy and writes a pasted code to its input;
+  sign-in) with itself as the `BROWSER` (`browser::relay`): the page Claude Code would open, which comes back to it
+  by itself, is opened by the app, which brings the browser to the front. It takes the address Claude Code prints (the
+  one ending on a code) to copy and writes a pasted code to its input;
   `claude auth status` says the state and `claude auth logout` signs out, after asking, as that's everywhere on the
   computer. The app never reads Claude's credentials. A thread that needs either sign-in has its button
   (`Adapter::needs_sign_in`).

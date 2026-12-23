@@ -197,8 +197,9 @@ pub fn unsigned(error: &str) -> bool {
 const AUTH_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The arguments that sign Claude Code in to a Claude plan, opening the
-/// browser. It prints the address to open by hand, and reads the code that
-/// page ends on from its input.
+/// browser (`BROWSER`, when set) on an address that comes back to it by
+/// itself. It prints another to open by hand, and reads the code that page ends
+/// on from its input.
 pub const SIGN_IN_ARGS: [&str; 3] = ["auth", "login", "--claudeai"];
 
 /// Asks the Claude Code at `program` whether it's signed in, and as whom. Its

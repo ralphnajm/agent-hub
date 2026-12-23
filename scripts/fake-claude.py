@@ -1049,6 +1049,10 @@ def auth(args):
     elif args[:2] == ["login", "--claudeai"] and signed_in:
         print("Opening browser to sign in\u2026\nIf the browser didn't open, visit:\n"
               "https://claude.example/oauth/authorize?state=private-state", flush=True)
+        if browser := os.environ.get("BROWSER"):
+            # As Claude Code does: another address, which comes back to it by itself.
+            subprocess.run([browser, "https://claude.example/oauth/authorize?callback=localhost&state=private-state"],
+                           check=False)
         print("Paste code here if prompted > ", end="", flush=True)
         if Path(folder, "browser-stays").exists():
             if sys.stdin.readline().strip() != "good-code":

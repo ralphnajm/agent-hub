@@ -1,0 +1,46 @@
+{
+ "encrypted_output": "gAAAAAB-removed",
+ "output": "Announcing Rust 1.90.0 | Rust Blog (https://blog.rust-lang.org/2025/09/18/Rust-1.90.0/)\nciteturn0search0 [wordlim: 200] Published: 1.3 years ago; Crawled: 2 days ago; The Rust team is happy to announce a new version of Rust, 1.90.0. ...\n    `$ rustup update stable`\n\nIf you don't have it already, you can get `rustup` from the appropriate page on our website, and check out the detailed release notes for 1.90.0.\n\nIf you'd like to help us out by testing future releases, you might consider updating locally to use the beta channel (`rustup default beta`) or the nightly channel (`rustup default nightly`). ...\nHowever, if you do run into any new linker issues, you can always opt out using the `-C linker-features=-lld` compiler flag. ...\nThis has long been possible with external tooling or manual ordering of individual publishes, but this brings the functionality into Cargo itself. ...\nNote that publishes are still not atomic -- network errors or server-side failures can still lead to a partially published workspace. ...\nIn accordance with these changes, as of Rust 1.90, we have demoted the `x86_64-apple-darwin` target from Tier 1 with host tools to Tier 2 with host tools. This means that the target, including tools like `rustc` and `cargo`, will be guaranteed to build but is not guaranteed to pass our automated test suite.\n\n## Announcing Rust 1.90.0\n\nSept. 18, 2025 · The Rust Release Team\n\nThe Rust team is happy to announce a new version of Rust, 1.90.0. Rust is a programming lang\n…\ng that changed in Rust, Cargo, and Clippy.\n--------------------------------------------------------------------------------\nThe Rust Release Announcements (https://blog.rust-lang.org/releases/)\nciteturn0search1 [wordlim: 200] Crawled: today; This is a subset of the main Rust blog listing only official release announcement posts.\n\nDid you know? There are convenient redirects for the latest and specific release posts: ...\nJuly 9  | Announcing Rust 1.97.0 ...\n18  | Announcing Rust 1.90.0 ...\n### Releases in 2023 ...\n2  | Announcing Rust 1.7 ...\nJune 25  | Rust 1.1 stable, the Community Subteam, and RustCamp\n\nThis is a subset of the main Rust blog listing only official release announcement posts.\n\nDid you know? There are convenient redirects for the latest and specific release posts:\n• /rel",
+ "results": [
+  {
+   "type": "text_result",
+   "domain": "blog.rust-lang.org",
+   "ref_id": "turn0search0",
+   "snippet": "The Rust team is happy to announce a new version of Rust, 1.90.0. ... `$ rustup update stable` If you don't have it already, you",
+   "title": "Announcing Rust 1.90.0 | Rust Blog",
+   "url": "https://blog.rust-lang.org/2025/09/18/Rust-1.90.0/"
+  },
+  {
+   "type": "text_result",
+   "domain": "blog.rust-lang.org",
+   "ref_id": "turn0search1",
+   "snippet": "This is a subset of the main Rust blog listing only official release announcement posts. Did you know? There are convenient redirects for the latest",
+   "title": "The Rust Release Announcements",
+   "url": "https://blog.rust-lang.org/releases/"
+  },
+  {
+   "type": "text_result",
+   "domain": "blog.rust-lang.org",
+   "ref_id": "turn0search2",
+   "snippet": "These are the Rust blog posts with the Release announcements tag. You can follow them with the feed or browse all tags. ... July 9",
+   "title": "Posts tagged \"release\" | Rust Blog",
+   "url": "https://blog.rust-lang.org/tags/release/"
+  },
+  {
+   "type": "text_result",
+   "domain": "blog.rust-lang.org",
+   "ref_id": "turn0search3",
+   "snippet": "The Rust team is happy to announce a new version of Rust, 1.92.0. Rust is a programming language empowering everyone to build reliable and efficient",
+   "title": "Announcing Rust 1.92.0 | Rust Blog",
+   "url": "https://blog.rust-lang.org/2025/12/11/Rust-1.92.0/"
+  },
+  {
+   "type": "text_result",
+   "domain": "blog.rust-lang.org",
+   "ref_id": "turn0search4",
+   "snippet": "The Rust team is happy to announce a new version of Rust, 1.89.0. ... `$ rustup update stable` If you don't have it already, you",
+   "title": "Announcing Rust 1.89.0 | Rust Blog",
+   "url": "https://blog.rust-lang.org/2025/08/07/Rust-1.89.0/"
+  }
+ ]
+}

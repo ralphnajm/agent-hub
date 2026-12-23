@@ -5,7 +5,10 @@ signing in with a code, refreshing the token, the plan's usage and the model's r
     fake-chatgpt.py PORT FOLDER
 
 A message `hit the limit` uses up the plan's 5-hour window for 20 s, during which every
-request is refused as the real one refuses it. Anything else is answered `OK: <message>`.
+request is refused as the real one refuses it. `search <query>` and `read <url>` have the model
+call `search_web` or `read_page`, and answer with what came back once it has; a search answers
+as the real one did (helper/tests/fixtures/search-chatgpt.json). Anything else is answered
+`OK: <message>`. `/notes.html` is a web page to read.
 No websocket: the helper goes on over HTTP.
 
 In FOLDER: `secrets`, every token and account detail it gave out, a line each, none of which
@@ -16,12 +19,14 @@ ends by itself after two minutes without a request.
 import base64
 import json
 import os
+import re
 import sys
 import time
 from compression import zstd
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT, FOLDER = int(sys.argv[1]), sys.argv[2]
+FOUND = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../helper/tests/fixtures/search-chatgpt.json")
 EMAIL, ACCOUNT = "private.person@example.com", "acct-private-1234"
 WINDOW = 20
 
@@ -88,6 +93,33 @@ def said(body):
     return ""
 
 
+def result(body):
+    """What the tool the model last called gave back, when that's the newest there is."""
+    last = (body.get("input") or [{}])[-1]
+    return str(last.get("output", "")) if last.get("type") == "function_call_output" else None
+
+
+def wanted(text):
+    """The tool a message asks the model to call, and its arguments."""
+    what, _, rest = text.partition(" ")
+    if what == "search" and rest:
+        return "search_web", {"query": rest}
+    if what == "read" and rest:
+        return "read_page", {"url": rest}
+    return None
+
+
+def calls(name, arguments, number):
+    item = {"type": "function_call", "id": f"fc_{number}", "call_id": f"call_{number}", "name": name}
+    done = {**item, "arguments": json.dumps(arguments), "status": "completed"}
+    usage_ = {"input_tokens": 10, "output_tokens": 2, "total_tokens": 12, "input_tokens_details": {"cached_tokens": 0}}
+    return [
+        {"type": "response.output_item.added", "output_index": 0, "item": {**item, "arguments": ""}},
+        {"type": "response.output_item.done", "output_index": 0, "item": done},
+        {"type": "response.completed", "response": {"id": "resp_1", "status": "completed", "usage": usage_}},
+    ]
+
+
 def events(text):
     item = {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed"}
     part_ = {"type": "output_text", "text": text, "annotations": []}
@@ -124,6 +156,9 @@ class OpenAI(BaseHTTPRequestHandler):
         if self.path == "/backend-api/wham/usage":
             note("requests.log", f"usage {named(self.headers.get('authorization', ''))}")
             return self.answer(200, usage())
+        if self.path == "/notes.html":
+            page = '<title>Release notes</title><h1>Changes</h1><p>The page says <a href="/more">more</a>.</p>'
+            return self.answer(200, page, "text/html")
         # The websocket's upgrade: refused.
         self.answer(404, "")
 
@@ -144,9 +179,16 @@ class OpenAI(BaseHTTPRequestHandler):
                 return self.answer(401, {"error": {"code": "refresh_token_reused"}})
             note("requests.log", "refresh")
             return self.answer(200, grant("second", 3600))
+        if self.path == "/backend-api/codex/alpha/search":
+            asked = json.loads(body)
+            query = asked["commands"]["search_query"][0]["q"]
+            note("requests.log", f"search {named(self.headers.get('authorization', ''))} {query!r}")
+            with open(FOUND) as found:
+                return self.answer(200, found.read())
         if self.path != "/backend-api/codex/responses":
             return self.answer(404, "")
-        text = said(json.loads(body))
+        parsed = json.loads(body)
+        text = said(parsed)
         note("requests.log", f"responses {named(self.headers.get('authorization', ''))} {text[:40]!r}")
         if text == "hit the limit" and not state["was_limited"]:
             state["was_limited"], state["limited_until"] = True, time.time() + WINDOW
@@ -159,7 +201,16 @@ class OpenAI(BaseHTTPRequestHandler):
             }
             return self.answer(429, {"error": error})
         reply = "Stand-in chat" if "Write a short title" in text else f"OK: {text}"
-        stream = "".join(f"data: {json.dumps(event)}\n\n" for event in events(reply))
+        output, tool = result(parsed), wanted(text)
+        if tool and output is None and reply != "Stand-in chat":
+            sent = calls(*tool, len(parsed["input"]))
+        else:
+            if tool and output is not None:
+                # The first source the result names, as a model cites it.
+                cited = re.search(r"(?:^1\. |Source: )(\S.*)$", output, re.M)
+                reply = f"Found it: {cited.group(1) if cited else output[:200]}"
+            sent = events(reply)
+        stream = "".join(f"data: {json.dumps(event)}\n\n" for event in sent)
         headers = [("x-codex-primary-used-percent", "7"), ("x-codex-primary-window-minutes", "300")]
         self.answer(200, stream, "text/event-stream", headers)
 

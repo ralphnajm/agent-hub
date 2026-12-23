@@ -1,4 +1,5 @@
-// The web tools of a turn, the same for every model: `read_page`.
+// The web tools of a turn, the same for every model: `search_web`, on the plan
+// the model runs on, and `read_page`.
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -6,6 +7,8 @@ import { type Page, PAGE_HOST } from "./page.ts";
 
 /** What one call gives of a page; `offset` reads on. */
 export const CHUNK = 40_000;
+/** How often one turn may search: what stops a model going round in circles. */
+export const SEARCHES = 30;
 /** For the whole of one page: a download of 20 s, and turning it into text. */
 const PAGE_MS = 30_000;
 
@@ -66,6 +69,67 @@ export function part({ url, title, text, note }: Page, offset: number): string {
   return `Source: ${url}${where}${note ? `\n${note}` : ""}${said ? `\n\n${untrusted(said)}` : ""}`;
 }
 
+export interface Found {
+  sources: { title?: string; url: string }[];
+  /** What the search says besides its sources. */
+  text: string;
+}
+
+/** The search of the plan a turn runs on. It fails with why, in words for the model. */
+export type Search = (query: string, domains: string[] | undefined, signal: AbortSignal | undefined) => Promise<Found>;
+
+/** A source as a link, when it's a web address. Its title is the site's own words. */
+function link({ title, url }: Found["sources"][number]): string | undefined {
+  let to: URL;
+  try {
+    to = new URL(url);
+  } catch {
+    return undefined;
+  }
+  if (to.protocol !== "http:" && to.protocol !== "https:") return undefined;
+  const address = to.href.replace(/\(/g, "%28").replace(/\)/g, "%29");
+  const words = title?.replace(/[\[\]\s]+/g, " ").trim().slice(0, 200);
+  return `[${words || to.hostname}](${address})`;
+}
+
+/** A search's result, its sources first: that's what a summary of the turn keeps. */
+export function found(query: string, { sources, text }: Found): string {
+  const links = [...new Map(sources.map((source) => [source.url, link(source)])).values()].filter(Boolean);
+  const list = links.map((link, at) => `${at + 1}. ${link}`).join("\n");
+  const said = [list && `Sources:\n${list}`, text.trim().slice(0, CHUNK)].filter(Boolean).join("\n\n");
+  return `Web search: ${query}\n${said ? untrusted(said) : "No results."}`;
+}
+
+function searchWeb(search: Search): ToolDefinition {
+  let searches = 0;
+  return {
+    name: "search_web",
+    label: "search_web",
+    description:
+      "Searches the web and gives the sources it found, with what they say. read_page reads one in full. " +
+      `Cite what you use as Markdown links next to each claim. ${UNTRUSTED}`,
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", minLength: 2, description: "What to search for." },
+        domains: { type: "array", items: { type: "string" }, description: "Only these sites, such as docs.rs." },
+      },
+      required: ["query"],
+    } as unknown as ToolDefinition["parameters"],
+    exposure: "direct",
+    // One at a time, so the limits one search reports count for the next.
+    executionMode: "sequential",
+    execute: async (_id, args, signal) => {
+      const { query, domains } = args as { query: string; domains?: string[] };
+      if (++searches > SEARCHES) {
+        throw new Error(`This turn has searched ${SEARCHES} times, its limit: go on with what you found`);
+      }
+      const text = found(query, await search(query, domains?.length ? domains : undefined, signal));
+      return { content: [{ type: "text", text }], details: undefined };
+    },
+  };
+}
+
 const readPage: ToolDefinition = {
   name: "read_page",
   label: "read_page",
@@ -90,6 +154,6 @@ const readPage: ToolDefinition = {
 };
 
 /** The web tools, in a fixed order: the provider's cache depends on it. */
-export function webTools(): ToolDefinition[] {
-  return [readPage];
+export function webTools(search?: Search): ToolDefinition[] {
+  return [...(search ? [searchWeb(search)] : []), readPage];
 }

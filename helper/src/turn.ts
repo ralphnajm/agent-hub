@@ -19,7 +19,18 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import * as claudePlan from "./claude.ts";
-import { accountId, BACKEND, fromEvent, fromHeaders, fromRefusal, PROVIDER as CHATGPT, redirect, redirectFetch, standIn } from "./chatgpt.ts";
+import {
+  accountId,
+  BACKEND,
+  fromEvent,
+  fromHeaders,
+  fromRefusal,
+  PROVIDER as CHATGPT,
+  redirect,
+  redirectFetch,
+  searcher,
+  standIn,
+} from "./chatgpt.ts";
 import { AppCredentials } from "./credentials.ts";
 import { prepare } from "./environment.ts";
 import { FAKE_MODEL, fakeProvider } from "./fake.ts";
@@ -265,7 +276,12 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
     : [];
   const search = open.tools.some((tool) => tool.searched);
   if (search) extensionFactories.push(createToolSearchExtension());
-  const limits = (limits: Limits | undefined) => limits && send({ type: "limits", limits });
+  let chatgpt: ReturnType<typeof searcher> | undefined;
+  const limits = (limits: Limits | undefined) => {
+    if (!limits) return;
+    chatgpt?.note(limits);
+    send({ type: "limits", limits });
+  };
   extensionFactories.push(limitReports(limits));
   watchRequests(credentials, limits);
   const services = await createAgentSessionServices({
@@ -300,12 +316,19 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
   const reached = at && model.provider === CHATGPT ? { ...model, baseUrl: `${at}/backend-api` } : model;
   const sessionManager = SessionManager.inMemory(open.cwd, { id: open.sessionId }, open.entries);
   onEntry(sessionManager, (entry) => send({ type: "entry", format: CURRENT_SESSION_VERSION, entry }));
+  if (model.provider === CHATGPT) {
+    const access = async () => {
+      const credential = await credentials.modify(CHATGPT);
+      return credential?.type === "oauth" ? credential.access : undefined;
+    };
+    chatgpt = searcher({ model: model.id, sessionId: sessionManager.getSessionId(), access });
+  }
   const { session } = await createAgentSessionFromServices({
     services,
     sessionManager,
     model: reached,
     thinkingLevel: open.effort,
-    customTools: [...webTools(), ...open.tools.map((tool) => tools.define(tool))],
+    customTools: [...webTools(chatgpt?.search), ...open.tools.map((tool) => tools.define(tool))],
   });
   // A conversation from before there was something to search for goes on with the tools it had.
   if (search) session.setActiveToolsByName([...session.getActiveToolNames(), SEARCH]);

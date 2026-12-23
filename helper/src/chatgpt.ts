@@ -3,6 +3,7 @@
 // Only what's about the limits is read from an answer: they also carry the
 // account's email and ids, which go nowhere.
 import type { Limits, LimitWindow } from "./protocol.ts";
+import type { Found, Search } from "./web.ts";
 
 export const PROVIDER = "openai-codex";
 export const BACKEND = "https://chatgpt.com/backend-api";
@@ -167,6 +168,80 @@ export function fromUsage(body: unknown): Limits {
     ...(read_credits ? { credits: read_credits } : {}),
     ...(limited === undefined ? {} : { limited }),
     ...(until ? { until } : {}),
+  };
+}
+
+/** How long a search may take. */
+const SEARCH_MS = 30_000;
+const USED_UP = "The ChatGPT plan's limit is used up, so Hub doesn't search: a search now could spend credits";
+const CHANGED = "ChatGPT's search answered in a way Hub doesn't know: it may have changed";
+
+/** The answer of `codex/alpha/search`: its sources, and its text without the marks it cites them by. */
+export function fromSearch(body: unknown): Found {
+  const answer = object(body);
+  const output = answer?.output;
+  if (typeof output !== "string") throw new Error(CHANGED);
+  const sources = (Array.isArray(answer?.results) ? answer.results : []).flatMap((result) => {
+    const url = text(object(result)?.url);
+    const title = text(object(result)?.title);
+    return url ? [{ url, ...(title ? { title } : {}) }] : [];
+  });
+  return { sources, text: output.replace(/\uE200[^\uE201]*\uE201 ?/g, "") };
+}
+
+/**
+ * The search of the ChatGPT plan, at the address the Codex CLI searches at.
+ * `note` takes what the turn's requests say of the plan's limits: at a used-up
+ * one nothing is searched, since the account may then spend credits by itself.
+ */
+export function searcher(of: { model: string; sessionId: string; access: () => Promise<string | undefined> }) {
+  let usedUp = false;
+  return {
+    note({ windows, limited }: Limits) {
+      // A report without windows says only that a request was refused.
+      if (windows.length > 0) usedUp = limited === true || windows.some((window) => window.usedPercent >= 100);
+      else if (limited) usedUp = true;
+    },
+    search: (async (query, domains, signal) => {
+      if (usedUp) throw new Error(USED_UP);
+      const access = await of.access();
+      if (!access) throw new Error("Hub isn't signed in to ChatGPT");
+      const stop = AbortSignal.any([AbortSignal.timeout(SEARCH_MS), ...(signal ? [signal] : [])]);
+      let response: Response;
+      let body: unknown;
+      try {
+        response = await fetch(`${BACKEND}/codex/alpha/search`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${access}`,
+            "chatgpt-account-id": accountId(access) ?? "",
+            originator: "pi",
+            "content-type": "application/json",
+          },
+          // Never the conversation: the query is all a search is told.
+          body: JSON.stringify({
+            id: of.sessionId,
+            model: of.model,
+            commands: { search_query: [{ q: query, ...(domains ? { domains } : {}) }] },
+            settings: { external_web_access: true },
+            max_output_tokens: 4000,
+          }),
+          signal: stop,
+        });
+        body = response.ok ? await response.json().catch(() => undefined) : await response.body?.cancel();
+      } catch (error) {
+        if (signal?.aborted) throw new Error("Stopped");
+        if (stop.aborted) throw new Error(`The search took longer than ${SEARCH_MS / 1000} s`);
+        throw new Error(`The search didn't reach ChatGPT: ${error instanceof Error ? error.message : error}`);
+      }
+      if (response.status === 429) {
+        usedUp = true;
+        throw new Error("The ChatGPT plan's limit refused the search");
+      }
+      // The body of a failure isn't repeated: it may name the account.
+      if (!response.ok) throw new Error(`ChatGPT's search answered ${response.status}`);
+      return fromSearch(body);
+    }) satisfies Search,
   };
 }
 

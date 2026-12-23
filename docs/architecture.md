@@ -967,6 +967,14 @@ its row in Settings says so.
 **The web tools** are the helper's own ([`web.ts`](../helper/src/web.ts)), the same names and schemas on every model,
 and shown as `WebFetch` (and `WebSearch`) as the other agents' are.
 
+- `search_web(query, domains?)` searches on the plan the thread's model runs on, and is only offered to a model whose
+  plan has a search. Its result lists the sources as links first. A turn searches at most 30 times, one at a time, and a
+  search is told the query and nothing of the conversation.
+  - *GPT* posts to `backend-api/codex/alpha/search` with the plan's sign-in, where the Codex CLI searches
+    ([`chatgpt.ts`](../helper/src/chatgpt.ts)), with 30 s for the answer. It's an alpha interface: an answer of another
+    shape is an error the turn goes on from, and no other service is tried. Its refused token and 429 are handled as a
+    model request's. Nothing is searched once a reply of the turn showed a used-up limit, since the account can then
+    spend credits by itself. How a search counts against the plan isn't stated anywhere.
 - `read_page(url, offset?)` reads in a process of its own, `agent-hub-pi --read-page` ([`page.ts`](../helper/src/page.ts)),
   since converting a page can take forever: it's killed after 30 s or by a stop, gets no token and an environment with
   nothing in it, and keeps no cookies or files.

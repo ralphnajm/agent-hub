@@ -1,38 +1,48 @@
-# The web tools of Agent Hub's own agent, by its real helper on its fake model: `read_page` reads from a server on this
-# machine that stands in for the made-up host pages.test, shows as `WebFetch` with where the text came from first, and
-# refuses this machine's own addresses.
+# The web tools of Agent Hub's own agent on GPT, by its real helper against a stand-in for OpenAI (scripts/fake-chatgpt.py,
+# which answers a search as the real one did): `search_web` shows as `WebSearch` with its sources first, and the reply's
+# link is one of them; `read_page` reads from a server on this machine that stands in for the made-up host pages.test,
+# shows as `WebFetch`, and refuses this machine's own addresses.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
-# setup: mkdir -p "$HOME/pages" && printf '<title>Release notes</title><h1>Changes</h1><p>The page says <a href="/more">more</a>.</p>' >"$HOME/pages/notes.html"
-# setup: nohup timeout 600 python3 -m http.server "$FREE_PORT" --bind 127.0.0.1 --directory "$HOME/pages" >"$HOME/pages.log" 2>&1 &
-# env: AGENT_HUB_PI_FAKE_MODEL=1
+# setup: chmod +x "$ROOT/scripts/fake-chatgpt.py" && ln -s "${BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/agent-hub}" "$HOME/agent-hub"
+# setup: mkdir -p "$HOME/openai" && nohup python3 "$ROOT/scripts/fake-chatgpt.py" "$FREE_PORT" "$HOME/openai" >"$HOME/openai/server.log" 2>&1 &
+# env: AGENT_HUB_CHATGPT_URL=http://127.0.0.1:$FREE_PORT
 # env: AGENT_HUB_PAGE_HOST=pages.test=127.0.0.1:$FREE_PORT
+# env: AGENT_HUB_SECRETS=file
 # env: AR_TEST_SETTINGS=agents
 text Search settings
 scroll 835 600 40
 settled
 click Enable Hub
-within 20 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+within 20 sql SELECT json_extract(body, '$.readiness') LIKE '%sign-in chatgpt%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+sh AGENT_HUB_CHATGPT_URL="http://127.0.0.1:$FREE_PORT" "$HOME/agent-hub" sign-in chatgpt --device >"$HOME/sign-in.txt" 2>&1
+within 30 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
 click 25 66
 settled
-click 1085 484
-settled
-click 966 202
+click Start a chat
+text Message Claude Code
+click Agent and model
+click Hub
 text Message Hub
 key Escape
-click 835 444
-type call read_page {"url":"http://pages.test/notes.html"}
+click Message Hub
+type search rust release notes
 key Return
-item Done: Source: http://pages.test/notes.html
-entity thread agent=hub state=idle
+within 30 item Found it: [Announcing Rust 1.90.0 | Rust Blog](https://blog.rust-lang.org/2025/09/18/Rust-1.90.0/)
+within 30 entity thread agent=hub state=idle
+sh grep -q "^search second 'rust release notes'" "$HOME/openai/requests.log"
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%WebSearch%' AND body LIKE '%Sources:%' => 1
+shot searched
+click Message Hub
+type read http://pages.test/notes.html
+key Return
+within 30 item Found it: http://pages.test/notes.html
+within 30 entity thread agent=hub state=idle
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%WebFetch%' AND body LIKE '%[more](http://pages.test/more)%' => 1
-click 558 183
-settled
-shot read
-# This machine's own server is refused, whatever it's called.
-click 835 795
-type call read_page {"url":"http://127.0.0.1/notes.html"}
+# This machine's own server is refused.
+click Message Hub
+type read http://127.0.0.1:1/notes.html
 key Return
-item Done: 127.0.0.1 is a private address
-entity thread agent=hub state=idle
-shot refused
-sh pkill -f "http.server $FREE_PORT " || true
+within 30 entity thread agent=hub state=idle
+within 30 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%127.0.0.1 is a private address%' => 1
+shot end
+sh pkill -f "fake-chatgpt.py $FREE_PORT " || true

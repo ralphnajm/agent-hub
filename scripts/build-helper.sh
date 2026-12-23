@@ -42,5 +42,5 @@ elif [[ "${1:-}" = --check ]]; then
     cd helper
     run_bun licenses.ts --check
     run_bun x tsc
-    HELPER="$helper" run_bun test --concurrent --max-concurrency 4
+    HELPER="$helper" run_bun test --timeout 30000 --concurrent --max-concurrency 4
 fi

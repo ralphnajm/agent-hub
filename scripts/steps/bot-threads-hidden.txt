@@ -127,8 +127,8 @@ click Tickets
 text Leave a comment…
 notext Open thread Task AH-3: Name the parts
 # Handed back, its row is there again and opens it to write in. AH-1's worker calls, once the app has
-# resumed it, a moment after the start: the bot's own chat isn't loaded until something needs it.
-within 60 entity thread "title=Task AH-1: Sort the index" state=running
+# resumed it (its answer stays, where its running state lasts a moment): the bot's own chat isn't loaded until something needs it.
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.text') LIKE 'Resumed session%' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Sort the index') => 1
 sh python3 scripts/mcp-call.py "Task AH-1: Sort the index" task_assign '{"id": "t3", "assignee": "operator"}'
 click Open thread Task AH-3: Name the parts
 text Message Claude Code

@@ -454,7 +454,7 @@ fn answering_a_review_delivers_it_and_forgets_its_draft() {
     assert_eq!(tasks.review(review).unwrap().status, crate::ReviewStatus::Closed);
     assert!(hub.read(reviews::drafts).unwrap().is_empty());
     let delivered = sync::effects(&tasks, &applied).into_iter().any(|effect| {
-        matches!(effect, Effect::ReviewRound { thread, text, .. } if thread == asker && text == "Review CR-1: approved\n\nGood")
+        matches!(effect, Effect::ReviewRound { thread, text, .. } if thread == asker && text == "Review PR-1: approved\n\nGood")
     });
     assert!(delivered);
     let [effect] = hub.pending_effects("review-delivery").unwrap().try_into().unwrap();

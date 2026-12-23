@@ -564,7 +564,7 @@ mod tests {
         "kind": "work-items",
         "title": "Where things stand",
         "items": [
-            {"ticket": "AH-1", "review": "CR-12",
+            {"ticket": "AH-1", "review": "PR-12",
              "facts": [{"label": "Preview", "value": "https://t1.example.com"}],
              "actions": [{"do": "approve"}, {"do": "open", "url": "https://t1.example.com", "label": "Try it"}]},
             {"ticket": "t2", "facts": [{"label": "Preview", "value": "—"}, {"label": "Env", "value": "vault"}],
@@ -668,7 +668,7 @@ mod tests {
         assert_eq!(
             parse(STATUS).fallback(STATUS, None),
             "**Where things stand**\n\n\
-             - AH-1 · CR-12 · Preview: https://t1.example.com\n\
+             - AH-1 · PR-12 · Preview: https://t1.example.com\n\
              - AH-2 · Env: vault · not deployed\n\
              - Nightly report\n\n\
              Reply: “Start t160, t157 and t159”"
@@ -676,7 +676,7 @@ mod tests {
         let mut tasks = Tasks::default();
         ticket(&mut tasks, "Fix login");
         let text = parse(STATUS).fallback(STATUS, Some(&tasks));
-        assert!(text.contains("- AH-1 Fix login (To do) · CR-12 · Preview"), "{text}");
+        assert!(text.contains("- AH-1 Fix login (To do) · PR-12 · Preview"), "{text}");
         // A message's blocks, in its text.
         let message = format!("Here's where we are:\n\n```{LANGUAGE}\n{own}\n```\n\nMore soon.\n");
         assert_eq!(replace_blocks(&message, None), "Here's where we are:\n\nt1 is ready\n\nMore soon.\n");

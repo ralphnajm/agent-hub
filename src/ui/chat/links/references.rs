@@ -1,5 +1,5 @@
 //! Ticket, review and document references in chat: a ticket by its key (`AH-12`), a
-//! review by its key (`CR-3`), a document by its key (`DOC-4`). The forms from before keys still link, as old
+//! pull request by its key (`PR-3`), a document by its key (`DOC-4`). The forms from before keys still link, as old
 //! threads and agents' transcripts keep them: a ticket's `t12`, a review's
 //! `Review r3`, and `Review t71` for the task id it had when reviews were
 //! tasks, which still names it. A key on a host (`WW-9512` on Linear,
@@ -28,7 +28,7 @@ pub(super) enum Reference {
 impl Reference {
     pub(super) fn from_url(url: &str, keys: &HostedKeys) -> Option<Self> {
         let (kind, id) = url.strip_prefix("agent-hub://")?.split_once('/')?;
-        // Exactly as the app writes them (`AH-12`, `CR-3`), or wrote them before keys (`t12`, `r3`).
+        // Exactly as the app writes them (`AH-12`, `PR-3`), or wrote them before (`CR-3`, `t12`, `r3`).
         let digits = |prefix: &str| {
             id.strip_prefix(prefix).is_some_and(|n| !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit()))
         };
@@ -57,7 +57,7 @@ impl Reference {
     fn url(self) -> String {
         match self {
             Self::Ticket(id) => format!("agent-hub://ticket/{id}"),
-            Self::Review(id) => format!("agent-hub://review/{id}"),
+            Self::Review(id) => format!("agent-hub://pull-request/{id}"),
             Self::Document(key) => format!("agent-hub://document/{key}"),
         }
     }
@@ -75,7 +75,7 @@ impl Reference {
 // Consume URLs and paths before looking for IDs, so a component of a URL
 // or a filename does not become a reference of its own. A key is taken
 // whole, with whatever is joined to it by dashes, so that only `AH-12`
-// and `CR-3` themselves link, and other keys only when [`HostedKeys`] has
+// and `PR-3` themselves link, and other keys only when [`HostedKeys`] has
 // them: not the `AH-12` in `X-AH-12`.
 static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -133,7 +133,7 @@ pub(super) fn find<'a>(text: &'a str, keys: &'a HostedKeys) -> impl Iterator<Ite
 fn hosted(word: &str, keys: &HostedKeys) -> Option<String> {
     Some(match keys.get(word)? {
         HostedTarget::Ticket(_) => format!("agent-hub://ticket/{word}"),
-        HostedTarget::Review(_) => format!("agent-hub://review/{word}"),
+        HostedTarget::Review(_) => format!("agent-hub://pull-request/{word}"),
     })
 }
 
@@ -176,10 +176,10 @@ mod tests {
             urls,
             [
                 "agent-hub://ticket/AH-155",
-                "agent-hub://review/CR-9",
+                "agent-hub://pull-request/PR-9",
                 "agent-hub://ticket/AH-3",
-                "agent-hub://review/CR-4",
-                "agent-hub://review/t5"
+                "agent-hub://pull-request/PR-4",
+                "agent-hub://pull-request/t5"
             ]
         );
     }
@@ -297,7 +297,7 @@ mod tests {
             [
                 ("WW-9512", "agent-hub://ticket/WW-9512".to_owned()),
                 ("WW-9512", "agent-hub://ticket/WW-9512".to_owned()),
-                ("agent-review#123", "agent-hub://review/agent-review#123".to_owned()),
+                ("agent-review#123", "agent-hub://pull-request/agent-review#123".to_owned()),
                 ("ww-9512", "agent-hub://ticket/ww-9512".to_owned()),
             ]
         );

@@ -151,7 +151,7 @@ mod tests {
     fn row(repo: Option<&str>, ticket: Option<&str>, requester: Option<&str>) -> ReviewRow {
         ReviewRow {
             id: ReviewId(21),
-            key: "CR-21".into(),
+            key: "PR-21".into(),
             title: "Review list rows".into(),
             host: None,
             repo: repo.map(Into::into),
@@ -169,8 +169,8 @@ mod tests {
         let full = row(Some("wg"), Some("AH-291"), Some("Do you have linear access?"));
         assert_eq!(
             full.meta("now".into()),
-            format!("CR-21 · now · wg · AH-291 · Do you have linear access? · {state}")
+            format!("PR-21 · now · wg · AH-291 · Do you have linear access? · {state}")
         );
-        assert_eq!(row(None, None, None).meta("2h ago".into()), format!("CR-21 · 2h ago · {state}"));
+        assert_eq!(row(None, None, None).meta("2h ago".into()), format!("PR-21 · 2h ago · {state}"));
     }
 }

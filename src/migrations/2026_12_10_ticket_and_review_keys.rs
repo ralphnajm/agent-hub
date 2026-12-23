@@ -135,7 +135,8 @@ impl Names {
 
     /// The review `r3` (or `t71`) names, as it's named now.
     fn review(&self, old: &str) -> Option<String> {
-        self.reviews.get(old).map(ToString::to_string)
+        // As reviews were keyed then: `2026_12_23_pull_request_keys` renames them since.
+        self.reviews.get(old).map(|id| format!("CR-{}", id.number()))
     }
 }
 

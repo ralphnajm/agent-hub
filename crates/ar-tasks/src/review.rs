@@ -28,14 +28,14 @@ use crate::model::{
 };
 use crate::remote::Remote;
 
-/// A review's id: `CR-3` (code review) as people and agents see and write
+/// A review's id: `PR-3` (pull request) as people and agents see and write
 /// it. The store keys it as [`Self::key`], `r3`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ReviewId(pub u64);
 
 impl ReviewId {
-    /// What comes before the number where it's shown: `CR-3`.
-    pub const PREFIX: &str = "CR-";
+    /// What comes before the number where it's shown: `PR-3`.
+    pub const PREFIX: &str = "PR-";
     /// Every prefix read before the number: what pull requests were called too.
     pub const PREFIXES: [&str; 2] = ["PR-", "CR-"];
 
@@ -59,6 +59,13 @@ impl ReviewId {
         self.0 & !HOSTED
     }
 
+    /// A search for a pull request by the key it had (`cr-3`), as one by its key now; `None`
+    /// when `query` isn't one. For where the search as typed finds nothing.
+    pub fn current_query(query: &str) -> Option<String> {
+        let number = strip_key(query.trim(), "CR-").filter(|number| number.bytes().all(|b| b.is_ascii_digit()))?;
+        Some(format!("{}{number}", Self::PREFIX))
+    }
+
     /// How the store keys it, in rows, what other rows say of it and the
     /// ref that keeps what it shows: `r3`, or `q3` when hosted.
     pub fn key(self) -> String {
@@ -66,7 +73,7 @@ impl ReviewId {
     }
 }
 
-/// `CR-3`; a hosted id shows as its stored key. Callers holding the review
+/// `PR-3`; a hosted id shows as its stored key. Callers holding the review
 /// show [`CodeReview::key`] instead.
 impl fmt::Display for ReviewId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -87,7 +94,7 @@ impl FromStr for ReviewId {
             .or_else(|| text.strip_prefix(['r', 'R']))
             .and_then(number)
             .map(Self)
-            .ok_or_else(|| format!("{text} isn't a review id, such as CR-3"))
+            .ok_or_else(|| format!("{text} isn't a pull request id, such as PR-3"))
     }
 }
 
@@ -103,7 +110,7 @@ impl<'de> Deserialize<'de> for ReviewId {
     }
 }
 
-/// What names a review: its id (`CR-3`), or the task id it had when reviews
+/// What names a review: its id (`PR-3`), or the task id it had when reviews
 /// were tasks (`t71`), which still names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReviewRef {
@@ -129,7 +136,7 @@ impl FromStr for ReviewRef {
         if let Some(digits) = trimmed.strip_prefix(['t', 'T']) {
             return number(digits)
                 .map(|n| Self::Task(TaskId(n)))
-                .ok_or_else(|| format!("{trimmed} isn't a review id, such as CR-3"));
+                .ok_or_else(|| format!("{trimmed} isn't a pull request id, such as PR-3"));
         }
         trimmed.parse().map(Self::Id)
     }
@@ -229,7 +236,7 @@ pub struct CodeReview {
 }
 
 impl CodeReview {
-    /// What shows as its key: its key on its host (`agent-review#123`), else `CR-9`.
+    /// What shows as its key: its key on its host (`agent-review#123`), else `PR-9`.
     pub fn key(&self) -> String {
         match &self.remote {
             // Created here and not yet on its host: no key to show until the host answers.
@@ -419,7 +426,7 @@ mod tests {
 
     #[test]
     fn ids_show_as_keys_read_old_forms_too_and_old_task_ids_still_name_a_review() {
-        assert_eq!(ReviewId(3).to_string(), "CR-3");
+        assert_eq!(ReviewId(3).to_string(), "PR-3");
         assert_eq!(ReviewId(3).key(), "r3");
         assert_eq!("CR-3".parse::<ReviewId>(), Ok(ReviewId(3)));
         for read in ["PR-3", "pr-3", "cr-3", "r3", "R3", " PR-3 "] {
@@ -437,7 +444,7 @@ mod tests {
         assert_eq!("CR-3".parse::<ReviewRef>(), Ok(ReviewRef::Id(ReviewId(3))));
         assert_eq!("r3".parse::<ReviewRef>(), Ok(ReviewRef::Id(ReviewId(3))));
         assert_eq!("t71".parse::<ReviewRef>(), Ok(ReviewRef::Task(TaskId(71))));
-        assert_eq!(ReviewRef::Id(ReviewId(3)).to_string(), "CR-3");
+        assert_eq!(ReviewRef::Id(ReviewId(3)).to_string(), "PR-3");
         assert_eq!(ReviewRef::Task(TaskId(71)).to_string(), "t71");
         for wrong in ["x1", "t", "tx", "AH-71"] {
             assert!(wrong.parse::<ReviewRef>().is_err(), "{wrong}");

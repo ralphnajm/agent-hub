@@ -3041,7 +3041,7 @@ mod tests {
         }
         // A ticket's id doesn't name its review, nor does its old form.
         assert!(parse("review_get", &json!({"id": ticket.to_string()})).is_err());
-        for (id, shown) in [(ticket.key(), ticket.key()), ("r999".into(), "CR-999".into())] {
+        for (id, shown) in [(ticket.key(), ticket.key()), ("r999".into(), "PR-999".into())] {
             assert_eq!(
                 call(&mut base, &agent, &caller, "review_get", json!({"id": id})),
                 Err(format!("There's no review {shown}"))

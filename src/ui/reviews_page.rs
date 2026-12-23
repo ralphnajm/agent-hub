@@ -105,12 +105,15 @@ impl WorkspaceView {
     fn done_reviews(&self) -> Vec<ReviewRow> {
         let query = self.sidebar.review_history_query.trim().to_lowercase();
         let inbox = self.tasks.tasks().review_inbox();
-        inbox
-            .done
-            .iter()
-            .map(|review| self.listed_review(review))
-            .filter(|row| query.is_empty() || row.matches(&query))
-            .collect()
+        let rows: Vec<ReviewRow> = inbox.done.iter().map(|review| self.listed_review(review)).collect();
+        let matching = |query: &str| -> Vec<ReviewRow> {
+            rows.iter().filter(|row| query.is_empty() || row.matches(query)).cloned().collect()
+        };
+        let found = matching(&query);
+        match ReviewId::current_query(&query) {
+            Some(current) if found.is_empty() => matching(&current.to_lowercase()),
+            _ => found,
+        }
     }
 
     /// The reviews the list shows, in order, for the keys.

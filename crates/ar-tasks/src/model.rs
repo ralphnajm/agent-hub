@@ -1480,7 +1480,7 @@ mod tests {
         assert_eq!("t42".parse::<TaskId>(), Ok(TaskId(42)));
         assert_eq!(" T7 ".parse::<TaskId>(), Ok(TaskId(7)));
         assert_eq!("12".parse::<TaskId>(), Ok(TaskId(12)));
-        for wrong in ["tx", "AH-", "AH-+3", "CR-3", "WW-9512", "r3", "AH42"] {
+        for wrong in ["tx", "AH-", "AH-+3", "PR-3", "WW-9512", "r3", "AH42"] {
             assert!(wrong.parse::<TaskId>().is_err(), "{wrong}");
         }
         assert_eq!(serde_json::to_string(&TaskId(3)).unwrap(), "\"t3\"");
@@ -1524,7 +1524,7 @@ mod tests {
         let review = crate::ReviewId::hosted(3);
         assert_eq!((review.key(), review.is_hosted()), ("q3".to_owned(), true));
         assert_eq!("q3".parse::<crate::ReviewId>(), Ok(review));
-        assert_eq!("CR-3".parse::<crate::ReviewId>(), Ok(crate::ReviewId(3)));
+        assert_eq!("PR-3".parse::<crate::ReviewId>(), Ok(crate::ReviewId(3)));
     }
 
     #[test]

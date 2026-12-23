@@ -246,6 +246,14 @@ fn references(tasks: &Tasks) -> Vec<Reference> {
 /// [`REFERENCES_SHOWN`]: the one it names exactly first, then open ones,
 /// each best match first, then in their order.
 fn matching_references(query: &str, references: &[Reference]) -> Vec<Reference> {
+    let found = ranked_references(query, references);
+    match ar_tasks::ReviewId::current_query(query) {
+        Some(current) if found.is_empty() => ranked_references(&current, references),
+        _ => found,
+    }
+}
+
+fn ranked_references(query: &str, references: &[Reference]) -> Vec<Reference> {
     let texts: Vec<String> =
         references.iter().map(|reference| format!("{} {}", reference.key, reference.title)).collect();
     let mut found = fuzzy::rank(query, &texts, references.len());
@@ -631,19 +639,20 @@ mod tests {
         let mut all = vec![
             reference("AH-1", "Old login bug", false, 900),
             reference("AH-12", "Login screen", true, 100),
-            reference("CR-3", "Check the login screen", true, 500),
-            reference("CR-30", "Tidy the README", false, 950),
+            reference("PR-3", "Check the login screen", true, 500),
+            reference("PR-30", "Tidy the README", false, 950),
             reference("AH-30", "Release notes", true, 300),
         ];
         // As `references` orders them: open first, then the most recently updated.
         all.sort_by_key(|reference| (!reference.open, std::cmp::Reverse(reference.updated)));
-        assert_eq!(keys(&all), ["CR-3", "AH-30", "AH-12", "CR-30", "AH-1"]);
+        assert_eq!(keys(&all), ["PR-3", "AH-30", "AH-12", "PR-30", "AH-1"]);
         assert_eq!(keys(&matching_references("", &all)), keys(&all));
         // Open ones first, the closed one after.
-        assert_eq!(keys(&matching_references("login", &all)), ["AH-12", "CR-3", "AH-1"]);
+        assert_eq!(keys(&matching_references("login", &all)), ["AH-12", "PR-3", "AH-1"]);
         // The id named exactly first, closed or not.
-        assert_eq!(keys(&matching_references("cr-3", &all))[0], "CR-3");
-        assert_eq!(keys(&matching_references("cr-30", &all))[0], "CR-30");
+        assert_eq!(keys(&matching_references("cr-3", &all))[0], "PR-3");
+        assert_eq!(keys(&matching_references("pr-3", &all))[0], "PR-3");
+        assert_eq!(keys(&matching_references("cr-30", &all))[0], "PR-30");
         let many: Vec<Reference> = (0..20).map(|n| reference(&format!("AH-{n}"), "Task", true, n)).collect();
         assert_eq!(matching_references("task", &many).len(), REFERENCES_SHOWN);
     }

@@ -622,16 +622,16 @@ mod tests {
         let ticket = bench.ticket(Assignee::operator());
         let id = bench.ask(hubie(), ticket, "");
         let events = bench.events();
-        assert_eq!(events[0].text, "Hubie opened CR-1 (\"Look\").");
+        assert_eq!(events[0].text, "Hubie opened PR-1 (\"Look\").");
         assert_eq!((events[0].author.as_deref(), events[0].by.as_deref()), (Some("bot:hubie"), Some("bot:hubie")));
         assert_eq!((events[0].ticket.as_deref(), events[0].assignee.as_deref()), (Some("AH-1"), Some("operator")));
-        assert_eq!((events[0].host.as_deref(), events[0].review_id()), (Some("local"), Some("CR-1")));
-        assert_eq!(events[1].text, "CR-1 (\"Look\") is waiting on the user.");
+        assert_eq!((events[0].host.as_deref(), events[0].review_id()), (Some("local"), Some("PR-1")));
+        assert_eq!(events[1].text, "PR-1 (\"Look\") is waiting on the user.");
         assert_eq!((events[1].waiting_on.as_deref(), events.len()), (Some("operator"), 2));
 
         // An answer with a note, a comment on a line and a reply is one answer and one comment.
         bench.comment(hubie(), id, None, Some("src/b.rs"), "Is this right?");
-        assert_eq!(bench.told(), ["commented: Hubie commented on src/b.rs in CR-1 (\"Look\"). > Is this right?"]);
+        assert_eq!(bench.told(), ["commented: Hubie commented on src/b.rs in PR-1 (\"Look\"). > Is this right?"]);
         let line = LineComment {
             path: "src/a.rs".into(),
             line: None,
@@ -650,8 +650,8 @@ mod tests {
         bench.hub.apply(&DataActor::Operator, &crate::reviews::ReviewAction::answer(id, round)).unwrap();
         let mut answered = bench.events();
         assert_eq!((answered[1].to.as_deref(), answered.len()), (Some("changes_requested"), 2));
-        assert_eq!(answered[0].text, "The user commented on CR-1 (\"Look\").");
-        assert_eq!(answered[1].text, "The user requested changes on CR-1 (\"Look\").");
+        assert_eq!(answered[0].text, "The user commented on PR-1 (\"Look\").");
+        assert_eq!(answered[1].text, "The user requested changes on PR-1 (\"Look\").");
         let comment = answered.remove(1).comment.unwrap();
         assert!(comment.starts_with("Not yet\n\nOn src/") && comment.contains("On src/a.rs: Rename it"), "{comment}");
         assert!(comment.contains("On src/b.rs: It is") && answered[0].comment.as_ref() == Some(&comment));
@@ -661,13 +661,13 @@ mod tests {
         assert_eq!(
             bench.told(),
             [
-                "updated: Hubie updated CR-1 (\"Look\"). > Renamed",
-                "commented: Hubie commented on CR-1 (\"Look\"). > Renamed",
-                "waiting: CR-1 (\"Look\") is waiting on the user.",
+                "updated: Hubie updated PR-1 (\"Look\"). > Renamed",
+                "commented: Hubie commented on PR-1 (\"Look\"). > Renamed",
+                "waiting: PR-1 (\"Look\") is waiting on the user.",
             ]
         );
         // Editing, deleting and resolving say nothing.
-        let at = bench.review("CR-1").request.timeline.iter().rev().find_map(|event| match event.what {
+        let at = bench.review("PR-1").request.timeline.iter().rev().find_map(|event| match event.what {
             ReviewChange::Comment { .. } => Some(event.at),
             _ => None,
         });
@@ -691,17 +691,17 @@ mod tests {
         assert_eq!(
             bench.told(),
             [
-                "answered: The user closed CR-1 (\"Look\").",
-                "closed: The user closed CR-1 (\"Look\") without merging it."
+                "answered: The user closed PR-1 (\"Look\").",
+                "closed: The user closed PR-1 (\"Look\") without merging it."
             ]
         );
         // The operator still posts on one that's over: each is told once.
         bench.comment(Role::Operator, id, None, None, "Another time");
-        assert_eq!(bench.told(), ["commented: The user commented on CR-1 (\"Look\"). > Another time"]);
+        assert_eq!(bench.told(), ["commented: The user commented on PR-1 (\"Look\"). > Another time"]);
         bench.comment(Role::Operator, id, Some(1), None, "Still right");
-        assert_eq!(bench.told(), ["commented: The user replied on src/b.rs in CR-1 (\"Look\"). > Still right"]);
+        assert_eq!(bench.told(), ["commented: The user replied on src/b.rs in PR-1 (\"Look\"). > Still right"]);
         bench.comment(Role::Operator, id, None, Some("src/c.rs"), "And this");
-        assert_eq!(bench.told(), ["commented: The user commented on src/c.rs in CR-1 (\"Look\"). > And this"]);
+        assert_eq!(bench.told(), ["commented: The user commented on src/c.rs in PR-1 (\"Look\"). > And this"]);
         assert_eq!(bench.told(), NONE);
     }
 
@@ -712,7 +712,7 @@ mod tests {
         bench.ask(hubie(), ticket, "");
         bench.events();
         bench.apply(Role::Operator, Op::SetStatus { id: ticket, status: Status::Cancelled, comment: None });
-        assert_eq!(bench.told(), ["closed: The user closed CR-1 (\"Look\") without merging it."]);
+        assert_eq!(bench.told(), ["closed: The user closed PR-1 (\"Look\") without merging it."]);
     }
 
     #[test]
@@ -722,7 +722,7 @@ mod tests {
         let id = bench.ask(hubie(), ticket, "");
         bench.events();
         bench.apply(Role::Operator, Op::ReviewMerged { id, commit: "abc1234".into(), subject: "Work".into() });
-        assert_eq!(bench.told(), ["merged: The user merged CR-1 (\"Look\")."]);
+        assert_eq!(bench.told(), ["merged: The user merged PR-1 (\"Look\")."]);
     }
 
     #[test]
@@ -749,7 +749,7 @@ mod tests {
         assert_eq!(bench.told().len(), 3);
         bench.pull(&bench.pr(7));
         assert_eq!(bench.review("demo#7").id, id, "it's the same review");
-        assert_eq!(bench.told(), ["opened: Ivan opened demo#7 (review CR-1, \"A change\")."]);
+        assert_eq!(bench.told(), ["opened: Ivan opened demo#7 (review PR-1, \"A change\")."]);
     }
 
     #[test]

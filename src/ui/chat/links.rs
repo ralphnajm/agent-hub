@@ -808,14 +808,14 @@ mod tests {
                 is_file,
                 &HostedKeys::default(),
             ),
-            "See [`t59`](agent-hub://ticket/AH-59) and **[Review t12](agent-hub://review/t12)**, \
+            "See [`t59`](agent-hub://ticket/AH-59) and **[Review t12](agent-hub://pull-request/t12)**, \
              [README.md](ar-file:README.md) or [Review details](agent-hub://review/t12)."
         );
         // Another tracker's key links only where Agent Hub has what it names.
-        let text = "See `AH-59`, CR-3, `WW-9512`, agent-review#123, [WW-9512](x) and ISO-9001.";
+        let text = "See `AH-59`, PR-3, `WW-9512`, agent-review#123, [WW-9512](x) and ISO-9001.";
         assert_eq!(
             link_markdown(text, Path::new("/w"), is_file, &HostedKeys::default()),
-            "See [`AH-59`](agent-hub://ticket/AH-59), [CR-3](agent-hub://review/CR-3), `WW-9512`, \
+            "See [`AH-59`](agent-hub://ticket/AH-59), [PR-3](agent-hub://pull-request/PR-3), `WW-9512`, \
              agent-review#123, [WW-9512](x) and ISO-9001."
         );
         let keys = HostedKeys::of([
@@ -824,8 +824,8 @@ mod tests {
         ]);
         assert_eq!(
             link_markdown(text, Path::new("/w"), is_file, &keys),
-            "See [`AH-59`](agent-hub://ticket/AH-59), [CR-3](agent-hub://review/CR-3), \
-             [`WW-9512`](agent-hub://ticket/WW-9512), [agent-review#123](agent-hub://review/agent-review#123), \
+            "See [`AH-59`](agent-hub://ticket/AH-59), [PR-3](agent-hub://pull-request/PR-3), \
+             [`WW-9512`](agent-hub://ticket/WW-9512), [agent-review#123](agent-hub://pull-request/agent-review#123), \
              [WW-9512](x) and ISO-9001."
         );
     }

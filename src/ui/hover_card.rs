@@ -1078,7 +1078,7 @@ mod tests {
         let facts = ReviewFacts { requester: Some("Claude Code".into()) };
         let card = review_card(review.into(), &tasks, &Names { assignee: &assignee, agent: &agent }, &facts, 1_060);
         assert_eq!(card.kind, Kind::Review);
-        assert_eq!((card.id.as_deref(), card.title.as_str()), (Some("CR-1"), "Check the greeting"));
+        assert_eq!((card.id.as_deref(), card.title.as_str()), (Some("PR-1"), "Check the greeting"));
         assert_eq!(card.state, Some(state("Review requested", Tone::Accent)));
         assert_eq!(fact_of(&card, "Ticket"), Some("AH-1 Greet by name"));
         assert_eq!(fact_of(&card, "Round"), None);
@@ -1089,7 +1089,7 @@ mod tests {
         assert_eq!(card.footer.as_deref(), Some("Updated 1m ago"));
         // Its ticket's card says where its review stands.
         let names = Names { assignee: &assignee, agent: &agent };
-        assert_eq!(fact_of(&ticket_card(ticket, &tasks, &names, 1_060), "Review"), Some("CR-1 · Review requested"));
+        assert_eq!(fact_of(&ticket_card(ticket, &tasks, &names, 1_060), "Review"), Some("PR-1 · Review requested"));
 
         // Changes requested with a comment: the author's turn, an open thread, and nothing stands out.
         let comment = ar_tasks::model::LineComment {
@@ -1116,7 +1116,7 @@ mod tests {
         assert_eq!(card.footer.as_deref(), Some("Updated 2m ago"));
         assert_eq!(
             fact_of(&ticket_card(ticket, &tasks, &names, 1_060), "Review"),
-            Some("CR-1 · Changes requested · 1 open thread")
+            Some("PR-1 · Changes requested · 1 open thread")
         );
         // A ticket's id doesn't name a review; a task id the review had does.
         let names = Names { assignee: &assignee, agent: &agent };
@@ -1127,7 +1127,7 @@ mod tests {
         kept[0].request.aliases = vec![TaskId(71)];
         let tasks = tasks.with_reviews(kept, 2);
         let by_alias = review_card("t71".parse().unwrap(), &tasks, &names, &facts, 1_060);
-        assert_eq!((by_alias.id.as_deref(), by_alias.title.as_str()), (Some("CR-1"), "Check the greeting"));
+        assert_eq!((by_alias.id.as_deref(), by_alias.title.as_str()), (Some("PR-1"), "Check the greeting"));
     }
 
     #[test]
@@ -1159,12 +1159,12 @@ mod tests {
         // A thread that asked for a review is idle, not in review: the review has its own state.
         let asked = ThreadFacts {
             state: ThreadState::Idle,
-            review: Some(("CR-1".into(), "Review requested".into())),
+            review: Some(("PR-1".into(), "Review requested".into())),
             ..facts.clone()
         };
         let card = thread_card(Some(&asked), 1_000);
         assert_eq!(card.state, Some(state("Idle", Tone::Muted)));
-        assert_eq!(fact_of(&card, "Review"), Some("CR-1 · Review requested"));
+        assert_eq!(fact_of(&card, "Review"), Some("PR-1 · Review requested"));
         let working = ThreadFacts { state: ThreadState::Running, ..asked };
         assert_eq!(thread_card(Some(&working), 1_000).state, Some(state("Running", Tone::Info)));
         let done = ThreadFacts { state: ThreadState::Done, ..facts };

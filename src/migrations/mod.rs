@@ -50,6 +50,8 @@ mod project_as_repo;
 mod project_history_as_repo;
 #[path = "2026_12_22_projects_rail_into_tickets.rs"]
 mod projects_rail_into_tickets;
+#[path = "2026_12_23_pull_request_keys.rs"]
+mod pull_request_keys;
 #[path = "2026_12_08_queued_usage_limit_notices.rs"]
 mod queued_usage_limit_notices;
 #[path = "2026_12_11_repo_storage_names.rs"]
@@ -174,6 +176,9 @@ pub const SCRIPTS: &[Script] = &[
     review_waiting_row::SCRIPT,
     // After the scripts that give threads their participants, and tickets their bots' ids.
     bot_threads_without_the_operator::SCRIPT,
+    // Raw rows, after every script that changes reviews' shape or text, and `task_external_as_remote`:
+    // it tells what lives on a host by its `remote`.
+    pull_request_keys::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed.

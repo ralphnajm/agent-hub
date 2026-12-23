@@ -483,9 +483,10 @@ fn by_review(drafts: &[ReviewDraft]) -> HashMap<ReviewId, Draft> {
     drafts.iter().filter_map(|draft| Some((draft.review, serde_json::from_value(draft.draft.clone()).ok()?))).collect()
 }
 
-/// The id of the review a `request_review` call opened, from what it answered.
+/// The id of the pull request a call opened, from what it answered: "Pull request PR-5 is open…",
+/// or "Review CR-5 is open…" in conversations from before.
 pub fn review_id(output: &str) -> Option<ReviewRef> {
-    let rest = output.strip_prefix("Review ")?;
+    let rest = output.strip_prefix("Pull request ").or_else(|| output.strip_prefix("Review "))?;
     rest.split_whitespace().next()?.parse().ok()
 }
 
@@ -635,6 +636,9 @@ mod tests {
         assert_eq!(review_id("Review r13 is updated on t4."), Some(ReviewRef::Id(ReviewId(13))));
         // As reviews that were tasks said it: their task id still names them.
         assert_eq!(review_id("Review t13 is updated on t4."), Some(ReviewRef::Task(TaskId(13))));
+        for said in ["Pull request PR-13 is open for the operator.", "Review PR-13 is open for the operator."] {
+            assert_eq!(review_id(said), Some(ReviewRef::Id(ReviewId(13))), "{said}");
+        }
         assert_eq!(review_id("Something else"), None);
     }
 }

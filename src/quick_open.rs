@@ -213,6 +213,15 @@ impl Index {
     /// the first rows in the order they were given. Tickets are also found by
     /// the words of their purpose, after those found by key and title.
     pub fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
+        let hits = self.ranked(query, limit);
+        // A pull request asked for by the key it had.
+        match ReviewId::current_query(query) {
+            Some(current) if hits.is_empty() => self.ranked(&current, limit),
+            _ => hits,
+        }
+    }
+
+    fn ranked(&self, query: &str, limit: usize) -> Vec<Hit> {
         let mut found = Vec::new();
         let mut offset = 0;
         for part in &self.parts {
@@ -446,7 +455,7 @@ mod tests {
 
     #[test]
     fn a_host_stays_with_its_row() {
-        let rows = vec![Row::new(Target::Review(ReviewId(3)), "Fix it").key("CR-3").host(Host::Github)];
+        let rows = vec![Row::new(Target::Review(ReviewId(3)), "Fix it").key("PR-3").host(Host::Github)];
         let index = Index::new(Tab::Reviews, rows);
         let hit = &index.search("fix", 10)[0];
         assert_eq!(index.row(hit.index).unwrap().host, Some(Host::Github));

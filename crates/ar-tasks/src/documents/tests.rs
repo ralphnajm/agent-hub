@@ -43,7 +43,7 @@ fn document_keys_round_trip_and_only_accept_document_keys() {
     let json = serde_json::to_string(&DocId(12)).unwrap();
     assert_eq!(json, "\"DOC-12\"");
     assert_eq!(serde_json::from_str::<DocId>(&json).unwrap(), DocId(12));
-    for bad in ["12", "AH-12", "CR-12", "DOC-", "DOC-0", "DOC-+1", "DOC- 1", "DOC-18446744073709551616"] {
+    for bad in ["12", "AH-12", "PR-12", "DOC-", "DOC-0", "DOC-+1", "DOC- 1", "DOC-18446744073709551616"] {
         assert!(bad.parse::<DocId>().is_err(), "{bad}");
     }
 }

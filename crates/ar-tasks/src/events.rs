@@ -117,8 +117,11 @@ fn ticket_keys(task: &Task) -> Vec<String> {
     std::iter::once(task.id.to_string()).chain(task.aliases.iter().cloned()).collect()
 }
 
+/// The keys a `review:` filter finds it by, besides the one it shows: its id, and the key a local
+/// one had before it was `PR-3`, which automations still name.
 fn review_keys(review: &CodeReview) -> Vec<String> {
-    vec![review.id.to_string()]
+    let former = (!review.id.is_hosted()).then(|| format!("PR-{}", review.id.number()));
+    std::iter::once(review.id.to_string()).chain(former).collect()
 }
 
 impl Known<'_> {
@@ -227,7 +230,7 @@ pub fn resolve(trigger: Trigger, known: Known<'_>, projects: &[Project]) -> Resu
                 .reviews()
                 .find(|review| is_one_of(value, &review.key(), &review_keys(review)))
                 .map(CodeReview::key)
-                .ok_or_else(|| format!("There's no review {value}: give its key, such as CR-3 or demo#19"))?,
+                .ok_or_else(|| format!("There's no review {value}: give its key, such as PR-3 or demo#19"))?,
             _ => continue,
         };
     }
@@ -454,7 +457,7 @@ mod tests {
             ("on ticket status project:Twin", "P-4, P-5"),
             ("on ticket status project:Gone", "no project Gone"),
             ("on ticket status ticket:AH-9", "no ticket AH-9"),
-            ("on review answered review:CR-9", "no review CR-9"),
+            ("on review answered review:PR-9", "no review PR-9"),
         ] {
             let err = kept(line).unwrap_err();
             assert!(err.contains(says), "{line}: {err}");

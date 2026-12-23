@@ -3623,6 +3623,13 @@ impl ThreadRunner {
         Ok(catalog.model.get(&kind).and_then(|default| named(default)))
     }
 
+    /// Whether the thread can be picked to run on `agent`. Agent Hub's own
+    /// agent doesn't run bots yet: a bot's thread is only offered it while
+    /// already on it.
+    pub fn offers(&self, agent: AgentKind) -> bool {
+        agent != AgentKind::Hub || self.bot.is_none() || self.agent_kind() == Some(AgentKind::Hub)
+    }
+
     /// Carries the thread on with another agent or model, in place: the
     /// conversation stays, marked where it changed hands, and the new agent
     /// starts a session of its own in the folder the thread works in, with a
@@ -3663,6 +3670,9 @@ impl ThreadRunner {
             ));
         }
         let name = to.agent.name();
+        if !self.offers(to.agent) {
+            return Err(format!("{name} can't run a bot yet: pick another agent"));
+        }
         let Some(index) = self.agents.iter().position(|agent| agent.kind == to.agent) else {
             return Err(format!("{name} isn't one of your agents"));
         };
@@ -5083,6 +5093,45 @@ mod handoff_tests {
         fn session_id(&self) -> Option<String> {
             self.read(|runner| runner.transcript.session_id.clone())
         }
+    }
+
+    #[test]
+    fn a_bot_is_only_offered_the_apps_own_agent_while_on_it() {
+        let hub = |bench: &mut Bench| {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/fake-hub.py");
+            let agent = DetectedAgent { kind: AgentKind::Hub, path, version: None };
+            let claude = bench.read(|runner| runner.agents[0].clone());
+            bench.update(|runner, _| runner.know_agents(&[claude, agent]));
+        };
+        let onto = |kind, model: Option<&str>| ContinueWith {
+            agent: kind,
+            model: model.map(str::to_owned),
+            effort: None,
+            reason: None,
+        };
+
+        let mut bench = Bench::new();
+        hub(&mut bench);
+        bench.send("whoami");
+        bench.wait("the bot's reply", |runner| answered(runner, "I am"));
+        assert!(!bench.read(|runner| runner.offers(AgentKind::Hub)));
+        let lines = bench.lines();
+        let refused = bench.update(|runner, cx| runner.continue_with(&onto(AgentKind::Hub, None), None, None, cx));
+        assert!(refused.unwrap_err().contains("can't run a bot yet"));
+        assert_eq!((bench.lines(), bench.read(ThreadRunner::agent_kind)), (lines, Some(AgentKind::Claude)));
+
+        // One switched before this keeps working, takes another model, and switches away.
+        let mut bench = Bench::new();
+        hub(&mut bench);
+        bench.update(|runner, cx| runner.select_agent(1, cx));
+        bench.send("hello");
+        bench.wait("Hub's reply", |runner| answered(runner, "OK: hello"));
+        assert!(bench.read(|runner| runner.offers(AgentKind::Hub)));
+        let small = onto(AgentKind::Hub, Some("fake/small"));
+        bench.update(|runner, cx| runner.continue_with(&small, None, None, cx)).unwrap();
+        let claude = onto(AgentKind::Claude, None);
+        bench.update(|runner, cx| runner.continue_with(&claude, None, None, cx)).unwrap();
+        assert!(!bench.read(|runner| runner.offers(AgentKind::Hub)));
     }
 
     #[test]

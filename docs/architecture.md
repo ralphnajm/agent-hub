@@ -1241,7 +1241,9 @@ A thread can go on with another agent, or with another model of the same one, in
 [`src/ui/continue_with.rs`](../src/ui/continue_with.rs), which shows what each agent can still
 take, from the usage book) or with the `thread_continue_with` tool. It's refused during a
 turn, before the thread's first message, on a thread marked done, on a thread someone paused
-(`task_pause`: it waits to be resumed, and another agent doesn't go on in its place), and for
+(`task_pause`: it waits to be resumed, and another agent doesn't go on in its place), for a
+bot's thread moving to Agent Hub's own agent (which doesn't run bots yet; one already on it
+stays, changes model or moves away, and `ThreadRunner::offers` keeps the pickers to that), and for
 an agent that isn't on or a model it doesn't have.
 
 Agent Hub's own agent needs none of what follows to go on with another of its models: its

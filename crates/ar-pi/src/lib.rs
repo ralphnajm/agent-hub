@@ -147,7 +147,8 @@ fn system_prompt(context: Option<&str>) -> String {
     let who = format!(
         "You are {name}, a coding agent inside Agent Hub, a desktop app where the user chats with you and reviews \
          your work. You work in the folder you're started in, with your tools: read files before you change them, \
-         keep to what's asked, and say briefly what you did.",
+         keep to what's asked, and say briefly what you did. Nothing wakes you when a command you left running in \
+         the background ends, so run builds, tests and the like in the foreground and wait for their result.",
         name = AgentKind::Hub.name()
     );
     context.map_or(who.clone(), |context| format!("{who}\n\n{context}"))

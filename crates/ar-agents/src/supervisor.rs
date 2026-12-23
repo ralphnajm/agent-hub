@@ -9,11 +9,19 @@
 //! end gracefully by closing the agent's input, then forcefully after a grace
 //! period. The running agents are also recorded on disk, so the next start can
 //! stop those an app crash left behind.
+//!
+//! An agent whose shell commands the app has no other hold on (Agent Hub's
+//! own, [`Protocol::records_commands`](crate::Protocol::records_commands)) is
+//! given a file for them in [`COMMANDS_ENV`]: each command's shell writes its
+//! process group there as it starts. That reaches what's no descendant of the
+//! agent any more, because the agent was killed or a command's shell ended
+//! and left it in the background: those groups are ended when the agent dies
+//! in its turn, when the app quits and at the next start after a crash.
 
 use std::io::{Read as _, Seek as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -33,6 +41,13 @@ struct Live {
 static LIVE: Mutex<Vec<Live>> = Mutex::new(Vec::new());
 static RECORD: OnceLock<PathBuf> = OnceLock::new();
 static TRACES: OnceLock<PathBuf> = OnceLock::new();
+/// The files of agents' commands, until none of what each records is left.
+static COMMANDS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Names the file an agent's shells write their process groups to, one a
+/// line. Its commands inherit it, which is how a group is known to still be
+/// theirs: a process id is given out again once its group is gone.
+pub const COMMANDS_ENV: &str = "AGENT_HUB_COMMANDS";
 
 /// Writes every session's raw traffic with its agent to a file in `dir`
 /// from now on, one per session, to replay sessions that went wrong.
@@ -54,6 +69,9 @@ struct Record {
     /// The app process the agents belong to.
     app: u32,
     agents: Vec<RecordedAgent>,
+    /// The files of their commands' process groups ([`COMMANDS_ENV`]).
+    #[serde(default)]
+    commands: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -94,6 +112,10 @@ pub fn reap_orphans(path: &Path) -> Vec<u32> {
         })
         .collect();
     end(&started);
+    for commands in &record.commands {
+        end_commands(commands);
+        let _ = std::fs::remove_file(commands);
+    }
     let _ = std::fs::remove_file(path);
     reaped
 }
@@ -108,6 +130,108 @@ pub(crate) fn follow(pid: u32, program: &Path, exited: Arc<AtomicBool>, close_in
 pub(crate) fn forget(pid: u32) {
     LIVE.lock().unwrap().retain(|live| live.pid != pid);
     save();
+}
+
+/// A new file for an agent's commands, recorded from now on: to give the
+/// agent as [`COMMANDS_ENV`].
+pub(crate) fn commands_file() -> std::io::Result<PathBuf> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let dir = match RECORD.get().and_then(|record| record.parent()) {
+        Some(dir) => dir.join("commands"),
+        None => std::env::temp_dir().join("agent-hub-commands"),
+    };
+    std::fs::create_dir_all(&dir)?;
+    let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    let file = dir.join(format!("{millis}-{}-{next}", std::process::id()));
+    COMMANDS.lock().unwrap().push(file.clone());
+    save();
+    Ok(file)
+}
+
+/// Stops what's left of the commands recorded in `file`, with what they started.
+pub(crate) fn end_commands(file: &Path) {
+    let groups = command_groups(file);
+    if groups.is_empty() {
+        return;
+    }
+    // Looked up while the groups run, and so are their descendants' parents.
+    let running = processes();
+    let started: Vec<Process> =
+        groups.iter().flat_map(|(_, members)| members).flat_map(|pid| descendants(&running, *pid)).collect();
+    for (group, _) in &groups {
+        kill_group(*group);
+    }
+    end(&started);
+}
+
+/// Forgets `file` once nothing it records is left.
+pub(crate) fn forget_commands(file: &Path) {
+    if command_groups(file).is_empty() {
+        COMMANDS.lock().unwrap().retain(|recorded| recorded != file);
+        let _ = std::fs::remove_file(file);
+        save();
+    }
+}
+
+/// The process groups recorded in `file` that still run its commands, each
+/// with those of its processes that have the file in their environment.
+fn command_groups(file: &Path) -> Vec<(u32, Vec<u32>)> {
+    let Ok(recorded) = std::fs::read_to_string(file) else { return Vec::new() };
+    let recorded: Vec<u32> =
+        recorded.lines().filter_map(|line| line.trim().parse().ok()).filter(|group| *group > 1).collect();
+    let mut groups: Vec<(u32, Vec<u32>)> = Vec::new();
+    for (pid, group) in marked(&format!("{COMMANDS_ENV}={}", file.display())) {
+        if !recorded.contains(&group) || pid == std::process::id() {
+            continue;
+        }
+        match groups.iter_mut().find(|(of, _)| *of == group) {
+            Some((_, members)) => members.push(pid),
+            None => groups.push((group, vec![pid])),
+        }
+    }
+    groups
+}
+
+/// The running processes with `variable` (`NAME=value`) in their environment,
+/// each with its process group.
+#[cfg(target_os = "linux")]
+fn marked(variable: &str) -> Vec<(u32, u32)> {
+    let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
+    entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+            let environment = std::fs::read(entry.path().join("environ")).ok()?;
+            environment.split(|byte| *byte == 0).any(|set| set == variable.as_bytes()).then_some(())?;
+            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+            // After the command's name: the state, the parent, the group.
+            let group = stat.rsplit_once(')')?.1.split_whitespace().nth(2)?.parse().ok()?;
+            Some((pid, group))
+        })
+        .collect()
+}
+
+/// As `ps` shows them, each command with its environment after it.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn marked(variable: &str) -> Vec<(u32, u32)> {
+    let Ok(output) = Command::new("ps").args(["-axww", "-E", "-o", "pid=,pgid=,command="]).output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.contains(variable))
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            Some((words.next()?.parse().ok()?, words.next()?.parse().ok()?))
+        })
+        .collect()
+}
+
+/// Commands aren't recorded here.
+#[cfg(not(unix))]
+fn marked(_variable: &str) -> Vec<(u32, u32)> {
+    Vec::new()
 }
 
 /// A process the app started that isn't an agent, such as a local MCP server
@@ -247,6 +371,12 @@ pub fn shutdown_all(grace: Duration) {
     }
     end(&started);
     LIVE.lock().unwrap().clear();
+    // With what turns that are over left in the background.
+    let recorded = std::mem::take(&mut *COMMANDS.lock().unwrap());
+    for commands in recorded {
+        end_commands(&commands);
+        let _ = std::fs::remove_file(commands);
+    }
     save();
 }
 
@@ -397,7 +527,8 @@ fn save() {
         .iter()
         .map(|live| RecordedAgent { pid: live.pid, program: live.program.clone() })
         .collect();
-    let record = Record { app: std::process::id(), agents };
+    let commands = COMMANDS.lock().unwrap().clone();
+    let record = Record { app: std::process::id(), agents, commands };
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -453,6 +584,7 @@ mod tests {
                 RecordedAgent { pid: orphan.id(), program: PathBuf::from("sh") },
                 RecordedAgent { pid: std::process::id(), program: PathBuf::from("/not/the/test") },
             ],
+            commands: Vec::new(),
         };
         std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
         let reaped = reap_orphans(&path);
@@ -517,6 +649,52 @@ mod tests {
         assert!(ends(child));
         assert!(runs_still(detached));
         kill_group(detached);
+    }
+
+    /// A shell in a group of its own, as an agent's command, which records it
+    /// in `file` and leaves a sleeper in the background, whose pid it writes.
+    #[cfg(target_os = "linux")]
+    fn command(file: &Path, pid: &Path) -> u32 {
+        use std::os::unix::process::CommandExt as _;
+        let script = format!("echo $$ >>\"${COMMANDS_ENV}\"; sleep 30 >/dev/null 2>&1 & echo $! >'{}'", pid.display());
+        let mut shell =
+            Command::new("sh").args(["-c", &script]).env(COMMANDS_ENV, file).process_group(0).spawn().unwrap();
+        shell.wait().unwrap();
+        written_pid(pid)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_a_recorded_command_left_in_the_background_is_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("commands");
+        let left = command(&file, &dir.path().join("left"));
+        // Another agent's, and a group given an id the file has, which aren't the file's.
+        let other = command(&dir.path().join("other"), &dir.path().join("another"));
+        let mut unrelated = sleeper(30);
+        let mut recorded = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+        std::io::Write::write_all(&mut recorded, format!("{}\n0\n1\n", unrelated.id()).as_bytes()).unwrap();
+        end_commands(&file);
+        assert!(ends(left));
+        assert!(runs_still(other) && runs_still(unrelated.id()));
+        end_commands(&dir.path().join("other"));
+        assert!(ends(other));
+        kill_group(unrelated.id());
+        unrelated.wait().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_a_dead_apps_agents_commands_left_is_ended_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("commands");
+        let left = command(&file, &dir.path().join("left"));
+        let path = dir.path().join("agents.json");
+        let record = Record { app: u32::MAX - 1, agents: Vec::new(), commands: vec![file.clone()] };
+        std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        reap_orphans(&path);
+        assert!(ends(left));
+        assert!(!file.exists());
     }
 
     #[cfg(target_os = "linux")]

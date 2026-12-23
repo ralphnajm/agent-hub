@@ -450,6 +450,10 @@ impl Protocol for Pi {
         true
     }
 
+    fn records_commands(&self) -> bool {
+        true
+    }
+
     fn handshake(&mut self) -> Vec<String> {
         let tools: Vec<Value> = std::iter::once(ask_tool())
             .chain(self.options.app_tools.iter().map(|tool| {

@@ -863,6 +863,8 @@ and reaping an agent a crash left running. A process detached on purpose (its pa
 a build daemon or `nohup … &` from a shell that ended) is no longer a descendant and stays.
 So do the commands of an agent that ended by itself, including one that exits as a crash
 closes its input: nothing tells them apart by then. Windows stops a running agent's tree.
+Agent Hub's own agent is the exception: its commands are
+[recorded](#agent-hubs-own-agent), so they end with it.
 
 What a restart takes up: a thread mid-turn, and one whose turn had ended with work running in
 the background (`ThreadMeta::background`, saved as the agent reports it; not set once the turn
@@ -900,6 +902,25 @@ then has no session, so whatever waits starts a new helper rather than going to 
 into the turn that wasn't taken in goes back to the queue; one that was taken in has been reported by then. So a message
 sent just as a turn ends arrives once. The runner (`ThreadRunner::end_with_turn`) stops listening and shuts the process
 down in the background, with anything the turn left running. Its exit isn't an event of the thread.
+
+**Its commands don't outlive it.** pi's `bash` starts each command's shell in a process group of its own. A stop, or
+closing the helper's input, has pi kill the ones still running, but a helper that was killed can't, and a command left
+in the background (`… &`) is no descendant of anything once its shell ends. So each launch gets a file of its own in
+`commands/` beside `agents.json`, listed there and named to the helper as `AGENT_HUB_COMMANDS`
+(`Protocol::records_commands`), and the helper's `spawnHook` has every command's shell write its process group to it
+before anything else, on the command's own line. The [supervisor](../crates/ar-agents/src/supervisor.rs) ends those
+groups, with their descendants:
+
+- when the helper exits before its turn is over (killed, crashed, or ended by the app mid-turn);
+- when the app quits, including what turns that are over left running;
+- at the next start, after the app crashed or was killed.
+
+Until then, what a finished turn left in the background keeps running. A recorded group is only ended while one of its
+processes still has that `AGENT_HUB_COMMANDS` in its environment (`/proc` on Linux, `ps -E` elsewhere), since its id
+can be given to another once it's gone. A command that leaves its group (`setsid`, a daemon) and then loses its parent
+stays, as for the other agents, and so does one that replaces its environment (`env -i`). What the app runs itself
+(`process_start`) isn't in any record. Windows has no process groups, and records nothing: a stop and a quit still take
+the helper's tree.
 
 **Its conversation is stored in Agent Hub alone.** pi's conversation is a chain of entries (messages, tool results,
 model changes, summaries). The helper reports each as pi adds it, the app keeps it beside the chat's items

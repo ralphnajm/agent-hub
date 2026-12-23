@@ -857,6 +857,13 @@ pub trait Protocol: Send {
     fn ends_with_turn(&self) -> bool {
         false
     }
+
+    /// Whether its shells record their process groups
+    /// ([`supervisor::COMMANDS_ENV`]), for the app to end what they leave
+    /// behind: one whose commands the app has no other hold on.
+    fn records_commands(&self) -> bool {
+        false
+    }
     /// Lines to write as soon as the agent has started.
     fn handshake(&mut self) -> Vec<String>;
     fn user_message(&mut self, text: &str, attachments: &[Attachment]) -> Vec<String>;
@@ -1028,6 +1035,10 @@ pub struct Session {
     events: async_channel::Receiver<Event>,
     /// Set once the agent's process has ended.
     exited: Arc<AtomicBool>,
+    /// The file of its commands' process groups, when it records them.
+    commands: Option<PathBuf>,
+    /// Set once its turn is over: what its commands left then runs until the app quits.
+    turned: Arc<AtomicBool>,
     /// The rules the session answers permission requests by itself with.
     policy: Arc<RwLock<policy::ToolPolicy>>,
     /// Files written for its launch, removed when it ends.
@@ -1119,6 +1130,14 @@ impl Session {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        let commands = protocol
+            .records_commands()
+            .then(supervisor::commands_file)
+            .transpose()
+            .context("Couldn't record the agent's commands")?;
+        if let Some(commands) = &commands {
+            command.env(supervisor::COMMANDS_ENV, commands);
+        }
         // A group of its own, so stopping the agent stops what it starts too.
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -1182,6 +1201,9 @@ impl Session {
         let ending = Arc::new(AtomicBool::new(false));
         let reader_ending = Arc::clone(&ending);
         let reader_writer = Arc::clone(&writer);
+        let turned = Arc::new(AtomicBool::new(false));
+        let reader_turned = Arc::clone(&turned);
+        let reader_commands = commands.clone();
         let policy: Arc<RwLock<policy::ToolPolicy>> = Arc::default();
         let reader_policy = Arc::clone(&policy);
         std::thread::Builder::new()
@@ -1197,6 +1219,9 @@ impl Session {
                         let _ = reader_writer.lock().unwrap().write(&decoded.replies);
                     }
                     for event in decoded.events {
+                        if matches!(event, Event::TurnFinished { .. }) {
+                            reader_turned.store(true, Ordering::Release);
+                        }
                         // What the user always allows is answered here, without asking again.
                         if let Event::PermissionRequest(request) = &event {
                             let mut writer = reader_writer.lock().unwrap();
@@ -1217,6 +1242,13 @@ impl Session {
                 let status = reader_child.lock().unwrap().wait();
                 reader_exited.store(true, Ordering::Relaxed);
                 supervisor::forget(pid);
+                // Killed or crashed in its turn, it couldn't end its commands itself.
+                if let Some(commands) = &reader_commands {
+                    if !reader_turned.load(Ordering::Acquire) {
+                        supervisor::end_commands(commands);
+                    }
+                    supervisor::forget_commands(commands);
+                }
                 match &status {
                     Ok(status) if status.success() => tracing::info!(pid, "Session ended"),
                     Ok(_) if reader_ending.load(Ordering::Relaxed) => tracing::info!(pid, "Session stopped"),
@@ -1244,7 +1276,20 @@ impl Session {
 
         let started = Vec::new();
         let files = Mutex::default();
-        Ok(Self { kind: agent.kind, pid, started, ending, child, writer, events, exited, policy, files })
+        Ok(Self {
+            kind: agent.kind,
+            pid,
+            started,
+            ending,
+            child,
+            writer,
+            events,
+            exited,
+            commands,
+            turned,
+            policy,
+            files,
+        })
     }
 
     /// Has the file `path`, written for the session's launch, removed when the session ends.
@@ -1400,6 +1445,12 @@ impl Drop for Session {
         }
         supervisor::end(&self.started);
         supervisor::forget(self.pid);
+        if let Some(commands) = &self.commands
+            && !self.turned.load(Ordering::Acquire)
+        {
+            supervisor::end_commands(commands);
+            supervisor::forget_commands(commands);
+        }
         for file in self.files.get_mut().map_or_default(std::mem::take) {
             let _ = std::fs::remove_file(file);
         }

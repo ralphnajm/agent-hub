@@ -9,8 +9,10 @@ import {
   CURRENT_SESSION_VERSION,
   type AgentSession,
   type AgentSessionEvent,
+  type BashSpawnHook,
   createAgentSessionFromServices,
   createAgentSessionServices,
+  createBashToolDefinition,
   createToolSearchExtension,
   type ExtensionFactory,
   ModelRuntime,
@@ -42,6 +44,8 @@ import { type Search, webTools } from "./web.ts";
 /** pi's own tools, always in this order: the provider's cache depends on it. */
 const TOOLS = ["read", "write", "edit", "grep", "find", "ls", "bash"];
 const SEARCH = "tool_search";
+/** Names the app's file for the process groups of the turn's commands (`ar_agents::supervisor`). */
+export const COMMANDS = "AGENT_HUB_COMMANDS";
 const CLAUDE = claudePlan.PROVIDER;
 const NO_MODEL = "Hub has no model to run on yet";
 
@@ -142,6 +146,19 @@ const blocks = (content: Content[]) =>
 const images = (images: Image[] | undefined) =>
   images?.map(({ mediaType, data }) => ({ type: "image" as const, data, mimeType: mediaType }));
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/**
+ * pi's `bash`, with each command's shell first writing its process group to
+ * the app's file: what a command leaves behind, or a helper that was killed,
+ * is the app's to end. On the command's own line, so line numbers stay.
+ */
+function recordedBash(cwd: string): ToolDefinition[] {
+  // Windows has no process groups.
+  if (!process.env[COMMANDS] || process.platform === "win32") return [];
+  const record = `{ echo $$ >>"$${COMMANDS}"; } 2>/dev/null; `;
+  const spawnHook: BashSpawnHook = (context) => ({ ...context, command: record + context.command });
+  return [createBashToolDefinition(cwd, { spawnHook }) as ToolDefinition];
+}
 
 /** The app's tools, as pi's custom tools: a call waits for the app's result. */
 class AppTools {
@@ -331,7 +348,7 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
     sessionManager,
     model: reached,
     thinkingLevel: open.effort,
-    customTools: [...webTools(chatgpt?.search ?? claudeSearch), ...open.tools.map((tool) => tools.define(tool))],
+    customTools: [...recordedBash(open.cwd), ...webTools(chatgpt?.search ?? claudeSearch), ...open.tools.map((tool) => tools.define(tool))],
   });
   // A conversation from before there was something to search for goes on with the tools it had.
   if (search) session.setActiveToolsByName([...session.getActiveToolNames(), SEARCH]);

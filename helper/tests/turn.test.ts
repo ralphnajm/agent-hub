@@ -259,3 +259,23 @@ test("a repo's .pi and settings of the shell's are left alone", async () => {
   expect(turn.text()).toBe("Done: 0");
   expect(readdirSync(dir.path)).not.toContain("ran");
 });
+
+test("each command's shell records its process group, and the model is shown the same bash", async () => {
+  using dir = folder();
+  const file = join(dir.path, "commands");
+  const run = async (name: string, text: string, env: Record<string, string>) => {
+    const log = join(dir.path, `${name}.jsonl`);
+    const turn = await ask(dir.path, text, {}, { AGENT_HUB_PI_FAKE_LOG: log, ...env });
+    // The first request's system messages, without when they were made.
+    const { messages } = JSON.parse(readFileSync(log, "utf8").split("\n")[0]!);
+    const system = messages.filter((message: { role: string }) => message.role === "system");
+    return { turn, system: JSON.stringify(system, (key, value) => (key === "timestamp" ? undefined : value)) };
+  };
+  // The shell leads its group: its own pid is the group's. Its lines are numbered as the model wrote them.
+  const recorded = await run("recorded", "run `echo $$ $LINENO`", { AGENT_HUB_COMMANDS: file });
+  const [group, line] = recorded.turn.text().replace("Done: ", "").split(" ");
+  expect(line).toBe("1");
+  expect(readFileSync(file, "utf8")).toBe(`${group}\n`);
+  expect((await run("plain", "run `echo $$ $LINENO`", {})).system).toBe(recorded.system);
+  expect(recorded.system).toContain('"bash"');
+});

@@ -1,0 +1,57 @@
+# No command of Agent Hub's own agent outlives a killed helper or the app: the one it waits for, and those left in the
+# background, whose shell is gone (scripts/leftover-commands.sh). What an ended turn left runs until the app quits.
+# setup: mkdir -p "$HOME/bin" && ln -s "$ROOT/scripts/leftover-commands.sh" "$HOME/bin/leftover"
+# env: AGENT_HUB_PI_FAKE_MODEL=1
+# env: AR_TEST_SETTINGS=agents
+text Search settings
+scroll 835 600 40
+settled
+click Enable Hub
+within 20 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+click 25 66
+settled
+click 1085 484
+settled
+click 966 202
+text Message Hub
+key Escape
+click 835 444
+# A turn that ends leaves its background command running.
+type run `~/bin/leftover ended`
+key Return
+entity thread "title=run `~/bin/leftover ended`" state=idle
+sh "$HOME/bin/leftover" alive ended.background
+# The helper killed in the middle of a command: it can't clean up, the app does.
+click 835 795
+type run `~/bin/leftover killed wait`
+key Return
+within 15 file $HOME/killed.running
+sh for pid in $(pgrep -x agent-hub-pi); do case $(readlink "/proc/$pid/cwd") in "$REPO"*) kill -KILL $pid ;; esac; done
+sh "$HOME/bin/leftover" gone killed.running
+sh "$HOME/bin/leftover" gone killed.background
+# Another turn's is left alone.
+sh "$HOME/bin/leftover" alive ended.background
+# Quitting in the middle of a command.
+click 25 66
+settled
+click 835 795
+type run `~/bin/leftover quit wait`
+key Return
+within 15 file $HOME/quit.running
+restart
+sh "$HOME/bin/leftover" gone quit.running
+sh "$HOME/bin/leftover" gone quit.background
+sh "$HOME/bin/leftover" gone ended.background
+# The app killed: the next start ends what was left.
+within 20 item Agent Hub restarted while you were working.
+within 20 entity thread "title=run `~/bin/leftover ended`" state=idle
+click 25 66
+settled
+click 835 795
+type run `~/bin/leftover crashed wait`
+key Return
+within 15 file $HOME/crashed.running
+crash
+sh "$HOME/bin/leftover" gone crashed.running
+sh "$HOME/bin/leftover" gone crashed.background
+shot end

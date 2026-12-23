@@ -6,7 +6,7 @@
 # The servers are scripts/fake-mcp.py: one that needs OAuth, and a local one;
 # nothing listens at the third's address.
 # setup: cp "$ROOT/scripts/fake-mcp.py" "$XDG/../home/fake-mcp.py"
-# setup: nohup timeout 600 python3 "$ROOT/scripts/fake-mcp.py" --http 47811 --oauth > /dev/null 2>&1 < /dev/null & echo $! > "$XDG/fake.pid"
+# setup: nohup timeout 600 python3 "$ROOT/scripts/fake-mcp.py" --http "$FREE_PORT" --oauth > /dev/null 2>&1 < /dev/null & echo $! > "$XDG/fake.pid"
 text Message Claude Code
 click Demo · Settings
 text Search settings
@@ -17,7 +17,7 @@ click Add
 text Command, or URL
 type oauth-docs
 key Tab
-type http://127.0.0.1:47811/mcp
+type http://127.0.0.1:${FREE_PORT}/mcp
 click Add
 entity mcp_server name=oauth-docs transport.type=remote
 click Add

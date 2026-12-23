@@ -3,7 +3,7 @@
 # working, and the user is never asked to sign in again. The fake server's
 # tokens last 2 seconds and rotate with each refresh; the log it keeps shows
 # the grants it saw.
-# setup: nohup timeout 600 python3 "$ROOT/scripts/fake-mcp.py" --http 47813 --oauth --expires 2 --log "$XDG/oauth.log" > /dev/null 2>&1 < /dev/null & echo $! > "$XDG/fake.pid"
+# setup: nohup timeout 600 python3 "$ROOT/scripts/fake-mcp.py" --http "$FREE_PORT" --oauth --expires 2 --log "$XDG/oauth.log" > /dev/null 2>&1 < /dev/null & echo $! > "$XDG/fake.pid"
 # setup: ln -s "$ROOT/scripts/fake-browser.sh" "$XDG/../bin/fake-browser"
 # env: AR_TEST_BROWSER=$REPO/../bin/fake-browser
 text Message Claude Code
@@ -16,7 +16,7 @@ click Add
 text Command, or URL
 type notes
 key Tab
-type http://127.0.0.1:47813/mcp
+type http://127.0.0.1:${FREE_PORT}/mcp
 click Add
 entity mcp_server name=notes transport.type=remote
 within 30 textmatch notes · Needs sign-in.*

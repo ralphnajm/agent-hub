@@ -3,7 +3,7 @@
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 # setup: printf '%s' '{"version":1,"next":5,"items":[{"id":"a1","name":"Written","trigger":{"type":"on","event":"document.created","filters":{}},"action":{"type":"message","text":"Read it"},"created":0},{"id":"a2","name":"Rewritten","trigger":{"type":"on","event":"document.changed","filters":{}},"action":{"type":"message","text":"Read it again"},"created":0},{"id":"a3","name":"Posted","trigger":{"type":"on","event":"project.updated","filters":{}},"action":{"type":"message","text":"Look"},"created":0},{"id":"a4","name":"Signs","trigger":{"type":"on","event":"integration.sign_in","filters":{}},"action":{"type":"message","text":"Tell them"},"created":0}]}' > "$XDG/data/agent-hub/bots/watcher/automations.json"
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/watcher" 19d0000000a-1-0 "Watcher chat"
-# setup: nohup timeout 600 python3 "$ROOT/scripts/fake-mcp.py" --http 47867 --oauth --log "$XDG/oauth.log" > /dev/null 2>&1 < /dev/null & echo $! > "$XDG/fake.pid"
+# setup: nohup timeout 600 python3 "$ROOT/scripts/fake-mcp.py" --http "$FREE_PORT" --oauth --log "$XDG/oauth.log" > /dev/null 2>&1 < /dev/null & echo $! > "$XDG/fake.pid"
 click 835 444
 type write it down
 key Return
@@ -24,7 +24,7 @@ click Add
 text Command, or URL
 type oauth-docs
 key Tab
-type http://127.0.0.1:47867/mcp
+type http://127.0.0.1:${FREE_PORT}/mcp
 click Add
 within 30 textmatch oauth-docs · Needs sign-in.*
 within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.text') LIKE '%(Signs): Tell them%The MCP server "oauth-docs" needs the user to sign in.%' => 1

@@ -1,0 +1,2 @@
+A throwaway file for a test of image uploads.
+It goes away with its branch.

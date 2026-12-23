@@ -81,6 +81,8 @@ pub enum Source {
     Repos,
     /// The themes from the themes folder.
     Themes,
+    /// The agents that are on.
+    Agents,
 }
 
 /// What a setting holds, and so how the page shows it.
@@ -190,6 +192,11 @@ impl Def {
             }
             Kind::Pick(Source::Repos) => "the path of one of the open repos, or null for none".into(),
             Kind::Pick(Source::Themes) => "the name of a theme, or null for the default".into(),
+            Kind::Pick(Source::Agents) => {
+                "one of the agents that are on (\"claude\", \"codex\" or \"hub\"), or null for the first one on that \
+                 isn't hub"
+                    .into()
+            }
             Kind::Path { .. } => "a file or folder path, or null for none".into(),
             Kind::Number { min, max, step, unit } => {
                 let unit = if unit.is_empty() { String::new() } else { format!(" {unit}") };
@@ -414,6 +421,11 @@ fn build() -> Vec<Def> {
     ];
     let modes = PermissionMode::ALL.map(|mode| choice(serde_json::to_value(mode).unwrap_or_default(), mode.label()));
     defs.push(
+        Def::new("default_agent", Agents, "Default agent", Kind::Pick(Source::Agents))
+            .describe("Runs tickets without an agent and starts new chats")
+            .group("All agents"),
+    );
+    defs.push(
         Def::new("permission_mode", Agents, "Permission mode", Kind::Choice(modes.to_vec()))
             .describe("Auto: the agent judges what's safe. Full access: no checks, fewer tokens")
             .group("All agents"),
@@ -520,8 +532,10 @@ mod tests {
     #[test]
     fn ids_are_unique_and_stored_ones_are_in_the_settings() {
         let mut seen = std::collections::HashSet::new();
-        // The theme file is left out of the JSON while there's none.
-        let defaults = serde_json::to_value(Settings { theme: Some(String::new()), ..Settings::default() }).unwrap();
+        // The theme file and the default agent are left out of the JSON while there's none.
+        let set =
+            Settings { theme: Some(String::new()), default_agent: Some(AgentKind::Claude), ..Settings::default() };
+        let defaults = serde_json::to_value(set).unwrap();
         for def in defs() {
             assert!(seen.insert(&def.id), "{} twice", def.id);
             assert_ne!(def.label, "");

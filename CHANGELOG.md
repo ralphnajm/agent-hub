@@ -9,6 +9,7 @@ notes of its GitHub release.
 
 ### Added
 
+- Settings > Agents has a Default agent: the one a ticket without an agent runs on and a new chat starts with, Hub included. Until you choose one, nothing changes. Bots and planning don't go by it.
 - Images and videos show in place in tickets and pull requests, also when they were written as links. A video shows a still and its length (with ffmpeg installed), and opens in your player.
 - Bots' automations can wait for broader events, narrowed with filters: `on thread finished`, `on ticket status`, `on pull request reviewed`, `on pull request waiting`, `on files changed` and `on app started`, with filters such as `author:me`, `by:operator`, `assignee:`, `project:`, `repo:` or `to:done`. `on ticket status to:done project:"New site"` hears of every ticket of that project, whoever made it. A bot is told what happened, and a script gets it as JSON in `AGENT_HUB_EVENTS`.
 - Bots' automations can follow pull requests: `on pull request opened`, `updated`, `commented`, `reviewed`, `waiting`, `merged` and `closed`, whether it happened here or on GitHub. `on pull request commented author:me` tells a bot of every comment on its pull requests, quoted under its writer's name, and `on pull request waiting` hears of a pull request that starts waiting on anyone, or on whom `waiting_on:` names. What's more than a day old when it's first seen, and a repo's first import of pull requests, set nothing off.

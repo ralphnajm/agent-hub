@@ -881,7 +881,8 @@ through the app's own operations, are in [Cards in messages](message-cards.md).
 
 `AgentKind::Hub` (stored as `hub`; its shown name comes only from `AgentKind::name`) is an agent the app brings along,
 built on [pi](https://github.com/earendil-works/pi). It's an experiment: off until the user turns it on in Settings ›
-Agents, missing from setup, and never the default agent, a planner or a bot's agent. It runs GPT on the user's
+Agents, missing from setup, the default agent only when the user chooses it (see [Routing](#routing)), and never a
+planner or a bot's agent. It runs GPT on the user's
 [ChatGPT plan](#gpt-on-the-chatgpt-plan) once they sign in, and Claude on the plan Claude Code is signed in to
 ([through pi-claude-code](#claude-through-pi-claude-code)). The checks also give it a fake model.
 
@@ -1787,8 +1788,15 @@ Existing tickets have no plan; nothing was converted.
 ### Routing
 
 - A ticket starts on the agent set through its picker, `task_create` or `task_assign`.
-  With no agent named, `Op::Start` records the first enabled agent in Settings, or
-  Claude Code if the list is empty. The old automatic assignments become default
+  With no agent named, `Op::Start` records the default agent (`Settings::default_agent`):
+  the one the user chose in Settings › Agents › Default agent while it's on, else the first
+  enabled agent that isn't Agent Hub's own, or Claude Code if the list is empty. A new chat
+  starts with the chosen one too (unchosen, with the first enabled in the app's own order),
+  and follows a change until something is picked for it; so does the thread made to merge a
+  pull request whose ticket names no agent. Bots and planners never go by the setting. A
+  ticket started on Hub with neither model nor effort leaves both to its helper: the newest
+  Sol of the ChatGPT plan when signed in there, else Claude's first model, at medium effort.
+  Turning the chosen agent off clears the choice. The old automatic assignments become default
   assignments. Queued work from the former startup wait starts on the assigned or
   default agent, and existing sessions stay with their agent.
 - At a usage limit the thread pauses and goes on when the limit resets.

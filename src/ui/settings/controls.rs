@@ -424,6 +424,12 @@ impl SettingsPage {
     fn options(source: Source, cx: &App) -> Vec<Choice> {
         let none = |label: &str| Choice { value: Value::Null, label: label.to_owned() };
         match source {
+            Source::Agents => std::iter::once(none("Automatic"))
+                .chain(store().read(|settings| settings.agents.clone()).into_iter().map(|kind| Choice {
+                    value: serde_json::to_value(kind).unwrap_or_default(),
+                    label: kind.name().to_owned(),
+                }))
+                .collect(),
             Source::Repos => std::iter::once(none("The first repo"))
                 .chain(store().read(|settings| settings.repos.clone()).into_iter().map(|path| {
                     Choice {

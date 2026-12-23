@@ -484,7 +484,8 @@ impl WorkspaceView {
 
     /// A new thread to merge the work of review `id`, when it waits to be
     /// merged and the thread that asked for it is gone: its ticket's agent
-    /// (or else the first there is), in the review's repo. It's the
+    /// (or else the default one the user picked, or the first there is), in the
+    /// review's repo. It's the
     /// review's requester from then on, and works for whom its ticket does.
     fn merging_thread(&mut self, id: ReviewId, cx: &mut Context<Self>) -> Option<Entity<ThreadRunner>> {
         let tasks = self.tasks.tasks();
@@ -497,9 +498,17 @@ impl WorkspaceView {
         let spec = ticket
             .and_then(|ticket| ticket.agent.clone())
             .filter(|spec| self.agents.iter().any(|agent| agent.kind == spec.kind));
-        let ar_tasks::AgentSpec { kind, model, effort } = match spec {
-            Some(spec) => spec,
-            None => ar_tasks::AgentSpec { kind: self.agents.first()?.kind, model: None, effort: None },
+        let ar_tasks::AgentSpec { kind, model, effort } = if let Some(spec) = spec {
+            spec
+        } else {
+            let chosen = crate::data::settings()
+                .read(ar_data::settings::Settings::chosen_agent)
+                .filter(|kind| self.agents.iter().any(|agent| agent.kind == *kind));
+            let kind = match chosen {
+                Some(kind) => kind,
+                None => self.agents.first()?.kind,
+            };
+            ar_tasks::AgentSpec { kind, model: None, effort: None }
         };
         let thread = ThreadRef { repo: repo.clone(), id: new_thread_id(now_millis()) };
         let runner = self.add_runner(&repo, ThreadInit::new(thread.id.clone()), cx);

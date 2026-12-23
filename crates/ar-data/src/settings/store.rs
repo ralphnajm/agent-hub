@@ -7,7 +7,7 @@ use ar_agents::AgentKind;
 use serde_json::Value;
 
 use super::Settings;
-use super::schema::{self, Def, Kind};
+use super::schema::{self, Def, Kind, Source};
 use crate::{Actor, Hub, Refused, sections};
 
 /// What changed.
@@ -116,6 +116,15 @@ impl Store {
             {
                 return Err(SetError::Conflict { id: id.into(), with: format!("shortcuts.{with}") });
             }
+            if def.kind == Kind::Pick(Source::Agents) && !value.is_null() {
+                let kind = serde_json::from_value(value.clone()).ok();
+                if !kind.is_some_and(|kind| settings.agent_enabled(kind)) {
+                    return Err(SetError::Invalid {
+                        id: id.into(),
+                        reason: "not one of the agents that are on".into(),
+                    });
+                }
+            }
             place(json, &def.pointer(), value);
             Ok(())
         })
@@ -218,7 +227,8 @@ impl Store {
         Ok(())
     }
 
-    /// Turns `kind` on or off; the last agent on stays on. Turning Agent
+    /// Turns `kind` on or off; the last agent on stays on, and one turned off
+    /// is no longer the default agent. Turning Agent
     /// Hub's own agent on first runs the schema step that lets it be named,
     /// which copies the database: call it off the UI thread for that one.
     pub fn set_agent(&self, kind: AgentKind, on: bool) -> std::io::Result<()> {
@@ -230,6 +240,7 @@ impl Store {
                 settings.agents.push(kind);
             } else if !on && !settings.is_last_agent(kind) {
                 settings.agents.retain(|agent| *agent != kind);
+                settings.default_agent = settings.default_agent.filter(|chosen| *chosen != kind);
             }
         })
     }
@@ -355,6 +366,30 @@ mod tests {
 
     use super::super::{OnStart, ThemeMode, WindowGeometry};
     use super::*;
+
+    #[test]
+    fn the_default_agent_is_one_that_is_on_and_hub_only_when_chosen() {
+        let store = Store::in_memory(Settings { agents: vec![AgentKind::Claude], ..Settings::default() });
+        let default = |store: &Store| store.settings().default_agent();
+        assert!(store.set("default_agent", "hub".into()).is_err(), "Hub is off");
+        assert!(store.set("default_agent", "gpt".into()).is_err());
+        store.set_agent(AgentKind::Hub, true).unwrap();
+        store.set_agent(AgentKind::Codex, true).unwrap();
+        assert_eq!(default(&store), AgentKind::Claude);
+        store.set("default_agent", "hub".into()).unwrap();
+        assert_eq!(default(&store), AgentKind::Hub);
+        // Turned off, it falls back to the first that isn't Hub, and stays unchosen.
+        store.set_agent(AgentKind::Hub, false).unwrap();
+        assert_eq!((default(&store), store.settings().default_agent), (AgentKind::Claude, None));
+        store.set_agent(AgentKind::Hub, true).unwrap();
+        assert_eq!(default(&store), AgentKind::Claude);
+        // Off without the switch, as setup can leave it, the choice doesn't count.
+        store.set("default_agent", "codex".into()).unwrap();
+        store.try_update(|settings| settings.agents.retain(|agent| *agent != AgentKind::Codex)).unwrap();
+        assert_eq!((default(&store), store.settings().chosen_agent()), (AgentKind::Claude, None));
+        store.set("default_agent", Value::Null).unwrap();
+        assert_eq!(store.settings().default_agent, None);
+    }
 
     #[test]
     fn the_apps_own_agent_is_stored_only_once_its_turned_on() {

@@ -112,7 +112,10 @@ impl WorkspaceView {
             .chain([self.workspace.no_repo().to_path_buf()])
             .find(|repo| self.workspace.thread(repo, &bot.thread).is_some());
         let runner = self.load_runner(chat_repo.as_deref().unwrap_or(&home), &bot.thread, cx).unwrap_or_else(|| {
-            let runner = self.add_runner(&home, ThreadInit::new(bot.thread.clone()), cx);
+            // Said to be the bot's from the start, so it never takes the default agent.
+            let link = BotLink { store: self.bot_store.clone(), id: bot.id.clone() };
+            let init = ThreadInit { bot: Some(link), ..ThreadInit::new(bot.thread.clone()) };
+            let runner = self.add_runner(&home, init, cx);
             runner.update(cx, |runner, _| {
                 runner.choose(bot.agent, bot.model.clone(), bot.effort.clone());
             });

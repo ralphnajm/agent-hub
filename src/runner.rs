@@ -175,6 +175,9 @@ pub struct ThreadRunner {
     pub agents: Vec<DetectedAgent>,
     /// The agent of the thread, among `agents`; fixed once it has started.
     active: usize,
+    /// Whether an agent, model or effort was picked for the thread: one not
+    /// started without a pick follows the default agent.
+    picked: bool,
     /// The model and effort picked for the thread, passed on when its session starts.
     model_choice: Option<String>,
     effort_choice: Option<String>,
@@ -502,6 +505,12 @@ impl BotLink {
     }
 }
 
+/// Where the default agent the user picked in Settings is among `agents`.
+fn chosen_position(agents: &[DetectedAgent]) -> Option<usize> {
+    let chosen = crate::data::settings().read(ar_data::settings::Settings::chosen_agent)?;
+    agents.iter().position(|agent| agent.kind == chosen)
+}
+
 /// How a restored thread's first session starts: as its first message decided
 /// when it was saved, a ticket's with no decision kept (saved before they were)
 /// in a worktree where its agent can; any other as a new one.
@@ -520,9 +529,15 @@ impl ThreadRunner {
     ) -> Self {
         let SharedContext { agents, catalog, app_socket, app_requests, store, policies, reviews } = app;
         let meta = thread.meta;
-        // A thread keeps its own agent; a new one starts with the first enabled.
+        // A thread keeps its own agent; a new one starts with the default agent the
+        // user picked, else the first enabled. A bot's gets its bot's (`choose`).
         let kind = meta.as_ref().map(|meta| meta.agent);
-        let active = kind.and_then(|kind| agents.iter().position(|agent| agent.kind == kind)).unwrap_or_default();
+        let active = match kind {
+            Some(kind) => agents.iter().position(|agent| agent.kind == kind),
+            None if thread.bot.is_none() => chosen_position(&agents),
+            None => None,
+        }
+        .unwrap_or_default();
         // What a bot's worker asks goes to the bot, as the agent asks again; the operator's questions wait to be answered.
         let for_bot = meta.as_ref().is_some_and(|meta| meta.participants.works_for().is_some());
         let restart_message = meta
@@ -592,6 +607,7 @@ impl ThreadRunner {
             created: meta.as_ref().map_or_else(now, |meta| meta.created),
             agents,
             active,
+            picked: meta.is_some(),
             model_choice: meta.as_ref().and_then(|meta| meta.model.clone()),
             effort_choice: meta.as_ref().and_then(|meta| meta.effort.clone()),
             session_mode: None,
@@ -751,7 +767,21 @@ impl ThreadRunner {
         let kind = self.agent_kind();
         self.active = kind.and_then(|kind| agents.iter().position(|agent| agent.kind == kind)).unwrap_or_default();
         self.agents = agents;
+        self.follow_default_agent(cx);
         cx.notify();
+    }
+
+    /// Moves a thread not started, with nothing picked for it, to the default
+    /// agent as the settings have it now. Never a bot's.
+    pub fn follow_default_agent(&mut self, cx: &mut Context<Self>) {
+        if self.picked || self.bot.is_some() || !self.transcript.items.is_empty() || self.session.is_some() {
+            return;
+        }
+        let active = chosen_position(&self.agents).unwrap_or_default();
+        if active != self.active {
+            self.active = active;
+            cx.notify();
+        }
     }
 
     /// Adds those of `agents` the thread doesn't know, such as one turned on
@@ -4132,6 +4162,7 @@ impl ThreadRunner {
 
     pub fn set_model(&mut self, id: &str, cx: &mut Context<Self>) {
         self.model_choice = Some(id.to_owned());
+        self.picked = true;
         if let Some(session) = &self.session
             && session.set_model(id).is_ok()
         {
@@ -4144,6 +4175,7 @@ impl ThreadRunner {
 
     pub fn set_effort(&mut self, effort: &str, cx: &mut Context<Self>) {
         self.effort_choice = Some(effort.to_owned());
+        self.picked = true;
         if let Some(session) = &self.session
             && session.set_effort(effort).is_ok()
         {
@@ -4178,6 +4210,7 @@ impl ThreadRunner {
             return index == self.active;
         }
         self.active = index;
+        self.picked = true;
         self.model_choice = model;
         self.effort_choice = effort;
         true
@@ -4189,6 +4222,7 @@ impl ThreadRunner {
             return;
         }
         self.active = index;
+        self.picked = true;
         self.model_choice = None;
         self.effort_choice = None;
         cx.notify();

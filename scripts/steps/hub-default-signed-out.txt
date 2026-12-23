@@ -1,0 +1,38 @@
+# Agent Hub's own agent as the default, signed in to neither ChatGPT nor Claude (the stand-in Claude Code is on no
+# plan): a ticket started without an agent stays on Hub, which says it has no model and offers both sign-ins. No other
+# agent takes it. Hub runs by its real helper (no network).
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_SETTINGS=agents
+text Search settings
+scroll 835 600 40
+settled
+click Enable Hub
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+scroll 835 600 -40
+settled
+click 1074 454                # the Default agent menu
+settled
+click 1041 542                # Hub in it
+within 10 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'default_agent' => hub
+click 25 66
+settled
+click Tickets
+text Search tickets
+click New ticket
+text Ticket title
+type Write the release notes
+key ctrl+Return
+click AH-1 Write the release notes
+text Leave a comment…
+key s
+text Change status…
+click In development
+within 30 entity task "title=Write the release notes" agent.kind=hub
+within 30 sql SELECT json_extract(body, '$.agent') FROM entities WHERE kind = 'thread' AND id = (SELECT json_extract(body, '$.threads.executing.id') FROM entities WHERE kind = 'task' AND id = 't1') => hub
+click 555 262                 # its thread
+within 30 item Hub has no model to run on yet
+within 30 text Sign in to ChatGPT
+text Sign in to Claude
+settled
+shot signed-out
+sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.agent') != 'hub' => 0

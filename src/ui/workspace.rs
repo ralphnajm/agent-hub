@@ -1738,6 +1738,11 @@ impl WorkspaceView {
     fn settings_changed(&mut self, change: &Change, cx: &mut Context<Self>) {
         self.follow_enabled_agents(cx);
         let Change::Setting(id) = change else { return };
+        if id == "default_agent" {
+            for runner in self.runners.values() {
+                runner.update(cx, ThreadRunner::follow_default_agent);
+            }
+        }
         if !(id.starts_with("agent_defaults.") && id.rsplit('.').next() == Some("path")) {
             return;
         }

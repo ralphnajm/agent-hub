@@ -162,6 +162,10 @@ pub struct Settings {
     pub channel: Option<Channel>,
     pub general: General,
     pub appearance: Appearance,
+    /// The agent the user picked for tickets without one and new chats; read it
+    /// through [`Settings::chosen_agent`], as it may be off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_agent: Option<AgentKind>,
     /// What every agent may do without asking, in every thread and bot.
     pub permission_mode: PermissionMode,
     /// Executable overrides, by agent.
@@ -185,6 +189,7 @@ impl Default for Settings {
             channel: None,
             general: General::default(),
             appearance: Appearance::default(),
+            default_agent: None,
             permission_mode: PermissionMode::default(),
             // Agent Hub's own agent has no command to override.
             agent_defaults: [AgentKind::Claude, AgentKind::Codex].map(|kind| (kind, AgentDefaults::default())).into(),
@@ -194,10 +199,18 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The first agent enabled in Settings, or Claude Code before setup.
-    /// Never Agent Hub's own while that's an experiment.
+    /// The agent a ticket without one runs on: [`Self::chosen_agent`], else
+    /// the first agent enabled that isn't Agent Hub's own (which only the
+    /// user's choice makes the default), or Claude Code before setup. Bots and
+    /// planners don't go by it.
     pub fn default_agent(&self) -> AgentKind {
-        self.agents.iter().copied().find(|kind| *kind != AgentKind::Hub).unwrap_or(AgentKind::Claude)
+        let first = || self.agents.iter().copied().find(|kind| *kind != AgentKind::Hub);
+        self.chosen_agent().or_else(first).unwrap_or(AgentKind::Claude)
+    }
+
+    /// The default agent the user picked, while it's on.
+    pub fn chosen_agent(&self) -> Option<AgentKind> {
+        self.default_agent.filter(|kind| self.agent_enabled(*kind))
     }
 
     /// Whether `kind` is the last agent the app can count on, which stays on:

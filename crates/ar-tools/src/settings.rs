@@ -111,10 +111,11 @@ fn entry(store: &Store, options: &Options, def: &Def) -> Value {
         }
         Kind::Pick(source) => {
             let found = match source {
-                Source::Repos => &options.repos,
-                Source::Themes => &options.themes,
+                Source::Repos => options.repos.clone().into(),
+                Source::Themes => options.themes.clone().into(),
+                Source::Agents => store.read(|settings| json!(settings.agents)),
             };
-            out.insert("choices".into(), found.clone().into());
+            out.insert("choices".into(), found);
         }
         Kind::Number { min, max, step, unit } => {
             out.insert("min".into(), (*min).into());

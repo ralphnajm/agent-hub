@@ -21,6 +21,8 @@ const FAKE_LOG = "AGENT_HUB_PI_FAKE_LOG";
 const PROVIDER = "fake";
 /** The most of a message a reply repeats. */
 const REPEATED = 2000;
+/** What the app's messages to a ticket's planner say: the first one, and those after a version. */
+const PLANNER = /^Plan for |(was sent back by|whose plan waits on them|is in Planning again)[\s\S]*task_plan/;
 
 function text(message: Message): string {
   if (typeof message.content === "string") return message.content;
@@ -52,6 +54,12 @@ export function fakeProvider() {
     if (last.role === "toolResult") return fauxAssistantMessage(`Done: ${text(last).trim()}`);
     const use = (name: string, args: JsonObject, ...before: FauxContentBlock[]) =>
       fauxAssistantMessage([...before, fauxToolCall(name, args)], { stopReason: "toolUse" });
+    // A ticket's planner: a version for each such message of the conversation it was given.
+    if (PLANNER.test(said)) {
+      const id = /\bAH-\d+\b/.exec(said)?.[0] ?? "AH-?";
+      const plan = `Plan v${asked.filter((one) => PLANNER.test(one)).length} of ${id}\n\n1. Read the README`;
+      return use("mcp__agent-hub__task_plan", { id, plan });
+    }
     // Any tool, as `call <name> <JSON arguments>`.
     const [, name, args] = /^call (\S+)(?: (.+))?$/.exec(said) ?? [];
     if (name) return use(name, JSON.parse(args ?? "{}"));

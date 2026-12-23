@@ -895,8 +895,8 @@ through the app's own operations, are in [Cards in messages](message-cards.md).
 
 `AgentKind::Hub` (stored as `hub`; its shown name comes only from `AgentKind::name`) is an agent the app brings along,
 built on [pi](https://github.com/earendil-works/pi). It's an experiment: off until the user turns it on in Settings ›
-Agents, missing from setup, the default agent only when the user chooses it (see [Routing](#routing)), and never a
-planner's agent; a bot runs on it only when the user picks it, never by default. It runs GPT on the user's
+Agents, missing from setup, the default agent only when the user chooses it (see [Routing](#routing)), and a
+ticket's planner where [Plans](#plans) says; a bot runs on it only when the user picks it, never by default. It runs GPT on the user's
 [ChatGPT plan](#gpt-on-the-chatgpt-plan) once they sign in, and Claude on the plan Claude Code is signed in to
 ([through pi-claude-code](#claude-through-pi-claude-code)). The checks also give it a fake model.
 
@@ -1802,15 +1802,27 @@ proposed, approved (by whom and when), sent back (with the note) or superseded.
 - **Planning is a status** (Backlog, To do, **Planning**, In development, ...). The ticket's owner (its
   assignee, or the operator with none) moves it there, from the status picker, `task_update` or a drag, and
   Agent Hub starts a **planner run**: a standalone thread of its own (`TaskThreads::planner`, never
-  `executing`, so its turns don't move the ticket), in the ticket's repo, always on Claude Code
-  with the `opus` model at the agent's default effort (`planner_of` in `src/ui/planner.rs`; a plan's mistakes
-  carry through the whole build, so it's neither a setting nor a per-ticket choice). The move lists the ticket in `Applied::plan`, which becomes `Effect::Plan`;
-  `check_plan` (`src/ui/planner.rs`) checks Claude Code is enabled and the repo open before the move changes anything. Planning needs a repo.
-  - The planner reads, and changes nothing: it works in a git worktree of its own (`in_worktree`, on the
-    repo's base branch; only agents that can make one plan, today Claude Code), told to read the code,
-    change, commit and build nothing, and to write the plan with `task_plan` and end its turn. No adapter
-    has a read-only mode, so that is instruction, not enforcement. The thread is kept as it goes on, and its
-    worktree goes the way a done thread's does once planning ends.
+  `executing`, so its turns don't move the ticket), in the ticket's repo. A plan's mistakes carry through the whole
+  build, so who plans is neither a setting nor a per-ticket choice (`choose_planner` in `src/ui/planner.rs`);
+  the first that applies:
+  1. [Agent Hub's own agent](#agent-hubs-own-agent), on its first `claude-code/claude-opus-` model at effort
+     `high`, when it's on, lists one and isn't known to be signed out. Its own default effort is medium.
+  2. Claude Code on `opus` at its default effort, when it's on and not known to be signed out or unsupported.
+  3. Agent Hub's own agent on its default model at effort `high`, such as with a ChatGPT plan alone.
+  4. None: the move is refused.
+
+  A ticket keeps its planner thread, whatever its agent, while that agent is on; only when it's off does the
+  ticket get a new one, which is given the plan so far and the comments.
+  The move lists the ticket in `Applied::plan`, which becomes `Effect::Plan`;
+  `check_plan` (`src/ui/planner.rs`) checks a planner can start and the repo is open before the move changes anything. Planning needs a repo.
+  - The planner reads, and changes nothing: it works in a git worktree of its own (`in_worktree`; Claude Code's
+    on the repo's base branch, Agent Hub's own agent's from the main checkout's `HEAD`, as for its other
+    threads), told to read the code, change, commit and build nothing, and to write the plan with `task_plan`
+    and end its turn. Its session is marked `StartOptions::read_only`, on which Agent Hub's own agent leaves
+    out `write` and `edit`; `bash` stays, for `git log` and the like, and can still write, since that agent
+    has no sandbox or permission prompts. Claude Code has every tool, in the app's permission mode. So not
+    changing anything is instruction, not enforcement. The thread is kept as it goes on, and its worktree
+    goes the way a done thread's does once planning ends.
   - The planner's version is the ticket's next one, proposed. It moves the ticket to **Blocked** on its
     owner (`unblocks_to` Planning, the owner in `asked`; `Task::in_plan_flow` is Planning, or Blocked this
     way). The owner hears once (`Notice::Plan`): the operator through a notification and Waiting on me, a
@@ -1872,7 +1884,7 @@ Existing tickets have no plan; nothing was converted.
     subagent on Haiku with read-only tools, per session like its MCP servers: the user's
     agent files are never written. It starts in the app's permission mode (with
     `--allow-dangerously-skip-permissions` at launch when that's Full access); it never
-    plans, a ticket's [planner](#plans) does. The planner is always Claude Code on Opus.
+    plans, a ticket's [planner](#plans) does, on its own rule.
   - Codex: no model and no effort, so Codex runs its recommended model at its default
     effort.
   - **Use the strongest model** (`strongest` on the task and in `task_create` and

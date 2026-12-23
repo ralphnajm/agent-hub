@@ -1251,7 +1251,7 @@ impl WorkspaceView {
             ms = started.elapsed().as_secs_f64() * 1000.,
             "Opened the thread"
         );
-        let init = ThreadInit { id: id.to_owned(), meta: Some(meta), items, offset, bot: None };
+        let init = ThreadInit { id: id.to_owned(), meta: Some(meta), items, offset, bot: None, planner: false };
         Some(self.add_runner(repo, init, cx))
     }
 
@@ -1268,6 +1268,8 @@ impl WorkspaceView {
             let bot = self.bots.iter().find(|bot| bot.thread == init.id);
             init.bot = bot.map(|bot| BotLink { store: self.bot_store.clone(), id: bot.id.clone() });
         }
+        // A ticket's planner only reads, likewise from that first session on.
+        init.planner |= self.tasks.tasks().planner_threads().any(|thread| thread.id == init.id);
         // A chat with no repo works in a folder of its own, made as its first session starts.
         let own_folder = settings::is_no_repo(repo).then(|| settings::no_repo_folder(&init.id));
         let workspace = init.meta.as_ref().and_then(|meta| meta.workspace.clone()).filter(|folder| folder.is_dir());

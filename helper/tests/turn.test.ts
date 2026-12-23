@@ -119,6 +119,25 @@ test("the model finds the tools it isn't told of, also in a later turn", async (
   expect(unknown.text()).toContain("not found");
 });
 
+test("a session that only reads is offered no tool that edits, also when it goes on", async () => {
+  using dir = folder();
+  const log = join(dir.path, "requests.jsonl");
+  const env = { AGENT_HUB_PI_FAKE_LOG: log };
+  const tools = [TOOL, hidden("doc_get", "Reads a document.")];
+  const first = await ask(dir.path, 'call tool_search {"query": "write or edit a file"}', { tools, readOnly: true }, env);
+  const known = ["read", "grep", "find", "ls", "bash", "tool_search", "read_page", TOOL.name];
+  expect(declared(log)).toEqual(known);
+
+  const entries = first.all("entry").map((said) => said.entry);
+  const { sessionId } = await first.until("ready");
+  const options = { tools, entries, sessionId, readOnly: true };
+  const write = 'call write {"path": "notes.md", "content": "changed"}';
+  const second = await ask(dir.path, write, options, env);
+  expect(second.text()).toContain("not found");
+  expect(existsSync(join(dir.path, "notes.md"))).toBe(false);
+  expect(declared(log)).toEqual(known);
+});
+
 test("a conversation from before a tool was there gets it", async () => {
   using dir = folder();
   const log = join(dir.path, "requests.jsonl");

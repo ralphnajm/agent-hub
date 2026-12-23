@@ -1025,6 +1025,10 @@ pub struct StartOptions {
     /// The session works on a ticket: it gets the agent's helpers for a
     /// ticket's work, where it has some.
     pub ticket: bool,
+    /// The session reads and doesn't change what it works on, as a ticket's
+    /// planner does: it gets no tools that edit files, where the agent's tools
+    /// are the app's to choose (Agent Hub's own). Its shell stays.
+    pub read_only: bool,
 }
 
 /// The access token of a sign-in the app keeps, for a session to use until it

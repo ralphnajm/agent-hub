@@ -50,7 +50,7 @@ impl WorkspaceView {
         if let Op::SetStatus { id, status: Status::Planning, .. } = &op
             && !matches!(role, Role::App)
         {
-            self.check_plan(*id).map_err(TaskError::Refused)?;
+            self.check_plan(*id, cx).map_err(TaskError::Refused)?;
         }
         let picked_up = if let Op::PickUp { thread, reported_model, .. } = &mut op {
             let runner = self.runners.get(&thread.id).cloned();

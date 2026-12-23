@@ -133,12 +133,14 @@ pub struct ThreadInit {
     /// The bot whose thread it is: known from the start, since what waits
     /// for the thread's agent may start its session at once.
     pub bot: Option<BotLink>,
+    /// Whether it's a ticket's planner: known from the start, like `bot`.
+    pub planner: bool,
 }
 
 impl ThreadInit {
     /// A thread that hasn't started.
     pub fn new(id: String) -> Self {
-        Self { id, meta: None, items: Vec::new(), offset: 0, bot: None }
+        Self { id, meta: None, items: Vec::new(), offset: 0, bot: None, planner: false }
     }
 }
 
@@ -257,6 +259,8 @@ pub struct ThreadRunner {
     removal_asked: bool,
     /// The bot whose thread this is, if it's one's.
     pub bot: Option<BotLink>,
+    /// A ticket's planner: it reads the code and doesn't change it.
+    pub planner: bool,
     /// Whether the session was started fresh, rather than resumed.
     fresh_session: bool,
     /// A bot's handoff to its next session, while it writes it: out of the conversation.
@@ -665,6 +669,7 @@ impl ThreadRunner {
             removal_record: None,
             removal_asked: false,
             bot: thread.bot,
+            planner: thread.planner,
             fresh_session: false,
             handoff: None,
             rollover_check: None,
@@ -2944,6 +2949,7 @@ impl ThreadRunner {
             context,
             // A ticket's sessions get its agent's helpers for the work.
             ticket: self.task_party.is_some(),
+            read_only: self.planner,
             ..StartOptions::default()
         };
         // Every MCP server of the user's that's on, as they are now, behind the app's
@@ -6570,7 +6576,8 @@ mod continue_tests {
         bench.runner.update(&mut bench.cx, |runner, _| runner.save_conversation()).unwrap();
         let (offset, items) =
             crate::data::database().read(|read| thread_data::transcript_tail(read, &meta.id, TRANSCRIPT_PAGE)).unwrap();
-        let init = ThreadInit { id: meta.id.clone(), meta: Some(meta), items, offset, bot: None };
+        let planner = bench.read(|runner| runner.planner);
+        let init = ThreadInit { id: meta.id.clone(), meta: Some(meta), items, offset, bot: None, planner };
         let old = bench.runner.clone();
         bench.runner = bench.cx.update(|cx| {
             let (app, cwd, folder) = old.read_with(cx, |old, _| {
@@ -6587,6 +6594,38 @@ mod continue_tests {
             });
             cx.new(|cx| ThreadRunner::new(app, cwd, init, folder, ToolPolicy::default(), cx))
         });
+    }
+
+    /// Whether Agent Hub's own agent was told to only read, with each prompt it was given.
+    fn only_read(bench: &Bench) -> Vec<bool> {
+        let log = std::fs::read_to_string(bench.folder.join("hub-prompts.jsonl")).unwrap();
+        log.lines().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["readOnly"] == true).collect()
+    }
+
+    #[test]
+    fn a_planners_session_only_reads_also_for_a_message_that_waited_over_a_restart() {
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        bench.send("one");
+        bench.wait("the reply", |runner| answered(runner, "OK: one"));
+        bench.runner.update(&mut bench.cx, |runner, _| runner.planner = true);
+        bench.send("two");
+        bench.wait("the next reply", |runner| answered(runner, "OK: two"));
+        // What waited for it since the app's last run starts its session as the app opens the thread.
+        let message = Queued {
+            id: message_id(),
+            text: "three".to_owned(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            origin: Origin::Task,
+            cards: Vec::new(),
+            pauses: Vec::new(),
+        };
+        let (repo, thread) = bench.read(|runner| (runner.cwd.clone(), runner.id.clone()));
+        let enqueue = ThreadAction::Enqueue { repo, thread, message };
+        crate::data::database().apply(&ar_data::Actor::App, &enqueue).unwrap();
+        reopen(&mut bench);
+        bench.wait("the waiting message's reply", |runner| answered(runner, "OK: three"));
+        assert_eq!(only_read(&bench), [false, true, true]);
     }
 
     fn rewind(bench: &mut Bench, index: usize) -> Option<Queued> {

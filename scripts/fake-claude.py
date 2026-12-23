@@ -780,7 +780,7 @@ class Session:
                 return self.reply(["Back", "at", "it."], 0.01)
         if text.startswith(CONTINUATION):
             return self.reply(carried_on(text).split(), 0.01)
-        if text.startswith(PLANNER) or any(words in text for words in PLANNER_AGAIN) and "task_plan" in text:
+        if to_planner(text):
             return self.plan(text)
         if "Reply from thread " in text and "**Checked:** the index is ready." in text:
             return self.reply(["Noted."], 0.01)
@@ -1018,6 +1018,11 @@ def pi_search(args):
             time.sleep(600)
 
 
+def to_planner(text):
+    """Whether `text` is one of Agent Hub's messages to a ticket's planner."""
+    return text.startswith(PLANNER) or any(words in text for words in PLANNER_AGAIN) and "task_plan" in text
+
+
 def pi_turn(args):
     """One request of a turn of Agent Hub's own agent."""
     model = args[args.index("--model") + 1]
@@ -1068,6 +1073,16 @@ def pi_turn(args):
     search = re.match(r"search (.+)", message)
     if "slow" in message:
         time.sleep(600)
+    if to_planner(message) and not results:
+        # A version for each such message of the conversation given, so a lost one shows.
+        ticket = re.search(r"\bAH-\d+\b", message)
+        ticket = ticket.group() if ticket else "AH-?"
+        version = sum(to_planner(said(frame)) for frame in asked)
+        call = {"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex, "name": "mcp__pi__mcp__agent-hub__task_plan",
+                "input": {"id": ticket, "plan": f"Plan v{version} of {ticket}\n\n1. Read the README"}}
+        reply_with(model, call, "tool_use")
+        emit({"type": "result", "subtype": "error_max_turns", "is_error": True})
+        return
     if command and not results:
         call = {"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex, "name": "mcp__pi__bash",
                 "input": {"command": command.group(1)}}

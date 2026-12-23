@@ -1,5 +1,6 @@
 # Settings > Agents > Default agent set to Agent Hub's own: a new chat starts on it, and a ticket without an agent
-# runs on it. A new bot and a planner don't take it: both are Claude Code's. Turned off, Hub is no longer the default.
+# runs on it. A new bot doesn't take it, and a planner goes by its own rule: Claude Code's, as Hub has no Opus here.
+# Turned off, Hub is no longer the default.
 # Hub runs by its real helper on its fake model (no network). Coordinates are for the default 1300x900 display.
 # env: AGENT_HUB_PI_FAKE_MODEL=1
 # env: AR_TEST_SETTINGS=agents
@@ -40,7 +41,7 @@ within 30 entity task "title=Write the release notes" status=in_development agen
 within 30 sql SELECT json_extract(body, '$.agent') FROM entities WHERE kind = 'thread' AND id = (SELECT json_extract(body, '$.threads.executing.id') FROM entities WHERE kind = 'task' AND id = 't1') => hub
 within 30 sql SELECT count(*) > 0 FROM sequences WHERE owner = (SELECT json_extract(body, '$.threads.executing.id') FROM entities WHERE kind = 'task' AND id = 't1') AND body LIKE '%"text":"OK: %' => 1
 shot ticket
-# A second one, moved to Planning: the planner is Claude Code's.
+# A second one, moved to Planning: the planner is Claude Code's, on Opus, which Hub doesn't reach here.
 click 118 93                  # All tickets
 text Search tickets
 click New ticket

@@ -1,0 +1,32 @@
+# Without Claude Code or Claude on Hub, a ticket's planner runs on Hub's own default model, here its fake one (no
+# network), and isn't offered the tools that edit files. A rejection gives a second version from the same thread.
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['codex', 'hub']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+# env: AGENT_HUB_PI_FAKE_MODEL=1
+# env: AGENT_HUB_PI_FAKE_LOG=$XDG_STATE_HOME/requests.jsonl
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'hub' AND body LIKE '%"readiness":"ready"%' => 1
+click Tickets
+text Search tickets
+click New ticket
+text Ticket title
+type Export the board
+key ctrl+Return
+entity task "title=Export the board" status=to_do
+click AH-1 Export the board
+text Leave a comment…
+key s
+text Change status…
+click Planning
+within 30 entity task "title=Export the board" status=blocked unblocks_to=planning
+entity task_plan task=t1 versions.0.state=proposed
+sql SELECT json_extract(body, '$.agent') || ' ' || IFNULL(json_extract(body, '$.model'), 'default') || ' ' || json_extract(body, '$.effort') FROM entities WHERE kind = 'thread' AND id = (SELECT json_extract(body, '$.threads.planner.id') FROM entities WHERE kind = 'task' AND id = 't1') => hub default high
+within 30 sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = (SELECT json_extract(body, '$.threads.planner.id') FROM entities WHERE kind = 'task' AND id = 't1') => idle
+click DOC-1 AH-1 plan: Export the board
+text Approve the plan
+click Send back the plan
+type Too small
+key Return
+within 30 entity task_plan task=t1 versions.0.state=rejected versions.1.state=proposed
+sql SELECT json_extract(body, '$.text') LIKE '%Plan v2 of AH-1%' FROM entities WHERE kind = 'doc_version' AND id LIKE 'DOC-1.%' ORDER BY id DESC LIMIT 1 => 1
+# It was told of bash and task_plan, never of write or edit.
+sh log="$XDG/state/requests.jsonl"; grep -q '"name":"bash"' "$log" && grep -q '"name":"mcp__agent-hub__task_plan"' "$log" && ! grep -qE '"name":"(write|edit)"' "$log"
+shot second

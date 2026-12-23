@@ -846,8 +846,8 @@ pub fn bot_prompt(
          ticket's purpose when there is none. When you already know how the work should go, give the plan as you \
          create the ticket, or write it later: on your own ticket it's approved as you write it, and you can move \
          the ticket straight to in_development. When you don't, move your ticket to planning: Agent Hub starts a \
-         planner (a separate Claude Code run on Opus, in a worktree of the repo, which reads the code and doesn't change \
-         it) that writes the plan, and the ticket goes to blocked on you with the plan's version ready. Read it, \
+         planner (a separate run, on Opus where Claude is connected, in a worktree of the repo, which reads the code \
+         and doesn't change it) that writes the plan, and the ticket goes to blocked on you with the plan's version ready. Read it, \
          then approve it (decision approve: the ticket moves to to_do, and doesn't start) or \
          send it back (decision reject, with a note saying what to change: the planner writes the next \
          version, and the ticket blocks on you again). A comment of yours on the ticket while it waits on you \

@@ -202,7 +202,7 @@ impl Settings {
     /// The agent a ticket without one runs on: [`Self::chosen_agent`], else
     /// the first agent enabled that isn't Agent Hub's own (which only the
     /// user's choice makes the default), or Claude Code before setup. Bots and
-    /// planners don't go by it.
+    /// planners don't go by it: a planner has its own rule (`ui::planner`).
     pub fn default_agent(&self) -> AgentKind {
         let first = || self.agents.iter().copied().find(|kind| *kind != AgentKind::Hub);
         self.chosen_agent().or_else(first).unwrap_or(AgentKind::Claude)
@@ -214,7 +214,8 @@ impl Settings {
     }
 
     /// Whether `kind` is the last agent the app can count on, which stays on:
-    /// bots, planning and new threads need one besides Agent Hub's own.
+    /// bots and new threads need one besides Agent Hub's own, and so does planning
+    /// where Agent Hub's own isn't signed in.
     pub fn is_last_agent(&self, kind: AgentKind) -> bool {
         kind != AgentKind::Hub && !self.agents.iter().any(|agent| *agent != kind && *agent != AgentKind::Hub)
     }

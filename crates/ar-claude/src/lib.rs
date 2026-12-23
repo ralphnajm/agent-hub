@@ -1595,6 +1595,7 @@ mod tests {
             used_up: None,
             permission_mode: Some(PermissionMode::FullAccess),
             ticket: false,
+            read_only: false,
         };
         let args = Claude::default().args(&options);
         // The secret is the process's, never an argument.

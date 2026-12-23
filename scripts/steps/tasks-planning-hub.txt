@@ -1,0 +1,50 @@
+# A ticket's planner runs on Agent Hub's own agent, on Opus, where that reaches Claude: it writes its version of the
+# Plan and the ticket blocks on its owner. Sent back after a restart, the same thread writes version 2 from the
+# conversation it kept (the version counts the planner messages it was given). Approved, the ticket is in To do and
+# the thread is done. The planner's worktree stays as it was. Hub runs by its real helper and pi-claude-code against
+# a stand-in Claude Code (scripts/fake-claude.py, on a plan).
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'hub']; json.dump(settings, open(path, 'w'))"
+# env: FAKE_CLAUDE_PLAN=max
+# env: FAKE_CLAUDE_LOG=$XDG_STATE_HOME/claude.jsonl
+within 30 sql SELECT body LIKE '%"readiness":"ready"%' AND body LIKE '%claude-code/claude-opus-%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+click Tickets
+text Search tickets
+click New ticket
+text Ticket title
+type Export the board
+key ctrl+Return
+entity task "title=Export the board" status=to_do
+click AH-1 Export the board
+text Leave a comment…
+key s
+text Change status…
+click Planning
+within 30 entity task "title=Export the board" status=blocked unblocks_to=planning asked.0.id=operator
+entity task_plan task=t1 versions.0.state=proposed
+sql SELECT json_extract(body, '$.agent') || ' ' || json_extract(body, '$.model') || ' ' || json_extract(body, '$.effort') FROM entities WHERE kind = 'thread' AND id = (SELECT json_extract(body, '$.threads.planner.id') FROM entities WHERE kind = 'task' AND id = 't1') => hub claude-code/claude-opus-5-5 high
+within 30 sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = (SELECT json_extract(body, '$.threads.planner.id') FROM entities WHERE kind = 'task' AND id = 't1') => idle
+sh set -- "$REPO"/.agent-hub/worktrees/*/ && [ $# = 1 ] && [ -e "$1/.git" ] && [ -z "$(git -C "$1" status --porcelain)" ]
+shot blocked
+restart
+click Tickets
+click DOC-1 AH-1 plan: Export the board
+text Approve the plan
+click Send back the plan
+type Too small
+key Return
+within 30 entity task_plan task=t1 versions.0.state=rejected versions.1.state=proposed
+entity task "title=Export the board" status=blocked unblocks_to=planning
+sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Plan for AH-1: Export the board' => 1
+sql SELECT json_extract(body, '$.text') LIKE '%Plan v2 of AH-1%' FROM entities WHERE kind = 'doc_version' AND id LIKE 'DOC-1.%' ORDER BY id DESC LIMIT 1 => 1
+within 30 sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = (SELECT json_extract(body, '$.threads.planner.id') FROM entities WHERE kind = 'task' AND id = 't1') => idle
+sh set -- "$REPO"/.agent-hub/worktrees/*/ && [ $# = 1 ] && [ -z "$(git -C "$1" status --porcelain)" ]
+shot second
+click Tickets
+click DOC-1 AH-1 plan: Export the board
+text Approve the plan
+click Approve the plan
+within 10 entity task "title=Export the board" status=to_do
+entity task_plan task=t1 versions.1.state=approved
+within 10 sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = (SELECT json_extract(body, '$.threads.planner.id') FROM entities WHERE kind = 'task' AND id = 't1') => done
+# Opus ran it, on Hub's own claude, asked for by Claude Code's alias.
+sh grep -q '"model": "opus"' "$XDG/state/claude.jsonl"

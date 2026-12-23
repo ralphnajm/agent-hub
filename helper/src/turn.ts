@@ -45,6 +45,8 @@ import { type Search, webTools } from "./web.ts";
 
 /** pi's own tools, always in this order: the provider's cache depends on it. */
 const TOOLS = ["read", "write", "edit", "grep", "find", "ls", "bash"];
+/** Those of them a session that only reads goes without. */
+const EDITING = ["write", "edit"];
 const SEARCH = "tool_search";
 const CLAUDE = claudePlan.PROVIDER;
 const NO_MODEL = "Hub has no model to run on yet";
@@ -335,6 +337,7 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
   if (open.bot) extensionFactories.push(botSection(open.bot.prompt));
   watchRequests(credentials, limits);
   const slash = id?.indexOf("/") ?? -1;
+  const own = open.readOnly ? TOOLS.filter((tool) => !EDITING.includes(tool)) : TOOLS;
   let webSearch = claudeSearch;
 
   /** A session on `sessionManager`'s conversation: the turn's, or one beside it that writes a bot's handoff. */
@@ -343,7 +346,7 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
       steeringMode: "all",
       // The tools are chosen here and not in the session's `tools`: with that, pi neither registers the ones to
       // search for nor takes up the ones an earlier turn found.
-      defaultTools: search ? [...TOOLS, SEARCH] : TOOLS,
+      defaultTools: search ? [...own, SEARCH] : own,
       ...(compacts ? {} : { compaction: { enabled: false } }),
     });
     const services = await createAgentSessionServices({

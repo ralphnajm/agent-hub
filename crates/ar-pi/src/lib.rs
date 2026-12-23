@@ -477,6 +477,9 @@ impl Protocol for Pi {
             "systemPrompt": system_prompt(self.options.system_prompt.as_deref()),
             "tools": tools,
         });
+        if self.options.read_only {
+            open["readOnly"] = json!(true);
+        }
         if let Some(bot) = &self.options.bot {
             let handoff = json!({"request": bot.handoff_request, "threshold": bot.handoff_at, "due": bot.handoff_due});
             open["bot"] = json!({"prompt": bot.prompt, "handoff": handoff});
@@ -950,7 +953,9 @@ mod tests {
         // A new conversation names no session, and leaves the model to the helper.
         let open = sent(&Pi::default().handshake());
         assert!(open.get("sessionId").is_none() && open.get("model").is_none() && open.get("effort").is_none());
-        assert!(open.get("bot").is_none());
+        assert!(open.get("bot").is_none() && open.get("readOnly").is_none());
+        let open = sent(&Pi::new(StartOptions { read_only: true, ..StartOptions::default() }, "/w".into()).handshake());
+        assert_eq!(open["readOnly"], true);
     }
 
     #[test]

@@ -70,6 +70,7 @@ def turn():
                               "model": opened.get("model"), "before": before, "cwd": os.getcwd(),
                               "system": opened["systemPrompt"], "bot": (opened.get("bot") or {}).get("prompt"),
                               "handoff": (opened.get("bot") or {}).get("handoff", {}).get("due"),
+                              "readOnly": opened.get("readOnly"),
                               "tools": [tool["name"] for tool in opened["tools"]],
                               }) + "\n")
     models = [{"id": f"fake/{name.lower()}", "name": name, "efforts": []} for name in ("Echo", "Small")]

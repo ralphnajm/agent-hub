@@ -121,6 +121,8 @@ export interface Open {
   entries: SessionEntry[];
   /** For a bot's own thread. */
   bot?: Bot;
+  /** It reads and doesn't change, as a ticket's planner does: no tools that edit files. */
+  readOnly?: boolean;
 }
 
 export type FromApp =

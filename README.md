@@ -68,7 +68,7 @@ agent has them.
 ## Get started
 
 You need [Claude Code](https://claude.com/claude-code) or Codex, installed and signed in (planning tickets needs Claude
-Code). On x86-64 Linux:
+Code, or the experimental Hub agent signed in). On x86-64 Linux:
 
 ```sh
 repo=https://api.github.com/repositories/1415350920; curl -fsSL -H 'Accept: application/vnd.github.raw+json' "$repo/contents/scripts/install.sh" | bash -s -- --prerelease "$repo"

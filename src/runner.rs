@@ -599,7 +599,7 @@ impl ThreadRunner {
             .and_then(|meta| meta.paused.clone())
             .filter(|_| meta.as_ref().is_some_and(|meta| meta.state != ThreadState::Done));
         let agent_enabled = kind.is_some_and(|kind| {
-            agents.iter().any(|agent| agent.kind == kind)
+            agents.iter().any(|agent| agent.kind == kind && !agent.is_missing())
                 && crate::data::settings().read(|settings| settings.agent_enabled(kind))
         });
         let resume = !pending.is_empty()
@@ -784,11 +784,27 @@ impl ThreadRunner {
     }
 
     /// Offers `agents` instead, while the thread hasn't started: its choice stays if it's still there.
-    pub fn set_agents_if_new(&mut self, agents: Vec<DetectedAgent>, cx: &mut Context<Self>) {
+    pub fn set_agents_if_new(&mut self, mut agents: Vec<DetectedAgent>, cx: &mut Context<Self>) {
+        // A program found since takes the place of its stand-in, also in a thread that has started.
+        for known in &mut self.agents {
+            if known.is_missing()
+                && let Some(found) = agents.iter().find(|agent| agent.kind == known.kind)
+            {
+                *known = found.clone();
+                cx.notify();
+            }
+        }
         if !self.transcript.items.is_empty() || self.session.is_some() {
             return;
         }
         let kind = self.agent_kind();
+        // One picked whose program is still missing stays the thread's.
+        let missing = self.agents.get(self.active).filter(|agent| self.picked && agent.is_missing());
+        if let Some(missing) = missing
+            && !agents.iter().any(|agent| agent.kind == missing.kind)
+        {
+            agents.push(missing.clone());
+        }
         self.active = kind.and_then(|kind| agents.iter().position(|agent| agent.kind == kind)).unwrap_or_default();
         self.agents = agents;
         self.follow_default_agent(cx);
@@ -989,7 +1005,8 @@ impl ThreadRunner {
         if self.gpt_used_up(cx).is_some() {
             return;
         }
-        let (Some(request), Some(agent)) = (self.title_request(), self.agents.get(self.active).cloned()) else {
+        let agent = self.agents.get(self.active).filter(|agent| !agent.is_missing()).cloned();
+        let (Some(request), Some(agent)) = (self.title_request(), agent) else {
             return;
         };
         self.naming = true;
@@ -1975,8 +1992,16 @@ impl ThreadRunner {
         pause.is_limit() && now >= self.resume_after && self.agent_enabled() && self.limit_gone(pause, now, cx)
     }
 
+    /// Whether the thread's agent is on and its program is there.
     fn agent_enabled(&self) -> bool {
-        self.agent_kind().is_some_and(|kind| crate::data::settings().read(|settings| settings.agent_enabled(kind)))
+        !self.agent_missing()
+            && self
+                .agent_kind()
+                .is_some_and(|kind| crate::data::settings().read(|settings| settings.agent_enabled(kind)))
+    }
+
+    fn agent_missing(&self) -> bool {
+        self.agents.get(self.active).is_some_and(DetectedAgent::is_missing)
     }
 
     fn has_limit_work(&self, pause: &Pause) -> bool {
@@ -2826,6 +2851,11 @@ impl ThreadRunner {
         if !crate::data::settings().read(|settings| settings.agent_enabled(agent.kind)) {
             let changed =
                 self.push_error(format!("{} is disabled. Enable it in Settings > Agents.", agent.kind.name()));
+            self.changed(changed, cx);
+            return false;
+        }
+        if agent.is_missing() {
+            let changed = self.push_error(format!("{} isn't installed.", agent.kind.name()));
             self.changed(changed, cx);
             return false;
         }
@@ -3777,7 +3807,7 @@ impl ThreadRunner {
             ));
         }
         let name = to.agent.name();
-        let Some(index) = self.agents.iter().position(|agent| agent.kind == to.agent) else {
+        let Some(index) = self.agents.iter().position(|agent| agent.kind == to.agent && !agent.is_missing()) else {
             return Err(format!("{name} isn't one of your agents"));
         };
         if !crate::data::settings().read(|settings| settings.agent_enabled(to.agent)) {
@@ -6008,7 +6038,8 @@ mod continue_tests {
         catalog: Entity<Catalog>,
         /// Where the thread works.
         folder: PathBuf,
-        _dir: tempfile::TempDir,
+        repo: PathBuf,
+        dir: tempfile::TempDir,
     }
 
     impl Bench {
@@ -6047,11 +6078,43 @@ mod continue_tests {
                 runner.update(cx, |runner, cx| runner.select_agent(active, cx));
                 (runner, catalog)
             });
-            Self { cx, runner, catalog, folder: works_in, _dir: dir }
+            Self { cx, runner, catalog, folder: works_in, repo, dir }
         }
 
         fn read<R>(&self, read: impl FnOnce(&ThreadRunner) -> R) -> R {
             self.runner.read_with(&self.cx, |runner, _| read(runner))
+        }
+
+        /// Loads the thread again as a restart does, with `agents` there to
+        /// run it: `meta` as it was saved, or as it is now.
+        fn reload(&mut self, meta: Option<ThreadMeta>, agents: Vec<DetectedAgent>) {
+            let meta = meta.unwrap_or_else(|| self.meta());
+            let (id, items) = self.read(|runner| (runner.id.clone(), runner.transcript.items.clone()));
+            let (repo, folder) = (self.repo.clone(), self.folder.clone());
+            let store = ThreadStore::new(self.dir.path().join("threads"));
+            let catalog = self.catalog.clone();
+            self.runner = self.cx.update(|cx| {
+                let app = SharedContext {
+                    agents,
+                    catalog,
+                    app_socket: None,
+                    app_requests: None,
+                    store,
+                    policies: PolicyStore::new(Arc::new(ar_data::Hub::in_memory().unwrap())),
+                    reviews: cx.new(Reviews::new),
+                };
+                let folder = cx.new(|cx| Folder::new(&folder, cx));
+                let init = ThreadInit { id, meta: Some(meta), items, offset: 0, bot: None, planner: false };
+                cx.new(|cx| ThreadRunner::new(app, repo, init, folder, ToolPolicy::default(), cx))
+            });
+        }
+
+        /// The stand-ins there are, but for `gone`, whose program is missing.
+        fn without(&self, gone: AgentKind) -> Vec<DetectedAgent> {
+            let mut agents = self.read(|runner| runner.agents.clone());
+            agents.retain(|agent| agent.kind != gone);
+            agents.push(DetectedAgent::missing(gone));
+            agents
         }
 
         fn meta(&self) -> ThreadMeta {
@@ -7052,6 +7115,25 @@ mod continue_tests {
         let went_on = after.iter().position(|(state, _)| *state == ThreadState::Running).expect("then running");
         assert!(!after[went_on].1, "saved without its pause as it went on: {saved:?}");
         assert_eq!(saved.last(), Some(&(ThreadState::Idle, false)));
+    }
+
+    #[test]
+    fn a_thread_whose_program_is_missing_stays_its_agents() {
+        let mut bench = Bench::new(AgentKind::Codex, "");
+        bench.send("write the notes");
+        bench.wait("Codex's reply", |runner| answered(runner, "OK: write the notes"));
+        let session = bench.session_id();
+        let agents = bench.without(AgentKind::Codex);
+        bench.reload(None, agents);
+        let meta = bench.meta();
+        assert_eq!((meta.agent, meta.session_id), (AgentKind::Codex, session));
+        // Nothing starts it, and the thread says why.
+        let sent = bench.runner.update(&mut bench.cx, |runner, cx| {
+            runner.send_user("and the changelog".into(), Vec::new(), Vec::new(), cx)
+        });
+        assert!(!sent);
+        assert_eq!(bench.lines().last().unwrap(), "Error: Codex isn't installed.");
+        assert_eq!(bench.meta().agent, AgentKind::Codex);
     }
 
     #[test]

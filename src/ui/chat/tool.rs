@@ -116,11 +116,7 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
         icon(glyph, IconSize::Md).text_color(color).into_any_element()
     };
     // A change to files shows as a diff.
-    let edits = view
-        .read(cx)
-        .agent_kind(cx)
-        .and_then(agents::adapter)
-        .map_or_default(|adapter| adapter.edits(&tool.name, &tool.input));
+    let edits = agents::edits(&tool.name, &tool.input);
     let failed = tool.status == ToolStatus::Failed;
     let run = tool.subagent.as_ref();
     let body = if let Some(run) = run {

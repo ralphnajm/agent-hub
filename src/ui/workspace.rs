@@ -1274,14 +1274,7 @@ impl WorkspaceView {
         let own_folder = settings::is_no_repo(repo).then(|| settings::no_repo_folder(&init.id));
         let workspace = init.meta.as_ref().and_then(|meta| meta.workspace.clone()).filter(|folder| folder.is_dir());
         let folder = self.folder(workspace.as_deref().or(own_folder.as_deref()).unwrap_or(repo), cx);
-        // A thread on an agent the user turned off stays on it, readable; it takes no messages.
-        let mut agents = self.agents.clone();
-        if let Some(kind) = init.meta.as_ref().map(|meta| meta.agent)
-            && !agents.iter().any(|agent| agent.kind == kind)
-            && let Some(agent) = self.detected.iter().find(|agent| agent.kind == kind)
-        {
-            agents.push(agent.clone());
-        }
+        let agents = thread_agents(&self.agents, &self.detected, init.meta.as_ref().map(|meta| meta.agent));
         let app = SharedContext {
             agents,
             catalog: self.catalog.clone(),
@@ -2229,6 +2222,20 @@ fn waits_at_start(thread: &ThreadMeta, enabled: &[AgentKind], queued: impl FnOnc
         && (thread.paused.is_some() || queued())
 }
 
+/// The agents a thread on `kind` knows: the `enabled` ones, and its own when
+/// it isn't among them, at the end. A thread on an agent the user turned off,
+/// or whose program is gone, stays on it, readable.
+fn thread_agents(enabled: &[DetectedAgent], detected: &[DetectedAgent], kind: Option<AgentKind>) -> Vec<DetectedAgent> {
+    let mut agents = enabled.to_vec();
+    if let Some(kind) = kind
+        && !agents.iter().any(|agent| agent.kind == kind)
+    {
+        let found = detected.iter().find(|agent| agent.kind == kind);
+        agents.push(found.cloned().unwrap_or_else(|| DetectedAgent::missing(kind)));
+    }
+    agents
+}
+
 /// The agents of `detected` the user enabled, which the app can drive.
 fn enabled(detected: &[DetectedAgent], settings: &Settings) -> Vec<DetectedAgent> {
     detected
@@ -2365,5 +2372,17 @@ mod tests {
         // Nor is a thread that's done.
         let done = ThreadMeta { state: ThreadState::Done, ..own };
         assert!(!waits_at_start(&done, &[AgentKind::Codex], nothing_queued));
+    }
+
+    #[test]
+    fn a_thread_knows_its_agent_when_its_off_or_gone() {
+        let agent = |kind| DetectedAgent { kind, path: PathBuf::from(kind.name()), version: None };
+        let on = [agent(AgentKind::Claude)];
+        let detected = [agent(AgentKind::Claude), agent(AgentKind::Codex)];
+        assert_eq!(thread_agents(&on, &detected, Some(AgentKind::Claude)), on);
+        assert_eq!(thread_agents(&on, &detected, None), on);
+        assert_eq!(thread_agents(&on, &detected, Some(AgentKind::Codex)), detected);
+        let gone = thread_agents(&on, &on, Some(AgentKind::Codex));
+        assert_eq!(gone, [agent(AgentKind::Claude), DetectedAgent::missing(AgentKind::Codex)]);
     }
 }

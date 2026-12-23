@@ -261,6 +261,18 @@ pub struct DetectedAgent {
     pub version: Option<String>,
 }
 
+impl DetectedAgent {
+    /// Stands for an agent whose program isn't on this machine, so that what
+    /// ran on it still names it. Nothing runs it.
+    pub fn missing(kind: AgentKind) -> Self {
+        Self { kind, path: PathBuf::new(), version: None }
+    }
+
+    pub fn is_missing(&self) -> bool {
+        self.path.as_os_str().is_empty()
+    }
+}
+
 /// The agents installed on the machine, in the order of [`AgentKind::ALL`].
 pub fn detect() -> Vec<DetectedAgent> {
     AgentKind::ALL.into_iter().filter_map(|kind| detect_at(kind, &program_path(kind)?)).collect()

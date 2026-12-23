@@ -664,7 +664,8 @@ impl ChatView {
         let workspace = self.workspace.as_ref().and_then(gpui::WeakEntity::upgrade);
         match workspace {
             Some(workspace) if !self.transcript(cx).items.is_empty() => workspace.read(cx).enabled_agents(),
-            _ => self.agents.as_slice(),
+            // A stand-in for a missing program, always last, is nothing to pick.
+            _ => &self.agents[..self.agents.iter().position(DetectedAgent::is_missing).unwrap_or(self.agents.len())],
         }
     }
 
@@ -706,10 +707,13 @@ impl ChatView {
             && self.agent_enabled(cx)
     }
 
-    /// Whether the thread's agent is on; one the user turned off keeps its threads readable but takes no messages.
+    /// Whether the thread's agent is on and its program is there; without either
+    /// the thread stays readable but takes no messages.
     pub(super) fn agent_enabled(&self, cx: &App) -> bool {
-        self.shown_agent(cx)
-            .is_none_or(|kind| crate::ui::settings::store().read(|settings| settings.agent_enabled(kind)))
+        self.shown_agent(cx).is_none_or(|kind| {
+            !self.agents.iter().any(|agent| agent.kind == kind && agent.is_missing())
+                && crate::ui::settings::store().read(|settings| settings.agent_enabled(kind))
+        })
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {

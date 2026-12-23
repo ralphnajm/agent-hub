@@ -196,6 +196,7 @@ impl ChatView {
         let agent = self.agents.get(self.active(cx))?;
         let name = agent.kind.name();
         if !self.agent_enabled(cx) {
+            let off = if agent.is_missing() { "isn't installed" } else { "is disabled" };
             let theme = cx.theme();
             return Some(
                 h_flex()
@@ -207,10 +208,10 @@ impl ChatView {
                     .border_color(theme.warning)
                     .text(Text::Sm, cx)
                     .child(icon(IconName::TriangleAlert, IconSize::Md).text_color(theme.warning))
-                    .child(div().flex_1().child(SharedString::from(format!("{name} is disabled."))))
+                    .child(div().flex_1().child(SharedString::from(format!("{name} {off}."))))
                     .child(
                         Button::new("enable-agent")
-                            .label("Enable it in Settings")
+                            .label(if agent.is_missing() { "Open Settings" } else { "Enable it in Settings" })
                             .small()
                             .outline()
                             .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::ui::OpenSettings), cx)),

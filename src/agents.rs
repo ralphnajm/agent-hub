@@ -2,7 +2,7 @@
 //! adapter speaks to each [`AgentKind`].
 
 use ar_agents::title::TitleRequest;
-use ar_agents::{Adapter, AgentKind, DetectedAgent};
+use ar_agents::{Adapter, AgentKind, DetectedAgent, FileEdit};
 use ar_store::settings::Settings;
 
 static CLAUDE: ar_claude::ClaudeAdapter = ar_claude::ClaudeAdapter;
@@ -24,6 +24,13 @@ pub fn adapter(kind: AgentKind) -> Option<&'static dyn Adapter> {
         AgentKind::Codex => Some(&CODEX),
         AgentKind::Hub => Some(&HUB),
     }
+}
+
+/// The changes the call `name` makes to files, in whichever agent's format it
+/// is: a thread keeps the calls of every agent it has run on.
+pub fn edits(name: &str, input: &str) -> Vec<FileEdit> {
+    let adapters = AgentKind::ALL.into_iter().filter_map(adapter);
+    adapters.map(|adapter| adapter.edits(name, input)).find(|edits| !edits.is_empty()).unwrap_or_default()
 }
 
 /// The agents whose plan usage the app reads: the `enabled` ones, and Claude
@@ -131,6 +138,20 @@ mod tests {
         // No model, or the agent's own choice: the agent's name.
         assert_eq!(label(AgentKind::Claude, None), AgentKind::Claude.name());
         assert_eq!(label(AgentKind::Codex, Some(&model("Default (recommended)"))), AgentKind::Codex.name());
+    }
+
+    #[test]
+    fn each_agents_edits_show_whoever_has_the_thread_now() {
+        let claude = r#"{"file_path":"a.txt","old_string":"a","new_string":"b"}"#;
+        let codex = r#"{"changes":[{"path":"a.txt","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n-a\n+b\n"}]}"#;
+        let hub = r#"{"path":"a.txt","edits":[{"oldText":"a","newText":"b"}]}"#;
+        for (name, input) in [("Edit", claude), ("Edit", codex), ("edit", hub)] {
+            let found = edits(name, input);
+            assert_eq!(found.len(), 1, "{name} {input}");
+            assert_eq!(found[0].path, std::path::Path::new("a.txt"));
+            assert!(found[0].old.contains('a') && found[0].new.contains('b'), "{found:?}");
+        }
+        assert_eq!(edits("Bash", r#"{"command":"ls"}"#), Vec::new());
     }
 
     #[test]

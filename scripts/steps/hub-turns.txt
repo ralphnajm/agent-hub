@@ -6,7 +6,7 @@
 text Search settings
 scroll 835 600 40
 settled
-click 1109 317
+click Enable Hub
 within 20 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["claude","hub"]
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
 within 20 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1

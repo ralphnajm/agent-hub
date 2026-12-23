@@ -15,7 +15,7 @@ scroll 835 600 40
 settled
 # Hub is off: there's nothing to sign in yet.
 disabled Sign in to ChatGPT
-click 1109 317
+click Enable Hub
 within 20 enabled Sign in to ChatGPT
 settled
 shot signed-out

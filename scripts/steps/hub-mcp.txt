@@ -10,7 +10,7 @@
 text Search settings
 scroll 835 600 40
 settled
-click 1109 317
+click Enable Hub
 within 20 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
 scroll 800 500 30
 click Add

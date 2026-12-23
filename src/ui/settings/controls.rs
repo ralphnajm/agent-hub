@@ -174,6 +174,7 @@ impl SettingsPage {
         match &def.kind {
             Kind::Toggle => Switch::new(id("toggle"))
                 .checked(value.as_bool().unwrap_or_default())
+                .accessibility_label(def.label.clone())
                 .on_click(cx.listener(move |this, on: &bool, _, cx| this.set(def, Value::Bool(*on), cx)))
                 .into_any_element(),
             Kind::Choice(options) if options.len() <= SEGMENTS => h_flex()
@@ -315,6 +316,7 @@ impl SettingsPage {
                 let switch = Switch::new(id("agent-switch"))
                     .checked(on)
                     .disabled(last || (!on && !installed))
+                    .accessibility_label(format!("Enable {}", kind.name()))
                     .on_click(move |checked, _, cx| turn_agent(kind, *checked, cx));
                 let tip = if last {
                     Some("At least one agent stays on")

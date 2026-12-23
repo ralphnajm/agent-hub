@@ -17,13 +17,13 @@ text Search settings
 sh AGENT_HUB_CHATGPT_URL="http://127.0.0.1:$FREE_PORT" "$HOME/agent-hub" sign-in chatgpt --device >"$HOME/sign-in.txt" 2>&1
 scroll 835 600 40
 settled
-click 1109 317
+click Enable Hub
 settled
 shot settings
 scroll 835 400 -8
 settled
 # Claude Code off: Hub runs Claude on its sign-in all the same.
-click 1109 326
+click Enable Claude Code
 within 20 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["codex","hub"]
 within 30 sql SELECT body LIKE '%"readiness":"ready"%' AND body LIKE '%claude-code/claude-sonnet-5-5%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
 click 25 66

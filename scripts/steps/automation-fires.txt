@@ -17,7 +17,7 @@ rclick Watcher
 text Delete
 click Settings
 shot settings
-click 1150 215
+click Enable Check in
 entity automation name="Check in" enabled=false
-click 1150 215
+click Enable Check in
 entity automation name="Check in" enabled=true

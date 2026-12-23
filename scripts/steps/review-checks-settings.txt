@@ -9,10 +9,12 @@ click Settings
 text Remove unit
 settled
 shot before
-# A gate switch writes the file.
-click 932 317
+# Each gate switch writes the file.
+click Fetch the base branch before a merge
 within 10 file $REPO/.agent-hub/checks.json "fetch_base": false
 file $REPO/.agent-hub/checks.json "require_rebased": true
+click Require the branch to be rebased on the base
+within 10 file $REPO/.agent-hub/checks.json "require_rebased": false
 # A check is added from the form: name, command and paths.
 click 470 455
 type lint
@@ -27,7 +29,7 @@ file $REPO/.agent-hub/checks.json "*.md"
 text Remove lint
 shot added
 # Required off, and a check removed.
-click 898 406
+click Require unit
 within 10 file $REPO/.agent-hub/checks.json "required": false
 click Remove unit
 within 10 sh ! grep -q unit "$REPO/.agent-hub/checks.json"

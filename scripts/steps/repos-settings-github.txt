@@ -17,9 +17,9 @@ click Settings
 text Clean up now
 shot switch
 # Off is the repo's own row, and nothing of it is on the connection.
-click 933 318
+click Sync pull requests from GitHub
 within 10 entity repo_sync github_pulls=false
 sql SELECT json_array_length(json_extract(body, '$.scope.repos_off')) FROM entities WHERE kind = 'connection' AND id = 'github' => 
 shot off
-click 933 318
+click Sync pull requests from GitHub
 within 10 entity repo_sync github_pulls=true

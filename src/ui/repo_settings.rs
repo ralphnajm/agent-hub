@@ -241,21 +241,24 @@ impl RepoSettingsView {
                         row(cx)
                             .child(name(label))
                             .child(div().flex_1().min_w_0())
-                            .child(Switch::new(SharedString::from(format!("checks-gate-{key}"))).checked(on).on_click(
-                                cx.listener(move |this, on: &bool, _, cx| {
-                                    let on = *on;
-                                    this.change_checks(
-                                        |file| {
-                                            if key == "fetch" {
-                                                file.gate.fetch_base = on;
-                                            } else {
-                                                file.gate.require_rebased = on;
-                                            }
-                                        },
-                                        cx,
-                                    );
-                                }),
-                            ))
+                            .child(
+                                Switch::new(SharedString::from(format!("checks-gate-{key}")))
+                                    .checked(on)
+                                    .accessibility_label(label)
+                                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                                        let on = *on;
+                                        this.change_checks(
+                                            |file| {
+                                                if key == "fetch" {
+                                                    file.gate.fetch_base = on;
+                                                } else {
+                                                    file.gate.require_rebased = on;
+                                                }
+                                            },
+                                            cx,
+                                        );
+                                    })),
+                            )
                             .into_any_element(),
                     );
                 }
@@ -270,6 +273,7 @@ impl RepoSettingsView {
                             .child(
                                 Switch::new(SharedString::from(format!("check-required-{n}")))
                                     .checked(required)
+                                    .accessibility_label(format!("Require {}", check.name))
                                     .tooltip("A merge waits for it to pass")
                                     .on_click(cx.listener(move |this, on: &bool, _, cx| {
                                         let on = *on;
@@ -376,6 +380,7 @@ impl RepoSettingsView {
     /// Whether the repo's pull requests sync from GitHub, for a repo whose origin is there. Nothing
     /// for the others; where GitHub isn't enabled, a pointer to enabling it.
     fn github_section(&self, cx: &App) -> Option<AnyElement> {
+        const LABEL: &str = "Sync pull requests from GitHub";
         let (connection, off) = self.pulls.read(cx).get().clone();
         let connection = connection.filter(|connection| connection.on);
         let listed = connection.as_ref().and_then(|connection| connection.repos.iter().find(|r| r.path == self.repo));
@@ -385,6 +390,7 @@ impl RepoSettingsView {
                 Switch::new("repo-github-pulls")
                     .checked(reachable && !off.contains(&self.repo))
                     .disabled(!reachable)
+                    .accessibility_label(LABEL)
                     .when(!reachable, |this| this.tooltip("This token can't see the repo on GitHub"))
                     .on_click(move |on: &bool, _, cx| {
                         data::apply(Actor::Operator, ConnectionAction::SetRepo { repo: repo.clone(), on: *on }, cx);
@@ -397,11 +403,7 @@ impl RepoSettingsView {
             None => return None,
         };
         let rows = std::iter::once(
-            row(cx)
-                .child(name("Sync pull requests from GitHub"))
-                .child(div().flex_1().min_w_0())
-                .child(control)
-                .into_any_element(),
+            row(cx).child(name(LABEL)).child(div().flex_1().min_w_0()).child(control).into_any_element(),
         );
         Some(
             v_flex()

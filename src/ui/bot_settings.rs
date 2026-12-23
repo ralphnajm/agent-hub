@@ -336,19 +336,22 @@ impl WorkspaceView {
                                         cx.notify();
                                     })),
                             )
-                            .child(Switch::new(("automation-on", index)).checked(automation.enabled).on_click(
-                                cx.listener(move |this, on: &bool, _, cx| {
-                                    let on = *on;
-                                    if let Err(err) = this
-                                        .bot_store
-                                        .automations(&bot_toggle.id)
-                                        .update(&toggled.id, |automation| automation.enabled = on)
-                                    {
-                                        tracing::error!("Could not change the automation: {err}");
-                                    }
-                                    cx.notify();
-                                }),
-                            )),
+                            .child(
+                                Switch::new(("automation-on", index))
+                                    .checked(automation.enabled)
+                                    .accessibility_label(format!("Enable {}", automation.name))
+                                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                                        let on = *on;
+                                        if let Err(err) = this
+                                            .bot_store
+                                            .automations(&bot_toggle.id)
+                                            .update(&toggled.id, |automation| automation.enabled = on)
+                                        {
+                                            tracing::error!("Could not change the automation: {err}");
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(
                         div()

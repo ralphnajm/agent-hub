@@ -15,7 +15,8 @@
 # Lines `# setup: command` in a steps file run before the app starts, with
 # $REPO, $XDG and $ROOT (this checkout) set (to seed tasks or files). Setup,
 # `sh` steps and the app share the fixture's HOME and Git config.
-# $FREE_PORT is a port of the case's own, for a stand-in server.
+# $FREE_PORT is a port of the case's own, for a stand-in server, and $LOOPBACK an
+# address of its own.
 # `# args: …` replaces the app's arguments (the repo). `# env: NAME=value` sets a variable for the app,
 # such as a debug build's AR_TEST_* hooks (see scripts/screenshot.sh). BIN and SIZE pass to screenshot.sh.
 # Results land in target/headless/ui/<name>/ (shots, the log, the fixture).
@@ -93,6 +94,9 @@ JSON
         # A port of this case's own, for a stand-in server a steps file starts.
         FREE_PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
         export FREE_PORT
+        # A loopback address of its own, for a port that can't be picked, such as a sign-in's callback.
+        LOOPBACK=127.77.$((FREE_PORT / 256)).$((FREE_PORT % 256))
+        export LOOPBACK
         args=("$repo")
         env=()
         while IFS= read -r line; do

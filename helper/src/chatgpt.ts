@@ -33,6 +33,12 @@ export function redirectFetch() {
     inner(typeof input === "string" || input instanceof URL ? redirect(String(input)) : input, init)) as typeof fetch;
 }
 
+/** Where the browser comes back to in the checks: a loopback address of each one's own. */
+export function standInCallback(env: Record<string, string | undefined>) {
+  const host = env.AGENT_HUB_CHATGPT_CALLBACK;
+  if (standIn(env) && host?.startsWith("127.")) env.PI_OAUTH_CALLBACK_HOST = host;
+}
+
 type Object_ = Record<string, unknown>;
 const object = (value: unknown): Object_ | undefined =>
   value && typeof value === "object" && !Array.isArray(value) ? (value as Object_) : undefined;

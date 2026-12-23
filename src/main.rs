@@ -12,6 +12,7 @@ mod data;
 mod integrations;
 mod keyring;
 mod logging;
+mod login_process;
 mod mcp;
 mod mcp_probe;
 mod migrations;

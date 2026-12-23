@@ -1,0 +1,77 @@
+# Signing in to ChatGPT from Settings, by the real helper against a stand-in for OpenAI and a browser that comes
+# straight back (scripts/fake-chatgpt.py, fake-chatgpt-browser.sh): Sign in, signed in by itself; Sign out; Cancel,
+# with Settings closed meanwhile; the callback port taken, then the address pasted; quitting ends a waiting sign-in.
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+# setup: mkdir -p "$HOME/openai" "$HOME/bin" && ln -s "$ROOT/scripts/fake-chatgpt-browser.sh" "$HOME/bin/fake-browser"
+# setup: nohup python3 "$ROOT/scripts/fake-chatgpt.py" "$FREE_PORT" "$HOME/openai" >"$HOME/openai/server.log" 2>&1 &
+# env: AGENT_HUB_CHATGPT_URL=http://127.0.0.1:$FREE_PORT
+# env: AGENT_HUB_CHATGPT_CALLBACK=$LOOPBACK
+# env: AR_TEST_BROWSER=$HOME/bin/fake-browser
+# env: AGENT_HUB_SECRETS=file
+# env: AGENT_HUB_LOG=trace
+# env: AR_TEST_SETTINGS=agents
+text Search settings
+scroll 835 600 40
+settled
+# Hub is off: there's nothing to sign in yet.
+disabled Sign in to ChatGPT
+click 1109 391
+within 20 enabled Sign in to ChatGPT
+settled
+shot signed-out
+click Sign in to ChatGPT
+within 30 text Sign out of ChatGPT
+within 10 file $XDG/data/agent-hub/chatgpt-sign-in.json refresh-private-first
+within 30 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+settled
+shot signed-in
+click Sign out of ChatGPT
+text Sign in to ChatGPT
+sh for _ in $(seq 100); do test -e "$XDG/data/agent-hub/chatgpt-sign-in.json" || exit 0; sleep 0.1; done; exit 1
+nofile $XDG/data/agent-hub/chatgpt-sign-in.new.json
+# A browser that doesn't come back: the link can be copied, the sign-in goes on with Settings closed, and Cancel ends it.
+sh touch "$HOME/openai/browser-stays" && rm "$HOME/openai/address"
+click Sign in to ChatGPT
+text Cancel ChatGPT sign-in
+within 30 enabled Copy ChatGPT sign-in link
+settled
+shot waiting
+click Copy ChatGPT sign-in link
+sh for pid in $(pgrep -f -- "[-]-sign-in browser"); do tr '\0' '\n' <"/proc/$pid/environ"; done 2>/dev/null | grep -qx "AGENT_HUB_CHATGPT_CALLBACK=$AGENT_HUB_CHATGPT_CALLBACK"
+click 25 66
+notext Cancel ChatGPT sign-in
+click 25 846                  # Settings
+click Agents settings
+settled
+scroll 835 600 40
+settled
+within 10 text Cancel ChatGPT sign-in
+click Cancel ChatGPT sign-in
+within 10 text Sign in to ChatGPT
+sh ! { for pid in $(pgrep -f -- "[-]-sign-in browser"); do tr '\0' '\n' <"/proc/$pid/environ"; done 2>/dev/null | grep -qx "AGENT_HUB_CHATGPT_CALLBACK=$AGENT_HUB_CHATGPT_CALLBACK"; }
+# Another program has the callback port: the address the browser lands on is pasted instead.
+sh nohup python3 -c "import socket, time; s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('$AGENT_HUB_CHATGPT_CALLBACK', 1455)); s.listen(); time.sleep(120)" >/dev/null 2>&1 & echo $! >"$HOME/openai/holder"
+click Sign in to ChatGPT
+within 30 enabled Copy ChatGPT sign-in link
+text Paste ChatGPT address
+settled
+shot port-busy
+within 10 file $HOME/openai/address state=
+copy text/plain $HOME/openai/address
+click Paste ChatGPT address
+within 30 text Sign out of ChatGPT
+sh kill "$(cat "$HOME/openai/holder")"
+click Sign out of ChatGPT
+within 10 text Sign in to ChatGPT
+# Quitting ends a waiting sign-in: no process or port is left.
+sh rm "$HOME/openai/address"
+click Sign in to ChatGPT
+within 30 enabled Copy ChatGPT sign-in link
+sh for pid in $(pgrep -f -- "[-]-sign-in browser"); do tr '\0' '\n' <"/proc/$pid/environ"; done 2>/dev/null | grep -qx "AGENT_HUB_CHATGPT_CALLBACK=$AGENT_HUB_CHATGPT_CALLBACK"
+restart
+sh ! { for pid in $(pgrep -f -- "[-]-sign-in browser"); do tr '\0' '\n' <"/proc/$pid/environ"; done 2>/dev/null | grep -qx "AGENT_HUB_CHATGPT_CALLBACK=$AGENT_HUB_CHATGPT_CALLBACK"; }
+sh python3 -c "import socket; socket.socket().bind(('$AGENT_HUB_CHATGPT_CALLBACK', 1455))"
+# No token or account detail is in the app's logs.
+sh ! grep -rIaF -f "$HOME/openai/secrets" "$XDG/state" "$XDG/cache" -l
+sh ! grep -rIaF -e private.person@example.com -e acct-private-1234 "$XDG/state" "$XDG/data" "$XDG/cache" -l
+sh pkill -f "fake-chatgpt.py $FREE_PORT " || true

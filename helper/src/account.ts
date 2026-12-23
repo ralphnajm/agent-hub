@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 import type { AuthEvent, AuthPrompt, OAuthCredential } from "@earendil-works/pi-ai";
 import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
-import { accountId, BACKEND, fromUsage, redirectFetch } from "./chatgpt.ts";
+import { accountId, BACKEND, fromUsage, redirectFetch, standInCallback } from "./chatgpt.ts";
 import { AppCredentials } from "./credentials.ts";
 import { prepare } from "./environment.ts";
 import type { SignedIn, SignInStep, Token } from "./protocol.ts";
@@ -16,6 +16,7 @@ const say = (value: unknown) => process.stdout.write(`${JSON.stringify(value)}\n
 
 function start() {
   prepare(process.env, tmpdir());
+  standInCallback(process.env);
   registerBunOAuthFlows();
   redirectFetch();
 }

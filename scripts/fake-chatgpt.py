@@ -36,7 +36,11 @@ def part(value):
 
 
 def token(name):
-    claims = {"https://api.openai.com/auth": {"chatgpt_account_id": ACCOUNT}, "name": name}
+    claims = {
+        "https://api.openai.com/auth": {"chatgpt_account_id": ACCOUNT},
+        "https://api.openai.com/profile": {"email": EMAIL},
+        "name": name,
+    }
     access = f"{part({'alg': 'none'})}.{part(claims)}.c2ln"
     note("secrets", access)
     return access

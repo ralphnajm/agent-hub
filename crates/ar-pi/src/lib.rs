@@ -253,7 +253,7 @@ impl Adapter for PiAdapter {
                  folder."
             ));
         } else {
-            return unsigned.then(|| format!("Sign in from a terminal: {}", self.account.sign_in_command()));
+            return unsigned.then(|| "Sign in to ChatGPT, then send your message again.".to_owned());
         };
         Some(claude.to_owned())
     }
@@ -829,7 +829,7 @@ mod tests {
         let request = TitleRequest { user: "a".into(), reply: "b".into() };
         assert_eq!(adapter.name_chat(&agent, &request).unwrap(), None);
         let hint = adapter.hint("Hub isn't signed in to ChatGPT").unwrap();
-        assert_eq!(hint, "Sign in from a terminal: agent-hub sign-in chatgpt");
+        assert_eq!(hint, "Sign in to ChatGPT, then send your message again.");
         assert_eq!(adapter.hint("The fake model failed"), None);
     }
 

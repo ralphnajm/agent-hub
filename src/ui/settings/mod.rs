@@ -8,6 +8,7 @@ mod integrations;
 pub(crate) use controls::keys_element;
 mod page;
 mod sections;
+mod subscriptions;
 mod usage;
 
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription};

@@ -111,6 +111,9 @@ pub enum Kind {
     /// A service the app syncs with (the host's key: `linear`): a row with Enable or Manage,
     /// which opens its setup. Nothing of it is a setting in the file.
     Integration(&'static str),
+    /// A subscription (`chatgpt`, `claude`): a row saying whether it's signed
+    /// in, with Sign in and Sign out. Nothing of it is a setting in the file.
+    Subscription(&'static str),
     /// Whether the agent is on: in the enabled agents' list, which the app
     /// changes as a whole, so it's no field of its own.
     AgentSwitch(AgentKind),
@@ -158,7 +161,12 @@ impl Def {
     pub fn stored(&self) -> bool {
         !matches!(
             self.kind,
-            Kind::Action { .. } | Kind::Info | Kind::AgentSwitch(_) | Kind::Secret { .. } | Kind::Integration(_)
+            Kind::Action { .. }
+                | Kind::Info
+                | Kind::AgentSwitch(_)
+                | Kind::Secret { .. }
+                | Kind::Integration(_)
+                | Kind::Subscription(_)
         ) && !self.fixed_shortcut()
     }
 
@@ -192,7 +200,7 @@ impl Def {
                 "keys such as ctrl-shift-k, with a modifier unless a function key".into()
             }
             Kind::Shortcut { rebindable: false } => "fixed: it can't be changed".into(),
-            Kind::Action { .. } | Kind::Info | Kind::AgentSwitch(_) | Kind::Integration(_) => {
+            Kind::Action { .. } | Kind::Info | Kind::AgentSwitch(_) | Kind::Integration(_) | Kind::Subscription(_) => {
                 "nothing: it can't be set here".into()
             }
             Kind::Secret { .. } => "nothing: only the user enters it, in Settings".into(),
@@ -439,11 +447,13 @@ fn build() -> Vec<Def> {
                 Def::new(format!("agents.{key}.access"), Agents, "Permission mode", Kind::Info)
                     .describe("Not set by the mode for all agents"),
                 Def::new(format!("agents.{key}.version"), Agents, "Version", Kind::Info),
-                Def::new(format!("agents.{key}.status"), Agents, "Sign-in", Kind::Info).describe(if own {
-                    "Whether it has a model to run on"
+                if own {
+                    Def::new("agents.hub.chatgpt", Agents, "ChatGPT", Kind::Subscription("chatgpt"))
+                        .describe("Sign in to the ChatGPT plan it runs GPT on")
                 } else {
-                    "Whether the CLI is signed in"
-                }),
+                    Def::new(format!("agents.{key}.status"), Agents, "Sign-in", Kind::Info)
+                        .describe("Whether the CLI is signed in")
+                },
             ]
             .into_iter()
             // Agent Hub's own agent comes with the app, so there's no command to pick; the

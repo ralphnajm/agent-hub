@@ -118,6 +118,7 @@ pub(crate) fn forget(pid: u32) {
 pub struct Supervised {
     pid: u32,
     exited: Arc<AtomicBool>,
+    released: bool,
 }
 
 impl Supervised {
@@ -125,17 +126,26 @@ impl Supervised {
     pub fn new(pid: u32, program: &Path, close_input: Box<dyn Fn() + Send>) -> Self {
         let exited = Arc::new(AtomicBool::new(false));
         follow(pid, program, exited.clone(), close_input);
-        Self { pid, exited }
+        Self { pid, exited, released: false }
     }
 
     /// To set once the process has ended, so quitting doesn't wait for it.
     pub fn exited(&self) -> Arc<AtomicBool> {
         self.exited.clone()
     }
+
+    /// Stops following a process that has ended, leaving what it started
+    /// running: a sign-in's may have opened the user's browser.
+    pub fn release(mut self) {
+        self.released = true;
+    }
 }
 
 impl Drop for Supervised {
     fn drop(&mut self) {
+        if self.released {
+            return forget(self.pid);
+        }
         // Looked up while it runs, and so are its descendants' parents.
         let started = started_by(self.pid);
         kill_group(self.pid);

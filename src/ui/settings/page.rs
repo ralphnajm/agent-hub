@@ -26,7 +26,6 @@ use crate::ui::notifications::toast;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
 use ar_agents::{AgentKind, DetectedAgent, Readiness};
-use ar_pi::account::Account as _;
 use ar_store::settings::schema::{self, Def, Kind, Tab};
 use gpui_component::notification::Notification;
 
@@ -117,6 +116,8 @@ impl SettingsPage {
     ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let voice_key = crate::voice::changes(cx);
+        let subscriptions_state = crate::ui::subscriptions::global(cx);
+        let chatgpt = crate::chatgpt::changes(cx);
         let tokens = crate::integrations::changes(cx);
         crate::integrations::read_soon(cx);
         let connections = super::sections::watch_connections(cx);
@@ -135,6 +136,8 @@ impl SettingsPage {
             }),
             cx.observe(&catalog, |_, _, cx| cx.notify()),
             cx.observe(&voice_key, |_, _, cx| cx.notify()),
+            cx.observe(&subscriptions_state, |_, _, cx| cx.notify()),
+            cx.observe(&chatgpt, |_, _, cx| cx.notify()),
             cx.observe(&tokens, |_, _, cx| cx.notify()),
             cx.observe(&connections, |_, _, cx| cx.notify()),
         ];
@@ -422,20 +425,14 @@ impl SettingsPage {
         let (kind, what) = id.strip_prefix("agents.")?.split_once('.')?;
         let kind = AgentKind::ALL.into_iter().find(|agent| serde_json::to_value(agent).is_ok_and(|v| v == kind))?;
         let agent = self.detected.iter().find(|agent| agent.kind == kind);
-        let own = kind == AgentKind::Hub;
         Some(match (what, agent) {
             ("access", _) => "Always has full access".to_owned(),
             (_, None) => "Not installed".to_owned(),
             ("version", Some(agent)) => agent.version.clone().unwrap_or_else(|| "Unknown".to_owned()),
             (_, Some(_)) => match self.catalog.read(cx).readiness.get(&kind) {
-                // Ready on Claude alone, it still says how to get GPT.
-                Some(Readiness::Ready) if own && !crate::chatgpt::ACCOUNT.signed_in() => {
-                    format!("Ready. For GPT, run {}", crate::chatgpt::ACCOUNT.sign_in_command())
-                }
-                Some(Readiness::Ready) => if own { "Ready" } else { "Signed in" }.to_owned(),
+                Some(Readiness::Ready) => "Signed in".to_owned(),
                 Some(Readiness::SignedOut { command }) => format!("Signed out: run {command}"),
                 Some(Readiness::Unsupported { minimum, .. }) => format!("Needs {minimum} or newer"),
-                Some(Readiness::Unknown(why)) if own => why.clone(),
                 Some(Readiness::Unknown(_)) => "Couldn't check".to_owned(),
                 None => "Not checked; enable it to use it".to_owned(),
             },

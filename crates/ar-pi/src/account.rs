@@ -55,6 +55,42 @@ impl std::fmt::Debug for SignedIn {
     }
 }
 
+/// The email of the account an access token is for, to show the user as whom
+/// they're signed in. It's never logged or kept.
+pub fn email(access: &str) -> Option<String> {
+    use base64::Engine as _;
+    let claims = access.split('.').nth(1)?.trim_end_matches('=');
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(claims).ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&claims).ok()?;
+    claims["https://api.openai.com/profile"]["email"].as_str().map(str::to_owned)
+}
+
+/// Where the browser comes back to with a `ChatGPT` sign-in (pi's, and the
+/// Codex CLI's).
+pub const CALLBACK_PORT: u16 = 1455;
+
+/// The helper signing in: it says what to open and, once signed in, the
+/// [`SignedIn`] it made, a JSON line each. A pasted redirect address goes to
+/// its standard input.
+pub fn sign_in_command(program: &Path, device: bool) -> Command {
+    let mut command = Command::new(program);
+    for name in WITHOUT_ENV {
+        command.env_remove(name);
+    }
+    command.args(["--sign-in", if device { "device" } else { "browser" }]);
+    command
+}
+
+/// What the helper says as it signs in (`SignInStep` of its protocol).
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SignInStep {
+    Url { url: String },
+    Code { url: String, code: String },
+    Done(SignedIn),
+    Failed { error: String },
+}
+
 /// Why a refresh gave no token.
 #[derive(Debug, PartialEq, Eq)]
 pub enum RefreshError {

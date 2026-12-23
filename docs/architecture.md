@@ -975,9 +975,13 @@ the helper does everything that speaks to OpenAI ([`account.ts`](../helper/src/a
 [`chatgpt.ts`](../helper/src/chatgpt.ts)), and [`ar_pi::account`](../crates/ar-pi/src/account.rs) is what the adapter
 and the app share. Secrets go to and from it on stdin and stdout, never in arguments or the environment.
 
-- **Signing in** is a command in a terminal, `agent-hub sign-in chatgpt` (`--device` for a code entered on another
-  device), which the Settings row, the chat's banner and a failed turn's hint spell out with the binary's own path (the
-  AppImage's, under an AppImage). It needs neither a running app nor a keyring.
+- **Signing in** is Sign in on the row in Settings › Agents, or `agent-hub sign-in chatgpt` in a terminal (`--device`
+  for a code entered on another device; it needs neither a running app nor a keyring). Both run the helper's
+  `--sign-in`. From the app ([`src/ui/subscriptions.rs`](../src/ui/subscriptions.rs)) it's a supervised process
+  ([`src/login_process.rs`](../src/login_process.rs)) that goes on with Settings closed and ends with the app, on
+  Cancel or after 15 minutes. The app opens the browser and keeps the link to copy. The browser comes back on port
+  1455; when something else has it, the row says so and takes the address the browser ends on, pasted. Sign out
+  forgets the tokens.
 - **Kept** in the system keyring (`Agent Hub: ChatGPT sign-in`), else in `chatgpt-sign-in.json`. A new sign-in, from
   the command or from a refresh, is first written whole to `chatgpt-sign-in.new.json` (mode 0600); the running app looks
   every second, moves it to where it's kept and removes it. The keyring isn't read while the agent is off. An

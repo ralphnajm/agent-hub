@@ -10,13 +10,14 @@
 
 use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{ExitCode, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ar_agents::mcp::Secret;
 use ar_agents::{AccessToken, AgentKind};
-use ar_pi::account::{Account, RefreshError, SignedIn};
+use ar_pi::account::{Account, RefreshError, SignInStep, SignedIn, sign_in_command};
 use ar_store::settings;
 use gpui::{App, AppContext as _, Entity, Global};
 use serde::{Deserialize, Serialize};
@@ -75,13 +76,15 @@ pub struct Keeper {
     kept: Mutex<Option<SignedIn>>,
     /// One refresh at a time: a refresh token is spent once.
     refreshing: Mutex<()>,
+    /// The sign-in stopped working, and the user hasn't signed in since.
+    ran_out: AtomicBool,
 }
 
 pub static ACCOUNT: Keeper = Keeper::new(None);
 
 impl Keeper {
     const fn new(dir: Option<PathBuf>) -> Self {
-        Self { dir, kept: Mutex::new(None), refreshing: Mutex::new(()) }
+        Self { dir, kept: Mutex::new(None), refreshing: Mutex::new(()), ran_out: AtomicBool::new(false) }
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -108,11 +111,29 @@ impl Keeper {
         }
     }
 
+    /// The account's email, to show as whom the user is signed in.
+    pub fn email(&self) -> Option<String> {
+        self.sign_in().and_then(|signed| ar_pi::account::email(&signed.access))
+    }
+
+    /// Whether the sign-in there was stopped working.
+    pub fn ran_out(&self) -> bool {
+        self.ran_out.load(Ordering::Relaxed)
+    }
+
+    /// Takes the user's new sign-in, or signs out: after a refresh that's
+    /// running, so its token doesn't bring the old sign-in back. Blocks while
+    /// it runs.
+    pub fn replace(&self, sign_in: Option<SignedIn>) {
+        let _turn = self.refreshing.lock().unwrap_or_else(PoisonError::into_inner);
+        self.ran_out.store(false, Ordering::Relaxed);
+        self.keep(sign_in);
+    }
+
     fn refreshed(&self, program: &Path, refused: Option<i64>, now_ms: i64) -> Result<AccessToken, String> {
         // Whoever waited finds the token the one before got.
         let _turn = self.refreshing.lock().unwrap_or_else(PoisonError::into_inner);
-        let command = self.sign_in_command();
-        let signed = self.sign_in().ok_or_else(|| format!("Hub isn't signed in to ChatGPT: run {command}"))?;
+        let signed = self.sign_in().ok_or_else(|| "Hub isn't signed in to ChatGPT".to_owned())?;
         if signed.expires - MARGIN_MS > now_ms && refused != Some(signed.expires) {
             return Ok(token(&signed));
         }
@@ -126,9 +147,10 @@ impl Keeper {
                 // Unless the user signed in again meanwhile.
                 if self.sign_in().as_ref() == Some(&signed) {
                     tracing::info!("The ChatGPT sign-in ran out: the user signs in again");
+                    self.ran_out.store(true, Ordering::Relaxed);
                     self.keep(None);
                 }
-                Err(format!("The ChatGPT sign-in ran out: run {command}"))
+                Err("The ChatGPT sign-in ran out".to_owned())
             }
             Err(RefreshError::Failed(why)) => Err(format!("Couldn't refresh the ChatGPT sign-in: {why}")),
         }
@@ -240,6 +262,8 @@ pub fn init(cx: &mut App) {
         }
     }
     cx.spawn(async move |cx| {
+        // A sign-out the keyring wouldn't take: it stays written down, and is tried again next start.
+        let mut stuck = None;
         loop {
             cx.background_executor().timer(LOOK).await;
             if !loaded && cx.update(|_| hub_is_on()) {
@@ -254,6 +278,9 @@ pub fn init(cx: &mut App) {
             }
             let incoming = ACCOUNT.file(INCOMING);
             let Ok(new) = std::fs::read(&incoming) else { continue };
+            if stuck.as_ref() == Some(&new) {
+                continue;
+            }
             let Some(stored) = parse(&new) else {
                 tracing::error!("Could not read the new ChatGPT sign-in; it's left out");
                 let _ = std::fs::remove_file(&incoming);
@@ -280,7 +307,9 @@ pub fn init(cx: &mut App) {
             let was = ACCOUNT.kept().is_some();
             *ACCOUNT.kept() = stored.sign_in;
             // Unless another arrived while this one was being kept.
-            if std::fs::read(&incoming).is_ok_and(|now| now == new) {
+            if !in_keyring && !file_only() && ACCOUNT.sign_in().is_none() {
+                stuck = Some(new);
+            } else if std::fs::read(&incoming).is_ok_and(|now| now == new) {
                 let _ = std::fs::remove_file(&incoming);
             }
             // A refresh changes nothing anyone shows.
@@ -308,7 +337,7 @@ pub fn sign_in(args: &[String]) -> ExitCode {
     };
     match run_sign_in(&helper, device) {
         Ok(signed) => {
-            ACCOUNT.keep(Some(signed));
+            ACCOUNT.replace(Some(signed));
             say("Signed in to ChatGPT. Agent Hub takes it up by itself.");
             ExitCode::SUCCESS
         }
@@ -325,22 +354,8 @@ fn say(line: &str) {
     let _ = writeln!(std::io::stdout(), "{line}");
 }
 
-/// What the helper says as it signs in (`SignInStep` of its protocol).
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum Step {
-    Url { url: String },
-    Code { url: String, code: String },
-    Done(SignedIn),
-    Failed { error: String },
-}
-
 fn run_sign_in(helper: &Path, device: bool) -> anyhow::Result<SignedIn> {
-    let mut child = Command::new(helper)
-        .args(["--sign-in", if device { "device" } else { "browser" }])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
+    let mut child = sign_in_command(helper, device).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     let (mut input, output) = (child.stdin.take(), child.stdout.take());
     // What the user pastes goes to the helper.
     std::thread::spawn(move || {
@@ -353,14 +368,14 @@ fn run_sign_in(helper: &Path, device: bool) -> anyhow::Result<SignedIn> {
     });
     let mut done = None;
     for line in std::io::BufReader::new(output.ok_or_else(|| anyhow::anyhow!("no output"))?).lines() {
-        match serde_json::from_str::<Step>(&line?) {
-            Ok(Step::Url { url }) => say(&format!(
+        match serde_json::from_str::<SignInStep>(&line?) {
+            Ok(SignInStep::Url { url }) => say(&format!(
                 "Open this address in your browser to sign in to ChatGPT:\n\n  {url}\n\n\
                  If the browser can't reach this computer, paste the address it ends on here."
             )),
-            Ok(Step::Code { url, code }) => say(&format!("Open {url} and enter the code {code}")),
-            Ok(Step::Done(signed)) => done = Some(signed),
-            Ok(Step::Failed { error }) => anyhow::bail!(error),
+            Ok(SignInStep::Code { url, code }) => say(&format!("Open {url} and enter the code {code}")),
+            Ok(SignInStep::Done(signed)) => done = Some(signed),
+            Ok(SignInStep::Failed { error }) => anyhow::bail!(error),
             Err(_) => {}
         }
     }

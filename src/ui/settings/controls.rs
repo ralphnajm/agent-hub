@@ -18,8 +18,8 @@ use gpui_component::{
 };
 use serde_json::Value;
 
-use super::integrations;
 use super::page::{Conflict, Field, SettingsPage, size_label};
+use super::{integrations, subscriptions};
 use super::{prefs, store};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -39,8 +39,16 @@ impl SettingsPage {
         let wide = matches!(def.kind, Kind::List);
         // An integration that's on says how it's doing where its description was.
         let host = integrations::host_of(&def.kind);
-        let description =
-            host.and_then(|host| self.integration_line(host, cx)).unwrap_or_else(|| def.description.clone());
+        // A subscription's row says its state.
+        let subscription = subscriptions::of(&def.kind).map(|which| self.subscription_line(which, cx));
+        let description = subscription
+            .as_ref()
+            .map(|(line, _)| line.clone())
+            .or_else(|| host.and_then(|host| self.integration_line(host, cx)))
+            .unwrap_or_else(|| def.description.clone());
+        let color = subscription.map_or(theme.muted_foreground, |(_, tone)| tone.color(&theme));
+        // These stay one line, so the row doesn't change size.
+        let one_line = host.is_some() || subscriptions::of(&def.kind).is_some();
         let text = v_flex()
             .flex_1()
             .min_w_0()
@@ -50,21 +58,19 @@ impl SettingsPage {
                 this.child(
                     div()
                         .text(Text::Xs, cx)
-                        .text_color(theme.muted_foreground)
-                        // An integration's state stays one line, so the row doesn't change size.
-                        .when(host.is_some(), gpui::Styled::truncate)
+                        .text_color(color)
+                        .when(one_line, gpui::Styled::truncate)
                         .child(SharedString::from(description)),
                 )
             });
         // Its logo leads the row.
-        let text = match host {
-            Some(host) => h_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_3()
-                .child(crate::ui::assets::host_icon(host).size(IconSize::Lg.px()).text_color(theme.foreground))
-                .child(text)
-                .into_any_element(),
+        let logo = host
+            .map(|host| crate::ui::assets::host_icon(host).text_color(theme.foreground))
+            .or_else(|| subscriptions::of(&def.kind).map(subscriptions::logo));
+        let text = match logo {
+            Some(logo) => {
+                h_flex().flex_1().min_w_0().gap_3().child(logo.size(IconSize::Lg.px())).child(text).into_any_element()
+            }
             None => text.into_any_element(),
         };
         let control = self.render_control(def, window, cx);
@@ -286,11 +292,15 @@ impl SettingsPage {
                     .into_any_element()
             }
             Kind::Secret { .. } => self.render_secret(def, cx),
+            Kind::Subscription(_) => match subscriptions::of(&def.kind) {
+                Some(which) => self.render_subscription_control(which, cx),
+                None => div().into_any_element(),
+            },
             Kind::Integration(_) => match integrations::host_of(&def.kind) {
                 Some(host) => self.render_integration_control(host, cx),
                 None => div().into_any_element(),
             },
-            // Wraps: a sign-in command is there to be read whole.
+            // Wraps, so what it says is read whole.
             Kind::Info => div()
                 .max_w(px(360.))
                 .text_color(theme.muted_foreground)
@@ -559,7 +569,7 @@ impl SettingsPage {
                 let on = self.connection(host, cx).is_some_and(|connection| connection.on);
                 if on { "Enabled" } else { "Not enabled" }.to_owned()
             }),
-            Kind::Action { .. } => None,
+            Kind::Subscription(_) | Kind::Action { .. } => None,
             Kind::AgentSwitch(kind) => {
                 Some(if store().read(|settings| settings.agent_enabled(*kind)) { "On" } else { "Off" }.to_owned())
             }

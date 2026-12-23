@@ -52,6 +52,7 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::Info => "info",
         Kind::Secret { .. } => "secret",
         Kind::Integration(_) => "integration",
+        Kind::Subscription(_) => "subscription",
         Kind::AgentSwitch(_) => "agent_switch",
     }
 }

@@ -65,6 +65,7 @@ mod sidebar;
 mod sizes;
 mod software_updates;
 mod status_bar;
+mod subscriptions;
 mod syntax;
 mod task_detail;
 mod task_files;

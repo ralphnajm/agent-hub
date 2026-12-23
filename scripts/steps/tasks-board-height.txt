@@ -61,8 +61,8 @@ click 981 151                 # the dialog's close button
 notext Ticket title
 shot board
 mark
-scroll 230 544 30             # To do, to its end
-changed 74 144 260 750
+scroll 510 544 30             # To do, to its end
+changed 354 144 260 750
 shot column-end
 # A ticket opened from the end of a column goes back to it there, also after a restart.
 move 1000 500                 # nothing hovered in the column
@@ -73,11 +73,11 @@ text Leave a comment…
 key Escape
 notext Leave a comment…
 move 1000 500
-restored 90 144 220 700
+restored 370 144 220 700
 restart
 within 30 text AH-1 Card 01
 settled
-click 203 820                 # where the last card shows, the column still at its end
+click 483 820                 # where the last card shows, the column still at its end
 text Leave a comment…
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'task' => 1
 key Escape

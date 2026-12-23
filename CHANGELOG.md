@@ -114,7 +114,7 @@ Linear and GitHub now work in both directions: tickets, projects, milestones, bl
 - A new bot's starting instructions are also sent as the operator's first message in its thread, so it starts on them.
 - `review_answer` tells bots to give their own agent its instructions with `thread_send`, never in the review's comments.
 - Voice input: while recording, the send button transcribes and sends; the microphone transcribes into the box only. The recording strip has no Stop button any more, only Cancel.
-- The board and the task list put To do before Backlog, as Linear's lists do: what's planned comes first.
+- The ticket list puts To do before Backlog, as Linear's lists do: what's planned comes first. The board keeps the order of the work, from Backlog on.
 - The GitHub token needs write access to pull requests (Pull requests: Read and write).
 - Comments by agents and bots on a Linear ticket stay in Agent Hub; only yours go to Linear, unless you asked for one to be posted for you. Moving a local ticket to Linear sends the same.
 - Linear ticket keys and GitHub pull request keys in chats, ticket text and comments now link to their tickets and reviews when Agent Hub has them; other look-alikes such as `ISO-9001` stay plain text.

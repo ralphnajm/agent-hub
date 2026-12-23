@@ -43,9 +43,9 @@ use ar_tasks::{
     Assignee, CodeReview, NewTask, Op, Priority, Project, ProjectId, ReviewRef, Role, Status, Task, TaskId, ThreadRef,
 };
 
-/// The board's columns and the list's groups, in order; Cancelled shows only when asked for.
-/// To do comes before Backlog, as in Linear's lists: what's ready first.
-pub(super) const COLUMNS: [Status; 8] = [
+/// The list's groups, in order; Cancelled shows only when asked for. To do comes before Backlog, as
+/// in Linear's lists: what's ready matters more. The board's columns follow the flow ([`Status::ALL`]).
+const LIST_GROUPS: [Status; 8] = [
     Status::ToDo,
     Status::Backlog,
     Status::Planning,
@@ -969,8 +969,12 @@ impl WorkspaceView {
     fn groups(&self, tasks: &[Task]) -> Vec<Group> {
         let view = self.board.view();
         let cancelled = shows_cancelled(&view.filters());
+        let order = match view.layout() {
+            Layout::Board => Status::ALL,
+            Layout::List => LIST_GROUPS,
+        };
         let statuses: Vec<Status> =
-            COLUMNS.into_iter().filter(|status| *status != Status::Cancelled || cancelled).collect();
+            order.into_iter().filter(|status| *status != Status::Cancelled || cancelled).collect();
         let milestones: Vec<_> = match view.scope {
             TicketScope::All => Vec::new(),
             TicketScope::Project(id) => self.tasks.milestones(id).map(|milestone| milestone.id).collect(),

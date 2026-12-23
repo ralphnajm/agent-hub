@@ -29,8 +29,8 @@ key Escape                   # back to the fields
 click Save as new view
 text Blocked
 mark
-move 451 195                 # Blocker mark on the To do card
-changed 435 205 270 70        # The tooltip appears below the card
+move 731 195                 # Blocker mark on the To do card
+changed 715 205 270 70        # The tooltip appears below the card
 shot board
 click 1269 64              # close the "Saved the view" toast over the view buttons
 click Display options

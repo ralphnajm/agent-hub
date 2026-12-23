@@ -54,10 +54,10 @@ shot list-layout
 click Display options
 click Board
 settled
-drag 523 180 809 300
+drag 809 180 523 300
 within 9 entity task "title=Pricing page" status=backlog
 settled
-drag 809 180 523 300
+drag 523 180 809 300
 within 9 entity task "title=Pricing page" status=to_do
 # Overview has the name and description, Updates the updates; the properties stay beside both.
 click Project overview

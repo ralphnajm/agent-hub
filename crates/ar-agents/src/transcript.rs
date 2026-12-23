@@ -52,6 +52,11 @@ pub enum Item {
         /// it ended. `None` in threads saved before it was kept.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<i64>,
+        /// Whether a turn ended with this as its last message. A turn the
+        /// agent starts by itself has no message to mark where it began. Not
+        /// set in threads saved before it was kept.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ends_turn: bool,
     },
     Tool(Box<Tool>),
     /// Something that happened to the conversation, such as the user stopping a turn.
@@ -351,6 +356,22 @@ impl Transcript {
         }
     }
 
+    /// Marks the running turn's last message as the one it ended with; returns
+    /// its index.
+    fn end_turn(&mut self) -> Option<usize> {
+        let start = self.turn.take()?.saturating_sub(self.offset);
+        let (index, item) = self
+            .items
+            .iter_mut()
+            .enumerate()
+            .skip(start)
+            .rfind(|(_, item)| matches!(item, Item::Agent { text, .. } if !text.trim().is_empty()))?;
+        if let Item::Agent { ends_turn, .. } = item {
+            *ends_turn = true;
+        }
+        Some(index)
+    }
+
     /// Marks the tool calls still running or waiting as interrupted, a
     /// subagent's too.
     fn interrupt(&mut self, hold_questions: bool) {
@@ -544,12 +565,12 @@ impl Transcript {
             }
             Event::TextDelta(text) => {
                 if !std::mem::take(&mut self.text_started)
-                    && let Some(Item::Agent { text: current, .. }) = self.items.last_mut()
+                    && let Some(Item::Agent { text: current, ends_turn: false, .. }) = self.items.last_mut()
                 {
                     current.push_str(&text);
                     Some(self.items.len() - 1)
                 } else {
-                    Some(self.push(Item::Agent { text, at: now() }))
+                    Some(self.push(Item::Agent { text, at: now(), ends_turn: false }))
                 }
             }
             Event::ToolCall(call) => Some(self.push(Item::Tool(Box::new(Tool::started(call))))),
@@ -581,9 +602,10 @@ impl Transcript {
                 }))))
             }
             Event::TurnFinished { error } => {
+                let ended = self.end_turn();
                 self.busy = false;
-                self.turn = None;
-                error.map(|error| self.push(Item::Error { text: error, hint: None }))
+                let error = error.map(|error| self.push(Item::Error { text: error, hint: None }));
+                ended.or(error)
             }
             Event::Models(models) => {
                 self.models = models;
@@ -1009,7 +1031,7 @@ pub fn unanswered_reply(items: &[Item]) -> Option<(&str, Option<i64>)> {
     let start = items.iter().rposition(from_operator).map_or(0, |at| at + 1);
     let last = updates_in(items, start..items.len(), false).pop()?;
     items[last].iter().rev().find_map(|item| match item {
-        Item::Agent { text, at } if !text.trim().is_empty() => Some((text.as_str(), *at)),
+        Item::Agent { text, at, .. } if !text.trim().is_empty() => Some((text.as_str(), *at)),
         _ => None,
     })
 }
@@ -1199,7 +1221,7 @@ mod tests {
 
     #[test]
     fn a_window_of_the_newest_items_grows_earlier_ones_in_front() {
-        let agent = |text: &str| Item::Agent { text: text.into(), at: None };
+        let agent = |text: &str| Item::Agent { text: text.into(), at: None, ends_turn: false };
         let mut transcript = Transcript::restore_from(3, vec![agent("d"), agent("e")]);
         assert_eq!((transcript.len(), transcript.offset), (5, 3));
         transcript.prepend(vec![agent("b"), agent("c")]);
@@ -1227,7 +1249,7 @@ mod tests {
         assert_eq!(chat.rewind(0), Some(Rewind::Start));
         assert!(chat.items.is_empty() && chat.session_id.is_none() && chat.checkpoint.is_none());
         // Not to a message that isn't the user's.
-        let mut chat = Transcript::restore(vec![Item::Agent { text: "hi".into(), at: None }]);
+        let mut chat = Transcript::restore(vec![Item::Agent { text: "hi".into(), at: None, ends_turn: false }]);
         assert_eq!(chat.rewind(0), None);
     }
 
@@ -1336,8 +1358,8 @@ mod tests {
                     cards: Vec::new(),
                     at: Some(*at),
                 },
-                Item::Agent { text: "Hello".into(), at: Some(replied(1)) },
-                Item::Agent { text: "Again".into(), at: Some(replied(2)) }
+                Item::Agent { text: "Hello".into(), at: Some(replied(1)), ends_turn: false },
+                Item::Agent { text: "Again".into(), at: Some(replied(2)), ends_turn: false }
             ]
         );
     }
@@ -1516,7 +1538,7 @@ mod tests {
             cards: Vec::new(),
             at: None,
         };
-        let agent = |text: &str| Item::Agent { text: text.into(), at: Some(5) };
+        let agent = |text: &str| Item::Agent { text: text.into(), at: Some(5), ends_turn: false };
         let items = vec![
             user(Origin::User),                // 0
             agent("hi"),                       // 1
@@ -1572,5 +1594,29 @@ mod tests {
         chat.apply(Event::TurnFinished { error: None });
         chat.push_user("again".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
         assert_eq!(chat.turn_start(), Some(4));
+    }
+
+    #[test]
+    fn a_turns_last_message_is_marked_and_stored() {
+        let ended = |chat: &Transcript| {
+            chat.items.iter().map(|item| matches!(item, Item::Agent { ends_turn: true, .. })).collect::<Vec<_>>()
+        };
+        let mut chat = Transcript::default();
+        chat.push_user("run it".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        chat.apply(Event::TextDelta("Started.".into()));
+        assert_eq!(chat.apply(Event::TurnFinished { error: None }), Some(1));
+        // Going on by itself, even with no new text block, it doesn't write into the ended turn's message.
+        chat.apply(Event::TextDelta("It passed.".into()));
+        chat.apply(Event::TurnFinished { error: None });
+        assert_eq!(ended(&chat), [false, true, true]);
+        // A turn with nothing said marks nothing of an earlier one.
+        assert_eq!(chat.apply(Event::TurnFinished { error: None }), None);
+        let stored = serde_json::to_string(&chat.items[1]).unwrap();
+        assert!(stored.contains("\"ends_turn\":true"), "{stored}");
+        assert_eq!(serde_json::from_str::<Item>(&stored).unwrap(), chat.items[1]);
+        // As saved before it was kept.
+        let old: Item = serde_json::from_str(r#"{"type":"agent","text":"Hi"}"#).unwrap();
+        assert!(matches!(old, Item::Agent { ends_turn: false, .. }));
+        assert!(!serde_json::to_string(&old).unwrap().contains("ends_turn"));
     }
 }

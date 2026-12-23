@@ -1096,8 +1096,10 @@ operator's message answers it: it always shows, and only the ones after it (*upd
   bot said before its final message is part of the row too, so one row opens to the notes and calls in order. The last
   message before each message to the bot (the operator's or the app's), before a stop or an error, and before a fresh
   session stays, as does a message with cards, and what asks or asked the operator. `Transcript::turn_start` (not
-  stored) is where the running turn begins, whose messages all show. A turn the agent starts by itself, with no
-  message, is kept apart only while it runs: afterwards it reads as part of the turn before. An open row stays open
+  stored) is where the running turn begins, whose messages all show. A turn the agent starts by itself, as when
+  background work ends, has no message before it, so `TurnFinished` marks the turn's last message as the one it
+  ended with (`ends_turn` on the stored item), which stays too; threads saved before that read such a turn as part
+  of the one before. An open row stays open
   when rows merge, and one the operator is reading, scrolled up, opens rather than move under them. It is display
   only: find opens the row holding its match, and copying, exports and `thread_read` are as before.
 

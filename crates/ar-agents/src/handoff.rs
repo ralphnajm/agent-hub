@@ -349,7 +349,7 @@ mod tests {
     }
 
     fn agent(text: &str) -> Item {
-        Item::Agent { text: text.into(), at: None }
+        Item::Agent { text: text.into(), at: None, ends_turn: false }
     }
 
     fn tool(name: &str, summary: &str, output: &str, status: ToolStatus) -> Item {

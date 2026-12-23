@@ -83,7 +83,11 @@ mod tests {
         let mut meta = meta();
         meta.branch = None;
         let block = r#"{"kind": "work-items", "items": [{"ticket": "t1", "note": "not deployed"}]}"#;
-        let items = vec![Item::Agent { text: format!("Status:\n\n```agent-hub-cards\n{block}\n```\n"), at: None }];
+        let items = vec![Item::Agent {
+            text: format!("Status:\n\n```agent-hub-cards\n{block}\n```\n"),
+            at: None,
+            ends_turn: false,
+        }];
         assert_eq!(
             thread_markdown(&meta, &items),
             "# Fix the login\n\nA conversation with Claude Code.\n\n## The agent\n\nStatus:\n\n- AH-1 · not deployed\n"
@@ -133,7 +137,7 @@ mod tests {
             // Where a bot's session gave way to a fresh one doesn't show, nor in the export.
             Item::FreshSession { bot: "Keeper".into(), handoff: Some("Carry on.".into()), at: None, continued: None },
             Item::Notice { text: "New session, from memory".into() },
-            Item::Agent { text: "Done.".into(), at: None },
+            Item::Agent { text: "Done.".into(), at: None, ends_turn: false },
             Item::Notice { text: "Stopped".into() },
             // Where it went on with another agent shows, without what that agent was told.
             Item::FreshSession {

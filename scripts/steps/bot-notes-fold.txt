@@ -36,3 +36,29 @@ shot opened
 click 560 183
 move 835 760
 restored 472 160 728 400
+# A turn the bot takes by itself, once its background job ends, has no message to
+# start it: the reply before it stays, after that turn ends and after a restart.
+click 835 795
+type background job then check
+key Return
+within 30 item The job passed.
+within 15 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.ends_turn') AND json_extract(body, '$.text') IN ('Started the job.', 'The job passed.') => 2
+textmatch Worked (for .*|briefly) · 2 tools
+move 835 760
+settled
+shot by-itself
+# Its words aren't in the accessibility tree: selecting the line copies them.
+drag 472 516 800 516
+key ctrl+c
+clipboard Started the job.
+click 400 700
+move 835 760
+restart
+text Message Claude Code
+textmatch Worked (for .*|briefly) · 2 tools
+move 835 760
+settled
+shot reopened
+drag 472 516 800 516
+key ctrl+c
+clipboard Started the job.

@@ -5,9 +5,9 @@
 //! step under it.
 //!
 //! In a bot's own chat, a turn that has ended folds what the bot said on the
-//! way too, so only its final message shows: the last one before each message
-//! to it, and before anything else that ends a turn. Cards in a message keep it
-//! shown. Every other conversation keeps what the agent said.
+//! way too, so only its final message shows: the one the turn ended with, the
+//! last one before each message to it, and before anything else that ends a
+//! turn. Cards in a message keep it shown. Every other conversation keeps what the agent said.
 
 use std::ops::Range;
 use std::path::Path;
@@ -50,17 +50,26 @@ pub(super) fn ends_turn(item: &Item) -> bool {
 /// Whether the item at `index` is something the agent said before its final
 /// message, in a turn that ended: one of the first `ended` items.
 fn is_note(items: &[Item], index: usize, ended: usize) -> bool {
-    let Some(Item::Agent { text, .. }) = items.get(index) else { return false };
+    let Some(Item::Agent { text, ends_turn: false, .. }) = items.get(index) else { return false };
     if index >= ended || text.contains(ar_tasks::widgets::LANGUAGE) {
         return false;
     }
     let rest = &items[index + 1..ended.min(items.len())];
     let rest = &rest[..rest.iter().position(ends_turn).unwrap_or(rest.len())];
+    // Nothing past the message this turn ended with is this turn's.
+    let last = rest.iter().position(|item| matches!(item, Item::Agent { ends_turn: true, .. }));
+    let rest = &rest[..last.map_or(rest.len(), |at| at + 1)];
     // Words that follow one another are one message, so the final one is more than what's right after.
     let apart = rest.iter().position(|item| !matches!(item, Item::Agent { .. }));
     apart.is_some_and(|at| {
         rest[at..].iter().any(|item| matches!(item, Item::Agent { text, .. } if !text.trim().is_empty()))
     })
+}
+
+/// Whether the row `worked` holds something the agent said, which showed until
+/// its turn ended: if the user is reading there, the row opens.
+fn folds_notes(items: &[Item], worked: &Worked, ended: usize) -> bool {
+    worked.range.clone().any(|at| is_note(items, at, ended))
 }
 
 /// What the item at `index` is to the turn's work; `None` for what shows on
@@ -211,7 +220,7 @@ impl ChatView {
         let reading = !scroller.is_following_tail() && (from..count).contains(&top);
         if let Some(worked) = self.worked_at(top, cx).filter(|_| reading)
             && !self.worked_is_open(&worked, cx)
-            && worked.range.clone().any(|at| is_note(&self.transcript(cx).items, at, ended - offset))
+            && folds_notes(&self.transcript(cx).items, &worked, ended - offset)
         {
             self.worked_open.insert(offset + worked.range.start);
             self.save_worked_open();
@@ -377,7 +386,7 @@ mod tests {
     }
 
     fn said(text: &str, at: i64) -> Item {
-        Item::Agent { text: text.into(), at: Some(at) }
+        Item::Agent { text: text.into(), at: Some(at), ends_turn: false }
     }
 
     fn thought() -> Item {
@@ -444,7 +453,7 @@ mod tests {
         assert!(!worked_at(&items, 5, true, None).unwrap().live);
         assert!(worked_at(&items, 9, true, None).unwrap().live);
         // Without the times, as in older threads, it just says it worked.
-        items[4] = Item::Agent { text: "Still going".into(), at: None };
+        items[4] = Item::Agent { text: "Still going".into(), at: None, ends_turn: false };
         assert_eq!(worked_at(&items, 1, false, None).unwrap().label(), "Worked · 2 tools");
         assert_eq!(worked_at(&items, 5, false, None).unwrap().label(), "Worked · 2 tools");
     }
@@ -528,5 +537,31 @@ mod tests {
         assert_eq!(got[..9], [None, Some(1), Some(1), None, None, Some(5), None, Some(7), None]);
         // A stopped turn keeps its last message.
         assert_eq!(got[9..], [None, Some(10), Some(10), None, Some(13), None]);
+    }
+
+    #[test]
+    fn the_reply_a_turn_ended_with_stays_when_the_agent_goes_on_by_itself() {
+        let reply = Item::Agent { text: "Started the job.".into(), at: Some(110), ends_turn: true };
+        let items = vec![
+            user(100),               // 0
+            said("On it.", 101),     // 1
+            tool(ToolKind::Run),     // 2
+            reply,                   // 3
+            tool(ToolKind::Read),    // 4: no message started this turn
+            said("Checking.", 130),  // 5
+            tool(ToolKind::Run),     // 6
+            said("It passed.", 140), // 7
+        ];
+        assert_eq!(rows(&items, 8), [None, Some(1), Some(1), None, Some(4), Some(4), Some(4), None]);
+    }
+
+    #[test]
+    fn a_row_with_notes_is_one_to_keep_open_for_whoever_reads_there() {
+        let items = vec![user(100), said("On it.", 101), tool(ToolKind::Run), said("Done.", 110)];
+        let folded = worked_at(&items, 2, false, Some(4)).unwrap();
+        assert!(folds_notes(&items, &folded, 4));
+        // A row of calls alone folded already, so nothing moves under the reader.
+        let calls = vec![user(100), tool(ToolKind::Run), said("Done.", 110)];
+        assert!(!folds_notes(&calls, &worked_at(&calls, 1, false, Some(3)).unwrap(), 3));
     }
 }

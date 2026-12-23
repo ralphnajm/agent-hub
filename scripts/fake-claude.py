@@ -64,6 +64,8 @@ Each user message plays a recorded turn picked by a word in it:
                        on by itself, as Claude Code does, with no message: a reply
                        "The job passed, going on: step 1. … step 30." a word every 0.3 s;
                        with `background job until <file>`, it ends once the file is there;
+                       with `then check`, what it does by itself is instead a call, words,
+                       another call and "The job passed.";
                        with `leaving a command`, it also starts one in a session of its
                        own, as Claude Code's shells are, its pid in `left-command.pid`
     fills              the reply "OK: <the message>", and from then on the session
@@ -719,7 +721,7 @@ class Session:
             self.emit(line)
         return None
 
-    def background_job(self, gate=None, leave=False):
+    def background_job(self, gate=None, leave=False, check=False):
         """A turn that leaves a command running in the background, and the turn the agent
         takes by itself when it ends, with no message to start it. The job ends after 2 s,
         or once the file `gate` is there."""
@@ -738,6 +740,8 @@ class Session:
                 return None
         self.emit({"type": "system", "subtype": "task_notification", "task_id": task, "status": "completed",
                    "summary": "passed", "session_id": self.id})
+        if check:
+            return self.reply(["The", "job", "passed."], 0.01, work=(1, "Checking its output.", 1))
         return self.reply(["The", "job", "passed,", "going", "on:"] + [f"step {n}." for n in range(1, 31)], 0.3)
 
     def turn(self, message):
@@ -843,7 +847,7 @@ class Session:
             return self.reply(["Done."], 0.01, work=(20, 4), multiline="multiline" in lowered)
         if "background job" in lowered:
             gate = re.search(r"background job until (\S+?)\.?(?:\s|$)", text)
-            return self.background_job(gate and gate.group(1), "leaving a command" in lowered)
+            return self.background_job(gate and gate.group(1), "leaving a command" in lowered, "then check" in lowered)
         if "slow" in lowered:
             return self.reply(["Working", "on", "it,", "slowly:"] + [f"step {n}." for n in range(1, 40)], 0.4)
         if "questions" in lowered:

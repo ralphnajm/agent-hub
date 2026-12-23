@@ -120,7 +120,7 @@ mod tests {
     }
 
     fn agent() -> Item {
-        Item::Agent { text: "ok".into(), at: None }
+        Item::Agent { text: "ok".into(), at: None, ends_turn: false }
     }
 
     #[test]

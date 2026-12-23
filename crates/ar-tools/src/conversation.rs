@@ -298,7 +298,7 @@ mod tests {
     }
 
     fn agent(text: &str) -> Item {
-        Item::Agent { text: text.into(), at: None }
+        Item::Agent { text: text.into(), at: None, ends_turn: false }
     }
 
     fn latest(last: usize) -> Read {

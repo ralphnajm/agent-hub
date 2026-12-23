@@ -481,7 +481,10 @@ fn render_content(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity
             .into_any_element()
         }
         // A turn reads as one block: its words sit close to the work around them.
-        Item::Agent { text, .. } if worked::leads_to_work(&transcript.items, index, transcript.busy, ended) => {
+        Item::Agent { text, ends_turn, .. }
+            if !(*ends_turn && ended.is_some())
+                && worked::leads_to_work(&transcript.items, index, transcript.busy, ended) =>
+        {
             row.pb_3().child(render_agent(text, index, true, view, cx)).into_any_element()
         }
         // In a bot's own chat, the reply that closes a turn says whose it is, from its first word.
@@ -685,7 +688,7 @@ mod tests {
         assert!(!running_row_shown(&[call(ToolStatus::Done, None, "Bash")]));
         assert!(!running_row_shown(&[]));
         // The agent's words after it say something else.
-        let words = Item::Agent { text: "Hm".into(), at: None };
+        let words = Item::Agent { text: "Hm".into(), at: None, ends_turn: false };
         assert!(!running_row_shown(&[call(ToolStatus::Running, None, "Bash"), words]));
         // A call that shows nowhere says nothing.
         assert!(!running_row_shown(&[call(ToolStatus::Running, Some(ar_tools::mcp::SERVER_NAME), "set_plan")]));

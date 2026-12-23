@@ -1359,7 +1359,7 @@ mod tests {
                     at: Some(*at),
                 },
                 Item::Agent { text: "Hello".into(), at: Some(replied(1)), ends_turn: false },
-                Item::Agent { text: "Again".into(), at: Some(replied(2)), ends_turn: false }
+                Item::Agent { text: "Again".into(), at: Some(replied(2)), ends_turn: true }
             ]
         );
     }

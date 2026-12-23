@@ -349,6 +349,7 @@ struct RawList {
 #[derive(Deserialize)]
 struct RawItem {
     ticket: Option<String>,
+    #[serde(alias = "pull_request")]
     review: Option<String>,
     title: Option<String>,
     #[serde(default)]
@@ -370,6 +371,7 @@ struct RawAction {
     action: String,
     label: Option<String>,
     ticket: Option<String>,
+    #[serde(alias = "pull_request")]
     review: Option<String>,
     thread: Option<String>,
     url: Option<String>,
@@ -572,6 +574,17 @@ mod tests {
         ],
         "actions": [{"do": "reply", "label": "Start the next three", "message": "Start t160, t157 and t159"}]
     }"#;
+
+    #[test]
+    fn a_card_names_a_pull_request_by_either_field() {
+        let card = |field: &str| {
+            parse(&format!(
+                r#"{{"kind": "work-items", "items": [{{"{field}": "PR-12", "actions": [{{"do": "open", "{field}": "CR-4"}}]}}]}}"#
+            ))
+        };
+        assert_eq!(card("pull_request"), card("review"));
+        assert_eq!(list(card("pull_request")).items[0].review, Some(ReviewRef::Id(crate::ReviewId(12))));
+    }
 
     #[test]
     fn parses_a_work_item_list() {

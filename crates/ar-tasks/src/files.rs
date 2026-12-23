@@ -643,7 +643,7 @@ fn is_local(target: &str) -> bool {
             && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
     });
     let ticket = TaskId::named(target).is_some()
-        || crate::model::strip_key(target, crate::ReviewId::PREFIX).and_then(crate::model::number).is_some();
+        || crate::ReviewId::strip_prefix(target).and_then(crate::model::number).is_some();
     !(scheme || ticket || target.starts_with(['#', '?']) || split_link(target).is_some())
 }
 

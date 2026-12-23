@@ -11,6 +11,7 @@ pub mod integrations;
 pub mod ipc;
 pub mod keys;
 pub mod mcp;
+pub mod names;
 pub mod processes;
 mod projects;
 pub mod repo_checks;

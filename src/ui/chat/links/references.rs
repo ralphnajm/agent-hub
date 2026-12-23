@@ -35,11 +35,15 @@ impl Reference {
         match kind {
             "ticket" if digits(TaskId::PREFIX) || digits("t") => Some(Self::Ticket(id.parse().ok()?)),
             "document" if digits(DocId::PREFIX) => Some(Self::Document(id.parse().ok()?)),
-            "review" if digits(ReviewId::PREFIX) || digits("r") || digits("t") => Some(Self::Review(id.parse().ok()?)),
+            "review" | "pull-request"
+                if ReviewId::PREFIXES.iter().any(|prefix| digits(prefix)) || digits("r") || digits("t") =>
+            {
+                Some(Self::Review(id.parse().ok()?))
+            }
             // A key on a host, as the ticket or review it names.
-            "ticket" | "review" => match (kind, keys.get(id)?) {
+            "ticket" | "review" | "pull-request" => match (kind, keys.get(id)?) {
                 ("ticket", HostedTarget::Ticket(task)) => Some(Self::Ticket(task)),
-                ("review", HostedTarget::Review(review)) => Some(Self::Review(ReviewRef::Id(review))),
+                ("review" | "pull-request", HostedTarget::Review(review)) => Some(Self::Review(ReviewRef::Id(review))),
                 _ => None,
             },
             _ => None,
@@ -78,7 +82,7 @@ static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
         r"(?x)
         \b[\w+.-]+://[^\s<>]+
         | [\w.-]*(?:/[\w./-]+)+
-        | \b(?i:review)(?:[\t\x20]+|:)(?<review>[tr][0-9]+|CR-[0-9]+)\b
+        | \b(?i:review)(?:[\t\x20]+|:)(?<review>[tr][0-9]+|(?:CR|PR)-[0-9]+)\b
         | \b(?<key>[A-Za-z][\w-]*-[0-9]+)\b
         | \b(?<ticket>t[0-9]+)\b
         | \b(?<pull>[\w.-]+\#[0-9]+)\b
@@ -105,6 +109,16 @@ pub(super) fn find<'a>(text: &'a str, keys: &'a HostedKeys) -> impl Iterator<Ite
             match prefix {
                 "AH" => Reference::Ticket(key.as_str().parse().ok()?),
                 "CR" => Reference::Review(ReviewRef::Id(key.as_str().parse().ok()?)),
+                // A Linear team can be keyed `PR`: its ticket links where no local pull request is numbered so.
+                "PR" => {
+                    let id: ReviewId = key.as_str().parse().ok()?;
+                    match hosted(key.as_str(), keys) {
+                        Some(url) if !keys.has_local(id.number()) => {
+                            return Some(Link { range: whole.range(), url });
+                        }
+                        _ => Reference::Review(ReviewRef::Id(id)),
+                    }
+                }
                 "DOC" => Reference::Document(key.as_str().parse().ok()?),
                 _ => return hosted(key.as_str(), keys).map(|url| Link { range: whole.range(), url }),
             }
@@ -182,6 +196,46 @@ mod tests {
                 ("Review t12", Some(Reference::Review(ReviewRef::Task(TaskId(12))))),
                 ("review:t13", Some(Reference::Review(ReviewRef::Task(TaskId(13)))))
             ]
+        );
+    }
+
+    #[test]
+    fn links_both_names_of_a_pull_request() {
+        let keys = HostedKeys::default();
+        for text in ["PR-9", "CR-9", "Review PR-9", "review:PR-9"] {
+            let links: Vec<_> = find(text, &keys).map(|link| Reference::from_url(&link.url, &keys)).collect();
+            assert_eq!(links, [Some(Reference::Review(ReviewRef::Id(ReviewId(9))))], "{text}");
+        }
+        for url in ["PR-9", "CR-9", "r9"]
+            .iter()
+            .flat_map(|id| [format!("agent-hub://pull-request/{id}"), format!("agent-hub://review/{id}")])
+        {
+            assert_eq!(Reference::from_url(&url, &keys), Some(Reference::Review(ReviewRef::Id(ReviewId(9)))), "{url}");
+        }
+        assert_eq!(
+            Reference::from_url("agent-hub://pull-request/agent-review#123", &known()),
+            Some(Reference::Review(ReviewRef::Id(ReviewId::hosted(1))))
+        );
+        assert_eq!(find("pr-9 X-PR-9", &keys).count(), 0);
+    }
+
+    /// Clash 1: a Linear team keyed `PR` loses only to a local pull request of that number. Clash 2:
+    /// `PR-123` is never a GitHub pull request's `repo#123`.
+    #[test]
+    fn a_local_pull_request_wins_over_a_linear_key_that_reads_the_same() {
+        let linear = HostedKeys::of([
+            ("PR-12", HostedTarget::Ticket(TaskId::hosted(1))),
+            ("PR-13", HostedTarget::Ticket(TaskId::hosted(2))),
+            ("app#123", HostedTarget::Review(ReviewId::hosted(1))),
+        ])
+        .with_local([12]);
+        let links: Vec<String> = find("PR-12 PR-13 PR-123", &linear).map(|link| link.url).collect();
+        let local = |id: u64| Reference::Review(ReviewRef::Id(ReviewId(id))).url();
+        assert_eq!(links, [local(12), "agent-hub://ticket/PR-13".to_owned(), local(123)]);
+        assert_eq!(
+            Reference::from_url("agent-hub://ticket/PR-12", &linear),
+            Some(Reference::Ticket(TaskId::hosted(1))),
+            "a link that says it's the ticket stays so"
         );
     }
 

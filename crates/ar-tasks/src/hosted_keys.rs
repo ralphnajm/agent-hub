@@ -2,7 +2,7 @@
 //! `agent-review#123`), kept in memory so text can be checked for them
 //! without the data layer or the network.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::model::TaskId;
 use crate::review::ReviewId;
@@ -20,6 +20,9 @@ pub enum HostedTarget {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostedKeys {
     keys: HashMap<String, HostedTarget>,
+    /// The numbers of the local pull requests, which win over a host's key that reads the same
+    /// (a Linear team keyed `PR`).
+    local: HashSet<u64>,
 }
 
 impl HostedKeys {
@@ -39,12 +42,26 @@ impl HostedKeys {
                 keys.entry(key.to_uppercase()).or_insert(HostedTarget::Review(review.id));
             }
         }
-        Self { keys }
+        let local = tasks.reviews().filter(|review| !review.id.is_hosted()).map(|review| review.id.number());
+        Self { keys, local: local.collect() }
     }
 
     /// The keys `known` lists, for tests of what reads them.
     pub fn of<'a>(known: impl IntoIterator<Item = (&'a str, HostedTarget)>) -> Self {
-        Self { keys: known.into_iter().map(|(key, target)| (key.to_uppercase(), target)).collect() }
+        let keys = known.into_iter().map(|(key, target)| (key.to_uppercase(), target)).collect();
+        Self { keys, local: HashSet::new() }
+    }
+
+    /// As these, with the local pull requests numbered `numbers` kept too.
+    #[must_use]
+    pub fn with_local(mut self, numbers: impl IntoIterator<Item = u64>) -> Self {
+        self.local.extend(numbers);
+        self
+    }
+
+    /// Whether there's a local pull request numbered `number`.
+    pub fn has_local(&self, number: u64) -> bool {
+        self.local.contains(&number)
     }
 
     /// What `word` names, if it's a key Agent Hub has.

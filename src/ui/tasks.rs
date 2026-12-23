@@ -696,6 +696,9 @@ impl WorkspaceView {
         let caller = ThreadRef { repo: runner.read(cx).cwd().to_path_buf(), id: thread.to_owned() };
         // A bot's thread acts as the bot, and any other acts as its agent.
         let role = self.caller_role(&caller);
+        // A tool asked for by another name is the app's own from here on.
+        let (tool, arguments) = ar_tools::names::call(tool, arguments);
+        let arguments = &arguments;
         // Other threads, reached directly.
         if tool.starts_with("thread_") {
             return self.thread_tool(&caller, tool, arguments, cx);

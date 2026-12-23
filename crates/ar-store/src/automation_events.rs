@@ -172,7 +172,16 @@ fn filter_names(kind: &Kind) -> String {
 
 /// Reads what follows `on`: the event and its filters, `task` as `ticket`.
 pub(crate) fn parse(rest: &str) -> Result<(String, Filters), String> {
-    let words = words(rest)?;
+    let mut words = words(rest)?;
+    // `on pull request …` and `on pull_request …` name the same events as `on review …`.
+    if words.len() > 1 && words[0] == "pull" && words[1] == "request" {
+        words.splice(..2, ["review".to_owned()]);
+    } else if words.first().is_some_and(|word| word == "pull_request") {
+        "review".clone_into(&mut words[0]);
+    }
+    if words.first().is_some_and(|word| word == "review") && words.get(1).is_some_and(|word| word == "reviewed") {
+        "answered".clone_into(&mut words[1]);
+    }
     let (thing, what) = (words.first().map_or("", String::as_str), words.get(1).map_or("", String::as_str));
     let event = format!("{}.{what}", if thing == "task" { "ticket" } else { thing });
     let Some(kind) = kind(&event) else {
@@ -187,6 +196,7 @@ pub(crate) fn parse(rest: &str) -> Result<(String, Filters), String> {
                 format!("'{word}' isn't a filter: on {} takes {}", written(&event), filter_names(kind))
             });
         };
+        let name = if name == "pull_request" { "review" } else { name };
         if filters.insert(name.to_owned(), value.to_owned()).is_some() {
             return Err(format!("{name}: is given twice: a filter takes one value"));
         }
@@ -674,6 +684,21 @@ mod tests {
             assert_eq!(describe(&event, &filters), line);
         }
         assert_eq!(parse("task status to:done").unwrap().0, TICKET_STATUS, "a task is a ticket");
+    }
+
+    #[test]
+    fn a_pull_requests_events_are_read_by_either_name() {
+        for (written, same) in [
+            ("pull request opened", "review opened"),
+            ("pull_request merged pull_request:PR-3", "review merged review:PR-3"),
+            ("pull request reviewed to:approved", "review answered to:approved"),
+            ("review reviewed", "review answered"),
+        ] {
+            assert_eq!(parse(written), parse(same), "{written}");
+            assert!(parse(written).is_ok(), "{written}");
+        }
+        assert!(parse("pull request answered review:PR-3 pull_request:PR-4").is_err());
+        assert!(parse("pull opened").is_err());
     }
 
     #[test]

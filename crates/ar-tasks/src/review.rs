@@ -36,6 +36,13 @@ pub struct ReviewId(pub u64);
 impl ReviewId {
     /// What comes before the number where it's shown: `CR-3`.
     pub const PREFIX: &str = "CR-";
+    /// Every prefix read before the number: what pull requests were called too.
+    pub const PREFIXES: [&str; 2] = ["PR-", "CR-"];
+
+    /// What follows the prefix `text` starts with, in any case, if it starts with one.
+    pub fn strip_prefix(text: &str) -> Option<&str> {
+        Self::PREFIXES.iter().find_map(|prefix| strip_key(text, prefix))
+    }
 
     /// The id of the `n`th hosted review (a pull request), stored `q3`.
     pub fn hosted(n: u64) -> Self {
@@ -67,7 +74,7 @@ impl fmt::Display for ReviewId {
     }
 }
 
-/// Reads `CR-3` in any case, and `r3`, as reviews were named before keys.
+/// Reads `PR-3` and `CR-3` in any case, and `r3`, as reviews were named before keys.
 impl FromStr for ReviewId {
     type Err = String;
 
@@ -76,7 +83,7 @@ impl FromStr for ReviewId {
         if let Some(n) = text.strip_prefix(['q', 'Q']).and_then(number) {
             return Ok(Self::hosted(n));
         }
-        strip_key(text, Self::PREFIX)
+        Self::strip_prefix(text)
             .or_else(|| text.strip_prefix(['r', 'R']))
             .and_then(number)
             .map(Self)
@@ -415,6 +422,10 @@ mod tests {
         assert_eq!(ReviewId(3).to_string(), "CR-3");
         assert_eq!(ReviewId(3).key(), "r3");
         assert_eq!("CR-3".parse::<ReviewId>(), Ok(ReviewId(3)));
+        for read in ["PR-3", "pr-3", "cr-3", "r3", "R3", " PR-3 "] {
+            assert_eq!(read.parse::<ReviewId>(), Ok(ReviewId(3)), "{read}");
+        }
+        assert_eq!("t71".parse::<ReviewRef>(), Ok(ReviewRef::Task(TaskId(71))));
         assert_eq!(" cr-12 ".parse::<ReviewId>(), Ok(ReviewId(12)));
         assert_eq!("r3".parse::<ReviewId>(), Ok(ReviewId(3)));
         assert_eq!(" R12 ".parse::<ReviewId>(), Ok(ReviewId(12)));

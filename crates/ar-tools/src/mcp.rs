@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use crate::documents;
 use crate::ipc::{self, Request, Response};
 use crate::keys::Key;
+use crate::names;
 use crate::projects;
 use crate::tasks::{self as task_tools, ToolRole};
 use crate::usage;
@@ -63,7 +64,7 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
     let input: Value = serde_json::from_str(input).unwrap_or_default();
     let path = input.get("path").and_then(Value::as_str).map(str::to_owned);
     let shown = |title, file| Some(Described::Shown { title, file });
-    match tool {
+    match names::tool(tool) {
         // `set_plan` is what it was called, in the history of earlier threads.
         "set_steps" | "set_plan" => Some(Described::Hidden),
         "repo_checks_get" => shown("Read the repo's checks", None),
@@ -536,10 +537,16 @@ impl<H: Host> Server<H> {
 
     /// Runs a `tools/call`: its result, and whether the app refused it.
     fn run_tool(&self, params: &Value) -> (Value, bool) {
-        let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        let given = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        let name = params.get("name").and_then(Value::as_str);
+        // The role check and everything after it see the app's own names.
+        let (name, arguments) = name.map_or((None, given.clone()), |name| {
+            let (name, arguments) = names::call(name, &given);
+            (Some(name), arguments)
+        });
         let text = |key: &str| arguments.get(key).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
         let info = WorkspaceInfo::of(&self.folder());
-        let outcome = match params.get("name").and_then(Value::as_str) {
+        let outcome = match name {
             Some("workspace_info") => workspace_info(&info),
             Some("changed_files") => changed_files(&info),
             Some("file_diff") => text("path").context("path is missing").and_then(|path| file_diff(&info, path)),
@@ -836,6 +843,23 @@ mod tests {
     /// socket, and the app (here, a fake one with a session's thread) carries
     /// the calls out as task actions on the data layer, as the agent.
     #[cfg(unix)]
+    #[test]
+    fn a_pull_request_tool_answers_to_either_name_and_its_role_still_holds() {
+        let host = || FakeHost { folder: None, revealed: RefCell::default(), plans: RefCell::default() };
+        let run =
+            |role, tool: &str| super::call(host(), std::env::temp_dir(), role, tool, &json!({"pull_request": "PR-3"}));
+        for tool in ["review_get", "pull_request_get"] {
+            assert_eq!(run(ToolRole::Worker, tool).text, r#"review_get {"review":"PR-3"}"#);
+        }
+        // A bot's worker has no way to open a pull request, whatever it calls the tool.
+        for tool in ["request_review", "pull_request_open"] {
+            let refused = run(ToolRole::Worker, tool);
+            assert!(refused.is_error && refused.text.starts_with("Unknown tool"), "{}", refused.text);
+            assert!(!run(ToolRole::Agent, tool).is_error);
+            assert_eq!(describe(tool, "{}"), Some(Described::Review));
+        }
+    }
+
     #[test]
     fn the_task_tools_change_the_data_as_the_calling_agent() {
         use std::sync::Arc;

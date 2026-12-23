@@ -40,7 +40,9 @@ use ar_agents::{
 use ar_data::Entity as _;
 use ar_pi::account::Account as _;
 use ar_repo::worktree::{Kept, Landed, Removal};
-use ar_store::bots::{BotStore, HANDOFF_REQUEST, bot_prompt, handoff_prompt, needs_rollover, unread_reply_note};
+use ar_store::bots::{
+    BotStore, HANDOFF_REQUEST, answered_note, bot_prompt, handoff_prompt, needs_rollover, unread_reply_note,
+};
 use ar_store::git_data::{self, GitAction, How, RemovalStatus, WorktreeRemoval};
 use ar_store::mcp::McpAction;
 use ar_store::policy::PolicyStore;
@@ -259,6 +261,10 @@ pub struct ThreadRunner {
     /// the agent: the last one was stopped or refused by the agent's usage
     /// limit, or the session is the fresh one it led to.
     handoff_put_off: bool,
+    /// The user wrote and no finished turn has settled it yet.
+    answer_owed: bool,
+    /// The last finished turn was a bot's with nothing to read ([`Self::quiet_end`]).
+    quiet_end: bool,
     /// Set by the agent saying its usage limit refused the running turn.
     limit_hit: Option<LimitHit>,
     /// What the agent said about its usage as its limit last refused a turn,
@@ -629,6 +635,8 @@ impl ThreadRunner {
             handoff: None,
             rollover_check: None,
             handoff_put_off: false,
+            answer_owed: false,
+            quiet_end: false,
             limit_hit: None,
             limit_usage: None,
             background_work: 0,
@@ -822,6 +830,12 @@ impl ThreadRunner {
     /// of after it.
     pub fn steers(&self) -> bool {
         self.session.as_ref().is_some_and(|session| session.steering() != Steering::BetweenTurns)
+    }
+
+    /// Whether the last turn was a bot's that ended with nothing to read, so
+    /// it leaves no unread mark.
+    pub fn quiet_end(&self) -> bool {
+        self.quiet_end
     }
 
     /// Whether the agent is working on a turn.
@@ -2512,6 +2526,7 @@ impl ThreadRunner {
         if message.origin == Origin::User {
             self.last_sent = Some(message.clone());
         }
+        self.note_message(message.origin, &message.text);
         let labels = message.attachments.iter().cloned().map(|path| Attachment::Path(path).label()).collect();
         self.transcript.push_steered(message.text, labels, message.images, message.origin, message.cards);
         let changed = self.transcript.items.len() - 1;
@@ -2535,12 +2550,49 @@ impl ThreadRunner {
         let from_app = from_app
             || (message.origin == Origin::Handoff
                 && matches!(self.transcript.items.last(), Some(Item::FreshSession { .. })));
-        if !from_app || (message.origin == Origin::App && message.text.starts_with(RESTART_MESSAGE)) {
+        let app = |text: &str| message.origin == Origin::App && message.text.starts_with(text);
+        if !from_app || app(RESTART_MESSAGE) || app(UNANSWERED_MESSAGE) {
             return None;
         }
-        let (reply, at) = ar_agents::transcript::unanswered_reply(&self.transcript.items)?;
         let now = jiff::Timestamp::now().as_second();
-        Some(unread_reply_note(reply, at.map(|at| crate::usage::clock_time(at, now))))
+        let time = |at: Option<i64>| at.map(|at| crate::usage::clock_time(at, now));
+        let items = &self.transcript.items;
+        match ar_agents::transcript::unanswered_reply(items) {
+            Some((reply, at)) => Some(unread_reply_note(reply, time(at))),
+            None => ar_agents::transcript::answer_alone(items).map(|at| answered_note(time(at))),
+        }
+    }
+
+    /// Whether the user's messages since the last finished turn still need
+    /// an answer: a turn a bot ends without one is asked for it once.
+    fn note_message(&mut self, origin: Origin, text: &str) {
+        // A slash command is for the CLI, which may answer it without a word.
+        if origin.is_user() && !text.starts_with('/') {
+            self.answer_owed = true;
+        }
+    }
+
+    /// Settles how the bot's turn that began at `start` ends, before the
+    /// queue goes on: whether it left nothing to read, and if the user's
+    /// message is still unanswered then, asks for the answer.
+    fn end_bot_turn(&mut self, start: usize) {
+        let silent = ar_agents::transcript::ends_silently(&self.transcript.items[start..]);
+        self.quiet_end = silent && !self.answer_owed;
+        // Its background work brings it back, and a message of theirs that waits gets its own turn.
+        if silent && (self.background_work > 0 || self.delivery.pending().any(|message| message.origin.is_user())) {
+            return;
+        }
+        if std::mem::take(&mut self.answer_owed) && silent {
+            self.delivery.wait_first(Queued {
+                id: message_id(),
+                text: UNANSWERED_MESSAGE.to_owned(),
+                attachments: Vec::new(),
+                images: Vec::new(),
+                origin: Origin::App,
+                cards: Vec::new(),
+                pauses: Vec::new(),
+            });
+        }
     }
 
     fn send_now(&mut self, message: &Queued, cx: &mut Context<Self>) -> bool {
@@ -2556,9 +2608,17 @@ impl ThreadRunner {
         if message.origin == Origin::User {
             self.last_sent = self.delivery.original_message(message).cloned();
         }
+        // Cut off by a restart, the turn still owes what its message asked for.
+        if message.origin == Origin::App && message.text.starts_with(RESTART_MESSAGE) {
+            let items = &self.transcript.items;
+            let last = items.iter().rposition(|item| matches!(item, Item::User { origin, .. } if origin.is_user()));
+            self.answer_owed |= last
+                .is_some_and(|at| !items[at..].iter().any(|item| matches!(item, Item::Agent { ends_turn: true, .. })));
+        }
         // The transcript shows what the user typed, and the updates that went with it apart.
         let (shown, updates) = self.delivery.shown(message);
         let (shown, updates) = (shown.clone(), updates.cloned());
+        let (shown_origin, shown_text) = (shown.origin, shown.text.clone());
         let files = message.attachments.iter().cloned().map(Attachment::Path);
         let unheard = std::mem::take(&mut self.unheard).without(message);
         let images = unheard.images().chain(&message.images).map(|path| image(path));
@@ -2600,6 +2660,9 @@ impl ThreadRunner {
             }
         }
         let accepted = sent.is_ok();
+        if accepted {
+            self.note_message(shown_origin, &shown_text);
+        }
         match sent {
             Ok(()) => {
                 if message.origin != Origin::Handoff {
@@ -3063,6 +3126,21 @@ impl ThreadRunner {
                 cx.background_executor().timer(ROLLOVER_CHECK_WAIT).await;
                 let _ = this.update(cx, Self::check_rollover);
             }));
+        }
+        if matches!(event, Event::TurnFinished { .. }) {
+            self.quiet_end = false;
+            // The user stopped it: they aren't waiting for the answer.
+            if self.stopping {
+                self.answer_owed = false;
+            }
+        }
+        if finished && self.bot.is_some() {
+            // Where the turn began: what it did by itself, or its message.
+            let start = self.transcript.turn_start().unwrap_or_else(|| {
+                let message = |item: &Item| matches!(item, Item::User { .. } | Item::FreshSession { .. });
+                self.transcript.items.iter().rposition(message).map_or(0, |at| at + 1)
+            });
+            self.end_bot_turn(start);
         }
         let steps = self.delivery.observe(&event);
         if matches!(event, Event::TurnFinished { .. }) {
@@ -3755,7 +3833,11 @@ impl ThreadRunner {
 
     /// The agent's last reply in the conversation.
     fn last_reply(&self) -> Option<String> {
-        self.transcript.last_reply().map(str::to_owned)
+        // A bot that ended its turn without a reply said nothing to pass on.
+        if self.quiet_end {
+            return None;
+        }
+        self.transcript.last_reply().filter(|reply| !ar_agents::transcript::is_no_reply(reply)).map(str::to_owned)
     }
 
     /// A test hook for screenshots: adds `item` to the conversation as if the agent made it.
@@ -4385,6 +4467,8 @@ pub enum AppPrompt {
     Resumed,
     /// The app tried a turn again after a sign-in error.
     Retried,
+    /// A bot ended its turn on the user's message without answering it.
+    Unanswered,
 }
 
 impl AppPrompt {
@@ -4398,6 +4482,7 @@ impl AppPrompt {
             CARRY_ON_MESSAGE => Some(Self::CarriedOn),
             RESUME_MESSAGE => Some(Self::Resumed),
             RETRY_MESSAGE => Some(Self::Retried),
+            UNANSWERED_MESSAGE => Some(Self::Unanswered),
             // With what the agent is to do again, which the conversation doesn't show.
             text if text.starts_with(RESTART_OPENING) => Some(Self::Restarted),
             _ => None,
@@ -4412,6 +4497,7 @@ impl AppPrompt {
             Self::CarriedOn => "Turn cut short",
             Self::Resumed => "Resumed after a pause",
             Self::Retried => "Tried again after a sign-in error",
+            Self::Unanswered => "Asked for an answer",
         }
     }
 }
@@ -4422,6 +4508,10 @@ const RESUME_MESSAGE: &str = "Your work was paused before you finished, and has 
 
 /// What a thread whose turn failed on a passing sign-in error tells its agent as the app tries again.
 const RETRY_MESSAGE: &str = "Your last turn was cut off by a sign-in error. Carry on where you left off.";
+
+/// What a bot is told when its turn on the user's message ends without a reply.
+const UNANSWERED_MESSAGE: &str = "Your turn ended without a reply to the user's message. They are always answered: reply to it now (thread_read \
+     has it, if you don't see it).";
 
 /// How many times a turn is tried again after a passing error.
 pub const RETRY_ATTEMPTS: u32 = 3;
@@ -5046,6 +5136,26 @@ mod handoff_tests {
         assert!(!replies_of(&bench)[1].contains("hasn't answered"));
     }
 
+    #[test]
+    fn a_bot_ends_a_turn_without_a_reply_but_always_answers_the_user() {
+        let mut bench = Bench::new();
+        bench.send("hello");
+        bench.wait("the first reply", |runner| answered(runner, "OK: hello"));
+        bench.update(|runner, cx| runner.deliver("hush".into(), Origin::App, cx));
+        bench.wait("the silent turn", |runner| answered(runner, "NO_REPLY"));
+        assert!(bench.read(|runner| runner.quiet_end() && runner.last_reply().is_none()));
+        // With only the answer since the user wrote, the bot is told that rather than given an update to replace.
+        bench.update(|runner, cx| runner.deliver("tick".into(), Origin::Task, cx));
+        bench.wait("the update", |runner| answered(runner, "OK: tick [You answered the user]"));
+        assert!(!bench.read(ThreadRunner::quiet_end));
+        // The user's own message is asked about once, and then answered.
+        bench.send("hush");
+        bench.wait("the answer asked for", |runner| answered(runner, "OK: Your turn ended without a reply"));
+        let asked = |line: &String| line.starts_with("App: Your turn ended");
+        assert_eq!(bench.lines().iter().filter(|line| asked(line)).count(), 1, "{:#?}", bench.lines());
+        assert!(!bench.read(|runner| runner.quiet_end() || runner.answer_owed));
+    }
+
     /// Whether the agent replied to a message holding `text`, and is done.
     fn answered(runner: &ThreadRunner, text: &str) -> bool {
         let replied = |item: &Item| matches!(item, Item::Agent { text: reply, .. } if reply.contains(text));
@@ -5085,8 +5195,11 @@ mod handoff_tests {
         // The fresh session is another one, and the handoff was its first message, not shown as one.
         let fresh_session = bench.session_id().expect("the fresh session said its id");
         assert_ne!(fresh_session, first_session);
-        let first_reply =
-            format!("Agent: OK: {}", handoff_prompt(HANDOFF).split_whitespace().collect::<Vec<_>>().join(" "));
+        // All the bot said since the user wrote is its answer to them, which the handoff's turn is told.
+        let first_reply = format!(
+            "Agent: OK: {} [You answered the user]",
+            handoff_prompt(HANDOFF).split_whitespace().collect::<Vec<_>>().join(" ")
+        );
         assert_eq!(lines[3], first_reply);
         // What was sent during the handoff reached the fresh session, after the handoff.
         assert_eq!(lines[4..6], ["User: and the tests?", "Task: t1 (Index the docs) is done"]);

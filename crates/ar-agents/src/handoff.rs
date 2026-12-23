@@ -11,7 +11,7 @@
 use std::fmt::Write as _;
 
 use crate::delivery::Origin;
-use crate::transcript::{Item, Tool, ToolStatus};
+use crate::transcript::{Item, Tool, ToolStatus, is_no_reply};
 use crate::{PlanStep, StepStatus};
 
 /// How the first message of an agent taking over a thread begins.
@@ -275,7 +275,9 @@ fn entries<'a>(items: &'a [Item], previous: &'a str) -> Vec<Entry<'a>> {
                     entries.push(Entry::Told { who, text: first });
                 }
             }
-            Item::Agent { text, .. } if !text.trim().is_empty() => entries.push(Entry::Said { who: speaker, text }),
+            Item::Agent { text, .. } if !text.trim().is_empty() && !is_no_reply(text) => {
+                entries.push(Entry::Said { who: speaker, text });
+            }
             Item::Agent { .. } => {}
             Item::Tool(tool) => entries.push(Entry::Tool(tool)),
             Item::Notice { text } => entries.push(Entry::Said { who: "Note", text }),

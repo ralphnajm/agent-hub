@@ -32,7 +32,7 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::subscriptions::{self, Spot, Subscription};
 use crate::ui::syntax;
 use ar_agents::ToolKind;
-use ar_agents::transcript::{Activity, Item, ToolStatus};
+use ar_agents::transcript::{Activity, Item, NO_REPLY, ToolStatus, is_no_reply};
 use ar_orbs::{OrbSize, OrbState};
 use ar_repo::hash;
 
@@ -215,8 +215,17 @@ pub(super) fn hidden(item: &Item) -> bool {
         Item::FreshSession { continued, .. } => continued.is_none(),
         // As threads from before the handoff was kept out of sight marked it.
         Item::Notice { text } => text == "New session, from memory",
+        // A bot's turn that ends without a reply says so to the app alone.
+        Item::Agent { text, .. } => is_no_reply(text),
         _ => false,
     }
+}
+
+/// Whether a bot's words are its way of saying nothing, or, while they still
+/// come in (`streaming`), may become that.
+fn unsaid(text: &str, streaming: bool) -> bool {
+    let text = text.trim();
+    is_no_reply(text) || (streaming && !text.is_empty() && NO_REPLY.starts_with(text))
 }
 
 /// The agent's message, with its copy button below it on hover; beside its
@@ -479,6 +488,12 @@ fn render_content(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity
                     }),
             )
             .into_any_element()
+        }
+        // What a bot ends a turn without a reply with never shows, not even as it comes in.
+        Item::Agent { text, .. }
+            if ended.is_some() && unsaid(text, transcript.busy && index + 1 == transcript.items.len()) =>
+        {
+            div().into_any_element()
         }
         // A turn reads as one block: its words sit close to the work around them.
         Item::Agent { text, ends_turn, .. }

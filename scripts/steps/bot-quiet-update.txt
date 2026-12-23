@@ -1,0 +1,56 @@
+# A bot ends a turn without a reply when an update changes nothing for the user: the chat shows the update and no
+# message, and isn't unread. The user's own message is asked about once and answered.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click 25 65
+text Start a chat
+click 835 444
+type hello there
+key Return
+within 20 item OK: hello there
+entity thread "title=hello there" state=idle
+click Watcher
+text Message Claude Code
+click 835 444
+type hello watcher
+key Return
+within 20 item OK: hello watcher
+entity thread "title=hello watcher" state=idle
+# News from another thread while the other chat is open: a reply, which leaves the bot unread.
+click Conversations
+click hello there
+settled
+sh python3 scripts/mcp-call.py "hello there" thread_send '{"thread": "19d0000000a-1-0", "message": "The index is ready", "reply": false}' 'Sent to thread'
+within 20 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%OK:%The index is ready%' => 1
+within 20 sql SELECT count(*) FROM entities, json_each(entities.body, '$.value') AS repo, json_each(repo.value) AS unread WHERE entities.kind = 'ui_state' AND entities.id = 'unread_threads' AND unread.value = '19d0000000a-1-0' => 1
+click Watcher
+settled
+within 20 sql SELECT count(*) FROM entities, json_each(entities.body, '$.value') AS repo, json_each(repo.value) AS unread WHERE entities.kind = 'ui_state' AND entities.id = 'unread_threads' AND unread.value = '19d0000000a-1-0' => 0
+# Nothing new: the turn ends without a reply, and the bot stays read.
+click Conversations
+click hello there
+settled
+sh python3 scripts/mcp-call.py "hello there" thread_send '{"thread": "19d0000000a-1-0", "message": "hush, the index is still ready", "reply": false}' 'Sent to thread'
+within 20 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"text":"NO_REPLY"%' => 1
+entity thread "title=hello watcher" state=idle
+# Nothing is marked: give a mark the time it would take to be saved.
+wait 1000
+sql SELECT count(*) FROM entities, json_each(entities.body, '$.value') AS repo, json_each(repo.value) AS unread WHERE entities.kind = 'ui_state' AND entities.id = 'unread_threads' AND unread.value = '19d0000000a-1-0' => 0
+click Watcher
+settled
+# The word and the words on the way are in no shot.
+shot quiet
+# The next update quotes the last real one, not the turn without a reply.
+click Conversations
+click hello there
+sh python3 scripts/mcp-call.py "hello there" thread_send '{"thread": "19d0000000a-1-0", "message": "A review waits", "reply": false}' 'Sent to thread'
+within 20 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%Your last update: OK:%The index is ready%A review waits%' => 1
+# The user is always answered.
+click Watcher
+text Message Claude Code
+click 835 800
+type hush please
+key Return
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%OK: Your turn ended without a reply%' => 1
+settled
+# The word and the words on the way are in no shot.
+shot answered

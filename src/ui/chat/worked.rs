@@ -23,7 +23,7 @@ use super::tool::{Place, place, render_tool};
 use super::{COLUMN, ChatView};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_agents::transcript::{Item, ToolStatus};
+use ar_agents::transcript::{Item, ToolStatus, in_silent_turn, is_no_reply};
 
 /// The space between the steps of an open row.
 const STEP_GAP: f32 = 12.;
@@ -50,8 +50,15 @@ pub(super) fn ends_turn(item: &Item) -> bool {
 /// Whether the item at `index` is something the agent said before its final
 /// message, in a turn that ended: one of the first `ended` items.
 fn is_note(items: &[Item], index: usize, ended: usize) -> bool {
-    let Some(Item::Agent { text, ends_turn: false, .. }) = items.get(index) else { return false };
-    if index >= ended || text.contains(ar_tasks::widgets::LANGUAGE) {
+    let Some(Item::Agent { text, ends_turn: last, .. }) = items.get(index) else { return false };
+    if index >= ended || is_no_reply(text) || text.contains(ar_tasks::widgets::LANGUAGE) {
+        return false;
+    }
+    // All a turn said before ending without a reply was on the way.
+    if in_silent_turn(items, index) {
+        return true;
+    }
+    if *last {
         return false;
     }
     let rest = &items[index + 1..ended.min(items.len())];
@@ -62,7 +69,8 @@ fn is_note(items: &[Item], index: usize, ended: usize) -> bool {
     // Words that follow one another are one message, so the final one is more than what's right after.
     let apart = rest.iter().position(|item| !matches!(item, Item::Agent { .. }));
     apart.is_some_and(|at| {
-        rest[at..].iter().any(|item| matches!(item, Item::Agent { text, .. } if !text.trim().is_empty()))
+        let said = |text: &str| !text.trim().is_empty() && !is_no_reply(text);
+        rest[at..].iter().any(|item| matches!(item, Item::Agent { text, .. } if said(text)))
     })
 }
 
@@ -79,6 +87,7 @@ fn folds_notes(items: &[Item], worked: &Worked, ended: usize) -> bool {
 fn step(items: &[Item], index: usize, ended: Option<usize>) -> Option<Step> {
     let folded = ended.is_some_and(|ended| index < ended);
     match items.get(index)? {
+        Item::Agent { text, .. } if ended.is_some() && is_no_reply(text) => Some(Step::Hidden),
         Item::Agent { .. } => ended.filter(|&ended| is_note(items, index, ended)).map(|_| Step::Note),
         Item::Compacted { .. } if folded => Some(Step::Compaction),
         // Questions held from before a restart wait for an answer.
@@ -304,7 +313,9 @@ pub(super) fn render(
             Item::Tool(tool) if place(tool) == Place::Hidden && view.read(cx).find_item() != Some(index) => None,
             Item::Tool(tool) => super::items::render_call(tool, index, cwd, cx, view),
             Item::Thinking { text, seconds } => Some(render_thinking(text, *seconds, index, cx, view)),
-            Item::Agent { text, .. } => Some(super::items::render_agent(text, index, true, view, cx)),
+            Item::Agent { text, .. } if !is_no_reply(text) => {
+                Some(super::items::render_agent(text, index, true, view, cx))
+            }
             Item::Compacted { manual, tokens_before, tokens_after } => {
                 Some(render_compacted(*manual, *tokens_before, *tokens_after, cx))
             }

@@ -63,7 +63,7 @@ fn entries<'a>(items: impl IntoIterator<Item = &'a Item>, own: bool) -> Vec<Entr
                 };
                 message(&mut entries, who, text, turn_at, session);
             }
-            Item::Agent { text, .. } if !text.trim().is_empty() => {
+            Item::Agent { text, .. } if !text.trim().is_empty() && !ar_agents::transcript::is_no_reply(text) => {
                 message(&mut entries, if own { "you" } else { "agent" }, text, turn_at, session);
             }
             Item::Error { text, .. } => message(&mut entries, "error", text, turn_at, session),

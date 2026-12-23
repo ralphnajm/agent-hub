@@ -985,24 +985,72 @@ pub fn unanswered_run(items: &[Item], index: usize) -> Option<std::ops::Range<us
     Some(start..end)
 }
 
+/// The word a bot ends a turn with when the user has nothing to read in it.
+pub const NO_REPLY: &str = "NO_REPLY";
+
+/// Whether `text` is only [`NO_REPLY`].
+pub fn is_no_reply(text: &str) -> bool {
+    text.trim() == NO_REPLY
+}
+
+/// What `item` says, if it's words of the agent's.
+fn words(item: &Item) -> Option<&str> {
+    match item {
+        Item::Agent { text, .. } if !text.trim().is_empty() => Some(text),
+        _ => None,
+    }
+}
+
+/// Whether a finished turn of these items left nothing to read: its last words
+/// are [`NO_REPLY`], or it has none.
+pub fn ends_silently(turn: &[Item]) -> bool {
+    turn.iter().rev().find_map(words).is_none_or(is_no_reply)
+}
+
+/// Whether the item at `index` is in a turn that ended with [`NO_REPLY`] and
+/// that no message of the operator's started or joined: none of its words is
+/// a reply. The operator is always answered, so what came before the word in
+/// their turn still is.
+pub fn in_silent_turn(items: &[Item], index: usize) -> bool {
+    let between = |item: &Item| {
+        matches!(item, Item::User { .. } | Item::Notice { .. } | Item::Error { .. } | Item::FreshSession { .. })
+    };
+    let last = |item: &Item| matches!(item, Item::Agent { ends_turn: true, .. });
+    let start = items[..index].iter().rposition(|item| between(item) || last(item)).map_or(0, |at| at + 1);
+    let end = items[index..]
+        .iter()
+        .position(|item| between(item) || last(item))
+        .map_or(items.len(), |at| index + at + usize::from(last(&items[index + at])));
+    items[start..end.max(start)].iter().rev().find_map(words).is_some_and(is_no_reply)
+        && !items[..start].iter().rev().take_while(|item| matches!(item, Item::User { .. })).any(from_operator)
+}
+
 /// The parts of one run (no operator message in `items`) that each end in a
 /// reply: the agent's last words before the next message that isn't the
 /// operator's or before its session gives way to a fresh one, or before the
 /// end once the turn is over. Words in the middle
 /// of a turn aren't replies, and a turn still running (`busy`) has none yet.
+/// Nor does a turn that ended with [`NO_REPLY`] ([`in_silent_turn`]).
 /// A segment starts after the previous one's reply.
 pub fn reply_segments(items: &[Item], busy: bool) -> Vec<std::ops::Range<usize>> {
+    segments_in(items, 0..items.len(), busy)
+}
+
+/// [`reply_segments`] of `run`, as ranges of `items`.
+fn segments_in(items: &[Item], run: std::ops::Range<usize>, busy: bool) -> Vec<std::ops::Range<usize>> {
     let mut segments = Vec::new();
-    let (mut start, mut reply) = (0, None);
-    for (at, item) in items.iter().enumerate() {
-        match item {
+    let (mut start, mut reply) = (run.start, None);
+    for at in run {
+        match &items[at] {
             Item::User { .. } | Item::FreshSession { .. } => {
                 if let Some(end) = reply.take() {
                     segments.push(start..end + 1);
                     start = end + 1;
                 }
             }
-            Item::Agent { text, .. } if !text.trim().is_empty() => reply = Some(at),
+            item if words(item).is_some_and(|text| !is_no_reply(text)) && !in_silent_turn(items, at) => {
+                reply = Some(at);
+            }
             _ => {}
         }
     }
@@ -1017,11 +1065,7 @@ pub fn reply_segments(items: &[Item], busy: bool) -> Vec<std::ops::Range<usize>>
 /// after an operator's message, which answers it and stays.
 pub fn updates_in(items: &[Item], run: std::ops::Range<usize>, busy: bool) -> Vec<std::ops::Range<usize>> {
     let answered = run.start > 0 && from_operator(&items[run.start - 1]);
-    reply_segments(&items[run.clone()], busy)
-        .into_iter()
-        .skip(usize::from(answered))
-        .map(|segment| segment.start + run.start..segment.end + run.start)
-        .collect()
+    segments_in(items, run, busy).into_iter().skip(usize::from(answered)).collect()
 }
 
 /// The bot's last update, with when it came, if the operator hasn't written
@@ -1034,6 +1078,17 @@ pub fn unanswered_reply(items: &[Item]) -> Option<(&str, Option<i64>)> {
         Item::Agent { text, at, .. } if !text.trim().is_empty() => Some((text.as_str(), *at)),
         _ => None,
     })
+}
+
+/// When the bot answered the operator's last message, if that answer is all it
+/// has said since; `None` otherwise.
+pub fn answer_alone(items: &[Item]) -> Option<Option<i64>> {
+    let start = items.iter().rposition(from_operator)? + 1;
+    let [answer] = segments_in(items, start..items.len(), false).try_into().ok()?;
+    match &items[answer.end - 1] {
+        Item::Agent { at, .. } => Some(*at),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -1618,5 +1673,49 @@ mod tests {
         let old: Item = serde_json::from_str(r#"{"type":"agent","text":"Hi"}"#).unwrap();
         assert!(matches!(old, Item::Agent { ends_turn: false, .. }));
         assert!(!serde_json::to_string(&old).unwrap().contains("ends_turn"));
+    }
+
+    #[test]
+    fn a_turn_that_ends_with_no_reply_has_none() {
+        use crate::delivery::Origin;
+        let user = |origin| Item::User {
+            text: String::new(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            rewind: None,
+            origin,
+            cards: Vec::new(),
+            at: None,
+        };
+        let agent = |text: &str, ends_turn| Item::Agent { text: text.into(), at: Some(5), ends_turn };
+        let thought = || Item::Thinking { text: String::new(), seconds: None };
+        let start = [user(Origin::User), agent("Done.", true)];
+        // After an answer, and after an update, with words on the way.
+        let mut items = start.to_vec();
+        items.extend([user(Origin::Task), agent("Let me check.", false), thought(), agent(" NO_REPLY\n", true)]);
+        assert_eq!(reply_segments(&items, false), std::slice::from_ref(&(0..2)));
+        assert_eq!(answer_alone(&items), Some(Some(5)));
+        assert_eq!(unanswered_reply(&items), None);
+        assert!(in_silent_turn(&items, 3) && !in_silent_turn(&items, 1));
+        assert!(ends_silently(&items[3..]) && ends_silently(&[thought()]) && !ends_silently(&items[..2]));
+        items.extend([user(Origin::Task), agent("One review waits.", true), user(Origin::App), agent(NO_REPLY, true)]);
+        assert_eq!(unanswered_reply(&items), Some(("One review waits.", Some(5))));
+        assert_eq!(answer_alone(&items), None);
+        // A turn the agent started by itself leaves the answer before it alone.
+        let mut itself = start.to_vec();
+        itself.extend([thought(), agent("Checking.", false), thought(), agent(NO_REPLY, true)]);
+        assert_eq!(reply_segments(&itself, false), std::slice::from_ref(&(0..2)));
+        // In the operator's own turn the word is only left out, and their answer stays.
+        let mut own = vec![user(Origin::User), user(Origin::Task), agent("Yes.", false), thought()];
+        own.push(agent(NO_REPLY, true));
+        assert_eq!(reply_segments(&own, false), std::slice::from_ref(&(0..3)));
+        // A fresh session's handoff turn can be silent too.
+        let fresh = [
+            user(Origin::User),
+            agent("Done.", true),
+            Item::FreshSession { bot: "Keeper".into(), handoff: None, at: None, continued: None },
+            agent(NO_REPLY, true),
+        ];
+        assert_eq!(reply_segments(&fresh, false), std::slice::from_ref(&(0..2)));
     }
 }

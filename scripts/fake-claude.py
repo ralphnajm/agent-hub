@@ -757,9 +757,12 @@ class Session:
         text = text.removeprefix(notice)
         # A bot's own last update, quoted in front of the message, isn't what it's asked.
         asked = re.sub(r"^The user hasn't answered your last update.*?\nYour last update[^\n]*\n+", "", text, flags=re.S)
+        asked = re.sub(r"^You answered the user[^\n]*\n+", "", asked)
         lowered = asked.lower()
         # It's echoed without the instructions in between, which would fill the chat.
         text = re.sub(r"(hasn't answered your last update).*?\n(Your last update)", r"\1. \2", text, count=1, flags=re.S)
+        # The note after an answer is echoed behind the message, so the message still reads first.
+        text = re.sub(r"^(You answered the user)[^\n]*\n+(.*)", r"\2 [\1]", text, flags=re.S)
         if re.match(r"Review (?:CR-|r)\d+: (?:changes requested|comments)\n\n", text):
             # Match fixture keywords in the review feedback, without the app's instructions at the end.
             lowered = text.rsplit("\n\n", 1)[0].lower()
@@ -844,6 +847,9 @@ class Session:
             return self.reply(["Back", "at", "it."], 0.01)
         if reset and "count this notice" in text:
             return self.reply(f"Reset noted with: {text}".split(), 0.01)
+        # A bot with nothing to say: it looks something up, then ends its turn without a reply.
+        if "hush" in lowered:
+            return self.reply(["NO_REPLY"], 0.01, work=("Let me check.", 1))
         if "narrate" in lowered:
             last = 30 if "hold" in lowered else 1
             return self.reply(["The", "build", "passes."], 0.01, work=(1, 1, NARRATED[0], 1, NARRATED[1], 1, last))

@@ -504,7 +504,10 @@ impl ChatView {
         self.transcript(cx)
             .items
             .iter()
-            .filter(|item| matches!(item, ar_agents::transcript::Item::Agent { .. }))
+            .filter(|item| {
+                matches!(item, ar_agents::transcript::Item::Agent { text, .. }
+                    if !ar_agents::transcript::is_no_reply(text))
+            })
             .count()
     }
 

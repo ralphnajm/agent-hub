@@ -1137,8 +1137,21 @@ operator's message answers it: it always shows, and only the ones after it (*upd
   the app (automations, scripts), a review round or a fresh session's handoff, when the bot's last update has no
   operator message after it.
   It is sent, not kept: the transcript, `thread_read`, history and export show the message as it was. Restart
-  recovery, quiet and steered messages, and every thread that isn't a bot's own get none. `bot_prompt`
-  explains the rule to the bot.
+  recovery, quiet and steered messages, and every thread that isn't a bot's own get none. A bot that has only
+  answered the operator since they wrote (`answer_alone`) gets `answered_note` instead: the answer stays, so
+  say nothing or only what's new. `bot_prompt` explains both to the bot.
+- **A turn can end without a reply.** The bot's last words are exactly `NO_REPLY` (`transcript::NO_REPLY`), or
+  it has none. The item is stored as it came. A turn that ended with the word and that no operator message
+  started or joined (`in_silent_turn`) has no reply in `reply_segments`, its earlier words included, so the
+  last real update stays the newest and is what the next note quotes; its words fold into its "Worked" row. The
+  word never shows in a bot's chat, even as it streams in, and `thread_read`, handoffs, find and export leave it
+  out. Such a turn leaves no unread mark (`ThreadRunner::quiet_end`; an earlier mark stays) and passes no reply
+  to a thread watching or waiting for the bot.
+- **The operator is always answered.** The runner notes that their message started or joined a turn
+  (`answer_owed`; a slash command doesn't count). If a turn then finishes with nothing to read, the chat is
+  marked unread and the bot is asked once for the answer, a message of the app's that shows as a line ("Asked
+  for an answer"). It isn't asked while background work will bring it back, or while another message of the
+  operator's waits, and a turn they stopped owes nothing.
 - **The view folds.** `ui::chat::latest` renders every reply of a run but the newest folded under one row
   ("3 earlier updates"; it opens to them) in a bot's own chat, for every run. It is a view over the items: nothing
   is stored and no thread data changes. Unread is one flag per thread, so a run of replies already counts once.

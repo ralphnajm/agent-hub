@@ -33,7 +33,7 @@ sh touch "$XDG/finish-handoff"
 within 30 log Bot session gave way to a fresh one
 within 30 item OK: and the tests
 sql SELECT json_extract(body, '$.bot') || ': ' || json_extract(body, '$.handoff') FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'fresh_session' => Watcher: Carry on: watch the index.
-sql SELECT json_extract(body, '$.text') LIKE 'OK: Agent Hub: this is a fresh session.%Carry on: watch the index.' FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND idx = (SELECT idx + 1 FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'fresh_session') => 1
+sql SELECT json_extract(body, '$.text') LIKE 'OK: Agent Hub: this is a fresh session.%Carry on: watch the index. [You answered the user]' FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND idx = (SELECT idx + 1 FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'fresh_session') => 1
 sql SELECT (SELECT idx FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session') < (SELECT idx FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"and the tests"%') => 1
 sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND body LIKE '%and the tests%' => 0
 # Another session, not the first one resumed.

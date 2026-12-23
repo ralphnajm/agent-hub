@@ -259,7 +259,10 @@ impl WorkspaceView {
     /// unexpectedly; that's no desktop notification.
     pub(super) fn thread_event_unread(&mut self, thread: &ThreadRef, event: &ThreadEvent, cx: &mut Context<Self>) {
         let unread = match event {
-            ThreadEvent::TurnEnded { .. } | ThreadEvent::Failed { .. } => true,
+            ThreadEvent::TurnEnded { .. } => {
+                !self.runners.get(&thread.id).is_some_and(|runner| runner.read(cx).quiet_end())
+            }
+            ThreadEvent::Failed { .. } => true,
             ThreadEvent::Interrupted => self.ended_in_error(thread, cx).is_some(),
             _ => false,
         };

@@ -732,6 +732,16 @@ fn backup(folders: &[&Path], data_dir: &Path) -> std::io::Result<()> {
 /// How much of the bot's last reply the note quotes, in characters.
 const NOTE_REPLY_CHARS: usize = 2_000;
 
+/// [`unread_reply_note`] for a bot that has only answered the user since they
+/// last wrote: there's no update to replace.
+pub fn answered_note(at: Option<String>) -> String {
+    let when = at.map_or_else(String::new, |at| format!(" (at {at})"));
+    format!(
+        "You answered the user{when}, and that stays in the chat. If nothing here is news to them, reply with \
+         exactly NO_REPLY. Otherwise give only what's new."
+    )
+}
+
 /// The note put in front of an update, notice, automation message or handoff
 /// for a bot whose last update the user hasn't answered: its chat shows only
 /// the newest one, so the next should say the whole current state. `at` is
@@ -749,9 +759,8 @@ pub fn unread_reply_note(reply: &str, at: Option<String>) -> String {
          first, the most important on top, then each piece of work still going or just finished, a line each with \
          its state now. Put news into the item it's about, so each subject comes up once. Shorten what still needs \
          the user to the ask and what they need to decide it, and leave out what was settled before. It shouldn't \
-         grow with each update. If nothing changed for them, give the last one again, or, when there's no work \
-         going either, one line with the time it started (\"No news since 06:00\"), never that nothing waits on \
-         them. Don't repeat your answers to the user's own messages: those stay in the chat.\n\
+         grow with each update. If nothing here changes what they know or have to do, reply with exactly NO_REPLY: \
+         your last update stays. Don't repeat your answers to the user's own messages: those stay in the chat.\n\
          Your last update{cut}: {shown}"
     )
 }
@@ -838,14 +847,14 @@ pub fn bot_prompt(
          needs them or waits on them.\n\n\
          Your replies there to updates, notices and automations are progress updates: a snapshot of where the work \
          stands now, not a follow-up to your last message. Those the user hasn't answered replace each other: only \
-         your newest shows, and you get a note with the last one. Write each one afresh, for someone who reads only \
-         that one and has a minute. If something needs them, it comes first, the most important on top (what \
+         your newest shows, and you get a note with the last one. An update that changes nothing for the user needs no \
+         reply: end with exactly NO_REPLY. The user's messages, a report an automation asks for and a thread waiting \
+         for your reply always get one. Write each for someone who reads only that one and has a minute. If something needs them, it comes first, the most important on top (what \
          blocks work, then decisions, then reviews), each with your recommendation and just enough to decide; if \
          nothing does, leave that out rather than say so. Then the work itself, a line each: what it is in plain \
          words with its ticket, and its state now (done, being built, being checked, waiting for what). Each \
-         subject comes up once. Leave out what was settled before, and how you and your workers got there: they \
-         can ask, or open the ticket. An update right after you've answered them holds only what's new: your answer \
-         stays in the chat, so repeat neither it nor everything else that's open.\n\n\
+         subject comes up once. Leave out what was settled before, and how you got there. An update right after \
+         you've answered them holds only what's new.\n\n\
          A follow-up, which only makes sense after the messages before it (don't write this):\n\
          > The worker came back and the tests pass now, so I've sent it on. The other one is still running, I'll let \
          you know when it's done. Nothing is waiting on you.\n\n\

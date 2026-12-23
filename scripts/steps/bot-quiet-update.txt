@@ -16,11 +16,12 @@ key Return
 within 20 item OK: hello watcher
 entity thread "title=hello watcher" state=idle
 # News from another thread while the other chat is open: a reply, which leaves the bot unread.
+# A bot's updates are held for 20 s, to arrive together: wait longer than that.
 click Conversations
 click hello there
 settled
 sh python3 scripts/mcp-call.py "hello there" thread_send '{"thread": "19d0000000a-1-0", "message": "The index is ready", "reply": false}' 'Sent to thread'
-within 20 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%OK:%The index is ready%' => 1
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%OK:%The index is ready%' => 1
 within 20 sql SELECT count(*) FROM entities, json_each(entities.body, '$.value') AS repo, json_each(repo.value) AS unread WHERE entities.kind = 'ui_state' AND entities.id = 'unread_threads' AND unread.value = '19d0000000a-1-0' => 1
 click Watcher
 settled
@@ -30,7 +31,7 @@ click Conversations
 click hello there
 settled
 sh python3 scripts/mcp-call.py "hello there" thread_send '{"thread": "19d0000000a-1-0", "message": "hush, the index is still ready", "reply": false}' 'Sent to thread'
-within 20 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"text":"NO_REPLY"%' => 1
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"text":"NO_REPLY"%' => 1
 entity thread "title=hello watcher" state=idle
 # Nothing is marked: give a mark the time it would take to be saved.
 wait 1000
@@ -43,7 +44,7 @@ shot quiet
 click Conversations
 click hello there
 sh python3 scripts/mcp-call.py "hello there" thread_send '{"thread": "19d0000000a-1-0", "message": "A review waits", "reply": false}' 'Sent to thread'
-within 20 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%Your last update: OK:%The index is ready%A review waits%' => 1
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%Your last update: OK:%The index is ready%A review waits%' => 1
 # The user is always answered.
 click Watcher
 text Message Claude Code

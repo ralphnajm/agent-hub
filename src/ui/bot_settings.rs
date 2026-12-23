@@ -168,7 +168,7 @@ impl WorkspaceView {
         });
         let name = field("Name", editing.map_or_else(String::new, |automation| automation.name.clone()), window, cx);
         let trigger = field(
-            "every 30m · cron 0 9 * * 1-5 · at 2026-12-02 09:00 · on review waiting",
+            "every 30m · cron 0 9 * * 1-5 · at 2026-12-02 09:00 · on pull request waiting",
             editing.map_or_else(String::new, |automation| describe_trigger(&automation.trigger, &zone)),
             window,
             cx,

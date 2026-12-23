@@ -1491,7 +1491,10 @@ mod tests {
     fn a_trigger_is_stored_as_its_event_and_filters_and_an_unknown_one_still_reads() {
         let trigger = parse_trigger("on review answered author:me", &utc()).unwrap();
         let json = serde_json::to_value(&trigger).unwrap();
-        assert_eq!(json, serde_json::json!({"type": "on", "event": "review.answered", "filters": {"author": "me"}}));
+        assert_eq!(
+            json,
+            serde_json::json!({"type": "on", "event": "pull_request.reviewed", "filters": {"author": "me"}})
+        );
         // One of a later build: it's kept, and can be renamed or paused here, but not made.
         let later: Trigger = serde_json::from_str(r#"{"type":"on","event":"moon.full"}"#).unwrap();
         let store = AutomationStore::new(Arc::new(Hub::in_memory().unwrap()), "keeper");

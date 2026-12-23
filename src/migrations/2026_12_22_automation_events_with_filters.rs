@@ -67,15 +67,15 @@ mod tests {
         let cases = [
             (on(json!({"type": "worker_finished"})), "on thread finished by:anyone author:me"),
             (on(json!({"type": "task_status", "status": "done"})), "on ticket status to:done by:anyone author:me"),
-            (on(json!({"type": "review_answered"})), "on review answered by:anyone author:me"),
-            (on(json!({"type": "review_waiting"})), "on review waiting waiting_on:operator by:anyone"),
+            (on(json!({"type": "review_answered"})), "on pull request reviewed by:anyone author:me"),
+            (on(json!({"type": "review_waiting"})), "on pull request waiting waiting_on:operator by:anyone"),
             (
                 on(json!({"type": "files_changed", "repo": "/p", "pattern": "docs/**"})),
                 "on files changed repo:/p path:docs/**",
             ),
             (on(json!({"type": "app_started"})), "on app started"),
             (json!({"type": "every", "minutes": 30}), "every 30m"),
-            (json!({"type": "on", "event": "review.waiting", "filters": {}}), "on review waiting"),
+            (json!({"type": "on", "event": "pull_request.waiting", "filters": {}}), "on pull request waiting"),
         ];
         let rows: Vec<Row> = cases
             .iter()

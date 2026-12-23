@@ -225,12 +225,12 @@ pub fn resolve(trigger: Trigger, known: Known<'_>, projects: &[Project]) -> Resu
                 .find(|task| is_one_of(value, &task.known_key(), &ticket_keys(task)))
                 .map(Task::known_key)
                 .ok_or_else(|| format!("There's no ticket {value}: give its key, such as AH-3"))?,
-            "review" => known
+            "pull_request" => known
                 .tasks
                 .reviews()
                 .find(|review| is_one_of(value, &review.key(), &review_keys(review)))
                 .map(CodeReview::key)
-                .ok_or_else(|| format!("There's no review {value}: give its key, such as PR-3 or demo#19"))?,
+                .ok_or_else(|| format!("There's no pull request {value}: give its key, such as PR-3 or demo#19"))?,
             _ => continue,
         };
     }
@@ -457,7 +457,7 @@ mod tests {
             ("on ticket status project:Twin", "P-4, P-5"),
             ("on ticket status project:Gone", "no project Gone"),
             ("on ticket status ticket:AH-9", "no ticket AH-9"),
-            ("on review answered review:PR-9", "no review PR-9"),
+            ("on pull request reviewed pull_request:PR-9", "no pull request PR-9"),
         ] {
             let err = kept(line).unwrap_err();
             assert!(err.contains(says), "{line}: {err}");

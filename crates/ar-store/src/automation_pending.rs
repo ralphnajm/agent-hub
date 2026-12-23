@@ -23,6 +23,8 @@ use crate::processes;
 /// The variable that tells a script which events set it off, a JSON array.
 pub const EVENTS_VARIABLE: &str = "AGENT_HUB_EVENTS";
 /// The variable that tells a script which review its events are about.
+pub const PULL_REQUEST_VARIABLE: &str = "AGENT_HUB_PULL_REQUEST";
+/// The same under the name it had, for scripts from before.
 pub const REVIEW_VARIABLE: &str = "AGENT_HUB_REVIEW";
 /// The variable that tells a script whether the app is a different build from the one that ran
 /// last, `1` or `0` (`on app started`).
@@ -300,8 +302,9 @@ impl RunEvents {
         for item in &items {
             let events: Vec<Event> = pending.events.extract_if(.., |event| event.item == *item).collect();
             let mut env = vec![(EVENTS_VARIABLE.to_owned(), for_script(&events))];
-            if let Some(review) = events.iter().find_map(Event::review_id) {
-                env.push((REVIEW_VARIABLE.to_owned(), review.to_owned()));
+            if let Some(key) = events.iter().find_map(Event::pull_request_key) {
+                env.push((PULL_REQUEST_VARIABLE.to_owned(), key.to_owned()));
+                env.push((REVIEW_VARIABLE.to_owned(), key.to_owned()));
             }
             if let Some(updated) = events.iter().rev().find_map(|event| event.updated) {
                 env.push((UPDATED_VARIABLE.to_owned(), u8::from(updated).to_string()));
@@ -425,8 +428,8 @@ mod tests {
 
     fn review(id: &str) -> Event {
         Event {
-            event: "review.waiting".into(),
-            item: format!("review:{id}"),
+            event: "pull_request.waiting".into(),
+            item: format!("pull_request:{id}"),
             text: format!("{id} waits."),
             waiting_on: Some("operator".into()),
             ..Event::default()
@@ -541,18 +544,18 @@ mod tests {
 
     #[test]
     fn a_script_runs_once_for_each_thing_as_there_is_room() {
-        let hub = hub_with("on review waiting", script(), None);
-        let mut events: Vec<Event> = (1..=7).map(|n| review(&format!("CR-{n}"))).collect();
-        events.push(review("CR-1"));
+        let hub = hub_with("on pull request waiting", script(), None);
+        let mut events: Vec<Event> = (1..=7).map(|n| review(&format!("PR-{n}"))).collect();
+        events.push(review("PR-1"));
         raise(&hub, 100, events);
         assert_eq!(run(&hub, 105), None, "nothing for the app to carry out");
         let started = scripts(&hub);
         assert_eq!(started.len(), 5);
-        assert_eq!(variable(&started[0], REVIEW_VARIABLE).as_deref(), Some("CR-1"));
+        assert_eq!(variable(&started[0], REVIEW_VARIABLE).as_deref(), Some("PR-1"));
         let given: Vec<serde_json::Value> =
             serde_json::from_str(&variable(&started[0], EVENTS_VARIABLE).unwrap()).unwrap();
         assert_eq!(given.len(), 2, "both of that review");
-        assert_eq!(variable(&started[1], REVIEW_VARIABLE).as_deref(), Some("CR-2"));
+        assert_eq!(variable(&started[1], REVIEW_VARIABLE).as_deref(), Some("PR-2"));
         assert_eq!(pending(&hub).events.len(), 2);
         // The other two wait while all five run, then start.
         run(&hub, 170);
@@ -562,6 +565,17 @@ mod tests {
         assert_eq!(scripts(&hub).len(), 7);
         assert_eq!(pending(&hub).events, []);
         assert_eq!(hub.read(|read| automations_of(read, "bob")).unwrap()[0].runs, 7);
+    }
+
+    #[test]
+    fn a_script_gets_the_key_people_see_in_both_variables() {
+        let hub = hub_with("on pull request waiting", script(), None);
+        raise(&hub, 100, vec![Event { review: Some("demo#19".into()), ..review("q1") }]);
+        run(&hub, 105);
+        let started = scripts(&hub);
+        for name in [PULL_REQUEST_VARIABLE, REVIEW_VARIABLE] {
+            assert_eq!(variable(&started[0], name).as_deref(), Some("demo#19"), "{name}");
+        }
     }
 
     #[test]
@@ -578,12 +592,12 @@ mod tests {
 
     #[test]
     fn a_count_of_runs_ends_it_and_what_still_waited_goes() {
-        let hub = hub_with("on review waiting", script(), Some(1));
-        raise(&hub, 100, vec![review("CR-1"), review("CR-2")]);
+        let hub = hub_with("on pull request waiting", script(), Some(1));
+        raise(&hub, 100, vec![review("PR-1"), review("PR-2")]);
         run(&hub, 105);
         assert_eq!(scripts(&hub).len(), 1);
         assert_eq!(pending(&hub).events, []);
-        raise(&hub, 200, vec![review("CR-3")]);
+        raise(&hub, 200, vec![review("PR-3")]);
         assert_eq!(pending(&hub).events, [], "it has no runs left");
     }
 

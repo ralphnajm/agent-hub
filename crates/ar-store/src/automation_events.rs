@@ -1,5 +1,5 @@
 //! The events a bot's automation can wait for, written `on <thing> <what> [filter:value …]`, such as
-//! `on review answered author:me repo:/work/demo`: which there are ([`KINDS`]), the filters each takes,
+//! `on pull request reviewed author:me repo:/work/demo`: which there are ([`KINDS`]), the filters each takes,
 //! whether an [`Event`] matches them, and how a trigger and an event read in words.
 //!
 //! Who's who is kept as an id everywhere: `operator`, `bot:<id>`, `person:<id>`, `agent:<thread>`, `app` or
@@ -30,14 +30,14 @@ pub const TICKET_UPDATED: &str = "ticket.updated";
 /// Every event about a ticket.
 pub const TICKET_EVENTS: &[&str] =
     &[TICKET_CREATED, TICKET_STATUS, TICKET_ASSIGNED, TICKET_COMMENTED, TICKET_PLANNED, TICKET_UPDATED];
-pub const REVIEW_OPENED: &str = "review.opened";
-pub const REVIEW_UPDATED: &str = "review.updated";
-pub const REVIEW_COMMENTED: &str = "review.commented";
-pub const REVIEW_ANSWERED: &str = "review.answered";
-pub const REVIEW_WAITING: &str = "review.waiting";
-pub const REVIEW_MERGED: &str = "review.merged";
-pub const REVIEW_CLOSED: &str = "review.closed";
-/// Every event about a review.
+pub const REVIEW_OPENED: &str = "pull_request.opened";
+pub const REVIEW_UPDATED: &str = "pull_request.updated";
+pub const REVIEW_COMMENTED: &str = "pull_request.commented";
+pub const REVIEW_ANSWERED: &str = "pull_request.reviewed";
+pub const REVIEW_WAITING: &str = "pull_request.waiting";
+pub const REVIEW_MERGED: &str = "pull_request.merged";
+pub const REVIEW_CLOSED: &str = "pull_request.closed";
+/// Every event about a pull request.
 pub const REVIEW_EVENTS: &[&str] =
     &[REVIEW_OPENED, REVIEW_UPDATED, REVIEW_COMMENTED, REVIEW_ANSWERED, REVIEW_WAITING, REVIEW_MERGED, REVIEW_CLOSED];
 pub const PROJECT_UPDATED: &str = "project.updated";
@@ -49,15 +49,16 @@ pub const INTEGRATION_SIGN_IN: &str = "integration.sign_in";
 pub const FILES_CHANGED: &str = "files.changed";
 pub const APP_STARTED: &str = "app.started";
 
-/// A kind of event, by its name as stored (`review.answered`; written `review answered`).
+/// A kind of event, by its name as stored (`pull_request.reviewed`; written `pull request reviewed`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Kind {
     pub name: &'static str,
     pub filters: &'static [&'static str],
 }
 
-/// The filters every event about a review takes.
-const ON_A_REVIEW: &[&str] = &["by", "author", "reviewer", "assignee", "repo", "project", "host", "ticket", "review"];
+/// The filters every event about a pull request takes.
+const ON_A_REVIEW: &[&str] =
+    &["by", "author", "reviewer", "assignee", "repo", "project", "host", "ticket", "pull_request"];
 
 /// The filters every event about a ticket takes.
 const ON_A_TICKET: &[&str] = &["by", "author", "assignee", "repo", "project", "host", "ticket"];
@@ -87,11 +88,22 @@ pub const KINDS: &[Kind] = &[
     Kind { name: REVIEW_COMMENTED, filters: ON_A_REVIEW },
     Kind {
         name: REVIEW_ANSWERED,
-        filters: &["to", "by", "author", "reviewer", "assignee", "repo", "project", "host", "ticket", "review"],
+        filters: &["to", "by", "author", "reviewer", "assignee", "repo", "project", "host", "ticket", "pull_request"],
     },
     Kind {
         name: REVIEW_WAITING,
-        filters: &["waiting_on", "by", "author", "reviewer", "assignee", "repo", "project", "host", "ticket", "review"],
+        filters: &[
+            "waiting_on",
+            "by",
+            "author",
+            "reviewer",
+            "assignee",
+            "repo",
+            "project",
+            "host",
+            "ticket",
+            "pull_request",
+        ],
     },
     Kind { name: REVIEW_MERGED, filters: ON_A_REVIEW },
     Kind { name: REVIEW_CLOSED, filters: ON_A_REVIEW },
@@ -118,8 +130,12 @@ fn kind(event: &str) -> Option<&'static Kind> {
     KINDS.iter().find(|kind| kind.name == event)
 }
 
+/// The event as a trigger writes it: `pull request opened`.
 fn written(event: &str) -> String {
-    event.replacen('.', " ", 1)
+    match event.split_once('.') {
+        Some(("pull_request", what)) => format!("pull request {what}"),
+        _ => event.replacen('.', " ", 1),
+    }
 }
 
 fn known_events() -> String {
@@ -173,14 +189,15 @@ fn filter_names(kind: &Kind) -> String {
 /// Reads what follows `on`: the event and its filters, `task` as `ticket`.
 pub(crate) fn parse(rest: &str) -> Result<(String, Filters), String> {
     let mut words = words(rest)?;
-    // `on pull request …` and `on pull_request …` name the same events as `on review …`.
+    // `pull request`, two words, is `pull_request` as stored. What it was called, `review`, and its
+    // `answered`, still read.
     if words.len() > 1 && words[0] == "pull" && words[1] == "request" {
-        words.splice(..2, ["review".to_owned()]);
-    } else if words.first().is_some_and(|word| word == "pull_request") {
-        "review".clone_into(&mut words[0]);
+        words.splice(..2, ["pull_request".to_owned()]);
+    } else if words.first().is_some_and(|word| word == "review") {
+        "pull_request".clone_into(&mut words[0]);
     }
-    if words.first().is_some_and(|word| word == "review") && words.get(1).is_some_and(|word| word == "reviewed") {
-        "answered".clone_into(&mut words[1]);
+    if words.first().is_some_and(|word| word == "pull_request") && words.get(1).is_some_and(|word| word == "answered") {
+        "reviewed".clone_into(&mut words[1]);
     }
     let (thing, what) = (words.first().map_or("", String::as_str), words.get(1).map_or("", String::as_str));
     let event = format!("{}.{what}", if thing == "task" { "ticket" } else { thing });
@@ -196,7 +213,7 @@ pub(crate) fn parse(rest: &str) -> Result<(String, Filters), String> {
                 format!("'{word}' isn't a filter: on {} takes {}", written(&event), filter_names(kind))
             });
         };
-        let name = if name == "pull_request" { "review" } else { name };
+        let name = if name == "review" && kind.filters.contains(&"pull_request") { "pull_request" } else { name };
         if filters.insert(name.to_owned(), value.to_owned()).is_some() {
             return Err(format!("{name}: is given twice: a filter takes one value"));
         }
@@ -275,7 +292,7 @@ pub fn convert_old_trigger(trigger: &mut Value) -> bool {
 pub struct Event {
     /// Its [`Kind`]'s name.
     pub event: String,
-    /// What it's about, such as `review:CR-3`: a script runs once for each.
+    /// What it's about, such as `pull_request:PR-3`: a script runs once for each.
     pub item: String,
     /// Unix seconds.
     pub at: i64,
@@ -381,7 +398,7 @@ impl Event {
                 "project" => self.project.as_deref() == Some(value),
                 "host" => self.host.as_deref() == Some(value),
                 "ticket" => named(self.ticket.as_ref(), &self.ticket_keys, value),
-                "review" => named(self.review.as_ref(), &self.review_keys, value),
+                "pull_request" => named(self.review.as_ref(), &self.review_keys, value),
                 "from" => self.from.as_deref() == Some(value),
                 "to" => self.to.as_deref() == Some(value),
                 "path" => self.path.as_deref().is_some_and(|path| glob_matches(value, path)),
@@ -390,16 +407,19 @@ impl Event {
             })
     }
 
-    /// The review it's about, by the id the review tools take.
-    pub fn review_id(&self) -> Option<&str> {
-        self.item.strip_prefix("review:")
+    /// The pull request it's about, by the key people see (`PR-3`, `repo#123`).
+    pub fn pull_request_key(&self) -> Option<&str> {
+        let id = self.item.strip_prefix("pull_request:")?;
+        Some(self.review.as_deref().unwrap_or(id))
     }
 
     /// What a script reads of it.
     fn given(&self) -> Value {
         let mut given = json!({
             "event": self.event, "at": self.at, "text": self.text, "by": self.by, "host": self.host,
-            "repo": self.repo, "project": self.project, "ticket": self.ticket, "review": self.review,
+            "repo": self.repo, "project": self.project, "ticket": self.ticket,
+            // Under both names: scripts from before read `review`.
+            "pull_request": self.review, "review": self.review,
             "title": self.title, "url": self.url, "author": self.author, "reviewers": self.reviewers,
             "assignee": self.assignee, "from": self.from, "to": self.to, "comment": self.comment,
         });
@@ -514,7 +534,7 @@ fn folder_name(repo: &Path) -> String {
 /// What people call a teammate, bot or project by its id, when known.
 pub type Names<'a> = &'a dyn Fn(&str) -> Option<String>;
 
-/// The event a trigger waits for, in words for the user: `When a review by you is answered in demo`.
+/// The event a trigger waits for, in words for the user: `When a pull request by you is reviewed in demo`.
 pub fn event_words(event: &str, filters: &Filters, names: Names<'_>) -> String {
     let get = |name: &str| filters.get(name).map(String::as_str);
     let name = |id: &str| match id {
@@ -541,8 +561,9 @@ pub fn event_words(event: &str, filters: &Filters, names: Names<'_>) -> String {
         ("files", _) => "When files change".to_owned(),
         // A thread on a ticket the bot made.
         ("thread", _) if get("author") == Some("me") => "When a worker".into(),
-        ("ticket" | "review", Some(key)) => format!("When {key}"),
-        ("ticket" | "review" | "thread", _) => format!("When a {thing}"),
+        ("ticket" | "pull_request", Some(key)) => format!("When {key}"),
+        ("pull_request", None) => "When a pull request".into(),
+        ("ticket" | "thread", _) => format!("When a {thing}"),
         _ => return format!("On {}", written(event)),
     };
     if thing != "thread"
@@ -589,7 +610,7 @@ pub fn event_words(event: &str, filters: &Filters, names: Names<'_>) -> String {
         (REVIEW_ANSWERED, _, Some("merge")) => " is told to merge".into(),
         (REVIEW_ANSWERED, _, Some("closed")) => " is closed".into(),
         (REVIEW_ANSWERED, _, Some("chose")) => " has a choice made".into(),
-        (REVIEW_ANSWERED, ..) => " is answered".into(),
+        (REVIEW_ANSWERED, ..) => " is reviewed".into(),
         (REVIEW_OPENED, ..) => " is opened".into(),
         (TICKET_UPDATED | REVIEW_UPDATED, ..) => " is updated".into(),
         (REVIEW_COMMENTED, ..) => " is commented on".into(),
@@ -666,12 +687,12 @@ mod tests {
             "on ticket commented author:me host:linear",
             "on ticket planned ticket:AH-3",
             "on ticket updated repo:/work/demo",
-            "on review answered to:changes_requested reviewer:person:ivan host:github",
-            "on review waiting waiting_on:operator by:anyone",
-            "on review waiting waiting_on:me",
-            "on review opened author:me repo:/work/demo",
-            "on review commented by:operator ticket:AH-3",
-            "on review answered project:\"New \\\"big\\\" site\" review:demo#19",
+            "on pull request reviewed to:changes_requested reviewer:person:ivan host:github",
+            "on pull request waiting waiting_on:operator by:anyone",
+            "on pull request waiting waiting_on:me",
+            "on pull request opened author:me repo:/work/demo",
+            "on pull request commented by:operator ticket:AH-3",
+            "on pull request reviewed project:\"New \\\"big\\\" site\" pull_request:demo#19",
             "on files changed repo:/work/demo path:src/**/*.rs",
             "on files changed repo:\"/my work/a\\\\b\" path:**",
             "on app started",
@@ -755,8 +776,8 @@ mod tests {
             ("host", "github", "local"),
             ("ticket", "ah-3", "AH-4"),
             ("ticket", "WW-9", "9"),
-            ("review", "demo#19", "demo#1"),
-            ("review", "q1", "CR-1"),
+            ("pull_request", "demo#19", "demo#1"),
+            ("pull_request", "q1", "CR-1"),
             ("to", "approved", "closed"),
         ] {
             assert!(event.matches(REVIEW_ANSWERED, &filters(&[(name, yes)]), "hubie"), "{name}:{yes}");
@@ -792,8 +813,8 @@ mod tests {
         for (old, line) in [
             (json!({"type": "worker_finished"}), "on thread finished by:anyone author:me"),
             (json!({"type": "task_status", "status": "done"}), "on ticket status to:done by:anyone author:me"),
-            (json!({"type": "review_answered"}), "on review answered by:anyone author:me"),
-            (json!({"type": "review_waiting"}), "on review waiting waiting_on:operator by:anyone"),
+            (json!({"type": "review_answered"}), "on pull request reviewed by:anyone author:me"),
+            (json!({"type": "review_waiting"}), "on pull request waiting waiting_on:operator by:anyone"),
             (json!({"type": "files_changed", "repo": "/p", "pattern": "a/**"}), "on files changed repo:/p path:a/**"),
             (json!({"type": "files_changed", "project": "/p", "pattern": "**"}), "on files changed repo:/p path:**"),
             (json!({"type": "app_started"}), "on app started"),
@@ -837,8 +858,8 @@ mod tests {
         let read = |events: &[Event]| serde_json::from_str::<Vec<Value>>(&for_script(events)).unwrap();
         let one = &read(&[answered()])[0];
         assert_eq!(
-            (&one["event"], &one["review"], &one["from"]),
-            (&json!("review.answered"), &json!("demo#19"), &Value::Null)
+            (&one["event"], &one["pull_request"], &one["review"], &one["from"]),
+            (&json!("pull_request.reviewed"), &json!("demo#19"), &json!("demo#19"), &Value::Null)
         );
         assert_eq!(one["reviewers"], json!(["operator", "person:ivan"]));
         assert!(one.get("ticket_keys").is_none() && one.get("updated").is_none());
@@ -874,16 +895,16 @@ mod tests {
             ("ticket commented assignee:me host:linear", "When a ticket assigned to the bot gets a comment on Linear"),
             ("ticket planned", "When a ticket gets a plan"),
             ("ticket updated ticket:AH-3", "When AH-3 is updated"),
-            ("review answered author:operator repo:/work/demo", "When a review by you is answered in demo"),
-            ("review answered to:approved by:person:ivan", "When a review is approved, done by Ivan"),
-            ("review answered ticket:AH-3 host:github", "When a review on AH-3 is answered on GitHub"),
-            ("review waiting waiting_on:operator by:anyone", "When a review waits on you"),
-            ("review waiting", "When a review waits on someone"),
-            ("review waiting waiting_on:me", "When a review waits on the bot"),
-            ("review opened author:me repo:/work/demo", "When a review by the bot is opened in demo"),
-            ("review updated host:github", "When a review is updated on GitHub"),
-            ("review commented ticket:AH-3", "When a review on AH-3 is commented on"),
-            ("review merged", "When a review is merged"),
+            ("review answered author:operator repo:/work/demo", "When a pull request by you is reviewed in demo"),
+            ("review answered to:approved by:person:ivan", "When a pull request is approved, done by Ivan"),
+            ("review answered ticket:AH-3 host:github", "When a pull request on AH-3 is reviewed on GitHub"),
+            ("review waiting waiting_on:operator by:anyone", "When a pull request waits on you"),
+            ("review waiting", "When a pull request waits on someone"),
+            ("review waiting waiting_on:me", "When a pull request waits on the bot"),
+            ("review opened author:me repo:/work/demo", "When a pull request by the bot is opened in demo"),
+            ("review updated host:github", "When a pull request is updated on GitHub"),
+            ("review commented ticket:AH-3", "When a pull request on AH-3 is commented on"),
+            ("review merged", "When a pull request is merged"),
             ("review closed review:demo#19", "When demo#19 is closed without a merge"),
             ("files changed repo:/work/demo path:docs/**", "When files change in demo (docs/**)"),
             ("files changed repo:/work/demo path:**", "When files change in demo"),

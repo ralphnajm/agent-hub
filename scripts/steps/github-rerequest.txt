@@ -28,7 +28,7 @@ sh printf rerequested > "$XDG/state/github-stage"
 click Sync GitHub now
 within 30 sql SELECT coalesce(json_extract(body, '$.request.waiting_on'), 'reviewer') FROM entities WHERE kind = 'review' AND json_extract(body, '$.remote.key') = 'demo#19' => reviewer
 within 30 sql SELECT json_extract(body, '$.runs') FROM entities WHERE kind = 'automation' => 1
-sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%Automation a1 (Reviews): Look at it%demo#19 (review q1, %Bring the notes up to date%) is waiting on the user.%' => 1
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%Automation a1 (Reviews): Look at it%demo#19 (%Bring the notes up to date%) is waiting on the user.%' => 1
 # Another sync that brings nothing new sets nothing off.
 click Sync GitHub now
 file state/fake-github.ops 304

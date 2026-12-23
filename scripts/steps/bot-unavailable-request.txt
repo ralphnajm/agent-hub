@@ -19,8 +19,9 @@ text Search settings
 click 111 154                 # Agents
 settled
 scroll 835 600 40
+scroll 835 600 -2
 settled
-click 1109 58                 # Codex
+click 1109 122                # Codex
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["claude"]
 sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t1", "status": "in_development"}'
 within 28 log Desktop notification: Hubie: Codex is disabled: AH-1 waits on Hubie
@@ -46,8 +47,9 @@ text Search settings
 click 111 154                 # Agents
 settled
 scroll 835 600 40
+scroll 835 600 -2
 settled
-click 1109 58                 # Codex
+click 1109 122                # Codex
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["claude","codex"]
 within 28 log Asked the bot what its thread asks
 within 28 item A thread working for you waits on you.

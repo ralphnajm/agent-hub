@@ -11,6 +11,10 @@ const [mode] = process.argv.slice(2);
 if (mode === "--inert-mcp") {
   process.argv.splice(2, 1);
   await import("@earendil-works/pi-claude-code/src/inert-mcp.mjs");
+} else if (mode === "--read-page") {
+  // One page for a turn's `read_page`, which kills this at its time limit.
+  await (await import("./page.ts")).main();
+  process.exit(0);
 } else if (mode === "--version") {
   console.log(`${version} (pi)`);
 } else if (mode === "--sign-in" || mode === "--refresh" || mode === "--usage" || mode === "--title") {

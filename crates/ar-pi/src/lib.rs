@@ -698,6 +698,9 @@ fn tool_call(id: String, name: String, args: &Value) -> ToolCall {
         "find" => ("Find", ToolKind::Search, arg("pattern")),
         "bash" => ("Bash", ToolKind::Run, arg("command")),
         "tool_search" => ("Find tools", ToolKind::Search, arg("query")),
+        // As the other agents name theirs.
+        "read_page" => ("WebFetch", ToolKind::Read, arg("url")),
+        "search_web" => ("WebSearch", ToolKind::Search, arg("query")),
         ASK => ("Ask", ToolKind::Other, args["questions"][0]["question"].as_str().unwrap_or_default()),
         _ => (name.as_str(), ToolKind::Other, ""),
     };
@@ -734,6 +737,20 @@ mod tests {
 
     static SIGNED_IN: Signed = Signed(true);
     static SIGNED_OUT: Signed = Signed(false);
+
+    #[test]
+    fn the_web_tools_show_as_the_other_agents_do() {
+        let shown = |name: &str, args: Value| {
+            let call = tool_call("t".into(), name.into(), &args);
+            (call.label, call.kind, call.summary)
+        };
+        let url = "https://example.com/a";
+        assert_eq!(shown("read_page", json!({"url": url})), ("WebFetch".into(), ToolKind::Read, url.into()));
+        assert_eq!(
+            shown("search_web", json!({"query": "rust"})),
+            ("WebSearch".into(), ToolKind::Search, "rust".into())
+        );
+    }
 
     #[test]
     fn a_turn_opens_with_the_access_token_which_no_trace_keeps() {

@@ -99,7 +99,7 @@ test("the model finds the tools it isn't told of, also in a later turn", async (
   const tools = [TOOL, hidden("project_list", "Lists the projects."), hidden("doc_get", "Reads a document.")];
   const first = await ask(dir.path, 'call tool_search {"query": "projects"}', { tools }, env);
   expect(first.text()).toContain("mcp__agent-hub__project_list: Lists the projects.");
-  const known = ["read", "write", "edit", "grep", "find", "ls", "bash", "tool_search", TOOL.name];
+  const known = ["read", "write", "edit", "grep", "find", "ls", "bash", "tool_search", "read_page", TOOL.name];
   expect(declared(log)).toEqual([...known, tools[1]!.name]);
 
   // Loaded for good: the next process calls it at once. The other still isn't.

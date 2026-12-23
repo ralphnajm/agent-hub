@@ -25,6 +25,7 @@ import { prepare } from "./environment.ts";
 import { FAKE_MODEL, fakeProvider } from "./fake.ts";
 import { skillFolders, withImports } from "./instructions.ts";
 import type { AppTool, Content, FromApp, FromHelper, Image, Limits, ModelInfo, Open } from "./protocol.ts";
+import { webTools } from "./web.ts";
 
 /** pi's own tools, always in this order: the provider's cache depends on it. */
 const TOOLS = ["read", "write", "edit", "grep", "find", "ls", "bash"];
@@ -304,7 +305,7 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
     sessionManager,
     model: reached,
     thinkingLevel: open.effort,
-    customTools: open.tools.map((tool) => tools.define(tool)),
+    customTools: [...webTools(), ...open.tools.map((tool) => tools.define(tool))],
   });
   // A conversation from before there was something to search for goes on with the tools it had.
   if (search) session.setActiveToolsByName([...session.getActiveToolNames(), SEARCH]);

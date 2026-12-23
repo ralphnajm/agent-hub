@@ -4,11 +4,15 @@
   "type": "module",
   "dependencies": {
     "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-claude-code": "github:earendil-works/pi-claude-code#53f46bb5f05ac97c01f077b5bc7b6bb765ce415f",
     "@earendil-works/pi-coding-agent": "1.11.0",
-    "@earendil-works/pi-claude-code": "github:earendil-works/pi-claude-code#53f46bb5f05ac97c01f077b5bc7b6bb765ce415f"
+    "ipaddr.js": "2.5.0",
+    "turndown": "7.2.5",
+    "unpdf": "3.1.0"
   },
   "devDependencies": {
     "@types/bun": "1.5.0",
+    "@types/turndown": "5.0.6",
     "typescript": "5.9.3"
   }
 }

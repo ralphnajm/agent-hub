@@ -39,6 +39,14 @@ for (const path of new Glob("node_modules/**/package.json").scanSync({ cwd: impo
   texts.set(text, (texts.get(text) ?? new Set()).add(`${name} ${version} (${license})`));
 }
 
+// PDF.js and the decoders that unpdf holds, built into it rather than packages of their own.
+const bundled = "node_modules/unpdf/dist/licenses";
+for (const name of [...new Glob("LICENSE_*").scanSync({ cwd: at(bundled) })].sort()) {
+  const of = `${name.slice("LICENSE_".length).replaceAll("_", " ")}, inside unpdf`;
+  const text = await read(join(bundled, name));
+  texts.set(text, (texts.get(text) ?? new Set()).add(of));
+}
+
 const fence = (text: string) => `\`\`\`\n${text}\n\`\`\``;
 const packages = [...texts]
   .map(([text, of]) => ({ text, of: [...of].sort() }))

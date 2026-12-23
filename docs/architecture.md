@@ -964,6 +964,26 @@ is dropped, though a change already asked for is still made. Calls in one reply 
 **Access.** It always has full access: no rules, no sandbox, no permission cards. The permission mode doesn't apply, and
 its row in Settings says so.
 
+**The web tools** are the helper's own ([`web.ts`](../helper/src/web.ts)), the same names and schemas on every model,
+and shown as `WebFetch` (and `WebSearch`) as the other agents' are.
+
+- `read_page(url, offset?)` reads in a process of its own, `agent-hub-pi --read-page` ([`page.ts`](../helper/src/page.ts)),
+  since converting a page can take forever: it's killed after 30 s or by a stop, gets no token and an environment with
+  nothing in it, and keeps no cookies or files.
+- Only `http` and `https`, without a user name or password, and only public addresses: a bare address is checked as
+  written, a name by every address it resolves to, at the lookup the connection itself makes, so what's checked is
+  what's connected to. Loopback, the local network, link-local, carrier and reserved ranges and IPv4 inside IPv6 are
+  refused. Each of up to 5 redirects is checked again. This stops accidents and simple tricks; it isn't a wall, since
+  `bash` reaches the local network.
+- A download has 20 s and 10 MB, counted after decompression. HTML becomes Markdown (`turndown`), a PDF its text by
+  page (`unpdf`), text, JSON and XML stay as they are, and other types are refused. No JavaScript, sign-in or proxy.
+- A call gives 40,000 characters and `offset` reads on. The source comes first, which is what a summary of the
+  conversation keeps (it sees a result's first 2,000 characters). The page's own words are between marks with a random
+  id that say they're data, not instructions. That lowers the risk of a page steering the model, without removing it:
+  the agent has full access.
+- The checks serve one made-up `.test` host from this machine (`AGENT_HUB_PAGE_HOST=name.test=127.0.0.1:port`, taken
+  in that form only).
+
 **The user's MCP servers** are connected to by the app, not by the helper and not through the
 [gateway](#the-gateway), with the app's own pool ([`ar_tools::gateway::Pool`](../crates/ar-tools/src/gateway/pool.rs)).
 

@@ -1,0 +1,38 @@
+# The web tools of Agent Hub's own agent, by its real helper on its fake model: `read_page` reads from a server on this
+# machine that stands in for the made-up host pages.test, shows as `WebFetch` with where the text came from first, and
+# refuses this machine's own addresses.
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+# setup: mkdir -p "$HOME/pages" && printf '<title>Release notes</title><h1>Changes</h1><p>The page says <a href="/more">more</a>.</p>' >"$HOME/pages/notes.html"
+# setup: nohup timeout 600 python3 -m http.server "$FREE_PORT" --bind 127.0.0.1 --directory "$HOME/pages" >"$HOME/pages.log" 2>&1 &
+# env: AGENT_HUB_PI_FAKE_MODEL=1
+# env: AGENT_HUB_PAGE_HOST=pages.test=127.0.0.1:$FREE_PORT
+# env: AR_TEST_SETTINGS=agents
+text Search settings
+scroll 835 600 40
+settled
+click Enable Hub
+within 20 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+click 25 66
+settled
+click 1085 484
+settled
+click 966 202
+text Message Hub
+key Escape
+click 835 444
+type call read_page {"url":"http://pages.test/notes.html"}
+key Return
+item Done: Source: http://pages.test/notes.html
+entity thread agent=hub state=idle
+sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%WebFetch%' AND body LIKE '%[more](http://pages.test/more)%' => 1
+click 558 183
+settled
+shot read
+# This machine's own server is refused, whatever it's called.
+click 835 795
+type call read_page {"url":"http://127.0.0.1/notes.html"}
+key Return
+item Done: 127.0.0.1 is a private address
+entity thread agent=hub state=idle
+shot refused
+sh pkill -f "http.server $FREE_PORT " || true

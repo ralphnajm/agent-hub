@@ -21,6 +21,10 @@ use crate::{API, CHECK_EVERY, Failure, GithubConnector};
 
 pub const POLL_EVERY: Duration = Duration::from_mins(1);
 pub const SCREEN_EVERY: Duration = Duration::from_secs(15);
+/// How often a repo's whole pull list is walked, to notice the ones gone and what changes without
+/// moving a pull request's `updated_at` (a push to its base). The passes between stop at the first
+/// page with nothing new: a big repo's list is hundreds of pages.
+const FULL_EVERY: Duration = Duration::from_hours(1);
 const PAGE_SIZE: usize = 10;
 /// Raised when a pull request is read differently: the stored ones it changes are read again,
 /// though they didn't change on GitHub. 1: a re-request ends the wait on the author.
@@ -80,9 +84,18 @@ impl Job {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct RepoCursor {
+    /// The list's pages as last read, with only the rows that can matter (see [`matters`]).
     pages: Vec<Page>,
+    /// The latest `updated_at` listed by the last pass to end.
     newest: Option<String>,
+    /// The same, of the pass under way.
+    #[serde(default)]
+    passing: Option<String>,
+    /// When the whole list was last walked (Unix seconds); 0 before the first time.
     checked_at: i64,
+    /// The repo's folder, whose change has the list read again from the start.
+    #[serde(default)]
+    path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -299,7 +312,8 @@ impl Pull<'_, '_> {
         self.connector.send(self.token, request)
     }
 
-    fn page(&self, repo: &HostedRepo, n: usize, kept: Option<&Page>) -> Result<Page, Failure> {
+    /// Page `n` of `repo`'s list, and whether it's as last read (`kept`).
+    fn page(&self, repo: &HostedRepo, n: usize, kept: Option<&Page>) -> Result<(Page, bool), Failure> {
         let mut request = Request::get(format!(
             "{API}/repos/{}/pulls?state=all&sort=updated&direction=desc&per_page={PAGE_SIZE}&page={n}",
             repo.name
@@ -309,7 +323,8 @@ impl Pull<'_, '_> {
         }
         let response = self.send(request)?;
         if response.status == 304 {
-            return kept.cloned().ok_or_else(|| failed("GitHub sent an unexpected 304 response"));
+            let kept = kept.cloned().ok_or_else(|| failed("GitHub sent an unexpected 304 response"))?;
+            return Ok((kept, true));
         }
         if !response.ok() {
             return Err(failed(format!("GitHub answered: {}", response.reason(self.token))));
@@ -318,7 +333,7 @@ impl Pull<'_, '_> {
             serde_json::from_str(&response.body).map_err(|_| failed("GitHub sent an unreadable pull request list"))?;
         let next =
             response.header("link").is_some_and(|link| link.split(',').any(|entry| entry.contains("rel=\"next\"")));
-        Ok(Page { etag: response.header("etag").map(str::to_owned), next, rows })
+        Ok((Page { etag: response.header("etag").map(str::to_owned), next, rows }, false))
     }
 
     fn read(&self, repo: &HostedRepo, number: u64) -> Result<Option<PullRequest>, Failure> {
@@ -394,7 +409,11 @@ impl Pull<'_, '_> {
 
     fn list(&self, repo: &HostedRepo, cursor: &mut Cursor, n: usize) -> Result<(), Failure> {
         let previous = cursor.repos.entry(repo.name.clone()).or_default();
-        let page = self.page(repo, n + 1, previous.pages.get(n))?;
+        if previous.path.as_ref().is_some_and(|path| *path != repo.path) {
+            *previous = RepoCursor::default();
+        }
+        previous.path = Some(repo.path.clone());
+        let (mut page, unchanged) = self.page(repo, n + 1, previous.pages.get(n))?;
         let old = self.ctx.read(|read| by_repo(read, &repo.name)).map_err(failed)?;
         let known: BTreeMap<_, _> = old.iter().filter_map(|r| Some((r.request.hosted.as_ref()?.number, r))).collect();
         let seen_before: BTreeMap<_, _> =
@@ -404,7 +423,7 @@ impl Pull<'_, '_> {
         for row in &page.rows {
             let old = known.get(&row.number).copied();
             let read = Job::Read { repo: repo.name.clone(), number: row.number, backfill };
-            if (row.state == "open" || old.is_some())
+            if matters(row, &known)
                 && (seen_before.get(&row.number) != Some(&row)
                     || old.is_some_and(|old| old.repo.as_ref() != Some(&repo.path)))
                 && !cursor.jobs.contains(&read)
@@ -412,21 +431,33 @@ impl Pull<'_, '_> {
                 cursor.jobs.push_back(read);
             }
         }
+        let now = jiff::Timestamp::now().as_second();
+        let full = now.saturating_sub(previous.checked_at) >= FULL_EVERY.as_secs().cast_signed();
+        // Sorted by `updated_at`: past a row older than the last pass saw, nothing has changed.
+        let caught_up = unchanged
+            || page.rows.last().is_some_and(|row| previous.newest.as_ref().is_some_and(|at| row.updated_at < *at));
+        if n == 0 {
+            // A page as last read lists nothing newer than it did then.
+            let listed = page.rows.first().map(|row| row.updated_at.clone()).filter(|_| !unchanged);
+            previous.passing = listed.max(previous.newest.clone());
+        }
         let next = page.next;
+        page.rows.retain(|row| matters(row, &known));
         if let Some(cached) = previous.pages.get_mut(n) {
             *cached = page;
         } else {
             previous.pages.push(page);
         }
-        if next {
+        if next && (full || !caught_up) {
             cursor.jobs.push_back(Job::List { repo: repo.name.clone(), page: n + 1 });
         } else {
-            previous.pages.truncate(n + 1);
-            let rows = previous.pages.iter().flat_map(|page| &page.rows);
-            previous.newest = rows.clone().map(|row| &row.updated_at).max().cloned();
-            let now = jiff::Timestamp::now().as_second();
-            if now.saturating_sub(previous.checked_at) >= CHECK_EVERY.as_secs().cast_signed() {
-                let seen: BTreeSet<_> = rows.map(|row| row.number).collect();
+            previous.newest = previous.passing.take().or_else(|| previous.newest.take());
+            if !next {
+                previous.pages.truncate(n + 1);
+            }
+            if full && !next {
+                let seen: BTreeSet<_> =
+                    previous.pages.iter().flat_map(|page| &page.rows).map(|row| row.number).collect();
                 previous.checked_at = now;
                 // Pages can shift while read. Confirm missing items before closing them.
                 queue_missing(
@@ -477,6 +508,11 @@ impl Pull<'_, '_> {
         }
         Ok(())
     }
+}
+
+/// Whether a listed row can have its pull request read: it's open, or already a review here.
+fn matters(row: &Listed, known: &BTreeMap<u64, &CodeReview>) -> bool {
+    row.state == "open" || known.contains_key(&row.number)
 }
 
 fn queue_missing<'a>(cursor: &mut Cursor, repo: &HostedRepo, reviews: impl Iterator<Item = &'a CodeReview>) {

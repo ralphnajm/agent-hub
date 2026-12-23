@@ -1,5 +1,6 @@
 #![allow(clippy::redundant_closure_for_method_calls)]
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -308,7 +309,7 @@ fn an_interrupted_push_reuses_its_id() {
     let remote = Arc::clone(&fake.remote);
     let stopping = AtomicBool::new(false);
     let actor = Actor::App;
-    let context = Context { hub: &hub, actor: &actor, stopping: &stopping, cursor: None };
+    let context = Context { hub: &hub, actor: &actor, stopping: &stopping, cursor: Cow::Owned(None) };
     assert_eq!(fake.push(&effect, &context).unwrap(), Outcome::Done);
     // The remote accepted the write but the worker did not commit its completion.
     let _engine = fake.start(&hub);

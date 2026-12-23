@@ -67,6 +67,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- Agent Hub uses far less of the processor, both while your agents work and while nothing happens. GitHub sync no longer reads every page of a repository's pull requests over and over: a repo with thousands of them kept it busy all the time. The whole list is now read once an hour, so a deleted pull request, or a change to its base branch alone, can take up to an hour to show. Threads working off screen no longer redraw the window as they write, and the working orbs move at 30 frames a second.
 - Signing in to ChatGPT or an MCP server brings the browser to the front, instead of opening the page in a window behind Agent Hub.
 - Screen readers say what each switch is for, in Settings and elsewhere: for example, "Enable Codex", "Require unit", or "Sync pull requests from GitHub".
 - Agents that start or stop at the same moment no longer garble the record that lets Agent Hub stop the ones left running after a crash.

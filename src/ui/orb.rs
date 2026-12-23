@@ -1,10 +1,11 @@
 //! The thinking orb element.
 
-use std::time::Instant;
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, ElementId, Hsla, IntoElement, PathBuilder, Pixels, RenderOnce, Rgba, Styled as _, Window, canvas,
-    fill, point, px,
+    App, Bounds, ElementId, EntityId, Global, Hsla, IntoElement, PathBuilder, Pixels, RenderOnce, Rgba, Styled as _,
+    Window, canvas, fill, point, px,
 };
 use gpui_component::ActiveTheme as _;
 
@@ -45,6 +46,32 @@ impl Orb {
         self.tint = Some(tint);
         self
     }
+}
+
+/// The time between an orb's frames. Each frame redraws the whole window, so
+/// orbs don't follow the display's rate: they move slowly enough not to show it.
+const FRAME: Duration = Duration::from_millis(33);
+
+/// The views with an orb's next frame already on its way, so the orbs of a view share one.
+#[derive(Default)]
+struct Pending(HashSet<EntityId>);
+
+impl Global for Pending {}
+
+/// Draws the current view again in [`FRAME`].
+fn next_frame(window: &Window, cx: &mut App) {
+    let view = window.current_view();
+    if !cx.default_global::<Pending>().0.insert(view) {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(FRAME).await;
+        cx.update(|cx| {
+            cx.default_global::<Pending>().0.remove(&view);
+            cx.notify(view);
+        });
+    })
+    .detach();
 }
 
 /// How long an orb has been animating, not counting the time it was paused.
@@ -90,10 +117,10 @@ impl RenderOnce for Orb {
         });
         canvas(
             |_, _, _| {},
-            move |bounds, (), window, _| {
+            move |bounds, (), window, cx| {
                 paint(&frame, bounds, dark, tint, window);
                 if animate && bounds.intersects(&window.content_mask().bounds) {
-                    window.request_animation_frame();
+                    next_frame(window, cx);
                 }
             },
         )

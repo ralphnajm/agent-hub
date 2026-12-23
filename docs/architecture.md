@@ -164,6 +164,18 @@ at the start, after each pull and after each batch of commits, for pulls that fo
 such as a usage limit's reset), or after a matching action or entity change. Commits wake the
 worker at once; otherwise it checks the connector's availability once a second.
 It applies pulled actions as `Actor::Connector` and saves the cursor after the batch succeeds.
+
+Every commit wakes every worker, so what a worker does when nothing is due has to cost next to
+nothing: `Hub::read` keeps its read connections (a new one reads the whole schema and its
+statistics again, most of a CPU core across all the workers while agents stream), the `Context`
+borrows the saved cursor until a pull replaces it, and a cursor stays small, since it's written
+with the connector's state before and after every pull.
+
+GitHub's pull walks each repo's list of pull requests, newest change first, once a minute, and
+stops at the first page with nothing new (a 304, or rows older than the last pass saw). Once an
+hour it walks the whole list, which is what notices a pull request that's gone or a push to its
+base. The cursor keeps each page's ETag and only the rows that can matter: open pull requests
+and those already stored.
 Pull actions must be replayable if the app stops partway through a batch. Connectors report
 availability to pause work offline or while sign-in is required.
 
@@ -1460,6 +1472,15 @@ may also decide
 (`ar_agents::decision`: its kind, an answer per question, labels among its options or text of
 its own) and refused
 once nothing waits on that request.
+
+### Drawing while agents work
+
+GPUI draws the whole window again when anything it showed is notified, so agents working off
+screen have to notify as little as possible. A delta of the agent's text or thinking only emits
+`ItemsChanged`, which that thread's chat redraws itself for: the `ThreadRunner` isn't notified,
+and the queue isn't saved for it. Orbs draw at most 30 frames a second (`ui::orb`), sharing one
+timer a view, rather than following the display's rate.
+
 
 ## App MCP tools and IPC
 

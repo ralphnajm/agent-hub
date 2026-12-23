@@ -3286,6 +3286,7 @@ impl ThreadRunner {
         );
         // What the agent writes is saved as it comes, a moment at a time.
         let streamed = writes(&event);
+        let only_words = more_words(&event);
         // A turn its agent started by itself (as when its background work ended)
         // is saved as running at once, as one a message starts is.
         let was_busy = self.transcript.busy;
@@ -3335,7 +3336,12 @@ impl ThreadRunner {
             None => changed,
         };
         // What the agent is doing comes after the items, and changes with every event.
-        self.changed(changed.unwrap_or(self.transcript.items.len()), cx);
+        let changed = changed.unwrap_or(self.transcript.items.len());
+        if only_words && was_busy {
+            self.wrote(changed, cx);
+        } else {
+            self.changed(changed, cx);
+        }
         if ready && let Some(session) = &self.session {
             let _ = session.request_context_usage();
         }
@@ -3409,7 +3415,10 @@ impl ThreadRunner {
             self.retry_attempts = 0;
             self.retry_shown = false;
         }
-        self.run(steps, cx);
+        // Words change nothing of the queue: no save of it, and no redraw for it.
+        if !(only_words && steps.is_empty()) {
+            self.run(steps, cx);
+        }
         if let Some(delay) = retry_in {
             self.begin_retry(delay, cx);
         }
@@ -4326,11 +4335,17 @@ impl ThreadRunner {
 
     /// Marks the items from `first` on as changed, to save and show.
     fn changed(&mut self, first: usize, cx: &mut Context<Self>) {
+        self.wrote(first, cx);
+        cx.notify();
+    }
+
+    /// Tells the chat that items from `first` on changed, and nothing else of the thread did:
+    /// without a `notify`, which would redraw the window for a thread that isn't on screen.
+    fn wrote(&mut self, first: usize, cx: &mut Context<Self>) {
         if first < self.transcript.items.len() {
             self.unsaved_from = Some(self.unsaved_from.map_or(first, |from| from.min(first)));
         }
         cx.emit(ItemsChanged(first));
-        cx.notify();
     }
 }
 
@@ -4741,6 +4756,15 @@ fn writes(event: &Event) -> bool {
     match event {
         Event::TextStarted | Event::TextDelta(_) | Event::ThinkingStarted | Event::ThinkingDelta(_) => true,
         Event::Subagent { event, .. } => writes(event),
+        _ => false,
+    }
+}
+
+/// Whether `event` only adds words to what the agent is already writing.
+fn more_words(event: &Event) -> bool {
+    match event {
+        Event::TextDelta(_) | Event::ThinkingDelta(_) => true,
+        Event::Subagent { event, .. } => more_words(event),
         _ => false,
     }
 }

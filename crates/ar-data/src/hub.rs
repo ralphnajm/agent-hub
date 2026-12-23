@@ -83,6 +83,9 @@ struct Observer {
 pub struct Hub {
     path: Option<PathBuf>,
     writer: Mutex<Connection>,
+    /// Read connections not in use, kept open: opening one reads the whole schema
+    /// and its statistics again, far more than most reads cost.
+    readers: Mutex<Vec<Connection>>,
     /// The database in memory, for tests: reads go through the writer.
     in_memory: bool,
     subscribers: Mutex<Vec<Subscriber>>,
@@ -122,6 +125,7 @@ impl Hub {
         Ok(Self {
             path: Some(path.to_path_buf()),
             writer: Mutex::new(conn),
+            readers: Mutex::new(Vec::new()),
             in_memory: false,
             subscribers: Mutex::new(Vec::new()),
             observer: OnceLock::new(),
@@ -152,6 +156,7 @@ impl Hub {
         Ok(Self {
             path: None,
             writer: Mutex::new(conn),
+            readers: Mutex::new(Vec::new()),
             in_memory: true,
             subscribers: Mutex::new(Vec::new()),
             observer: OnceLock::new(),
@@ -297,11 +302,32 @@ impl Hub {
             let conn = self.writer();
             return read(&Reader { conn: &conn });
         }
+        // Taken out in a statement of its own: the lock isn't held while reading.
+        let pooled = self.readers().pop();
+        let conn = match pooled {
+            Some(conn) => conn,
+            None => self.open_reader()?,
+        };
+        // Outside a transaction, each statement sees the latest commit, so a kept
+        // connection reads what a new one would.
+        let result = read(&Reader { conn: &conn });
+        let mut readers = self.readers();
+        if conn.is_autocommit() && readers.len() < KEPT_READERS {
+            readers.push(conn);
+        }
+        result
+    }
+
+    fn readers(&self) -> MutexGuard<'_, Vec<Connection>> {
+        self.readers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn open_reader(&self) -> Result<Connection, Error> {
         let path = self.path.as_deref().unwrap_or(Path::new(":memory:"));
         let conn =
             Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        read(&Reader { conn: &conn })
+        Ok(conn)
     }
 
     /// Hears every commit from now on, including actions with no entity changes.
@@ -419,6 +445,9 @@ impl Hub {
         Ok(effects)
     }
 }
+
+/// How many idle read connections are kept: the sync workers all read at once.
+const KEPT_READERS: usize = 16;
 
 /// How long the operator's, agents' and bots' actions stay in the log (seconds).
 pub const KEEP_PEOPLE: i64 = 30 * 86_400;

@@ -817,3 +817,62 @@ fn a_later_edit_holding_the_file_is_relinked_too_and_a_pull_keeps_it_while_it_wa
     assert_eq!(world.review().request.summary, second);
     assert_eq!(world.uploads(), 1);
 }
+
+#[test]
+fn a_later_pass_stops_at_the_first_page_with_nothing_new() {
+    let mut world = World::new();
+    let repo = world.dir.path().join("demo");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [&["init", "-q"][..], &["remote", "add", "origin", "https://github.com/fixture/demo.git"]] {
+        assert!(Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
+    }
+    world.repos = vec![repo];
+    // Two pages of closed pull requests nobody follows, so none is read.
+    let asked = world.dir.path().join("asked");
+    let row = |number: u64, day: u32| {
+        format!(
+            r#"{{"number":{number},"updated_at":"2026-01-{day:02}T00:00:00Z","state":"closed","head":{{"sha":"a","ref":"h"}},"base":{{"sha":"b","ref":"main"}}}}"#
+        )
+    };
+    let script = format!(
+        "#!/bin/sh\ninput=$(cat)\ncase \"$input\" in\n\
+         *'&page=1\"'*) echo 1 >> '{asked}'; printf '[%s,%s]\\nheaders:{{\"link\":[\"<u>; rel=\\\\\"next\\\\\"\"]}}\\n200' '{}' '{}';;\n\
+         *'&page=2\"'*) echo 2 >> '{asked}'; printf '[%s]\\n200' '{}';;\n\
+         *graphql*) printf '{{\"data\":{{\"nodes\":[{{\"id\":\"PR_demo_17\"}}]}}}}\\n200';;\n\
+         */user*) cat '{}'; printf '\\n200';;\n\
+         *) cat '{}'; printf '\\n200';;\nesac\n",
+        row(3, 3),
+        row(2, 2),
+        row(1, 1),
+        world.dir.path().join("user.json").display(),
+        world.dir.path().join("repo.json").display(),
+        asked = asked.display(),
+    );
+    std::fs::write(world.dir.path().join("user.json"), fixture("user.json")).unwrap();
+    std::fs::write(world.dir.path().join("repo.json"), fixture("push_upload_repo.json")).unwrap();
+    let program = world.dir.path().join("curl");
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let repos = world.repos.clone();
+    let sources = Sources {
+        saved: Arc::new(|| Some("ghp_secret".into())),
+        cli_allowed: Arc::new(|| true),
+        cli: Arc::new(|| None),
+        repos: Arc::new(move || repos.clone()),
+    };
+    let connector = GithubConnector::new(sources).with_http(Http::with_curl(program)).with_files(world.files());
+    let connector = GithubConnector { pacer: Pacer::new(Duration::ZERO), ..connector };
+    world.engine = Some(Engine::start(&world.hub, vec![Box::new(connector)]).unwrap());
+    let pages = || std::fs::read_to_string(&asked).unwrap_or_default().split_whitespace().collect::<String>();
+    let wait_for = |wanted: &str| {
+        let until = Instant::now() + Duration::from_secs(20);
+        while pages() != wanted && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(pages(), wanted);
+    };
+    wait_for("12");
+    world.hub.apply(&Actor::Operator, &ConnectionAction::SyncNow { host: Host::Github }).unwrap();
+    wait_for("121");
+}

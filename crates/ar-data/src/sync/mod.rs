@@ -4,6 +4,7 @@ mod engine;
 mod field;
 mod store;
 
+use std::borrow::Cow;
 use std::hash::{BuildHasher as _, RandomState};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -47,16 +48,17 @@ pub struct Context<'a> {
     hub: &'a Hub,
     actor: &'a crate::Actor,
     stopping: &'a AtomicBool,
-    cursor: Option<Value>,
+    /// Borrowed until a pull sets it: it can be large, and most calls only look.
+    cursor: Cow<'a, Option<Value>>,
 }
 
 impl Context<'_> {
     pub fn cursor(&self) -> Option<&Value> {
-        self.cursor.as_ref()
+        self.cursor.as_ref().as_ref()
     }
 
     pub fn set_cursor(&mut self, cursor: Option<Value>) {
-        self.cursor = cursor;
+        self.cursor = Cow::Owned(cursor);
     }
 
     pub fn read<T>(&self, read: impl FnOnce(&Reader<'_>) -> Result<T, Error>) -> Result<T, Error> {

@@ -155,6 +155,7 @@ icon stands only where no particular bot is meant.
   ("Searching", "Editing", "Waiting for you"). Starting → connecting, thinking → solving,
   writing → composing, reading and searching → searching, editing → shaping, commands →
   working, other agents → weaving, waiting for the user → breathing. Tinted with the accent.
+  They move at 30 frames a second, not the display's rate: each frame draws the window again.
 - **Running**: while the agent works, the message box's edge takes a quiet accent color; a tool call waiting for permission has a warning edge. Nothing travels around them.
 
 ## Interaction

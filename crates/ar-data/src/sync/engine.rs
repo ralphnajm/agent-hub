@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
@@ -266,7 +267,8 @@ impl Worker<'_> {
     }
 
     fn context(&self) -> Context<'_> {
-        Context { hub: self.hub, actor: self.actor, stopping: self.stopping, cursor: self.state.cursor.clone() }
+        let cursor = Cow::Borrowed(&self.state.cursor);
+        Context { hub: self.hub, actor: self.actor, stopping: self.stopping, cursor }
     }
 
     fn pull(&mut self) -> Result<(), Error> {
@@ -280,7 +282,7 @@ impl Worker<'_> {
                 }
                 self.hub.apply(self.actor, &*action)?;
             }
-            Ok(context.cursor)
+            Ok(context.cursor.into_owned())
         });
         if self.stopping.load(Ordering::Acquire) {
             // An interrupted batch must replay from the original cursor.

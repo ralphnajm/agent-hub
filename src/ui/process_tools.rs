@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use gpui::Context;
+use gpui::{Context, Entity};
 
 use ar_data::{Actor, Entity as _};
 use ar_store::processes::{self, Process, ProcessAction};
@@ -15,8 +15,66 @@ use ar_tools::processes::{self as tools, Call};
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::data;
+use crate::runner::ThreadRunner;
+use ar_agents::delivery::{BotNotice, MessageCard, NoticeKind, Origin};
 
 impl WorkspaceView {
+    /// Follows the commands left running in the background (`commands`, as
+    /// [`processes::background`] has them): their threads show as waiting on
+    /// them, and each one that ended is told of, once.
+    pub(super) fn follow_commands(&mut self, commands: &[Process], cx: &mut Context<Self>) {
+        for (id, runner) in &self.runners {
+            let awaits = commands.iter().any(|command| command.thread == *id);
+            runner.update(cx, |runner, cx| runner.set_awaits_command(awaits, cx));
+        }
+        for command in commands.iter().filter(|command| command.notice) {
+            self.tell_command_end(command, cx);
+        }
+    }
+
+    /// Tells the agent that left `command` running that it ended: a bot with
+    /// its batched updates, any other thread with a message from the app. Told
+    /// first, then noted as told: a stop in between tells it twice, never not
+    /// at all.
+    fn tell_command_end(&mut self, command: &Process, cx: &mut Context<Self>) {
+        let lines =
+            ar_pty::log::tail(&processes::log_file(&command.id), tools::ENDED_LINES).map_or_default(|read| read.lines);
+        let text = tools::ended(command, &lines);
+        let card = MessageCard {
+            title: format!("{} ended", command.label()),
+            text: command.outcome().unwrap_or_default(),
+            source: None,
+        };
+        if let Some(bot) = self.bots.iter().find(|bot| bot.thread == command.thread).cloned() {
+            let notice = BotNotice {
+                group: format!("command: {}", command.id),
+                origin: Origin::App,
+                card,
+                kind: NoticeKind::Message(text),
+            };
+            self.queue_bot_notice(&bot.id, notice, cx);
+        } else if let Some(runner) = self.command_runner(&command.thread, cx) {
+            runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::App, vec![card], cx));
+        } else {
+            tracing::warn!(process = command.id, "Nobody to tell that a command ended: its thread is gone");
+        }
+        let told = ProcessAction::Told { id: command.id.clone(), run: command.run };
+        if let Err(err) = data::database().apply(&Actor::App, &told) {
+            tracing::error!("Could not note a command's end as told: {err}");
+        }
+    }
+
+    /// The runner of thread `id`, loaded if it isn't; `None` when there's no such thread.
+    fn command_runner(&mut self, id: &str, cx: &mut Context<Self>) -> Option<Entity<ThreadRunner>> {
+        if let Some(runner) = self.runners.get(id) {
+            return Some(runner.clone());
+        }
+        let no_repo = self.workspace.no_repo().to_path_buf();
+        let repos = self.workspace.repos().iter().cloned().chain([no_repo]);
+        let repo = repos.into_iter().find(|repo| self.workspace.thread(repo, id).is_some())?;
+        self.load_runner(&repo, id, cx)
+    }
+
     /// Carries out the process tool `tool` called by the agent of `thread`
     /// (acting as `role`), which works in `folder`.
     pub(crate) fn process_tool(

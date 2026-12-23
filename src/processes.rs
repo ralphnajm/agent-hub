@@ -48,8 +48,17 @@ impl ProcessConnector {
                 }
             }
         }
+        let shell = process.wake.as_ref().map_or_default(|wake| wake.shell.clone());
+        if process.wake.is_some() {
+            // As the agent's own shell runs commands, and with a bot's key, here too never stored.
+            env.push(("PAGER".to_owned(), "cat".to_owned()));
+            if let Some(bot) = process.by.strip_prefix("bot:") {
+                env.extend(crate::bot_keys::script_env(bot).unwrap_or_default());
+            }
+        }
         let log = processes::log_file(&process.id);
         let spec = ar_pty::Spec {
+            shell,
             id: process.id.clone(),
             run: process.run,
             command: process.command.clone(),

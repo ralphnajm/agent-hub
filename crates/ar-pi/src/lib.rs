@@ -26,9 +26,10 @@ use ar_agents::delivery::Steering;
 use ar_agents::title::TitleRequest;
 use ar_agents::usage::{Credits, UsageUpdate, UsageWindow, clock_time, limit_text, window_label};
 use ar_agents::{
-    AccessToken, Adapter, AgentKind, AppToolCall, Attachment, Choice, Compaction, ContextEntry, ContextUsage, Decoded,
-    DetectedAgent, Event, FileEdit, ModelOption, PermissionMode, PermissionRequest, Prompt, PromptAnswer, Protocol,
-    Question, Readiness, Session, StartOptions, Subscription, ToolCall, ToolContent, ToolKind, WorkUsage,
+    AccessToken, Adapter, AgentKind, AppToolCall, Attachment, BACKGROUND_COMMAND, Choice, Compaction, ContextEntry,
+    ContextUsage, Decoded, DetectedAgent, Event, FileEdit, ModelOption, PermissionMode, PermissionRequest, Prompt,
+    PromptAnswer, Protocol, Question, Readiness, Session, StartOptions, Subscription, ToolCall, ToolContent, ToolKind,
+    WorkUsage,
 };
 use wire::FromHelper;
 
@@ -147,8 +148,9 @@ fn system_prompt(context: Option<&str>) -> String {
     let who = format!(
         "You are {name}, a coding agent inside Agent Hub, a desktop app where the user chats with you and reviews \
          your work. You work in the folder you're started in, with your tools: read files before you change them, \
-         keep to what's asked, and say briefly what you did. Nothing wakes you when a command you left running in \
-         the background ends, so run builds, tests and the like in the foreground and wait for their result.",
+         keep to what's asked, and say briefly what you did. Your turn is all that runs you: run what you need the \
+         result of in the foreground. For what should outlive it (a dev server, a long build), call bash with \
+         `background: true`, and you're told when it ends.",
         name = AgentKind::Hub.name()
     );
     context.map_or(who.clone(), |context| format!("{who}\n\n{context}"))
@@ -661,7 +663,7 @@ impl Protocol for Pi {
                 None => decoded.replies.push(tool_result(&id, &said("There's no question to ask in that"), true)),
             },
             FromHelper::ToolCall { id, name, args } => {
-                if self.options.app_tools.iter().any(|tool| tool.name == name) {
+                if name == BACKGROUND_COMMAND || self.options.app_tools.iter().any(|tool| tool.name == name) {
                     events.push(Event::AppToolCall(AppToolCall { id, name, input: args }));
                 } else {
                     decoded.replies.push(tool_result(&id, &said(&format!("Agent Hub has no tool {name}")), true));

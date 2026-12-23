@@ -279,3 +279,28 @@ test("each command's shell records its process group, and the model is shown the
   expect((await run("plain", "run `echo $$ $LINENO`", {})).system).toBe(recorded.system);
   expect(recorded.system).toContain('"bash"');
 });
+
+test.skipIf(process.platform === "win32")("what a command leaves running with & is said to end with the turn", async () => {
+  using dir = folder();
+  const env = { AGENT_HUB_COMMANDS: join(dir.path, "commands") };
+  const left = await ask(dir.path, "run `sleep 5 >/dev/null 2>&1 & echo on`", {}, env);
+  expect(left.text()).toContain("ends with your turn");
+  const done = await ask(dir.path, "run `echo on`", {}, env);
+  expect(done.text()).not.toContain("ends with your turn");
+  // Only the app's record stays.
+  expect(readdirSync(dir.path).filter((name) => name.startsWith("commands"))).toEqual(["commands"]);
+});
+
+test("a background command is the app's to run, in the shell of the others", async () => {
+  using dir = folder();
+  const turn = new Turn(dir.path);
+  turn.send(open(dir.path));
+  turn.send({ type: "prompt", text: 'call bash {"command": "make build", "background": true}' });
+  const call = await turn.until("tool_call");
+  expect(call.name).toBe("bash_background");
+  expect(call.args).toMatchObject({ command: "make build" });
+  expect((call.args as { shell: string[] }).shell.at(-1)).toBe("-c");
+  turn.send({ type: "tool_result", id: call.id, content: [{ type: "text", text: "Running as p1" }] });
+  await turn.until("settled");
+  expect(turn.text()).toBe("Done: Running as p1");
+});

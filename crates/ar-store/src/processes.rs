@@ -92,6 +92,16 @@ pub struct ScriptRun {
     pub timeout_minutes: u32,
 }
 
+/// A command an agent left running in the background: whoever started it is
+/// told when it ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wake {
+    /// The shell that runs it, its program and arguments, when not the app's
+    /// own: the one the agent's other commands run in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shell: Vec<String>,
+}
+
 /// What [`start_in`] starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartSpec {
@@ -102,6 +112,7 @@ pub struct StartSpec {
     pub env: Vec<(String, String)>,
     pub by: String,
     pub script: Option<ScriptRun>,
+    pub wake: Option<Wake>,
 }
 
 /// A process, as the views and tools see it.
@@ -149,6 +160,13 @@ pub struct Process {
     /// The automation run it is, for a bot's script.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub script: Option<ScriptRun>,
+    /// For a command left running in the background ([`Wake`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<Wake>,
+    /// It ended and whoever started it hasn't been told: written with its
+    /// end, cleared once told ([`ProcessAction::Told`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notice: bool,
 }
 
 impl Entity for Process {
@@ -283,6 +301,25 @@ pub fn live_in(read: &Reader<'_>, folder: &Path) -> Result<Vec<Process>, Error> 
     Ok(live.into_iter().filter(|process| process.folder.starts_with(folder)).collect())
 }
 
+/// Whether thread `thread` waits on a command it left running in the
+/// background: one still live, or ended and not told of yet.
+pub fn awaited(read: &Reader<'_>, thread: &str) -> Result<bool, Error> {
+    let found = of_thread(read, thread)?;
+    Ok(found.iter().any(|process| process.wake.is_some() && (process.status.is_live() || process.notice)))
+}
+
+/// The commands left running in the background that someone waits on: live,
+/// or ended and not told of yet. In the order they were made.
+pub fn background(read: &Reader<'_>) -> Result<Vec<Process>, Error> {
+    let mut found = read.filter::<Process>(
+        "json_extract(body, '$.wake') IS NOT NULL AND (json_extract(body, '$.notice') \
+         OR json_extract(body, '$.status') IN ('starting', 'running', 'stopping'))",
+        &[],
+    )?;
+    found.sort_by_key(Process::number);
+    Ok(found)
+}
+
 /// The folder the processes' logs are kept in.
 pub fn logs_dir() -> PathBuf {
     crate::settings::data_dir().join("processes")
@@ -298,6 +335,10 @@ pub fn log_file(id: &str) -> PathBuf {
 pub enum ProcessAction {
     /// Starts `command` in `folder` for thread `thread`: a new process, `p<n>`.
     Start { thread: String, command: String, folder: PathBuf, name: Option<String>, env: Vec<(String, String)> },
+    /// Starts `command` as [`Self::Start`] does, to tell the thread's agent when it ends.
+    Background { thread: String, command: String, folder: PathBuf, shell: Vec<String> },
+    /// Whoever started run `run` of process `id` was told it ended.
+    Told { id: String, run: u32 },
     /// Starts an ended process again, as it was.
     Restart { id: String },
     /// Stops a process: SIGTERM to its group, SIGKILL after a grace period.
@@ -327,6 +368,8 @@ impl Action for ProcessAction {
     fn name(&self) -> &'static str {
         match self {
             Self::Start { .. } => "process.start",
+            Self::Background { .. } => "process.background",
+            Self::Told { .. } => "process.told",
             Self::Restart { .. } => "process.restart",
             Self::Stop { .. } => "process.stop",
             Self::Started { .. } => "process.started",
@@ -347,14 +390,7 @@ impl Action for ProcessAction {
         let by_app = matches!(actor, Actor::Operator | Actor::App);
         match self {
             Self::Start { thread, command, folder, name, env } => {
-                let allowed = match &actor {
-                    Actor::Agent { thread: caller } => caller == thread,
-                    Actor::Bot { .. } | Actor::Operator | Actor::App => true,
-                    Actor::Connector { .. } => false,
-                };
-                if !allowed {
-                    return Err(Refused::NotAllowed("A process belongs to the thread that starts it".into()));
-                }
+                may_start(&actor, thread)?;
                 let spec = StartSpec {
                     thread: thread.clone(),
                     command: command.clone(),
@@ -363,8 +399,34 @@ impl Action for ProcessAction {
                     env: env.clone(),
                     by: who(&actor),
                     script: None,
+                    wake: None,
                 };
                 start_in(tx, spec)?;
+            }
+            Self::Background { thread, command, folder, shell } => {
+                may_start(&actor, thread)?;
+                let spec = StartSpec {
+                    thread: thread.clone(),
+                    command: command.clone(),
+                    folder: folder.clone(),
+                    name: None,
+                    env: Vec::new(),
+                    by: who(&actor),
+                    script: None,
+                    wake: Some(Wake { shell: shell.clone() }),
+                };
+                start_in(tx, spec)?;
+            }
+            Self::Told { id, run } => {
+                if !by_app {
+                    return Err(Refused::NotAllowed("Only the app tells of an ended command".into()));
+                }
+                if let Some(mut process) = this_run(tx, id, *run)?
+                    && process.notice
+                {
+                    process.notice = false;
+                    tx.put(&process);
+                }
             }
             Self::Restart { id } => {
                 let mut process = found(tx, id)?;
@@ -380,6 +442,7 @@ impl Action for ProcessAction {
                 process.started = tx.now();
                 (process.pid, process.exit_code, process.signal, process.error) = (None, None, None, None);
                 (process.stopped, process.ended, process.url) = (None, None, None);
+                process.notice = false;
                 queue(tx, START, &process)?;
                 tx.put(&process);
                 crate::automations::script_restarted(tx, &process)?;
@@ -405,10 +468,12 @@ impl Action for ProcessAction {
             Self::Failed { id, run, message } => {
                 connector_only(by_connector)?;
                 if let Some(mut process) = this_run(tx, id, *run)? {
+                    let was_live = process.status.is_live();
                     process.status = Status::Failed;
                     process.error = Some(message.clone());
                     process.ended = Some(tx.now());
                     process.pid = None;
+                    note_end(&mut process, was_live);
                     tx.put(&process);
                     crate::automations::script_ended(tx, &process, &[])?;
                 }
@@ -427,10 +492,12 @@ impl Action for ProcessAction {
                 if let Some(mut process) = this_run(tx, id, *run)?
                     && process.status != Status::Failed
                 {
+                    let was_live = process.status.is_live();
                     process.status = Status::Exited;
                     (process.exit_code, process.signal) = (*code, signal.clone());
                     process.pid = None;
                     process.ended = process.ended.or(Some(tx.now()));
+                    note_end(&mut process, was_live);
                     tx.put(&process);
                     crate::automations::script_ended(tx, &process, tail)?;
                 }
@@ -476,6 +543,7 @@ impl Action for ProcessAction {
                     process.stopped = Some(Stopped::AppQuit);
                     process.ended = Some(now);
                     process.pid = None;
+                    note_end(&mut process, true);
                     tx.put(&process);
                     crate::automations::script_ended(tx, &process, &[])?;
                 }
@@ -485,7 +553,8 @@ impl Action for ProcessAction {
                     return Err(Refused::NotAllowed("Only the app forgets processes".into()));
                 }
                 for process in tx.read().all::<Process>().map_err(invalid)? {
-                    if !process.status.is_live() && process.ended.unwrap_or(process.started) < *before {
+                    let over = !process.status.is_live() && !process.notice;
+                    if over && process.ended.unwrap_or(process.started) < *before {
                         tx.delete::<Process>(&process.id);
                     }
                 }
@@ -499,8 +568,14 @@ impl Action for ProcessAction {
 /// marks it done or deletes it.
 pub fn stop_thread(tx: &mut Tx<'_>, thread: &str, why: &Stopped) -> Result<(), Refused> {
     let processes = of_thread(&tx.read(), thread).map_err(invalid)?;
-    for process in processes.into_iter().filter(|process| process.status.is_live()) {
-        stop(tx, process, why.clone())?;
+    for mut process in processes {
+        if process.status.is_live() {
+            stop(tx, process, why.clone())?;
+        } else if process.notice {
+            // There's nobody to tell any more.
+            process.notice = false;
+            tx.put(&process);
+        }
     }
     Ok(())
 }
@@ -513,6 +588,7 @@ fn stop(tx: &mut Tx<'_>, mut process: Process, why: Stopped) -> Result<(), Refus
         // The connector skips a start that's no longer asked for.
         process.status = Status::Exited;
         process.ended = Some(tx.now());
+        note_end(&mut process, true);
         tx.put(&process);
         return crate::automations::script_ended(tx, &process, &[]);
     } else if process.status == Status::Running {
@@ -563,6 +639,8 @@ pub fn start_in(tx: &mut Tx<'_>, spec: StartSpec) -> Result<Process, Refused> {
         run: 1,
         by: spec.by,
         script: spec.script,
+        wake: spec.wake,
+        notice: false,
     };
     queue(tx, START, &process)?;
     tx.put(&process);
@@ -597,6 +675,30 @@ fn check_script_room(tx: &Tx<'_>, script: &ScriptRun, except: Option<&str>) -> R
         )));
     }
     Ok(())
+}
+
+/// Notes that a command left in the background ended and is to be told of:
+/// not when whoever started it stopped it, nor when its thread or bot is over.
+/// `was_live` is whether it ran until now, so an end is told of once.
+fn note_end(process: &mut Process, was_live: bool) {
+    let unwanted = match &process.stopped {
+        Some(Stopped::Asked { who }) => *who == process.by,
+        Some(Stopped::ThreadDone | Stopped::ThreadDeleted | Stopped::BotDeleted) => true,
+        _ => false,
+    };
+    if was_live && process.wake.is_some() {
+        process.notice = !unwanted;
+    }
+}
+
+/// Refuses `actor` a process for `thread` that isn't theirs to start.
+fn may_start(actor: &Actor, thread: &str) -> Result<(), Refused> {
+    let allowed = match actor {
+        Actor::Agent { thread: caller } => caller == thread,
+        Actor::Bot { .. } | Actor::Operator | Actor::App => true,
+        Actor::Connector { .. } => false,
+    };
+    if allowed { Ok(()) } else { Err(Refused::NotAllowed("A process belongs to the thread that starts it".into())) }
 }
 
 fn queue(tx: &mut Tx<'_>, kind: &str, process: &Process) -> Result<(), Refused> {
@@ -860,5 +962,58 @@ mod tests {
         assert_eq!(prune_logs(dir.path(), SystemTime::now(), &[]), 0);
         assert_eq!(prune_logs(dir.path(), later, &["p2".into()]), 1);
         assert!(!dir.path().join("p1.log").exists() && dir.path().join("p2.log").exists());
+    }
+
+    #[test]
+    fn a_background_commands_end_is_kept_until_told_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hub.db");
+        let agent = Actor::Agent { thread: "t".into() };
+        let background = ProcessAction::Background {
+            thread: "t".into(),
+            command: "make build".into(),
+            folder: PathBuf::from("/work/app"),
+            shell: Vec::new(),
+        };
+        let pending = |hub: &Hub| {
+            let found = hub.read(super::background).unwrap();
+            found.into_iter().filter(|process| process.notice).map(|process| process.id).collect::<Vec<_>>()
+        };
+        let ended = |hub: &Hub, id: &str| {
+            let end = ProcessAction::Exited { id: id.into(), run: 1, code: Some(0), signal: None, tail: Vec::new() };
+            hub.apply(&connector(), &end).unwrap();
+        };
+        {
+            let hub = Hub::open(&path).unwrap();
+            hub.apply(&agent, &background).unwrap();
+            assert!(hub.read(|read| awaited(read, "t")).unwrap());
+            ended(&hub, "p1");
+        }
+        // The app stopped before telling it.
+        let hub = Hub::open(&path).unwrap();
+        assert_eq!(pending(&hub), ["p1"]);
+        assert!(hub.read(|read| awaited(read, "t")).unwrap());
+        hub.apply(&Actor::App, &ProcessAction::Told { id: "p1".into(), run: 1 }).unwrap();
+        // A late word of its end doesn't bring it back.
+        ended(&hub, "p1");
+        assert_eq!(pending(&hub), Vec::<String>::new());
+        assert!(!hub.read(|read| awaited(read, "t")).unwrap());
+
+        // Whoever stops their own command isn't told of it; the user's stop is.
+        for (by, told) in [(agent.clone(), false), (Actor::Operator, true)] {
+            hub.apply(&agent, &background).unwrap();
+            let id = hub.read(all).unwrap().last().unwrap().id.clone();
+            hub.apply(&connector(), &ProcessAction::Started { id: id.clone(), run: 1, pid: 7 }).unwrap();
+            hub.apply(&by, &ProcessAction::Stop { id: id.clone() }).unwrap();
+            ended(&hub, &id);
+            assert_eq!(pending(&hub).contains(&id), told);
+        }
+
+        // Quitting leaves it to be told of at the next start; a thread done has nobody to tell.
+        hub.apply(&agent, &background).unwrap();
+        hub.apply(&Actor::App, &ProcessAction::AppQuit).unwrap();
+        assert_eq!(pending(&hub), ["p3", "p4"]);
+        hub.apply(&Actor::App, &ProcessAction::StopThread { thread: "t".into(), why: Stopped::ThreadDone }).unwrap();
+        assert_eq!(pending(&hub), Vec::<String>::new());
     }
 }

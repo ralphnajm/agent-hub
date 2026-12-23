@@ -9,10 +9,8 @@ import {
   CURRENT_SESSION_VERSION,
   type AgentSession,
   type AgentSessionEvent,
-  type BashSpawnHook,
   createAgentSessionFromServices,
   createAgentSessionServices,
-  createBashToolDefinition,
   createToolSearchExtension,
   type ExtensionFactory,
   ModelRuntime,
@@ -21,6 +19,7 @@ import {
   SettingsManager,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { BACKGROUND, bash } from "./bash.ts";
 import { botSection, Handoff } from "./bot.ts";
 import * as claudePlan from "./claude.ts";
 import {
@@ -47,8 +46,6 @@ import { type Search, webTools } from "./web.ts";
 /** pi's own tools, always in this order: the provider's cache depends on it. */
 const TOOLS = ["read", "write", "edit", "grep", "find", "ls", "bash"];
 const SEARCH = "tool_search";
-/** Names the app's file for the process groups of the turn's commands (`ar_agents::supervisor`). */
-export const COMMANDS = "AGENT_HUB_COMMANDS";
 const CLAUDE = claudePlan.PROVIDER;
 const NO_MODEL = "Hub has no model to run on yet";
 /** How much room pi keeps free by default: it compacts a context that leaves less. */
@@ -153,19 +150,6 @@ const images = (images: Image[] | undefined) =>
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
- * pi's `bash`, with each command's shell first writing its process group to
- * the app's file: what a command leaves behind, or a helper that was killed,
- * is the app's to end. On the command's own line, so line numbers stay.
- */
-function recordedBash(cwd: string): ToolDefinition[] {
-  // Windows has no process groups.
-  if (!process.env[COMMANDS] || process.platform === "win32") return [];
-  const record = `{ echo $$ >>"$${COMMANDS}"; } 2>/dev/null; `;
-  const spawnHook: BashSpawnHook = (context) => ({ ...context, command: record + context.command });
-  return [createBashToolDefinition(cwd, { spawnHook }) as ToolDefinition];
-}
-
-/**
  * The app gives only what the last compaction keeps of a long conversation,
  * without its start. pi reads which tools a conversation has from its system
  * messages, so the compaction's copy of them goes in as the new first entry.
@@ -200,28 +184,37 @@ class AppTools {
       exposure: tool.searched ? "deferred" : "direct",
       // One after the other: what one changes, the next in the same reply may build on.
       executionMode: "sequential",
-      execute: async (id, args, signal, onUpdate) => {
-        const { promise, resolve, reject } = Promise.withResolvers<Content[]>();
-        const cancel = () => {
-          this.send({ type: "tool_cancel", id });
-          reject(new Error("Stopped"));
-        };
-        this.calls.set(id, {
-          done: resolve,
-          failed: reject,
-          progress: (text) => onUpdate?.({ content: [{ type: "text", text }], details: undefined }),
-        });
-        this.send({ type: "tool_call", id, name: tool.name, args });
-        signal?.addEventListener("abort", cancel, { once: true });
-        if (signal?.aborted) cancel();
-        try {
-          return { content: blocks(await promise), details: undefined };
-        } finally {
-          signal?.removeEventListener("abort", cancel);
-          this.calls.delete(id);
-        }
-      },
+      execute: (id, args, signal, onUpdate) => this.run(tool.name, id, args, signal, onUpdate),
     };
+  }
+
+  /** Asks the app to run its tool `name`, and waits for what it says. */
+  async run(
+    name: string,
+    id: string,
+    args: unknown,
+    signal?: AbortSignal,
+    onUpdate?: Parameters<ToolDefinition["execute"]>[3],
+  ) {
+    const { promise, resolve, reject } = Promise.withResolvers<Content[]>();
+    const cancel = () => {
+      this.send({ type: "tool_cancel", id });
+      reject(new Error("Stopped"));
+    };
+    this.calls.set(id, {
+      done: resolve,
+      failed: reject,
+      progress: (text) => onUpdate?.({ content: [{ type: "text", text }], details: undefined }),
+    });
+    this.send({ type: "tool_call", id, name, args });
+    signal?.addEventListener("abort", cancel, { once: true });
+    if (signal?.aborted) cancel();
+    try {
+      return { content: blocks(await promise), details: undefined };
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+      this.calls.delete(id);
+    }
   }
 
   progress(id: string, text: string) {
@@ -394,7 +387,11 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
       sessionManager,
       model: reached,
       thinkingLevel: open.effort,
-      customTools: [...recordedBash(open.cwd), ...webTools(webSearch), ...open.tools.map((tool) => tools.define(tool))],
+      customTools: [
+        bash(open.cwd, (id, args, signal) => tools.run(BACKGROUND, id, args, signal)),
+        ...webTools(webSearch),
+        ...open.tools.map((tool) => tools.define(tool)),
+      ],
     });
     // A conversation from before there was something to search for goes on with the tools it had.
     if (search) session.setActiveToolsByName([...session.getActiveToolNames(), SEARCH]);

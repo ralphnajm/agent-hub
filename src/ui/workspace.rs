@@ -176,6 +176,8 @@ pub struct WorkspaceView {
     pub(super) automations: Entity<Live<Vec<ar_store::automations::StoredAutomation>>>,
     /// The latest runs of each automation, as `<bot>/<automation>`, for its details.
     pub(super) automation_runs: Entity<Live<HashMap<String, Vec<ar_store::automations::Run>>>>,
+    /// The commands left running in the background that are waited on, followed while this is kept.
+    _commands: Entity<Live<Vec<ar_store::processes::Process>>>,
     /// The row of a bot's Upcoming whose details are open, as `<bot>/<automation>`.
     pub(super) upcoming_popover: Option<String>,
     /// The reviews among them, as the chats show them.
@@ -415,6 +417,13 @@ impl WorkspaceView {
             |read| ar_store::automations::recent_runs(read, crate::ui::upcoming::RECENT_RUNS),
             cx,
         );
+        let commands = Live::new(ar_store::processes::KINDS, ar_store::processes::background, cx);
+        cx.observe(&commands, |this: &mut Self, commands, cx| {
+            let commands = commands.read(cx).get().clone();
+            this.follow_commands(&commands, cx);
+            cx.notify();
+        })
+        .detach();
         cx.observe(&automation_runs, |this: &mut Self, _, cx| {
             // A script that failed since is told to its bot, once.
             this.tell_script_failures(cx);
@@ -544,6 +553,7 @@ impl WorkspaceView {
             _worktree_removals: worktree_removals,
             automations,
             automation_runs,
+            _commands: commands,
             upcoming_popover: None,
             reviews,
             _review_feedback: review_feedback.clone(),
@@ -676,6 +686,9 @@ impl WorkspaceView {
         this.resume_waiting(cx);
         this.route_waiting(cx);
         this.tell_script_failures(cx);
+        // The commands that ran when the app quit are told of now.
+        let commands = data::database().read(ar_store::processes::background).unwrap_or_default();
+        this.follow_commands(&commands, cx);
         this.resume_interrupted(cx);
         this.receive_review_feedback(&review_feedback.read(cx).get().clone(), cx);
         // Bots' automations run while the app is open.

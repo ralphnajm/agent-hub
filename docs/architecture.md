@@ -404,7 +404,9 @@ leading a session and process group of its own ([`ar_pty::run`](../crates/ar-pty
   and `Stop` (the operator, the app, any bot, and the agent of the process's thread) are written
   first and queue a `process_start` or `process_stop` effect (`{id, run}`) for the `processes`
   connector; `Started`, `Failed`, `Url` and `Exited` are the connector's alone, and what it says
-  of an earlier run is ignored.
+  of an earlier run is ignored. `Background` is Hub's `bash` with `background` (see
+  [Agent Hub's own agent](#agent-hubs-own-agent)): a process with `wake`, the shell it runs in,
+  whose end sets `notice` until `Told`.
 - **The connector** ([`src/processes.rs`](../src/processes.rs)) carries a start out only while
   that run is still starting (a stop before it started ends it at once), spawning it through
   `sh -c` (`cmd /C` on Windows) in its folder with `TERM=xterm-256color`. Its output is appended to
@@ -914,16 +916,27 @@ in the background (`… &`) is no descendant of anything once its shell ends. So
 before anything else, on the command's own line. The [supervisor](../crates/ar-agents/src/supervisor.rs) ends those
 groups, with their descendants:
 
-- when the helper exits before its turn is over (killed, crashed, or ended by the app mid-turn);
-- when the app quits, including what turns that are over left running;
+- when the helper exits: after its turn, killed, crashed, or ended by the app mid-turn;
+- when the app quits;
 - at the next start, after the app crashed or was killed.
 
-Until then, what a finished turn left in the background keeps running. A recorded group is only ended while one of its
+So what a command left running with `&` ends with the turn, and the tool's result says so. A recorded group is only ended while one of its
 processes still has that `AGENT_HUB_COMMANDS` in its environment (`/proc` on Linux, `ps -E` elsewhere), since its id
 can be given to another once it's gone. A command that leaves its group (`setsid`, a daemon) and then loses its parent
 stays, as for the other agents, and so does one that replaces its environment (`env -i`). What the app runs itself
 (`process_start`) isn't in any record. Windows has no process groups, and records nothing: a stop and a quit still take
 the helper's tree.
+
+**A command that outlives the turn is the app's.** The helper's `bash` takes `background: true`, and then asks the app
+(a `tool_call` named `bash_background`, which the model is told of as no tool of its own) to run the command in the
+shell pi would have. The app starts it as a [process](#processes) with `wake` set: it shows in the Processes panel,
+its log, Stop and the `process_*` tools cover it, it has no timeout, and a bot's key is added as it starts and never
+stored. Its end writes `notice` on it in the same transaction, so a crash can't lose it, and the app tells the thread
+once, with the command, its outcome, how long it ran and its last lines: a bot with its batched updates, any other
+thread as a message, then clears it. Nothing is told when whoever started it stopped it, or its thread was done or
+deleted, or its bot deleted. While one runs, or waits to be told of, its thread shows as running in the background and
+its ticket counts as at work; that's read from the processes, not from `ThreadMeta::background`, which is for work
+inside an agent's own process. A quit stops it, and its thread hears so at the next start; the app never runs it again.
 
 **Its conversation is stored in Agent Hub alone.** pi's conversation is a chain of entries (messages, tool results,
 model changes, summaries). The helper reports each as pi adds it, the app keeps it beside the chat's items

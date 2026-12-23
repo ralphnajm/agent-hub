@@ -754,6 +754,10 @@ pub enum ToolContent {
     },
 }
 
+/// The call Agent Hub's own agent's `bash` makes of the app to run a command
+/// in the background: no tool any agent is offered.
+pub const BACKGROUND_COMMAND: &str = "bash_background";
+
 /// A call of an [`AppTool`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppToolCall {
@@ -1078,8 +1082,6 @@ pub struct Session {
     exited: Arc<AtomicBool>,
     /// The file of its commands' process groups, when it records them.
     commands: Option<PathBuf>,
-    /// Set once its turn is over: what its commands left then runs until the app quits.
-    turned: Arc<AtomicBool>,
     /// The rules the session answers permission requests by itself with.
     policy: Arc<RwLock<policy::ToolPolicy>>,
     /// Files written for its launch, removed when it ends.
@@ -1242,8 +1244,6 @@ impl Session {
         let ending = Arc::new(AtomicBool::new(false));
         let reader_ending = Arc::clone(&ending);
         let reader_writer = Arc::clone(&writer);
-        let turned = Arc::new(AtomicBool::new(false));
-        let reader_turned = Arc::clone(&turned);
         let reader_commands = commands.clone();
         let policy: Arc<RwLock<policy::ToolPolicy>> = Arc::default();
         let reader_policy = Arc::clone(&policy);
@@ -1260,9 +1260,6 @@ impl Session {
                         let _ = reader_writer.lock().unwrap().write(&decoded.replies);
                     }
                     for event in decoded.events {
-                        if matches!(event, Event::TurnFinished { .. }) {
-                            reader_turned.store(true, Ordering::Release);
-                        }
                         // What the user always allows is answered here, without asking again.
                         if let Event::PermissionRequest(request) = &event {
                             let mut writer = reader_writer.lock().unwrap();
@@ -1283,11 +1280,9 @@ impl Session {
                 let status = reader_child.lock().unwrap().wait();
                 reader_exited.store(true, Ordering::Relaxed);
                 supervisor::forget(pid);
-                // Killed or crashed in its turn, it couldn't end its commands itself.
+                // What its commands left running ends with the session, as one killed couldn't end it itself.
                 if let Some(commands) = &reader_commands {
-                    if !reader_turned.load(Ordering::Acquire) {
-                        supervisor::end_commands(commands);
-                    }
+                    supervisor::end_commands(commands);
                     supervisor::forget_commands(commands);
                 }
                 match &status {
@@ -1317,20 +1312,7 @@ impl Session {
 
         let started = Vec::new();
         let files = Mutex::default();
-        Ok(Self {
-            kind: agent.kind,
-            pid,
-            started,
-            ending,
-            child,
-            writer,
-            events,
-            exited,
-            commands,
-            turned,
-            policy,
-            files,
-        })
+        Ok(Self { kind: agent.kind, pid, started, ending, child, writer, events, exited, commands, policy, files })
     }
 
     /// Has the file `path`, written for the session's launch, removed when the session ends.
@@ -1493,9 +1475,7 @@ impl Drop for Session {
         }
         supervisor::end(&self.started);
         supervisor::forget(self.pid);
-        if let Some(commands) = &self.commands
-            && !self.turned.load(Ordering::Acquire)
-        {
+        if let Some(commands) = &self.commands {
             supervisor::end_commands(commands);
             supervisor::forget_commands(commands);
         }

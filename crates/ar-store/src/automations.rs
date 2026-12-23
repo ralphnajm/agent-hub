@@ -599,6 +599,7 @@ pub(crate) fn start_script(
             script: name,
             timeout_minutes: timeout_minutes.unwrap_or(DEFAULT_TIMEOUT),
         }),
+        wake: None,
     };
     let process = processes::start_in(tx, spec)?;
     stored.automation.runs += 1;

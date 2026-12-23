@@ -36,6 +36,9 @@ pub struct Spec {
     pub folder: PathBuf,
     /// Set for it, over the app's own environment.
     pub env: Vec<(String, String)>,
+    /// The shell to run it with, its program and arguments, which the command
+    /// follows: `sh -c` (`cmd /C` on Windows) when empty.
+    pub shell: Vec<String>,
     /// Where its output goes, appended.
     pub log: PathBuf,
 }
@@ -93,7 +96,7 @@ pub fn start(spec: Spec, sink: impl Fn(Event) + Send + Sync + 'static) -> Result
         let _ = log.write_all(b"\r\n\x1b[2m--- Restarted ---\x1b[0m\r\n");
     }
     let pty = native_pty_system().openpty(SIZE).context("Couldn't open a terminal for it")?;
-    let mut command = shell(&spec.command);
+    let mut command = shell(&spec.shell, &spec.command);
     command.cwd(&spec.folder);
     command.env("TERM", "xterm-256color");
     for (name, value) in &spec.env {
@@ -151,8 +154,13 @@ pub fn start(spec: Spec, sink: impl Fn(Event) + Send + Sync + 'static) -> Result
 }
 
 /// The command line `command` run through the system's shell.
-fn shell(command: &str) -> CommandBuilder {
-    if cfg!(windows) {
+fn shell(shell: &[String], command: &str) -> CommandBuilder {
+    if let [program, args @ ..] = shell {
+        let mut builder = CommandBuilder::new(program);
+        builder.args(args);
+        builder.arg(command);
+        builder
+    } else if cfg!(windows) {
         let mut builder = CommandBuilder::new("cmd");
         builder.args(["/C", command]);
         builder
@@ -320,6 +328,7 @@ mod tests {
             command: command.into(),
             folder: dir.path().to_path_buf(),
             env: vec![("GREETING".into(), "hello from the env".into())],
+            shell: Vec::new(),
             log: log.clone(),
         };
         let (sender, events) = mpsc::channel();
@@ -421,6 +430,7 @@ mod tests {
             command: "true".into(),
             folder: PathBuf::from("/no/such/folder"),
             env: Vec::new(),
+            shell: Vec::new(),
             log: std::env::temp_dir().join("ar-pty-missing.log"),
         };
         assert!(start(spec, |_| {}).is_err());

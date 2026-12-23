@@ -55,6 +55,8 @@ export function fakeProvider() {
     // Any tool, as `call <name> <JSON arguments>`.
     const [, name, args] = /^call (\S+)(?: (.+))?$/.exec(said) ?? [];
     if (name) return use(name, JSON.parse(args ?? "{}"));
+    // What the app says of a background command quotes it: nothing to run.
+    if (said.includes("Your background command")) return fauxAssistantMessage(`OK: ${said.slice(0, REPEATED)}`);
     const command = /`(.+)`/.exec(said)?.[1];
     if (command) return use("bash", { command });
     const file = /^read (\S+)$/.exec(said)?.[1];

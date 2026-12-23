@@ -10,10 +10,49 @@ use std::path::Path;
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::{Value, json};
 
-use ar_store::processes::{Process, Status};
+use ar_store::processes::{Process, Status, Stopped, short_duration};
 
 /// The tools' names.
 pub const TOOLS: [&str; 4] = ["process_start", "process_list", "process_logs", "process_stop"];
+
+/// How many lines of its output a background command's end comes with.
+pub const ENDED_LINES: usize = 20;
+
+/// A command to run in the background, telling its thread when it ends.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct Background {
+    pub command: String,
+    /// The shell to run it in, its program and arguments.
+    #[serde(default)]
+    pub shell: Vec<String>,
+}
+
+/// What the call of `ar_agents::BACKGROUND_COMMAND` answers once `process` is asked for.
+pub fn in_background(process: &Process) -> String {
+    let id = &process.id;
+    format!(
+        "Running in the background as {id}. You're told when it ends, so there's no need to wait for it or to check: \
+         end your turn if there's nothing else to do. process_logs shows its output and process_stop stops it."
+    )
+}
+
+/// What whoever left `process` in the background is told now that it ended,
+/// with the last `lines` of its output.
+pub fn ended(process: &Process, lines: &[String]) -> String {
+    let Process { id, command, .. } = process;
+    let outcome = process.outcome().unwrap_or_default();
+    let after = short_duration(process.uptime(process.ended.unwrap_or(process.started)));
+    let mut text = format!("Your background command {id} ended: {outcome}, after {after}.\n\n```\n{command}\n```");
+    if matches!(process.stopped, Some(Stopped::AppQuit)) {
+        text.push_str("\n\nAgent Hub doesn't run it again by itself.");
+    }
+    if lines.is_empty() {
+        text.push_str("\n\nIt wrote nothing.");
+    } else {
+        let _ = write!(text, "\n\nThe last lines of its output:\n\n```\n{}\n```", lines.join("\n"));
+    }
+    text
+}
 
 /// How many lines `process_logs` gives by default, and at most.
 const LINES: usize = 100;

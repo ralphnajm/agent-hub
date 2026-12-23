@@ -47,6 +47,7 @@ use ar_store::bots::{
 use ar_store::git_data::{self, GitAction, How, RemovalStatus, WorktreeRemoval};
 use ar_store::mcp::McpAction;
 use ar_store::policy::PolicyStore;
+use ar_store::processes::{self, Process, ProcessAction};
 use ar_store::thread_data::{self, StoredEntry, ThreadAction, TranscriptAction};
 use ar_store::threads::{
     Draft, FirstStart, Participant, Participants, Pause, PausedBy, Retry, ThreadMeta, ThreadState, ThreadStore,
@@ -54,6 +55,7 @@ use ar_store::threads::{
 };
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::gateway::{Caller, Follow};
+use ar_tools::processes as process_tools;
 use ar_tools::tasks::ToolRole;
 use ar_tools::{ipc, mcp};
 
@@ -277,6 +279,10 @@ pub struct ThreadRunner {
     /// How much work the agent started goes on outside its turn, as it last
     /// said: it takes up its work again by itself when that ends.
     background_work: usize,
+    /// Whether a command the app runs in the background for the thread is
+    /// waited on ([`processes::awaited`]). Unlike `background_work` it
+    /// outlives the session, and is told of by itself after a restart.
+    awaits_command: bool,
     /// The user, or someone for them, stopped the last turn that ended.
     turn_stopped: bool,
     /// How many times in a row the thread went on by itself after a usage
@@ -668,6 +674,7 @@ impl ThreadRunner {
             limit_hit: None,
             limit_usage: None,
             background_work: 0,
+            awaits_command: false,
             turn_stopped: false,
             auto_resumes: 0,
             limit_shown: pause.as_ref().is_some_and(Pause::is_limit),
@@ -1096,12 +1103,44 @@ impl ThreadRunner {
         }
     }
 
+    /// Follows whether a command the app runs for the thread is waited on.
+    pub fn set_awaits_command(&mut self, awaits: bool, cx: &mut Context<Self>) {
+        if self.awaits_command != awaits {
+            self.awaits_command = awaits;
+            cx.notify();
+        }
+    }
+
+    /// Starts a command of Agent Hub's own agent in the background; what its call answers.
+    fn run_in_background(&mut self, input: &serde_json::Value, cx: &mut Context<Self>) -> Result<String, String> {
+        let asked: process_tools::Background =
+            serde_json::from_value(input.clone()).map_err(|err| format!("Couldn't read the command: {err}"))?;
+        let actor = match &self.bot {
+            Some(bot) => ar_data::Actor::Bot { id: bot.id.clone() },
+            None => ar_data::Actor::Agent { thread: self.id.clone() },
+        };
+        let action = ProcessAction::Background {
+            thread: self.id.clone(),
+            command: asked.command,
+            folder: self.folder.read(cx).path().to_path_buf(),
+            shell: asked.shell,
+        };
+        let hub = crate::data::database();
+        let applied = hub.apply(&actor, &action).map_err(|err| err.to_string())?;
+        self.set_awaits_command(true, cx);
+        let made = applied.changes.changes.iter().find(|change| change.kind == Process::KIND);
+        let process = made
+            .and_then(|change| hub.read(|read| processes::get(read, &change.id)).ok().flatten())
+            .ok_or("The command wasn't started")?;
+        Ok(process_tools::in_background(&process))
+    }
+
     /// Whether the thread would read as idle but work its agent started still
     /// runs in the background, which the agent takes up by itself when it ends.
     /// For display only: between turns the thread behaves as an idle one.
     /// Anything that waits on someone, and a stopped turn, come first.
     pub fn in_background(&self) -> bool {
-        self.background_work > 0
+        (self.background_work > 0 || self.awaits_command)
             && !self.transcript.busy
             && !self.turn_stopped
             && self.state() == ThreadState::Idle
@@ -3006,6 +3045,13 @@ impl ThreadRunner {
         let cancel = CallGuard::default();
         let stopped = cancel.0.clone();
         self.app_calls.insert(id.clone(), cancel);
+        // Only Agent Hub's own agent's `bash` asks for this: it's no tool of the others'.
+        if name == ar_agents::BACKGROUND_COMMAND && self.agent_kind() == Some(AgentKind::Hub) {
+            let done = self.run_in_background(&input, cx);
+            let is_error = done.is_err();
+            let text = done.unwrap_or_else(|why| why);
+            return self.tell_app_call(&id, AppCall::Done(vec![ToolContent::Text(text)], is_error));
+        }
         let (said, heard) = async_channel::unbounded();
         let folder = self.folder.read(cx).path().to_path_buf();
         let run: Box<dyn FnOnce() + Send> = if let Some((server, tool)) = self.server_tools.get(&name).cloned() {
@@ -3325,6 +3371,9 @@ impl ThreadRunner {
             if self.folder.read(cx).info.worktree_of.is_some() {
                 self.folder.update(cx, Folder::refresh);
             }
+            // As the data has it now: the views may not have heard of a command's start or end.
+            let awaits = crate::data::database().read(|read| processes::awaited(read, &self.id));
+            self.awaits_command = awaits.unwrap_or(self.awaits_command);
             let more_waiting = self.delivery.is_busy()
                 || (self.rollover_check.is_some()
                     && (self.delivery.has_ready_notices()
@@ -3334,7 +3383,7 @@ impl ThreadRunner {
             cx.emit(ThreadEvent::TurnEnded {
                 last_reply: self.last_reply(),
                 more_waiting,
-                background: self.background_work > 0,
+                background: self.background_work > 0 || self.awaits_command,
             });
             self.name_after_first_turn(cx);
         }

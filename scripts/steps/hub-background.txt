@@ -1,0 +1,79 @@
+# Agent Hub's own agent runs a command in the background: its turn ends, the command goes on in Processes, and its
+# thread is told once when it ends: by itself, stopped from the panel, or by a quit (told at the next start). A bot
+# gets it with its updates, and its key reaches the command without being stored. Deleting a thread stops its command.
+# The real helper on its fake model (no network), where `call NAME JSON` calls a tool.
+# env: AGENT_HUB_PI_FAKE_MODEL=1
+# env: AGENT_HUB_PI_FAKE_LOG=$XDG_STATE_HOME/requests.jsonl
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'hub']; settings['default_agent'] = 'hub'; json.dump(settings, open(path, 'w'))"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/keeper/memory" && printf '%s' '{"version":3,"id":"keeper","name":"Keeper","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/keeper/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/keeper/instructions.md"
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'hub' AND body LIKE '%"readiness":"ready"%' => 1
+text Message Hub
+click 835 444
+type call bash {"command":"until test -e $HOME/go; do sleep 0.1; done; echo build done","background":true}
+key Return
+within 30 item Done: Running in the background as p1.
+within 30 entity thread agent=hub state=idle
+entity process id=p1 status=running
+shot running
+# It ends on its own, well after the turn: the thread is woken with its last lines, once.
+sh touch "$HOME/go"
+within 30 item OK: Your background command p1 ended: Exited (0)
+within 30 entity thread agent=hub state=idle
+file state/requests.jsonl build done
+sql SELECT count(*) FROM entities WHERE kind = 'process' AND json_extract(body, '$.notice') => 0
+shot told
+# Stopped from the panel by the user: the agent hears of that too.
+click 835 795
+type call bash {"command":"sleep 601","background":true}
+key Return
+within 30 entity process id=p2 status=running
+within 30 entity thread agent=hub state=idle
+click 1166 19
+click Show the output of sleep 601
+click 834 65
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"agent"%p2 ended: Stopped%' => 1
+within 30 entity thread agent=hub state=idle
+# Back from the log to the chat.
+click 396 65
+settled
+# The app quits while one runs: it stops, the thread hears of it at the next start, and it isn't run again.
+click 835 795
+type call bash {"command":"echo half; sleep 602","background":true}
+key Return
+within 30 file data/agent-hub/processes/p3.log half
+within 30 entity thread agent=hub state=idle
+restart
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"agent"%p3 ended: Stopped when Agent Hub quit%' => 1
+within 30 entity thread agent=hub state=idle
+sql SELECT count(*) FROM entities WHERE kind = 'process' => 3
+sh ! pgrep -f "^sleep 602"
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"agent"%p1 ended%' => 1
+shot restarted
+# A bot's is told with its updates, and has the bot's key, which nothing stores.
+click Keeper
+text Message Hub
+click Message Hub
+type call bash {"command":"echo \"$AGENT_HUB_KEY\" > $HOME/key; echo kept","background":true}
+key Return
+within 30 entity process id=p4 status=exited
+within 60 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"agent"%p4 ended: Exited (0)%' => 1
+sh test "$(wc -c < "$HOME/key")" -gt 16 && ! grep -rqaF "$(cat "$HOME/key")" "$XDG/data" "$XDG/state" "$XDG/config"
+shot bot
+# Deleting its thread stops a command, and nobody is told.
+click Start a chat
+sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
+click 835 444
+type call bash {"command":"sleep 603","background":true}
+key Return
+within 30 entity process id=p5 status=running
+within 30 entity thread agent=hub state=idle "title=call bash {\"command\":\"sleep 603\",\"background\":true}"
+rclick 180 169
+text Delete
+key Up Return
+text Delete this chat?
+key Tab Return
+notext Delete this chat?
+within 30 entity process id=p5 status=exited
+sql SELECT json_extract(body, '$.stopped.by') || ' ' || IFNULL(json_extract(body, '$.notice'), 0) FROM entities WHERE kind = 'process' AND id = 'p5' => thread_deleted 0
+sh ! pgrep -f "^sleep 603"
+shot deleted

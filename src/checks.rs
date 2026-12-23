@@ -177,6 +177,7 @@ impl ChecksConnector {
             folder,
             env,
             log: log_file,
+            shell: Vec::new(),
         };
         // Recorded as running first: a command that ends at once must not be recorded over.
         let running = CheckRun {

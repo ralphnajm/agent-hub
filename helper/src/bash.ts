@@ -15,7 +15,7 @@ export const COMMANDS = "AGENT_HUB_COMMANDS";
 export const BACKGROUND = "bash_background";
 
 const DESCRIPTION =
-  "With `background: true`, for what should outlive your turn (a dev server, a watcher, a long build), Agent Hub runs the command and the call returns at once: you're told when it ends, with its last lines, and `process_logs` and `process_stop` take its id. It has no timeout. A command left running with `&` ends with your turn.";
+  "With `background: true`, for what ends but should outlive your turn (a long build or test run), Agent Hub runs the command and the call returns at once: you're told when it ends, with its last lines, and `process_logs` and `process_stop` take its id. It has no timeout. For what runs until stopped (a dev server, a watcher) use `process_start` instead. A command left running with `&` ends with your turn.";
 const LEFT_RUNNING =
   "[This command left something running, which ends with your turn. To keep it going, run it with `background: true` instead of `&`.]";
 

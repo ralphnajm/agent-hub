@@ -884,7 +884,7 @@ through the app's own operations, are in [Cards in messages](message-cards.md).
 `AgentKind::Hub` (stored as `hub`; its shown name comes only from `AgentKind::name`) is an agent the app brings along,
 built on [pi](https://github.com/earendil-works/pi). It's an experiment: off until the user turns it on in Settings ›
 Agents, missing from setup, the default agent only when the user chooses it (see [Routing](#routing)), and never a
-planner or a bot's agent. It runs GPT on the user's
+planner's agent; a bot runs on it only when the user picks it, never by default. It runs GPT on the user's
 [ChatGPT plan](#gpt-on-the-chatgpt-plan) once they sign in, and Claude on the plan Claude Code is signed in to
 ([through pi-claude-code](#claude-through-pi-claude-code)). The checks also give it a fake model.
 
@@ -934,7 +934,8 @@ its log, Stop and the `process_*` tools cover it, it has no timeout, and a bot's
 stored. Its end writes `notice` on it in the same transaction, so a crash can't lose it, and the app tells the thread
 once, with the command, its outcome, how long it ran and its last lines: a bot with its batched updates, any other
 thread as a message, then clears it. Nothing is told when whoever started it stopped it, or its thread was done or
-deleted, or its bot deleted. While one runs, or waits to be told of, its thread shows as running in the background and
+deleted, or its bot deleted (which stops the commands of the bot's thread and of the workers it
+stops). While one runs, or waits to be told of, its thread shows as running in the background and
 its ticket counts as at work; that's read from the processes, not from `ThreadMeta::background`, which is for work
 inside an agent's own process. A quit stops it, and its thread hears so at the next start; the app never runs it again.
 
@@ -1286,9 +1287,7 @@ A thread can go on with another agent, or with another model of the same one, in
 [`src/ui/continue_with.rs`](../src/ui/continue_with.rs), which shows what each agent can still
 take, from the usage book) or with the `thread_continue_with` tool. It's refused during a
 turn, before the thread's first message, on a thread marked done, on a thread someone paused
-(`task_pause`: it waits to be resumed, and another agent doesn't go on in its place), for a
-bot's thread moving to Agent Hub's own agent (which doesn't run bots yet; one already on it
-stays, changes model or moves away, and `ThreadRunner::offers` keeps the pickers to that), and for
+(`task_pause`: it waits to be resumed, and another agent doesn't go on in its place), and for
 an agent that isn't on or a model it doesn't have.
 
 Agent Hub's own agent needs none of what follows to go on with another of its models: its

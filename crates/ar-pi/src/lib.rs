@@ -149,8 +149,9 @@ fn system_prompt(context: Option<&str>) -> String {
         "You are {name}, a coding agent inside Agent Hub, a desktop app where the user chats with you and reviews \
          your work. You work in the folder you're started in, with your tools: read files before you change them, \
          keep to what's asked, and say briefly what you did. Your turn is all that runs you: run what you need the \
-         result of in the foreground. For what should outlive it (a dev server, a long build), call bash with \
-         `background: true`, and you're told when it ends.",
+         result of in the foreground. For what ends but should outlive it (a long build), call bash with \
+         `background: true`, and you're told when it ends. Start what runs until stopped (a dev server) with \
+         process_start.",
         name = AgentKind::Hub.name()
     );
     context.map_or(who.clone(), |context| format!("{who}\n\n{context}"))

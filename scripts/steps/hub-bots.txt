@@ -1,0 +1,114 @@
+# Bots on Agent Hub's own agent, which is only ever the user's pick for them and has full access: made from the form,
+# switched away and back in its chat, made from a chat, deleted and restored with its conversation, its background
+# command stopped by the delete. Its automations and scripts reach it as any bot's do. The real helper on its fake
+# model (no network).
+# env: AGENT_HUB_PI_FAKE_MODEL=1
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'hub']; json.dump(settings, open(path, 'w'))"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/runner/memory" "$XDG/data/agent-hub/bots/runner/scripts" && printf '%s' '{"version":3,"id":"runner","name":"Runner","agent":"hub","access":"all","thread":"19d0000000c-1-0","created":0}' > "$XDG/data/agent-hub/bots/runner/bot.json" && printf 'Run.' > "$XDG/data/agent-hub/bots/runner/instructions.md" && printf '#!/bin/sh\necho "disk is full"\nexit 3\n' > "$XDG/data/agent-hub/bots/runner/scripts/bad.sh" && chmod +x "$XDG/data/agent-hub/bots/runner/scripts/bad.sh"
+# setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":2,"items":[{"id":"a1","name":"Check in","trigger":{"type":"every","minutes":100000},"action":{"type":"message","text":"Time to check in"},"runs":0,"last_run":%s,"created":%s},{"id":"a2","name":"Disk check","trigger":{"type":"every","minutes":100000},"action":{"type":"run_script","script":"bad.sh","timeout_minutes":5},"runs":0,"last_run":%s,"created":%s}]}' $now $now $now $now > "$XDG/data/agent-hub/bots/runner/automations.json"
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'hub' AND body LIKE '%"readiness":"ready"%' => 1
+# A new bot starts on another agent until Hub is picked.
+click Add a bot
+text Name
+type Keeper
+notext Hub always has full access
+click Hub
+text Hub always has full access
+shot new-bot
+click Make bot
+entity bot name=Keeper
+sql SELECT json_extract(body, '$.agent') FROM entities WHERE kind = 'bot' AND id = 'keeper' => hub
+text Message Hub
+click Message Hub
+type remember the index
+key Return
+within 30 item OK: remember the index
+within 30 entity thread agent=hub state=idle
+# To Claude Code and back, in the same chat.
+click Agent and model
+text Hub always has full access
+shot picker
+click Claude Code
+key Escape
+text Message Claude Code
+click Message Claude Code
+type hello from claude
+key Return
+within 30 item OK: hello from claude
+within 30 entity thread agent=claude state=idle
+click Agent and model
+click Hub
+key Escape
+text Message Hub
+click Message Hub
+type and back
+key Return
+within 30 item OK:
+within 30 entity thread agent=hub state=idle
+# Deleting it stops what it left in the background; restored, it goes on with its conversation.
+click Message Hub
+type call bash {"command":"sleep 604","background":true}
+key Return
+within 30 entity process id=p1 status=running
+within 30 entity thread agent=hub state=idle
+rclick Keeper
+click Delete
+text Cancel
+click 825 574
+within 30 entity process id=p1 status=exited
+sql SELECT json_extract(body, '$.stopped.by') || ' ' || IFNULL(json_extract(body, '$.notice'), 0) FROM entities WHERE kind = 'process' => bot_deleted 0
+sh ! pgrep -f "^sleep 604"
+click 25 845
+text Search settings
+click Storage settings
+text Restore
+click Restore
+sql SELECT count(*) FROM entities WHERE kind = 'bot' AND json_extract(body, '$.deleted') IS NOT NULL => 0
+click 25 66
+settled
+click Keeper
+text Message Hub
+click Message Hub
+type what did I say
+key Return
+within 30 item remember the index
+within 30 entity thread agent=hub state=idle
+shot restored
+# An automation's message, and a second while its reply is unread, which the bot is told of; a script that fails
+# (the fake model fails a turn whose message says so: the notice reaching the bot is what counts).
+click Runner
+text Upcoming
+rclick Check in
+click Run now
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000c-1-0' AND body LIKE '%"type":"agent"%OK: %' => 1
+within 30 entity thread agent=hub state=idle
+rclick Check in
+click Run now
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000c-1-0' AND body LIKE '%"type":"agent"%hasn''t answered your last update%' => 1
+within 30 entity thread agent=hub state=idle
+rclick Disk check
+click Run now
+within 60 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000c-1-0' AND body LIKE '%"type":"user"%scripts/bad.sh failed: disk is full%' => 1
+shot automations
+# A chat on Hub becomes a bot on it.
+click Start a chat
+sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
+click Agent and model
+click Hub
+key Escape
+text Message Hub
+click Message Hub
+type plan the docs
+key Return
+within 30 item OK: plan the docs
+within 30 entity thread "title=plan the docs" state=idle
+rclick plan the docs
+click Make a bot…
+text Hub always has full access
+type Docs keeper
+click Make bot
+entity bot name="Docs keeper"
+sql SELECT json_extract(body, '$.agent') FROM entities WHERE kind = 'bot' AND json_extract(body, '$.name') = 'Docs keeper' => hub
+text Message Hub
+item OK: plan the docs
+shot from-chat

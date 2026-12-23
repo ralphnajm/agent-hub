@@ -152,6 +152,11 @@ impl WorkspaceView {
             stopping.extend(workers.into_iter().map(|thread| thread.id));
         }
         for thread in stopping {
+            // What they left in the background would run on, and wake them.
+            let commands = ar_store::processes::ProcessAction::StopBackground { thread: thread.clone() };
+            if let Err(err) = crate::data::database().apply(&ar_data::Actor::App, &commands) {
+                tracing::error!("Could not stop the background commands of {thread}: {err}");
+            }
             if let Some(runner) = self.runners.get(&thread).cloned() {
                 runner.update(cx, crate::runner::ThreadRunner::end_session);
             }
@@ -216,8 +221,7 @@ impl WorkspaceView {
     #[cfg(debug_assertions)]
     pub(super) fn test_bot_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(scene) = std::env::var("AR_TEST_BOT_DELETE") else { return };
-        let agent =
-            crate::agents::for_bots(&self.agents).next().map_or(ar_agents::AgentKind::Claude, |agent| agent.kind);
+        let agent = crate::agents::bot_default(&self.agents).unwrap_or(ar_agents::AgentKind::Claude);
         let new = ar_store::bots::NewBot {
             name: "Docs keeper".into(),
             instructions: "Check the README weekly.".into(),

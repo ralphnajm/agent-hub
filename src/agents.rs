@@ -89,9 +89,10 @@ pub fn supported(kind: AgentKind) -> bool {
     adapter(kind).is_some()
 }
 
-/// The agents of `agents` a bot can run on: not Agent Hub's own yet.
-pub fn for_bots(agents: &[DetectedAgent]) -> impl Iterator<Item = &DetectedAgent> {
-    agents.iter().filter(|agent| agent.kind != AgentKind::Hub)
+/// The agent of `agents` a new bot runs on unless one is picked: never Agent
+/// Hub's own, which is only ever the user's pick.
+pub fn bot_default(agents: &[DetectedAgent]) -> Option<AgentKind> {
+    agents.iter().map(|agent| agent.kind).find(|kind| *kind != AgentKind::Hub)
 }
 
 /// `detected`, with the commands the settings name in place of those found

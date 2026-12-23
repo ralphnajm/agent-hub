@@ -659,15 +659,13 @@ impl ChatView {
     }
 
     /// The agents the picker offers: before the thread's first message those it started with,
-    /// then any enabled in the workspace; in both, only those the thread can run on.
-    fn picker_agents<'a>(&'a self, cx: &'a App) -> Vec<&'a DetectedAgent> {
+    /// then any enabled in the workspace.
+    fn picker_agents<'a>(&'a self, cx: &'a App) -> &'a [DetectedAgent] {
         let workspace = self.workspace.as_ref().and_then(gpui::WeakEntity::upgrade);
-        let agents = match workspace {
+        match workspace {
             Some(workspace) if !self.transcript(cx).items.is_empty() => workspace.read(cx).enabled_agents(),
             _ => self.agents.as_slice(),
-        };
-        let thread = self.thread(cx);
-        agents.iter().filter(|agent| thread.offers(agent.kind)).collect()
+        }
     }
 
     fn current_model(&self, cx: &App) -> Option<ModelOption> {

@@ -3722,13 +3722,6 @@ impl ThreadRunner {
         Ok(catalog.model.get(&kind).and_then(|default| named(default)))
     }
 
-    /// Whether the thread can be picked to run on `agent`. Agent Hub's own
-    /// agent doesn't run bots yet: a bot's thread is only offered it while
-    /// already on it.
-    pub fn offers(&self, agent: AgentKind) -> bool {
-        agent != AgentKind::Hub || self.bot.is_none() || self.agent_kind() == Some(AgentKind::Hub)
-    }
-
     /// Carries the thread on with another agent or model, in place: the
     /// conversation stays, marked where it changed hands, and the new agent
     /// starts a session of its own in the folder the thread works in, with a
@@ -3769,9 +3762,6 @@ impl ThreadRunner {
             ));
         }
         let name = to.agent.name();
-        if !self.offers(to.agent) {
-            return Err(format!("{name} can't run a bot yet: pick another agent"));
-        }
         let Some(index) = self.agents.iter().position(|agent| agent.kind == to.agent) else {
             return Err(format!("{name} isn't one of your agents"));
         };
@@ -5239,7 +5229,7 @@ mod handoff_tests {
     }
 
     #[test]
-    fn a_bot_is_only_offered_the_apps_own_agent_while_on_it() {
+    fn a_bot_moves_to_the_apps_own_agent_and_back() {
         let hub = |bench: &mut Bench| {
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/fake-hub.py");
             let agent = DetectedAgent { kind: AgentKind::Hub, path, version: None };
@@ -5257,19 +5247,15 @@ mod handoff_tests {
         hub(&mut bench);
         bench.send("whoami");
         bench.wait("the bot's reply", |runner| answered(runner, "I am"));
-        assert!(!bench.read(|runner| runner.offers(AgentKind::Hub)));
-        let lines = bench.lines();
-        let refused = bench.update(|runner, cx| runner.continue_with(&onto(AgentKind::Hub, None), None, None, cx));
-        assert!(refused.unwrap_err().contains("can't run a bot yet"));
-        assert_eq!((bench.lines(), bench.read(ThreadRunner::agent_kind)), (lines, Some(AgentKind::Claude)));
+        bench.update(|runner, cx| runner.continue_with(&onto(AgentKind::Hub, None), None, None, cx)).unwrap();
+        assert_eq!(bench.read(ThreadRunner::agent_kind), Some(AgentKind::Hub));
 
-        // One switched before this keeps working, takes another model, and switches away.
+        // One on Hub from its start takes another model, and switches away.
         let mut bench = Bench::new();
         hub(&mut bench);
         bench.update(|runner, cx| runner.select_agent(1, cx));
         bench.send("hello");
         bench.wait("Hub's reply", |runner| answered(runner, "OK: hello"));
-        assert!(bench.read(|runner| runner.offers(AgentKind::Hub)));
         // It's given who it is apart from what every turn is told.
         let log = bench.bots.home(&bench.bots.list()[0].id).join("hub-prompts.jsonl");
         let log = std::fs::read_to_string(log).unwrap();
@@ -5280,7 +5266,7 @@ mod handoff_tests {
         bench.update(|runner, cx| runner.continue_with(&small, None, None, cx)).unwrap();
         let claude = onto(AgentKind::Claude, None);
         bench.update(|runner, cx| runner.continue_with(&claude, None, None, cx)).unwrap();
-        assert!(!bench.read(|runner| runner.offers(AgentKind::Hub)));
+        assert_eq!(bench.read(ThreadRunner::agent_kind), Some(AgentKind::Claude));
     }
 
     #[test]
@@ -5325,6 +5311,48 @@ mod handoff_tests {
             lines,
             ["User: hello", "Agent: OK: hello", "User: fills the context", "Agent: OK: fills the context"]
         );
+    }
+
+    #[test]
+    fn a_bot_on_the_apps_own_agent_takes_messages_mid_turn_and_waits_out_a_limit() {
+        let mut bench = Bench::new();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/fake-hub.py");
+        let claude = bench.read(|runner| runner.agents[0].clone());
+        let hub = DetectedAgent { kind: AgentKind::Hub, path, version: None };
+        bench.update(|runner, cx| {
+            runner.know_agents(&[claude, hub]);
+            runner.select_agent(1, cx);
+        });
+        bench.send("take what comes");
+        let working = |item: &Item| matches!(item, Item::Agent { text, .. } if text.contains("Working on it"));
+        bench.wait("the turn", |runner| runner.transcript.items.iter().any(working));
+        bench.update(|runner, cx| runner.queue_user("and this".into(), Vec::new(), Vec::new(), cx));
+        bench.wait("the message taken in", |runner| answered(runner, "Took: and this") && !runner.is_busy());
+
+        bench.send("hit the limit");
+        bench.wait("the pause", |runner| runner.pause().is_some() && !runner.is_busy());
+        let notice = BotNotice {
+            group: "command: p1".into(),
+            origin: Origin::App,
+            card: MessageCard { title: "p1 ended".into(), text: "Exited (0)".into(), source: None },
+            kind: NoticeKind::Message("The build ended.".into()),
+        };
+        bench.update(|runner, cx| runner.queue_bot_notice(notice, cx));
+        assert!(!bench.lines().iter().any(|line| line.contains("The build ended.")));
+        bench.update(|runner, cx| {
+            let pause = runner.pause.as_mut().unwrap();
+            pause.since -= 4 * 3600;
+            pause.until = Some(now() - 60);
+            runner.check_pause(cx);
+        });
+        let told = |runner: &ThreadRunner| {
+            runner
+                .transcript
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Agent { text, .. } if text.contains("The build ended.")))
+        };
+        bench.wait("the update after the reset", |runner| runner.pause().is_none() && told(runner));
     }
 
     #[test]

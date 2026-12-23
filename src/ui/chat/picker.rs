@@ -16,7 +16,7 @@ use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::transcript::{percent_label, tokens_label};
-use ar_agents::{ContextKind, ContextUsage};
+use ar_agents::{AgentKind, ContextKind, ContextUsage};
 
 impl ChatView {
     /// The model and effort, which open a picker of the agent, its models and their effort.
@@ -100,10 +100,17 @@ impl ChatView {
                             .on_click(move |_, _, cx| view.update(cx, |this, cx| this.set_effort(&level, cx)))
                     }))
                 });
+                // A bot works unattended, so its pick says what Hub may do.
+                let full_access = active == Some(AgentKind::Hub) && this.thread(cx).is_bot_home();
                 v_flex()
                     .w(px(300.))
                     .gap_3()
                     .children(tabs)
+                    .when(full_access, |this| {
+                        const ACCESS: &str = "Hub always has full access";
+                        let note = div().id("picker-access").role(gpui::Role::Label).aria_value(ACCESS);
+                        this.child(note.child(heading(ACCESS)))
+                    })
                     .child(v_flex().gap_1().child(heading("Model")).child(models))
                     .when_some(effort_pills, |this, pills| {
                         this.child(v_flex().gap_1p5().child(heading("Effort")).child(pills))

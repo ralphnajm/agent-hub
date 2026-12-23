@@ -337,6 +337,9 @@ pub enum ProcessAction {
     Start { thread: String, command: String, folder: PathBuf, name: Option<String>, env: Vec<(String, String)> },
     /// Starts `command` as [`Self::Start`] does, to tell the thread's agent when it ends.
     Background { thread: String, command: String, folder: PathBuf, shell: Vec<String> },
+    /// Stops thread `thread`'s background commands as its bot is deleted, and drops what was to be
+    /// told of those that ended: nobody waits on them any more.
+    StopBackground { thread: String },
     /// Whoever started run `run` of process `id` was told it ended.
     Told { id: String, run: u32 },
     /// Starts an ended process again, as it was.
@@ -370,6 +373,7 @@ impl Action for ProcessAction {
             Self::Start { .. } => "process.start",
             Self::Background { .. } => "process.background",
             Self::Told { .. } => "process.told",
+            Self::StopBackground { .. } => "process.stop_background",
             Self::Restart { .. } => "process.restart",
             Self::Stop { .. } => "process.stop",
             Self::Started { .. } => "process.started",
@@ -416,6 +420,20 @@ impl Action for ProcessAction {
                     wake: Some(Wake { shell: shell.clone() }),
                 };
                 start_in(tx, spec)?;
+            }
+            Self::StopBackground { thread } => {
+                if !by_app {
+                    return Err(Refused::NotAllowed("Only the app stops a thread's commands".into()));
+                }
+                let found = of_thread(&tx.read(), thread).map_err(invalid)?;
+                for mut process in found.into_iter().filter(|process| process.wake.is_some()) {
+                    if process.status.is_live() {
+                        stop(tx, process, Stopped::BotDeleted)?;
+                    } else if process.notice {
+                        process.notice = false;
+                        tx.put(&process);
+                    }
+                }
             }
             Self::Told { id, run } => {
                 if !by_app {
@@ -1014,6 +1032,14 @@ mod tests {
         hub.apply(&Actor::App, &ProcessAction::AppQuit).unwrap();
         assert_eq!(pending(&hub), ["p3", "p4"]);
         hub.apply(&Actor::App, &ProcessAction::StopThread { thread: "t".into(), why: Stopped::ThreadDone }).unwrap();
+        assert_eq!(pending(&hub), Vec::<String>::new());
+
+        // A deleted bot's commands stop, and nothing else its thread runs.
+        hub.apply(&agent, &background).unwrap();
+        let server = start(&hub, &agent, "t").unwrap();
+        hub.apply(&Actor::App, &ProcessAction::StopBackground { thread: "t".into() }).unwrap();
+        let live: Vec<_> = hub.read(all).unwrap().into_iter().filter(|process| process.status.is_live()).collect();
+        assert_eq!(live.len(), 1, "{live:?} {server}");
         assert_eq!(pending(&hub), Vec::<String>::new());
     }
 }

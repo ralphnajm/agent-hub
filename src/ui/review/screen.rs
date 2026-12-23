@@ -4477,7 +4477,7 @@ mod tests {
         };
         assert_eq!(
             line(&event(agent(), ReviewChange::Requested { version: None }), "Claude Code"),
-            "Claude Code asked for a review"
+            "Claude Code opened the pull request"
         );
         let updated = ReviewChange::Updated { version: None, changed: vec!["a".into(), "b".into()] };
         assert_eq!(

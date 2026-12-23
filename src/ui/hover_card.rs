@@ -1089,7 +1089,10 @@ mod tests {
         assert_eq!(card.footer.as_deref(), Some("Updated 1m ago"));
         // Its ticket's card says where its review stands.
         let names = Names { assignee: &assignee, agent: &agent };
-        assert_eq!(fact_of(&ticket_card(ticket, &tasks, &names, 1_060), "Review"), Some("PR-1 · Review requested"));
+        assert_eq!(
+            fact_of(&ticket_card(ticket, &tasks, &names, 1_060), "Pull request"),
+            Some("PR-1 · Review requested")
+        );
 
         // Changes requested with a comment: the author's turn, an open thread, and nothing stands out.
         let comment = ar_tasks::model::LineComment {
@@ -1115,7 +1118,7 @@ mod tests {
         assert_eq!(fact_of(&card, "Waiting on"), Some("Claude Code"));
         assert_eq!(card.footer.as_deref(), Some("Updated 2m ago"));
         assert_eq!(
-            fact_of(&ticket_card(ticket, &tasks, &names, 1_060), "Review"),
+            fact_of(&ticket_card(ticket, &tasks, &names, 1_060), "Pull request"),
             Some("PR-1 · Changes requested · 1 open thread")
         );
         // A ticket's id doesn't name a review; a task id the review had does.
@@ -1164,7 +1167,7 @@ mod tests {
         };
         let card = thread_card(Some(&asked), 1_000);
         assert_eq!(card.state, Some(state("Idle", Tone::Muted)));
-        assert_eq!(fact_of(&card, "Review"), Some("PR-1 · Review requested"));
+        assert_eq!(fact_of(&card, "Pull request"), Some("PR-1 · Review requested"));
         let working = ThreadFacts { state: ThreadState::Running, ..asked };
         assert_eq!(thread_card(Some(&working), 1_000).state, Some(state("Running", Tone::Info)));
         let done = ThreadFacts { state: ThreadState::Done, ..facts };

@@ -623,7 +623,7 @@ mod tests {
             search("linear").into_iter().map(|def| def.id.as_str()).collect::<Vec<_>>(),
             ["integrations.linear"]
         );
-        assert_eq!(search("pull requests").len(), 1);
+        assert!(search("pull requests").iter().any(|def| def.id == "integrations.github"));
     }
 
     #[test]

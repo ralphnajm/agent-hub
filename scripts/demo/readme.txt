@@ -24,13 +24,15 @@ text 2 tasks running
 move 1000 700
 wait 1500
 shot bot
-click Tasks
+click Tickets
 text All tickets
 click All tickets
+click Display options
 click Board
+key Escape
 wait 1500
 shot board
-click Reviews
+click Pull requests
 click PR-1 Search and page through books
 text Files
 wait 1000

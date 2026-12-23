@@ -82,7 +82,7 @@ static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
         r"(?x)
         \b[\w+.-]+://[^\s<>]+
         | [\w.-]*(?:/[\w./-]+)+
-        | \b(?i:review)(?:[\t\x20]+|:)(?<review>[tr][0-9]+|(?:CR|PR)-[0-9]+)\b
+        | \b(?i:review|pull[\t\x20]+request)(?:[\t\x20]+|:)(?<review>[tr][0-9]+|(?:CR|PR)-[0-9]+)\b
         | \b(?<key>[A-Za-z][\w-]*-[0-9]+)\b
         | \b(?<ticket>t[0-9]+)\b
         | \b(?<pull>[\w.-]+\#[0-9]+)\b
@@ -202,9 +202,10 @@ mod tests {
     #[test]
     fn links_both_names_of_a_pull_request() {
         let keys = HostedKeys::default();
-        for text in ["PR-9", "CR-9", "Review PR-9", "review:PR-9"] {
+        for text in ["PR-9", "CR-9", "Review PR-9", "review:PR-9", "Pull request PR-9", "pull request r9"] {
             let links: Vec<_> = find(text, &keys).map(|link| Reference::from_url(&link.url, &keys)).collect();
             assert_eq!(links, [Some(Reference::Review(ReviewRef::Id(ReviewId(9))))], "{text}");
+            assert_eq!(find(text, &keys).next().map(|link| &text[link.range]), Some(text), "linked whole");
         }
         for url in ["PR-9", "CR-9", "r9"]
             .iter()

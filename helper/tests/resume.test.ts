@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CURRENT_SESSION_VERSION, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { Open } from "../src/protocol.ts";
 import { ask, folder, open, Turn } from "./helper.ts";
 
 type Request = { model: string; messages: { role: string; content: unknown; [key: string]: unknown }[] };
@@ -17,6 +18,7 @@ class Conversation {
   constructor(
     readonly cwd: string,
     private readonly env: Record<string, string> = {},
+    private readonly tools: Open["tools"] = [],
   ) {
     this.log = join(cwd, "requests.jsonl");
   }
@@ -49,7 +51,7 @@ class Conversation {
   }
 
   private open(model: string) {
-    return { model, entries: this.entries, sessionId: this.sessionId };
+    return { model, entries: this.entries, sessionId: this.sessionId, tools: this.tools };
   }
 
   private async keep(turn: Turn) {
@@ -143,6 +145,38 @@ test("a smaller model summarizes first, and killed meanwhile it does so again", 
   const next = talk.requests().at(-1)!;
   expect(next.messages.slice(0, sent.messages.length)).toEqual(sent.messages);
   expect(next.messages.some((message) => text(message).startsWith("first, "))).toBe(false);
+}, 60_000);
+
+/** What the app gives of a summarized conversation: from what the last summary keeps. */
+function cut(entries: SessionEntry[]) {
+  const compaction = entries.findLast((entry) => entry.type === "compaction")!;
+  return entries.slice(entries.findIndex((entry) => entry.id === compaction.firstKeptEntryId));
+}
+
+test("given only what the summary keeps, the model is sent the same", async () => {
+  using dir = folder();
+  const tools = [{ name: "mcp__demo__look", description: "Looks.", inputSchema: { type: "object" }, searched: true }];
+  const talk = new Conversation(dir.path, {}, tools);
+  // A tool it searches for before the summary stays loaded.
+  await talk.ask(`call tool_search {"query":"look"}`);
+  for (const part of ["first", "second", "third"]) await talk.ask(`${part}, take your time ${"filler ".repeat(6000)}`);
+  await talk.ask("go on", "fake/small");
+  const kept = cut(talk.entries);
+  expect(kept.length).toBeLessThan(talk.entries.length);
+  expect(kept[0]!.parentId).not.toBeNull();
+
+  const next = async (entries: SessionEntry[]) => {
+    talk.entries.splice(0, Infinity, ...entries);
+    await talk.ask("and then", "fake/small");
+    return talk.requests().at(-1)!;
+  };
+  const all = [...talk.entries];
+  const whole = await next(all);
+  const short = await next(cut(all));
+  const bare = (request: Request) => request.messages.map(({ timestamp, ...message }) => message);
+  expect(bare(short)).toEqual(bare(whole));
+  const loaded = short.messages.flatMap((message) => (message.toolsAdded ?? []) as { name: string }[]);
+  expect(loaded.map((tool) => tool.name)).toContain("mcp__demo__look");
 }, 60_000);
 
 test("a stop while it summarizes ends the turn", async () => {

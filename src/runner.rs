@@ -1321,15 +1321,14 @@ impl ThreadRunner {
     /// chat ([`Self::start_over`]).
     fn stored_context(&mut self, format: u32, cx: &mut Context<Self>) -> Result<Vec<String>, String> {
         self.save_conversation().map_err(|err| format!("The conversation couldn't be saved: {err}"))?;
-        let mut entries = Vec::new();
+        let (mut entries, mut heard) = (Vec::new(), None);
         if self.transcript.session_id.is_some() {
             let stored = crate::data::database().read(|read| thread_data::context(read, &self.id, format));
             match stored.map_err(|err| format!("The conversation couldn't be read: {err}"))? {
-                Some(stored) => entries = stored,
+                Some(stored) => (entries, heard) = (stored.entries, stored.heard),
                 None => self.start_over(cx),
             }
         }
-        let heard = entries.iter().rev().find(|stored| stored.entry.prompt).map(|stored| stored.item);
         // What came since is at hand, unless the last turn alone was longer than that.
         let since = heard.map_or(self.transcript.offset, |heard| heard + 1);
         if since < self.transcript.offset {
@@ -6412,6 +6411,7 @@ mod continue_tests {
                     parent: Some("gone".into()),
                     format: 3,
                     prompt: false,
+                    keeps: None,
                     json: "{}".into(),
                 },
             });

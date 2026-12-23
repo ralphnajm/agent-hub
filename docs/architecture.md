@@ -925,7 +925,7 @@ the helper's tree.
 
 **Its conversation is stored in Agent Hub alone.** pi's conversation is a chain of entries (messages, tool results,
 model changes, summaries). The helper reports each as pi adds it, the app keeps it beside the chat's items
-(`context_entry`, see [Storage and versions](#storage-and-versions)), and the next helper is given them all in `open`:
+(`context_entry`, see [Storage and versions](#storage-and-versions)), and the next helper is given them in `open`:
 
 - An entry is kept as the exact text the helper sent, never parsed and written again, which could change what the
   model is sent. It's a `ContextEntry` in the events, with its id, its parent's and the chat item it belongs to.
@@ -935,7 +935,11 @@ model changes, summaries). The helper reports each as pi adds it, the app keeps 
   sent it, though the chat shows it. A tool call without its result is sent with "No result provided".
 - pi stores a message only once it takes it in, which is after a summary it makes first. What the chat has and the
   entries don't goes along with the next message (`Unheard`), marked as not having arrived.
-- A summary (compaction) is one more entry. The ones it stands for stay stored and aren't sent to the model.
+- A summary (compaction) is one more entry. The ones it stands for stay stored and aren't sent to the model, nor to
+  the next helper: `thread_data::context` reads from the end back to the first entry the last summary keeps
+  (`ContextEntry::keeps`), so a long conversation costs no more to open. pi reads the tools a conversation has from its
+  system messages, so the helper puts the summary's copy of them first (`rooted` in `helper/src/turn.ts`). The last
+  message the agent was sent is still looked for further back.
 - Edit and resend cuts the chat's items and the entries at the same place, in one action.
 - Another model of the same agent takes the conversation up as it is, and summarizes first if it has less room.
 - A chain that starts anew (an entry without a parent, as after another agent had the thread) is the current one;

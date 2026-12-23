@@ -504,29 +504,68 @@ impl SeqItem for EntryPlace {
     const KIND: &'static str = <StoredEntry as SeqItem>::KIND;
 }
 
-/// The agent's own conversation in thread `thread`, as its next session goes
-/// on from it: the entries since the last that follows none. Those before it
-/// are of sessions the thread went on from in a new one. `None` when it can't
-/// be gone on from: there is none, an entry can't be read or is in another
-/// format than `format`, or one is missing.
-pub fn context(read: &Reader<'_>, thread: &str, format: u32) -> Result<Option<Vec<StoredEntry>>, Error> {
-    let mut entries = match read.seq_range::<StoredEntry>(thread, 0..usize::MAX) {
-        Ok(entries) => entries.into_iter().map(|(_, entry)| entry).collect::<Vec<_>>(),
+/// The agent's own conversation in a thread, as its next session goes on from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Context {
+    /// In order: since the conversation's first entry, or since the first
+    /// that its last summary keeps.
+    pub entries: Vec<StoredEntry>,
+    /// The item of the last message the agent was sent, which may be from
+    /// before `entries`.
+    pub heard: Option<usize>,
+}
+
+/// How many entries [`context`] reads at a time.
+const ENTRIES_READ: usize = 64;
+
+/// The agent's own conversation in thread `thread`: the entries since the last
+/// that follows none, those before it being of sessions the thread went on
+/// from in a new one, and of them only what the last summary keeps. Read from
+/// the end, so what's left out costs nothing. `None` when it can't be gone on
+/// from: there is none, an entry can't be read or is in another format than
+/// `format`, or one is missing.
+pub fn context(read: &Reader<'_>, thread: &str, format: u32) -> Result<Option<Context>, Error> {
+    match last_context(read, thread) {
+        Ok(found) => Ok(found.filter(|context| usable(&context.entries, thread, format))),
         Err(Error::Corrupt(err)) => {
             tracing::warn!("An agent's conversation can't be read: {err}");
-            return Ok(None);
+            Ok(None)
         }
-        Err(err) => return Err(err),
-    };
-    let Some(first) = entries.iter().rposition(|stored| stored.entry.parent.is_none()) else { return Ok(None) };
-    entries.drain(..first);
+        Err(err) => Err(err),
+    }
+}
+
+fn last_context(read: &Reader<'_>, thread: &str) -> Result<Option<Context>, Error> {
+    let mut at = read.seq_len::<StoredEntry>(thread)?;
+    let (mut entries, mut keeps, mut heard) = (Vec::new(), None, None);
+    let mut complete = false;
+    'read: while at > 0 {
+        let from = at.saturating_sub(ENTRIES_READ);
+        for (_, stored) in read.seq_range::<StoredEntry>(thread, from..at)?.into_iter().rev() {
+            let first = stored.entry.parent.is_none();
+            heard = heard.or_else(|| stored.entry.prompt.then_some(stored.item));
+            if !complete {
+                keeps = keeps.or_else(|| stored.entry.keeps.clone());
+                complete = first || keeps.as_ref() == Some(&stored.entry.id);
+                entries.push(stored);
+            }
+            if first || (complete && heard.is_some()) {
+                break 'read;
+            }
+        }
+        at = from;
+    }
+    entries.reverse();
+    Ok(complete.then_some(Context { entries, heard }))
+}
+
+fn usable(entries: &[StoredEntry], thread: &str, format: u32) -> bool {
     let whole = entries.windows(2).all(|pair| pair[1].entry.parent.as_ref() == Some(&pair[0].entry.id));
     let readable = entries.iter().all(|stored| stored.entry.format == format);
     if !whole || !readable {
         tracing::warn!(thread, whole, readable, "An agent's conversation can't be gone on from");
-        return Ok(None);
     }
-    Ok(Some(entries))
+    whole && readable
 }
 
 /// The id of the last entry of the agent's own conversation in `thread`.
@@ -1458,8 +1497,23 @@ mod tests {
     /// Entry `id` after `parent`, of the item at `item`.
     fn entry(item: usize, id: &str, parent: Option<&str>) -> StoredEntry {
         let json = format!(r#"{{"id":"{id}","z":1.0,"a":"\\ud83d"}}"#);
-        let entry = ContextEntry { id: id.into(), parent: parent.map(str::to_owned), format: 3, prompt: false, json };
+        let parent = parent.map(str::to_owned);
+        let entry = ContextEntry { id: id.into(), parent, format: 3, prompt: false, keeps: None, json };
         StoredEntry { item, entry }
+    }
+
+    /// A summary that keeps the entries from `keeps` on.
+    fn summary(item: usize, id: &str, parent: &str, keeps: &str) -> StoredEntry {
+        let mut stored = entry(item, id, Some(parent));
+        stored.entry.keeps = Some(keeps.into());
+        stored
+    }
+
+    /// A message the agent was sent.
+    fn prompt(item: usize, id: &str, parent: Option<&str>) -> StoredEntry {
+        let mut stored = entry(item, id, parent);
+        stored.entry.prompt = true;
+        stored
     }
 
     fn add(hub: &Hub, thread: &str, items: Vec<(usize, Item)>, entries: Vec<StoredEntry>) {
@@ -1474,8 +1528,12 @@ mod tests {
 
     /// The ids of the conversation the next session goes on from.
     fn goes_on(hub: &Hub, thread: &str) -> Option<Vec<String>> {
-        let entries = hub.read(|read| context(read, thread, 3)).unwrap()?;
-        Some(entries.into_iter().map(|stored| stored.entry.id).collect())
+        let found = hub.read(|read| context(read, thread, 3)).unwrap()?;
+        Some(found.entries.into_iter().map(|stored| stored.entry.id).collect())
+    }
+
+    fn heard(hub: &Hub, thread: &str) -> Option<usize> {
+        hub.read(|read| context(read, thread, 3)).unwrap().unwrap().heard
     }
 
     #[test]
@@ -1510,6 +1568,55 @@ mod tests {
         cut(0);
         assert_eq!((goes_on(&hub, "t"), hub.read(|read| last_entry(read, "t")).unwrap()), (None, None));
         assert_eq!(kept(&hub, "other").len(), 1);
+    }
+
+    #[test]
+    fn a_session_goes_on_from_what_the_last_summary_keeps() {
+        let hub = Hub::in_memory().unwrap();
+        add(&hub, "t", vec![], vec![prompt(0, "a", None), entry(0, "b", Some("a")), prompt(2, "c", Some("b"))]);
+        add(&hub, "t", vec![], vec![entry(2, "d", Some("c")), summary(3, "s", "d", "c"), entry(3, "e", Some("s"))]);
+        assert_eq!(goes_on(&hub, "t").unwrap(), ["c", "d", "s", "e"]);
+        assert_eq!(heard(&hub, "t"), Some(2));
+
+        // A second summary, one that keeps the first; nothing before it is read, a gap there included.
+        add(&hub, "t", vec![], vec![entry(4, "f", Some("e")), summary(5, "u", "f", "e")]);
+        assert_eq!(goes_on(&hub, "t").unwrap(), ["e", "f", "u"]);
+        // The last message sent is from before what's kept.
+        assert_eq!(heard(&hub, "t"), Some(2));
+        // One that keeps nothing before itself.
+        add(&hub, "t", vec![], vec![summary(6, "v", "u", "v"), entry(6, "g", Some("v"))]);
+        assert_eq!(goes_on(&hub, "t").unwrap(), ["v", "g"]);
+
+        // Editing a message from before a summary takes the summary back with it.
+        hub.apply(&Actor::Operator, &TranscriptAction::Truncate { thread: "t".into(), from: 5 }).unwrap();
+        assert_eq!(goes_on(&hub, "t").unwrap(), ["c", "d", "s", "e", "f"]);
+        hub.apply(&Actor::Operator, &TranscriptAction::Truncate { thread: "t".into(), from: 2 }).unwrap();
+        assert_eq!(goes_on(&hub, "t").unwrap(), ["a", "b"]);
+
+        // An entry missing from what's kept, or the first it keeps.
+        add(&hub, "gap", vec![], vec![entry(0, "a", None), entry(0, "c", Some("b")), summary(0, "s", "c", "a")]);
+        assert_eq!(goes_on(&hub, "gap"), None);
+        add(&hub, "lost", vec![], vec![entry(0, "a", None), summary(0, "s", "a", "z")]);
+        assert_eq!(goes_on(&hub, "lost").unwrap(), ["a", "s"]);
+    }
+
+    #[test]
+    fn a_long_conversation_is_read_back_as_far_as_it_is_kept() {
+        let hub = Hub::in_memory().unwrap();
+        let id = |at: usize| format!("e{at}");
+        let chain: Vec<_> = (0..3 * ENTRIES_READ)
+            .map(|at| {
+                let parent = at.checked_sub(1).map(id);
+                let mut stored = entry(at, &id(at), parent.as_deref());
+                stored.entry.prompt = at == 1;
+                stored.entry.keeps = (at == 3 * ENTRIES_READ - 1).then(|| id(ENTRIES_READ - 1));
+                stored
+            })
+            .collect();
+        add(&hub, "t", vec![], chain);
+        let kept = goes_on(&hub, "t").unwrap();
+        assert_eq!((kept.len(), kept.first().cloned()), (2 * ENTRIES_READ + 1, Some(id(ENTRIES_READ - 1))));
+        assert_eq!(heard(&hub, "t"), Some(1));
     }
 
     #[test]

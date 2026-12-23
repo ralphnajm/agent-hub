@@ -162,6 +162,23 @@ function recordedBash(cwd: string): ToolDefinition[] {
   return [createBashToolDefinition(cwd, { spawnHook }) as ToolDefinition];
 }
 
+/**
+ * The app gives only what the last compaction keeps of a long conversation,
+ * without its start. pi reads which tools a conversation has from its system
+ * messages, so the compaction's copy of them goes in as the new first entry.
+ */
+function rooted(entries: SessionEntry[]): SessionEntry[] {
+  const [first] = entries;
+  if (!first?.parentId) return entries;
+  const compaction = entries.findLast((entry) => entry.type === "compaction");
+  if (!compaction?.systemMessage) return entries;
+  // Not an id pi makes: it's never stored.
+  const id = "root";
+  const { timestamp, systemMessage } = compaction;
+  const root: SessionEntry = { type: "message", id, parentId: null, timestamp, message: systemMessage };
+  return [root, { ...first, parentId: id }, ...entries.slice(1)];
+}
+
 /** The app's tools, as pi's custom tools: a call waits for the app's result. */
 class AppTools {
   private readonly calls = new Map<
@@ -344,7 +361,7 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
   if (model.provider === CHATGPT && !open.token) throw new Error("Hub isn't signed in to ChatGPT");
   const at = standIn();
   const reached = at && model.provider === CHATGPT ? { ...model, baseUrl: `${at}/backend-api` } : model;
-  const sessionManager = SessionManager.inMemory(open.cwd, { id: open.sessionId }, open.entries);
+  const sessionManager = SessionManager.inMemory(open.cwd, { id: open.sessionId }, rooted(open.entries));
   onEntry(sessionManager, (entry) => send({ type: "entry", format: CURRENT_SESSION_VERSION, entry }));
   let webSearch = claudeSearch;
   if (model.provider === CHATGPT) {

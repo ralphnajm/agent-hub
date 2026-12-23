@@ -98,6 +98,8 @@ pub struct EntryHead {
     pub parent_id: Option<String>,
     /// The message of an entry that is one.
     pub message: Option<EntryMessage>,
+    /// Of a compaction: the first entry it keeps.
+    pub first_kept_entry_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

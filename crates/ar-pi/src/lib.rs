@@ -425,6 +425,7 @@ fn entry(line: &str) -> Option<Vec<Event>> {
             parent: head.parent_id,
             format,
             prompt: head.message.is_some_and(|message| message.role == "user"),
+            keeps: head.first_kept_entry_id,
             json: entry.get().to_owned(),
         })
     };
@@ -1030,8 +1031,14 @@ mod tests {
         let body = r#"{"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":[{"type":"toolCall","arguments":{"path":"x","content":1.0,"a":"\ud83d"}}]}}"#;
         let mut pi = Pi::default();
         let decoded = pi.decode(&format!(r#"{{"type":"entry","format":3,"entry":{body}}}"#));
-        let entry =
-            ContextEntry { id: "b".into(), parent: Some("a".into()), format: 3, prompt: false, json: body.into() };
+        let entry = ContextEntry {
+            id: "b".into(),
+            parent: Some("a".into()),
+            format: 3,
+            prompt: false,
+            keeps: None,
+            json: body.into(),
+        };
         assert_eq!(decoded.events, [Event::Checkpoint { id: "b".into() }, Event::ContextEntry(entry)]);
         let options = StartOptions { context: vec![r#"{"id":"a"}"#.into(), body.into()], ..StartOptions::default() };
         let open = Pi::new(options, "/w".into()).handshake().remove(0);
@@ -1041,6 +1048,9 @@ mod tests {
         assert!(
             matches!(&pi.decode(prompt).events[1], Event::ContextEntry(entry) if entry.prompt && entry.parent.is_none())
         );
+        let summary = r#"{"type":"compaction","id":"c","parentId":"b","firstKeptEntryId":"a"}"#;
+        let decoded = pi.decode(&format!(r#"{{"type":"entry","format":3,"entry":{summary}}}"#));
+        assert!(matches!(&decoded.events[1], Event::ContextEntry(entry) if entry.keeps.as_deref() == Some("a")));
         assert_eq!(pi.decode(r#"{"type":"entry","format":3,"entry":{}}"#), Decoded::default());
         assert_eq!(sent(&Pi::default().handshake())["entries"], json!([]));
     }

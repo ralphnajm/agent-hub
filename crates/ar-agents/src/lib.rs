@@ -617,6 +617,11 @@ pub struct ContextEntry {
     /// Whether it's a message the agent was sent, rather than its own doing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prompt: bool,
+    /// For an entry that summarizes the conversation: the id of the first
+    /// entry still sent as it was, its own if none is. The next session is
+    /// given nothing from before that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keeps: Option<String>,
     /// The entry, to the letter: written again from parsed values, a tool
     /// call's input could change, and with it what the model is sent.
     pub json: String,

@@ -176,7 +176,7 @@ impl Bot {
 pub struct NewBot {
     pub name: String,
     pub instructions: String,
-    pub agent: Option<AgentKind>,
+    pub model: Option<String>,
 }
 
 /// The bots: their definitions in the app's data (`bot` entities, changed by
@@ -422,7 +422,7 @@ impl BotStore {
             name: new.name.trim().to_owned(),
             purpose: String::new(),
             agent,
-            model: None,
+            model: new.model.clone(),
             effort: None,
             thread,
             created: now,
@@ -959,7 +959,7 @@ mod tests {
     use super::*;
 
     fn new(name: &str) -> NewBot {
-        NewBot { name: name.into(), instructions: "Check the README weekly.".into(), agent: None }
+        NewBot { name: name.into(), instructions: "Check the README weekly.".into(), model: None }
     }
 
     #[test]

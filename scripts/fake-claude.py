@@ -103,6 +103,8 @@ Each user message plays a recorded turn picked by a word in it:
     calltool <server> <tool> <text>   calls that tool with `{"text": <text>}` through
                        the gateway (`tool_call`), asking permission first as Claude Code
                        does, for `mcp__gateway__tool_call`: the reply "Called: <answer>"
+    make a trial bot   calls bot_create with starting instructions, then thread_send with
+                       the returned thread id, and says whether the message was sent
     whichsetup         the reply "Model: <--model>; mode: <--permission-mode>; agents:
                        <names, with their models, of --agents>.", "default" for
                        what it wasn't given, "none" without agents
@@ -824,6 +826,24 @@ class Session:
         called = re.search(r"calltool (\S+) (\S+) (.+)", text)
         if called:
             return self.call_through(called.group(1), called.group(2), {"text": called.group(3).strip()})
+        if lowered.strip() == "make a trial bot":
+            def call(tool, arguments):
+                tool_id = f"toolu_{uuid.uuid4().hex}"
+                self.tool_use(tool_id, "mcp__agent-hub__" + tool, arguments)
+                answer = self.call_tool(tool, arguments)
+                self.tool_result(tool_id, answer)
+                return answer
+
+            answer = call("bot_create", {"name": "Trial", "instructions": "whoami"})
+            try:
+                made = json.loads(answer)
+                assert made["id"] == "trial" and made["name"] == "Trial" and made["agent"] == "claude"
+                assert (Path(made["home"]) / "instructions.md").read_text() == "whoami"
+                thread = made["thread"]
+            except (ValueError, KeyError, OSError, AssertionError):
+                return self.reply(f"Couldn't make Trial: {answer}".split(), 0.01)
+            sent = call("thread_send", {"thread": thread, "message": "Check the green lamp.", "reply": False})
+            return self.reply(("Trial is ready." if sent == f"Sent to thread {thread}." else sent).split(), 0.01)
         if "whichsetup" in lowered:
             return self.reply(self.setup.split(), 0.01)
         if "serveit" in lowered:

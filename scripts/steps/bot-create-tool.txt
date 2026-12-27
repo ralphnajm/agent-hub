@@ -1,0 +1,29 @@
+# Watcher calls bot_create over MCP and messages Trial with the returned thread id.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click Conversations
+text Start a chat
+click Watcher
+click Message Claude Code
+type make a trial bot
+key Return
+text Trial
+entity bot id=trial name=Trial agent=claude
+file data/agent-hub/bots/trial/instructions.md whoami
+within 20 item Trial is ready.
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
+shot created
+click Open
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => trial
+# Its first message is from Watcher, not the user. It answers before the follow-up.
+sql SELECT json_extract(body, '$.cards[0].title') FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT json_extract(body, '$.thread') FROM entities WHERE kind = 'bot' AND id = 'trial') AND json_extract(body, '$.origin') = 'thread' ORDER BY idx LIMIT 1 => Watcher
+within 20 item I am Trial.
+within 35 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT json_extract(body, '$.thread') FROM entities WHERE kind = 'bot' AND id = 'trial') AND json_extract(body, '$.type') = 'agent' AND json_extract(body, '$.text') LIKE '%Check the green lamp.%' => 1
+# The authenticated CLI can make a bot as well, even with no instructions and a duplicate name.
+sh python3 scripts/bot-shell.py watcher 'agent-hub call bot_create "{\"name\":\"Trial\",\"agent\":\"claude\",\"model\":\"haiku\"}"' > "$XDG/made.json"
+entity bot id=trial-2 name=Trial agent=claude model=haiku
+sh thread=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["thread"])' "$XDG/made.json") && python3 scripts/bot-shell.py watcher "agent-hub call thread_send '{\"thread\":\"$thread\",\"message\":\"whichsetup\",\"reply\":false}'"
+within 35 item Model: haiku;
+# Refuse before creating anything when an agent is off or its model isn't offered.
+sh out=$(python3 scripts/bot-shell.py watcher 'agent-hub call bot_create "{\"name\":\"No bot\",\"agent\":\"codex\"}"' 2>&1); test $? -eq 1 && grep -q "Codex isn't on" <<< "$out"
+sh out=$(python3 scripts/bot-shell.py watcher 'agent-hub call bot_create "{\"name\":\"No bot\",\"model\":\"not-a-model\"}"' 2>&1); test $? -eq 1 && grep -q 'has no model not-a-model' <<< "$out"
+noentity bot id=no-bot

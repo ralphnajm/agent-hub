@@ -23,7 +23,7 @@ use crate::names;
 use crate::projects;
 use crate::tasks::{self as task_tools, ToolRole};
 use crate::usage;
-use crate::{integrations, repo_checks, settings};
+use crate::{bot_create, integrations, repo_checks, settings};
 use ar_agents::mcp::{Server as SessionServer, Transport};
 use ar_agents::{AppTool, PlanStep, StepStatus};
 use ar_repo::files::{self, WorkspaceInfo};
@@ -40,6 +40,7 @@ pub fn tool_names(role: ToolRole) -> Vec<&'static str> {
         .chain(role.tools())
         .chain(documents::NAMES)
         .chain(projects::NAMES)
+        .chain([&bot_create::TOOL])
         .chain(settings::NAMES)
         .chain(integrations::NAMES)
         .chain(repo_checks::NAMES)
@@ -115,6 +116,7 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "task_resume" => shown("Resumed a task's work", None),
         "task_start" => shown("Started a task", None),
         "automation_create" => shown("Made an automation", None),
+        bot_create::TOOL => shown("Made a bot", None),
         "bot_settings_get" => shown("Read its own settings", None),
         "bot_settings_set" if input.get("id").and_then(Value::as_str) == Some("avatar") => {
             shown("Changed its avatar", None)
@@ -421,6 +423,7 @@ pub fn definitions(role: ToolRole) -> Value {
         list.extend(task_tools::definitions(role));
         list.extend(documents::definitions());
         list.extend(projects::definitions());
+        list.push(bot_create::definition());
         list.extend(settings::definitions());
         list.extend(integrations::definitions());
         list.extend(repo_checks::definitions());
@@ -590,6 +593,7 @@ impl<H: Host> Server<H> {
                 if self.role.tools().contains(&tool)
                     || documents::NAMES.contains(&tool)
                     || projects::NAMES.contains(&tool)
+                    || tool == bot_create::TOOL
                     || settings::NAMES.contains(&tool)
                     || repo_checks::NAMES.contains(&tool)
                     || integrations::NAMES.contains(&tool) =>
@@ -1068,6 +1072,10 @@ mod tests {
         assert_eq!(names, tool_names(ToolRole::Agent));
         // The app answers the task tools of the server's role; others aren't there.
         assert_eq!(call(&server, "task_get", &json!({"id": "t1"})), (r#"task_get {"id":"t1"}"#.to_owned(), false));
+        assert_eq!(
+            call(&server, bot_create::TOOL, &json!({"name": "Scout"})),
+            (r#"bot_create {"name":"Scout"}"#.to_owned(), false)
+        );
         assert!(call(&server, "task_start", &json!({"id": "t1"})).1);
     }
 

@@ -24,7 +24,7 @@ use crate::ui::resize_handle::{Side, pane_toggle};
 use crate::ui::sizes::{BOT_AVATAR_LARGE, IconSize, SizeExt as _, Text};
 use ar_store::bots::{Bot, NewBot, became_bot_prompt};
 use ar_store::thread_data::ThreadAction;
-use ar_store::threads::{Participant, new_thread_id};
+use ar_store::threads::{Participant, TitleSource, new_thread_id};
 use ar_store::ui_state::Pane;
 use ar_tasks::{Assignee, Role, Status, Task, ThreadRef};
 
@@ -40,6 +40,13 @@ pub struct BotForm {
     /// The id the name would get, and the variant of its look: the avatar previewed.
     look: Option<(String, u32)>,
     _name_events: Subscription,
+}
+
+/// How a new bot receives its first message, or the chat it carries on.
+#[derive(Clone, Copy)]
+pub(super) enum BotStart<'a> {
+    Form(Option<&'a ThreadRef>),
+    Tool(&'a ThreadRef),
 }
 
 impl WorkspaceView {
@@ -236,7 +243,7 @@ impl WorkspaceView {
         let new = NewBot {
             name: form.name.read(cx).value().trim().to_owned(),
             instructions: form.instructions.read(cx).value().to_string(),
-            agent: None,
+            model: None,
         };
         if new.name.is_empty() {
             form.error = Some("A bot needs a name.".into());
@@ -259,29 +266,58 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        let thread = from_chat.as_ref().map_or_else(|| new_thread_id(now_millis()), |chat| chat.id.clone());
-        match self.bot_store.create(&new, agent, thread, now()) {
-            Ok(bot) => {
-                let id = bot.id.clone();
-                self.bots = self.bot_store.list();
-                let made_from_chat = from_chat.is_some();
-                if let Some(chat) = from_chat {
-                    self.chat_became_bot(&bot, &chat, agent, &new.instructions, cx);
-                }
-                self.open_bot(&id, window, cx);
-                // A new bot's starting instructions are also the operator's first message, so it starts on them.
-                let first = new.instructions.trim();
-                if !made_from_chat && !first.is_empty() {
-                    let runner = self.bot_runner(&bot, cx);
-                    runner.update(cx, |runner, cx| {
-                        runner.send_user(first.to_owned(), Vec::new(), Vec::new(), cx);
-                    });
-                }
+        match self.make_bot(&new, agent, BotStart::Form(from_chat.as_ref()), cx) {
+            Ok(bot) => self.open_bot(&bot.id, window, cx),
+            Err(err) => toast(Notification::error(err), cx),
+        }
+    }
+
+    /// Makes the bot and starts its thread, without changing what's open.
+    pub(super) fn make_bot(
+        &mut self,
+        new: &NewBot,
+        agent: ar_agents::AgentKind,
+        start: BotStart<'_>,
+        cx: &mut Context<Self>,
+    ) -> Result<Bot, String> {
+        let thread = match start {
+            BotStart::Form(Some(chat)) => chat.id.clone(),
+            _ => new_thread_id(now_millis()),
+        };
+        let bot =
+            self.bot_store.create(new, agent, thread, now()).map_err(|err| format!("Couldn't make the bot: {err}"))?;
+        self.bots = self.bot_store.list();
+        let first = new.instructions.trim();
+        match start {
+            BotStart::Form(Some(chat)) => self.chat_became_bot(&bot, chat, agent, &new.instructions, cx),
+            BotStart::Form(None) if !first.is_empty() => {
+                self.bot_runner(&bot, cx).update(cx, |runner, cx| {
+                    runner.send_user(first.to_owned(), Vec::new(), Vec::new(), cx);
+                });
             }
-            Err(err) => {
-                toast(Notification::error(format!("Couldn't make the bot: {err}")), cx);
+            BotStart::Form(None) => {}
+            BotStart::Tool(caller) => {
+                let runner = self.bot_runner(&bot, cx);
+                runner.update(cx, |runner, cx| {
+                    // A tool-created bot is reachable even before its first turn.
+                    runner.set_title(&bot.name, TitleSource::FirstLine);
+                    if !first.is_empty() {
+                        let from = self.caller_name(caller);
+                        let card = self.thread_card(caller, first.to_owned());
+                        runner.deliver_cards(
+                            format!("Starting instructions from {from}:\n\n{first}"),
+                            ar_agents::delivery::Origin::Thread,
+                            vec![card],
+                            cx,
+                        );
+                    }
+                });
+                // The caller can send to the returned id as soon as the tool answers.
+                self.save_thread(&runner, cx);
             }
         }
+        cx.notify();
+        Ok(bot)
     }
 
     /// What a bot needs the operator for, as its row's tooltip says it: a

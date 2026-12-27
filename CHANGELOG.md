@@ -9,6 +9,8 @@ notes of its GitHub release.
 
 ### Added
 
+- Agents and bot scripts can make a bot with `bot_create`. It appears in the sidebar and starts on any instructions they give it. A notification says who made it and lets you open it.
+
 - A ticket's planner can run on Hub. When Hub is on and reaches Claude, it plans on Opus; otherwise Claude Code does, as before, and with neither Opus, Hub plans on its own default model, so a ChatGPT plan alone is enough. On Hub the planner has no tools that edit files, though its shell could still write. A ticket already being planned stays with the planner it has.
 - Settings > Agents has a Default agent: the one a ticket without an agent runs on and a new chat starts with, Hub included. Until you choose one, nothing changes. Bots and planning don't go by it.
 - Images and videos show in place in tickets and pull requests, also when they were written as links. A video shows a still and its length (with ffmpeg installed), and opens in your player.

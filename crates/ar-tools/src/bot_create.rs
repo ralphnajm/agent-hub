@@ -18,8 +18,9 @@ pub struct Call {
 /// # Errors
 /// A missing name, an unknown agent or a field that isn't text.
 pub fn parse(arguments: &Value) -> Result<Call, String> {
-    let text =
-        |key| arguments.get(key).map(|value| value.as_str().ok_or_else(|| format!("Give {key} as text."))).transpose();
+    // Some models send null for what they leave out.
+    let given = |key| arguments.get(key).filter(|value| !value.is_null());
+    let text = |key| given(key).map(|value| value.as_str().ok_or_else(|| format!("Give {key} as text."))).transpose();
     let name = text("name")?.map_or_default(str::trim);
     if name.is_empty() {
         return Err("A bot needs a name.".into());
@@ -68,7 +69,7 @@ mod tests {
     #[test]
     fn parses_a_name_with_or_without_options() {
         assert_eq!(
-            parse(&json!({"name": " Trial "})),
+            parse(&json!({"name": " Trial ", "instructions": null, "agent": null, "model": null})),
             Ok(Call { name: "Trial".into(), instructions: String::new(), agent: None, model: None })
         );
         assert_eq!(

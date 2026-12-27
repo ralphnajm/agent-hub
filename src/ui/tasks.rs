@@ -984,7 +984,6 @@ impl task_tools::TaskBase for Base<'_, '_> {
     }
 }
 
-/// Whether `kind`'s agent can start a session in a worktree of its own.
 /// [`WorkspaceView::taking`], among `agents`.
 fn taking(spec: ar_tasks::AgentSpec, agents: &[DetectedAgent]) -> ar_tasks::AgentSpec {
     match crate::agents::successor(spec.kind, agents) {
@@ -993,6 +992,7 @@ fn taking(spec: ar_tasks::AgentSpec, agents: &[DetectedAgent]) -> ar_tasks::Agen
     }
 }
 
+/// Whether `kind`'s agent can start a session in a worktree of its own.
 pub(super) fn supports_worktrees(kind: AgentKind) -> bool {
     crate::agents::adapter(kind).is_some_and(ar_agents::Adapter::worktrees)
 }

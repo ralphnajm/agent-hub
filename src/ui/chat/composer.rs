@@ -195,8 +195,26 @@ impl ChatView {
     fn render_readiness(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let agent = self.agents.get(self.active(cx))?;
         let name = agent.kind.name();
+        // Said in one quiet line: writing is all it takes.
+        if let Some(to) = self.takeover(cx)
+            && let Some(why) = self.thread(cx).why_not_offered()
+        {
+            let line = format!("{why} · continues with {}", to.name());
+            let muted = cx.theme().muted_foreground;
+            return Some(
+                div()
+                    .id("continues-with")
+                    .role(gpui::Role::Note)
+                    .aria_label(SharedString::from(line.clone()))
+                    .px_3()
+                    .text(Text::Sm, cx)
+                    .text_color(muted)
+                    .child(SharedString::from(line))
+                    .into_any_element(),
+            );
+        }
         if !self.agent_enabled(cx) {
-            let off = if agent.is_missing() { "isn't installed" } else { "is disabled" };
+            let off = if agent.is_missing() { "isn't installed" } else { "is off" };
             let theme = cx.theme();
             return Some(
                 h_flex()

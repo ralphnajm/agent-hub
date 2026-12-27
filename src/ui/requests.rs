@@ -14,10 +14,10 @@ use gpui::{App, Context, Entity};
 
 use super::workspace::WorkspaceView;
 use crate::runner::ThreadRunner;
-use ar_agents::PermissionRequest;
 use ar_agents::decision::Decision;
 use ar_agents::delivery::{BotNotice, NoticeKind, Origin, WorkerRequest};
 use ar_agents::transcript::{Item, ToolStatus};
+use ar_agents::{PermissionMode, PermissionRequest};
 use ar_store::bots::Bot;
 use ar_tasks::participants::{self, AskedOf};
 use ar_tasks::{Role, ThreadRef};
@@ -102,9 +102,14 @@ impl WorkspaceView {
         Routed::Bot { thread: bot.thread }
     }
 
-    /// Whether `bot` can take what its threads ask: its agent is available.
-    fn bot_can_take(&self, bot: &Bot) -> bool {
-        self.enabled_agents().iter().any(|agent| agent.kind == bot.agent)
+    /// Whether `bot` can take what its threads ask: its agent is available, or
+    /// who takes over from it may go on by itself.
+    pub(super) fn bot_can_take(&self, bot: &Bot) -> bool {
+        let agents = self.enabled_agents();
+        let full_access =
+            crate::data::settings().read(|settings| settings.permission_mode) == PermissionMode::FullAccess;
+        agents.iter().any(|agent| agent.kind == bot.agent)
+            || (full_access && crate::agents::successor(bot.agent, agents).is_some())
     }
 
     /// Why `bot` can't take what its threads ask, and which tickets wait on

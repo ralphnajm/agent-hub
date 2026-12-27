@@ -21,7 +21,7 @@ use crate::clock::now_millis;
 use crate::data::{self, Live};
 use crate::reviews::{ReviewEvent, Reviews};
 use crate::runner::{
-    BotLink, ItemsChanged, MoveWorkspace, SaveThread, SharedContext, TRANSCRIPT_PAGE, ThreadInit, ThreadRunner,
+    BotLink, ItemsChanged, MoveWorkspace, PassOn, SaveThread, SharedContext, TRANSCRIPT_PAGE, ThreadInit, ThreadRunner,
 };
 use crate::tasks::TaskBook;
 use crate::ui::automations::SeenChanges;
@@ -1290,6 +1290,7 @@ impl WorkspaceView {
         let runner = cx.new(|cx| ThreadRunner::new(app, cwd, init, folder, policy, cx));
         let subscriptions = vec![
             cx.subscribe(&runner, |this, runner, _: &SaveThread, cx| this.save_thread(&runner, cx)),
+            cx.subscribe(&runner, |this, runner, _: &PassOn, cx| this.pass_on(&runner, cx)),
             cx.subscribe(&runner, |this, runner, MoveWorkspace(folder): &MoveWorkspace, cx| {
                 let (repo, id) = (runner.read(cx).cwd().to_path_buf(), runner.read(cx).id().to_owned());
                 let folder = this.folder(folder.as_deref().unwrap_or(&repo), cx);
@@ -1362,7 +1363,7 @@ impl WorkspaceView {
         // A bot can have a persisted batch before its first turn creates a thread record.
         for bot in self.bots.clone() {
             if self.workspace.thread(&self.bot_store.home(&bot.id), &bot.thread).is_none()
-                && self.agents.iter().any(|agent| agent.kind == bot.agent)
+                && self.bot_can_take(&bot)
                 && hub
                     .read(|read| thread_data::queue(read, &bot.thread))
                     .is_ok_and(|queue| !queue.held && queue.notices.is_some())
@@ -1406,10 +1407,15 @@ impl WorkspaceView {
         for _ in 0..pending.len() {
             let Some(thread) = pending.pop_front() else { break };
             let Some(meta) = self.workspace.thread(&thread.repo, &thread.id) else { continue };
-            if !meta.resume_on_start
-                || !self.agents.iter().any(|agent| agent.kind == meta.agent)
+            if !meta.resume_on_start {
+                continue;
+            }
+            // Its own agent, or who takes over from it, whose limits then count.
+            let successor = agents::successor(meta.agent, &self.agents);
+            let agent = successor.unwrap_or(meta.agent);
+            if !self.agents.iter().any(|known| known.kind == agent)
                 || matches!(
-                    self.catalog.read(cx).readiness.get(&meta.agent),
+                    self.catalog.read(cx).readiness.get(&agent),
                     Some(Readiness::SignedOut { .. } | Readiness::Unsupported { .. })
                 )
                 || !thread.repo.is_dir()
@@ -1418,7 +1424,11 @@ impl WorkspaceView {
             }
             let limited = UsageBook::global(cx)
                 .and_then(|book| {
-                    let plan = meta.agent.plan(meta.model.as_deref())?;
+                    let model = match successor {
+                        Some(_) => self.catalog.read(cx).model.get(&agent).map(String::as_str),
+                        None => meta.model.as_deref(),
+                    };
+                    let plan = agent.plan(model)?;
                     book.read(cx).status(plan).map(|status| status.is_limited(crate::clock::now()))
                 })
                 .unwrap_or(false);
@@ -2214,11 +2224,11 @@ impl Render for WorkspaceView {
 /// Whether `thread` is loaded as the app starts, to go on with what waited
 /// for its agent (`queued` says whether messages or notices wait for it):
 /// paused ones too, to go on when their agent's usage limit resets. Its agent
-/// must be on.
+/// must be on, or Agent Hub's own to take over.
 fn waits_at_start(thread: &ThreadMeta, enabled: &[AgentKind], queued: impl FnOnce() -> bool) -> bool {
     !thread.resume_on_start
         && !matches!(thread.state, ThreadState::Failed | ThreadState::Done)
-        && enabled.contains(&thread.agent)
+        && (enabled.contains(&thread.agent) || enabled.contains(&AgentKind::Hub))
         && (thread.paused.is_some() || queued())
 }
 
@@ -2370,8 +2380,10 @@ mod tests {
         assert!(!waits_at_start(&own, &[AgentKind::Codex], nothing_queued));
         assert!(waits_at_start(&own, &[AgentKind::Claude], nothing_queued));
         // Nor is a thread that's done.
-        let done = ThreadMeta { state: ThreadState::Done, ..own };
+        let done = ThreadMeta { state: ThreadState::Done, ..own.clone() };
         assert!(!waits_at_start(&done, &[AgentKind::Codex], nothing_queued));
+        // With Agent Hub's own agent on, it takes over, so the thread is taken up.
+        assert!(waits_at_start(&own, &[AgentKind::Hub], nothing_queued));
     }
 
     #[test]

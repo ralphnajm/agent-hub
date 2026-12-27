@@ -1,0 +1,78 @@
+# A Codex thread whose agent has been turned off since: after a restart it opens
+# and reads in full, with its messages, its edit as a diff and the folder it
+# worked in, and a quiet line says it continues with Hub. Writing in it carries
+# it on in Hub, in the same thread and worktree, marked by one line that keeps
+# the handoff. Done, History search finds it by a word Codex wrote.
+# Codex is scripts/fake-codex.py; Hub runs by its real helper on its fake model
+# (no network). Coordinates are for the default 1300x900 display.
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+# env: AGENT_HUB_PI_FAKE_MODEL=1
+key Escape
+text Message Claude Code
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
+# The thread's agent: Codex, from the message box's picker, in a worktree of its own.
+mark
+click 1085 484
+changed 830 180 320 280
+click 1010 202
+text Message Codex
+key Escape
+click Choose workspace: demo · main
+text Search repos
+type demo
+key Down Return
+text Back to repos
+click demo · New worktree
+text Choose workspace: demo · New worktree
+click 835 444
+type editfile notes.txt
+key Return
+item Added zirconium to notes.txt.
+entity thread "title=editfile notes.txt" agent=codex state=idle
+sh test -f "$REPO/.codex/worktrees/"*/notes.txt
+shot codex
+# Codex goes, and Hub is turned on.
+key ctrl+comma
+click Agents settings
+settled
+scroll 835 600 40
+scroll 835 600 -2
+settled
+click Enable Codex
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["claude"]
+click Enable Hub
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'hub' AND body LIKE '%"readiness":"ready"%' => 1
+click 25 66                   # Conversations
+settled
+restart
+# The thread as it was, still Codex's until something is written.
+item Added zirconium to notes.txt.
+text Codex is off · continues with Hub
+text Message Hub
+entity thread "title=editfile notes.txt" agent=codex state=idle
+settled
+shot gone
+click 835 795
+type and the index
+key Return
+within 30 item OK: and the index
+entity thread "title=editfile notes.txt" agent=hub state=idle
+notext continues with Hub
+sql SELECT json_extract(body, '$.session_folder') LIKE '%/.codex/worktrees/%' AND json_extract(body, '$.session_folder') = json_extract(body, '$.workspace') FROM entities WHERE kind = 'thread' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session' => 1
+sql SELECT json_extract(body, '$.continued.reason') FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session' => Codex is off
+sql SELECT json_extract(body, '$.handoff') LIKE '%User: editfile notes.txt%Added zirconium to notes.txt.%' FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session' => 1
+settled
+shot carried
+# Codex's edit is still a diff.
+click 560 182                 # its turn's work
+settled
+shot diff
+# Done, it's found by what Codex wrote.
+click Mark done
+entity thread "title=editfile notes.txt" state=done
+click 130 848                 # History
+text Conversation history
+type zirconium
+text Added zirconium to notes.txt.
+shot found

@@ -51,6 +51,8 @@ pub struct Continuation<'a> {
     /// The folder the thread works in: where, its branch, what `git status`
     /// and a diff stat say.
     pub folder: Option<&'a str>,
+    /// Why it isn't the folder the work was done in, when that one is gone.
+    pub moved: Option<&'a str>,
 }
 
 /// How much of the conversation's entries is kept, by how far back they are:
@@ -154,12 +156,19 @@ pub fn continuation_prompt(thread: &Continuation<'_>, cap: usize) -> String {
         }
         None => head.push('.'),
     }
+    match thread.moved {
+        Some(moved) => {
+            let _ = write!(head, " {moved}");
+        }
+        None => head.push_str(
+            " You work in the same folder, on the same branch: what's done is there, uncommitted changes included, \
+             so nothing needs applying or copying.",
+        ),
+    }
     head.push_str(
-        " You work in the same folder, on the same branch: what's done is there, uncommitted changes included, \
-         so nothing needs applying or copying. The user sees neither this message nor the notes below, and isn't \
-         waiting for an answer to them. Look at where things stand (the notes, then the folder itself), then \
-         carry on from where the work stopped. If it was finished, or it waits on the user, say where things \
-         stand in a few lines instead.",
+        " The user sees neither this message nor the notes below, and isn't waiting for an answer to them. Look at \
+         where things stand (the notes, then the folder itself), then carry on from where the work stopped. If it was \
+         finished, or it waits on the user, say where things stand in a few lines instead.",
     );
     let mut parts = vec![head];
     if let Some(task) = thread.task.map(str::trim).filter(|task| !task.is_empty()) {
@@ -408,6 +417,7 @@ mod tests {
                 earlier: 0,
                 plan: &plan,
                 folder: Some("/work/demo/.codex/worktrees/t45, on the branch codex-t45\n M src/db.rs | +12 -3"),
+                moved: None,
             },
             HANDOFF_CAP,
         );
@@ -487,6 +497,7 @@ mod tests {
             earlier: 120,
             plan: &plan,
             folder: Some(&folder),
+            moved: None,
         };
         let prompt = continuation_prompt(&thread, HANDOFF_CAP);
         assert!(count(&prompt) <= HANDOFF_CAP, "{} characters", count(&prompt));

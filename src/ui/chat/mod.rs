@@ -187,10 +187,8 @@ impl ChatView {
             crate::ui::places::store().read(|state| state.worked_open.get(&id).cloned()).unwrap_or_default();
         let updates_open =
             crate::ui::places::store().read(|state| state.updates_open.get(&id).cloned()).unwrap_or_default();
-        let placeholder = match agents.get(active) {
-            Some(agent) => format!("Message {}", agent.kind.name()),
-            None => String::new(),
-        };
+        let next = runner.read(cx).passes_to().or_else(|| agents.get(active).map(|agent| agent.kind));
+        let placeholder = next.map_or_default(|kind| format!("Message {}", kind.name()));
         let input =
             cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12).submit_on_enter(true).placeholder(placeholder));
         let scroller = cx.new(|cx| MessageScrollerState::new(count, cx));
@@ -653,9 +651,28 @@ impl ChatView {
         self.runner.update(cx, ThreadRunner::mark_done);
     }
 
-    /// The agent the picker shows: the one picked to go on with, or the thread's.
+    /// Who the next message carries the thread on with: the one picked, else who
+    /// takes over from an agent that isn't offered.
+    fn switching(&self, cx: &App) -> Option<ContinueWith> {
+        self.switch_to.clone().or_else(|| {
+            let agent = self.takeover(cx)?;
+            Some(ContinueWith { agent, model: None, effort: None, reason: None })
+        })
+    }
+
+    /// Who takes over the thread as the next message is sent, its agent off or gone.
+    pub(super) fn takeover(&self, cx: &App) -> Option<AgentKind> {
+        let thread = self.thread(cx);
+        // A turn still running is the old agent's to finish, and a done thread is reopened first.
+        if thread.transcript.busy || thread.is_done() || self.read_only(cx) {
+            return None;
+        }
+        thread.passes_to()
+    }
+
+    /// The agent the picker shows: the one to go on with, or the thread's.
     fn shown_agent(&self, cx: &App) -> Option<AgentKind> {
-        self.switch_to.as_ref().map(|to| to.agent).or_else(|| self.agent_kind(cx))
+        self.switching(cx).map(|to| to.agent).or_else(|| self.agent_kind(cx))
     }
 
     /// The agents the picker offers: before the thread's first message those it started with,
@@ -670,7 +687,7 @@ impl ChatView {
     }
 
     fn current_model(&self, cx: &App) -> Option<ModelOption> {
-        match &self.switch_to {
+        match self.switching(cx) {
             Some(to) => {
                 let thread = self.thread(cx);
                 thread
@@ -684,7 +701,7 @@ impl ChatView {
     }
 
     fn current_effort(&self, cx: &App) -> Option<String> {
-        let Some(to) = &self.switch_to else { return self.thread(cx).current_effort(cx) };
+        let Some(to) = self.switching(cx) else { return self.thread(cx).current_effort(cx) };
         let efforts = self.current_model(cx).map_or_default(|model| model.efforts);
         to.effort
             .clone()
@@ -693,7 +710,7 @@ impl ChatView {
     }
 
     fn models(&self, cx: &App) -> Vec<ModelOption> {
-        match &self.switch_to {
+        match self.switching(cx) {
             Some(to) => self.thread(cx).catalog_of(to.agent, cx).0,
             None => self.thread(cx).models(cx),
         }
@@ -729,7 +746,7 @@ impl ChatView {
             crate::ui::workspace::WorkspaceView::note_pick(&self.cwd, thread.in_worktree);
         }
         // Another agent picked: the thread goes on with it first, then the message follows the handoff.
-        if let Some(to) = self.switch_to.clone() {
+        if let Some(to) = self.switching(cx) {
             self.submit_switched(to, text, images, window, cx);
             return;
         }
@@ -753,6 +770,10 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let Some(workspace) = self.workspace.clone() else { return };
+        // Writing goes past a pause, also one the thread would take to another agent with it.
+        if self.switch_to.is_none() {
+            self.runner.update(cx, ThreadRunner::cancel_pause);
+        }
         let (view, thread) = (cx.entity(), ar_tasks::ThreadRef { repo: self.cwd.clone(), id: self.id.clone() });
         // After this event: the workspace draws this chat again as the thread changes hands.
         window.defer(cx, move |window, cx| {
@@ -785,9 +806,10 @@ impl ChatView {
     }
 
     fn set_model(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(to) = &mut self.switch_to {
+        if let Some(mut to) = self.switching(cx) {
             to.model = Some(id.to_owned());
             to.effort = None;
+            self.switch_to = Some(to);
             cx.notify();
             return;
         }
@@ -795,8 +817,9 @@ impl ChatView {
     }
 
     fn set_effort(&mut self, effort: &str, cx: &mut Context<Self>) {
-        if let Some(to) = &mut self.switch_to {
+        if let Some(mut to) = self.switching(cx) {
             to.effort = Some(effort.to_owned());
+            self.switch_to = Some(to);
             cx.notify();
             return;
         }

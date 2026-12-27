@@ -43,6 +43,7 @@ notes of its GitHub release.
 
 ### Changed
 
+- With Hub on, turning Claude Code or Codex off (or uninstalling it) no longer strands its threads. They read in full as before, and writing in one carries it on in Hub, in the same thread and folder. Unfinished work, tickets and messages move to Hub by themselves only when the permission mode is Full access; otherwise they wait until you write or press Resume. A ticket that named that agent starts on Hub. Without Hub, a thread whose agent is off now says "Codex is off".
 - A bot no longer has to say something after every update. When one changes nothing for you, such as news it just told you, it ends its turn without a reply: the chat shows only the update, with no message and no unread mark, and your last real update stays. "No news since 06:00" lines are gone. Your own messages are always answered: a bot that ends without a word on one is asked once to reply.
 - Code reviews are now pull requests, local or on GitHub. CR-12 is PR-12; old keys, links, tool names and automations keep working.
 - Scripts run by an automation find the pull request in `AGENT_HUB_PULL_REQUEST` (`AGENT_HUB_REVIEW` is still set), and for one on GitHub it's now the key you see, such as `app#19`.

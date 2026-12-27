@@ -97,7 +97,7 @@ impl LimitResumes {
             cx.default_global::<Self>().next = Some(clock + LIMIT_RESUME_SPACING);
             runner.update(cx, |runner, cx| {
                 runner.auto_resumes += 1;
-                runner.resume_after_limit(cx);
+                runner.resume_after_limit(false, cx);
             });
             cx.spawn(async |cx| {
                 cx.background_executor().timer(LIMIT_RESUME_SPACING).await;
@@ -167,6 +167,12 @@ pub struct ItemsPrepended(pub usize);
 #[derive(Debug, Clone, Copy)]
 pub struct ItemsChanged(pub usize);
 
+/// The thread's agent isn't offered any more and there's work for it: the
+/// workspace carries it on with who takes over ([`ThreadRunner::successor`]).
+#[derive(Debug, Clone, Copy)]
+pub struct PassOn;
+
+impl EventEmitter<PassOn> for ThreadRunner {}
 impl EventEmitter<SaveThread> for ThreadRunner {}
 impl EventEmitter<MoveWorkspace> for ThreadRunner {}
 impl EventEmitter<ItemsChanged> for ThreadRunner {}
@@ -222,6 +228,8 @@ pub struct ThreadRunner {
     /// repo's: the session of an agent that carries the thread on starts
     /// in the folder the thread works in, and is resumed there.
     session_folder: Option<PathBuf>,
+    /// The folder of its own the thread was last saved in, which may be gone.
+    saved_folder: Option<PathBuf>,
     /// The first item changed since the thread was last saved.
     unsaved_from: Option<usize>,
     /// The entries the agent added to its own conversation since then.
@@ -237,6 +245,9 @@ pub struct ThreadRunner {
     /// Where the next session resumes the conversation up to, after messages were taken back.
     resume_at: Option<String>,
     events_task: Option<Task<()>>,
+    /// Someone asked for what's being sent now, such as with Resume: it goes
+    /// on with another agent in the thread's place whatever the permission mode.
+    asked: bool,
     /// Which of its sessions the thread listens to, counting them: a session
     /// it stopped listening to isn't heard again, even for what it had
     /// already said (its exit, when the thread ended it).
@@ -392,6 +403,9 @@ struct Handing {
     interrupted: bool,
     restart_message: Option<String>,
     limit_shown: bool,
+    auto_resumes: u32,
+    /// The questions held for the user's answer, by their places.
+    held: Vec<(usize, Item)>,
     /// The session's id, checkpoint, model and effort, as the transcript had them.
     session: (Option<String>, Option<String>, Option<String>, Option<String>),
 }
@@ -607,7 +621,8 @@ impl ThreadRunner {
             && meta.as_ref().is_none_or(|meta| meta.retry.is_none())
             && !held
             && restart_message.is_none()
-            && agent_enabled
+            // Or it goes on with another in its agent's place.
+            && (agent_enabled || kind.is_some_and(|kind| agents::successor(kind, &agents).is_some()))
             && meta.as_ref().is_some_and(|meta| !matches!(meta.state, ThreadState::Done | ThreadState::Failed));
         let mut delivery = Delivery::restore(pending);
         delivery.set_pause_renderer(render_pause_notices);
@@ -650,6 +665,7 @@ impl ThreadRunner {
             finished_at: meta.as_ref().filter(|meta| meta.state == ThreadState::Done).map(ThreadMeta::finished_at),
             in_worktree: first_start.worktree,
             session_folder,
+            saved_folder: meta.as_ref().and_then(|meta| meta.workspace.clone()),
             unsaved_from: None,
             unsaved_entries: Vec::new(),
             unheard: Unheard::default(),
@@ -659,6 +675,7 @@ impl ThreadRunner {
             last_sent: None,
             resume_at: None,
             events_task: None,
+            asked: false,
             listening: 0,
             routing_turn: None,
             work_usage: ar_agents::WorkUsage::default(),
@@ -795,6 +812,9 @@ impl ThreadRunner {
             }
         }
         if !self.transcript.items.is_empty() || self.session.is_some() {
+            // It keeps its own, and knows who can take over while that one isn't offered.
+            self.know_agents(&agents);
+            cx.notify();
             return;
         }
         let kind = self.agent_kind();
@@ -1475,6 +1495,12 @@ impl ThreadRunner {
             let folder = self.folder.read(cx);
             folder_state(&folder.info, &folder.changes)
         };
+        self.handoff_with(mark, task, Some(&state), None)
+    }
+
+    /// [`Self::handoff_for`] for the folder `state` describes, or for one that
+    /// replaces a folder that's gone (`moved`).
+    fn handoff_with(&self, mark: &Continued, task: Option<&str>, state: Option<&str>, moved: Option<&str>) -> String {
         continuation_prompt(
             &Continuation {
                 previous: &mark.from,
@@ -1483,7 +1509,8 @@ impl ThreadRunner {
                 items: &self.transcript.items,
                 earlier: self.transcript.offset,
                 plan: &self.transcript.plan,
-                folder: Some(&state),
+                folder: state,
+                moved,
             },
             HANDOFF_CAP,
         )
@@ -1803,14 +1830,16 @@ impl ThreadRunner {
         }
         if self.pause.is_some() {
             self.auto_resumes = 0;
-            self.resume_after_limit(cx);
+            self.resume_after_limit(true, cx);
             return;
         }
         if self.restart_message.is_some() {
-            self.resume_after_restart(cx);
+            self.resume_cut_off(true, cx);
         } else {
+            self.asked = true;
             let steps = self.delivery.release();
             self.run(steps, cx);
+            self.asked = false;
         }
     }
 
@@ -1891,10 +1920,23 @@ impl ThreadRunner {
     /// to carry on where it left off), then what waited. Returns whether
     /// someone's pause held it.
     pub fn resume_pause(&mut self, cx: &mut Context<Self>) -> bool {
+        self.lift_pause(true, cx)
+    }
+
+    /// [`Self::resume_pause`], `asked` by someone or as its time came.
+    fn lift_pause(&mut self, asked: bool, cx: &mut Context<Self>) -> bool {
         let Some(pause) = self.pause.clone().filter(|pause| !pause.is_limit()) else { return false };
         self.end_pause(cx);
         tracing::info!(thread = %self.id, "Pause lifted");
         self.forget_restart();
+        if pause.interrupted && self.passes_to().is_some() {
+            self.interrupted = true;
+            Self::pass_on(asked, cx);
+            cx.emit(SaveThread);
+            cx.notify();
+            return true;
+        }
+        self.asked = asked;
         let steps = if pause.interrupted {
             self.interrupted = false;
             // On its own, as after a usage limit: what waited goes once that turn has finished.
@@ -1912,6 +1954,7 @@ impl ThreadRunner {
         };
         cx.emit(SaveThread);
         self.run(steps, cx);
+        self.asked = false;
         cx.notify();
         true
     }
@@ -1989,19 +2032,77 @@ impl ThreadRunner {
     }
 
     fn ready_after_limit(&self, pause: &Pause, now: i64, cx: &App) -> bool {
-        pause.is_limit() && now >= self.resume_after && self.agent_enabled() && self.limit_gone(pause, now, cx)
+        if !pause.is_limit() {
+            return false;
+        }
+        // Another agent taking over doesn't wait for this one's limit.
+        if self.passes_to().is_some() {
+            return !self.waits_for_someone(pause);
+        }
+        now >= self.resume_after && self.offered() && self.limit_gone(pause, now, cx)
     }
 
     /// Whether the thread's agent is on and its program is there.
-    fn agent_enabled(&self) -> bool {
-        !self.agent_missing()
-            && self
-                .agent_kind()
-                .is_some_and(|kind| crate::data::settings().read(|settings| settings.agent_enabled(kind)))
+    fn offered(&self) -> bool {
+        self.agents.get(self.active).is_some_and(agents::offered)
     }
 
-    fn agent_missing(&self) -> bool {
-        self.agents.get(self.active).is_some_and(DetectedAgent::is_missing)
+    /// Why the thread's agent isn't offered, when it isn't: "Codex is off".
+    pub fn why_not_offered(&self) -> Option<String> {
+        let agent = self.agents.get(self.active)?;
+        let why = if agent.is_missing() { "isn't installed" } else { "is off" };
+        (!agents::offered(agent)).then(|| format!("{} {why}", agent.kind.name()))
+    }
+
+    /// Who takes over the thread while its agent isn't offered.
+    pub fn successor(&self) -> Option<AgentKind> {
+        agents::successor(self.agent_kind()?, &self.agents)
+    }
+
+    /// Who a thread with a conversation passes to: one not started yet just
+    /// starts on who takes over.
+    pub fn passes_to(&self) -> Option<AgentKind> {
+        self.successor().filter(|_| !self.transcript.is_empty())
+    }
+
+    /// Whether another agent may go on here: by itself only in Full access,
+    /// as it may be one that never asks; else only when someone asked.
+    fn may_go_on(asked: bool) -> bool {
+        asked || permission_mode() == PermissionMode::FullAccess
+    }
+
+    /// Whether the work a pause holds waits for someone to ask for it, rather
+    /// than going on by itself with another agent.
+    fn waits_for_someone(&self, pause: &Pause) -> bool {
+        self.passes_to().is_some() && !Self::may_go_on(false) && self.has_limit_work(pause)
+    }
+
+    /// Asks the workspace to carry the thread on with who takes over, when it may.
+    fn pass_on(asked: bool, cx: &mut Context<Self>) -> bool {
+        if !Self::may_go_on(asked) {
+            return false;
+        }
+        // Once the runner is there to be heard: a thread may pass on as it's made.
+        let runner = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = runner.update(cx, |_, cx| cx.emit(PassOn));
+        });
+        true
+    }
+
+    /// Whom to carry the thread on with now, as [`PassOn`] asked: nobody once
+    /// it has. A done thread is reopened for what came for it.
+    pub fn take_over(&mut self) -> Option<ContinueWith> {
+        let agent = self.passes_to()?;
+        self.finished_at = None;
+        Some(ContinueWith { agent, model: None, effort: None, reason: None })
+    }
+
+    /// Sends what `send` sends as asked for by someone, such as by starting a ticket.
+    pub fn as_asked(&mut self, cx: &mut Context<Self>, send: impl FnOnce(&mut Self, &mut Context<Self>)) {
+        self.asked = true;
+        send(self, cx);
+        self.asked = false;
     }
 
     fn has_limit_work(&self, pause: &Pause) -> bool {
@@ -2024,7 +2125,10 @@ impl ThreadRunner {
         if !pause.is_limit() {
             // Someone's pause: until it's resumed, or its time comes.
             if pause.until.is_some_and(|until| now >= until) {
-                self.resume_pause(cx);
+                // Cut-off work for another agent waits to be resumed, unless it may go on by itself.
+                if !self.waits_for_someone(&pause) {
+                    self.lift_pause(false, cx);
+                }
             } else if pause.until.is_some() {
                 self.schedule_resume(false, cx);
             }
@@ -2032,7 +2136,7 @@ impl ThreadRunner {
         }
         if self.ready_after_limit(&pause, now, cx) {
             if !self.has_limit_work(&pause) {
-                self.resume_after_limit(cx);
+                self.resume_after_limit(false, cx);
             } else if self.auto_resumes >= MAX_AUTO_RESUMES {
                 // Refused every time: the user goes on when they choose.
                 tracing::info!(thread = %self.id, "Waiting for the user after repeated usage limits");
@@ -2045,7 +2149,7 @@ impl ThreadRunner {
             }
             return;
         }
-        if self.agent_enabled() && now >= self.next_usage_read {
+        if self.offered() && now >= self.next_usage_read {
             self.next_usage_read = now + LIMIT_CHECK;
             Self::refresh_usage(self.usage_plan(), cx);
         }
@@ -2064,6 +2168,14 @@ impl ThreadRunner {
             // Someone paused it: it waits to be resumed, whoever sends it something.
             return GoOn::Held { label: pause.label_for_agents(), until: pause.until.filter(|until| *until > now) };
         }
+        if self.passes_to().is_some() {
+            if self.waits_for_someone(&pause) {
+                let label = self.why_not_offered().unwrap_or_default();
+                return GoOn::Held { label, until: None };
+            }
+            self.resume_after_limit(false, cx);
+            return GoOn::WentOn;
+        }
         if let Some(until) = self.credit_hold(cx) {
             return GoOn::Limited { until: Some(until) };
         }
@@ -2081,7 +2193,7 @@ impl ThreadRunner {
             return GoOn::Limited { until };
         }
         self.auto_resumes = 0;
-        self.resume_after_limit(cx);
+        self.resume_after_limit(false, cx);
         GoOn::WentOn
     }
 
@@ -2093,15 +2205,25 @@ impl ThreadRunner {
     }
 
     /// Continues a cut-off chat turn or releases the messages that waited.
-    fn resume_after_limit(&mut self, cx: &mut Context<Self>) {
+    fn resume_after_limit(&mut self, asked: bool, cx: &mut Context<Self>) {
         let Some(pause) = self.pause.clone().filter(Pause::is_limit) else { return };
         self.end_pause(cx);
+        self.asked = asked;
         self.go_on_after_limit(&pause, cx);
+        self.asked = false;
     }
 
     /// What [`Self::resume_after_limit`] sends once `pause` is over.
     fn go_on_after_limit(&mut self, pause: &Pause, cx: &mut Context<Self>) {
-        let steps = if pause.interrupted && self.bot.is_none() {
+        let cut_off = pause.interrupted && self.bot.is_none();
+        if cut_off && self.passes_to().is_some() {
+            // The handoff stands for the message to go on.
+            self.interrupted = true;
+            Self::pass_on(self.asked, cx);
+            cx.emit(SaveThread);
+            return;
+        }
+        let steps = if cut_off {
             self.delivery.deliver_alone(Queued {
                 id: message_id(),
                 text: LIMIT_CONTINUE_MESSAGE.to_owned(),
@@ -2278,12 +2400,21 @@ impl ThreadRunner {
     /// Resumes the session interrupted by shutdown before delivering its
     /// queue, once the questions it asked have been answered. Whether it did.
     pub fn resume_after_restart(&mut self, cx: &mut Context<Self>) -> bool {
+        self.resume_cut_off(false, cx)
+    }
+
+    /// [`Self::resume_after_restart`], `asked` by someone or by the app itself.
+    fn resume_cut_off(&mut self, asked: bool, cx: &mut Context<Self>) -> bool {
         let held = self.transcript.held_questions().next().map(|(first, _)| first);
         if let Some(first) = held {
             // Saved as held, for another restart before they're answered.
             self.changed(first, cx);
             cx.emit(SaveThread);
             return false;
+        }
+        if self.restart_message.is_some() && self.passes_to().is_some() {
+            // The handoff stands for the message to go on, the answers with it.
+            return Self::pass_on(asked, cx);
         }
         let Some(mut text) = self.restart_message.take() else { return false };
         // Save the old calls as interrupted. Only live requests from the
@@ -2329,8 +2460,10 @@ impl ThreadRunner {
         }
         self.finished_at = None;
         self.end_pause(cx);
+        self.asked = true;
         let steps = self.delivery.deliver_first(Queued { id: message_id(), ..last });
         self.run(steps, cx);
+        self.asked = false;
     }
 
     /// Sends a message from the app (a task, a comment, a review answer) as
@@ -2567,6 +2700,28 @@ impl ThreadRunner {
             return true;
         }
         let mut steps: std::collections::VecDeque<Step> = steps.into();
+        if let Some(to) = self.successor()
+            && steps.iter().any(|step| matches!(step, Step::Start))
+        {
+            let by_user = steps.iter().any(|step| matches!(step, Step::Send(message) if message.origin.is_user()));
+            let asked = std::mem::take(&mut self.asked) || by_user;
+            if !self.transcript.is_empty() {
+                // It passes on first, and what was to be sent follows the handoff.
+                steps.retain(|step| !matches!(step, Step::Start));
+                self.keep_waiting(steps.pop_front(), true);
+                Self::pass_on(asked, cx);
+                self.save_queue();
+                cx.notify();
+                return true;
+            }
+            // Nothing to hand over yet: it starts on who takes over, on their own default model.
+            if Self::may_go_on(asked)
+                && let Some(index) = self.agents.iter().position(|agent| agent.kind == to)
+            {
+                (self.active, self.model_choice, self.effort_choice) = (index, None, None);
+                self.picked = true;
+            }
+        }
         let mut asked_gate = false;
         while let Some(step) = steps.pop_front() {
             if matches!(step, Step::Start | Step::Send(_)) && !std::mem::replace(&mut asked_gate, true) {
@@ -2592,21 +2747,7 @@ impl ThreadRunner {
                         started = false;
                         // Queued work waits for another try. A message typed
                         // to start a turn stays in the message box.
-                        self.delivery.ended();
-                        let _ = self.delivery.stopped();
-                        if let Some(Step::Send(message)) = steps.pop_front() {
-                            let original = self.delivery.original_message(&message).cloned();
-                            self.delivery.finish_notices(false);
-                            if let Some(mut message) =
-                                original.filter(|message| message.origin != Origin::User || self.limit_reset_note)
-                            {
-                                if !message.pauses.is_empty() {
-                                    message.text.clear();
-                                    message.cards.clear();
-                                }
-                                self.delivery.wait_first(message);
-                            }
-                        }
+                        self.keep_waiting(steps.pop_front(), self.limit_reset_note);
                         break;
                     }
                 }
@@ -2640,6 +2781,25 @@ impl ThreadRunner {
         self.save_queue();
         cx.notify();
         started
+    }
+
+    /// Holds what was to start a turn that doesn't start now: `send`, the
+    /// step after [`Step::Start`], waits first in line, a message the user
+    /// typed only when `keep_typed`.
+    fn keep_waiting(&mut self, send: Option<Step>, keep_typed: bool) {
+        self.delivery.ended();
+        let _ = self.delivery.stopped();
+        if let Some(Step::Send(message)) = send {
+            let original = self.delivery.original_message(&message).cloned();
+            self.delivery.finish_notices(false);
+            if let Some(mut message) = original.filter(|message| message.origin != Origin::User || keep_typed) {
+                if !message.pauses.is_empty() {
+                    message.text.clear();
+                    message.cards.clear();
+                }
+                self.delivery.wait_first(message);
+            }
+        }
     }
 
     /// Shows the message the agent took into its turn, where it took it in.
@@ -3035,7 +3195,9 @@ impl ThreadRunner {
     /// once. An error rather than the main checkout when there's none.
     fn ready_own_folder(&mut self, message: &str, cx: &mut Context<Self>) -> Result<(), String> {
         if self.in_worktree && self.transcript.session_id.is_none() {
-            let folder = ar_repo::worktree::create(&self.cwd, &worktree_name(&self.id, message))
+            // A thread that's handed over has its title to be named from, not the handoff.
+            let title = self.title.as_deref().filter(|_| message.starts_with(ar_agents::handoff::CONTINUATION));
+            let folder = ar_repo::worktree::create(&self.cwd, &worktree_name(&self.id, title.unwrap_or(message)))
                 .map_err(|err| format!("Couldn't make a worktree for the thread: {err:#}"))?;
             tracing::info!(thread = %self.id, folder = %folder.display(), "Made the thread's worktree");
             self.in_worktree = false;
@@ -3831,6 +3993,8 @@ impl ThreadRunner {
             None => "another agent".to_owned(),
         };
         let reason = to.reason.as_deref().map(str::trim).filter(|reason| !reason.is_empty()).map(str::to_owned);
+        // An agent that's gone is why, whatever had stopped the thread.
+        let reason = reason.or_else(|| self.why_not_offered().filter(|_| previous != Some(to.agent)));
         let reason = reason.or_else(|| {
             let agent = previous.map_or("The agent", AgentKind::name);
             match self.state() {
@@ -3846,12 +4010,44 @@ impl ThreadRunner {
         // It's told to go on with a turn that was cut short; else only what waited goes to it.
         let cut_short = matches!(self.state(), ThreadState::Failed | ThreadState::Interrupted)
             || self.pause.as_ref().is_some_and(|pause| pause.interrupted);
-        let handoff = (!stays).then(|| {
-            // All of the conversation, so the handoff can tell it from its first message.
+        // A worktree the app removed is made again before the handoff says where the work is.
+        let restored = (!stays).then(|| self.restore_worktree(cx)).flatten();
+        let works_in = restored.clone().unwrap_or_else(|| self.folder.read(cx).path().to_path_buf());
+        // One that's gone for good is replaced by a new one, never by the repo's own folder.
+        let gone = (!stays && restored.is_none()).then(|| self.gone_folder(cx)).flatten();
+        // All of the conversation, so the handoff can tell it from its first message.
+        if !stays {
             self.load_all(cx);
-            self.handoff_for(&mark, task, cx)
+        }
+        // Answers to questions held over a restart go with the handoff.
+        let held: Vec<(usize, Item)> = self
+            .transcript
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| matches!(item, Item::Tool(tool) if matches!(tool.status, ToolStatus::Held(_))))
+            .map(|(index, item)| (index, item.clone()))
+            .collect();
+        let decided = if stays { Vec::new() } else { self.transcript.take_held_decisions() };
+        let handoff = (!stays).then(|| {
+            let mut handoff = if let Some(gone) = &gone {
+                let moved = format!(
+                    "The folder this thread worked in, {}, is gone and couldn't be made again: you start in a new \
+                     git worktree of the repo, and nothing left uncommitted there is in it.",
+                    gone.display()
+                );
+                self.handoff_with(&mark, task, None, Some(&moved))
+            } else if let Some(restored) = &restored {
+                // The folder's model hasn't read it yet.
+                let info = ar_repo::files::WorkspaceInfo::of(restored);
+                let changes = ar_repo::files::changes(&info).unwrap_or_default();
+                self.handoff_with(&mark, task, Some(&folder_state(&info, &changes)), None)
+            } else {
+                self.handoff_for(&mark, task, cx)
+            };
+            handoff.push_str(&held_note(&decided));
+            handoff
         });
-        let works_in = self.folder.read(cx).path().to_path_buf();
         // What it was, to go back to if the new agent can't start.
         let before = Handing {
             pause: self.pause.clone(),
@@ -3863,6 +4059,8 @@ impl ThreadRunner {
             interrupted: self.interrupted,
             restart_message: self.restart_message.clone(),
             limit_shown: self.limit_shown,
+            auto_resumes: self.auto_resumes,
+            held,
             session: (
                 self.transcript.session_id.clone(),
                 self.transcript.checkpoint.clone(),
@@ -3901,8 +4099,8 @@ impl ThreadRunner {
             .or(ticket_model);
         self.effort_choice.clone_from(&to.effort);
         if !stays {
-            self.in_worktree = false;
-            self.session_folder = Some(works_in).filter(|folder| *folder != self.cwd);
+            self.in_worktree = gone.is_some();
+            self.session_folder = Some(works_in).filter(|folder| *folder != self.cwd && gone.is_none());
         }
         if let Some(bot) = &self.bot {
             bot.set_agent(to.agent, self.model_choice.clone(), self.effort_choice.clone());
@@ -3944,6 +4142,14 @@ impl ThreadRunner {
         Ok(mark)
     }
 
+    /// The folder of its own the thread worked in, when that's gone.
+    fn gone_folder(&self, cx: &App) -> Option<PathBuf> {
+        let removed = self.removal.read(cx).get().as_ref().filter(|removal| removal.status == RemovalStatus::Done);
+        let folder = self.session_folder.clone().or_else(|| removed.map(|removal| removal.folder.clone()));
+        let folder = folder.or_else(|| self.saved_folder.clone())?;
+        (!folder.exists() && !ar_store::settings::is_no_repo(&self.cwd)).then_some(folder)
+    }
+
     /// The agent a thread was to go on with couldn't start ([`Self::continue_with`]):
     /// the thread goes back to what it was, with the agent it had, its session (to resume
     /// later) and its pause, waiting again as it did; the line saying it changed hands
@@ -3981,6 +4187,13 @@ impl ThreadRunner {
         self.interrupted = before.interrupted;
         self.restart_message = before.restart_message;
         self.limit_shown = before.limit_shown;
+        // Counted, so a pause doesn't try again for ever.
+        self.auto_resumes = before.auto_resumes;
+        for (index, item) in before.held {
+            if let Some(slot) = self.transcript.items.get_mut(index) {
+                *slot = item;
+            }
+        }
         (self.transcript.session_id, self.transcript.checkpoint, self.transcript.model, self.transcript.effort) =
             before.session;
         if let (Some(bot), Some(kind)) = (&self.bot, self.agent_kind()) {
@@ -4047,7 +4260,7 @@ impl ThreadRunner {
         if self.transcript.decide_held(index, reply).is_some() {
             self.changed(index, cx);
             cx.emit(SaveThread);
-            self.resume_after_restart(cx);
+            self.resume_cut_off(true, cx);
             return;
         }
         let Some(request) = self.transcript.answer(index, reply) else { return };
@@ -4871,8 +5084,18 @@ fn image(path: &Path) -> Attachment {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_PERMISSION_MODE: std::cell::Cell<Option<PermissionMode>> = const { std::cell::Cell::new(None) };
+}
+
 /// What every agent may do without asking, as the settings say.
 fn permission_mode() -> PermissionMode {
+    // The settings are every test's, so a test says its own.
+    #[cfg(test)]
+    if let Some(mode) = TEST_PERMISSION_MODE.get() {
+        return mode;
+    }
     crate::data::settings().read(|settings| settings.permission_mode)
 }
 
@@ -6105,8 +6328,36 @@ mod continue_tests {
                 };
                 let folder = cx.new(|cx| Folder::new(&folder, cx));
                 let init = ThreadInit { id, meta: Some(meta), items, offset: 0, bot: None, planner: false };
-                cx.new(|cx| ThreadRunner::new(app, repo, init, folder, ToolPolicy::default(), cx))
+                let runner = cx.new(|cx| ThreadRunner::new(app, repo, init, folder, ToolPolicy::default(), cx));
+                // As the workspace does.
+                cx.subscribe(&runner, |runner, _: &PassOn, cx| {
+                    runner.update(cx, |runner, cx| {
+                        if let Some(to) = runner.take_over() {
+                            runner.continue_with(&to, None, None, cx).unwrap();
+                        }
+                    });
+                })
+                .detach();
+                runner
             });
+        }
+
+        /// Loads the thread again with `gone`'s program missing, in `mode`.
+        fn reload_without(&mut self, gone: AgentKind, mode: PermissionMode, meta: Option<ThreadMeta>) {
+            TEST_PERMISSION_MODE.set(Some(mode));
+            let agents = self.without(gone);
+            self.reload(meta, agents);
+            self.cx.run_until_parked();
+        }
+
+        fn deliver(&mut self, text: &str) {
+            self.runner.update(&mut self.cx, |runner, cx| runner.deliver(text.to_owned(), Origin::Task, cx));
+            self.cx.run_until_parked();
+        }
+
+        /// The thread as saved when the app stopped in the middle of its turn.
+        fn cut_off(&self) -> ThreadMeta {
+            ThreadMeta { state: ThreadState::Interrupted, resume_on_start: true, ..self.meta() }
         }
 
         /// The stand-ins there are, but for `gone`, whose program is missing.
@@ -7123,7 +7374,9 @@ mod continue_tests {
         bench.send("write the notes");
         bench.wait("Codex's reply", |runner| answered(runner, "OK: write the notes"));
         let session = bench.session_id();
-        let agents = bench.without(AgentKind::Codex);
+        // With nobody to take over.
+        let mut agents = bench.without(AgentKind::Codex);
+        agents.retain(|agent| agent.kind != AgentKind::Hub);
         bench.reload(None, agents);
         let meta = bench.meta();
         assert_eq!((meta.agent, meta.session_id), (AgentKind::Codex, session));
@@ -7134,6 +7387,216 @@ mod continue_tests {
         assert!(!sent);
         assert_eq!(bench.lines().last().unwrap(), "Error: Codex isn't installed.");
         assert_eq!(bench.meta().agent, AgentKind::Codex);
+    }
+
+    /// Waits until Agent Hub's own agent has had `count` prompts and answered the last.
+    #[track_caller]
+    fn hub_had(bench: &mut Bench, count: usize) -> Vec<String> {
+        let folder = bench.folder.clone();
+        bench.wait("Hub's turns", |runner| {
+            let log = std::fs::read_to_string(folder.join("hub-prompts.jsonl")).unwrap_or_default();
+            log.lines().count() >= count && !runner.transcript.busy
+        });
+        texts(bench)
+    }
+
+    /// A thread on Codex that has had a turn.
+    fn codex_thread() -> Bench {
+        let mut bench = Bench::new(AgentKind::Codex, "");
+        bench.send("write the notes");
+        bench.wait("Codex's reply", |runner| answered(runner, "OK: write the notes"));
+        bench
+    }
+
+    #[test]
+    fn a_message_the_app_delivers_waits_to_be_asked_for_unless_in_full_access() {
+        let mut bench = codex_thread();
+        bench.reload_without(AgentKind::Codex, PermissionMode::Auto, None);
+        bench.deliver("add the changelog");
+        assert_eq!(bench.meta().agent, AgentKind::Codex);
+        assert!(bench.read(ThreadRunner::is_held));
+        assert_eq!(texts(&bench), Vec::<String>::new());
+        // Asked for, it goes on with Hub: the handoff, then what waited.
+        bench.runner.update(&mut bench.cx, ThreadRunner::resume);
+        let prompts = hub_had(&mut bench, 2);
+        assert!(prompts[0].contains("in place of Codex (Codex isn't installed)"), "{}", prompts[0]);
+        assert_eq!(prompts[1..], ["add the changelog"]);
+        assert_eq!(bench.meta().agent, AgentKind::Hub);
+
+        // In Full access it goes by itself, reopening a done thread.
+        let mut bench = codex_thread();
+        bench.runner.update(&mut bench.cx, ThreadRunner::mark_done);
+        bench.reload_without(AgentKind::Codex, PermissionMode::FullAccess, None);
+        bench.deliver("add the changelog");
+        let prompts = hub_had(&mut bench, 2);
+        assert_eq!(prompts[1..], ["add the changelog"]);
+        assert_eq!((bench.meta().agent, bench.meta().state), (AgentKind::Hub, ThreadState::Idle));
+    }
+
+    #[test]
+    fn a_turn_the_restart_cut_off_goes_on_with_the_apps_own_agent_once() {
+        for mode in [PermissionMode::Auto, PermissionMode::FullAccess] {
+            let mut bench = Bench::new(AgentKind::Claude, "");
+            bench.send("go slow");
+            bench.wait("the turn", |runner| runner.transcript.busy && runner.transcript.session_id.is_some());
+            let meta = bench.cut_off();
+            bench.reload_without(AgentKind::Claude, mode, Some(meta));
+            // What `resume_batch` does.
+            let went = bench.runner.update(&mut bench.cx, ThreadRunner::resume_after_restart);
+            bench.cx.run_until_parked();
+            assert_eq!(went, mode == PermissionMode::FullAccess);
+            if !went {
+                assert_eq!((bench.meta().agent, texts(&bench).len()), (AgentKind::Claude, 0));
+                bench.runner.update(&mut bench.cx, ThreadRunner::resume);
+            }
+            // The handoff alone: it stands for the message about the restart.
+            let prompts = hub_had(&mut bench, 1);
+            assert_eq!(prompts.len(), 1, "{prompts:#?}");
+            assert!(prompts[0].starts_with(ar_agents::handoff::CONTINUATION), "{}", prompts[0]);
+        }
+    }
+
+    #[test]
+    fn a_usage_pause_of_an_agent_thats_gone_is_no_reason_to_wait() {
+        for mode in [PermissionMode::Auto, PermissionMode::FullAccess] {
+            let mut bench = codex_thread();
+            bench.send("hit the limit");
+            bench.wait("the pause", |runner| runner.pause().is_some() && !runner.transcript.busy);
+            let waiting = |bench: &mut Bench| bench.deliver("add the changelog");
+            waiting(&mut bench);
+            bench.reload_without(AgentKind::Codex, mode, None);
+            bench.runner.update(&mut bench.cx, ThreadRunner::check_pause);
+            bench.cx.run_until_parked();
+            if mode == PermissionMode::Auto {
+                assert!(bench.read(|runner| runner.pause().is_some()));
+                assert_eq!(texts(&bench).len(), 0);
+                bench.runner.update(&mut bench.cx, ThreadRunner::resume);
+            }
+            let prompts = hub_had(&mut bench, 1);
+            assert!(prompts[0].starts_with(ar_agents::handoff::CONTINUATION), "{}", prompts[0]);
+            assert!(bench.read(|runner| runner.pause().is_none()));
+        }
+    }
+
+    #[test]
+    fn someones_pause_holds_until_resumed_also_when_the_agent_is_gone() {
+        let mut bench = codex_thread();
+        bench.runner.update(&mut bench.cx, |runner, cx| runner.pause_for(hubie("pausing all work"), None, cx));
+        bench.reload_without(AgentKind::Codex, PermissionMode::FullAccess, None);
+        bench.deliver("add the changelog");
+        assert_eq!((bench.meta().agent, texts(&bench).len()), (AgentKind::Codex, 0));
+        assert!(bench.runner.update(&mut bench.cx, ThreadRunner::resume_pause));
+        let prompts = hub_had(&mut bench, 2);
+        assert_eq!(prompts[1..], ["add the changelog"]);
+    }
+
+    #[test]
+    fn an_answer_to_a_question_held_over_a_restart_reaches_the_apps_own_agent_once() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        bench.send("question");
+        bench.wait("the question", |runner| runner.transcript.requests().next().is_some());
+        let meta = bench.cut_off();
+        bench.reload_without(AgentKind::Claude, PermissionMode::Auto, Some(meta));
+        let index = bench.read(|runner| runner.transcript.held_questions().next().unwrap().0);
+        let answer = PromptAnswer::Answers(vec![ar_agents::Answer::picked(["Plum"])]);
+        bench.runner.update(&mut bench.cx, |runner, cx| runner.answer_prompt(index, &answer, cx));
+        let prompts = hub_had(&mut bench, 1);
+        assert_eq!(prompts.len(), 1, "{prompts:#?}");
+        assert_eq!(prompts[0].matches(HELD_NOTE).count(), 1, "{}", prompts[0]);
+        assert!(prompts[0].contains("Plum"), "{}", prompts[0]);
+    }
+
+    /// Makes the bench's repo a git one, with a commit, and returns how to run git in it.
+    fn git_repo(bench: &Bench) -> impl Fn(&[&str]) + use<> {
+        let repo = bench.repo.clone();
+        let git = move |args: &[&str]| {
+            let mut command = std::process::Command::new("git");
+            command.current_dir(&repo).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args);
+            assert!(command.output().unwrap().status.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        git
+    }
+
+    #[test]
+    fn a_worktree_the_app_removed_is_made_again_before_the_handoff() {
+        let mut bench = codex_thread();
+        let git = git_repo(&bench);
+        let folder = bench.repo.join(".codex/worktrees/notes");
+        git(&["worktree", "add", "-q", "-b", "notes", folder.to_str().unwrap()]);
+        // As the app removes a done thread's worktree.
+        let hub = crate::data::database();
+        let thread = bench.read(|runner| runner.id.clone());
+        let branch = Some("notes".to_owned());
+        let remove =
+            GitAction::RemoveWorktree { thread: thread.clone(), folder: folder.clone(), branch, how: How::Asked };
+        hub.apply(&ar_data::Actor::Operator, &remove).unwrap();
+        git(&["worktree", "remove", folder.to_str().unwrap()]);
+        let connector = ar_data::Actor::Connector { name: git_data::CONNECTOR.into() };
+        hub.apply(&connector, &GitAction::Removed { thread, folder: folder.clone(), result: Ok(None) }).unwrap();
+        bench.reload_without(AgentKind::Codex, PermissionMode::Auto, None);
+        bench.send("add the changelog");
+        bench.wait("Hub's turn", |runner| !runner.transcript.busy && runner.session_folder.is_some());
+        assert_eq!(bench.read(|runner| runner.session_folder.clone()), Some(folder.clone()));
+        let handoff = bench.handoff();
+        assert!(folder.is_dir() && handoff.contains("You work in the same folder"), "{handoff}");
+        assert!(handoff.contains("on the branch notes"), "{handoff}");
+    }
+
+    #[test]
+    fn a_thread_whose_worktree_is_gone_gets_a_new_one_never_the_repos_folder() {
+        let mut bench = codex_thread();
+        let _git = git_repo(&bench);
+        let gone = bench.repo.join(".codex/worktrees/notes");
+        let meta = ThreadMeta { workspace: Some(gone.clone()), ..bench.meta() };
+        bench.reload_without(AgentKind::Codex, PermissionMode::Auto, Some(meta));
+        bench.send("add the changelog");
+        // The new worktree is where the thread's session works from now on.
+        bench.wait("Hub's turn", |runner| !runner.transcript.busy && runner.session_folder.is_some());
+        let folder = bench.read(|runner| runner.session_folder.clone().unwrap());
+        assert_ne!(folder, bench.repo);
+        assert!(folder.starts_with(bench.repo.join(".agent-hub/worktrees").canonicalize().unwrap()), "{folder:?}");
+        let handoff = bench.handoff();
+        assert!(handoff.contains(&format!("{}, is gone", gone.display())), "{handoff}");
+        assert!(!handoff.contains("You work in the same folder"), "{handoff}");
+    }
+
+    /// Reads every Claude Code and Codex thread of a real database in full,
+    /// parses its edits and builds the handoff that would carry it on:
+    /// `AGENT_HUB_DB_COPY=<copy> cargo test -p agent-hub old_threads_of_a_real -- --ignored --nocapture`.
+    /// On a copy, never the live one.
+    #[test]
+    #[ignore = "needs a copy of a real database"]
+    fn old_threads_of_a_real_database_read_and_hand_over() {
+        let path = PathBuf::from(std::env::var_os("AGENT_HUB_DB_COPY").expect("AGENT_HUB_DB_COPY names a copy"));
+        let threads = ar_data::Hub::read_file(&path, thread_data::all).unwrap();
+        let mut counts = std::collections::BTreeMap::<&str, [usize; 4]>::new();
+        for thread in threads.iter().filter(|thread| thread.meta.agent != AgentKind::Hub) {
+            let meta = &thread.meta;
+            let items =
+                ar_data::Hub::read_file(&path, |read| thread_data::transcript(read, &meta.id, 0..1_000_000_000))
+                    .unwrap_or_else(|err| panic!("{} doesn't read: {err}", meta.id));
+            let [read, total, edits, longest] = counts.entry(meta.agent.name()).or_default();
+            *read += 1;
+            *total += items.len();
+            *edits += items
+                .iter()
+                .filter(|item| matches!(item, Item::Tool(tool) if !agents::edits(&tool.name, &tool.input).is_empty()))
+                .count();
+            let continuation = Continuation {
+                previous: meta.agent.name(),
+                items: &items,
+                plan: &meta.plan,
+                ..Continuation::default()
+            };
+            let handoff = continuation_prompt(&continuation, HANDOFF_CAP);
+            assert!(handoff.chars().count() <= HANDOFF_CAP, "{}: {}", meta.id, handoff.len());
+            *longest = (*longest).max(handoff.chars().count());
+        }
+        for (agent, [threads, items, edits, longest]) in counts {
+            eprintln!("{agent}: {threads} threads, {items} items, {edits} edits, longest handoff {longest}");
+        }
     }
 
     #[test]

@@ -26,6 +26,21 @@ pub fn adapter(kind: AgentKind) -> Option<&'static dyn Adapter> {
     }
 }
 
+/// Whether the app runs `agent`: its program is there, the user has it on and
+/// the app can drive it.
+pub fn offered(agent: &DetectedAgent) -> bool {
+    !agent.is_missing()
+        && supported(agent.kind)
+        && crate::data::settings().read(|settings| settings.agent_enabled(agent.kind))
+}
+
+/// Who takes over the threads and tickets of `kind` while it isn't offered,
+/// among `agents`: Agent Hub's own, when that is. None while `kind` is offered.
+pub fn successor(kind: AgentKind, agents: &[DetectedAgent]) -> Option<AgentKind> {
+    let is_offered = |kind| agents.iter().any(|agent| agent.kind == kind && offered(agent));
+    (!is_offered(kind) && is_offered(AgentKind::Hub)).then_some(AgentKind::Hub)
+}
+
 /// The changes the call `name` makes to files, in whichever agent's format it
 /// is: a thread keeps the calls of every agent it has run on.
 pub fn edits(name: &str, input: &str) -> Vec<FileEdit> {

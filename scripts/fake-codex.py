@@ -37,6 +37,8 @@ message:
     workspace credits   the same 5-hour limit, with a workspace credit error
                     whose windows are only available from `account/rateLimits/read`;
                     with "briefly", the window resets in 20 seconds
+    editfile <name> writes the file <name> in the thread's folder and says so as the recorded
+                    file change does (edit.jsonl), then "Added zirconium to <name>."
     slow            a reply streamed a word every 0.4 s, for Stop
     anything else   the reply "OK: <the message>"
 
@@ -81,6 +83,18 @@ def recorded(name, request_id):
             if line.get("id") == request_id and "result" in line:
                 return line["result"]
     return {}
+
+
+def recorded_change(status):
+    """The first file change of the recorded edit (edit.jsonl), as it started or completed."""
+    method = "item/started" if status == "inProgress" else "item/completed"
+    with open(os.path.join(FIXTURES, "edit.jsonl"), encoding="utf-8") as lines:
+        for line in lines:
+            line = json.loads(line) if line.strip() else {}
+            item = (line.get("params") or {}).get("item") or {}
+            if line.get("method") == method and item.get("type") == "fileChange":
+                return item
+    sys.exit("fake-codex.py: edit.jsonl has no file change")
 
 
 def carried_on(text):
@@ -221,6 +235,7 @@ class Server:
         folder = folders.get(self.thread) or params.get("cwd") or os.getcwd()
         if self.threads_file:
             self.threads_file.write_text(json.dumps({**folders, self.thread: folder}))
+        self.folder = folder
         self.model = params.get("model") or DEFAULT_MODEL
         self.servers = (params.get("config") or {}).get("mcp_servers", {})
         return {"thread": {"id": self.thread, "environments": [{"cwd": folder}]},
@@ -324,6 +339,17 @@ class Server:
             if self.answer(line):
                 return True
 
+    def edit_file(self, name):
+        """Writes `name` in the thread's folder, as a file change."""
+        path = os.path.join(self.folder, name)
+        Path(path).write_text("hello\n")
+        item = "exec-" + str(uuid.uuid4())
+        for status in ("inProgress", "completed"):
+            change = recorded_change(status)
+            changes = [{**change["changes"][0], "path": path}]
+            method = "item/started" if status == "inProgress" else "item/completed"
+            self.notify(method, {"item": {**change, "id": item, "changes": changes}})
+
     def turn(self, request):
         text = "\n".join(item.get("text", "") for item in request["params"].get("input", [])
                          if item.get("type") == "text")
@@ -365,6 +391,10 @@ class Server:
         elif re.search(r"calltool (\S+) (\S+) (.+)", text):
             server, tool, given = re.search(r"calltool (\S+) (\S+) (.+)", text).groups()
             words, pause = self.call_through(server, tool, {"text": given.strip()}).split(), 0.01
+        elif re.search(r"editfile (\S+)", text):
+            name = re.search(r"editfile (\S+)", text).group(1)
+            self.edit_file(name)
+            words, pause = ["Added", "zirconium", "to", name + "."], 0.01
         elif "slow" in lowered:
             words, pause = ["Working", "on", "it,", "slowly:"] + [f"step {n}." for n in range(1, 40)], 0.4
         else:

@@ -14,12 +14,14 @@ use crate::clock::{now, now_millis};
 use crate::runner::{ThreadInit, ThreadRunner};
 use crate::tasks::TaskError;
 use crate::usage::clock_time;
-use ar_agents::AgentKind;
 use ar_agents::delivery::{BotNotice, LimitOffer, MessageCard, NoticeKind, Origin, PauseNotice};
+use ar_agents::{AgentKind, DetectedAgent};
 use ar_store::threads::new_thread_id;
 use ar_tasks::events::InThread;
 use ar_tasks::sync::{self, Effect, Notice, ThreadEvent};
-use ar_tasks::{Actor, Applied, FileStore, Op, ReviewId, Role, Status, TaskId, ThreadRef, participants::task_party};
+use ar_tasks::{
+    Actor, AgentChange, Applied, FileStore, Op, ReviewId, Role, Status, TaskId, ThreadRef, participants::task_party,
+};
 use ar_tools::tasks::{self as task_tools, Call};
 
 /// A usage limit pausing a thread ([`WorkspaceView::limit_pause`]).
@@ -547,7 +549,8 @@ impl WorkspaceView {
         if task.status == Status::InDevelopment || task.no_agent_starts().is_some() {
             return Ok(());
         }
-        let kind = task.agent_for_start(crate::data::settings().read(ar_data::settings::Settings::default_agent)).kind;
+        let named = task.agent_for_start(crate::data::settings().read(ar_data::settings::Settings::default_agent));
+        let kind = self.taking(named).kind;
         if !self.agents.iter().any(|agent| agent.kind == kind) {
             return Err(format!("{} isn't one of your agents", kind.name()));
         }
@@ -560,6 +563,13 @@ impl WorkspaceView {
             _ => {}
         }
         Ok(())
+    }
+
+    /// The agent a ticket that names `spec` starts on: that one, or who takes
+    /// over from it while it isn't offered, on their own default model, the
+    /// named one's model and effort meaning nothing to them.
+    fn taking(&self, spec: ar_tasks::AgentSpec) -> ar_tasks::AgentSpec {
+        taking(spec, &self.agents)
     }
 
     /// The agent `thread`, paused at its agent's usage limit, could go on
@@ -623,10 +633,12 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<ThreadRef, String> {
         let task = self.tasks.tasks().get(id).ok_or_else(|| format!("There's no task {id}"))?.clone();
-        let spec = task.agent_for_start(crate::data::settings().read(ar_data::settings::Settings::default_agent));
+        let named = task.agent_for_start(crate::data::settings().read(ar_data::settings::Settings::default_agent));
+        let spec = self.taking(named.clone());
+        let taken_over = spec != named;
         // The agent's own setup for a ticket's work, unless the ticket names a model.
         let model = crate::agents::ticket_model(&spec, task.strongest);
-        let ar_tasks::AgentSpec { kind, effort, .. } = spec;
+        let ar_tasks::AgentSpec { kind, effort, .. } = spec.clone();
         if !self.agents.iter().any(|agent| agent.kind == kind) {
             return Err(format!("{} isn't one of your agents", kind.name()));
         }
@@ -636,13 +648,16 @@ impl WorkspaceView {
         // Its images go along as images, for the agents that take them.
         let images: Vec<PathBuf> =
             task.files.iter().filter(|file| file.is_image()).map(|file| files.path(id, file)).collect();
-        // Reuse the thread only when its agent matches the ticket's assignment.
+        // Reuse the thread only when its agent matches the ticket's assignment, or
+        // is one Hub takes over from, which carries it on.
         let executing = task.threads.executing.clone().filter(|thread| {
             let agent = match self.runners.get(&thread.id) {
                 Some(runner) => runner.read(cx).agent_kind(),
                 None => self.workspace.thread(&thread.repo, &thread.id).map(|meta| meta.agent),
             };
-            agent.is_none_or(|agent| agent == kind)
+            agent.is_none_or(|agent| {
+                agent == kind || (kind == AgentKind::Hub && crate::agents::successor(agent, &self.agents).is_some())
+            })
         });
         // The thread it leaves, once the start is allowed.
         let left = task.threads.executing.clone().filter(|_| executing.is_none());
@@ -666,6 +681,13 @@ impl WorkspaceView {
             )
         };
         let thread_agent = existing.as_ref().and_then(|runner| runner.read(cx).routing_agent(cx));
+        // A ticket that starts afresh is who takes over's, as its history says.
+        if taken_over && existing.is_none() && task.is_open() && task.takes_agent() {
+            let op = Op::Assign { id, assignee: None, agent: AgentChange::Set(Some(spec.clone())) };
+            self.apply_task(role, op.clone(), cx)
+                .or_else(|_| self.apply_task(&Role::App, op, cx))
+                .map_err(|err| err.to_string())?;
+        }
         // The tasks check the start before any new thread is made for it.
         let applied = self
             .tasks
@@ -690,7 +712,10 @@ impl WorkspaceView {
             runner
         };
         self.follow_task_party(&runner, cx);
-        runner.update(cx, |runner, cx| runner.deliver_images(message, images, Origin::Task, cx));
+        // Starting a ticket is asking for its thread to go on.
+        runner.update(cx, |runner, cx| {
+            runner.as_asked(cx, |runner, cx| runner.deliver_images(message, images, Origin::Task, cx));
+        });
         Ok(thread)
     }
 
@@ -960,6 +985,38 @@ impl task_tools::TaskBase for Base<'_, '_> {
 }
 
 /// Whether `kind`'s agent can start a session in a worktree of its own.
+/// [`WorkspaceView::taking`], among `agents`.
+fn taking(spec: ar_tasks::AgentSpec, agents: &[DetectedAgent]) -> ar_tasks::AgentSpec {
+    match crate::agents::successor(spec.kind, agents) {
+        Some(kind) => ar_tasks::AgentSpec { kind, model: None, effort: None },
+        None => spec,
+    }
+}
+
 pub(super) fn supports_worktrees(kind: AgentKind) -> bool {
     crate::agents::adapter(kind).is_some_and(ar_agents::Adapter::worktrees)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ticket_of_an_agent_thats_gone_starts_on_the_apps_own_without_its_model() {
+        // The settings are every test's, with every agent on in all of those that set them.
+        crate::data::settings().set_agent(AgentKind::Hub, true).unwrap();
+        crate::data::settings().update(|settings| settings.agents = AgentKind::ALL.to_vec());
+        let there = |kind| DetectedAgent { kind, path: PathBuf::from("agent"), version: None };
+        let named = ar_tasks::AgentSpec {
+            kind: AgentKind::Codex,
+            model: Some("gpt-6.2-sol".into()),
+            effort: Some("high".into()),
+        };
+        let agents = [DetectedAgent::missing(AgentKind::Codex), there(AgentKind::Hub)];
+        let hub = ar_tasks::AgentSpec { kind: AgentKind::Hub, model: None, effort: None };
+        assert_eq!(taking(named.clone(), &agents), hub);
+        // As it is while its agent is offered, or nobody can take over.
+        assert_eq!(taking(named.clone(), &[there(AgentKind::Codex), there(AgentKind::Hub)]), named);
+        assert_eq!(taking(named.clone(), &[there(AgentKind::Claude)]), named);
+    }
 }

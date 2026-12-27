@@ -885,7 +885,9 @@ What a restart takes up: a thread mid-turn, and one whose turn had ended with wo
 the background (`ThreadMeta::background`, saved as the agent reports it; not set once the turn
 was stopped or the thread paused or done). `ThreadAction::RecoverRunning`, at quit and at
 start, marks both interrupted with `resume_on_start`, and the runner sends the agent the
-restart message once.
+restart message once. A thread whose agent is [no longer
+offered](#when-a-threads-agent-is-no-longer-offered) is carried on with Hub instead, the handoff
+standing for that message.
 
 An agent's message can carry cards: a fenced `agent-hub-cards` block the chat draws as a widget,
 bound to the tickets and pull requests it names when it's drawn. The format, and how its actions go
@@ -1338,6 +1340,43 @@ to what it was (`ThreadRunner::hand_back`): its agent, model, folder and session
 turn resumes the old session, and its pause, waiting for the limit again with what waited
 held. The mark goes, the launch error stays in the conversation, and `continue_with` fails, so
 the ticket doesn't follow; at a usage limit, a comment on the ticket says why it didn't move.
+
+#### When a thread's agent is no longer offered
+
+An agent is offered when its program is there, it's on in Settings and the app can drive it
+(`agents::offered`). Agent Hub's own agent takes over from one that isn't, while it's offered
+itself (`agents::successor`); with nobody to take over, the thread stays readable and takes no
+messages. Reading such a thread needs nothing from its agent: the conversation is in `hub.db`,
+files and changes come from git, and every adapter's `edits` is tried on a call
+(`agents::edits`), so a thread's diffs show whoever has it now. A program that's missing is
+stood for by `DetectedAgent::missing`, which keeps the thread's agent its own.
+
+For this to keep working once an agent is removed, its `AgentKind`, name, logo and `edits`
+parser must stay: without them its old threads don't load or show their diffs.
+
+Writing in such a thread carries it on: the message box has Hub picked, under a line saying
+why ("Codex is off · continues with Hub"). The stored agent changes only then, so there's no
+data migration, and turning the old agent on again is all it takes to keep it.
+
+What the app would send by itself goes through the runner: instead of starting the old agent's
+session it emits `PassOn`, and the workspace calls `continue_thread`; what was to be sent
+follows the handoff. That happens by itself only in Full access, since Hub never asks; in any
+other mode it waits until someone writes, presses Resume or starts the ticket.
+
+| As the agent stops being offered | What happens |
+|---|---|
+| A turn or background work cut off by a restart | Carried on by `resume_batch`, two at a time, by Hub's limits |
+| Paused at the old agent's usage limit | The limit no longer matters: cut-off or waiting work goes on, else the pause just ends |
+| Paused by someone | Stays paused until resumed |
+| A question held over a restart | Stays answerable; the answers go with the handoff |
+| A ticket comment, review round or thread's message | Carried on (a done thread reopened), then given the message |
+
+A ticket whose agent isn't offered starts on Hub, on Hub's default model, and says so in its
+history; the thread it had is carried on. A thread not started yet just starts on Hub.
+Settings keep what they said of the old agent.
+
+Before the handoff, a worktree the app removed is made again. A thread whose folder is gone
+for good gets a new worktree, which the handoff says, and never the repo's own folder.
 
 The tool is for whoever the thread works for (`ar_tasks::participants::may_continue`): the
 operator, the bot among its participants (its ticket's assignee) and whoever moved its ticket
@@ -1865,7 +1904,8 @@ Existing tickets have no plan; nothing was converted.
   Sol of the ChatGPT plan when signed in there, else Claude's first model, at medium effort.
   Turning the chosen agent off clears the choice. The old automatic assignments become default
   assignments. Queued work from the former startup wait starts on the assigned or
-  default agent, and existing sessions stay with their agent.
+  default agent, and existing sessions stay with their agent. An agent that isn't offered
+  [passes to Hub](#when-a-threads-agent-is-no-longer-offered).
 - At a usage limit the thread pauses and goes on when the limit resets.
   [`routing::offer`](../crates/ar-tasks/src/routing.rs) checks whether the other
   enabled agent has room. An alternative is offered when it is below 85% of each

@@ -117,8 +117,11 @@ impl WorkspaceView {
             let link = BotLink { store: self.bot_store.clone(), id: bot.id.clone() };
             let init = ThreadInit { bot: Some(link), ..ThreadInit::new(bot.thread.clone()) };
             let runner = self.add_runner(&home, init, cx);
-            runner.update(cx, |runner, _| {
-                runner.choose(bot.agent, bot.model.clone(), bot.effort.clone());
+            // A new thread of a bot whose agent is gone starts on who takes over, when it may by itself.
+            let successor = crate::agents::successor(bot.agent, &self.agents).filter(|_| self.bot_can_take(bot));
+            runner.update(cx, |runner, _| match successor {
+                Some(agent) => runner.choose(agent, None, None),
+                None => runner.choose(bot.agent, bot.model.clone(), bot.effort.clone()),
             });
             runner
         });

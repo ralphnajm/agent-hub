@@ -5,11 +5,11 @@
 //! by picking another agent in the message box, an agent through the
 //! `thread_continue_with` tool.
 
-use gpui::Context;
+use gpui::{Context, Entity};
 
 use super::workspace::WorkspaceView;
 use crate::agents;
-use crate::runner::ContinueWith;
+use crate::runner::{ContinueWith, ThreadRunner};
 use ar_agents::transcript::Continued;
 use ar_tasks::{AgentSpec, Op, Role, Status, Task, ThreadRef, participants, sync};
 
@@ -67,6 +67,20 @@ impl WorkspaceView {
             }
         }
         Ok(mark)
+    }
+
+    /// Carries `runner`'s thread on with who takes over, its agent no longer
+    /// offered and work there for it ([`crate::runner::PassOn`]).
+    pub(super) fn pass_on(&mut self, runner: &Entity<ThreadRunner>, cx: &mut Context<Self>) {
+        let Some(to) = runner.update(cx, |runner, _| runner.take_over()) else { return };
+        let thread = {
+            let runner = runner.read(cx);
+            ThreadRef { repo: runner.cwd().to_path_buf(), id: runner.id().to_owned() }
+        };
+        if let Err(err) = self.continue_thread(&thread, &to, &Role::App, cx) {
+            tracing::warn!("Couldn't carry thread {} on with {}: {err}", thread.id, to.agent.name());
+            runner.update(cx, |runner, cx| runner.show_error(err, cx));
+        }
     }
 
     /// Carries thread `id` on with `to` for the agent of `caller`: refused

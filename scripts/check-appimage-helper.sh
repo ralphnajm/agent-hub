@@ -25,9 +25,11 @@ printf 'AGENT_HUB_PI_FAKE_MODEL=\n' > repo/.env
 
 # Runs a turn on the prompt $1, which should say $2. Its input stays open until it settles, as the app's does.
 turn() {
-    local prompt=$1 expected=$2 said="" line output input
+    local prompt=$1 expected=$2 said="" line output input pid
     coproc TURN { cd repo && exec env -i PATH="$stage/path" HOME="$stage/home" AGENT_HUB_PI_FAKE_MODEL=1 "$helper"; }
     exec {output}<&"${TURN[0]}" {input}>&"${TURN[1]}"
+    # Kept: bash unsets TURN_PID once the helper has ended.
+    pid=$TURN_PID
     printf '%s\n' \
         "{\"type\":\"open\",\"cwd\":\"$stage/repo\",\"agentDir\":\"$stage/agent\",\"systemPrompt\":\"You are Hub.\",\"tools\":[],\"entries\":[]}" \
         "{\"type\":\"prompt\",\"text\":\"$prompt\"}" >&"$input"
@@ -36,7 +38,7 @@ turn() {
         [[ $line != '{"type":"settled"'* ]] || break
     done
     exec {output}<&- {input}>&-
-    wait "$TURN_PID" 2> /dev/null || true
+    wait "$pid" 2> /dev/null || true
     [[ $line == '{"type":"settled"}' ]] || fail "didn't settle '$prompt': $said"
     [[ $said == *"$expected"* ]] || fail "didn't say '$expected' to '$prompt': $said"
 }

@@ -43,6 +43,7 @@ pub struct Working {
 
 /// What isn't committed in `repo`, the first `most` files of each kind.
 pub fn read(repo: &Repo, most: usize) -> Result<Working> {
+    let (repo, _index) = &repo.apart()?;
     let staged = compare(repo, &["--cached"], most)?;
     let mut unstaged = compare(repo, &[], most)?.changed;
     let mut conflicted = Listed::default();
@@ -105,6 +106,7 @@ fn untracked(root: &Path, path: &str, most: u64) -> Untracked {
 
 /// What changed in the file at `path`, in its part of what isn't committed; none when nothing did.
 pub fn diff_of(repo: &Repo, part: Part, path: &str) -> Result<Option<FilePatch>> {
+    let (repo, _index) = &repo.apart()?;
     let (text, before) = match part {
         Part::Staged => {
             let (text, from) = staged(repo, path)?;
@@ -213,8 +215,9 @@ mod tests {
         write("large.txt", &"line\n".repeat(1_000_000));
         std::fs::create_dir(root.join("ignored")).unwrap();
         write("ignored/x.txt", "x\n");
-        // Its times differ from the index's, which a `git status` would write there.
-        write("touched.txt", "same\n");
+        // Its time differs from the index's, which `git status` and `git diff` would write there.
+        let touched = std::fs::File::options().write(true).open(root.join("touched.txt")).unwrap();
+        touched.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)).unwrap();
         let index = || std::fs::read(repo.git_dir.join("index")).unwrap();
         let before = index();
 

@@ -79,6 +79,8 @@ pub struct Repo {
     pub git_dir: PathBuf,
     /// Sub-directory (relative to `root`) the review is limited to.
     pub scope: Option<PathBuf>,
+    /// The index git reads in place of the repo's own ([`Repo::apart`]).
+    index: Option<PathBuf>,
 }
 
 /// What a commit, or the working directory, changed.
@@ -154,7 +156,7 @@ impl Repo {
         };
         let root = PathBuf::from(root);
         let scope = path.strip_prefix(&root).ok().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf);
-        Ok(Self { root, git_dir: PathBuf::from(git_dir), scope })
+        Ok(Self { root, git_dir: PathBuf::from(git_dir), scope, index: None })
     }
 
     /// The directory the user opened.
@@ -178,7 +180,29 @@ impl Repo {
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_NO_LAZY_FETCH", "1")
             .stdin(Stdio::null());
+        if let Some(index) = &self.index {
+            cmd.env("GIT_INDEX_FILE", index);
+        }
         cmd
+    }
+
+    /// The repo with a copy of its index, there as long as the folder returned with it. `git diff` writes the
+    /// index when a file was touched but not changed, whatever `--no-optional-locks` says: this way, the copy.
+    pub(crate) fn apart(&self) -> Result<(Self, tempfile::TempDir)> {
+        let folder = tempfile::tempdir().context("Could not make a folder for a copy of the index")?;
+        let copy = folder.path().join("index");
+        match std::fs::File::open(self.git_dir.join("index")) {
+            Ok(mut index) => {
+                let mut to = std::fs::File::create(&copy)?;
+                std::io::copy(&mut index, &mut to)?;
+                // Git reads again the files changed since the index was written, so it has to be as old.
+                to.set_modified(index.metadata()?.modified()?)?;
+            }
+            // Nothing was ever added.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err).context("Could not read the index"),
+        }
+        Ok((Self { index: Some(copy), ..self.clone() }, folder))
     }
 
     /// Who the repository's commits are authored by (`user.name` and `user.email`), if set.

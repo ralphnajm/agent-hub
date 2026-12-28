@@ -18,6 +18,8 @@ click Done
 click Tickets
 click All tickets
 click WW-1 Sync the board
+# Synced last: it moves the comment box down as it comes in.
+text put it in milestone Document editor
 settled
 # A comment Linear refuses keeps its uploaded file: Retry sends it without uploading again.
 sh printf reject > "$XDG/state/linear-send-mode"

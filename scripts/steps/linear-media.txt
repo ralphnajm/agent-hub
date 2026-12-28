@@ -19,6 +19,8 @@ click Done
 click Tickets
 click All tickets
 click WW-1 Sync the board
+# Synced last: it moves the comment box down as it comes in.
+text put it in milestone Document editor
 settled
 scroll 700 500 20
 settled

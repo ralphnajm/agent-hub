@@ -122,10 +122,6 @@ fn admit_for(tasks: &Tasks, role: &Role, op: Op, for_operator: bool) -> Result<O
     }
 }
 
-/// Who may rewrite a review: its title and summary are its author's, the operator's and the
-/// app's; a comment is only ever its writer's. A pull request's title and summary go to GitHub as
-/// the operator's, so a bot or agent edits them only for the operator: a pull would take back
-/// what stayed here.
 /// Local git is never asked to pin, reassign or merge a GitHub pull request.
 fn admit_github_review(review: &crate::CodeReview, op: &Op) -> Result<(), Refused> {
     match op {
@@ -141,6 +137,10 @@ fn admit_github_review(review: &crate::CodeReview, op: &Op) -> Result<(), Refuse
     }
 }
 
+/// Who may rewrite a review: its title and summary are its author's, the operator's and the
+/// app's; a comment is only ever its writer's. A pull request's title and summary go to GitHub as
+/// the operator's, so a bot or agent edits them only for the operator: a pull would take back
+/// what stayed here.
 fn admit_review_edit(
     review: &crate::review::CodeReview,
     role: &Role,

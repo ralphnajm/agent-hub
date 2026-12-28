@@ -127,6 +127,7 @@ pub const SCRIPTS: &[Script] = &[
     // Raw rows only, and before every script that loads the tasks typed, which read a plan as its
     // ticket keeps it now.
     plans_as_documents::SCRIPT,
+    close_cancelled_pull_requests::SCRIPT,
     threads_without_review_state::SCRIPT,
     blocked_tasks_to_do::SCRIPT,
     interrupted_usage_pauses::SCRIPT,
@@ -136,7 +137,6 @@ pub const SCRIPTS: &[Script] = &[
     split_task_assignments::SCRIPT,
     thread_participants::SCRIPT,
     tickets_have_people::SCRIPT,
-    close_cancelled_pull_requests::SCRIPT,
     reviews_as_their_own_entities::SCRIPT,
     // Reads typed tasks, so after the scripts that bring them to their current shape. Scripts
     // are recorded by name, so moving this one re-runs nothing where it already ran.

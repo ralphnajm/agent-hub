@@ -1,0 +1,77 @@
+# A repo opens on its commit graph: every branch's commits, a merge's two
+# lines, and the names on them. The sidebar's Branches tab says how each local
+# branch stands to its upstream; picking one, a tag or a stash goes to its
+# commit. A commit made elsewhere arrives by itself, and all of it is there
+# after a restart.
+# setup: at() { export GIT_AUTHOR_DATE="@$(($(date +%s) - $1 * 3600)) +0000" GIT_COMMITTER_DATE="@$(($(date +%s) - $1 * 3600)) +0000"; }; cd "$REPO" && at 90 && git commit -q --amend --no-edit --date="$GIT_AUTHOR_DATE" && git init -q --bare "$REPO/../origin.git" && git remote add origin "https://ada:secret@example.com/demo.git" && git config url."$REPO/../origin.git".insteadOf "https://ada:secret@example.com/demo.git" && at 80 && echo one > a.txt && git add -A && git commit -qm 'Add a page' && git tag -a v1.0 -m One && git checkout -q -b login && at 70 && echo two > b.txt && git add -A && git commit -qm 'Try a login' && git checkout -q main && at 60 && echo three > c.txt && git add -A && git commit -qm 'Fix the title' && at 50 && git merge -q --no-ff -m 'Merge login' login && git push -q -u origin main && git checkout -q -b gone && at 45 && git commit -q --allow-empty -m 'Try another way' && git push -q -u origin gone && git push -q origin :gone && git fetch -q --prune && git checkout -q main && at 40 && git commit -q --allow-empty -m 'Say less' && git push -q && git reset -q --hard HEAD~1 && git branch idea HEAD~1 && at 30 && echo four > d.txt && git add -A && git commit -qm 'Of my own' && at 20 && echo five > d.txt && git commit -qam 'Another of mine' && at 10 && echo six > d.txt && git stash push -q -m 'Half done' && git config --unset url."$REPO/../origin.git".insteadOf
+# setup: git -C "$REPO" worktree add -q --detach "$REPO/.claude/worktrees/look" main~2 && printf '.claude/\n' >> "$REPO/.git/info/exclude"
+click Repos
+click demo · main
+text main · 2 ahead, 1 behind origin/main
+text Another of mine
+text Merge login
+text Try a login
+text Say less
+text Start the demo
+text Current branch main
+text Remote branch origin/main
+text Branch gone
+text Tag v1.0
+text Pick a commit to see its files
+settled
+shot graph
+# A commit's files, and their diffs.
+click Merge login
+text Commit Merge login
+click b.txt
+textmatch b\.txt @ [0-9a-f]{7}
+text History · b.txt
+settled
+shot diff
+key Escape
+text Current branch main
+textmatch Close b\.txt @ [0-9a-f]{7}
+# The branches, and how they stand.
+click Show files of demo
+text README.md
+click Branches of demo
+notext README.md
+text main · 2 ahead, 1 behind origin/main
+text gone · origin/gone is gone
+text idea · no upstream
+text origin (1)
+notext v1.0
+click Tags (1)
+click Worktrees (2)
+click Stashes (1)
+text Detached · .claude/worktrees/look · Agent
+settled
+shot branches
+click v1.0
+text Commit Add a page
+click On main: Half done
+text Commit On main: Half done
+text d.txt
+click gone · origin/gone is gone
+text Commit Try another way
+# Committed elsewhere.
+sh cd "$REPO" && git commit -q --allow-empty -m 'From a terminal'
+within 15 text From a terminal
+text main · 3 ahead, 1 behind origin/main
+# The screens are counted by name, once a minute and at quit.
+restart
+text From a terminal
+text Commit Try another way
+text gone · origin/gone is gone
+text v1.0
+sql SELECT count(*) FROM app_usage WHERE name IN ('repo.graph', 'repo.branches') => 2
+# The address is in the settings, without its password.
+click Settings of demo
+text origin: https://example.com/demo.git
+text Remove repo
+notext Commit Try another way
+sql SELECT count(*) FROM entities WHERE body LIKE '%ada:secret%' => 0
+settled
+shot settings
+click History
+text Commit Try another way

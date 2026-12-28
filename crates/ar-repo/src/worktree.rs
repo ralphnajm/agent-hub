@@ -444,6 +444,8 @@ pub fn restore(main: &Path, folder: &Path, branch: &str) -> Result<()> {
 pub struct Listed {
     pub folder: PathBuf,
     pub branch: Option<String>,
+    /// The commit it's at; none before the first.
+    pub head: Option<String>,
     /// Why it's locked, if it is.
     pub lock: Option<String>,
 }
@@ -457,10 +459,12 @@ pub fn all_worktrees(main: &Path) -> Vec<Listed> {
     for entry in out.split("\n\n") {
         let mut lines = entry.lines();
         let Some(folder) = lines.next().and_then(|line| line.strip_prefix("worktree ")) else { continue };
-        let mut worktree = Listed { folder: PathBuf::from(folder), branch: None, lock: None };
+        let mut worktree = Listed { folder: PathBuf::from(folder), branch: None, head: None, lock: None };
         for line in lines {
             if let Some(branch) = line.strip_prefix("branch ") {
                 worktree.branch = Some(branch.strip_prefix("refs/heads/").unwrap_or(branch).to_owned());
+            } else if let Some(head) = line.strip_prefix("HEAD ") {
+                worktree.head = Some(head.to_owned()).filter(|head| head.bytes().any(|byte| byte != b'0'));
             } else if line == "locked" {
                 worktree.lock = Some(String::new());
             } else if let Some(reason) = line.strip_prefix("locked ") {

@@ -1,0 +1,36 @@
+# A long history is read a page at a time as it's scrolled, stays where it was
+# when a commit arrives, and is read on to an old tag picked in the sidebar.
+# setup: cd "$REPO" && base=$(git rev-parse HEAD) && now=$(date +%s) && { for n in $(seq 1 3000); do s="Commit $n"; printf 'commit refs/heads/main\nmark :%d\ncommitter Demo <demo@example.com> %d +0000\ndata %d\n%s\n' "$n" "$((now - (3001 - n) * 60))" "${#s}" "$s"; if [ "$n" = 1 ]; then echo "from $base"; else echo "from :$((n - 1))"; fi; echo; done; } | git fast-import --quiet --force && git tag old main~2800
+click Repos
+click demo · main
+text Commit 3000
+within 10 entity git_graph commits=500 more=true pages=1
+settled
+scroll 640 500 150
+within 10 sql SELECT json_extract(body, '$.commits') >= 1000 FROM entities WHERE kind = 'git_graph' => 1
+settled
+notext Commit 3000
+shot scrolled
+# A commit made meanwhile doesn't move what's being read.
+mark
+sh cd "$REPO" && git commit -q --allow-empty -m 'Just now'
+within 15 sql SELECT count(*) FROM entities g JOIN entities r ON r.kind = 'git_refs' WHERE g.kind = 'git_graph' AND json_extract(g.body, '$.tips') = json_extract(r.body, '$.tips') AND json_extract(r.body, '$.head.commit') = (SELECT json_extract(body, '$.head.commit') FROM entities WHERE kind = 'git_refs') AND json_extract(g.body, '$.commits') < 3001 => 1
+settled
+unchanged 380 120 600 700
+notext Just now
+restart
+settled
+shot restored
+notext Commit 3000
+click Show files of demo
+click Branches of demo
+click Tags (1)
+click old
+within 15 text Commit Commit 200
+text Tag old
+entity git_graph commits=3000 more=true
+settled
+shot old
+scroll 640 500 100
+within 10 text Start the demo
+within 10 entity git_graph commits=3002 more=false

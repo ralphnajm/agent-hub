@@ -211,17 +211,6 @@ impl Repo {
         (output.status.success() && !branch.is_empty()).then_some(branch)
     }
 
-    /// The URL of the remote `origin`, or else of the first remote; `None` without one.
-    pub fn remote_url(&self) -> Option<String> {
-        let out = |args: &[&str]| {
-            let output = self.command().args(args).output().ok()?;
-            output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        };
-        let remotes = out(&["remote"])?;
-        let name = remotes.lines().find(|name| *name == "origin").or_else(|| remotes.lines().next())?;
-        out(&["remote", "get-url", name]).filter(|url| !url.is_empty())
-    }
-
     /// Whether there are changes not committed yet, untracked files included.
     pub fn has_uncommitted_changes(&self) -> Result<bool> {
         Ok(!self.run(&["status", "--porcelain", "--untracked-files=normal"])?.is_empty())
@@ -297,22 +286,6 @@ impl Repo {
             }
             _ => Ok(None),
         }
-    }
-
-    /// The latest `limit` commits of `HEAD`, newest first. Limited to the
-    /// commits that change the reviewed folder, if any.
-    pub fn history(&self, limit: usize) -> Result<Vec<Commit>> {
-        self.log(0, limit)
-    }
-
-    /// `limit` commits of `HEAD` after the newest `skip`, newest first: a page of the history.
-    pub fn log(&self, skip: usize, limit: usize) -> Result<Vec<Commit>> {
-        if self.head().is_none() {
-            return Ok(Vec::new());
-        }
-        let (skip, limit) = (format!("--skip={skip}"), format!("--max-count={limit}"));
-        let output = self.run(&["log", "-z", &skip, &limit, COMMIT_FORMAT, "HEAD"])?;
-        Ok(output.split(|b| *b == 0).filter_map(parse_commit).collect())
     }
 
     /// A page of the commits that changed `path` (relative to the top-level
@@ -611,19 +584,6 @@ mod tests {
     }
 
     #[test]
-    fn the_remote_is_origin_or_else_the_first() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        git(root, &["init", "-q", "-b", "main"]);
-        let repo = Repo::discover(root).unwrap();
-        assert_eq!(repo.remote_url(), None);
-        git(root, &["remote", "add", "fork", "https://example.com/fork.git"]);
-        assert_eq!(repo.remote_url().as_deref(), Some("https://example.com/fork.git"));
-        git(root, &["remote", "add", "origin", "https://example.com/demo.git"]);
-        assert_eq!(repo.remote_url().as_deref(), Some("https://example.com/demo.git"));
-    }
-
-    #[test]
     fn reads_commits_and_their_changes() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -653,11 +613,11 @@ mod tests {
         git(root, &["commit", "-q", "-m", "Add c", "-m", "Details."]);
         let head = repo.head().unwrap();
         assert_eq!(repo.parent_or_empty(&head), middle);
-        let history = repo.history(10).unwrap();
+        let history = repo.commits_since(&start, 10).unwrap();
         let subjects: Vec<&str> = history.iter().map(|c| c.subject.as_str()).collect();
-        assert_eq!(subjects, ["Add c", "Add b", "Start"]);
+        assert_eq!(subjects, ["Add c", "Add b"]);
         assert_eq!((history[0].body.as_str(), history[1].body.as_str()), ("Details.", ""));
-        assert_eq!(repo.history(1).unwrap().len(), 1);
+        assert_eq!(repo.commits_since(&start, 1).unwrap().len(), 1);
 
         // Compared to an earlier commit: everything since.
         let snapshot = repo.range_snapshot(&start, &head).unwrap();
@@ -736,12 +696,11 @@ mod tests {
     }
 
     #[test]
-    fn pages_the_history_and_follows_a_file_across_renames() {
+    fn a_files_history_follows_it_across_renames() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         git(root, &["init", "-q", "-b", "main"]);
         let repo = Repo::discover(root).unwrap();
-        assert_eq!(repo.log(0, 10).unwrap().len(), 0);
         assert_eq!(repo.file_log("a.txt", 0, 10).unwrap().len(), 0);
         std::fs::write(root.join("a.txt"), "one\ntwo\nthree\nfour\n").unwrap();
         std::fs::write(root.join("b.txt"), "b\n").unwrap();
@@ -754,9 +713,6 @@ mod tests {
         std::fs::write(root.join("c.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
         git(root, &["commit", "-qam", "Extend c"]);
 
-        let subjects = |commits: Vec<Commit>| commits.into_iter().map(|c| c.subject).collect::<Vec<_>>();
-        assert_eq!(subjects(repo.log(0, 2).unwrap()), ["Extend c", "Touch b"]);
-        assert_eq!(subjects(repo.log(2, 5).unwrap()), ["Rename a", "Start"]);
         let file: Vec<(String, String)> =
             repo.file_log("c.txt", 0, 10).unwrap().into_iter().map(|(c, path)| (c.subject, path)).collect();
         assert_eq!(

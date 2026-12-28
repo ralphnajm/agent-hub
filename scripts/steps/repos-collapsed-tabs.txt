@@ -9,11 +9,11 @@ click main.rs
 text src/main.rs
 click Hide files of demo
 click alpha · trunk
-text History · alpha
+text Current branch trunk
 restart
-text History · alpha
+text Current branch trunk
 click demo · main
-text History · demo
+text Current branch main
 text Show files of demo
 text Close main.rs
 click last main.rs

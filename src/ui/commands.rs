@@ -154,6 +154,9 @@ impl WorkspaceView {
         if self.terminals_open(cx) {
             beside.insert(Place::Terminal);
         }
+        if review.is_none() && self.branches_listed() {
+            beside.insert(Place::RepoBranches);
+        }
         if self.board.new_task.as_ref().is_some_and(|form| form.open) {
             beside.insert(Place::NewTicket);
         }
@@ -184,7 +187,7 @@ impl WorkspaceView {
             Rail::Repos => match &self.sidebar.repo_page {
                 None => Place::Repos,
                 Some(page) => match self.active_tab(&page.repo) {
-                    None => Place::RepoOverview,
+                    None => Place::RepoGraph,
                     Some(RepoTab::File { .. }) => Place::RepoFile,
                     Some(RepoTab::Commit { .. }) => Place::RepoCommit,
                     Some(RepoTab::Settings) => Place::RepoSettings,

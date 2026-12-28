@@ -72,7 +72,9 @@ named! {
         PullRequestFiles = "pull_request.files",
         /// Repos with none open.
         Repos = "repos",
-        RepoOverview = "repo.overview",
+        RepoGraph = "repo.graph",
+        /// A repo's branches, tags and the rest, in the sidebar.
+        RepoBranches = "repo.branches",
         RepoFile = "repo.file",
         RepoCommit = "repo.commit",
         RepoSettings = "repo.settings",

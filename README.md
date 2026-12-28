@@ -48,6 +48,11 @@ they pass.
 
 ![A pull request: the changed files, side by side](data/screenshots/review.png)
 
+### See where every branch stands
+
+Open a repo on its commit graph: how its branches relate, which are ahead of their upstream or behind it, and what was
+committed last, with its tags, worktrees and stashes a click away.
+
 ### Keep Linear and GitHub, skip the tab switching
 
 Linear tickets and projects sync both ways, so an agent can work on a Linear ticket and your team sees it move. GitHub

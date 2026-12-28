@@ -17,11 +17,11 @@ file $REPO/.agent-hub/checks.json "require_rebased": true
 click Require the branch to be rebased on the base
 within 10 file $REPO/.agent-hub/checks.json "require_rebased": false
 # A check is added from the form: name, command and paths.
-click 470 455
+click 540 487
 type lint
-click 629 455
+click 740 487
 type make lint
-click 797 455
+click 990 487
 type docs/**, *.md
 click Add
 within 10 file $REPO/.agent-hub/checks.json "name": "lint"

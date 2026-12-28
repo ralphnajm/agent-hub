@@ -1,6 +1,6 @@
 # Repos, after Tasks in the rail, lists the repos by name, each with the branch
 # of its main checkout and a mark for uncommitted changes. A repo's row opens its
-# overview; its disclosure shows its files, without what git ignores, and a file
+# commit graph; its disclosure shows its files, without what git ignores, and a file
 # opens in the main area. Repos, the repo open, its open folders and the file
 # come back after a restart.
 # setup: printf 'target/\n.claude/\n' > "$REPO/.gitignore" && mkdir -p "$REPO/target" && printf 'built\n' > "$REPO/target/built.txt"
@@ -19,10 +19,14 @@ text alpha · trunk
 text demo · main · Uncommitted changes
 shot list
 click demo · main · Uncommitted changes
-text Branch: main · 1 uncommitted file
+text Start the demo
+text Current branch main
+text main · no upstream
+shot graph
+click Settings of demo
 text Remote: None
-text worktree-fix · .claude/worktrees/fix · Agent
-shot overview
+click Close Settings
+text Start the demo
 sh touch "$HOME/hold-tree"
 click Show files of demo
 text Loading…
@@ -43,7 +47,11 @@ restart
 text src/main.rs
 text main.rs
 shot restored
-# Esc, or the way back, leads to the repo's overview.
+# Esc, or the way back, leads to the repo's graph; the file's tab stays.
 key Escape
-text Remote: None
+text Start the demo
+text Close main.rs
 notext src/main.rs
+click Branches of demo
+click Worktrees (2)
+text worktree-fix · .claude/worktrees/fix · Agent

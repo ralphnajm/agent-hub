@@ -32,6 +32,8 @@ mod drop_done_fold;
 mod general_comments_as_comments;
 #[path = "2026_12_15_github_repo_sync_per_repo.rs"]
 mod github_repo_sync_per_repo;
+#[path = "2026_12_28_history_of_files_only.rs"]
+mod history_of_files_only;
 #[path = "2026_12_09_interrupted_usage_pauses.rs"]
 mod interrupted_usage_pauses;
 #[path = "2026_12_14_linear_local_status_choices.rs"]
@@ -197,6 +199,8 @@ pub const SCRIPTS: &[Script] = &[
     pull_request_reviewer_answers::SCRIPT,
     // Raw usage rows, which nothing else here reads.
     usage_by_provider::SCRIPT,
+    // Raw rows: a history without a path no longer reads typed.
+    history_of_files_only::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed.

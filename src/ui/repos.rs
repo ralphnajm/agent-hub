@@ -1,6 +1,7 @@
 //! Repos: the repos added, listed in the sidebar by name with their branch,
-//! each opening onto its files (the file viewer's tree, `ui::files`); in the
-//! main area, a repo's overview or the file opened from its tree.
+//! each opening onto its files (the file viewer's tree, `ui::files`) or its
+//! branches (`ui::repo_branches`); in the
+//! main area, a repo's commit graph or the file opened from its tree.
 
 use std::path::{Path, PathBuf};
 
@@ -24,26 +25,7 @@ use crate::app_usage::ran;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::app_usage::{Command, How};
-use ar_repo::worktree::{self, Listed};
-use ar_store::ui_state::{Pane, RepoPage, SidebarGroup, SidebarState};
-
-/// A repo's remote and worktrees, as last read for its overview.
-#[derive(Debug, Clone, Default)]
-pub struct RepoFacts {
-    pub remote: Option<String>,
-    /// Every worktree, the main checkout first.
-    pub worktrees: Vec<Listed>,
-    /// Whether they were read yet.
-    pub read: bool,
-}
-
-impl RepoFacts {
-    /// Reads them, off the UI thread.
-    fn read(repo: &Path) -> Self {
-        let remote = ar_repo::git::Repo::discover(repo).ok().and_then(|git| git.remote_url());
-        Self { remote, worktrees: worktree::all_worktrees(repo), read: true }
-    }
-}
+use ar_store::ui_state::{Pane, RepoPage, RepoView, SidebarGroup, SidebarState};
 
 impl WorkspaceView {
     /// The repos, by name.
@@ -58,9 +40,14 @@ impl WorkspaceView {
     pub(super) fn prepare_repos(&mut self, cx: &mut Context<Self>) {
         let repos = self.workspace.repos().to_vec();
         self.repo_files.retain(|repo, _| repos.contains(repo));
-        self.repo_facts.retain(|repo, _| repos.contains(repo));
+        self.repo_graphs.retain(|repo, _| repos.contains(repo));
         if self.sidebar.repo_page.as_ref().is_some_and(|page| !repos.contains(&page.repo)) {
             self.sidebar.repo_page = None;
+        }
+        let on_screen = self.graph_on_screen();
+        for (repo, graph) in &self.repo_graphs {
+            let on_screen = on_screen.as_ref() == Some(repo);
+            graph.update(cx, |graph, cx| graph.set_on_screen(on_screen, cx));
         }
         if self.rail() != Rail::Repos {
             return;
@@ -69,17 +56,13 @@ impl WorkspaceView {
             self.folder(repo, cx);
             if self.sidebar.expanded.contains(&SidebarGroup::Repo(repo.clone())) {
                 self.repo_panel(repo, cx);
+                self.repo_graph(repo, cx);
             }
-        }
-        if let Some(repo) = self.sidebar.repo_page.as_ref().map(|page| page.repo.clone())
-            && !self.repo_facts.contains_key(&repo)
-        {
-            self.read_repo_facts(&repo, cx);
         }
         self.prepare_repo_tabs(cx);
     }
 
-    /// Puts Repos back as it was: the file open, or the overview.
+    /// Puts Repos back as it was: the file open, or the graph.
     pub(super) fn restore_repos(&mut self, cx: &mut Context<Self>) {
         let Some(page) = self.sidebar.repo_page.clone() else { return };
         if !self.workspace.repos().contains(&page.repo) {
@@ -90,13 +73,17 @@ impl WorkspaceView {
         self.tab_shown(&page.repo, cx);
     }
 
-    /// Notes in `sidebar` the folders open in each repo's tree and the file open in Repos.
+    /// Notes in `sidebar` the folders open in each repo's tree and where its graph is.
     pub(super) fn note_repos(&self, sidebar: &mut SidebarState, cx: &App) {
         for (repo, panel) in &self.repo_files {
             sidebar.expanded.retain(|group| !matches!(group, SidebarGroup::RepoFolder(of, _) if of == repo));
             let open = panel.read(cx).expanded().iter();
             sidebar.expanded.extend(open.map(|path| SidebarGroup::RepoFolder(repo.clone(), path.clone())));
         }
+        for (repo, graph) in &self.repo_graphs {
+            graph.read(cx).note(sidebar.repo_views.entry(repo.clone()).or_default());
+        }
+        sidebar.repo_views.retain(|_, view| *view != RepoView::default());
     }
 
     /// The file tree and file view of `repo`, made when first needed, with its folders open as they were.
@@ -116,14 +103,14 @@ impl WorkspaceView {
             .collect();
         let panel = cx.new(|cx| {
             let mut panel = FilesPanel::new(folder, repo.to_path_buf(), cx);
-            panel.set_back("Back to the repo  Esc");
+            panel.set_back("Back to history  Esc");
             panel.expand(open, cx);
             panel
         });
         let at = repo.to_path_buf();
         cx.subscribe(&panel, move |this, _, event: &FileEvent, cx| match event {
             FileEvent::Opened(path) => this.open_file_tab(&at, path, cx),
-            FileEvent::Back => this.close_active_tab(cx),
+            FileEvent::Back => this.back_to_graph(cx),
         })
         .detach();
         cx.observe(&panel, |_, _, cx| cx.notify()).detach();
@@ -149,36 +136,13 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Opens `repo`'s overview in Repos.
-    pub(super) fn open_repo_overview(&mut self, repo: &Path, cx: &mut Context<Self>) {
+    /// Opens `repo`'s commit graph in Repos.
+    pub(super) fn open_repo_graph(&mut self, repo: &Path, cx: &mut Context<Self>) {
         self.sidebar.repo_page = Some(RepoPage { repo: repo.to_path_buf(), file: None });
-        self.show_overview(repo, cx);
-        self.read_repo_facts(repo, cx);
+        self.show_graph(repo, cx);
+        // What no watch reports (a worktree without a branch, say) is read again.
+        self.folder(repo, cx).update(cx, super::files::Folder::refresh);
         self.show_rail(Rail::Repos, cx);
-    }
-
-    /// Closes the tab showing in Repos (Escape): the one beside it shows, or the repo's overview.
-    pub(super) fn close_repo_file(&mut self, cx: &mut Context<Self>) {
-        self.close_active_tab(cx);
-    }
-
-    /// Reads `repo`'s remote and worktrees again, in the background.
-    fn read_repo_facts(&mut self, repo: &Path, cx: &mut Context<Self>) {
-        self.repo_facts.entry(repo.to_path_buf()).or_default();
-        let repo = repo.to_path_buf();
-        let at = repo.clone();
-        let work = cx.background_spawn(async move { RepoFacts::read(&at) });
-        cx.spawn(async move |this, cx| {
-            let facts = work.await;
-            let _ = this.update(cx, |this, cx| {
-                // Not for a repo removed meanwhile.
-                if let Some(known) = this.repo_facts.get_mut(&repo) {
-                    *known = facts;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 
     /// Opens `repo`'s settings, as a tab of Repos.
@@ -247,7 +211,13 @@ impl WorkspaceView {
                 } else {
                     v_flex().mx_1().children(rows).into_any_element()
                 };
-                list = list.child(div().id(("repo-tree", index)).child(tree));
+                let in_git = !self.outside_git(repo, cx);
+                if in_git {
+                    list = list.child(self.render_repo_lists(index, repo, cx));
+                }
+                let under =
+                    if in_git && self.shows_branches(repo) { self.render_repo_branches(repo, cx) } else { tree };
+                list = list.child(div().id(("repo-tree", index)).child(under));
             }
         }
         list.into_any_element()
@@ -285,7 +255,7 @@ impl WorkspaceView {
             .cursor_pointer()
             .when(selected, |row| row.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
             .hover(|style| style.bg(theme.sidebar_accent))
-            .on_click(cx.listener(move |this, _, _, cx| this.open_repo_overview(&clicked, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_repo_graph(&clicked, cx)))
             .child(
                 Button::new("repo-toggle")
                     .icon(icon(chevron(open), IconSize::Sm))
@@ -366,6 +336,7 @@ impl WorkspaceView {
     /// The title bar's header in Repos: the repo shown.
     pub(super) fn render_repos_header(&self, cx: &App) -> AnyElement {
         let name = self.sidebar.repo_page.as_ref().map_or_else(|| "Repos".to_owned(), |page| path_name(&page.repo));
+        let beside = self.sidebar.repo_page.as_ref().and_then(|page| self.beside_tab(&page.repo, cx));
         h_flex()
             .flex_1()
             .min_w_0()
@@ -376,12 +347,12 @@ impl WorkspaceView {
             .child(icon(IconName::FolderGit2, IconSize::Sm).text_color(cx.theme().muted_foreground))
             .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
             .when(self.sidebar.repo_page.is_some(), |bar| {
-                bar.child(div().flex_1()).child(pane_toggle(Pane::RepoHistory, Side::Right, "history"))
+                bar.child(div().flex_1()).children(beside.map(|what| pane_toggle(Pane::RepoHistory, Side::Right, what)))
             })
             .into_any_element()
     }
 
-    /// Repos' main area: the file open, or the repo's overview.
+    /// Repos' main area: the file open, or the repo's graph.
     pub(super) fn render_repos_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(page) = self.sidebar.repo_page.clone() else {
             let (title, hint) = if self.workspace.repos().is_empty() {
@@ -398,151 +369,5 @@ impl WorkspaceView {
         };
         let body = self.render_repo_tabs(&page.repo, window, cx);
         div().flex_1().min_w_0().h_full().child(body).into_any_element()
-    }
-
-    /// A repo at a glance: where it is, its branch and remote, its worktrees and a way to its settings.
-    pub(super) fn render_repo_overview(&self, repo: &Path, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let folder = self.folders.get(repo).map(|folder| folder.read(cx));
-        let is_repo = folder.is_none_or(|folder| folder.info.root.is_some());
-        let branch = folder.and_then(|folder| folder.info.branch.clone());
-        let changed = folder.map_or(0, |folder| folder.changes.files.len());
-        let facts = self.repo_facts.get(repo).cloned().unwrap_or_default();
-        let fact = |label: &'static str, glyph: IconName, value: String| {
-            h_flex()
-                .id(label)
-                .role(gpui::Role::Label)
-                .aria_value(SharedString::from(format!("{label}: {value}")))
-                .gap_3()
-                .min_h_8()
-                .child(icon(glyph, IconSize::Md).text_color(theme.muted_foreground))
-                .child(div().w_24().flex_none().text_color(theme.muted_foreground).child(label))
-                .child(div().flex_1().min_w_0().truncate().child(SharedString::from(value)))
-        };
-        let reading = |value: Option<String>, none: &str| {
-            if facts.read { value.unwrap_or_else(|| none.to_owned()) } else { "…".to_owned() }
-        };
-        let branch = match (is_repo, branch) {
-            (false, _) => "Not a Git repo".to_owned(),
-            (true, Some(branch)) if changed > 0 => {
-                format!("{branch} · {changed} uncommitted {}", if changed == 1 { "file" } else { "files" })
-            }
-            (true, Some(branch)) => branch,
-            (true, None) => "Detached".to_owned(),
-        };
-        let worktrees = facts.worktrees.iter().enumerate().map(|(index, listed)| {
-            let main = index == 0;
-            let agents = !main && worktree::is_agents(repo, &listed.folder);
-            let shown = listed
-                .folder
-                .strip_prefix(repo)
-                .ok()
-                .filter(|_| !main)
-                .map_or_else(|| listed.folder.display().to_string(), |inside| inside.display().to_string());
-            let tag = if main {
-                Some("Main checkout")
-            } else if agents {
-                Some("Agent")
-            } else {
-                None
-            };
-            let branch = listed.branch.clone().unwrap_or_else(|| "Detached".to_owned());
-            let label = [Some(branch.as_str()), Some(shown.as_str()), tag].into_iter().flatten().collect::<Vec<_>>();
-            h_flex()
-                .id(("worktree", index))
-                .role(gpui::Role::ListItem)
-                .aria_label(SharedString::from(label.join(" · ")))
-                .gap_3()
-                .h_8()
-                .child(icon(IconName::GitBranch, IconSize::Sm).text_color(theme.muted_foreground))
-                .child(div().flex_none().max_w_64().truncate().child(SharedString::from(branch)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(theme.muted_foreground)
-                        .child(SharedString::from(shown)),
-                )
-                .children(tag.map(|tag| {
-                    div()
-                        .flex_none()
-                        .px_1p5()
-                        .rounded_md()
-                        .bg(theme.secondary)
-                        .text(Text::Xs, cx)
-                        .text_color(theme.muted_foreground)
-                        .child(tag)
-                }))
-        });
-        let worktree_count = facts.worktrees.len();
-        let settings_repo = repo.to_path_buf();
-        v_flex()
-            .id("repo-overview")
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                v_flex()
-                    .w_full()
-                    .max_w(gpui::px(720.))
-                    .mx_auto()
-                    .px_6()
-                    .py_6()
-                    .gap_4()
-                    .text(Text::Sm, cx)
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .child(icon(IconName::FolderGit2, IconSize::Xl).text_color(theme.primary))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text(Text::Xl, cx)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(SharedString::from(path_name(repo))),
-                            )
-                            .child(
-                                Button::new("repo-settings")
-                                    .icon(icon(IconName::Settings, IconSize::Sm))
-                                    .label("Settings")
-                                    // Named apart from the repo menu's Settings.
-                                    .accessibility_label(SharedString::from(format!("Settings of {}", path_name(repo))))
-                                    .ghost()
-                                    .small()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_repo_settings(&settings_repo, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .child(fact("Path", IconName::Folder, repo.display().to_string()))
-                            .child(fact("Branch", IconName::GitBranch, branch))
-                            .when(is_repo, |facts_list| {
-                                facts_list.child(fact("Remote", IconName::Globe, reading(facts.remote.clone(), "None")))
-                            }),
-                    )
-                    .when(is_repo, |overview| {
-                        overview.child(
-                            v_flex()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .pt_2()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.muted_foreground)
-                                        .child(SharedString::from(if facts.read {
-                                            format!("Worktrees ({worktree_count})")
-                                        } else {
-                                            "Worktrees".to_owned()
-                                        })),
-                                )
-                                .children(worktrees),
-                        )
-                    }),
-            )
-            .into_any_element()
     }
 }

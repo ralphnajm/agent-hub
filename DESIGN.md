@@ -62,6 +62,9 @@ Hover adds white 4% to a layer; pressed adds 8%. Selected uses the accent at 15%
 Text on the accent is `#0B1220`. Meaning colors are for icons, small text and thin borders;
 never for large fills.
 
+The lanes of a repo's commit graph take the theme's `chart.1` to `chart.5` in turn: data colors, which
+tell one line from the next and carry no status. Nothing else in the chrome uses them.
+
 ### Code
 
 Code is highlighted wherever it shows (files, diffs, pull requests, code blocks, tool output), all
@@ -203,6 +206,10 @@ icon stands only where no particular bot is meant.
 - **Navigation rail** (Surface, 52px): Conversations and Tickets at the top, profile and Settings at
   the bottom; a badge counts what waits on you. Its section sidebar has a search on top (with
   **+** for what the section makes) and the list below.
+- **Commit graph** (Repos, a repo's History tab): rows of 28px with the lanes (14px each, at most 10, or 5
+  where it's narrow; the ones beyond share the last, dotted), the names on the commit as chips (two at
+  most, then "+3"), its subject, author, time and short id. The author goes first as the room narrows,
+  then the id. The commit checked out is a ring, and the branch checked out an accent chip.
 - **Conversations list**: a muted 12px heading per section, **Bots** then **Chats**. A bot row is
   its avatar, name, an orb while it works and a "Needs you" badge, all of its own chat: the threads
   of its workers aren't listed, and links to them open their tickets. A chat row is its state mark (an orb while running), title, the repo (and

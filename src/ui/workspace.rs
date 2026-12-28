@@ -231,8 +231,10 @@ pub struct WorkspaceView {
     pub(super) repo_diffs: HashMap<PathBuf, Entity<super::repo_diff::RepoDiff>>,
     /// Each repo's settings tab in Repos, once shown.
     pub(super) repo_settings_tabs: HashMap<PathBuf, Entity<RepoSettingsView>>,
-    /// Each repo's remote and worktrees, as last read for its overview.
-    pub(super) repo_facts: HashMap<PathBuf, super::repos::RepoFacts>,
+    /// Each repo's commit graph in Repos, once shown.
+    pub(super) repo_graphs: HashMap<PathBuf, Entity<super::repo_graph::RepoGraph>>,
+    /// The commit picked in each, shown beside it.
+    pub(super) repo_commits: HashMap<PathBuf, Entity<super::repo_commit::RepoCommit>>,
     /// The document library: its tree in the sidebar and the document open.
     pub(super) documents: Entity<super::documents::Documents>,
     /// The ticket pages open beside chats, by chat.
@@ -590,7 +592,8 @@ impl WorkspaceView {
             repo_history: HashMap::new(),
             repo_diffs: HashMap::new(),
             repo_settings_tabs: HashMap::new(),
-            repo_facts: HashMap::new(),
+            repo_graphs: HashMap::new(),
+            repo_commits: HashMap::new(),
             documents,
             side_pages: HashMap::new(),
             no_page: super::board::TaskPage::default(),
@@ -1627,7 +1630,7 @@ impl WorkspaceView {
                 self.workspace.select(&from);
             }
             self.save_settings();
-            self.open_repo_overview(path, cx);
+            self.open_repo_graph(path, cx);
             return;
         }
         if let Some(from) = from.filter(|_| then == Added::NewChat) {
@@ -1660,7 +1663,10 @@ impl WorkspaceView {
         self.repo_history.remove(repo);
         self.repo_diffs.remove(repo);
         self.repo_settings_tabs.remove(repo);
+        self.repo_graphs.remove(repo);
+        self.repo_commits.remove(repo);
         self.sidebar.repo_tabs.remove(repo);
+        self.sidebar.repo_views.remove(repo);
         // Release the cache's ownership; any other view using it keeps it alive.
         self.folders.release(repo);
         if let Some(active) = self.workspace.active().map(Path::to_path_buf) {
@@ -2082,8 +2088,8 @@ impl Render for WorkspaceView {
                         this.close_worker_view(window, cx);
                     }
                 } else if this.rail() == Rail::Repos {
-                    // Back from the file open to its repo's overview.
-                    this.close_repo_file(cx);
+                    // Back from the file open to its repo's graph.
+                    this.back_to_graph(cx);
                 } else if let Some(chat) = this.visible_chat().cloned() {
                     chat.update(cx, |chat, cx| {
                         if !chat.voice_cancel(cx) && !chat.close_find(window, cx) {

@@ -566,11 +566,11 @@ pub enum ProjectsTab {
     Archived,
 }
 
-/// What Repos shows in the main area: a repo's overview, or one of its files.
+/// What Repos shows in the main area: a repo's commit graph, or one of its files.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoPage {
     pub repo: PathBuf,
-    /// The file open, relative to the repo; none for its overview.
+    /// The file open, relative to the repo; none for its graph.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
 }
@@ -602,8 +602,22 @@ impl RepoTab {
 #[serde(default)]
 pub struct RepoTabs {
     pub tabs: Vec<RepoTab>,
-    /// The tab showing; none with the repo's overview showing.
+    /// The tab showing; none with the repo's graph showing.
     pub active: Option<usize>,
+}
+
+/// How a repo was left in Repos.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RepoView {
+    /// Whether the sidebar lists its branches, rather than its files.
+    pub branches: bool,
+    /// The sections of that list folded or opened by the user, as it names them.
+    pub toggled: BTreeSet<String>,
+    /// The commit picked in its graph.
+    pub commit: Option<String>,
+    /// The commit at the top of its graph, when scrolled.
+    pub top: Option<String>,
 }
 
 /// The window-width ranges that have independent pane preferences.
@@ -631,7 +645,7 @@ pub enum Pane {
     /// A review, ticket or document beside a chat.
     #[serde(rename = "review_side")]
     ChatSide,
-    /// Repos' commit history, beside the file or diff open.
+    /// The commit picked beside a repo's graph, or a file's history beside the file or diff open.
     RepoHistory,
 }
 
@@ -653,6 +667,8 @@ pub struct SidebarState {
     /// The tabs open in each repo in Repos. A repo with none but a file in
     /// `repo_page` (saved before tabs) opens that file as its one tab.
     pub repo_tabs: BTreeMap<PathBuf, RepoTabs>,
+    /// How each repo's branches and graph were left in Repos.
+    pub repo_views: BTreeMap<PathBuf, RepoView>,
     /// The document open in Documents, by its key (such as `DOC-3`).
     pub document: Option<String>,
     /// What Tickets shows.
@@ -683,6 +699,7 @@ impl Default for SidebarState {
             history_query: String::new(),
             repo_page: None,
             repo_tabs: BTreeMap::new(),
+            repo_views: BTreeMap::new(),
             document: None,
             tickets_page: TicketsPage::default(),
             project: None,
@@ -1101,6 +1118,16 @@ mod tests {
             history_open: true,
             history_query: "export".into(),
             repo_page: Some(RepoPage { repo: repo.clone(), file: Some("src/main.rs".into()) }),
+            repo_views: [(
+                repo.clone(),
+                RepoView {
+                    branches: true,
+                    toggled: ["tags".into()].into(),
+                    commit: Some("1a2b3c4d".into()),
+                    top: Some("5e6f7a8b".into()),
+                },
+            )]
+            .into(),
             repo_tabs: [(
                 repo,
                 RepoTabs {

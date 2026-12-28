@@ -153,7 +153,7 @@ fn read_diff(repo: &Repo, base: &str, head: &str) -> Result<CachedDiff> {
 }
 
 /// Writes `bytes` as `key` in `dir`, whole or not at all.
-fn write(dir: &Path, key: &str, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write(dir: &Path, key: &str, bytes: &[u8]) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("Couldn't make {}", dir.display()))?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     std::io::Write::write_all(&mut file, bytes)?;

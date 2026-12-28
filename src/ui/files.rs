@@ -109,7 +109,7 @@ pub struct Folder {
     _changes_task: Option<Task<()>>,
     /// Hears the watcher, from its own thread.
     changed: async_channel::Sender<()>,
-    _git: Entity<Live<Option<GitState>>>,
+    git: Entity<Live<Option<GitState>>>,
     /// A plain folder, never read as a repository: a chat's with no repo,
     /// even where a repository holds the app's data.
     plain: bool,
@@ -168,7 +168,7 @@ impl Folder {
             watch: None,
             _changes_task: Some(task),
             changed,
-            _git: git,
+            git,
             plain,
         };
         // What was read last time shows at once; it's read again now.
@@ -244,6 +244,11 @@ impl Folder {
 
     pub fn path(&self) -> &Path {
         &self.info.folder
+    }
+
+    /// Whether it was found to be in no repository.
+    pub fn outside_git(&self, cx: &App) -> bool {
+        self.plain || self.git.read(cx).get().as_ref().is_some_and(|state| state.info.root.is_none())
     }
 
     /// Every file and folder in the workspace, as last read; reads them again

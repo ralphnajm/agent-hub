@@ -117,6 +117,7 @@ gpui_kit_assets::icon_assets!(
         SquareKanban,
         SquarePen,
         SquareSlash,
+        Tag,
         Terminal,
         TextQuote,
         TimerReset,

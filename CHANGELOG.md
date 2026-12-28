@@ -9,6 +9,8 @@ notes of its GitHub release.
 
 ### Added
 
+- A repo in Repos opens on its commit graph: every branch's commits, local and remote, on lines that show where they part and merge, with the branches and tags on them. It loads as you scroll, follows new commits by itself, and stays quick on a history of tens of thousands of commits. Pick a commit to see its files beside it.
+- Repos has a Branches tab beside a repo's files. It lists the local branches with how far each is ahead of its upstream or behind it, or that it has none or the upstream is gone, then the remotes' branches, tags, worktrees and stashes. Pick one to go to its commit.
 - Agent Hub counts how you use it: which screens and tabs you open, which commands you run and whether by shortcut, button or menu, which tab of the global search you end on, and how long you wait for an agent's first words. Your bots can read the daily totals with `app_usage` to tell what isn't used or found. Only names from a fixed list, counts and durations are kept, never what you type or open. They stay on your computer for 90 days and are sent nowhere.
 - The global search (Ctrl+P) has a Contents tab, which finds text in the files of all your repos, or of one, as you type. Each line shows its repo, file and number with the match marked, and Enter opens the file there. Case counts once you type a capital letter, and files Git ignores are left out.
 - Typing `/` in a chat on Hub lists the skills it finds in the repo and your home folder. Pick one, or type its name, and Hub uses it.
@@ -53,6 +55,7 @@ notes of its GitHub release.
 
 ### Changed
 
+- The graph takes the place of a repo's overview in Repos. The repo's path and remotes are in its settings, a gear at the end of its tabs, and its worktrees are in the Branches tab. Escape goes back to the graph from a file or a diff and leaves its tab open.
 - You pick a model, not an agent. Every picker (chats, tickets, bots, Settings) has a tab for Claude and one for ChatGPT, each with its logo and models, and a provider that isn't signed in has its Sign in there. Chats, tickets, bots and hover cards show the model they run on, before they start too.
 - Settings > Agents is now Models: the default model, then Claude (account, usage, and the Claude Code program with its command, version and updates) and ChatGPT (account and usage). The switches for agents and the permission mode are gone.
 - Threads and bots you have on Claude Code or Codex stay on them. Pick a model in one and it goes on with that in Hub, with its conversation handed over.

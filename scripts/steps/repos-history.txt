@@ -1,5 +1,5 @@
-# Repos opens files in tabs and lists history beside them: the repo's commits
-# with nothing open, and with a file open, the commits that changed it. A
+# Repos opens files in tabs beside the repo's commit graph, and lists the
+# commits that changed the file open next to it. A
 # commit of the file's history opens what it changed in a tab of its own, the
 # file's tab staying. The panel collapsed and the tabs come back after a restart.
 # setup: printf 'Demo\nIt explains.\n' > "$REPO/README.md" && git -C "$REPO" -c user.name=Demo -c user.email=demo@example.com commit -qam 'Explain the demo'
@@ -10,7 +10,7 @@ text Repos
 click Repos
 text Add repo
 click demo · main
-text History · demo
+text History
 text Count to three
 text Greet louder
 text Mention the license
@@ -52,7 +52,13 @@ shot restored
 click Show history
 text History · src/main.rs
 sql SELECT count(*) FROM entities WHERE kind = 'ui_state' AND id = 'sidebar' AND body LIKE '%"type":"commit"%' => 1
+# Escape goes back to the graph, the tabs staying.
 key Escape
-# Back to the file's tab: the diff's tab is gone from what's kept.
-sql SELECT count(*) FROM entities WHERE kind = 'ui_state' AND id = 'sidebar' AND body LIKE '%"type":"commit"%' => 0
-text History · src/main.rs
+text Mention the license
+notext History · src/main.rs
+text Close main.rs
+text Close README.md
+# A diff's tab closed gives way to the file's, and is gone from what's kept.
+click Close main.rs
+click Close README.md
+sql SELECT count(*) FROM entities WHERE kind = 'ui_state' AND id = 'sidebar' AND body LIKE '%"type":"file"%' => 0

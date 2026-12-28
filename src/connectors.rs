@@ -5,7 +5,7 @@
 //! repo's setup, from the agent's files. The usage of a provider's plan
 //! (`ar_data::usage`) has a connector of its own, whichever agents run on it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -24,7 +24,9 @@ use ar_pi::account::Account as _;
 use ar_repo::worktree::NotRemoved;
 use ar_store::git_content::{self, ContentRequest, GitContentAction};
 use ar_store::git_data::{self, GitAction, GitRequest, GitState};
+use ar_store::git_graph::{self, GraphAction, GraphRequest};
 use ar_store::git_history::{self, GitHistoryAction, HistoryRequest};
+use ar_store::git_refs::ReadRefs;
 use ar_store::processes;
 use ar_store::thread_data;
 use ar_store::worktree_sweep::{self, SweepRequest};
@@ -384,6 +386,7 @@ pub fn app_connectors() -> Vec<Box<dyn Connector>> {
     let profiles = ar_profiles::Profiles::new(ar_store::settings::cache_dir().join("profiles"));
     vec![
         Box::new(GitConnector::new(git_content::cache_dir())),
+        Box::new(GraphConnector::new(git_content::cache_dir())),
         Box::new(crate::update::UpdatesConnector::new(crate::data::database().clone())),
         Box::new(ar_tasks::review_delivery::DeliveryConnector),
         Box::new(WorktreeConnector::default()),
@@ -471,7 +474,8 @@ pub fn tasks_on_screen() -> Vec<TaskId> {
 
 /// Git, as the sync engine's connector, and the only part of the app that
 /// reads git for what the views show: it reads the folders the app asks for
-/// (`ar_store::git_data`), the reviews' branches, pins and merge claims
+/// (`ar_store::git_data`), with the branches, tags and the rest of the repos
+/// among them (`ar_store::git_refs`), the reviews' branches, pins and merge claims
 /// (`ar_tasks::review_git`) and the content of their diffs into a cache
 /// (`ar_store::git_content`), on the engine's thread, so the views never run
 /// git themselves.
@@ -505,6 +509,19 @@ impl GitConnector {
         Ok(actions)
     }
 
+    /// The refs of the repo whose folder is `state`, read with it.
+    fn refs(state: &GitState) -> Option<Box<dyn Action>> {
+        let refs = match state.info.root.is_some().then(|| ar_repo::refs::read_at(&state.folder)) {
+            Some(Ok(refs)) => Some(refs),
+            None => None,
+            Some(Err(err)) => {
+                tracing::warn!("Couldn't read the branches of {}: {err:#}", state.folder.display());
+                return None;
+            }
+        };
+        Some(Box::new(ReadRefs { root: state.folder.clone(), refs }))
+    }
+
     /// The histories Repos' panel asked for, read; and those kept for a repo
     /// of `read` (folders just read, as their files or refs changed) read
     /// again from the top when its `HEAD` moved.
@@ -512,12 +529,12 @@ impl GitConnector {
         let (requests, kept) = ctx.read(|read| Ok((git_history::requests(read)?, git_history::all(read)?)))?;
         let mut actions: Vec<Box<dyn Action>> = Vec::new();
         let mut done = Vec::new();
-        let answer = |root: &Path, path: Option<&str>, want: usize, kept: Option<&git_history::GitHistory>| {
+        let answer = |root: &Path, path: &str, want: usize, kept: Option<&git_history::GitHistory>| {
             let result = git_history::read(root, path, want, kept, now()).map(Box::new).map_err(|err| {
                 tracing::warn!("Couldn't read the history of {} from git: {err:#}", root.display());
                 format!("{err:#}")
             });
-            Box::new(GitHistoryAction::Read { root: root.to_path_buf(), path: path.map(str::to_owned), want, result })
+            Box::new(GitHistoryAction::Read { root: root.to_path_buf(), path: path.to_owned(), want, result })
                 as Box<dyn Action>
         };
         for request in requests {
@@ -525,7 +542,7 @@ impl GitConnector {
                 return Ok(actions);
             }
             let held = kept.iter().find(|held| held.root == request.root && held.path == request.path);
-            actions.push(answer(&request.root, request.path.as_deref(), request.want, held));
+            actions.push(answer(&request.root, &request.path, request.want, held));
             done.push((request.root, request.path));
         }
         for held in &kept {
@@ -544,7 +561,7 @@ impl GitConnector {
             if ar_repo::git::Repo::discover(&held.root).is_ok_and(|repo| repo.head() == held.head) {
                 continue;
             }
-            actions.push(answer(&held.root, held.path.as_deref(), held.commits.len().max(git_history::PAGE), None));
+            actions.push(answer(&held.root, &held.path, held.commits.len().max(git_history::PAGE), None));
         }
         Ok(actions)
     }
@@ -665,6 +682,7 @@ impl Connector for GitConnector {
     fn pull(&self, ctx: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
         let started = now();
         let requests = ctx.read(git_data::requests)?;
+        let repos = if requests.is_empty() { Vec::new() } else { ctx.read(ar_data::settings::read)?.repos };
         let mut actions: Vec<Box<dyn Action>> = Vec::new();
         let mut read = Vec::new();
         for request in requests {
@@ -673,6 +691,9 @@ impl Connector for GitConnector {
             }
             let state = git_data::read_folder(&request.folder, started);
             read.push(state.clone());
+            if repos.contains(&request.folder) {
+                actions.extend(Self::refs(&state));
+            }
             actions.push(Box::new(GitAction::Read { state: Box::new(state), asked_at: started }));
         }
         actions.extend(self.fetch_content(ctx)?);
@@ -730,6 +751,109 @@ impl Connector for GitConnector {
         };
         ctx.apply(&GitAction::Removed { thread: request.thread, folder: request.folder, result })?;
         Ok(failed.map_or(Outcome::Done, |message| Outcome::Rejected { message }))
+    }
+}
+
+/// How long after a repo's graph was read the next one, from commits moved since, is.
+const GRAPH_EVERY: Duration = Duration::from_secs(2);
+
+/// The repos' commit graphs (`ar_store::git_graph`), read as Repos asks. Apart
+/// from [`GitConnector`]: the first page of a very long history can take git
+/// seconds, which nothing else should wait for.
+pub struct GraphConnector {
+    /// Where the pages go, with the rest of git's content.
+    cache: PathBuf,
+    /// When each repo's graph was last read, and the tips of the graph before
+    /// that one, whose pages go once another takes its place.
+    read: RefCell<HashMap<PathBuf, (Instant, Option<String>)>>,
+    /// When the next one put off is due.
+    due: Cell<Option<Instant>>,
+}
+
+impl GraphConnector {
+    pub fn new(cache: PathBuf) -> Self {
+        Self { cache, read: RefCell::default(), due: Cell::new(None) }
+    }
+
+    /// Notes that `request` was answered with `graph` in place of `kept`, and
+    /// drops the pages from before `kept`: a view may still show that one.
+    fn note(&self, graph: &git_graph::GitGraph, kept: Option<git_graph::GitGraph>) {
+        let mut read = self.read.borrow_mut();
+        let before = read.remove(&graph.root).and_then(|(_, before)| before);
+        let replaced = kept.map(|kept| kept.tips).filter(|tips| *tips != graph.tips);
+        let before = if replaced.is_some() {
+            if let Some(before) = before.filter(|before| *before != graph.tips) {
+                git_graph::forget(&self.cache, &before);
+            }
+            replaced
+        } else {
+            before
+        };
+        read.insert(graph.root.clone(), (Instant::now(), before));
+    }
+}
+
+impl Connector for GraphConnector {
+    fn name(&self) -> &str {
+        git_graph::CONNECTOR
+    }
+
+    /// An interval, for the pull it starts with: a request left from the last
+    /// run triggers nothing.
+    fn schedule(&self) -> Schedule {
+        Schedule {
+            interval: Some(Duration::from_hours(1)),
+            triggers: vec![Trigger::Change(GraphRequest::KIND)],
+            ..Schedule::default()
+        }
+    }
+
+    fn next_pull(&self, _: &Context<'_>) -> Option<Instant> {
+        self.due.get()
+    }
+
+    /// Git is local: it's always there to ask.
+    fn status(&self) -> ConnectorStatus {
+        ConnectorStatus::Synced { at: 0 }
+    }
+
+    fn pull(&self, ctx: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
+        self.due.set(None);
+        for request in ctx.read(git_graph::requests)? {
+            let kept = ctx.read(|read| git_graph::graph(read, &request.root))?;
+            // More of the same graph is read at once; another waits its turn, as agents commit often.
+            if kept.as_ref().is_some_and(|kept| kept.tips != request.tips)
+                && let Some((at, _)) = self.read.borrow().get(&request.root)
+                && at.elapsed() < GRAPH_EVERY
+            {
+                let due = *at + GRAPH_EVERY;
+                self.due.set(Some(self.due.get().map_or(due, |other| other.min(due))));
+                continue;
+            }
+            let started = Instant::now();
+            let read = git_graph::read(&self.cache, &request, kept.as_ref(), now(), &|| ctx.is_stopping());
+            if ctx.is_stopping() {
+                break;
+            }
+            let result = match read {
+                Ok(graph) => {
+                    tracing::debug!(commits = graph.commits, took = ?started.elapsed(), "Read a graph");
+                    self.note(&graph, kept);
+                    Ok(graph)
+                }
+                Err(err) => {
+                    tracing::warn!("Couldn't read the graph of {} from git: {err:#}", request.root.display());
+                    Err(format!("{err:#}"))
+                }
+            };
+            // At once, rather than with the other repos'.
+            ctx.apply(&GraphAction::Read { request, result })?;
+        }
+        Ok(Vec::new())
+    }
+
+    fn push(&self, effect: &Effect, _ctx: &Context<'_>) -> Result<Outcome, SyncError> {
+        Ok(Outcome::Rejected { message: format!("The graph doesn't do {}", effect.kind) })
     }
 }
 
@@ -919,6 +1043,11 @@ mod tests {
                 "src/ui/task_detail.rs",
                 "src/ui/lightbox.rs",
                 "src/ui/repo_history.rs",
+                "src/ui/repo_graph.rs",
+                "src/ui/repo_branches.rs",
+                "src/ui/repo_commit.rs",
+                "src/ui/repo_tabs.rs",
+                "src/ui/repos.rs",
                 "crates/ar-tasks/src/data.rs",
                 "crates/ar-tasks/src/review.rs",
                 "crates/ar-tasks/src/reviews.rs",
@@ -942,6 +1071,9 @@ mod tests {
             "git_content::fetch",
             "git_content::range",
             "git_history::read(",
+            "git_graph::read(",
+            "refs::read",
+            "all_worktrees(",
             "review_git::read(",
             "review_git::pin(",
             "review_git::check(",
@@ -970,6 +1102,8 @@ mod tests {
                         "review_git::check(",
                         "git_content::fetch(",
                         "git_history::read(",
+                        "git_graph::read(",
+                        "refs::read",
                     ] {
                         assert!(!text.contains(call), "{} calls {call}", path.display());
                     }

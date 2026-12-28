@@ -1,26 +1,33 @@
-//! The tabs of Repos' main area: the files opened from a repo's tree, and the
+//! The tabs of Repos' main area: the repo's commit graph, always the first,
+//! then the files opened from a repo's tree, and the
 //! diffs of what a commit changed in a file ("repos.rs @ 1a2b3c4"), left to
 //! right with the one showing highlighted. They're kept per repo in the
-//! sidebar's state, so they come back with the app. The history panel
-//! beside them lists the repo's commits, or those of the file open.
+//! sidebar's state, so they come back with the app. The panel
+//! beside them shows the commit picked in the graph, or the history of the
+//! file open.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
+use super::board::Rail;
+use super::empty::empty_state;
 use super::files::split_path;
 use super::icons::{IconName, icon};
+use super::repo_commit::RepoCommit;
 use super::repo_diff::RepoDiff;
+use super::repo_graph::RepoGraph;
 use super::repo_history::{HistoryEvent, RepoHistory};
 use super::repo_settings::RepoSettingsView;
 use super::resize_handle::{Split, pane_visible, workspace_width};
+use super::sidebar::path_name;
 use super::sizes::{IconSize, SizeExt as _, Text};
 use super::workspace::WorkspaceView;
 use ar_store::ui_state::{Pane, RepoPage, RepoTab, RepoTabs};
@@ -34,6 +41,19 @@ fn label(tab: &RepoTab) -> String {
         }
         RepoTab::Settings => "Settings".to_owned(),
     }
+}
+
+/// How wide a repo's graph is, with the panel beside it while that shows.
+pub(super) fn graph_width(window: &Window, cx: &App) -> Pixels {
+    let available = workspace_width(window, cx);
+    if !pane_visible(Pane::RepoHistory) {
+        return available;
+    }
+    available - beside_split(window, cx).width
+}
+
+fn beside_split(window: &Window, cx: &App) -> Split {
+    Split::panel(Pane::RepoHistory, px(320.), workspace_width(window, cx), window, cx)
 }
 
 impl WorkspaceView {
@@ -100,7 +120,7 @@ impl WorkspaceView {
         }
     }
 
-    /// Closes tab `index`: the one next to it shows, else the repo's overview.
+    /// Closes tab `index`: the one next to it shows, else the repo's graph.
     pub(super) fn close_tab(&mut self, repo: &Path, index: usize, cx: &mut Context<Self>) {
         let Some(tabs) = self.sidebar.repo_tabs.get_mut(repo).filter(|tabs| index < tabs.tabs.len()) else { return };
         tabs.tabs.remove(index);
@@ -112,16 +132,15 @@ impl WorkspaceView {
         self.tab_shown(repo, cx);
     }
 
-    /// Goes back from the tab showing (Escape): it closes.
-    pub(super) fn close_active_tab(&mut self, cx: &mut Context<Self>) {
-        let Some(repo) = self.sidebar.repo_page.as_ref().map(|page| page.repo.clone()) else { return };
-        if let Some(active) = self.sidebar.repo_tabs.get(&repo).and_then(|tabs| tabs.active) {
-            self.close_tab(&repo, active, cx);
+    /// Goes back from the tab showing (Escape) to the repo's graph.
+    pub(super) fn back_to_graph(&mut self, cx: &mut Context<Self>) {
+        if let Some(repo) = self.sidebar.repo_page.as_ref().map(|page| page.repo.clone()) {
+            self.show_graph(&repo, cx);
         }
     }
 
-    /// Shows `repo`'s overview, its tabs staying open.
-    pub(super) fn show_overview(&mut self, repo: &Path, cx: &mut Context<Self>) {
+    /// Shows `repo`'s graph, its tabs staying open.
+    pub(super) fn show_graph(&mut self, repo: &Path, cx: &mut Context<Self>) {
         if let Some(tabs) = self.sidebar.repo_tabs.get_mut(repo) {
             tabs.active = None;
         }
@@ -143,21 +162,51 @@ impl WorkspaceView {
         tabs.active = active.and_then(|active| tabs.tabs.iter().position(|tab| *tab == active));
     }
 
-    /// Makes what the repo open in Repos shows beside its files: the history panel,
-    /// listing the file showing, and the diff of a commit's tab.
+    /// The repo whose graph is on screen.
+    pub(super) fn graph_on_screen(&self) -> Option<PathBuf> {
+        let page = self.sidebar.repo_page.as_ref().filter(|_| self.rail() == Rail::Repos)?;
+        (self.review_screen.is_none() && self.active_tab(&page.repo).is_none()).then(|| page.repo.clone())
+    }
+
+    /// Whether `repo` was found to be in no Git repository.
+    pub(super) fn outside_git(&self, repo: &Path, cx: &App) -> bool {
+        self.folders.get(repo).is_some_and(|folder| folder.read(cx).outside_git(cx))
+    }
+
+    /// What the panel beside the tab showing in `repo` has; nothing beside its settings,
+    /// or in a folder that's in no repository.
+    pub(super) fn beside_tab(&self, repo: &Path, cx: &App) -> Option<&'static str> {
+        if self.outside_git(repo, cx) {
+            return None;
+        }
+        match self.active_tab(repo) {
+            None => Some("commit"),
+            Some(RepoTab::File { .. } | RepoTab::Commit { .. }) => Some("history"),
+            Some(RepoTab::Settings) => None,
+        }
+    }
+
+    /// Makes what the repo open in Repos shows: its graph with the commit picked, or
+    /// the history of the file showing, and the diff of a commit's tab.
     pub(super) fn prepare_repo_tabs(&mut self, cx: &mut Context<Self>) {
         let Some(repo) = self.sidebar.repo_page.as_ref().map(|page| page.repo.clone()) else { return };
         let active = self.active_tab(&repo);
-        let history = self.repo_history(&repo, cx);
-        let path = active.as_ref().and_then(RepoTab::path).map(str::to_owned);
-        history.update(cx, |history, cx| history.show(path, cx));
+        // The settings say where its remotes are, which the graph follows too.
+        let graph = self.repo_graph(&repo, cx);
+        let outside = self.outside_git(&repo, cx);
+        if let Some(path) = active.as_ref().and_then(RepoTab::path).filter(|_| !outside).map(str::to_owned) {
+            self.repo_history(&repo, cx).update(cx, |history, cx| history.show(path, cx));
+        } else if active.is_none() {
+            let picked = graph.read(cx).picked(cx);
+            self.repo_commit(&repo, cx).update(cx, |commit, cx| commit.show(picked, cx));
+        }
         if let Some(RepoTab::Commit { commit, path }) = active {
             let diff = self.repo_diff(&repo, cx);
             diff.update(cx, |diff, cx| diff.show(&commit, &path, cx));
         }
     }
 
-    fn repo_history(&mut self, repo: &Path, cx: &mut Context<Self>) -> gpui::Entity<RepoHistory> {
+    fn repo_history(&mut self, repo: &Path, cx: &mut Context<Self>) -> Entity<RepoHistory> {
         if let Some(history) = self.repo_history.get(repo) {
             return history.clone();
         }
@@ -172,7 +221,39 @@ impl WorkspaceView {
         history
     }
 
-    fn repo_diff(&mut self, repo: &Path, cx: &mut Context<Self>) -> gpui::Entity<RepoDiff> {
+    /// `repo`'s graph, made when first needed, as it was left.
+    pub(super) fn repo_graph(&mut self, repo: &Path, cx: &mut Context<Self>) -> Entity<RepoGraph> {
+        if let Some(graph) = self.repo_graphs.get(repo) {
+            return graph.clone();
+        }
+        let view = self.sidebar.repo_views.get(repo).cloned().unwrap_or_default();
+        let on_screen = self.graph_on_screen().is_some_and(|shown| shown == repo);
+        let graph = cx.new(|cx| {
+            let mut graph = RepoGraph::new(repo.to_path_buf(), &view, cx);
+            graph.set_on_screen(on_screen, cx);
+            graph
+        });
+        cx.observe(&graph, |_, _, cx| cx.notify()).detach();
+        self.repo_graphs.insert(repo.to_path_buf(), graph.clone());
+        graph
+    }
+
+    fn repo_commit(&mut self, repo: &Path, cx: &mut Context<Self>) -> Entity<RepoCommit> {
+        if let Some(commit) = self.repo_commits.get(repo) {
+            return commit.clone();
+        }
+        let commit = cx.new(|cx| RepoCommit::new(repo.to_path_buf(), cx));
+        let at = repo.to_path_buf();
+        cx.subscribe(&commit, move |this, _, event: &HistoryEvent, cx| {
+            let HistoryEvent::Open { commit, path } = event;
+            this.open_commit_tab(&at, commit, path, cx);
+        })
+        .detach();
+        self.repo_commits.insert(repo.to_path_buf(), commit.clone());
+        commit
+    }
+
+    fn repo_diff(&mut self, repo: &Path, cx: &mut Context<Self>) -> Entity<RepoDiff> {
         if let Some(diff) = self.repo_diffs.get(repo) {
             return diff.clone();
         }
@@ -181,24 +262,12 @@ impl WorkspaceView {
         diff
     }
 
-    /// The tab row of `repo`: each tab with a close button, the one showing highlighted;
-    /// a middle click closes one. Nothing with no tab open.
-    fn render_tab_row(&self, repo: &Path, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The tab row of `repo`: History, which has no close button, then each tab with one,
+    /// the one showing highlighted (a middle click closes one), and the repo's settings.
+    fn render_tab_row(&self, repo: &Path, cx: &mut Context<Self>) -> AnyElement {
         let tabs = self.tabs_of(repo);
-        if tabs.tabs.is_empty() {
-            return None;
-        }
         let theme = cx.theme().clone();
-        let mut row = h_flex()
-            .id("repo-tabs")
-            .flex_none()
-            .h(px(36.))
-            .px_1()
-            .gap_0p5()
-            .items_center()
-            .overflow_x_scroll()
-            .border_b_1()
-            .border_color(theme.border);
+        let mut row = h_flex().id("repo-tabs").flex_1().min_w_0().h_full().gap_0p5().items_center().overflow_x_scroll();
         for (index, tab) in tabs.tabs.iter().enumerate() {
             let active = tabs.active == Some(index);
             let label = SharedString::from(label(tab));
@@ -249,7 +318,48 @@ impl WorkspaceView {
                     ),
             );
         }
-        Some(row.into_any_element())
+        let (graph, settings) = (repo.to_path_buf(), repo.to_path_buf());
+        let history = tabs.active.is_none();
+        h_flex()
+            .flex_none()
+            .h(px(36.))
+            .px_1()
+            .gap_0p5()
+            .items_center()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .id("repo-history-tab")
+                    .role(gpui::Role::Tab)
+                    .aria_label("History")
+                    .flex_none()
+                    .h(px(28.))
+                    .px_2()
+                    .gap_1p5()
+                    .items_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text(Text::Sm, cx)
+                    .text_color(if history { theme.foreground } else { theme.muted_foreground })
+                    .when(history, |tab| tab.bg(theme.accent))
+                    .hover(|tab| tab.bg(theme.accent))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_graph(&graph, cx)))
+                    .child(icon(IconName::Network, IconSize::Sm))
+                    .child("History"),
+            )
+            .child(row)
+            .child(
+                Button::new("repo-settings")
+                    .icon(icon(IconName::Settings, IconSize::Sm))
+                    .ghost()
+                    .small()
+                    // Named apart from the repo menu's Settings.
+                    .accessibility_label(SharedString::from(format!("Settings of {}", path_name(repo))))
+                    .tooltip("Settings")
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_settings_tab(&settings, cx))),
+            )
+            .into_any_element()
     }
 
     /// A commit's diff tab: the file and the commit over the diff.
@@ -289,9 +399,45 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// A repo's settings tab: its worktrees and agent setup, and Remove repo.
+    /// Where a repo and its remotes are.
+    fn render_places(&self, repo: &Path, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let line = |id: SharedString, glyph, label: String, value: String| {
+            h_flex()
+                .id(id)
+                .role(gpui::Role::Label)
+                .aria_value(SharedString::from(format!("{label}: {value}")))
+                .min_h_7()
+                .gap_2()
+                .child(icon(glyph, IconSize::Sm).text_color(theme.muted_foreground))
+                .child(div().w_20().flex_none().truncate().text_color(theme.muted_foreground).child(label))
+                .child(div().flex_1().min_w_0().truncate().child(SharedString::from(value)))
+        };
+        let refs = self.repo_graphs.get(repo).and_then(|graph| graph.read(cx).refs(cx));
+        let remotes = refs.map(|refs| {
+            let set_up = refs.remotes.iter().filter_map(|remote| Some((remote.name.clone(), remote.url.clone()?)));
+            let mut remotes: Vec<_> = set_up.collect();
+            if remotes.is_empty() {
+                remotes.push(("Remote".to_owned(), "None".to_owned()));
+            }
+            remotes
+        });
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .text(Text::Sm, cx)
+            .child(line("repo-path".into(), IconName::Folder, "Path".to_owned(), repo.display().to_string()))
+            .children(
+                remotes
+                    .into_iter()
+                    .flatten()
+                    .map(|(name, url)| line(format!("repo-remote-{name}").into(), IconName::Globe, name, url)),
+            )
+            .into_any_element()
+    }
+
+    /// A repo's settings tab: where it is, its worktrees and agent setup, and Remove repo.
     fn render_settings_tab(&mut self, repo: &Path, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         // Follows the agents enabled now: a view made for another agent is made again.
         let own = self.agents.iter().find(|agent| agent.kind == ar_agents::AgentKind::Hub);
         let agent = own.or(self.agents.first()).cloned();
@@ -331,24 +477,16 @@ impl WorkspaceView {
                     .pt_8()
                     .pb_4()
                     .gap_3()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text(Text::Sm, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(repo.display().to_string())),
-                    )
+                    .items_start()
+                    .child(self.render_places(repo, cx))
                     .child(remove),
             )
             .child(div().w_full().max_w(px(760.)).mx_auto().px_4().pb_8().child(view))
             .into_any_element()
     }
 
-    /// The main area of a repo open in Repos: its tabs over the tab showing (the overview
-    /// with none), and the history panel beside, while it's shown.
+    /// The main area of a repo open in Repos: its tabs over the tab showing (the graph
+    /// with none), and the panel beside, while it's shown.
     pub(super) fn render_repo_tabs(&mut self, repo: &Path, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let body = match self.active_tab(repo) {
             Some(RepoTab::Commit { commit, path }) => Some(self.render_commit_tab(repo, &commit, &path, cx)),
@@ -359,14 +497,32 @@ impl WorkspaceView {
             }
             None => None,
         };
-        let body = body.unwrap_or_else(|| self.render_repo_overview(repo, cx));
+        let outside = self.outside_git(repo, cx);
+        let on_graph = body.is_none();
+        let body = body.unwrap_or_else(|| {
+            if outside {
+                let hint = "Its files are in the sidebar.";
+                return div()
+                    .id("not-a-repo")
+                    .role(gpui::Role::Status)
+                    .aria_label("Not a Git repo")
+                    .size_full()
+                    .child(empty_state(IconName::FolderGit2, "Not a Git repo", hint, None, cx))
+                    .into_any_element();
+            }
+            self.repo_graph(repo, cx).into_any_element()
+        });
         let tabs = self.render_tab_row(repo, cx);
-        let main = v_flex().flex_1().min_w_0().h_full().children(tabs).child(div().flex_1().min_h_0().child(body));
-        if !pane_visible(Pane::RepoHistory) {
+        let main = v_flex().flex_1().min_w_0().h_full().child(tabs).child(div().flex_1().min_h_0().child(body));
+        if !pane_visible(Pane::RepoHistory) || self.beside_tab(repo, cx).is_none() {
             return main.into_any_element();
         }
-        let split = Split::panel(Pane::RepoHistory, px(320.), workspace_width(window, cx), window, cx);
-        let history = self.repo_history(repo, cx);
+        let split = beside_split(window, cx);
+        let beside = if on_graph {
+            self.repo_commit(repo, cx).into_any_element()
+        } else {
+            self.repo_history(repo, cx).into_any_element()
+        };
         h_flex()
             .relative()
             .flex_1()
@@ -382,7 +538,7 @@ impl WorkspaceView {
                     .h_full()
                     .border_l_1()
                     .border_color(cx.theme().border)
-                    .child(history),
+                    .child(beside),
             )
             .child(split.handle(window, cx, None))
             .into_any_element()

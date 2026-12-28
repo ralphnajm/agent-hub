@@ -319,7 +319,7 @@ impl Watched for RepoWatch {
     fn look(&mut self) -> u64 {
         let mut hasher = DefaultHasher::new();
         let git_dir = &self.repo.git_dir;
-        for file in ["HEAD", "index", "packed-refs", "logs/HEAD"] {
+        for file in ["HEAD", "index", "config", "packed-refs", "logs/HEAD"] {
             stamp(&git_dir.join(file), &mut hasher);
         }
         if let Some(common_dir) = &self.common_dir {
@@ -469,7 +469,8 @@ fn is_relevant(repo: &Repo, event: &Event) -> bool {
         && event.paths.iter().any(|path| {
             if let Ok(inside) = path.strip_prefix(&repo.git_dir) {
                 // Lock files and object writes are noise; the final rename is what counts.
-                return matches!(inside.to_str(), Some("index" | "HEAD" | "packed-refs" | "logs/HEAD"));
+                // The config says which upstream each branch follows.
+                return matches!(inside.to_str(), Some("index" | "HEAD" | "config" | "packed-refs" | "logs/HEAD"));
             }
             !path.components().any(|c| c.as_os_str() == ".git")
         })

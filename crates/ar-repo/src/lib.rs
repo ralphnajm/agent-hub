@@ -8,11 +8,41 @@ pub mod diff;
 pub mod files;
 pub mod fuzzy;
 pub mod git;
+pub mod graph;
 pub mod grep;
 pub mod hash;
 pub mod links;
 pub mod pinned;
+pub mod refs;
 pub mod review;
 pub mod split;
 pub mod watcher;
 pub mod worktree;
+
+#[cfg(test)]
+mod testing {
+    use std::path::Path;
+    use std::process::Command;
+
+    /// Runs git in `dir` as a test author: what it wrote.
+    pub fn git(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
+            .args(["-c", "tag.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    /// Commits a change to `a.txt` in `dir`: the commit's id.
+    pub fn commit(dir: &Path, subject: &str) -> String {
+        std::fs::write(dir.join("a.txt"), subject).unwrap();
+        git(dir, &["add", "a.txt"]);
+        git(dir, &["commit", "-qm", subject]);
+        git(dir, &["rev-parse", "HEAD"])
+    }
+}

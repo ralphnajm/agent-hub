@@ -70,7 +70,7 @@ click Message Hub
 type use credits
 key Return
 within 30 entity thread agent=hub state=paused
-textmatch Claude usage credits were charged: Hub starts no Claude turn until [0-9:]+\.
+textmatch Claude usage credits were charged: Hub starts no Claude turn until ([A-Z][a-z]+ )?[0-9:]+\.
 sql SELECT json_extract(body, '$.held_until') > unixepoch() FROM entities WHERE kind = 'plan_usage' AND id = 'claude' => 1
 item A ChatGPT model from the model menu can go on with the thread now.
 shot charged

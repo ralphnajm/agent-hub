@@ -1,6 +1,7 @@
 //! What the global search (Ctrl+P) finds: a source per tab turns its local
 //! data into [`Row`]s, and [`Index::search`] ranks them for what's typed, with
-//! the matched letters for marking. No GPUI here: the palette in
+//! the matched letters for marking. Text in files isn't ranked: [`found_rows`]
+//! has the lines `ar_repo::grep` finds, in its order. No GPUI here: the palette in
 //! `ui::quick_open` draws the hits and opens the [`Target`] of the one chosen.
 //!
 //! GitHub and Linear items (a pull request, an issue) can come in as rows of
@@ -12,15 +13,23 @@ use std::sync::Arc;
 
 use ar_repo::files::Entry;
 use ar_repo::fuzzy;
+use ar_repo::grep::Match;
 use ar_tasks::documents::DocId;
 use ar_tasks::{Host, ReviewId, Status, TaskId, ThreadRef};
 
 /// The most results shown.
 pub const LIMIT: usize = 100;
 
+/// A line found is cut to this many characters before its first match when more come before it...
+const LEAD: usize = 20;
+/// ...and to this many in all, more than a row has room for.
+const LINE: usize = 160;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tab {
     Files,
+    /// The text in the files.
+    Contents,
     Tickets,
     Documents,
     Reviews,
@@ -28,11 +37,13 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Self; 5] = [Self::Files, Self::Tickets, Self::Documents, Self::Reviews, Self::Conversations];
+    pub const ALL: [Self; 6] =
+        [Self::Files, Self::Contents, Self::Tickets, Self::Documents, Self::Reviews, Self::Conversations];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Files => "Files",
+            Self::Contents => "Contents",
             Self::Tickets => "Tickets",
             Self::Documents => "Documents",
             Self::Reviews => "Pull requests",
@@ -58,10 +69,11 @@ impl Tab {
 /// What Enter on a row opens.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
-    /// `path`, relative to `folder`.
+    /// `path`, relative to `folder`, at `line` if one was found in it.
     File {
         folder: Arc<Path>,
         path: String,
+        line: Option<u32>,
     },
     Ticket(TaskId),
     Document(DocId),
@@ -315,11 +327,42 @@ pub fn file_rows(folder: &Arc<Path>, repo: Option<&str>, entries: &[Entry], chan
 
 fn file_row(folder: &Arc<Path>, repo: Option<&str>, path: &str) -> Row {
     let (detail, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let row = Row::new(Target::File { folder: folder.clone(), path: path.to_owned() }, name).detail(detail);
+    let row = Row::new(Target::File { folder: folder.clone(), path: path.to_owned(), line: None }, name).detail(detail);
     match repo {
         Some(repo) => row.repo(repo),
         None => row,
     }
+}
+
+/// A row for each line found in the files of `repos` (their folders and what
+/// they're called), with its hit: `found` says which repo a match is in. In the
+/// order found, not ranked.
+pub fn found_rows(repos: &[(Arc<Path>, String)], found: Vec<(usize, Match)>) -> (Index, Vec<Hit>) {
+    let mut rows = Vec::new();
+    let mut hits = Vec::new();
+    for (at, found) in found {
+        let Some((folder, repo)) = repos.get(at) else { continue };
+        let (text, title_marks) = excerpt(&found.text, &found.marks);
+        hits.push(Hit { index: rows.len(), title_marks, ..Hit::default() });
+        let detail = format!("{}:{}", found.path, found.line);
+        let target = Target::File { folder: folder.clone(), path: found.path, line: Some(found.line) };
+        rows.push(Row::new(target, text).detail(detail).repo(repo.clone()));
+    }
+    (Index::new(Tab::Contents, rows), hits)
+}
+
+/// A line of a file as its row shows it, with its marks: without the space
+/// around it, and cut before its first match when that's far in.
+fn excerpt(line: &str, marks: &[usize]) -> (String, Vec<usize>) {
+    let first = marks.first().copied().unwrap_or_default();
+    // Space that was searched for stays.
+    let indent = line.chars().take_while(|c| c.is_whitespace()).count().min(first);
+    let (start, lead) = if first - indent > LEAD * 2 { (first - LEAD, "…") } else { (indent, "") };
+    let shown = line.trim_end().chars().skip(start).take(LINE).map(|c| if c.is_control() { ' ' } else { c });
+    let text: String = lead.chars().chain(shown).collect();
+    let length = text.chars().count();
+    let marks = marks.iter().map(|mark| mark - start + lead.chars().count()).filter(|mark| *mark < length).collect();
+    (text, marks)
 }
 
 /// The folder's own name.
@@ -372,7 +415,7 @@ mod tests {
         let rows: Vec<&Row> = index.rows().collect();
         assert_eq!((rows[0].title.as_str(), rows[0].detail.as_str()), ("chat.rs", "src/ui"));
         assert_eq!((rows[1].title.as_str(), rows[1].detail.as_str()), ("README.md", ""));
-        assert_eq!(rows[0].target, Target::File { folder: folder(), path: "src/ui/chat.rs".into() });
+        assert_eq!(rows[0].target, Target::File { folder: folder(), path: "src/ui/chat.rs".into(), line: None });
     }
 
     #[test]
@@ -504,6 +547,40 @@ mod tests {
     }
 
     #[test]
+    fn a_line_found_is_a_row_with_its_place_and_marks() {
+        let repos = [(folder(), "demo".to_owned()), (Arc::from(Path::new("/site")), "site".to_owned())];
+        let found = |path: &str, line, text: &str, marks: &[usize]| Match {
+            path: path.into(),
+            line,
+            text: text.into(),
+            marks: marks.to_vec(),
+        };
+        let (index, hits) = found_rows(
+            &repos,
+            vec![(1, found("src/a.rs", 7, "\t\tlet a\t= 1;", &[6])), (0, found("b.md", 1, "a", &[0]))],
+        );
+        let rows: Vec<&Row> = hits.iter().map(|hit| index.row(hit.index).unwrap()).collect();
+        assert_eq!((rows[0].title.as_str(), rows[0].detail.as_str()), ("let a = 1;", "src/a.rs:7"));
+        assert_eq!(hits[0].title_marks, [4]);
+        assert_eq!(rows[0].repo.as_deref(), Some("site"));
+        let site: Arc<Path> = Arc::from(Path::new("/site"));
+        assert_eq!(rows[0].target, Target::File { folder: site, path: "src/a.rs".into(), line: Some(7) });
+        assert_eq!(rows[1].repo.as_deref(), Some("demo"), "in the order found");
+    }
+
+    #[test]
+    fn a_long_line_is_cut_around_its_first_match() {
+        let line = format!("  {}éa{}", "x".repeat(100), "y".repeat(500));
+        let (text, marks) = excerpt(&line, &[102, 103, 400]);
+        assert_eq!(text.chars().count(), LINE + 1);
+        assert!(text.starts_with(&format!("…{}éay", "x".repeat(LEAD))), "{text}");
+        assert_eq!(marks, [LEAD + 1, LEAD + 2], "marks cut off are left out");
+        // Not worth cutting a little, and space that was searched for stays.
+        assert_eq!(excerpt("    one two  ", &[8]), ("one two".to_owned(), vec![4]));
+        assert_eq!(excerpt("    one", &[2, 3, 4]), ("  one".to_owned(), vec![0, 1, 2]));
+    }
+
+    #[test]
     fn repos_with_one_name_are_told_apart_by_their_parent() {
         let paths: Vec<PathBuf> = ["/a/demo", "/b/demo", "/c/site"].map(PathBuf::from).to_vec();
         assert_eq!(repo_labels(&paths), ["a/demo", "b/demo", "site"]);
@@ -511,7 +588,8 @@ mod tests {
 
     #[test]
     fn tabs_wrap_around() {
-        assert_eq!(Tab::Files.next(), Tab::Tickets);
+        assert_eq!(Tab::Files.next(), Tab::Contents);
+        assert_eq!(Tab::Contents.next(), Tab::Tickets);
         assert_eq!(Tab::Conversations.next(), Tab::Files);
         assert_eq!(Tab::Files.previous(), Tab::Conversations);
         assert_eq!(Tab::Reviews.previous(), Tab::Documents);

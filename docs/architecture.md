@@ -247,7 +247,7 @@ The dependencies column lists direct dependencies within this workspace.
 
 | Crate | Owns | Depends on |
 | --- | --- | --- |
-| [`ar-repo`](../crates/ar-repo) | Git access, workspace and branch information, changes and diffs, file indexing and path matching, filesystem watching, and making (for Agent Hub's own agent), inspecting and removing worktrees. Git reads use `git --no-optional-locks`. | None |
+| [`ar-repo`](../crates/ar-repo) | Git access, workspace and branch information, changes and diffs, file indexing and path matching, finding text in files for the global search (`grep`, a `git grep` run on demand, with no index), filesystem watching, and making (for Agent Hub's own agent), inspecting and removing worktrees. Git reads use `git --no-optional-locks`. | None |
 | [`ar-agents`](../crates/ar-agents) | CLI detection, the `Adapter` and `Protocol` interfaces, process sessions and supervision, neutral events and transcripts, permission policy, message delivery, and the MCP servers a session is launched with (`mcp`). | None |
 | [`ar-claude`](../crates/ar-claude) | Claude Code readiness and repo history, reading Claude's own configuration (never writing it), a session's MCP configuration (`mcp`), typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
 | [`ar-codex`](../crates/ar-codex) | Codex readiness and repo history, reading Codex's own `config.toml` (never writing it), a thread's MCP settings (`mcp`), typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |

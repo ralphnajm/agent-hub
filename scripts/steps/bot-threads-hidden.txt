@@ -53,7 +53,7 @@ shot history
 # The global search finds the ticket, and no conversation.
 key ctrl+p
 text Search Files
-key Tab
+key Tab Tab
 text Search Tickets
 type Sort the index
 text AH-1 Sort the index · demo

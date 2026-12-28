@@ -588,7 +588,7 @@ impl FilesPanel {
         cx.notify();
     }
 
-    /// Opens `path`, on its diff if it changed, scrolled to `line`.
+    /// Opens `path`, on its diff if it changed (unless `line` isn't in it), scrolled to `line`.
     pub fn reveal(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
         self.show(path, None, line, cx);
     }
@@ -608,6 +608,8 @@ impl FilesPanel {
         let diff = folder.changes.diff(&path);
         let mode = match &requested {
             Some(Mode::File) => Mode::File,
+            // The line asked for is among those the diff leaves out.
+            None if line.is_some_and(|line| diff.is_some_and(|diff| !has_line(diff, line))) => Mode::File,
             _ if diff.is_some() => Mode::Diff,
             _ => Mode::File,
         };
@@ -1420,6 +1422,11 @@ fn syntax_rows(rows: &[Row]) -> Vec<syntax_row::Row<'_>> {
             Row::Hunk(_) | Row::Note(_) => syntax_row::Row::Break,
         })
         .collect()
+}
+
+/// Whether `diff` shows line `line` of the file now.
+fn has_line(diff: &ar_repo::diff::FileDiff, line: u32) -> bool {
+    diff.hunks.iter().flat_map(|hunk| &hunk.lines).any(|shown| shown.new_no == Some(line))
 }
 
 /// A changed file as diff rows.

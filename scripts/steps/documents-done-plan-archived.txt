@@ -20,7 +20,7 @@ shot explorer
 # It opens from the ticket, still marked archived and with its Restore button.
 click Tickets
 key ctrl+p
-key Tab
+key Tab Tab
 text Search Tickets
 type export the board
 key Return

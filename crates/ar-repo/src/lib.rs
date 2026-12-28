@@ -8,6 +8,7 @@ pub mod diff;
 pub mod files;
 pub mod fuzzy;
 pub mod git;
+pub mod grep;
 pub mod hash;
 pub mod links;
 pub mod pinned;

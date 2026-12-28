@@ -19,12 +19,12 @@ click Back to tickets
 text Linear Waiting to reach Linear
 # Ctrl+P finds it by its key, and by the number it had here.
 key ctrl+p
-key Tab
+key Tab Tab
 type WW-9514
 text WW-9514 Hosted on Linear
 key Escape
 key ctrl+p
-key Tab
+key Tab Tab
 type AH-155
 text WW-9514 Hosted on Linear
 key Escape

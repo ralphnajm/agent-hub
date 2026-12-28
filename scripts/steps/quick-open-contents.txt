@@ -1,0 +1,80 @@
+# The global search's Contents tab: text in the files of every repo is found as it's
+# typed, each line with its repo, file and number. Enter opens the file at the line, also
+# far down a long file and outside the changes of a changed one, in the open chat's viewer
+# or in Repos. The repo chip narrows it to one repo.
+# setup: seq -f 'line %g' 400 | sed '350s/.*/    the Buried needle/' > "$REPO/src/long.txt" && seq -f 'row %g' 300 | sed '200s/.*/a needle beside the change/' > "$REPO/notes.txt" && mkdir -p "$REPO/src/components/settings" && printf '%s, then a line that goes on for much longer than its row has room for\n' "$(seq -s ' ' 40) quite a few words before it" > "$REPO/src/components/settings/appearance_panel.txt" && git -C "$REPO" add -A && git -C "$REPO" commit -qm "Add long files" && sed -i '3s/.*/row three/' "$REPO/notes.txt"
+# setup: site="$(dirname "$REPO")/site" && mkdir -p "$site" && printf '# Site\n\nA needle on the site\n' > "$site/README.md" && git -C "$site" init -q -b site-main && git -C "$site" add -A && git -C "$site" commit -qm "Start the site" && sed -i "s|\"repos\": \[\"$REPO\"\]|\"repos\": [\"$REPO\", \"$site\"]|" "$XDG/config/agent-hub/settings.json"
+# What's typed stays from tab to tab; one letter isn't searched for.
+key ctrl+p
+text Search Contents
+type n
+click Search Contents
+text Type at least 2 characters
+type eedle
+text a needle beside the change · demo · notes.txt:200
+text the Buried needle · demo · src/long.txt:350
+text A needle on the site · site · README.md:3
+shot found
+click Search Files
+text No matches
+click Search Contents
+text A needle on the site · site · README.md:3
+# A capital letter makes the case count, and the search is for the text as it's written.
+key ctrl+a
+type Buried
+text the Buried needle · demo · src/long.txt:350
+notext A needle on the site · site · README.md:3
+# The open chat works in demo: its viewer shows the line, far down the file, in the
+# middle, where a word of it is copied.
+key Return
+notext Search Contents
+text src/long.txt
+settled
+dclick 545 497
+key ctrl+c
+clipboard Buried
+shot long-file
+# A file shows its first 20 lines with the text, and the list says that there are more. A
+# long line is cut around what was found in it.
+key ctrl+p
+key Tab
+type line
+text line 20 · demo · src/long.txt:20
+notext line 21 · demo · src/long.txt:21
+textmatch …s before it, then a line that goes on .* · demo · src/components/settings/appearance_panel\.txt:1
+shot long-line
+scroll 650 400 20
+text Not all matches are shown
+shot cut
+# Nothing holds it.
+key ctrl+a
+type no such .* text
+text No matches
+notext Searching…
+# A changed file opens on its changes, but whole for a line that isn't among them.
+key ctrl+a
+type beside the
+text a needle beside the change · demo · notes.txt:200
+key Return
+notext Search Contents
+text notes.txt
+settled
+dclick 525 497
+key ctrl+c
+clipboard needle
+shot changed-file
+# Narrowed to one repo, whose file opens in Repos.
+key ctrl+p
+key Tab
+click All repos
+text site
+click site
+type needle
+text A needle on the site · site · README.md:3
+notext a needle beside the change · demo · notes.txt:200
+shot narrowed
+key Return
+notext Search Contents
+text README.md
+settled
+shot site-file

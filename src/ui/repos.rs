@@ -129,11 +129,11 @@ impl WorkspaceView {
         panel
     }
 
-    /// Opens `path` of `repo` in Repos, as a file picked from its tree.
-    pub(super) fn open_repo_file(&mut self, repo: &Path, path: String, cx: &mut Context<Self>) {
+    /// Opens `path` of `repo` in Repos, as a file picked from its tree, at `line`.
+    pub(super) fn open_repo_file(&mut self, repo: &Path, path: String, line: Option<u32>, cx: &mut Context<Self>) {
         let panel = self.repo_panel(repo, cx);
         self.open_file_tab(repo, &path, cx);
-        panel.update(cx, |panel, cx| panel.reveal(path, None, cx));
+        panel.update(cx, |panel, cx| panel.reveal(path, line, cx));
         self.show_rail(Rail::Repos, cx);
     }
 

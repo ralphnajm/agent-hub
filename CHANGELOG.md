@@ -9,6 +9,7 @@ notes of its GitHub release.
 
 ### Added
 
+- The global search (Ctrl+P) has a Contents tab, which finds text in the files of all your repos, or of one, as you type. Each line shows its repo, file and number with the match marked, and Enter opens the file there. Case counts once you type a capital letter, and files Git ignores are left out.
 - Typing `/` in a chat on Hub lists the skills it finds in the repo and your home folder. Pick one, or type its name, and Hub uses it.
 - "Use the strongest model" works on Hub: the newest Astra on your ChatGPT plan, or the newest Fable when only Claude is signed in.
 - Hub follows your own `~/.claude/CLAUDE.md` before the repo's instructions, and reads the index of the notes Claude Code keeps on the repo (its memory). It never changes those notes, and bots, which have a memory of their own, don't get them.

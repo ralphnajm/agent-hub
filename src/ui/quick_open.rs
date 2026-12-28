@@ -1,11 +1,12 @@
 //! The global search, opened over any screen with Ctrl+P (⌘P): a palette
-//! with a tab for files, tickets, documents, reviews and conversations.
+//! with a tab for files, the text in them, tickets, documents, reviews and conversations.
 //! What each tab finds and how it ranks is in `crate::quick_open`; here are
 //! the palette, where its rows come from, and what opening one does.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
@@ -27,10 +28,13 @@ use super::sizes::{IconSize, SizeExt as _, Text};
 use super::workspace::WorkspaceView;
 use crate::quick_open::{Hit, Index, LIMIT, Row, Tab, Target};
 use ar_repo::files::Entry;
+use ar_repo::grep::{self, Running};
 
 const ROW_HEIGHT: f32 = 32.;
 const ROWS: f32 = 12.;
 const WIDTH: f32 = 640.;
+/// How long after the last key the files' text is searched.
+const TYPING_PAUSE: Duration = Duration::from_millis(150);
 
 /// What the palette asks of the window.
 pub enum QuickOpenEvent {
@@ -40,7 +44,17 @@ pub enum QuickOpenEvent {
 
 impl EventEmitter<QuickOpenEvent> for QuickOpen {}
 
-/// What the tabs other than Files find.
+/// A search of the files' text: dropping it, for a newer one, ends its processes.
+#[derive(Default)]
+struct TextSearch(Running);
+
+impl Drop for TextSearch {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+/// What the tabs other than Files and Contents find.
 #[derive(Default)]
 pub struct Sources {
     pub tickets: Vec<Row>,
@@ -67,7 +81,8 @@ pub struct QuickOpen {
     shown: bool,
     tab: Tab,
     input: Entity<InputState>,
-    /// Each tab's rows, ready to rank. Files stay from one showing to the next.
+    /// Each tab's rows, ready to rank; those of Contents are what its last search found.
+    /// Files stay from one showing to the next.
     indexes: HashMap<Tab, Arc<Index>>,
     /// Every repo's files, the repo shown first at the top. While the palette is open they're followed.
     repos: Vec<RepoFiles>,
@@ -77,6 +92,8 @@ pub struct QuickOpen {
     choices: Arc<Index>,
     choosing_repo: bool,
     hits: Vec<Hit>,
+    /// Whether the last search of Contents found more than it shows.
+    cut: bool,
     selected: usize,
     searching: Option<Task<()>>,
     scroll: ScrollHandle,
@@ -88,7 +105,7 @@ impl QuickOpen {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let events = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
-            InputEvent::Change => this.search(cx),
+            InputEvent::Change => this.search_after(TYPING_PAUSE, cx),
             InputEvent::PressEnter { .. } => this.open_selected(window, cx),
             _ => {}
         });
@@ -102,6 +119,7 @@ impl QuickOpen {
             choices: Arc::default(),
             choosing_repo: false,
             hits: Vec::new(),
+            cut: false,
             selected: 0,
             searching: None,
             scroll: ScrollHandle::new(),
@@ -130,6 +148,7 @@ impl QuickOpen {
         self.tab = Tab::Files;
         self.choosing_repo = false;
         self.filter = None;
+        self.indexes.remove(&Tab::Contents);
         self.indexes.insert(Tab::Tickets, Arc::new(Index::new(Tab::Tickets, sources.tickets)));
         self.indexes.insert(Tab::Documents, Arc::new(Index::new(Tab::Documents, sources.documents)));
         self.indexes.insert(Tab::Reviews, Arc::new(Index::new(Tab::Reviews, sources.reviews)));
@@ -240,8 +259,63 @@ impl QuickOpen {
         }
     }
 
-    /// Ranks the rows for what's typed, in the background; a search not done is dropped.
+    /// Finds what's typed, in the background; a search not done is dropped.
     fn search(&mut self, cx: &mut Context<Self>) {
+        self.search_after(Duration::ZERO, cx);
+    }
+
+    /// As [`Self::search`], reading the files' text only after `pause`.
+    fn search_after(&mut self, pause: Duration, cx: &mut Context<Self>) {
+        if self.tab == Tab::Contents && !self.choosing_repo {
+            self.search_text(pause, cx);
+        } else {
+            self.rank(cx);
+        }
+    }
+
+    /// Searches the files' text. What was found last stays until this ends.
+    fn search_text(&mut self, pause: Duration, cx: &mut Context<Self>) {
+        let query = self.input.read(cx).value().to_string();
+        if !grep::searchable(&query) {
+            self.hits.clear();
+            self.selected = 0;
+            self.searching = None;
+            cx.notify();
+            return;
+        }
+        let repos: Vec<(Arc<Path>, String)> = self
+            .repos
+            .iter()
+            .filter(|repo| self.filter.as_ref().is_none_or(|path| repo.path == *path))
+            .map(|repo| (Arc::from(repo.path.as_path()), repo.label.clone()))
+            .collect();
+        let search = TextSearch::default();
+        self.searching = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(pause).await;
+            let running = search.0.clone();
+            let work = cx.background_spawn(async move {
+                let folders: Vec<PathBuf> = repos.iter().map(|(folder, _)| folder.to_path_buf()).collect();
+                let (found, cut) = grep::grep_all(&folders, &query, LIMIT, &running);
+                (crate::quick_open::found_rows(&repos, found), cut)
+            });
+            let ((index, hits), cut) = work.await;
+            // Held until here: dropped sooner, it would end the search.
+            drop(search);
+            let _ = this.update(cx, |this, cx| {
+                this.indexes.insert(Tab::Contents, Arc::new(index));
+                this.hits = hits;
+                this.cut = cut;
+                this.selected = 0;
+                this.searching = None;
+                this.scroll.scroll_to_item(0);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Ranks the rows for what's typed.
+    fn rank(&mut self, cx: &mut Context<Self>) {
         let query = self.input.read(cx).value().to_string();
         let Some(index) = self.active_index() else {
             self.hits.clear();
@@ -386,6 +460,8 @@ impl QuickOpen {
         let theme = cx.theme().clone();
         let selected = at == self.selected;
         let status = row.status.map(|status| status_icon(status, cx));
+        // A line of a file, with its place after it: the end of the place says the most.
+        let found_line = matches!(row.target, Target::File { line: Some(_), .. });
         h_flex()
             .id(("quick-open-row", at))
             .role(gpui::Role::ListItem)
@@ -395,6 +471,7 @@ impl QuickOpen {
                     None => row.title.clone(),
                 };
                 match &row.repo {
+                    Some(repo) if found_line => format!("{name} · {repo} · {}", row.detail),
                     Some(repo) => format!("{name} · {repo}"),
                     None => name,
                 }
@@ -424,7 +501,14 @@ impl QuickOpen {
                     .text_color(theme.muted_foreground)
                     .child(marked(key, &hit.key_marks, cx))
             }))
-            .child(div().flex_none().max_w_2_3().truncate().child(marked(&row.title, &hit.title_marks, cx)))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w_2_3()
+                    .truncate()
+                    .when(found_line, |this| this.font_family(theme.mono_font_family.clone()))
+                    .child(marked(&row.title, &hit.title_marks, cx)),
+            )
             .child(
                 h_flex()
                     .flex_1()
@@ -439,11 +523,14 @@ impl QuickOpen {
                     )
                     .when(row.repo.is_some() && !row.detail.is_empty(), |this| this.child(div().flex_none().child("·")))
                     .when(!row.detail.is_empty(), |this| {
-                        this.child(div().flex_1().min_w_0().truncate().child(marked(
-                            &row.detail,
-                            &hit.detail_marks,
-                            cx,
-                        )))
+                        this.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .when(found_line, gpui::Styled::text_ellipsis_start)
+                                .child(marked(&row.detail, &hit.detail_marks, cx)),
+                        )
                     }),
             )
             .children(row.badge.as_ref().map(|badge| {
@@ -469,15 +556,21 @@ impl QuickOpen {
                 .collect(),
             None => Vec::new(),
         };
+        let contents = self.tab == Tab::Contents && !self.choosing_repo;
+        let more = contents && self.cut && !rows.is_empty();
         let note = if !rows.is_empty() {
             None
         } else if self.choosing_repo {
             Some("No repos")
+        } else if contents && !grep::searchable(&self.input.read(cx).value()) {
+            Some("Type at least 2 characters")
+        } else if contents && self.searching.is_some() {
+            Some("Searching…")
         } else if self.tab == Tab::Files && index.is_none() {
             Some("Reading files…")
         } else if self.input.read(cx).value().trim().is_empty() {
             Some(match self.tab {
-                Tab::Files => "No files",
+                Tab::Files | Tab::Contents => "No files",
                 Tab::Tickets => "No tickets",
                 Tab::Documents => "No documents",
                 Tab::Reviews => "No pull requests",
@@ -493,7 +586,22 @@ impl QuickOpen {
             .p_1()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .children(rows);
+            .children(rows)
+            .when(more, |list| {
+                let text = "Not all matches are shown";
+                list.child(
+                    h_flex()
+                        .id("quick-open-more")
+                        .role(gpui::Role::Status)
+                        .aria_label(text)
+                        .h(px(ROW_HEIGHT))
+                        .flex_none()
+                        .px_2()
+                        .text(Text::Sm, cx)
+                        .text_color(theme.muted_foreground)
+                        .child(text),
+                )
+            });
         match note {
             Some(note) => list
                 .items_center()
@@ -512,21 +620,22 @@ impl QuickOpen {
             Some(path) => self.repos.iter().find(|repo| repo.path == *path).map(|repo| repo.label.clone()),
             None => Some("All repos".to_owned()),
         };
-        let chip = name.filter(|_| self.tab == Tab::Files && self.repos.len() > 1).map(|name| {
-            Button::new("quick-open-repo")
-                .ghost()
-                .small()
-                .icon(icon(IconName::Folder, IconSize::Sm))
-                .label(name)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if this.choosing_repo {
-                        this.escape(window, cx);
-                    } else {
-                        this.choose_repo(window, cx);
-                    }
-                    this.input.update(cx, |input, cx| input.focus(window, cx));
-                }))
-        });
+        let chip =
+            name.filter(|_| matches!(self.tab, Tab::Files | Tab::Contents) && self.repos.len() > 1).map(|name| {
+                Button::new("quick-open-repo")
+                    .ghost()
+                    .small()
+                    .icon(icon(IconName::Folder, IconSize::Sm))
+                    .label(name)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.choosing_repo {
+                            this.escape(window, cx);
+                        } else {
+                            this.choose_repo(window, cx);
+                        }
+                        this.input.update(cx, |input, cx| input.focus(window, cx));
+                    }))
+            });
         div().w(px(180.)).flex_none().flex().justify_end().children(chip).into_any_element()
     }
 }
@@ -767,28 +876,36 @@ impl WorkspaceView {
                 self.select_review(id, true, window, cx);
             }
             Target::Conversation(thread) => self.open_thread(&thread.repo, &thread.id, window, cx),
-            Target::File { folder, path } => self.open_found_file(&folder, path, window, cx),
+            Target::File { folder, path, line } => self.open_found_file(&folder, path, line, window, cx),
             Target::Repo(_) => {}
         }
     }
 
-    /// Opens a file in the open chat's viewer when the chat works in its folder, else in Repos.
-    fn open_found_file(&mut self, folder: &Path, path: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens a file in the open chat's viewer when the chat works in its folder, else in Repos,
+    /// at `line` if one was found in it.
+    fn open_found_file(
+        &mut self,
+        folder: &Path,
+        path: String,
+        line: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let absolute = folder.join(&path);
         if !absolute.is_file() {
             window.push_notification(Notification::error(format!("{path} is gone")), cx);
             return;
         }
-        if super::attachments::is_image(&absolute) {
+        if line.is_none() && super::attachments::is_image(&absolute) {
             super::lightbox::open_file(&absolute, &[], window, cx);
             return;
         }
         if let Some(chat) = self.visible_chat().cloned()
             && chat.read(cx).folder().read(cx).path() == folder
         {
-            chat.update(cx, |chat, cx| chat.reveal(path, None, cx));
+            chat.update(cx, |chat, cx| chat.reveal(path, line, cx));
         } else if self.workspace.repos().iter().any(|repo| repo == folder) {
-            self.open_repo_file(folder, path, cx);
+            self.open_repo_file(folder, path, line, cx);
         } else {
             window.push_notification(Notification::error("That folder isn't a repo here"), cx);
         }

@@ -454,7 +454,11 @@ Repos shows a repo's commit graph, which follows the same path in four parts:
 A file's history is a `git_history` entity per repo and file
 ([`ar_store::git_history`](../crates/ar-store/src/git_history.rs)), the commits read so far,
 asked for a page at a time (`GitHistoryAction::Ask`, a `git_history_request`) and read by the git
-connector, again when the repo's `HEAD` moves. What a commit says, with its files and their counts
+connector, again when the repo's `HEAD` moves. A file opened from a commit (`HistoryOf::from`) starts at
+`HEAD` too, read as far as that commit, unless `HEAD` hasn't that commit or no longer has the file: then it
+starts at the commit, as a row of its own, which never changes. The connector decides which, and the 30 read
+last are kept of a repo. A commit's tab keeps the history it was picked in (`RepoTab::Commit`), so its
+neighbours take its place in the tab. What a commit says, with its files and their counts
 (3,000 at most), is `git_content`'s `Info` content (`info-<commit>`), and what it changed in one file its `File`
 content (`file-<commit>-<hash of the path>`), both read by [`ar_repo::commit`](../crates/ar-repo/src/commit.rs)
 against its first parent. The pull request screen keeps to whole ranges and commits (`Range`, `Commit`). The tabs (`repo_tabs`), and where each repo's graph and

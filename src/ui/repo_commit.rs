@@ -12,10 +12,11 @@ use gpui::{
     ParentElement as _, Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     Task, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
+use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
-use super::files::{kind_badge, line_counts, split_path};
+use super::files::{history_item, kind_badge, line_counts, split_path};
 use super::repo_history::note;
 use super::repo_links::{Link, link, more};
 use crate::clock::now;
@@ -49,6 +50,8 @@ fn short(id: &str) -> &str {
 pub enum CommitEvent {
     /// The user picked what `commit` changed in `path`.
     Open { commit: String, path: String },
+    /// The user wants the history of the file at `path`, as `commit` has it.
+    History { commit: String, path: String },
     /// The user picked one of its parents.
     Go { commit: String },
 }
@@ -175,10 +178,18 @@ impl RepoCommit {
         let Info::Read(info) = &self.info else { return div().into_any_element() };
         let Some(file) = info.changed.files.get(index) else { return more_row(info.changed.more, cx) };
         let (commit, path) = (info.id.clone(), file.path.clone());
+        let (view, of) = (cx.weak_entity(), (info.id.clone(), file.path.clone()));
         file_row(("commit-file", index), file, None, cx)
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(CommitEvent::Open { commit: commit.clone(), path: path.clone() });
             }))
+            .context_menu(move |menu, _, _| {
+                let (view, (commit, path)) = (view.clone(), of.clone());
+                menu.item(history_item(move |cx| {
+                    let history = CommitEvent::History { commit: commit.clone(), path: path.clone() };
+                    let _ = view.update(cx, |_, cx| cx.emit(history));
+                }))
+            })
             .into_any_element()
     }
 

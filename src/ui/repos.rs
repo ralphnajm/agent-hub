@@ -25,7 +25,7 @@ use crate::app_usage::ran;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::app_usage::{Command, How};
-use ar_store::ui_state::{Pane, RepoPage, RepoView, SidebarGroup, SidebarState};
+use ar_store::ui_state::{Pane, RepoPage, RepoTab, RepoView, SidebarGroup, SidebarState};
 
 impl WorkspaceView {
     /// The repos, by name.
@@ -113,6 +113,7 @@ impl WorkspaceView {
         let panel = cx.new(|cx| {
             let mut panel = FilesPanel::new(folder, repo.to_path_buf(), cx);
             panel.set_back("Back to history  Esc");
+            panel.lead_to_histories();
             panel.expand(open, cx);
             panel
         });
@@ -120,6 +121,7 @@ impl WorkspaceView {
         cx.subscribe(&panel, move |this, _, event: &FileEvent, cx| match event {
             FileEvent::Opened(path) => this.open_file_tab(&at, path, cx),
             FileEvent::Back => this.back_to_graph(cx),
+            FileEvent::History(path) => this.open_file_history(&at, RepoTab::File { path: path.clone() }, cx),
         })
         .detach();
         cx.observe(&panel, |_, _, cx| cx.notify()).detach();

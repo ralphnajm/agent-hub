@@ -20,7 +20,7 @@ use gpui::{
 };
 use gpui_base::SelectableText;
 use gpui_component::button::{Button, ButtonVariants as _};
-
+use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -29,7 +29,7 @@ use crate::data::Live;
 
 use crate::ui::empty::empty_state;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::resize_handle::Split;
+use crate::ui::resize_handle::{Split, pane_visible};
 use crate::ui::syntax;
 
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -40,6 +40,7 @@ use ar_repo::files::{self, Changes, Contents, Entry, WorkspaceInfo};
 use ar_repo::git::Repo;
 use ar_repo::watcher::{self, WatchHandle};
 use ar_store::git_data::{self, GitAction, GitState};
+use ar_store::ui_state::Pane;
 use ar_syntax::Language;
 use ar_syntax::rows::{self as syntax_row, RowHighlights, cached_rows, highlight_rows};
 
@@ -454,6 +455,8 @@ pub enum FileEvent {
     Opened(String),
     /// The user went back from the open file, which is closed.
     Back,
+    /// The user wants the history of the file at this path.
+    History(String),
 }
 
 impl gpui::EventEmitter<FileEvent> for FilesPanel {}
@@ -483,6 +486,8 @@ pub struct FilesPanel {
     highlighting: Option<Task<()>>,
     /// Where the open file's way back leads, as its tooltip says.
     back: &'static str,
+    /// Whether it leads to files' histories ([`FileEvent::History`]), as a repo's does.
+    histories: bool,
 }
 
 impl FilesPanel {
@@ -504,6 +509,7 @@ impl FilesPanel {
             authors_of: Vec::new(),
             highlighting: None,
             back: "Back to the chat  Esc",
+            histories: false,
         };
         this.look_up_authors(cx);
         this
@@ -536,6 +542,11 @@ impl FilesPanel {
     /// Says where the open file's way back leads, as its tooltip.
     pub fn set_back(&mut self, tooltip: &'static str) {
         self.back = tooltip;
+    }
+
+    /// Has it lead to files' histories.
+    pub fn lead_to_histories(&mut self) {
+        self.histories = true;
     }
 
     /// The folders open in the tree, by their paths.
@@ -900,12 +911,13 @@ impl FilesPanel {
             let holds_changes =
                 entry.is_dir && changes.files.iter().any(|file| file.path.starts_with(&format!("{}/", entry.path)));
             let path = entry.path.clone();
+            let history = (self.histories && !entry.is_dir).then(|| (cx.weak_entity(), entry.path.clone()));
             let glyph = match (entry.is_dir, expanded) {
                 (true, true) => IconName::ChevronDown,
                 (true, false) => IconName::ChevronRight,
                 (false, _) => IconName::File,
             };
-            h_flex()
+            let row = h_flex()
                 .id(("file", index))
                 .role(gpui::Role::TreeItem)
                 .aria_label(SharedString::from(entry.name.clone()))
@@ -934,8 +946,15 @@ impl FilesPanel {
                         .when(holds_changes, |this| this.text_color(theme.warning))
                         .child(SharedString::from(entry.name.clone())),
                 )
-                .when_some(kind, |this, kind| this.child(kind_badge(kind, cx)))
-                .into_any_element()
+                .when_some(kind, |this, kind| this.child(kind_badge(kind, cx)));
+            let Some((view, path)) = history else { return row.into_any_element() };
+            row.context_menu(move |menu, _, _| {
+                let (view, path) = (view.clone(), path.clone());
+                menu.item(history_item(move |cx| {
+                    let _ = view.update(cx, |_, cx| cx.emit(FileEvent::History(path.clone())));
+                }))
+            })
+            .into_any_element()
         });
         items.collect()
     }
@@ -1091,7 +1110,13 @@ impl FilesPanel {
                         div().min_w_0().truncate().text_color(theme.muted_foreground).child(SharedString::from(dir)),
                     ),
             )
-            .children(pill);
+            .children(pill)
+            .when(self.histories && !pane_visible(Pane::RepoHistory), |title| {
+                let path = open.path.clone();
+                title.child(history_button(cx.listener(move |_, _, _, cx| {
+                    cx.emit(FileEvent::History(path.clone()));
+                })))
+            });
         let show_modes = changed || open.mode != Mode::File;
         let toolbar = (show_modes || layouts.is_some() || steps.is_some()).then(|| {
             h_flex()
@@ -1299,6 +1324,21 @@ impl Render for FilesPanel {
             .child(tabs)
             .child(div().flex_1().min_h_0().child(content))
     }
+}
+
+/// A menu's way to a file's history.
+pub(super) fn history_item(open: impl Fn(&mut App) + 'static) -> PopupMenuItem {
+    PopupMenuItem::new("File history").icon(icon(IconName::Clock, IconSize::Sm)).on_click(move |_, _, cx| open(cx))
+}
+
+/// The way to a file's history in its header, for while it isn't beside it.
+pub(super) fn history_button(open: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Button {
+    Button::new("file-history")
+        .icon(icon(IconName::Clock, IconSize::Sm))
+        .label("File history")
+        .ghost()
+        .small()
+        .on_click(open)
 }
 
 /// One side of a side-by-side row: blank where that side has no line; `highlight` is the line the view

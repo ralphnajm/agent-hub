@@ -1,0 +1,116 @@
+# A file's history opens from the tree, a commit's files, a diff or its header, with the file's
+# diff at each commit under the name it had then. Its commits take turns in one tab, by a click
+# or Up and Down, and each leads back to its place in the graph, however far down that is. A
+# file that's gone starts from the commit it was opened from.
+# setup: cd "$REPO" && printf 'fn login() {\n    ask();\n    greet();\n    leave();\n}\n' > src/login.rs && printf 'one\ntwo\nthree\n' > src/draft.rs && git add -A && git commit -qm 'Add a login' && printf 'fn login() {\n    ask();\n    check();\n    greet();\n    leave();\n}\n' > src/login.rs && git commit -qam 'Check who signs in' && git mv src/login.rs src/session.rs && git mv src/draft.rs src/plan.rs && git commit -qm 'Rename both' && printf 'fn login() {\n    ask();\n    check();\n    greet();\n    stay();\n    leave();\n}\n' > src/session.rs && git commit -qam 'Stay signed in' && git rm -q src/plan.rs && git commit -qm 'Drop the plan'
+# setup: cd "$REPO" && base=$(git rev-parse HEAD) && now=$(date +%s) && { for n in $(seq 1 1500); do s="Commit $n"; printf 'commit refs/heads/main\nmark :%d\ncommitter Demo <demo@example.com> %d +0000\ndata %d\n%s\n' "$n" "$((now + n))" "${#s}" "$s"; if [ "$n" = 1 ]; then echo "from $base"; else echo "from :$((n - 1))"; fi; echo; done; } | git fast-import --quiet --force
+sh git -C "$REPO" status --porcelain > "$XDG/status" && md5sum < "$REPO/.git/index" > "$XDG/index"
+click Repos
+click demo · main
+text Commit 1500
+click Hide commit
+# From the tree, which shows the hidden panel again.
+click Show files of demo
+click src
+rclick session.rs
+click File history
+text History · src/session.rs
+text src/session.rs
+text Stay signed in
+text Rename both
+text Check who signs in
+text Add a login
+notext Drop the plan
+notext Start the demo
+notext File history
+settled
+shot file
+# Its commits take turns in one tab, the file's staying.
+click Stay signed in
+textmatch session\.rs @ [0-9a-f]{7}
+text Close session.rs
+settled
+shot newest
+key Down
+textmatch session\.rs @ [0-9a-f]{7}
+key Down
+# Before the rename, under the name it had.
+textmatch login\.rs @ [0-9a-f]{7}
+notext This commit left the file's lines as they were
+text src/login.rs
+text History · src/session.rs
+within 10 file cache/agent-hub/git/file-* "path":"src/login.rs"
+settled
+shot before-rename
+sql SELECT (length(body) - length(replace(body, '"type":"commit"', ''))) / length('"type":"commit"') FROM entities WHERE kind = 'ui_state' AND id = 'sidebar' => 1
+key Down
+text src/login.rs
+# The last: Down stays there.
+key Down
+settled
+shot oldest
+key Up
+settled
+restart
+text History · src/session.rs
+text src/login.rs
+key Up
+textmatch session\.rs @ [0-9a-f]{7}
+key Down
+textmatch login\.rs @ [0-9a-f]{7}
+# Back to the graph, far below the page it had read.
+sql SELECT json_extract(body, '$.commits') < 1500 FROM entities WHERE kind = 'git_graph' => 1
+click Show in graph
+within 15 text Commit Check who signs in
+within 15 text Rename both
+text Add a login
+textmatch login\.rs @ [0-9a-f]{7}
+settled
+shot graph
+# From a commit's files, one that's gone since: from that commit on, across its rename.
+click Rename both
+rclick src/plan.rs
+click File history
+textmatch plan\.rs @ [0-9a-f]{7}
+text History · src/plan.rs
+text Rename both
+text Add a login
+notext Drop the plan
+notext Stay signed in
+key Down
+textmatch draft\.rs @ [0-9a-f]{7}
+settled
+shot gone
+# A row's menu leads to the graph too.
+rclick Rename both
+click last Show in graph
+within 15 text Commit Rename both
+# From a commit's files, one that's still there: the file as it is.
+rclick src/session.rs
+click File history
+text History · src/session.rs
+text Stay signed in
+textmatch src/session\.rs
+# From a diff, whose header has it while the panel is hidden.
+key Escape
+click src/session.rs
+textmatch session\.rs @ [0-9a-f]{7}
+click Hide history
+notext History · src/session.rs
+click File history
+text History · src/session.rs
+text Stay signed in
+key Down
+textmatch login\.rs @ [0-9a-f]{7}
+# A diff's own menu opens the file as it is, or its tab where that's open.
+key Up
+textmatch session\.rs @ [0-9a-f]{7}
+text Rename both
+settled
+rclick 500 200
+click File history
+settled
+notext Show in graph
+text src/session.rs
+# Nothing changed in the repo.
+sh git -C "$REPO" --no-optional-locks status --porcelain | cmp - "$XDG/status" && md5sum < "$REPO/.git/index" | cmp - "$XDG/index"

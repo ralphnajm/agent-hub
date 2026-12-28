@@ -319,17 +319,20 @@ impl Repo {
 
     /// A page of the commits that changed `path` (relative to the top-level
     /// folder), following it across renames, newest first, each with the
-    /// path the file had in it. Empty before the first commit.
-    pub fn file_log(&self, path: &str, skip: usize, limit: usize) -> Result<Vec<(Commit, String)>> {
-        if self.head().is_none() {
-            return Ok(Vec::new());
+    /// path the file had in it: from commit `from`, else from `HEAD`. Empty
+    /// before the first commit.
+    pub fn file_log(&self, path: &str, from: Option<&str>, skip: usize, limit: usize) -> Result<Vec<(Commit, String)>> {
+        match from {
+            Some(from) => check_id(from)?,
+            None if self.head().is_none() => return Ok(Vec::new()),
+            None => {}
         }
         let (skip, limit) = (format!("--skip={skip}"), format!("--max-count={limit}"));
         let output = self
             .command()
             .args(["--literal-pathspecs", "log", "-z", "--follow", "--name-only", &skip, &limit])
             .arg("--format=%x00%H%x1f%an%x1f%ae%x1f%at%x1f%s")
-            .args(["HEAD", "--", path])
+            .args([from.unwrap_or("HEAD"), "--", path])
             .output()
             .context("Could not run git")?;
         if !output.status.success() {
@@ -347,6 +350,26 @@ impl Repo {
                 Some((commit, String::from_utf8_lossy(at).into_owned()))
             })
             .collect())
+    }
+
+    /// Whether what's checked out has the file at `path` and came after commit `id`.
+    pub fn still_has(&self, path: &str, id: &str) -> bool {
+        self.rev_parse(&format!("HEAD:{path}")).is_some() && self.is_ancestor(id, "HEAD")
+    }
+
+    /// How many commits [`Self::file_log`] lists before commit `id`, at most `most`: `HEAD` came after it.
+    pub fn file_log_before(&self, path: &str, id: &str, most: usize) -> Result<usize> {
+        check_id(id)?;
+        // What's older than it is all reachable from it, so what isn't is what comes first.
+        let output = self
+            .command()
+            .args(["--literal-pathspecs", "log", "--follow", "--format=%H", &format!("--max-count={most}")])
+            .args([&format!("{id}..HEAD"), "--", path])
+            .output()?;
+        if !output.status.success() {
+            bail!("git log failed: {}", String::from_utf8_lossy(&output.stderr).trim());
+        }
+        Ok(output.stdout.split(|byte| *byte == b'\n').filter(|line| !line.is_empty()).count())
     }
 
     /// The commits on `HEAD` since `base`, newest first, at most `limit`.
@@ -730,7 +753,7 @@ mod tests {
         let root = dir.path();
         git(root, &["init", "-q", "-b", "main"]);
         let repo = Repo::discover(root).unwrap();
-        assert_eq!(repo.file_log("a.txt", 0, 10).unwrap().len(), 0);
+        assert_eq!(repo.file_log("a.txt", None, 0, 10).unwrap().len(), 0);
         std::fs::write(root.join("a.txt"), "one\ntwo\nthree\nfour\n").unwrap();
         std::fs::write(root.join("b.txt"), "b\n").unwrap();
         git(root, &["add", "."]);
@@ -743,7 +766,7 @@ mod tests {
         git(root, &["commit", "-qam", "Extend c"]);
 
         let file: Vec<(String, String)> =
-            repo.file_log("c.txt", 0, 10).unwrap().into_iter().map(|(c, path)| (c.subject, path)).collect();
+            repo.file_log("c.txt", None, 0, 10).unwrap().into_iter().map(|(c, path)| (c.subject, path)).collect();
         assert_eq!(
             file,
             [
@@ -752,7 +775,7 @@ mod tests {
                 ("Start".to_owned(), "a.txt".to_owned()),
             ]
         );
-        assert_eq!(repo.file_log("c.txt", 1, 1).unwrap().len(), 1);
+        assert_eq!(repo.file_log("c.txt", None, 1, 1).unwrap().len(), 1);
     }
 
     #[test]
@@ -772,7 +795,7 @@ mod tests {
 
         let repo = Repo::discover(root).unwrap();
         let history: Vec<_> =
-            repo.file_log(new, 0, 10).unwrap().into_iter().map(|(commit, path)| (commit.subject, path)).collect();
+            repo.file_log(new, None, 0, 10).unwrap().into_iter().map(|(commit, path)| (commit.subject, path)).collect();
         assert_eq!(history, [("Rename".to_owned(), new.to_owned()), ("Start".to_owned(), old.to_owned())]);
     }
 

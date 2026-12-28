@@ -11,9 +11,10 @@ use gpui::{
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, div, px,
     uniform_list,
 };
+use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
-use super::files::{Folder, Touched};
+use super::files::{Folder, Touched, history_item};
 use super::repo_commit::{file_row, files_words, more_row, totals};
 use super::repo_history::note;
 use crate::data::Live;
@@ -23,8 +24,13 @@ use ar_repo::working::Working;
 use ar_store::git_working::{self, OpenFile, WorkingAction, WorkingRequest, WorkingTree};
 use ar_store::ui_state::WorkArea;
 
-/// What the panel tells whoever shows it: the user picked a file.
-pub struct OpenWorking(pub WorkArea, pub String);
+/// What the panel tells whoever shows it.
+pub enum WorkingEvent {
+    /// The user picked a file.
+    Open(WorkArea, String),
+    /// The user wants a file's history.
+    History(WorkArea, String),
+}
 
 /// What `area` is called.
 pub fn area_name(area: WorkArea) -> &'static str {
@@ -86,7 +92,7 @@ pub struct RepoWorking {
     scroll: UniformListScrollHandle,
 }
 
-impl EventEmitter<OpenWorking> for RepoWorking {}
+impl EventEmitter<WorkingEvent> for RepoWorking {}
 
 impl RepoWorking {
     pub fn new(root: PathBuf, folder: &Entity<Folder>, cx: &mut Context<Self>) -> Self {
@@ -137,10 +143,16 @@ impl RepoWorking {
             Row::More(area) => more_row(listed(working, area).more, cx),
             Row::File(area, index) => {
                 let Some(file) = listed(working, area).files.get(index) else { return div().into_any_element() };
-                let path = file.path.clone();
+                let (path, of, view) = (file.path.clone(), file.path.clone(), cx.weak_entity());
                 let id = SharedString::from(format!("{}-{index}", area_name(area)));
                 file_row(id, file, Some(area_name(area)), cx)
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenWorking(area, path.clone()))))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(WorkingEvent::Open(area, path.clone()))))
+                    .context_menu(move |menu, _, _| {
+                        let (view, path) = (view.clone(), of.clone());
+                        menu.item(history_item(move |cx| {
+                            let _ = view.update(cx, |_, cx| cx.emit(WorkingEvent::History(area, path.clone())));
+                        }))
+                    })
                     .into_any_element()
             }
         }

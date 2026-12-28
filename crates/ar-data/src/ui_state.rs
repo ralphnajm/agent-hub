@@ -585,6 +585,17 @@ pub enum WorkArea {
     Unstaged,
 }
 
+/// Whose history shows beside a file or a diff in Repos.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryOf {
+    /// The file, by the path it starts from; it can have had others before.
+    pub path: String,
+    /// The commit it was opened from, where it starts if what's checked out hasn't that commit or
+    /// the file; none for a file as it is now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
 /// A tab of Repos' main area.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -592,7 +603,14 @@ pub enum RepoTab {
     /// A file of the repo, relative to it.
     File { path: String },
     /// What one commit changed in a file: its diff against the commit's first parent.
-    Commit { commit: String, path: String },
+    Commit {
+        commit: String,
+        /// The path the file had in it.
+        path: String,
+        /// The history the commit was picked in; none when the file was opened from the commit itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        history: Option<HistoryOf>,
+    },
     /// What isn't committed of a file, in one of its areas.
     Working { area: WorkArea, path: String },
     /// The repo's settings.
@@ -604,6 +622,18 @@ impl RepoTab {
     pub fn path(&self) -> Option<&str> {
         match self {
             Self::File { path } | Self::Commit { path, .. } | Self::Working { path, .. } => Some(path),
+            Self::Settings => None,
+        }
+    }
+
+    /// The history that shows beside it; none for the settings.
+    pub fn history(&self) -> Option<HistoryOf> {
+        match self {
+            Self::File { path } | Self::Working { path, .. } => Some(HistoryOf { path: path.clone(), from: None }),
+            Self::Commit { history: Some(history), .. } => Some(history.clone()),
+            Self::Commit { commit, path, history: None } => {
+                Some(HistoryOf { path: path.clone(), from: Some(commit.clone()) })
+            }
             Self::Settings => None,
         }
     }
@@ -1148,7 +1178,12 @@ mod tests {
                 RepoTabs {
                     tabs: vec![
                         RepoTab::File { path: "src/main.rs".into() },
-                        RepoTab::Commit { commit: "1a2b3c4d".into(), path: "src/main.rs".into() },
+                        RepoTab::Commit { commit: "1a2b3c4d".into(), path: "src/main.rs".into(), history: None },
+                        RepoTab::Commit {
+                            commit: "1a2b3c4d".into(),
+                            path: "src/old.rs".into(),
+                            history: Some(HistoryOf { path: "src/main.rs".into(), from: Some("5e6f7a8b".into()) }),
+                        },
                         RepoTab::Working { area: WorkArea::Staged, path: "src/main.rs".into() },
                         RepoTab::Settings,
                     ],

@@ -31,6 +31,7 @@ use ar_store::git_refs::ReadRefs;
 use ar_store::git_working::{self, WorkingAction, WorkingRequest};
 use ar_store::processes;
 use ar_store::thread_data;
+use ar_store::ui_state::HistoryOf;
 use ar_store::worktree_sweep::{self, SweepRequest};
 use ar_tasks::CodeReview;
 use ar_tasks::review_git::{self, MergeClaim, ReviewGitAction, ReviewGitRequest};
@@ -533,23 +534,25 @@ impl GitConnector {
         let (requests, kept) = ctx.read(|read| Ok((git_history::requests(read)?, git_history::all(read)?)))?;
         let mut actions: Vec<Box<dyn Action>> = Vec::new();
         let mut done = Vec::new();
-        let answer = |root: &Path, path: &str, want: usize, kept: Option<&git_history::GitHistory>| {
-            let result = git_history::read(root, path, want, kept, now()).map(Box::new).map_err(|err| {
+        let read_it = |root: &Path, of: &HistoryOf, want: usize| {
+            git_history::read(root, of, want, &kept, now()).map(Box::new).map_err(|err| {
                 tracing::warn!("Couldn't read the history of {} from git: {err:#}", root.display());
                 format!("{err:#}")
-            });
-            Box::new(GitHistoryAction::Read { root: root.to_path_buf(), path: path.to_owned(), want, result })
-                as Box<dyn Action>
+            })
         };
         for request in requests {
             if ctx.is_stopping() {
                 return Ok(actions);
             }
-            let held = kept.iter().find(|held| held.root == request.root && held.path == request.path);
-            actions.push(answer(&request.root, &request.path, request.want, held));
-            done.push((request.root, request.path));
+            let (of, root, want) = (request.of(), request.root, request.want);
+            let result = read_it(&root, &of, want);
+            if result.as_ref().map_or(of.from.is_none(), |history| history.from.is_none()) {
+                done.push((root.clone(), of.path.clone()));
+            }
+            actions.push(Box::new(GitHistoryAction::Read { root, of, want, result }));
         }
-        for held in &kept {
+        // One that starts at a commit is as it was.
+        for held in kept.iter().filter(|held| held.from.is_none()) {
             let followed = read.iter().any(|state| {
                 [&state.info.root, &state.info.worktree_of, &Some(state.folder.clone())]
                     .into_iter()
@@ -565,7 +568,10 @@ impl GitConnector {
             if ar_repo::git::Repo::discover(&held.root).is_ok_and(|repo| repo.head() == held.head) {
                 continue;
             }
-            actions.push(answer(&held.root, &held.path, held.commits.len().max(git_history::PAGE), None));
+            let of = HistoryOf { path: held.path.clone(), from: None };
+            let want = held.commits.len().max(git_history::PAGE);
+            let result = read_it(&held.root, &of, want);
+            actions.push(Box::new(GitHistoryAction::Read { root: held.root.clone(), of, want, result }));
         }
         Ok(actions)
     }

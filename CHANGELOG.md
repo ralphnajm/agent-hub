@@ -9,7 +9,6 @@ notes of its GitHub release.
 
 ### Added
 
-- A Search button at the top of the left rail opens the global search, as Ctrl+P (⌘P) does.
 - Agent Hub counts how you use it: which screens and tabs you open, which commands you run and whether by shortcut, button or menu, which tab of the global search you end on, and how long you wait for an agent's first words. Your bots can read the daily totals with `app_usage` to tell what isn't used or found. Only names from a fixed list, counts and durations are kept, never what you type or open. They stay on your computer for 90 days and are sent nowhere.
 - The global search (Ctrl+P) has a Contents tab, which finds text in the files of all your repos, or of one, as you type. Each line shows its repo, file and number with the match marked, and Enter opens the file there. Case counts once you type a capital letter, and files Git ignores are left out.
 - Typing `/` in a chat on Hub lists the skills it finds in the repo and your home folder. Pick one, or type its name, and Hub uses it.

@@ -22,7 +22,7 @@ within 28 item The agent on AH-1 (Check the index) stopped without completing it
 entity thread "title=hello watcher" state=idle
 notext Task AH-1: Check the index
 move 835 444
-unchanged 0 82 52 46
+unchanged 0 42 52 46
 shot before-reading
 # There are no accent-blue pixels where the bot's dot is drawn.
 sh colors=$(convert "$XDG/../bot-worker-unread-before-reading.png" -crop 60x65+302+76 -format %c histogram:info:) && ! grep -qi '#74ADE8' <<< "$colors"
@@ -47,6 +47,6 @@ item OK: Message from thread
 entity thread "title=Task AH-1: Check the index" state=idle
 sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Check the index' => [{"bot":"watcher"}]
 # No badge on the rail and no dot for the new background output.
-unchanged 0 82 52 46
+unchanged 0 42 52 46
 shot after-reading
 sh colors=$(convert "$XDG/../bot-worker-unread-after-reading.png" -crop 60x65+302+76 -format %c histogram:info:) && ! grep -qi '#74ADE8' <<< "$colors"

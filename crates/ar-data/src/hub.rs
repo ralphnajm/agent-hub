@@ -179,7 +179,7 @@ impl Hub {
         Ok(Some(migrate::backup(&conn, path, migrate::version(&conn)?)?))
     }
 
-    fn writer(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn writer(&self) -> MutexGuard<'_, Connection> {
         self.writer.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -402,12 +402,34 @@ impl Hub {
             tx.execute(&format!("DELETE FROM changes WHERE seq IN (SELECT seq FROM actions WHERE {old})"), values)?;
             let pruned = tx.execute(&format!("DELETE FROM actions WHERE {old}"), values)?;
             tx.commit()?;
-            if pruned > 0 {
-                conn.execute_batch("PRAGMA incremental_vacuum;")?;
-            }
             pruned
         };
+        self.give_pages_back()?;
         Ok(pruned)
+    }
+
+    /// Shrinks the file by its free pages, a part at a time, so other writes get their turn between.
+    fn give_pages_back(&self) -> Result<(), Error> {
+        let free = |conn: &Connection| conn.query_row("PRAGMA freelist_count", [], |row| row.get::<_, i64>(0));
+        let mut left = free(&self.writer())?;
+        while left > 0 {
+            let conn = self.writer();
+            // A step frees a single page: it has to be read to its end (`execute_batch` takes one step).
+            let mut vacuum = conn.prepare(&format!("PRAGMA incremental_vacuum({PAGES_AT_ONCE})"))?;
+            let mut rows = vacuum.query([])?;
+            while rows.next()?.is_some() {}
+            let now = free(&conn)?;
+            if now >= left {
+                break;
+            }
+            left = now;
+            drop(rows);
+            drop(vacuum);
+            drop(conn);
+            // The lock isn't fair: without a pause this could take it again before a waiting write does.
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Ok(())
     }
 
     /// The changes after `seq`, oldest first: what a subscriber missed, or a
@@ -442,6 +464,10 @@ const KEPT_READERS: usize = 16;
 pub const KEEP_PEOPLE: i64 = 30 * 86_400;
 /// How long everything else does: connectors' reads, the app's own asks.
 pub const KEEP_MACHINES: i64 = 86_400;
+/// How many free pages are given back in one write: 4 MB.
+const PAGES_AT_ONCE: i64 = 1024;
+/// How large the write-ahead log's file stays once it's written back, in bytes.
+const LOG_FILE_LIMIT: i64 = 32 * 1024 * 1024;
 
 pub(crate) fn now_ms() -> i64 {
     i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())).unwrap_or(i64::MAX)
@@ -470,6 +496,7 @@ fn last_seq(conn: &Connection) -> Result<i64, Error> {
 
 fn configure(conn: &Connection) -> Result<(), Error> {
     conn.pragma_update(None, "journal_mode", "wal")?;
+    conn.pragma_update(None, "journal_size_limit", LOG_FILE_LIMIT)?;
     conn.pragma_update(None, "synchronous", "normal")?;
     conn.pragma_update(None, "foreign_keys", true)?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;

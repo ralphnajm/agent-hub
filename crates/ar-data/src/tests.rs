@@ -471,6 +471,27 @@ fn pruning_never_passes_what_the_subscribers_havent_heard() {
     assert_eq!(hub.prune_at(now).unwrap(), 1);
 }
 
+#[test]
+fn pruning_gives_every_free_page_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = Hub::open(&dir.path().join("hub.db")).unwrap();
+    // More than one part's worth of pages, freed at once.
+    hub.writer()
+        .execute_batch(
+            "CREATE TABLE filler (body BLOB);
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000)
+            INSERT INTO filler SELECT zeroblob(4000) FROM n;
+            DROP TABLE filler;",
+        )
+        .unwrap();
+    let count =
+        |pragma: &str| -> i64 { hub.writer().query_row(&format!("PRAGMA {pragma}"), [], |row| row.get(0)).unwrap() };
+    assert!(count("freelist_count") > 2500);
+    hub.prune().unwrap();
+    assert_eq!(count("freelist_count"), 0);
+    assert!(count("page_count") < 500);
+}
+
 /// Counts the notes each commit changed, as `<id>: <before> -> <now>`, in a note of its own kind.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Seen {

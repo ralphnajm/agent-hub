@@ -89,13 +89,12 @@ pub fn open() -> Result<(), Error> {
     recover_running(&hub);
     // No process outlives the app: those a run left were stopped with it.
     crate::processes::recover(&hub);
-    prune(&hub);
-    // And once a day while the app runs.
+    // Now and once a day while the app runs, beside it: giving a lot of space back takes seconds.
     let daily = hub.clone();
     let pruning = std::thread::Builder::new().name("prune".into()).spawn(move || {
         loop {
-            std::thread::sleep(Duration::from_hours(24));
             prune(&daily);
+            std::thread::sleep(Duration::from_hours(24));
         }
     });
     if let Err(err) = pruning {

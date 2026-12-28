@@ -96,6 +96,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- The database gives the space it no longer uses back to the disk. It kept nearly all of it, so the file only grew.
 - The pill above a bot's message box also counts agents at work on a ticket that isn't in development: one planning it, or changing something while it's in review. It disappeared while they worked.
 - A ticket's picker opened with its key, such as S for the status, takes what you type as its search. The keys went to the ticket's shortcuts instead.
 - A GitHub pull request you approved says "Approved" on its button until you're asked for another review. It kept offering Approve.

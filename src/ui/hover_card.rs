@@ -637,8 +637,9 @@ pub fn review_card(name: ReviewRef, tasks: &Tasks, names: &Names<'_>, facts: &Re
         lines.push(fact("Threads", format!("{open_threads} open")));
     }
     let waiting = match review_state {
-        ReviewState::WaitingOnReviewer => {
-            let parties: Vec<Party> = review.reviewers.iter().map(|reviewer| reviewer.party.clone()).collect();
+        _ if review.awaits_reviewer() => {
+            let parties: Vec<Party> =
+                review.reviewers.iter().filter(|r| review.awaits(&r.party)).map(|r| r.party.clone()).collect();
             let whom: Vec<String> =
                 parties.iter().map(|party| (names.assignee)(&Assignee::from(party.clone()))).collect();
             Some(fact("Waiting on", whom.join(", ")).naming(parties))

@@ -211,7 +211,7 @@ github_pull() {
             *) echo "fake-curl: unexpected GitHub page" >&2; exit 2 ;;
         esac
         local link=""
-        if [ -n "$stage" ] && [[ "$stage" != @(asked|reviewed|rerequested) ]] && [[ "$url" == *'&page=1' ]]; then
+        if [ -n "$stage" ] && [[ "$stage" != @(asked|reviewed|rerequested|parity) ]] && [[ "$url" == *'&page=1' ]]; then
             link=',"link":["<https://api.github.com/repos/fixture/demo/pulls?per_page=10&page=2>; rel=\"next\""]'
         fi
         headers=$(printf '{"etag":[%s%s%s]%s}' '"\"' "$etag" '\""' "$link")
@@ -249,11 +249,13 @@ github_pull() {
     fi
     if [ -z "$fixture" ]; then
         printf '[]'
+    elif [ "$stage" = parity ] && [[ "$url" == */pulls\?* ]]; then
+        python3 -c 'import json, sys; print(json.dumps([row for row in json.load(open(sys.argv[1])) if row["number"] == 17]))' "$root/crates/ar-github/tests/fixtures/$fixture.json"
     else
         local head base
         read -r head base < "$state/github-commits"
         # What was sent to it is part of what it shows.
-        if [ "${number:-}" = 17 ] && { [ -f "$state/github-push.json" ] || [ -f "$state/github-checks" ]; }; then
+        if [ "${number:-}" = 17 ] && { [ -f "$state/github-push.json" ] || [ -f "$state/github-checks" ] || [ -f "$state/github-reviewer-fixture" ]; }; then
             python3 "$root/scripts/fake-github-push.py" "$state" "$root" pull "$fixture.json" |
                 sed -e "s/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/$head/g" -e "s/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/$base/g"
         else

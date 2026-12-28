@@ -185,6 +185,12 @@ def overlay(name):
     data = load()
     pr_doc = fixture(name)
     pr = pr_doc["data"]["repository"]["pullRequest"]
+    if os.path.exists(os.path.join(state_dir, "github-reviewer-fixture")):
+        # Pat is a known collaborator, but hasn't yet reviewed in this scenario.
+        pat = pr["reviews"]["nodes"][0]["author"]
+        pr["assignees"]["nodes"].append(pat)
+        pr["reviews"]["nodes"][0]["author"] = pr["author"]
+        pr["reviews"]["nodes"][0]["state"] = "COMMENTED"
     for c in data["comments"]:
         pr["comments"]["nodes"].append({"id": c["id"], "url": f"{URL}#issuecomment-{c['id']}", "body": c["body"], "author": me(), "createdAt": c["at"]})
     for r in data["reviews"]:

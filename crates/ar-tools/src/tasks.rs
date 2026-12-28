@@ -15,6 +15,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::{Value, json};
 
 use ar_agents::AgentKind;
+use ar_tasks::ReviewHost;
 use ar_tasks::history::{Cause, Change as Changed, Entry, PlanEvent};
 use ar_tasks::hosted::files::{HostedFiles, readable};
 use ar_tasks::keys;
@@ -830,7 +831,7 @@ fn answer(
 /// What a review comment or answer says of where it went, for a pull request from GitHub: the
 /// operator's own are sent, and a bot's or agent's stay in Agent Hub unless posted for the operator.
 fn host_note(tasks: &Tasks, id: ReviewId, role: &Role, for_operator: bool) -> String {
-    if !tasks.review(id).is_some_and(CodeReview::on_github) {
+    if !tasks.review(id).is_some_and(|review| review.host() == ReviewHost::Github) {
         return String::new();
     }
     if for_operator || *role == Role::Operator {

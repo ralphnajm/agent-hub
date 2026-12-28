@@ -105,7 +105,7 @@ text Claude Code commented: Greets the signed-in user now.
 text You resolved the thread on src/main.rs:7
 text You reopened the thread on src/main.rs:7
 shot overview
-# Approving ends it: the agent squash-merges the branch into main as one
+# Approving asks the agent to squash-merge the branch into main as one
 # commit and reports it, and the ticket is done with its one review.
 click Approve
 within 30 entity task id=t1 status=done
@@ -125,5 +125,5 @@ text Collapse src/main.rs
 notext Approve
 click 102 61
 text You approved
-text Approved
+text Merged
 shot merged

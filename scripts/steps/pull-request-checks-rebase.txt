@@ -62,8 +62,14 @@ text Cancel
 sql SELECT count(*) FROM entities WHERE kind = 'review' AND body LIKE '%Mention the wording.%' => 0
 shot approved
 click Comment
+text Request changes · 1
+# The pull request is still open; a line comment is drafted for another round.
+sql SELECT count(*) FROM entities WHERE kind = 'review' AND body LIKE '%Mention the wording.%' => 0
+click Overview
+click Add a comment…
+type Mention the wording.
+click Comment
 within 30 sql SELECT count(*) FROM entities WHERE kind = 'review' AND body LIKE '%Mention the wording.%' => 1
-notext Cancel
 # The author (the stand-in agent leaves a branch of this name unmerged) rebases: the same changes, so the approval stays, and the merge is no breach.
 sh cd "$REPO" && git -c user.name=Demo -c user.email=demo@example.com rebase -q main conflict-work
 sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Check the demo","summary":"Rebased onto main."}' "moved to the rebased head silently"

@@ -23,6 +23,7 @@ struct Place {
     /// Their tops in the previous frame, and the scroll offset then.
     tops: Tops,
     offset: Pixels,
+    jump: Option<SharedString>,
 }
 
 /// Shared by a column and its rows: keep one in the view that renders them.
@@ -30,6 +31,11 @@ struct Place {
 pub struct KeepPlace(Rc<RefCell<Place>>);
 
 impl KeepPlace {
+    /// Bring a row to the top once it's laid out, including when switching to this column.
+    pub fn jump_to(&self, key: impl Into<SharedString>) {
+        self.0.borrow_mut().jump = Some(key.into());
+    }
+
     /// `child` as a row of the column, known by `key` across updates.
     pub fn anchor(&self, key: impl Into<SharedString>, child: impl IntoElement) -> impl IntoElement {
         Anchor { key: key.into(), child: child.into_any_element(), place: self.clone() }
@@ -154,7 +160,7 @@ impl Element for Column {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         (): &mut (),
         window: &mut Window,
         cx: &mut App,
@@ -165,7 +171,10 @@ impl Element for Column {
         let viewport = self.handle.bounds().top();
         {
             let mut place = self.place.0.borrow_mut();
-            if let Some(y) = correction(&place.tops, &current, place.offset, offset.y, viewport) {
+            let jump = place.jump.take().and_then(|key| current.iter().find(|(row, _)| *row == key));
+            if let Some((_, top)) = jump {
+                self.handle.set_offset(point(offset.x, (bounds.top() - *top + px(12.)).min(px(0.))));
+            } else if let Some(y) = correction(&place.tops, &current, place.offset, offset.y, viewport) {
                 self.handle.set_offset(point(offset.x, y));
             }
             place.offset = self.handle.offset().y;

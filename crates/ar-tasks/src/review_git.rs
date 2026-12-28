@@ -41,6 +41,7 @@ use ar_repo::pinned::{self, PinError};
 use ar_store::git_content;
 use ar_store::git_data::CONNECTOR;
 
+use crate::ReviewHost;
 use crate::hosted::reviews::RefreshReview;
 use crate::model::{Actor, CommentThread, ReviewCommit, ReviewFile, ReviewSnapshot, ReviewVersion, TaskId, ThreadRef};
 use crate::permissions::Role;
@@ -381,7 +382,7 @@ pub fn follows(review: &CodeReview) -> bool {
     let request = &review.request;
     request.branches().is_some()
         && review.repo.is_some()
-        && (review.on_github() || (review.is_open() && request.merged.is_none()))
+        && (review.host() == ReviewHost::Github || (review.is_open() && request.merged.is_none()))
 }
 
 /// The reviews the connector follows.
@@ -400,7 +401,10 @@ pub fn found_merges(tasks: &Tasks, book: &Book) -> Vec<(ReviewId, Landed)> {
             let review = tasks.review(git.review)?;
             // Not while it waits on a pin: then it's merged as the pinned branches say.
             let landed = git.landed.clone().filter(|_| {
-                review.remote.is_none() && follows(review) && !review.request.unpinned() && !claimed(review.id)
+                review.host() == ReviewHost::Local
+                    && follows(review)
+                    && !review.request.unpinned()
+                    && !claimed(review.id)
             })?;
             Some((review.id, landed))
         })
@@ -448,7 +452,7 @@ pub enum ReviewGitAction {
 impl ReviewGitAction {
     pub fn read(review: &CodeReview, git: ReviewGit, asked_at: i64) -> Self {
         let git = Box::new(git);
-        if review.remote.is_some()
+        if review.host() == ReviewHost::Github
             && let Some(snapshot) = &review.request.snapshot
         {
             return Self::ReadHosted { git, snapshot: Box::new(snapshot.clone()), asked_at };
@@ -482,7 +486,7 @@ impl Action for ReviewGitAction {
                 tx.put(&ReviewGitRequest { review: *review, at: tx.now(), pin });
                 if crate::data::review(&tx.read(), *review)
                     .map_err(invalid)?
-                    .is_some_and(|r| r.request.hosted.is_some())
+                    .is_some_and(|r| r.host() == ReviewHost::Github)
                 {
                     tx.put(&RefreshReview { review: *review, at: tx.now() });
                 }
@@ -500,7 +504,10 @@ impl Action for ReviewGitAction {
                 if !connector {
                     return Err(only_git());
                 }
-                if crate::data::review(&tx.read(), git.review).map_err(invalid)?.is_none_or(|r| r.remote.is_none()) {
+                if crate::data::review(&tx.read(), git.review)
+                    .map_err(invalid)?
+                    .is_none_or(|r| r.host() == ReviewHost::Local)
+                {
                     keep_and_tell(tx, git)?;
                     retire(tx, git.review, *asked_at)?;
                 }
@@ -509,10 +516,9 @@ impl Action for ReviewGitAction {
                 if !connector {
                     return Err(only_git());
                 }
-                if crate::data::review(&tx.read(), git.review)
-                    .map_err(invalid)?
-                    .is_some_and(|r| r.remote.is_some() && r.request.snapshot.as_ref() == Some(snapshot.as_ref()))
-                {
+                if crate::data::review(&tx.read(), git.review).map_err(invalid)?.is_some_and(|r| {
+                    r.host() == ReviewHost::Github && r.request.snapshot.as_ref() == Some(snapshot.as_ref())
+                }) {
                     keep(tx, git)?;
                     retire(tx, git.review, *asked_at)?;
                 }
@@ -732,7 +738,7 @@ fn retire_pin(tx: &mut Tx<'_>, id: ReviewId, ask: u64) -> Result<(), Refused> {
 /// head and the newest tip of its base branch ([`Repo::review_target`]); none when it isn't followed or they can't be
 /// read. Cheap: two lookups.
 pub fn tips(review: &CodeReview) -> Option<(String, String)> {
-    if review.request.hosted.is_some() {
+    if review.host() == ReviewHost::Github {
         let snapshot = review.request.snapshot.as_ref()?;
         return Some((snapshot.head.clone(), snapshot.base.clone()));
     }
@@ -762,7 +768,7 @@ pub struct Moved {
 /// hasn't moved, is gone, or is the `target` itself.
 pub fn moved(review: &CodeReview, folder: &Path, named: Option<&str>, target: &str) -> Option<Moved> {
     let request = &review.request;
-    if review.remote.is_some() || request.merged.is_some() {
+    if review.host() == ReviewHost::Github || request.merged.is_some() {
         return None;
     }
     let snapshot = request.snapshot.as_ref()?;
@@ -807,7 +813,7 @@ fn read_into(
 ) -> anyhow::Result<()> {
     let request = &review.request;
     let requested = Range { base: snapshot.base.clone(), head: snapshot.head.clone() };
-    let range = if request.hosted.is_some() {
+    let range = if review.host() == ReviewHost::Github {
         let (head_branch, base_branch) =
             request.branches().ok_or_else(|| anyhow::anyhow!("Pull request has no branches"))?;
         pinned::fetch_review(repo, &review.id.key(), &snapshot.head, &snapshot.base)?;
@@ -858,7 +864,7 @@ fn read_into(
         .collect();
     git.commits = repo.commits_between(&range.base, &range.head, MAX_COMMITS)?.into_iter().map(commit).collect();
     // The work moved since it was asked for: where its threads are now.
-    if range != requested && request.merged.is_none() && request.hosted.is_none() {
+    if range != requested && request.merged.is_none() && review.host() == ReviewHost::Local {
         let files: Vec<ReviewFile> =
             diff.blobs.iter().map(|(path, blob)| ReviewFile { path: path.clone(), blob: blob.clone() }).collect();
         let changed = review_threads::changed_paths(&snapshot.files, &files);

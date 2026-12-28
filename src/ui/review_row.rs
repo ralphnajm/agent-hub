@@ -50,7 +50,7 @@ impl ReviewRow {
             id: review.id,
             key: review.key(),
             title: review.title.clone(),
-            host: review.remote.as_ref().map(|remote| remote.host),
+            host: review.host().remote(),
             repo: review.repo.as_deref().map(folder_name),
             ticket_key: review.ticket().map(|ticket| tasks.key_of(ticket)),
             requester,

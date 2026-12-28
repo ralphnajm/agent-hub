@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use ar_data::{Action, Actor, Entity, Error, Hub, Refused, Tx};
 use serde::{Deserialize, Serialize};
 
+use crate::ReviewHost;
 use crate::data::{self, HistoryEntry, invalid};
 use crate::reviews::ReviewDraft;
 use crate::{CodeReview, FileStore, Task, TaskId, routing_history};
@@ -79,7 +80,7 @@ impl Action for Purge {
             .cloned()
             .collect();
         for mut review in reviews {
-            if review.remote.is_some() {
+            if review.host() == ReviewHost::Github {
                 review.on = crate::ReviewOn::Unlinked;
                 tx.put(&review);
                 continue;

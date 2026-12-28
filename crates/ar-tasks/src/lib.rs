@@ -93,5 +93,5 @@ pub use project_updates::{Health, ProjectUpdate, ProjectUpdateAction, ProjectUpd
 pub use projects::{NewProject, Project, ProjectAction, ProjectEdit, ProjectId, ProjectStatus};
 pub use query::{ReviewInbox, review_activity};
 pub use remote::{Account, Host, Remote, RemoteId};
-pub use review::{CodeReview, NewReview, ReviewId, ReviewOn, ReviewRef, ReviewStatus, Reviewer};
+pub use review::{CodeReview, NewReview, ReviewHost, ReviewId, ReviewOn, ReviewRef, ReviewStatus, Reviewer};
 pub use tasks::{AgentChange, Applied, Edit, NewHost, NewTask, Op, Refused, Tasks};

@@ -14,6 +14,7 @@ use ar_data::{Action, Actor as DataActor, Error, Reader, Refused, Tx};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::ReviewHost;
 use crate::connection::{Connection, connection, repo_sync_off};
 use crate::data::invalid;
 use crate::model::{CommentThread, ReviewChange, ThreadComment, Verdict};
@@ -319,7 +320,7 @@ pub(crate) fn queue(
     let for_operator = matches!(op, Op::ForOperator(_));
     match op.unwrapped() {
         Op::AddReviewer { id, party, .. } => {
-            let Some(review) = after.review(*id).filter(|r| r.on_github()) else { return Ok(()) };
+            let Some(review) = after.review(*id).filter(|r| r.host() == ReviewHost::Github) else { return Ok(()) };
             return queue_reviewer(tx, review, party, sent_to_host(actor, for_operator));
         }
         Op::EditReview { id, .. } => {
@@ -334,7 +335,7 @@ pub(crate) fn queue(
     }
     let (Op::ReviewComment { id, .. } | Op::Answer { id, .. }) = op.unwrapped() else { return Ok(()) };
     let (Some(old), Some(new)) = (before.review(*id), after.review(*id)) else { return Ok(()) };
-    if !new.on_github() {
+    if new.host() != ReviewHost::Github {
         return Ok(());
     }
     let new_added = added(old, new);
@@ -419,7 +420,7 @@ pub(crate) fn queue(
 
 /// Queues the new title and description of a pull request from GitHub, each as the field edit it is.
 fn queue_edit(tx: &mut Tx<'_>, old: &CodeReview, new: &CodeReview, sent: bool) -> Result<(), Refused> {
-    if !new.on_github() || !sent {
+    if new.host() != ReviewHost::Github || !sent {
         return Ok(());
     }
     let changes = [("title", &old.title, &new.title), ("summary", &old.request.summary, &new.request.summary)];
@@ -451,7 +452,7 @@ fn queue_comment_edit(
     sent: bool,
 ) -> Result<(), Refused> {
     use crate::review_edit::CommentRef;
-    if !new.on_github() {
+    if new.host() != ReviewHost::Github {
         return Ok(());
     }
     // What the comment was, and what it says now: none for a comment deleted or a thread gone.
@@ -863,7 +864,7 @@ fn land(tx: &mut Tx<'_>, id: ReviewId, kind: &str) -> Result<(), Refused> {
     let review = crate::data::review(&tx.read(), id)
         .map_err(invalid)?
         .ok_or_else(|| Refused::NotFound("This pull request is gone".into()))?;
-    if !review.on_github() {
+    if review.host() != ReviewHost::Github {
         return Err(Refused::Invalid(format!("{} isn't a pull request on GitHub", review.key())));
     }
     if !review.is_open() {

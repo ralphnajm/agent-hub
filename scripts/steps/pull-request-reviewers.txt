@@ -48,7 +48,7 @@ shot reviewers
 click Add reviewer
 text Helper
 shot add-reviewer
-click 1067 425                # Helper
+click Helper
 within 10 entity review id=r1 reviewers.2.party.id=helper reviewers.2.added_by.type=operator
 text Reviewer Helper, added by You
 text You asked Helper to review

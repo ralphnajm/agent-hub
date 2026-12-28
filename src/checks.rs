@@ -24,6 +24,7 @@ use ar_repo::checks::{self, Check};
 use ar_repo::git::Repo;
 use ar_store::processes;
 use ar_tasks::CodeReview;
+use ar_tasks::ReviewHost;
 use ar_tasks::review_checks::{CONNECTOR, CheckRun, CheckSource, CheckState, ChecksAction, RepoChecks};
 use ar_tasks::review_git::{self, ReviewGit};
 
@@ -68,8 +69,7 @@ fn wanted(tasks: &ar_tasks::Tasks) -> Vec<&CodeReview> {
     review_git::followed(tasks)
         .into_iter()
         .filter(|review| {
-            review.remote.is_none()
-                && review.request.hosted.is_none()
+            review.host() == ReviewHost::Local
                 && review.request.merges().is_some()
                 && review.request.snapshot.is_some()
                 && !review.request.unpinned()

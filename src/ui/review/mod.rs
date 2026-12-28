@@ -28,6 +28,7 @@ use crate::reviews::ReviewEvent;
 use crate::runner::ThreadRunner;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_tasks::ReviewHost;
 use ar_tasks::model::{ReviewItem, ReviewState};
 use ar_tasks::review_git::{self, ClaimOutcome, Claimed, MergeClaim, PinAsk, ReviewGitAction};
 use ar_tasks::review_threads::Texts;
@@ -145,7 +146,7 @@ impl WorkspaceView {
 
     /// Who can review, in words: the operator, the bots and the people.
     fn review_parties(&self, id: ReviewId) -> Vec<(Party, String)> {
-        let github = self.tasks.tasks().review(id).filter(|review| review.on_github());
+        let github = self.tasks.tasks().review(id).filter(|review| review.host() == ReviewHost::Github);
         let github_author = github.and_then(|review| review.created_by.party());
         let bots = self.bots.iter().map(|bot| Party::Bot { id: bot.id.clone() });
         let people = self
@@ -357,8 +358,8 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         let review = ar_tools::tasks::review_named(self.tasks.tasks(), review)?;
-        if review.remote.is_some() {
-            return Err(format!("{} is a read-only hosted pull request", review.key()));
+        if review.host() == ReviewHost::Github {
+            return Err(format!("Merge {} with the Merge button or on GitHub", review.key()));
         }
         let (id, request) = (review.id, &review.request);
         if let Some(merged) = &request.merged {
@@ -661,7 +662,7 @@ impl WorkspaceView {
         let thread = tasks.requester(id);
         let repo = review.repo.clone();
         let folder = match (&thread, repo) {
-            (_, Some(repo)) if review.remote.is_some() => repo,
+            (_, Some(repo)) if review.host() == ReviewHost::Github => repo,
             (Some(thread), _) => self.thread_folder(thread, cx),
             (None, Some(repo)) => repo,
             (None, None) => return None,

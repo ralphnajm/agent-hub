@@ -18,6 +18,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::ReviewHost;
 use crate::connection::connection;
 use crate::data::{HistoryEntry, invalid};
 use crate::files::{self, Embed, FileStore, Media};
@@ -229,7 +230,12 @@ pub fn as_hosted(read: &Reader<'_>, host: Host, scope: &str, text: &str) -> Resu
 
 /// [`as_hosted`] for a pull request's text.
 pub(crate) fn review_text(read: &Reader<'_>, review: &CodeReview, text: &str) -> Result<String, Error> {
-    match review.remote.as_ref().filter(|_| review.on_github()).and_then(|remote| remote.scope.as_deref()) {
+    match review
+        .remote
+        .as_ref()
+        .filter(|_| review.host() == ReviewHost::Github)
+        .and_then(|remote| remote.scope.as_deref())
+    {
         Some(scope) => as_hosted(read, Host::Github, scope, text),
         None => Ok(text.to_owned()),
     }
@@ -375,7 +381,7 @@ pub fn no_write(scope: &str) -> String {
 /// Why the file `name` of `size` bytes can't go on `review`'s host, as far as is known before
 /// it's sent; none for a review that isn't on GitHub.
 pub fn review_refusal(read: &Reader<'_>, review: &CodeReview, name: &str, size: u64) -> Result<Option<String>, Error> {
-    let remote = review.remote.as_ref().filter(|_| review.on_github());
+    let remote = review.remote.as_ref().filter(|_| review.host() == ReviewHost::Github);
     let Some(scope) = remote.and_then(|remote| remote.scope.as_deref()) else { return Ok(None) };
     let can_write = connection(read, Host::Github)?
         .and_then(|conn| conn.repos.into_iter().find(|repo| repo.name == scope))

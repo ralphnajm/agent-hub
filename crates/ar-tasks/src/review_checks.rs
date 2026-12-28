@@ -23,6 +23,7 @@ use ar_data::{Action, Entity, Error, Reader, Refused, Tx};
 use ar_repo::checks::{self, ChecksFile};
 use ar_store::git_data::CONNECTOR as GIT;
 
+use crate::ReviewHost;
 use crate::model::Verdict;
 use crate::review::{CodeReview, ReviewChecks, ReviewId};
 
@@ -267,7 +268,7 @@ pub fn gate<R: std::borrow::Borrow<CheckRun>>(
     let request = &review.request;
     let Some(snapshot) = request.snapshot.as_ref() else { return Vec::new() };
     // Hosted pull requests merge on their host; a review with no branch of its own has nothing to merge.
-    if review.remote.is_some() || request.hosted.is_some() || request.merges().is_none() {
+    if review.host() != ReviewHost::Local || request.merges().is_none() {
         return Vec::new();
     }
     if request.gate_override.as_deref() == Some(snapshot.head.as_str()) {
@@ -282,7 +283,7 @@ pub fn gate<R: std::borrow::Borrow<CheckRun>>(
 /// it isn't one or isn't open. Optional checks never stop it, as on GitHub; a required one does
 /// until it passes. Approving isn't gated (as on GitHub), only the merge.
 pub fn hosted_reasons(read: &Reader<'_>, review: &CodeReview) -> Result<Vec<String>, Error> {
-    if !review.on_github() || !review.is_open() {
+    if review.host() != ReviewHost::Github || !review.is_open() {
         return Ok(Vec::new());
     }
     let Some(snapshot) = review.request.snapshot.as_ref() else { return Ok(Vec::new()) };
@@ -298,7 +299,7 @@ pub fn hosted_gate<R: std::borrow::Borrow<CheckRun>>(review: &CodeReview, runs: 
     let (Some(snapshot), Some(hosted)) = (review.request.snapshot.as_ref(), review.request.hosted.as_ref()) else {
         return Vec::new();
     };
-    if !review.on_github() || !review.is_open() {
+    if review.host() != ReviewHost::Github || !review.is_open() {
         return Vec::new();
     }
     if hosted.checks_head.as_deref() != Some(snapshot.head.as_str()) {
@@ -385,7 +386,7 @@ pub fn describe(review: &CodeReview, book: &Book, now: i64) -> Option<String> {
     let head = &review.request.snapshot.as_ref()?.head;
     let checks = book.of(review.id).filter(|checks| checks.gated());
     let runs = book.runs_of(review.id, head);
-    let hosted = review.on_github() && runs.iter().any(|run| run.source == CheckSource::Github);
+    let hosted = review.host() == ReviewHost::Github && runs.iter().any(|run| run.source == CheckSource::Github);
     if checks.is_none() && !hosted {
         return None;
     }

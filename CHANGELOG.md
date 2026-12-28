@@ -45,6 +45,8 @@ notes of its GitHub release.
 
 ### Changed
 
+- Both pull request screens show their host and checks status, and both can link a pull request to a ticket. The checks button opens the local Checks section or takes you to GitHub.
+
 - Pull requests keep every reviewer's answer and wait only on reviewers who haven't responded. Add reviewer sends requests to people on GitHub; bots still review in Agent Hub.
 
 - Approved pull requests stay open until merged, on both Local and GitHub. You can still comment or request changes while an approved local branch waits to merge. A local pull request closed by ticket cancellation says so in its timeline.

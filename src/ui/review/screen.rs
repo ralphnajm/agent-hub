@@ -15,6 +15,7 @@
 
 mod checks;
 
+use ar_tasks::ReviewHost;
 use ar_tasks::hosted::files::{HostedFiles, review_refusal};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -77,11 +78,10 @@ use ar_tasks::model::{
     Actor, CommentThread, LineComment, LineRange, ReviewChange, ReviewCommit, ReviewEvent, ReviewItem, ReviewRequest,
     ReviewSnapshot, Verdict,
 };
-use ar_tasks::review::ReviewChecks;
 use ar_tasks::review_checks::Gate;
 use ar_tasks::review_edit::CommentRef;
 use ar_tasks::review_git::{ReviewGit, ReviewGitAction, ThreadPlace};
-use ar_tasks::{CodeReview, Party, RemoteId, ReviewId, ReviewOn, TaskId, ThreadRef};
+use ar_tasks::{CodeReview, Party, RemoteId, ReviewId, TaskId, ThreadRef};
 
 /// The width of the list of files.
 const FILES_WIDTH: f32 = 300.;
@@ -662,6 +662,8 @@ pub struct ReviewScreen {
     checks: Entity<Live<ar_tasks::review_checks::Book>>,
     /// The checks whose logs are open, by name.
     checks_open: HashSet<String>,
+    /// Show the empty section when opened from the header.
+    show_empty_checks: bool,
     /// Has the git connector follow its branches while it's shown.
     on_screen: Option<crate::connectors::OnScreen>,
     /// Where the work lands, read with the branches; none without them.
@@ -799,6 +801,7 @@ impl ReviewScreen {
             content,
             checks: checks_book,
             checks_open: HashSet::new(),
+            show_empty_checks: false,
             on_screen: Some(crate::connectors::OnScreen::new(id)),
             lands: None,
             copy: CopyFeedback::new(cx),
@@ -1069,12 +1072,7 @@ impl ReviewScreen {
 
     /// Whether the review still takes comments and an answer.
     fn open(&self, cx: &App) -> bool {
-        self.reviews.read(cx).get(self.id).is_some_and(|r| r.is_open() && (r.remote.is_none() || r.on_github()))
-    }
-
-    /// Whether it's a pull request from a host that isn't answered here.
-    fn read_only(&self, cx: &App) -> bool {
-        self.reviews.read(cx).get(self.id).is_some_and(|review| review.remote.is_some() && !review.on_github())
+        self.reviews.read(cx).get(self.id).is_some_and(CodeReview::is_open)
     }
 
     /// What shows beside the time of something said on a pull request from GitHub: that it's on its
@@ -1086,7 +1084,7 @@ impl ReviewScreen {
         waiting: Option<github_edits::Mark>,
         cx: &App,
     ) -> Option<&'static str> {
-        if !self.reviews.read(cx).get(self.id).is_some_and(CodeReview::on_github) {
+        if !self.reviews.read(cx).get(self.id).is_some_and(|review| review.host() == ReviewHost::Github) {
             return None;
         }
         match (remote.is_some(), waiting) {
@@ -1098,13 +1096,9 @@ impl ReviewScreen {
         }
     }
 
-    /// Whether its title and summary can be rewritten: not a cancelled review, nor one from a host
-    /// that isn't GitHub.
+    /// Whether its title and summary can be rewritten.
     fn can_edit_review(&self, cx: &App) -> bool {
-        self.reviews
-            .read(cx)
-            .get(self.id)
-            .is_some_and(|review| !review.closed_with_ticket() && (review.remote.is_none() || review.on_github()))
+        self.reviews.read(cx).get(self.id).is_some_and(|review| !review.closed_with_ticket())
     }
 
     /// Whether the operator may rewrite or delete a comment written by `by`: their own, posted
@@ -1517,7 +1511,7 @@ impl ReviewScreen {
     fn look_up_authors(&mut self, cx: &mut Context<Self>) {
         // The commits the Overview lists: a pull request's are what git read of it.
         let reviews = self.reviews.read(cx);
-        let hosted = reviews.get(self.id).is_some_and(|review| review.remote.is_some());
+        let hosted = reviews.get(self.id).is_some_and(|review| review.host() == ReviewHost::Github);
         let commits = if hosted {
             reviews.git(self.id).map_or(&[][..], |git| git.commits.as_slice())
         } else {
@@ -1692,10 +1686,7 @@ impl ReviewScreen {
 
     /// Whether its conversation takes comments: unless it was cancelled, even once it's over.
     fn takes_comments(&self, cx: &App) -> bool {
-        self.reviews
-            .read(cx)
-            .get(self.id)
-            .is_some_and(|review| (review.remote.is_none() || review.on_github()) && !review.closed_with_ticket())
+        self.reviews.read(cx).get(self.id).is_some_and(|review| !review.closed_with_ticket())
     }
 
     fn press_answer(&mut self, _: &crate::ui::AnswerReview, window: &mut Window, cx: &mut Context<Self>) {
@@ -1814,9 +1805,6 @@ impl ReviewScreen {
             self.reviews.read(cx).get(self.id).and_then(|review| review.remote.clone().map(|r| (r, review.key())));
         let ticket = self.reviews.read(cx).get(self.id).and_then(CodeReview::ticket);
         let ticket_key = ticket.map(|id| self.reviews.read(cx).ticket_key(id));
-        let checks = self.reviews.read(cx).get(self.id).and_then(|r| {
-            Some((r.request.hosted.as_ref()?.checks, format!("{}/checks", r.remote.as_ref()?.url.as_deref()?)))
-        });
         h_flex()
             .flex_1()
             .min_w_0()
@@ -1864,21 +1852,7 @@ impl ReviewScreen {
                             .child(SharedString::from(title)),
                     ),
             )
-            .children(checks.map(|(checks, url)| {
-                let (glyph, color, label) = match checks {
-                    ReviewChecks::Passing => (IconName::CircleCheck, theme.success, "Checks passing"),
-                    ReviewChecks::Failing => (IconName::CircleX, theme.danger, "Checks failing"),
-                    ReviewChecks::Running => (IconName::CircleDot, theme.warning, "Checks running"),
-                    ReviewChecks::None => (IconName::CircleDashed, theme.muted_foreground, "No checks"),
-                };
-                Button::new("review-checks")
-                    .icon(icon(glyph, IconSize::Sm).text_color(color))
-                    .ghost()
-                    .small()
-                    .accessibility_label(label)
-                    .tooltip(label)
-                    .on_click(move |_, _, cx| cx.open_url(&url))
-            }))
+            .children(self.render_checks_button(cx))
             .children(hosted.map(|(remote, key)| crate::ui::host_mark::host_chip("review-host".into(), &remote, &key)))
             .child(pane_toggle(Pane::ReviewProperties, Side::Right, "pull request properties"))
             .into_any_element()
@@ -1989,9 +1963,12 @@ impl ReviewScreen {
             })
             .flatten();
         let task = reviews.get(self.id).cloned();
-        let github = task.as_ref().is_some_and(CodeReview::on_github);
+        let github = task.as_ref().is_some_and(|review| review.host() == ReviewHost::Github);
         let agent_merging = task.as_ref().filter(|r| r.awaits_agent_merge()).map(|r| {
-            let who = self.name(&r.created_by);
+            let who = match &r.created_by {
+                Actor::Operator | Actor::App => "The agent".into(),
+                author => self.name(author),
+            };
             SharedString::from(format!("{who} is merging it"))
         });
         let approved = agent_merging.is_some()
@@ -2112,7 +2089,7 @@ impl ReviewScreen {
                         .on_click(cx.listener(|this, _, _, cx| this.answer_round(cx))),
                 )
             })
-            .when(task.as_ref().is_some_and(|r| r.remote.is_some() && r.on == ReviewOn::Unlinked), |this| {
+            .when(task.as_ref().is_some_and(|r| r.ticket().is_none()), |this| {
                 this.child(
                     Button::new("link-review-ticket")
                         .icon(icon(IconName::Link, IconSize::Sm))
@@ -2261,7 +2238,7 @@ impl ReviewScreen {
         let files = self.files();
         let shown = filter_files(files, &query);
         let reviews = self.reviews.read(cx);
-        let comments = if self.read_only(cx) { &[] } else { reviews.written(self.id) };
+        let comments = reviews.written(self.id);
         let threads = reviews.request(self.id).map_or(&[][..], |request| request.threads.as_slice());
         let mut list = v_flex().gap_px();
         for (index, file) in shown.into_iter().enumerate() {
@@ -2376,8 +2353,7 @@ impl ReviewScreen {
         let mut thread = thread.clone();
         thread.outdated = self.live_thread(&thread).outdated;
         let reviews = self.reviews.read(cx);
-        let hosted = self.read_only(cx);
-        let replies = if hosted { &[] } else { reviews.replies(self.id) };
+        let replies = reviews.replies(self.id);
         let outgoing = reviews.outgoing(self.id);
         let marks = thread
             .comments
@@ -2402,7 +2378,7 @@ impl ReviewScreen {
             .collect();
         ThreadCard {
             place,
-            reviewing: !hosted && reviews.reviewing(self.id),
+            reviewing: reviews.reviewing(self.id),
             expanded: !pending.is_empty()
                 || !thread.is_settled()
                 || self.expanded.contains(&thread.id)
@@ -2493,9 +2469,6 @@ impl ReviewScreen {
             // An outdated one says the lines it was on.
             let said = if current.outdated { thread.place() } else { target.place() };
             place(format!("thread-{}", thread.id), &target, Note::Thread(self.thread_card(thread, said, cx)));
-        }
-        if self.read_only(cx) {
-            return (annotations, notes);
         }
         let editing = self.composer.as_ref().and_then(|composer| composer.editing);
         for (index, comment) in reviews.written(self.id).iter().enumerate() {
@@ -3070,6 +3043,21 @@ impl ReviewScreen {
                     .child(property_heading("Status", cx))
                     .child(h_flex().h_8().px_2().child(status_chip(review, cx))),
             )
+            .child(
+                v_flex().child(property_heading("Host", cx)).child(
+                    property_row(
+                        review.host().remote().map_or_else(
+                            || muted(IconName::Folder),
+                            |host| crate::ui::host_mark::host_mark(host, cx).into_any_element(),
+                        ),
+                        cx,
+                    )
+                    .id("review-host-property")
+                    .role(gpui::Role::ListItem)
+                    .aria_label(SharedString::from(format!("Host {}", review.host().label())))
+                    .child(review.host().label()),
+                ),
+            )
             .child(v_flex().child(property_heading("Author", cx)).child(author_row))
             .child(self.render_reviewers(review, cx))
             .child(v_flex().child(property_heading("Ticket", cx)).child(ticket))
@@ -3194,7 +3182,7 @@ impl ReviewScreen {
             }
         };
         let git = self.reviews.read(cx).git(review.id);
-        let timeline = if review.remote.is_some() {
+        let timeline = if review.host() == ReviewHost::Github {
             stream_with_commits(request, git.map_or(&[][..], |git| git.commits.as_slice()))
         } else {
             stream(request)

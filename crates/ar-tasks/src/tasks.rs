@@ -31,6 +31,7 @@ use serde_json::Value;
 
 use ar_store::threads::{Participant, ThreadMeta, ThreadState};
 
+use crate::ReviewHost;
 use crate::history::{Cause, Change, Entry, Field, PlanEvent};
 use crate::milestones::MilestoneId;
 use crate::model::{
@@ -818,7 +819,7 @@ impl Tasks {
     }
 
     fn review_visible(&self, review: &CodeReview) -> bool {
-        review.remote.is_some() || review.ticket().is_none_or(|ticket| self.get(ticket).is_some())
+        review.host() == ReviewHost::Github || review.ticket().is_none_or(|ticket| self.get(ticket).is_some())
     }
 
     /// The review `name` names: by its id, or by the task id it had when
@@ -886,7 +887,7 @@ impl Tasks {
     /// owns that slot, but only GitHub can update its comparison or request another review.
     pub fn review_for_request<'a>(&'a self, on: &'a ReviewOn) -> Result<Option<&'a CodeReview>, Refused> {
         let current = self.reviews_on(on).filter(|review| review.is_open()).last();
-        if let Some(review) = current.filter(|review| review.remote.is_some()) {
+        if let Some(review) = current.filter(|review| review.host() == ReviewHost::Github) {
             return Err(Refused::NotAllowed(format!("Update {} or ask for another review on GitHub", review.key())));
         }
         Ok(current)
@@ -1631,7 +1632,7 @@ impl Run<'_> {
         if review.has_reviewer(&party) {
             return Err(Refused::Invalid(format!("They already review {}", review.key())));
         }
-        if review.on_github() && review.created_by.party().as_ref() == Some(&party) {
+        if review.host() == ReviewHost::Github && review.created_by.party().as_ref() == Some(&party) {
             return Err(Refused::Invalid("A pull request's author can't review it on GitHub".into()));
         }
         let note = note.map(|note| note.trim().to_owned()).filter(|note| !note.is_empty());
@@ -1807,7 +1808,7 @@ impl Run<'_> {
     fn review_merged(&mut self, id: ReviewId, commit: &str, subject: &str) -> Result<(), Refused> {
         let (at, by) = (self.now, self.actor.clone());
         let review = self.review_ref(id)?;
-        if review.remote.is_some() {
+        if review.host() == ReviewHost::Github {
             return Err(Refused::Invalid(format!("Merge {} on GitHub", review.key())));
         }
         if let Some(merged) = &review.request.merged {
@@ -2438,7 +2439,7 @@ impl Run<'_> {
         let ticket = review.ticket();
         let merge_already_asked = review.awaits_agent_merge();
         // A pull request stays open until it's merged or closed on GitHub, which its own buttons ask for.
-        let github = self.review_ref(id)?.on_github();
+        let github = review.host() == ReviewHost::Github;
         if github && matches!(answer.verdict, Verdict::Merge | Verdict::Closed | Verdict::Chose(_)) {
             return Err(Refused::Invalid(format!(
                 "{id} is a pull request on GitHub: it's merged or closed there, by the operator"
@@ -2613,7 +2614,9 @@ impl Run<'_> {
                 self.move_to(child, Status::Cancelled, Some(Cause::ParentCancelled { parent: id }));
             }
             // Its review won't be answered.
-            if let Some(review) = self.tasks.open_review_of(id).filter(|r| r.remote.is_none()).map(|review| review.id) {
+            if let Some(review) =
+                self.tasks.open_review_of(id).filter(|r| r.host() == ReviewHost::Local).map(|review| review.id)
+            {
                 self.cancel_review(review);
             }
         }

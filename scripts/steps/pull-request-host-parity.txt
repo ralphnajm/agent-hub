@@ -1,0 +1,27 @@
+# Run unchanged for a local pull request and again with AR_UI_REVIEW_HOST=github.
+# setup: if [ "${AR_UI_REVIEW_HOST:-local}" = local ]; then cd "$REPO" && mkdir -p .agent-hub && printf '%s\n' '{"version":1,"checks":[{"name":"unit","command":"echo ok"}]}' > .agent-hub/checks.json && git add . && git commit -qm Checks && printf '\nAnother line.\n' >> README.md && "$ROOT/scripts/commit-work.sh" "$REPO" Patch; fi
+# setup: if [ "${AR_UI_REVIEW_HOST:-local}" = github ]; then git clone -q "$REPO" "$XDG/../github-source" && git -C "$XDG/../github-source" checkout -qb github-feature && printf '\nThe GitHub pull request adds this line.\nSecond line of the patch.\n' >> "$XDG/../github-source/README.md" && git -C "$XDG/../github-source" commit -qam Patch && git -C "$XDG/../github-source" update-ref refs/pull/17/head HEAD && git -C "$XDG/../github-source" config uploadpack.allowReachableSHA1InWant true && git -C "$REPO" remote add origin https://github.com/fixture/demo.git && git -C "$REPO" config "url.$XDG/../github-source.insteadOf" https://github.com/fixture/demo.git && mkdir -p "$XDG/state" && printf parity > "$XDG/state/github-stage" && printf passing > "$XDG/state/github-checks" && printf '%s %s\n' "$(git -C "$XDG/../github-source" rev-parse HEAD)" "$(git -C "$REPO" rev-parse main)" > "$XDG/state/github-commits" && printf '#!/bin/sh\n[ "$1 $2" = "auth token" ] && { echo ghp_fixture; exit 0; }\nexit 1\n' > "$XDG/../bin/gh" && ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"; fi
+# env: GIT_ALLOW_PROTOCOL=file
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+window
+click 835 444
+type Check the patch
+key Return
+item OK: Check the patch
+sh python3 scripts/mcp-call.py "Check the patch" task_create '{"title":"Ticket for the patch"}'
+sh if [ "${AR_UI_REVIEW_HOST:-local}" = local ]; then python3 scripts/mcp-call.py "Check the patch" pull_request_open '{"target":"main","title":"Import the demo patch","summary":"Adds one line."}'; fi
+within 40 entity review "title=Import the demo patch" status=open
+click Pull requests
+textmatch (demo#17|PR-1) Import the demo patch
+key j
+key Return
+textmatch Host (Local|GitHub)
+within 60 text Checks passing
+click Link to ticket
+type AH-1
+click Link ticket
+entity review "title=Import the demo patch" on.ticket=t1
+entity task id=t1 status=in_review
+notext Link to ticket
+shot linked

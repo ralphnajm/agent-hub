@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
+use crate::ReviewHost;
 use crate::files::FileStore;
 use crate::history::{Cause, Change, Entry, Field, PlanEvent};
 use crate::hosted::files::{HostedFiles, readable};
@@ -1089,7 +1090,7 @@ pub fn answer_message(review: &crate::review::CodeReview, behind: usize, ask_to_
             );
         }
         text.push_str(&merge_instructions(review.id, branch, base, merge_repo));
-    } else if verdict == &Verdict::ChangesRequested && review.on_github() {
+    } else if verdict == &Verdict::ChangesRequested && review.host() == ReviewHost::Github {
         text.push_str("\n\nWhen the changes are ready, ask for another review on GitHub.");
     } else if verdict == &Verdict::ChangesRequested && by_bot {
         let _ = write!(

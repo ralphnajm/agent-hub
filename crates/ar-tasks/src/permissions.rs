@@ -17,6 +17,7 @@
 //! The operator and the app can purge trash, and bots and threads can watch
 //! tasks.
 
+use crate::ReviewHost;
 use crate::model::{Actor, TaskId, ThreadRef, Verdict};
 use crate::review::{NewReview, ReviewRef};
 use crate::tasks::{NewTask, Op, Refused, Tasks};
@@ -80,18 +81,8 @@ fn admit_for(tasks: &Tasks, role: &Role, op: Op, for_operator: bool) -> Result<O
     }
     if let Some(id) = op.review() {
         let review = tasks.review(id).ok_or(Refused::NoReview(ReviewRef::Id(id)))?;
-        // A pull request on GitHub is commented on and answered here; the rest of it is read-only.
-        let answered_here = review.on_github()
-            && matches!(
-                op,
-                Op::ReviewComment { .. }
-                    | Op::Answer { .. }
-                    | Op::EditReview { .. }
-                    | Op::EditReviewComment { .. }
-                    | Op::AddReviewer { .. }
-            );
-        if review.remote.is_some() && !answered_here {
-            return Err(Refused::NotAllowed(format!("{} is a read-only hosted pull request", review.key())));
+        if review.host() == ReviewHost::Github {
+            admit_github_review(review, &op)?;
         }
         admit_review_edit(review, role, &op, for_operator)?;
     }
@@ -135,6 +126,21 @@ fn admit_for(tasks: &Tasks, role: &Role, op: Op, for_operator: bool) -> Result<O
 /// app's; a comment is only ever its writer's. A pull request's title and summary go to GitHub as
 /// the operator's, so a bot or agent edits them only for the operator: a pull would take back
 /// what stayed here.
+/// Local git is never asked to pin, reassign or merge a GitHub pull request.
+fn admit_github_review(review: &crate::CodeReview, op: &Op) -> Result<(), Refused> {
+    match op {
+        Op::ReviewComment { .. }
+        | Op::Answer { .. }
+        | Op::EditReview { .. }
+        | Op::EditReviewComment { .. }
+        | Op::AddReviewer { .. } => Ok(()),
+        Op::ReviewMerged { .. } | Op::OverrideGate { .. } => {
+            Err(Refused::NotAllowed(format!("Merge {} with the Merge button or on GitHub", review.key())))
+        }
+        _ => Err(Refused::NotAllowed(format!("Update {} on GitHub", review.key()))),
+    }
+}
+
 fn admit_review_edit(
     review: &crate::review::CodeReview,
     role: &Role,
@@ -152,7 +158,7 @@ fn admit_review_edit(
                     review.key()
                 )));
             }
-            if review.on_github() && !(for_operator || matches!(role, Role::Operator | Role::App)) {
+            if review.host() == ReviewHost::Github && !(for_operator || matches!(role, Role::Operator | Role::App)) {
                 return Err(Refused::NotAllowed(format!(
                     "{} is a pull request on GitHub: its title and summary go there as the operator's, so set \
                      for_operator, or leave it to the operator",
@@ -162,8 +168,12 @@ fn admit_review_edit(
             Ok(())
         }
         Op::EditReviewComment { comment, .. } => {
-            let wrote =
-                crate::review_edit::wrote(&review.request, *comment, &actor, for_operator && review.on_github());
+            let wrote = crate::review_edit::wrote(
+                &review.request,
+                *comment,
+                &actor,
+                for_operator && review.host() == ReviewHost::Github,
+            );
             if review.request.comment_author(*comment).is_some() && !wrote {
                 return Err(Refused::NotAllowed(format!("Only whoever wrote {comment} edits or deletes it")));
             }

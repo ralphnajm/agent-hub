@@ -512,6 +512,10 @@ pull request, as it does every ticket.
   the pull request as a whole that were such comments (started by `review_comment`, or by an Overview
   comment sent as an answer without a verdict that carried nothing else) comments, one for each
   thing said in them.
+- **Host and ticket.** `CodeReview::host()` chooses the host's behavior. The properties pane
+  shows Local or GitHub, and an unlinked pull request on either host can be linked to a ticket
+  here. The header's checks button opens the Overview's Checks section for local work, or the
+  checks page on GitHub.
 - **Reviewers.** The list keeps each reviewer and their latest answer to the current request.
   A fresh request clears the answers locally; a quiet rebase does not. Only reviewers with
   no answer are waiting, except that requested changes send the pull request back to its author.

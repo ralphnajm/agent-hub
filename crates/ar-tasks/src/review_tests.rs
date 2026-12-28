@@ -545,6 +545,11 @@ fn work_merged_without_an_answer_closes_its_review_as_merged() {
     tasks.apply(&Role::Operator, Op::Answer { id, answer: unreviewed.clone() }, 4).unwrap();
     assert!(review(&tasks, id).awaits_merge());
     assert_eq!(tasks.get(work).unwrap().status, Status::InReview);
+    assert_eq!(
+        the(&tasks, id).reviewer(&Party::operator()).unwrap().answer,
+        Some(Verdict::Approved),
+        "Merge is their go-ahead"
+    );
     let merged = |id| Op::ReviewMerged { id, commit: "abcdef0123".into(), subject: "Fix".into() };
     tasks.apply(&worker(), merged(id), 5).unwrap();
     assert_eq!((state(&tasks, id), tasks.get(work).unwrap().status), (ReviewState::Merged, Status::Done));

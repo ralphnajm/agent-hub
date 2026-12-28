@@ -8,6 +8,7 @@ use ar_store::thread_data::{StoredThread, repo_key};
 use serde::{Deserialize, Serialize};
 
 use super::{People, PulledPerson, github_edits, person_actor, store_people};
+use crate::ReviewHost;
 use crate::connection::{Connection, PullRequests, connection, repo_sync_off};
 use crate::data::{append_history, invalid, review};
 use crate::history::{Cause, Change, Entry};
@@ -288,7 +289,7 @@ fn store_review(
         tx.put(&stored);
     }
     if kept.is_none_or(|old| {
-        old.repo != stored.repo || old.request.snapshot != stored.request.snapshot || old.request.hosted.is_none()
+        old.repo != stored.repo || old.request.snapshot != stored.request.snapshot || old.host() != ReviewHost::Github
     }) {
         // This replaces a pending local pin when a local review becomes a PR.
         tx.put(&ReviewGitRequest { review: id, at: tx.now(), pin: None });
@@ -355,7 +356,7 @@ fn matching_ticket<'a>(
 ) -> Result<Option<(TaskId, Option<&'a CodeReview>)>, Refused> {
     // Match an existing comparison before a key in the text, and keep its identity.
     let local = |review: &&CodeReview| {
-        review.remote.is_none()
+        review.host() == ReviewHost::Local
             && review.repo.as_deref() == Some(repo)
             && review.request.branches().is_some_and(|(head, _)| head == fresh.branch)
     };
@@ -439,7 +440,7 @@ fn reviewer_list(
         matches!(reviewer.party, crate::Party::Bot { .. }) || sending.contains(&reviewer.party)
             || requested.contains(&reviewer.party) || answered.iter().any(|(party, _)| party == &reviewer.party)
             // Older submitted reviews can drop out of GitHub's response window.
-            || (old.is_some_and(CodeReview::on_github) && reviewer.answer.is_some())
+            || (old.is_some_and(|review| review.host() == ReviewHost::Github) && reviewer.answer.is_some())
     });
     for (party, answer) in requested.iter().map(|party| (party, None)).chain(
         answered
@@ -798,9 +799,10 @@ fn move_ticket(tx: &mut Tx<'_>, review: &CodeReview, by: Actor) -> Result<(), Re
     };
     let to = if review.request.merged.is_some() {
         Status::Done
-    } else if review.is_open() && review.request.hosted.as_ref().is_some_and(|pr| pr.in_scope) {
-        if review.request.waiting_on == WaitingOn::Author && review.request.hosted.as_ref().is_some_and(|pr| !pr.draft)
-        {
+    } else if review.is_open()
+        && (review.host() == ReviewHost::Local || review.request.hosted.as_ref().is_some_and(|pr| pr.in_scope))
+    {
+        if review.state() == crate::model::ReviewState::ChangesRequested {
             Status::InDevelopment
         } else {
             Status::InReview
@@ -833,7 +835,7 @@ fn move_ticket(tx: &mut Tx<'_>, review: &CodeReview, by: Actor) -> Result<(), Re
     Ok(())
 }
 
-/// Link a hosted review to an existing ticket, in the local store only.
+/// Link a pull request to an existing ticket, in the local store only.
 #[derive(Debug)]
 pub struct LinkReview {
     pub review: ReviewId,
@@ -842,7 +844,7 @@ pub struct LinkReview {
 
 impl Action for LinkReview {
     fn name(&self) -> &'static str {
-        "hosted.link_review"
+        "review.link_ticket"
     }
 
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
@@ -858,10 +860,13 @@ impl Action for LinkReview {
         let mut review = tasks
             .review(self.review)
             .cloned()
-            .filter(|review| review.remote.is_some() && review.on == ReviewOn::Unlinked)
+            .filter(|review| review.ticket().is_none())
             .ok_or_else(|| Refused::Invalid("This pull request no longer needs a ticket".into()))?;
         if review.is_open() && tasks.open_review_of(ticket).is_some() {
             return Err(Refused::Invalid(format!("{} already has an open pull request", tasks.key_of(ticket))));
+        }
+        if let ReviewOn::Thread { thread } = &review.on {
+            review.requester.get_or_insert_with(|| thread.clone());
         }
         review.on = ReviewOn::Ticket { ticket };
         tx.put(&review);

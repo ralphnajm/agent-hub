@@ -58,6 +58,7 @@ text demo#17 Import the demo patch
 key j
 key Return
 text Checks passing
+text Host GitHub
 click Link to ticket
 type AH-1
 click Link ticket

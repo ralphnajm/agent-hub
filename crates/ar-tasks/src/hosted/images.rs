@@ -17,6 +17,7 @@ use ar_data::{Action, Effect, Error, Reader, Refused, Tx};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::ReviewHost;
 use crate::connection::connection;
 use crate::data::{HistoryEntry, invalid};
 use crate::files;
@@ -237,7 +238,7 @@ pub(crate) fn open_texts(read: &Reader<'_>) -> Result<Vec<String>, Error> {
         }
     }
     for review in read.all::<CodeReview>()? {
-        if review.remote.is_some() && review.is_open() {
+        if review.host() == ReviewHost::Github && review.is_open() {
             texts.extend(review_texts(&review).into_iter().map(str::to_owned));
         }
     }

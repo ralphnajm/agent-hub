@@ -10,7 +10,8 @@ use ar_store::automation_events::{
 };
 use ar_store::automation_pending::{awaited, raise};
 
-use super::{Known, NEWS_FOR, host, party, review_keys, who};
+use super::{Known, NEWS_FOR, party, review_keys, who};
+use crate::ReviewHost;
 use crate::data::invalid;
 use crate::model::{ReviewChange, ReviewState, Verdict};
 use crate::remote::RemoteId;
@@ -34,7 +35,10 @@ pub(super) fn observe(tx: &mut Tx<'_>, touched: &[Touched]) -> Result<(), Refuse
             None => None,
         };
         // A deleted ticket's review isn't there to see.
-        if after.remote.is_none() && after.ticket().is_some() && ticket.as_ref().is_none_or(|ticket| ticket.deleted) {
+        if after.host() == ReviewHost::Local
+            && after.ticket().is_some()
+            && ticket.as_ref().is_none_or(|ticket| ticket.deleted)
+        {
             continue;
         }
         let tasks = Tasks::new(ticket, 0);
@@ -163,7 +167,7 @@ impl Known<'_> {
             review_keys: review_keys(review),
             author: Some(who(&review.created_by)),
             reviewers: review.reviewers.iter().map(|reviewer| party(&reviewer.party)).collect(),
-            host: Some(host(review.remote.as_ref())),
+            host: Some(review.host().remote().map_or_else(|| "local".into(), |host| host.key().into())),
             title: Some(review.title.clone()),
             url: review.remote.as_ref().and_then(|remote| remote.url.clone()),
             ..on
@@ -185,12 +189,13 @@ impl Known<'_> {
     /// Whether it was opened, got new commits on its host, was merged or closed.
     fn standing(&self, before: Option<&CodeReview>, after: &CodeReview) -> Vec<Event> {
         let of = review_named(after);
-        let host = after.remote.as_ref().map(|remote| Actor::Host { host: remote.host });
+        let host = after.host().remote().map(|host| Actor::Host { host });
         let event =
             |name: &str, at: i64, by: Option<&Actor>, text: String| Event { text, ..self.review(name, at, by, after) };
         let mut events = Vec::new();
         // A local review whose branch gets a pull request is opened there.
-        let was_there = before.filter(|before| before.remote.is_some() || after.remote.is_none());
+        let was_there =
+            before.filter(|before| before.host() == ReviewHost::Github || after.host() == ReviewHost::Local);
         match was_there {
             None => {
                 let by = &after.created_by;
@@ -319,7 +324,7 @@ impl Known<'_> {
         let mut parties: Vec<Party> = after.reviewers.iter().map(|reviewer| reviewer.party.clone()).collect();
         parties.extend(after.created_by.party().filter(|author| !parties.contains(author)));
         parties.retain(|party| after.awaits(party) && !before.is_some_and(|before| before.awaits(party)));
-        let host = after.remote.as_ref().map(|remote| Actor::Host { host: remote.host });
+        let host = after.host().remote().map(|host| Actor::Host { host });
         parties
             .iter()
             .map(|on| {

@@ -4,6 +4,7 @@
 # setup: git -C "$XDG/../github-source" update-ref refs/pull/17/head HEAD && git -C "$XDG/../github-source" config uploadpack.allowReachableSHA1InWant true
 # setup: git -C "$REPO" remote add origin https://github.com/fixture/demo.git && git -C "$REPO" config "url.$XDG/../github-source.insteadOf" https://github.com/fixture/demo.git
 # setup: mkdir -p "$XDG/state" && printf initial > "$XDG/state/github-stage" && printf '%s %s\n' "$(git -C "$XDG/../github-source" rev-parse HEAD)" "$(git -C "$REPO" rev-parse main)" > "$XDG/state/github-commits"
+# setup: touch "$XDG/state/github-reviewer-fixture"
 # setup: printf '#!/bin/sh\n[ "$1 $2" = "auth token" ] && { echo ghp_fixture; exit 0; }\nexit 1\n' > "$XDG/../bin/gh"
 # setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
 # env: GIT_ALLOW_PROTOCOL=file
@@ -49,7 +50,7 @@ text Approved
 entity review remote.key=demo#17 reviewers.0.party.id=operator reviewers.0.answer.type=approved
 text Reviewer You
 text Reviewer Pat Contributor, added by You
-sql SELECT count(*) FROM entities, json_each(body, '$.reviewers') WHERE kind = 'review' AND id = 'q1' AND value ->> '$.answer' IS NULL => 1
+sql SELECT count(*) FROM entities, json_each(body, '$.reviewers') WHERE kind = 'review' AND entities.id = 'q1' AND value ->> '$.answer' IS NULL => 1
 # Merge is refused by GitHub: a toast with its reason, the review stays open.
 sh touch "$XDG/state/github-merge-refuse"
 click Merge

@@ -27,7 +27,7 @@ use crate::model::{
     Actor, HOSTED, Party, ReviewChange, ReviewRequest, ReviewState, TaskId, ThreadRef, Verdict, WaitingOn, number,
     strip_key,
 };
-use crate::remote::Remote;
+use crate::remote::{Host, Remote};
 
 /// A review's id: `PR-3` (pull request) as people and agents see and write
 /// it. The store keys it as [`Self::key`], `r3`.
@@ -200,6 +200,29 @@ pub struct HostedReview {
     pub in_scope: bool,
 }
 
+/// Where a pull request lives. GitHub is the only external pull request host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewHost {
+    Local,
+    Github,
+}
+
+impl ReviewHost {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Local => "Local",
+            Self::Github => "GitHub",
+        }
+    }
+
+    pub const fn remote(self) -> Option<Host> {
+        match self {
+            Self::Local => None,
+            Self::Github => Some(Host::Github),
+        }
+    }
+}
+
 /// A code review.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodeReview {
@@ -252,9 +275,9 @@ impl CodeReview {
         }
     }
 
-    /// Whether it's a pull request on GitHub.
-    pub fn on_github(&self) -> bool {
-        self.remote.as_ref().is_some_and(|remote| remote.host == crate::remote::Host::Github)
+    /// The host governs what can act on its branch, review and merge.
+    pub const fn host(&self) -> ReviewHost {
+        if self.remote.is_none() { ReviewHost::Local } else { ReviewHost::Github }
     }
 
     /// Whether it still takes comments and an answer.
@@ -302,7 +325,7 @@ impl CodeReview {
 
     /// Local work authorized to merge, as opposed to a GitHub approval.
     pub fn awaits_agent_merge(&self) -> bool {
-        self.remote.is_none() && self.is_open() && self.request.awaits_merge()
+        self.host() == ReviewHost::Local && self.is_open() && self.request.awaits_merge()
     }
 
     /// Whether it closed with its ticket, and no longer takes edits or comments.
@@ -335,7 +358,7 @@ impl CodeReview {
     pub fn record_reviewer_answer(&mut self, by: &Actor, verdict: &Verdict) {
         let party = by.party().or_else(|| {
             // In a local thread an agent submits a review to record the operator's feedback.
-            (self.remote.is_none() && matches!(by, Actor::Agent { .. })).then(Party::operator)
+            (self.host() == ReviewHost::Local && matches!(by, Actor::Agent { .. })).then(Party::operator)
         });
         if let Some(reviewer) = self.reviewers.iter_mut().find(|r| Some(&r.party) == party.as_ref()) {
             reviewer.record(verdict);
@@ -391,7 +414,8 @@ impl Reviewer {
     /// A comment-only round answers a request without replacing an approval or objection.
     pub fn record(&mut self, verdict: &Verdict) {
         match verdict {
-            Verdict::Merge | Verdict::Closed => {}
+            Verdict::Merge => self.answer = Some(Verdict::Approved),
+            Verdict::Closed => {}
             Verdict::Commented if self.answer.is_some() => {}
             _ => self.answer = Some(verdict.clone()),
         }

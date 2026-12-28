@@ -10,9 +10,12 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
-use super::ReviewScreen;
+use super::{ReviewScreen, ScreenTab};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_tasks::CodeReview;
+use ar_tasks::ReviewHost;
+use ar_tasks::review::ReviewChecks;
 use ar_tasks::review_checks::{self, CheckRun, CheckState, ChecksAction, Gate};
 
 /// The most lines of a log a row shows.
@@ -36,19 +39,82 @@ impl ReviewScreen {
         review_checks::hosted_gate(review, &book.runs_of(self.id, &snapshot.head))
     }
 
-    /// The section, when the repo has checks for this review or it's a pull request with GitHub's.
+    /// The header button points to the host's checks, or jumps to the local Checks section.
+    pub(super) fn render_checks_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let review = self.reviews.read(cx).get(self.id)?;
+        let (checks, url) = match review.host() {
+            ReviewHost::Local => (self.local_check_status(review, cx), None),
+            ReviewHost::Github => (
+                review.request.hosted.as_ref().map_or(ReviewChecks::None, |pr| pr.checks),
+                review.remote.as_ref().and_then(|remote| remote.url.as_ref()).map(|url| format!("{url}/checks")),
+            ),
+        };
+        let theme = cx.theme();
+        let (glyph, color, label) = match checks {
+            ReviewChecks::Passing => (IconName::CircleCheck, theme.success, "Checks passing"),
+            ReviewChecks::Failing => (IconName::CircleX, theme.danger, "Checks failing"),
+            ReviewChecks::Running => (IconName::CircleDot, theme.warning, "Checks running"),
+            ReviewChecks::None => (IconName::CircleDashed, theme.muted_foreground, "No checks"),
+        };
+        Some(
+            Button::new("review-checks-link")
+                .icon(icon(glyph, IconSize::Sm).text_color(color))
+                .ghost()
+                .small()
+                .accessibility_label(label)
+                .tooltip(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(url) = &url {
+                        cx.open_url(url);
+                    } else {
+                        this.tab = ScreenTab::Overview;
+                        this.show_empty_checks = true;
+                        this.keep_place.jump_to("checks");
+                        this.focus.focus(window, cx);
+                        cx.notify();
+                    }
+                })),
+        )
+    }
+
+    fn local_check_status(&self, review: &CodeReview, cx: &App) -> ReviewChecks {
+        let book = self.checks.read(cx).get();
+        let Some(checks) = book.of(self.id).filter(|checks| checks.gated()) else { return ReviewChecks::None };
+        let Some(head) = review.request.snapshot.as_ref().map(|snapshot| &snapshot.head) else {
+            return ReviewChecks::None;
+        };
+        if !checks.errors.is_empty() {
+            return ReviewChecks::Failing;
+        }
+        if checks.head != *head || review.request.unpinned() {
+            return ReviewChecks::Running;
+        }
+        let runs = book.runs_of(self.id, head);
+        if runs.iter().any(|run| !run.state.is_clear() && !run.state.is_live()) {
+            ReviewChecks::Failing
+        } else if runs.iter().any(|run| run.state.is_live()) {
+            ReviewChecks::Running
+        } else if runs.is_empty() {
+            ReviewChecks::None
+        } else {
+            ReviewChecks::Passing
+        }
+    }
+
+    /// The section, when checks are set up or someone opens it from the header.
     pub(super) fn render_checks(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let reviews = self.reviews.read(cx);
         let review = reviews.get(self.id)?;
-        let head = review.request.snapshot.as_ref()?.head.clone();
+        let head = review.request.snapshot.as_ref().map_or("", |snapshot| snapshot.head.as_str());
         let open = self.open(cx);
         let book = self.checks.read(cx).get();
         let checks = book.of(self.id).filter(|checks| checks.gated());
-        let runs: Vec<CheckRun> = book.runs_of(self.id, &head).into_iter().cloned().collect();
+        let runs: Vec<CheckRun> = book.runs_of(self.id, head).into_iter().cloned().collect();
         // A pull request with no checks on GitHub has no section, unless the repo's own are there.
-        let hosted = review.on_github() && runs.iter().any(|run| run.source == review_checks::CheckSource::Github);
+        let hosted = review.host() == ReviewHost::Github
+            && runs.iter().any(|run| run.source == review_checks::CheckSource::Github);
         if checks.is_none() && !hosted {
-            return None;
+            return self.show_empty_checks.then(|| self.empty_checks(cx));
         }
         let theme = cx.theme().clone();
         let mut reasons = self.gate_reasons(Gate::Merge, cx);
@@ -130,6 +196,19 @@ impl ReviewScreen {
                 .child(div().flex_1().min_w_0().child(SharedString::from(gate_text))),
         );
         Some(card.into_any_element())
+    }
+
+    fn empty_checks(&self, cx: &App) -> AnyElement {
+        h_flex()
+            .id("review-checks")
+            .role(gpui::Role::Group)
+            .aria_label("Checks")
+            .gap_2()
+            .text(Text::Xs, cx)
+            .text_color(cx.theme().muted_foreground)
+            .child(icon(IconName::ListChecks, IconSize::Sm))
+            .child("Checks · No checks")
+            .into_any_element()
     }
 
     fn render_check_row(&self, n: usize, run: &CheckRun, can_run: bool, cx: &mut Context<Self>) -> AnyElement {

@@ -25,7 +25,6 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::mcp_import::{self, Choice};
 use crate::ui::repo_settings::{list, mono, muted, name as name_label, row};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_agents::AgentKind;
 use ar_agents::mcp::RemoteKind;
 use ar_data::Actor;
 use ar_store::mcp::{self as store, Health, McpAction, McpServer, McpState, Own, SignInStatus, Transport};
@@ -511,8 +510,6 @@ impl McpServersView {
                         })),
                 )
         });
-        // Only the app's own agent has connections the threads could share.
-        let sharing = data::settings().read(|settings| settings.agent_enabled(AgentKind::Hub)).then_some(form.shared);
         Some(
             v_flex()
                 .px_3()
@@ -544,18 +541,16 @@ impl McpServersView {
                     )
                     .child(muted("Agents use your own Chrome, signed in as you".into(), cx))
                 })
-                .when_some(sharing, |this, shared| {
-                    this.child(h_flex().child(
-                        Switch::new("share-server").label("Share between threads").checked(shared).on_click(
-                            cx.listener(|this, on: &bool, _, cx| {
-                                if let Some(form) = &mut this.form {
-                                    form.shared = *on;
-                                }
-                                cx.notify();
-                            }),
-                        ),
-                    ))
-                })
+                .child(h_flex().child(
+                    Switch::new("share-server").label("Share between threads").checked(form.shared).on_click(
+                        cx.listener(|this, on: &bool, _, cx| {
+                            if let Some(form) = &mut this.form {
+                                form.shared = *on;
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                ))
                 .child(
                     h_flex()
                         .gap_1()

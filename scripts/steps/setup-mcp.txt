@@ -1,14 +1,17 @@
-# Setup ends with the MCP servers found in the agents' own files (Claude
+# Setup starts with the two sign-ins, one of which is enough, and ends with the MCP servers found in the agents' own files (Claude
 # Code's user servers and the repo's .mcp.json here), all selected, to
 # Import or Skip; the claude.ai connectors aren't used, which it says. Only the
 # chosen ones come in, after the files are copied aside; the others aren't
 # offered again. Nothing came in before.
 # setup: "$ROOT/scripts/ui-agents.py" claude
 # setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['setup_done'] = False; json.dump(settings, open(path, 'w'))"
+# env: FAKE_CLAUDE_PLAN=max
 # setup: printf '%s' '{"mcpServers":{"notes":{"command":"notes-mcp","env":{"NOTES_KEY":"user-key-1"}}}}' > "$HOME/.claude.json" && printf '%s' '{"mcpServers":{"docs":{"command":"npx","args":["-y","docs-mcp"]}}}' > "$REPO/.mcp.json"
 text Next
 sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 0
-shot agents
+text Sign out of Claude
+text Sign in to ChatGPT
+shot sign-in
 click Next
 text Add repos…
 shot repos

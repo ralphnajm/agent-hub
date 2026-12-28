@@ -195,10 +195,9 @@ pub trait Adapter: Send + Sync {
 
     /// The model a ticket's work runs on when the ticket names none, as the
     /// agent takes it: its strongest when the ticket asks for it, else its
-    /// own setup for such work, if it has one. `models` are those it offers
-    /// now. None leaves the agent's own default ([`StartOptions::ticket`]
+    /// own setup for such work, if it has one. None leaves the agent's own default ([`StartOptions::ticket`]
     /// says what else a ticket gets).
-    fn ticket_model(&self, _strongest: bool, _models: &[ModelOption]) -> Option<String> {
+    fn ticket_model(&self, _strongest: bool) -> Option<String> {
         None
     }
 

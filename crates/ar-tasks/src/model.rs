@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use ar_agents::AgentKind;
+use ar_agents::{AgentKind, Provider};
 
 use crate::remote::{Remote, RemoteId};
 
@@ -327,9 +327,11 @@ impl Task {
         if self.status == Status::Blocked { &self.answered } else { &[] }
     }
 
-    /// The ticket's assignment, or the user's default for a ticket without one.
-    pub fn agent_for_start(&self, default: AgentKind) -> AgentSpec {
-        self.agent.clone().unwrap_or(AgentSpec { kind: default, model: None, effort: None })
+    /// The ticket's assignment; for a ticket without one, Agent Hub's own agent
+    /// on the user's `default` model, unless it asks for the strongest.
+    pub fn agent_for_start(&self, default: Option<&str>) -> AgentSpec {
+        let model = default.filter(|_| !self.strongest).map(str::to_owned);
+        self.agent.clone().unwrap_or(AgentSpec { kind: AgentKind::Hub, model, effort: None })
     }
 
     /// Whether an agent is assigned or already works on the ticket.
@@ -502,6 +504,23 @@ pub struct AgentSpec {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+}
+
+impl AgentSpec {
+    /// Whose model it is; none while that's left to the default model.
+    pub fn provider(&self) -> Option<Provider> {
+        if self.kind == AgentKind::Hub && self.model.is_none() { None } else { self.kind.plan(self.model.as_deref()) }
+    }
+
+    /// Whether `agent`, as someone names it, says it: `claude` and `codex` stand
+    /// for their provider's models, on whichever agent.
+    pub fn is_of(&self, agent: AgentKind) -> bool {
+        match agent {
+            AgentKind::Hub => self.kind == AgentKind::Hub,
+            AgentKind::Claude => self.provider() == Some(Provider::Claude),
+            AgentKind::Codex => self.provider() == Some(Provider::ChatGpt),
+        }
+    }
 }
 
 impl Assignee {

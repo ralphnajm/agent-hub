@@ -82,7 +82,7 @@ fn broken_claude(claude: Option<&Path>) -> String {
         "A ChatGPT model from the model menu can go on with the thread meanwhile.".to_owned()
     } else {
         format!(
-            "To go back, set Settings > Agents > Claude Code > Command to an older one on this computer, then send \
+            "To go back, set Settings > Models > Claude > Command to an older one on this computer, then send \
              your message again: {}",
             older.join(", ")
         )
@@ -115,7 +115,7 @@ fn older_versions(claude: &Path, version: (u32, u32, u32)) -> Vec<String> {
 
 /// The numbers of a model's version in its `id`, such as 6 and 3 of
 /// `openai-codex/gpt-6.3-astra`. A date in it is none of them.
-fn model_version(id: &str) -> Vec<u32> {
+pub fn model_version(id: &str) -> Vec<u32> {
     id.split(|c: char| !c.is_ascii_digit()).filter_map(|part| part.parse().ok()).filter(|part| *part < 1000).collect()
 }
 
@@ -347,21 +347,6 @@ impl Adapter for PiAdapter {
     /// It's only ever used from the app, which knows its repos.
     fn used_folders(&self, _home: &Path) -> Vec<(PathBuf, u64)> {
         Vec::new()
-    }
-
-    /// The strongest of the provider it runs on by default, the first it
-    /// lists: the newest Astra of `ChatGPT`'s, the newest Fable of Claude's.
-    fn ticket_model(&self, strongest: bool, models: &[ModelOption]) -> Option<String> {
-        let provider = models.first().filter(|_| strongest)?.id.split('/').next()?;
-        let family = match provider {
-            CLAUDE => "fable",
-            account::PROVIDER => "astra",
-            _ => return None,
-        };
-        let of_family =
-            |id: &str| id.strip_prefix(provider).is_some_and(|name| name.split(['/', '-']).any(|part| part == family));
-        let strongest = models.iter().filter(|model| of_family(&model.id)).max_by_key(|model| model_version(&model.id));
-        strongest.map(|model| model.id.clone())
     }
 
     fn repo_config(&self, repo: &Path, home: &Path) -> RepoConfig {
@@ -1082,42 +1067,12 @@ mod tests {
         let versions = versions.canonicalize().unwrap();
         assert!(hint.starts_with("Claude Code 2.1.358 is installed"), "{hint}");
         let older = format!("again: {0}/2.1.357, {0}/2.1.99", versions.display());
-        assert!(hint.contains("Settings > Agents > Claude Code > Command") && hint.ends_with(&older), "{hint}");
+        assert!(hint.contains("Settings > Models > Claude > Command") && hint.ends_with(&older), "{hint}");
         // Nothing older to go back to, or installed another way.
         for file in ["2.1.99", "notes.txt"] {
             let hint = broken_claude(Some(&versions.join(file)));
             assert!(!hint.contains("Settings") && hint.contains(TESTED_CLAUDE), "{hint}");
         }
-    }
-
-    #[test]
-    fn the_strongest_is_the_newest_of_its_family_on_the_provider_it_runs_on() {
-        let adapter = PiAdapter::new(&SIGNED_OUT, || None);
-        let models = |ids: &[&str]| -> Vec<ModelOption> {
-            let model = |id: &&str| ModelOption {
-                id: (*id).to_owned(),
-                model: None,
-                name: String::new(),
-                efforts: Vec::new(),
-                detail: None,
-            };
-            ids.iter().map(model).collect()
-        };
-        let claude = [
-            "claude-code/default",
-            "claude-code/claude-opus-5-6",
-            "claude-code/claude-fable-5-20251001",
-            "claude-code/claude-fable-5-2",
-            "claude-code/claude-fable-5-1",
-        ];
-        let gpt = ["openai-codex/gpt-6.2-sol", "openai-codex/gpt-6-astra", "openai-codex/gpt-6.3-astra"];
-        let strongest = |ids: &[&str]| adapter.ticket_model(true, &models(ids));
-        assert_eq!(strongest(&claude).as_deref(), Some("claude-code/claude-fable-5-2"));
-        assert_eq!(strongest(&[&gpt[..], &claude[..]].concat()).as_deref(), Some("openai-codex/gpt-6.3-astra"));
-        assert_eq!(strongest(&["openai-codex/gpt-10-astra", gpt[2]]).as_deref(), Some("openai-codex/gpt-10-astra"));
-        assert_eq!(strongest(&["fake/echo"]), None);
-        assert_eq!(strongest(&[]), None);
-        assert_eq!(adapter.ticket_model(false, &models(&gpt)), None);
     }
 
     #[test]

@@ -92,6 +92,9 @@ pub struct MessageSource {
     pub repo: PathBuf,
     pub thread: String,
     pub agent: crate::AgentKind,
+    /// The model its agent ran on then, for its mark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 impl Queued {

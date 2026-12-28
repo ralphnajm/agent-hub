@@ -11,7 +11,7 @@ pub mod chips;
 pub mod menu;
 pub mod quick;
 
-use ar_agents::AgentKind;
+use ar_agents::Provider;
 pub use ar_store::ui_state::{Clause, FilterSet, QuickFilter, QuickFilters, ViewGrouping, ViewLayout};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -71,7 +71,7 @@ pub enum Mark {
     /// A bot's avatar, by its id.
     Bot(String),
     Icon(IconName, Tone),
-    Agent(AgentKind),
+    Provider(Provider),
     /// A host's logo.
     Host(ar_tasks::Host),
 }

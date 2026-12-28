@@ -2,7 +2,7 @@
 # waits on the worker, never on the operator. The bot's row says it needs them
 # and why, one notification says it too, and the ticket waits on the bot. With
 # the agent on again, the request reaches the bot by itself.
-# setup: "$ROOT/scripts/ui-agents.py" claude codex
+# setup: "$ROOT/scripts/ui-agents.py" codex claude
 # setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"codex","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan the work.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 click Conversations
 text Start a chat
@@ -14,14 +14,8 @@ key Return
 item OK: hello hubie
 sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Pick a colour\", \"purpose\": \"Ask a question.\", \"repo\": \"$REPO\", \"assignee\": \"bot:hubie\", \"agent\": \"claude\"}"
 # The operator turns Codex off, then the worker asks.
-click 25 846                  # Settings, under the operator's face
-text Search settings
-click 111 154                 # Agents
-settled
-scroll 835 600 40
-scroll 835 600 -2
-settled
-click Enable Codex
+sh python3 -c "import os, sqlite3; db = sqlite3.connect(os.environ['HUB']); db.execute(\"UPDATE entities SET body = json_set(body, '$.value', json_array('claude')) WHERE kind = 'settings' AND id = 'agents'\"); db.commit()"
+restart
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["claude"]
 sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t1", "status": "in_development"}'
 within 28 log Desktop notification: Hubie: Codex is disabled: AH-1 waits on Hubie
@@ -42,14 +36,8 @@ restart
 text Work: Waiting on Hubie
 nolog Asked the bot what its thread asks
 # On again, the bot gets the request by itself.
-click 25 846                  # Settings
-text Search settings
-click 111 154                 # Agents
-settled
-scroll 835 600 40
-scroll 835 600 -2
-settled
-click Enable Codex
+sh python3 -c "import os, sqlite3; db = sqlite3.connect(os.environ['HUB']); db.execute(\"UPDATE entities SET body = json_set(body, '$.value', json_array('claude', 'codex')) WHERE kind = 'settings' AND id = 'agents'\"); db.commit()"
+restart
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["claude","codex"]
 within 28 log Asked the bot what its thread asks
 within 28 item A thread working for you waits on you.

@@ -32,7 +32,6 @@ use super::tickets_view::{TicketScope, TicketsView};
 use super::work_state::{Standing, WorkState};
 use super::workspace::WorkspaceView;
 use crate::clock::now;
-use crate::ui::assets::agent_icon;
 use crate::ui::host_mark::ticket_key;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::places;
@@ -371,7 +370,7 @@ impl WorkspaceView {
                     Assignee::Person { id } | Assignee::Bot { id } => id,
                     Assignee::Unassigned => "No assignee",
                 },
-                task.agent.as_ref().map_or("", |spec| spec.kind.name()),
+                task.agent.as_ref().and_then(ar_tasks::AgentSpec::provider).map_or("", ar_agents::Provider::name),
                 task.agent.as_ref().and_then(|spec| spec.model.as_deref()).unwrap_or_default(),
                 &task.repo.as_deref().map_or_else(String::new, path_name),
             ],
@@ -398,7 +397,7 @@ impl WorkspaceView {
         let items: Vec<_> = candidates.iter().map(|task| facts.item(task)).collect();
         let known = Known {
             bots: self.bots.iter().map(|bot| (bot.id.as_str(), bot.name.as_str())).collect(),
-            agents: self.agents.iter().map(|agent| agent.kind).collect(),
+            model_name: &|kind, model| self.catalog.read(cx).model_name(kind, model),
             repos: self.workspace.repos(),
             named_projects: self.tasks.projects(),
         };
@@ -1596,7 +1595,8 @@ impl WorkspaceView {
                         self.work_mark(format!("card-orb-{id}"), &state, IconSize::Sm, cx).0
                     }))
                     .when_some(task.agent.as_ref(), |this, spec| {
-                        this.child(agent_icon(spec.kind).size(IconSize::Sm.px()))
+                        let (mark, _) = self.catalog.read(cx).face(spec.kind, spec.model.as_deref());
+                        this.child(mark.size(IconSize::Sm.px()))
                     })
                     .children(
                         assignee_mark(&task.handler(), task.repo.as_deref(), cx)

@@ -44,6 +44,7 @@ pub struct Filter {
     /// `Some(None)` lists the tasks in no project.
     pub project: Option<Option<crate::projects::ProjectId>>,
     pub assignee: Option<AssigneeFilter>,
+    /// Tickets [of it](crate::AgentSpec::is_of).
     pub agent: Option<AgentKind>,
     /// Any of these; all statuses when empty.
     pub statuses: Vec<Status>,
@@ -59,7 +60,7 @@ pub enum AssigneeFilter {
     Unassigned,
     Operator,
     Bot(String),
-    /// Any model of this agent.
+    /// Tickets [of it](crate::AgentSpec::is_of).
     Agent(AgentKind),
 }
 
@@ -70,7 +71,7 @@ impl AssigneeFilter {
             (Self::Unassigned, _) => task.assignee == Assignee::Unassigned,
             (Self::Operator, assignee) => assignee.is_operator(),
             (Self::Bot(want), Assignee::Bot { id }) => want == id,
-            (Self::Agent(want), _) => task.agent.as_ref().is_some_and(|agent| agent.kind == *want),
+            (Self::Agent(want), _) => task.agent.as_ref().is_some_and(|agent| agent.is_of(*want)),
             _ => false,
         }
     }
@@ -81,7 +82,7 @@ impl Filter {
         self.repo.as_ref().is_none_or(|repo| task.repo == *repo)
             && self.project.is_none_or(|project| task.project == project)
             && self.assignee.as_ref().is_none_or(|assignee| assignee.matches(task))
-            && self.agent.is_none_or(|kind| task.agent.as_ref().is_some_and(|agent| agent.kind == kind))
+            && self.agent.is_none_or(|kind| task.agent.as_ref().is_some_and(|agent| agent.is_of(kind)))
             && (self.statuses.is_empty() || self.statuses.contains(&task.status))
             && self.parent.is_none_or(|parent| task.parent == Some(parent))
             && self.created_by.as_ref().is_none_or(|actor| task.created_by == *actor)

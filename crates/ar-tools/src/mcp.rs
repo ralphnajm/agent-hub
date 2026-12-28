@@ -137,7 +137,7 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "thread_watch" => shown("Watched another thread", None),
         "thread_answer" => shown("Answered another thread", None),
         "thread_permit" => shown("Decided another thread's tool", None),
-        "thread_continue_with" => shown("Continued another thread with another agent", None),
+        "thread_continue_with" => shown("Continued another thread with another model", None),
         "pull_request_open" => Some(Described::Review),
         "pull_request_list" => shown("Listed pull requests", None),
         "pull_request_get" => shown("Read a pull request", None),

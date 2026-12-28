@@ -10,7 +10,7 @@
 text Message Hub
 click Demo · Settings
 text Search settings
-click Agents settings
+click Models settings
 text Import from Claude Code and Codex
 scroll 800 500 30             # the MCP servers, under the agents
 click Add
@@ -49,7 +49,7 @@ click Use notes
 within 30 textmatch notes · Connected
 # The screen opened anew (another tab and back) checks again.
 click General settings
-click Agents settings
+click Models settings
 scroll 800 500 30
 within 30 textmatch oauth-docs · Needs sign-in.*
 within 30 textmatch broken-tracker · Failed · .+

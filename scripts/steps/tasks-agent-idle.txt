@@ -11,11 +11,9 @@ notext Ticket title
 click AH-1 Tidy the readme                 # its card opens its page
 text Leave a comment…
 key g
-text Choose agent…
-click Hub
-text Default model
-click Default model
-key Escape
+text Choose model…
+click GPT-6 Luna
+click Default effort
 entity task "title=Tidy the readme" assignee.type=person assignee.id=operator agent.kind=hub
 mark
 click 1083 112                # its status

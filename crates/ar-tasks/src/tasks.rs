@@ -21,8 +21,6 @@
 //! back as history [`Entry`]s, per task, for the store to append, and as
 //! [`ReviewNews`] for the reviews.
 
-use ar_agents::AgentKind;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -998,7 +996,7 @@ impl Tasks {
     /// Applies `op` for `role` at `now` (Unix seconds), or changes nothing
     /// and says why.
     pub fn apply(&mut self, role: &Role, op: Op, now: i64) -> Result<Applied, Refused> {
-        self.apply_with_threads(role, op, now, AgentKind::Claude, |_| Ok(None))
+        self.apply_with_threads(role, op, now, None, |_| Ok(None))
     }
 
     /// Notes on review `id`'s timeline that its work was merged though the
@@ -1015,12 +1013,12 @@ impl Tasks {
         role: &Role,
         op: Op,
         now: i64,
-        default_agent: AgentKind,
+        default_model: Option<&str>,
         thread_meta: impl Fn(&ThreadRef) -> Result<Option<ThreadMeta>, Refused>,
     ) -> Result<Applied, Refused> {
         let op = permissions::admit(self, role, op)?;
         let mut run = Run { tasks: self, actor: role.actor(), now, applied: Applied::default() };
-        run.op(op, default_agent, thread_meta)?;
+        run.op(op, default_model, thread_meta)?;
         Ok(run.applied)
     }
 }
@@ -1037,7 +1035,7 @@ impl Run<'_> {
     fn op(
         &mut self,
         op: Op,
-        default_agent: AgentKind,
+        default_model: Option<&str>,
         thread_meta: impl Fn(&ThreadRef) -> Result<Option<ThreadMeta>, Refused>,
     ) -> Result<(), Refused> {
         match op {
@@ -1045,7 +1043,7 @@ impl Run<'_> {
                 inner @ (Op::ReviewComment { .. }
                 | Op::Answer { .. }
                 | Op::EditReview { .. }
-                | Op::EditReviewComment { .. }) => self.op(inner, default_agent, thread_meta),
+                | Op::EditReviewComment { .. }) => self.op(inner, default_model, thread_meta),
                 _ => Err(Refused::Invalid(
                     "Only a pull request's comments, edits and reviews can be posted for the operator".into(),
                 )),
@@ -1115,7 +1113,7 @@ impl Run<'_> {
                 self.record(id, Change::Unlinked { thread });
                 Ok(())
             }
-            Op::Start { id, thread } => self.start(id, thread, default_agent),
+            Op::Start { id, thread } => self.start(id, thread, default_model),
             Op::Comment { id, text } => {
                 self.task(id)?;
                 let text = non_empty(&text, "The comment is empty")?;
@@ -2365,13 +2363,13 @@ impl Run<'_> {
         Ok(task)
     }
 
-    fn start(&mut self, id: TaskId, thread: ThreadRef, default_agent: AgentKind) -> Result<(), Refused> {
+    fn start(&mut self, id: TaskId, thread: ThreadRef, default_model: Option<&str>) -> Result<(), Refused> {
         if self.work_to_start(id)?.handler() == Assignee::Unassigned {
             self.assign(id, Some(self.caller_party()), AgentChange::Keep)?;
         }
         let task = self.task(id)?;
         let party = task.assignee.clone();
-        let agent = task.agent_for_start(default_agent);
+        let agent = task.agent_for_start(default_model);
         self.check_free(id, &thread)?;
         self.set_assignment(id, &party, Some(&agent));
         self.begin_work(id, thread);

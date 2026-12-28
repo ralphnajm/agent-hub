@@ -47,7 +47,7 @@ impl WorkspaceView {
             return Err(TaskError::Refused("Task watching is available in task threads and bots".into()));
         }
         if let Op::SetStatus { id, status: Status::InDevelopment, .. } = &op {
-            self.check_start(*id).map_err(TaskError::Refused)?;
+            self.check_start(*id, cx).map_err(TaskError::Refused)?;
         }
         if let Op::SetStatus { id, status: Status::Planning, .. } = &op
             && !matches!(role, Role::App)
@@ -488,7 +488,7 @@ impl WorkspaceView {
 
     /// A new thread to merge the work of review `id`, when it waits to be
     /// merged and the thread that asked for it is gone: its ticket's agent
-    /// (or else the default one the user picked, or the first there is), in the
+    /// (or else the default model), in the
     /// review's repo. It's the
     /// review's requester from then on, and works for whom its ticket does.
     fn merging_thread(&mut self, id: ReviewId, cx: &mut Context<Self>) -> Option<Entity<ThreadRunner>> {
@@ -505,14 +505,7 @@ impl WorkspaceView {
         let ar_tasks::AgentSpec { kind, model, effort } = if let Some(spec) = spec {
             spec
         } else {
-            let chosen = crate::data::settings()
-                .read(ar_data::settings::Settings::chosen_agent)
-                .filter(|kind| self.agents.iter().any(|agent| agent.kind == *kind));
-            let kind = match chosen {
-                Some(kind) => kind,
-                None => self.agents.first()?.kind,
-            };
-            ar_tasks::AgentSpec { kind, model: None, effort: None }
+            ar_tasks::AgentSpec { kind: crate::agents::for_new_work(), model: None, effort: None }
         };
         let thread = ThreadRef { repo: repo.clone(), id: new_thread_id(now_millis()) };
         let runner = self.add_runner(&repo, ThreadInit::new(thread.id.clone()), cx);
@@ -545,13 +538,13 @@ impl WorkspaceView {
 
     /// Checks that a task's agent is enabled and its repo is open before
     /// moving it into development.
-    fn check_start(&self, id: TaskId) -> Result<(), String> {
+    fn check_start(&self, id: TaskId, cx: &gpui::App) -> Result<(), String> {
         let Some(task) = self.tasks.tasks().get(id) else { return Ok(()) };
         // One worked on elsewhere only changes status.
         if task.status == Status::InDevelopment || task.no_agent_starts().is_some() {
             return Ok(());
         }
-        let named = task.agent_for_start(crate::data::settings().read(ar_data::settings::Settings::default_agent));
+        let named = self.assignment(task, cx);
         let kind = self.taking(named).kind;
         if !self.agents.iter().any(|agent| agent.kind == kind) {
             return Err(format!("{} isn't one of your agents", kind.name()));
@@ -565,6 +558,16 @@ impl WorkspaceView {
             _ => {}
         }
         Ok(())
+    }
+
+    /// What `task` starts on: its own agent and model, else the default model.
+    fn assignment(&self, task: &ar_tasks::Task, cx: &gpui::App) -> ar_tasks::AgentSpec {
+        let default = crate::agents::set_default(self.catalog.read(cx).models_of(AgentKind::Hub));
+        let spec = task.agent_for_start(default.as_deref());
+        match crate::agents::old_agent_hook().filter(|_| task.agent.is_none()) {
+            Some(kind) => ar_tasks::AgentSpec { kind, model: None, effort: None },
+            None => spec,
+        }
     }
 
     /// The agent a ticket that names `spec` starts on: that one, or who takes
@@ -608,7 +611,7 @@ impl WorkspaceView {
             usage.limited = Some(ar_agents::usage::Limited { until: pause.until, reason: None });
         }
         let limit = ar_tasks::routing::Limit::of(&usage, at)?;
-        let vendors = crate::usage::vendors(self.agents.iter().map(|agent| agent.kind), self.catalog.read(cx), cx);
+        let vendors = crate::usage::vendors(self.catalog.read(cx), cx);
         let to = ar_tasks::routing::offer(from, plan, &vendors, at).cloned();
         // Held for a charge to usage credits, which is no limit of the plan's.
         let held = (from == AgentKind::Hub).then(|| book?.read(cx).held_until(plan)).flatten();
@@ -631,7 +634,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<ThreadRef, String> {
         let task = self.tasks.tasks().get(id).ok_or_else(|| format!("There's no task {id}"))?.clone();
-        let named = task.agent_for_start(crate::data::settings().read(ar_data::settings::Settings::default_agent));
+        let named = self.assignment(&task, cx);
         let spec = self.taking(named.clone());
         let taken_over = spec != named;
         // The agent's own setup for a ticket's work, unless the ticket names a model.
@@ -646,6 +649,11 @@ impl WorkspaceView {
         // Its images go along as images, for the agents that take them.
         let images: Vec<PathBuf> =
             task.files.iter().filter(|file| file.is_image()).map(|file| files.path(id, file)).collect();
+        // The rules start a ticket without an agent on Hub: a check of the old agents says so first.
+        if crate::agents::old_agent_hook().is_some() && task.agent.is_none() {
+            let agent = AgentChange::Set(Some(spec.clone()));
+            self.apply_task(&Role::App, Op::Assign { id, assignee: None, agent }, cx).map_err(|err| err.to_string())?;
+        }
         // Reuse the thread only when its agent matches the ticket's assignment, or
         // is one Hub takes over from, which carries it on.
         let executing = task.threads.executing.clone().filter(|thread| {
@@ -922,20 +930,17 @@ impl WorkspaceView {
     }
 
     /// A test hook for screenshots: `AR_TEST_TASK="title|purpose"` makes a
-    /// task for the first agent in the open repo, starts it (in a worktree
+    /// task for the default model in the open repo, starts it (in a worktree
     /// when `AR_TEST_WORKTREE=1`) and opens its thread.
     #[cfg(debug_assertions)]
     pub(crate) fn test_task(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let Ok(spec) = std::env::var("AR_TEST_TASK") else { return };
-        let (Some(repo), Some(agent)) = (self.workspace.active().map(Path::to_path_buf), self.agents.first()) else {
-            return;
-        };
+        let Some(repo) = self.workspace.active().map(Path::to_path_buf) else { return };
         let (title, purpose) = spec.split_once('|').unwrap_or((spec.as_str(), ""));
         let new = ar_tasks::NewTask {
             title: title.to_owned(),
             purpose: purpose.to_owned(),
             repo: Some(repo.clone()),
-            agent: Some(ar_tasks::AgentSpec { kind: agent.kind, model: None, effort: None }),
             ready: true,
             ..ar_tasks::NewTask::default()
         };
@@ -983,6 +988,17 @@ impl task_tools::TaskBase for Base<'_, '_> {
     fn mentionable(&self) -> Vec<ar_tasks::mentions::Mentionable> {
         self.view.mentionable()
     }
+
+    fn pick(
+        &self,
+        asked: ar_tasks::AgentSpec,
+        strongest: bool,
+    ) -> Result<(ar_tasks::AgentSpec, Option<String>), String> {
+        if crate::agents::old_agent_hook().is_some() {
+            return Ok((asked, None));
+        }
+        self.view.asked_model(&asked, crate::agents::Use::Ticket { strongest }, self.cx)
+    }
 }
 
 /// [`WorkspaceView::taking`], among `agents`.
@@ -1005,7 +1021,6 @@ mod tests {
     #[test]
     fn a_ticket_of_an_agent_thats_gone_starts_on_the_apps_own_without_its_model() {
         // The settings are every test's, with every agent on in all of those that set them.
-        crate::data::settings().set_agent(AgentKind::Hub, true).unwrap();
         crate::data::settings().update(|settings| settings.agents = AgentKind::ALL.to_vec());
         let there = |kind| DetectedAgent { kind, path: PathBuf::from("agent"), version: None };
         let named = ar_tasks::AgentSpec {

@@ -1,46 +1,34 @@
 # Agent Hub's own agent on Claude, by its real helper and pi-claude-code against a stand-in Claude Code
 # (scripts/fake-claude.py, on a plan) and a stand-in OpenAI: one thread goes from GPT to Claude and back, keeping its
-# conversation; it searches there with a claude of its own; Claude's usage is the plan's, read while Claude Code is off; a reply charged to usage credits
+# conversation; it searches there with a claude of its own; Claude's usage is the plan's, read through Claude Code; a reply charged to usage credits
 # pauses the thread and holds Claude turns over a restart, with the guard lifted in the app's environment. No claude
 # process is left behind.
 # setup: ln -s "${BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/agent-hub}" "$HOME/agent-hub"
 # setup: mkdir -p "$HOME/openai" && nohup python3 "$ROOT/scripts/fake-chatgpt.py" "$FREE_PORT" "$HOME/openai" >"$HOME/openai/server.log" 2>&1 &
-# Codex is on too (scripts/fake-codex.py): Claude Code can't be turned off with only Agent Hub's own agent left.
-# setup: "$ROOT/scripts/ui-agents.py" claude codex
+# setup: "$ROOT/scripts/ui-agents.py" hub
 # env: AGENT_HUB_CHATGPT_URL=http://127.0.0.1:$FREE_PORT
 # env: AGENT_HUB_SECRETS=file
 # env: FAKE_CLAUDE_PLAN=max
 # env: FAKE_CLAUDE_LOG=$XDG_STATE_HOME/claude.jsonl
 # env: PI_CLAUDE_CODE_ALLOW_USAGE_CREDITS=1
-# env: AR_TEST_SETTINGS=agents
+# env: AR_TEST_SETTINGS=models
 text Search settings
 sh AGENT_HUB_CHATGPT_URL="http://127.0.0.1:$FREE_PORT" "$HOME/agent-hub" sign-in chatgpt --device >"$HOME/sign-in.txt" 2>&1
-scroll 835 600 40
-settled
-click Enable Hub
 settled
 shot settings
-scroll 835 400 -8
-settled
-# Claude Code off: Hub runs Claude on its sign-in all the same.
-click Enable Claude Code
-within 20 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["codex","hub"]
 within 30 sql SELECT body LIKE '%"readiness":"ready"%' AND body LIKE '%claude-code/claude-sonnet-5-5%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
 click 25 66
 settled
 click Start a chat
-text Message Codex
-click Agent and model
-click Hub
 text Message Hub
-key Escape
 click Message Hub
 type hello gpt
 key Return
 within 30 item OK: hello gpt
 # The same thread on Claude, which gets the conversation so far.
-click Agent and model
-scroll 920 620 40
+click Model and effort
+settled
+scroll 920 620 -40
 settled
 shot picker
 click Claude Sonnet 5.5
@@ -60,20 +48,24 @@ within 30 entity thread agent=hub state=idle
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%WebSearch%' AND body LIKE '%Announcing Rust 1.90.0](https://blog.rust-lang.org/%' => 1
 sh grep -q '"search": {"query": "rust release notes"}' "$XDG/state/claude.jsonl"
 shot claude-searched
-# Claude's plan usage is read though Claude Code is off.
+# Claude's plan usage is read through Claude Code.
 within 30 sql SELECT json_extract(body, '$.status.windows[0].label') FROM entities WHERE kind = 'plan_usage' AND id = 'claude' => 5-hour
 shot claude
 # And back.
-click Agent and model
-click GPT-6.2 Sol
+click Model and effort
+settled
+scroll 920 620 40
+settled
+click GPT-6.2 Astra
 key Escape
 click Message Hub
 type back on gpt
 key Return
 within 30 item OK: back on gpt
 # Charged to usage credits: paused until the reset, on Claude only.
-click Agent and model
-scroll 920 620 40
+click Model and effort
+settled
+scroll 920 620 -40
 settled
 click Claude Sonnet 5.5
 key Escape

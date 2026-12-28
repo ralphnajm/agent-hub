@@ -104,6 +104,9 @@ a setup line ([`ui-agents.py`](../scripts/ui-agents.py)):
 # setup: "$ROOT/scripts/ui-agents.py" claude codex
 ```
 
+New work runs on Hub in the app, so with `claude` or `codex` first, that line also has new chats, bots and tickets
+start on that agent (`AR_TEST_AGENT`), as threads from before Hub are.
+
 ```sh
 make check-ui STEPS="scripts/steps/tasks-*.txt"
 make check-ui

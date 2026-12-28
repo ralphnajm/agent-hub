@@ -407,10 +407,10 @@ impl WorkspaceView {
             chip(
                 self,
                 Field::Agent,
-                Self::agent_avatar(props.agent.as_ref(), IconSize::Sm, cx),
+                self.agent_avatar(props.agent.as_ref(), IconSize::Sm, cx),
                 match &props.agent {
                     Some(spec) => self.agent_spec_name(spec, cx),
-                    None => "Default agent".to_owned(),
+                    None => self.default_model_label(cx),
                 },
                 props.agent.is_none(),
                 cx,

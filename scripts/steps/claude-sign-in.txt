@@ -21,44 +21,42 @@ file $HOME/claude-account/signed-in
 # The app opened the page that comes back by itself, not the one for pasting a code.
 sh test "$(cat "$HOME/opened")" = "https://claude.example/oauth/authorize?callback=localhost&state=private-state"
 key ctrl+comma
-click Agents settings
-settled
-scroll 835 600 40
+click Models settings
 settled
 within 20 text Sign out of Claude
 settled
 shot signed-in
 # Signing out asks first: it's Claude Code's sign-in, used beyond the app.
-click last Sign out of Claude
+click Sign out of Claude
 text Confirm signing out of Claude
 file $HOME/claude-account/signed-in
 settled
 shot confirm
-click last Stay signed in to Claude
+click Stay signed in to Claude
 file $HOME/claude-account/signed-in
-click last Sign out of Claude
-click last Confirm signing out of Claude
+click Sign out of Claude
+click Confirm signing out of Claude
 within 20 text Sign in to Claude
 sh test ! -e "$HOME/claude-account/signed-in"
 # A browser that doesn't open: the link, and the code the page gives, pasted.
 sh touch "$HOME/claude-account/browser-stays"
-click last Sign in to Claude
+click Sign in to Claude
 within 20 enabled Copy Claude sign-in link
 settled
 shot waiting
-click last Copy Claude sign-in link
+click Copy Claude sign-in link
 clipboard https://claude.example/oauth/authorize?state=private-state
 copy text/plain $HOME/claude-account/code
-click last Paste Claude code
+click Paste Claude code
 within 20 text Sign out of Claude
 file $HOME/claude-account/signed-in
-click last Sign out of Claude
-click last Confirm signing out of Claude
+click Sign out of Claude
+click Confirm signing out of Claude
 within 20 text Sign in to Claude
-click last Sign in to Claude
+click Sign in to Claude
 within 20 text Cancel Claude sign-in
 sh for pid in $(pgrep -f -- "[f]ake-claude.py auth login"); do tr '\0' '\n' <"/proc/$pid/environ"; done 2>/dev/null | grep -qx "FAKE_CLAUDE_ACCOUNT=$FAKE_CLAUDE_ACCOUNT"
-click last Cancel Claude sign-in
+click Cancel Claude sign-in
 within 20 text Sign in to Claude
 sh ! { for pid in $(pgrep -f -- "[f]ake-claude.py auth login"); do tr '\0' '\n' <"/proc/$pid/environ"; done 2>/dev/null | grep -qx "FAKE_CLAUDE_ACCOUNT=$FAKE_CLAUDE_ACCOUNT"; }
 # Neither the account nor the sign-in's address is in what the app keeps.

@@ -1,0 +1,54 @@
+# Every picker shows one list: the models by provider, each with its logo, and a Sign in for the provider that isn't
+# signed in. A chat, a ticket and its card show the model they run on, and the board filters by provider, then model.
+# setup: mkdir -p "$HOME/claude-account" && printf good-code >"$HOME/claude-account/code"
+# env: FAKE_CLAUDE_ACCOUNT=$HOME/claude-account
+# env: AR_TEST_BROWSER=/bin/true
+text Message Hub
+within 20 text Start a chat
+click Model and effort
+# Claude isn't signed in: its models are a Sign in away.
+within 20 text Sign in to Claude
+text GPT-6.2 Sol
+notext Claude Opus 5.5
+settled
+shot signed-out
+click Sign in to Claude
+within 30 text Claude Opus 5.5
+notext Sign in to Claude
+settled
+shot signed-in
+click Claude Sonnet 5.5
+key Escape
+click Message Hub
+type hello there
+key Return
+item OK: hello there
+entity thread "title=hello there" agent=hub model=claude-code/claude-sonnet-5-5 state=idle
+shot chat
+# A ticket's picker: the model, then its effort.
+click Tickets
+text Search tickets
+click New ticket
+text Ticket title
+type Write the notes
+key ctrl+Return
+click AH-1 Write the notes
+text Leave a comment…
+key g
+text Choose model…
+text Default model
+text Use the strongest model
+settled
+shot ticket-models
+click Claude Opus 5.5
+text Default effort
+settled
+shot ticket-efforts
+click High
+entity task "title=Write the notes" agent.kind=hub agent.model=claude-code/claude-opus-5-5 agent.effort=high
+notext Choose model…
+settled
+shot ticket
+click Back to tickets
+settled
+shot board

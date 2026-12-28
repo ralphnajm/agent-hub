@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use gpui::Context;
 
 use super::workspace::WorkspaceView;
+use crate::agents::Use;
 use crate::clock::now;
 use ar_agents::delivery::{BotNotice, MessageCard, MessageSource, NoticeKind, Origin, PauseNotice};
 use ar_agents::transcript::Item;
@@ -16,8 +17,8 @@ use ar_store::bots::Bot;
 use ar_store::links::{self, Thread, Watch, WatchEvent};
 use ar_store::thread_data;
 use ar_store::threads::{Participant, ThreadMeta, ThreadState, TitleSource};
-use ar_tasks::ThreadRef;
 use ar_tasks::sync::ThreadEvent;
+use ar_tasks::{AgentSpec, ThreadRef};
 use ar_tools::conversation;
 use ar_tools::threads::{self as thread_tools, Call};
 
@@ -90,8 +91,13 @@ impl WorkspaceView {
                 self.decide_request(caller, &thread, &request, &decision, note.as_deref(), cx)
             }
             Call::ContinueWith { thread, agent, model, effort, reason } => {
-                let to = crate::runner::ContinueWith { agent, model, effort, reason };
-                self.continue_thread_for(caller, &thread, &to, cx)
+                let target = self.reachable_thread(caller, &thread)?;
+                let ticket = self.tasks.tasks().executed_by(&target).map(|task| task.strongest);
+                let work = ticket.map_or(Use::Chat, |strongest| Use::Ticket { strongest });
+                let (to, note) = self.asked_model(&AgentSpec { kind: agent, model, effort }, work, cx)?;
+                let to = crate::runner::ContinueWith { agent: to.kind, model: to.model, effort: to.effort, reason };
+                let done = self.continue_thread_for(caller, &thread, &to, cx)?;
+                Ok(note.map_or(done.clone(), |note| format!("{done} {note}.")))
             }
             Call::Watch { thread, events, stop } => {
                 let target = self.reachable_thread(caller, &thread)?;
@@ -150,7 +156,7 @@ impl WorkspaceView {
                     meta.id,
                     self.reach_state(&thread, meta, cx),
                     meta.title,
-                    meta.agent.name()
+                    self.thread_face(&meta.id, meta.agent, meta.model.as_deref(), cx).1
                 );
                 if let Some(task) = self.tasks.tasks().executed_by(&thread) {
                     let _ = write!(line, ", works on {}", task.known_key());
@@ -564,7 +570,8 @@ impl WorkspaceView {
 
     pub(super) fn message_source(&self, thread: &ThreadRef) -> Option<MessageSource> {
         let meta = self.workspace.thread(&thread.repo, &thread.id)?;
-        Some(MessageSource { repo: thread.repo.clone(), thread: thread.id.clone(), agent: meta.agent })
+        let model = meta.model.clone();
+        Some(MessageSource { repo: thread.repo.clone(), thread: thread.id.clone(), agent: meta.agent, model })
     }
 
     /// How a thread is named to another: its id and title.

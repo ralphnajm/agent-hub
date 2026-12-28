@@ -4,7 +4,7 @@
 # each against a fresh fixture: a demo git repo, and settings with only Agent
 # Hub's own agent on, signed in to ChatGPT and Claude, whose helper is
 # scripts/fake-hub.py (no model). `# setup: "$ROOT/scripts/ui-agents.py" claude`
-# in a steps file has others on instead. Runs JOBS files at a time (default: half the CPUs, from 1 to 6), each
+# in a steps file has new work run on Claude Code instead. Runs JOBS files at a time (default: half the CPUs, from 1 to 6), each
 # on its own display, session bus, home and runtime folder. Prints each file's result
 # as it finishes, then a summary; fails if any step fails or the app panics.
 #
@@ -110,7 +110,11 @@ JSON
         done < "$steps"
         # The stand-in for the helper, unless the steps file has the real one.
         if [ -e "$dir/xdg/state/fake-hub" ]; then
-            env+=("AR_TEST_HUB_HELPER=$root/scripts/fake-hub.py")
+            env+=("AR_TEST_HUB_HELPER=$root/scripts/fake-hub.py" FAKE_CLAUDE_PLAN=max)
+        fi
+        # What new work runs on in place of Hub, for what threads from before still do.
+        if [ -e "$dir/xdg/state/old-agent" ]; then
+            env+=("AR_TEST_AGENT=$(cat "$dir/xdg/state/old-agent")")
         fi
         # Software rendering and screenshot encoding can otherwise each use
         # every CPU in every worker.

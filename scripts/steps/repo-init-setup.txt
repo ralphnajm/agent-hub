@@ -3,15 +3,15 @@
 # setup: "$ROOT/scripts/ui-agents.py" claude
 # setup: mv "$REPO/.git" "$REPO/../original.git" && sed -i -e 's/"setup_done": true/"setup_done": false/' -e 's/"repos": \[.*\]/"repos": []/' "$XDG/config/agent-hub/settings.json"
 # env: GIT_CEILING_DIRECTORIES=$REPO/..
-text Next
-click 888 608
+text Sign in to ChatGPT
+click Skip
 text Initialize Git repo?
 shot setup-offer
 key Tab Return
 file $REPO/.git/HEAD ref: refs/heads/main
 notext Initialize Git repo?
 shot setup-repo-list
-click 888 576
+click Next
 text Choose workspace: demo · main
 sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'repos' AND body LIKE '%/demo"%' => 1
 shot setup-initialized

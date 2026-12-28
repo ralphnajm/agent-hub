@@ -1,18 +1,15 @@
-# Bots on Agent Hub's own agent, which is only ever the user's pick for them and has full access: made from the form,
-# switched away and back in its chat, made from a chat, deleted and restored with its conversation, its background
+# Bots on Agent Hub's own agent, which has full access: made from the form, given another model in its chat, made from
+# a chat, deleted and restored with its conversation, its background
 # command stopped by the delete. Its automations and scripts reach it as any bot's do. The real helper on its fake
 # model (no network).
 # env: AGENT_HUB_PI_FAKE_MODEL=1
-# setup: "$ROOT/scripts/ui-agents.py" claude hub
+# setup: "$ROOT/scripts/ui-agents.py" hub
 # setup: mkdir -p "$XDG/data/agent-hub/bots/runner/memory" "$XDG/data/agent-hub/bots/runner/scripts" && printf '%s' '{"version":3,"id":"runner","name":"Runner","agent":"hub","access":"all","thread":"19d0000000c-1-0","created":0}' > "$XDG/data/agent-hub/bots/runner/bot.json" && printf 'Run.' > "$XDG/data/agent-hub/bots/runner/instructions.md" && printf '#!/bin/sh\necho "disk is full"\nexit 3\n' > "$XDG/data/agent-hub/bots/runner/scripts/bad.sh" && chmod +x "$XDG/data/agent-hub/bots/runner/scripts/bad.sh"
 # setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":2,"items":[{"id":"a1","name":"Check in","trigger":{"type":"every","minutes":100000},"action":{"type":"message","text":"Time to check in"},"runs":0,"last_run":%s,"created":%s},{"id":"a2","name":"Disk check","trigger":{"type":"every","minutes":100000},"action":{"type":"run_script","script":"bad.sh","timeout_minutes":5},"runs":0,"last_run":%s,"created":%s}]}' $now $now $now $now > "$XDG/data/agent-hub/bots/runner/automations.json"
 within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'hub' AND body LIKE '%"readiness":"ready"%' => 1
-# A new bot starts on another agent until Hub is picked.
 click Add a bot
 text Name
 type Keeper
-notext Hub always has full access
-click Hub
 text Hub always has full access
 shot new-bot
 click Make bot
@@ -24,27 +21,19 @@ type remember the index
 key Return
 within 30 item OK: remember the index
 within 30 entity thread agent=hub state=idle
-# To Claude Code and back, in the same chat.
-click Agent and model
+# Another model, in the same chat: the bot's from then on.
+click Model and effort
 text Hub always has full access
+settled
 shot picker
-click Claude Code
+click Small
 key Escape
-text Message Claude Code
-click Message Claude Code
-type hello from claude
-key Return
-within 30 item OK: hello from claude
-within 30 entity thread agent=claude state=idle
-click Agent and model
-click Hub
-key Escape
-text Message Hub
 click Message Hub
-type and back
+type hello from small
 key Return
-within 30 item OK:
-within 30 entity thread agent=hub state=idle
+within 30 item OK: hello from small
+within 30 entity thread agent=hub model=fake/small state=idle
+entity bot name=Keeper model=fake/small
 # Deleting it stops what it left in the background; restored, it goes on with its conversation.
 click Message Hub
 type call bash {"command":"sleep 604","background":true}
@@ -93,9 +82,6 @@ shot automations
 # A chat on Hub becomes a bot on it.
 click Start a chat
 sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none
-click Agent and model
-click Hub
-key Escape
 text Message Hub
 click Message Hub
 type plan the docs

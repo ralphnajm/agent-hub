@@ -1,61 +1,30 @@
-//! Settings > Agents' usage section: each plan's windows, how much of each
+//! A provider's usage in Settings > Models: its plan's windows, how much of each
 //! is used and when it resets, its credits, and whether it's limited; read
 //! from the app's local copy ([`UsageBook`]).
 
 use gpui::{
-    AnyElement, App, Context, FontWeight, IntoElement, ParentElement as _, SharedString, Styled as _, div,
+    AnyElement, App, FontWeight, IntoElement, ParentElement as _, SharedString, Styled as _, div,
     prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
-use super::page::{COLUMN, SettingsPage};
+use super::page::SettingsPage;
 use crate::clock::now;
-use crate::ui::assets::provider_icon;
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{SizeExt as _, Text};
 use crate::usage::{UsageBook, clock_time, span};
 use ar_agents::Provider;
 use ar_agents::usage::UsageStatus;
 
 impl SettingsPage {
-    /// The plans' usage: a title, then a card per provider.
-    pub(super) fn render_usage(cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let theme = cx.theme().clone();
-        let book = UsageBook::global(cx);
-        let plans: Vec<(Provider, Option<UsageStatus>, Option<String>, bool)> = book.as_ref().map_or_default(|book| {
-            let book = book.read(cx);
-            book.plans()
-                .map(|provider| {
-                    (
-                        provider,
-                        book.status(provider).cloned(),
-                        book.error(provider).map(str::to_owned),
-                        book.is_unsupported(provider),
-                    )
-                })
-                .collect()
-        });
-        let row = || div().w_full().max_w(px(COLUMN)).mx_auto().px_6();
-        let mut children = vec![
-            row()
-                .pt_2()
-                .pb_1()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .text(Text::Base, cx)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Usage")
-                        .child(div().flex_1().h(px(1.)).ml_2().bg(theme.border)),
-                )
-                .when(plans.is_empty(), |this| {
-                    this.child(div().text(Text::Sm, cx).text_color(theme.muted_foreground).child("Nothing signed in"))
-                })
-                .into_any_element(),
-        ];
-        children.extend(plans.into_iter().map(|(provider, status, error, unsupported)| {
-            row().py_1().child(render_plan(provider, status.as_ref(), error, unsupported, cx)).into_any_element()
-        }));
-        children
+    /// The usage of `provider`'s plan, under its sign-in; none while there's nothing of it.
+    pub(super) fn render_usage(provider: Provider, cx: &App) -> Option<AnyElement> {
+        let book = UsageBook::global(cx)?;
+        let book = book.read(cx);
+        book.plans().any(|plan| plan == provider).then(|| {
+            let error = book.error(provider).map(str::to_owned);
+            let card = render_plan(provider, book.status(provider), error, book.is_unsupported(provider), cx);
+            div().pt_3().child(card).into_any_element()
+        })
     }
 }
 
@@ -73,8 +42,7 @@ fn render_plan(
         v_flex().gap_2().p_3().rounded(theme.radius_lg).border_1().border_color(theme.border).text(Text::Sm, cx).child(
             h_flex()
                 .gap_2()
-                .child(provider_icon(provider).size(IconSize::Md.px()))
-                .child(div().font_weight(FontWeight::MEDIUM).child(provider.name()))
+                .child(div().font_weight(FontWeight::MEDIUM).child("Usage"))
                 .when_some(status.and_then(|status| status.plan.clone()), |this, plan| {
                     this.child(div().text_color(theme.muted_foreground).child(SharedString::from(plan)))
                 })

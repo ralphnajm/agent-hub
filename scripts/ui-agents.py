@@ -3,10 +3,12 @@
 
     ui-agents.py AGENT... [--default AGENT] [--stand-in]
 
-AGENT is `claude`, `codex` or `hub`. Claude Code's CLI is scripts/fake-claude.py and Codex's scripts/fake-codex.py.
-Agent Hub's own agent runs by its real helper, signed in to nothing, unless --stand-in has it run by
-scripts/fake-hub.py, signed in to ChatGPT (Claude's sign-in is fake-claude.py's). --default makes AGENT the default
-one, which `hub` is by itself when it's the only one on.
+AGENT is `claude`, `codex` or `hub`, which is always on. Claude Code's CLI is scripts/fake-claude.py and Codex's
+scripts/fake-codex.py. Agent Hub's own agent runs by its real helper, signed in to ChatGPT by nothing, unless --stand-in
+has it run by scripts/fake-hub.py, signed in to it and to a Claude plan.
+
+New work runs on Hub. For what threads from before still do on Claude Code or Codex, --default (else the first AGENT)
+has it start on that one instead, by the app's test hook AR_TEST_AGENT, and tools take `agent` as that agent.
 """
 
 import argparse
@@ -28,14 +30,18 @@ settings["agents"] = args.agents
 settings.setdefault("agent_defaults", {})["claude"] = {"path": str(scripts / "fake-claude.py")}
 if "codex" in args.agents:
     settings["agent_defaults"]["codex"] = {"path": str(scripts / "fake-codex.py")}
-default = args.default or ("hub" if args.agents == ["hub"] else None)
-settings.pop("default_agent", None)
-if default:
-    settings["default_agent"] = default
+default = args.default or args.agents[0]
 # A setting a line, for the `sed` of steps files that change more.
 path.write_text("{\n" + ",\n".join(f"  {json.dumps(key)}: {json.dumps(value)}" for key, value in settings.items()) + "\n}\n")
 
-# check-ui.sh gives the app the stand-in while this file is there.
+# check-ui.sh gives the app the hook this file names.
+old_agent = xdg / "state/old-agent"
+if default == "hub":
+    old_agent.unlink(missing_ok=True)
+else:
+    old_agent.write_text(default)
+
+# And the stand-in while this one is there.
 stand_in = xdg / "state/fake-hub"
 sign_in = xdg / "data/agent-hub/chatgpt-sign-in.json"
 if args.stand_in:

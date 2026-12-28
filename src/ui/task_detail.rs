@@ -30,7 +30,7 @@ use super::task_picker::{Field, Target, mark_slot, priority_label, priority_mark
 use super::tickets_view::TicketScope;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
-use crate::ui::assets::{agent_icon, app_mark, host_icon};
+use crate::ui::assets::{app_mark, host_icon};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::resize_handle::{Side, Split, pane_toggle, pane_visible, show_pane, workspace_width};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -1093,7 +1093,10 @@ impl WorkspaceView {
                             .text_color(theme.muted_foreground)
                             .into_any_element()
                     },
-                    |meta| agent_icon(meta.agent).size(IconSize::Sm.px()).into_any_element(),
+                    |meta| {
+                        let (mark, _) = self.thread_face(&thread.id, meta.agent, meta.model.as_deref(), cx);
+                        mark.size(IconSize::Sm.px()).into_any_element()
+                    },
                 );
                 let opened = thread.clone();
                 h_flex()
@@ -1123,7 +1126,10 @@ impl WorkspaceView {
             Actor::Operator => self.party_mark(&ar_tasks::Party::operator(), IconSize::Md, cx),
             Actor::Agent { thread } => self.workspace.thread(&thread.repo, &thread.id).map_or_else(
                 || icon(IconName::Bot, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
-                |meta| agent_icon(meta.agent).size(IconSize::Md.px()).into_any_element(),
+                |meta| {
+                    let (mark, _) = self.thread_face(&thread.id, meta.agent, meta.model.as_deref(), cx);
+                    mark.size(IconSize::Md.px()).into_any_element()
+                },
             ),
             Actor::Bot { id } => self.party_mark(&ar_tasks::Party::Bot { id: id.clone() }, IconSize::Md, cx),
             Actor::App => app_mark().size(IconSize::Md.px()).text_color(theme.muted_foreground).into_any_element(),
@@ -1407,7 +1413,7 @@ impl WorkspaceView {
         if let Change::Set { field: ar_tasks::history::Field::Agent, to, .. } = change
             && let Ok(spec) = serde_json::from_value::<ar_tasks::AgentSpec>(to.clone())
         {
-            return format!("set the agent to {}", self.agent_spec_name(&spec, cx));
+            return format!("set the model to {}", self.agent_spec_name(&spec, cx));
         }
         if let Change::Set { field: ar_tasks::history::Field::Assignee, to, .. } = change
             && let Ok(assignee) = serde_json::from_value::<Assignee>(to.clone())
@@ -1447,8 +1453,11 @@ impl WorkspaceView {
     fn ran_line(&self, task: &Task, cx: &App) -> Option<AnyElement> {
         let ran = task.ran.as_ref().map(|ran| {
             let models: Vec<String> =
-                ran.models.iter().map(|model| self.reported_model_name(ran.agent, model, cx)).collect();
-            let models = if models.is_empty() { ran.agent.name().to_owned() } else { models.join(", ") };
+                ran.models.iter().map(|model| self.catalog.read(cx).model_name(ran.agent, model)).collect();
+            // Until it says, it's the model it was started on.
+            let named = task.agent.as_ref().filter(|spec| spec.kind == ran.agent);
+            let started = || self.catalog.read(cx).face(ran.agent, named.and_then(|spec| spec.model.as_deref())).1;
+            let models = if models.is_empty() { started() } else { models.join(", ") };
             let effort = ran.effort.as_deref().map(crate::ui::chat::effort_label);
             std::iter::once(format!("Ran {models}")).chain(effort.map(|effort| effort.to_string())).collect::<Vec<_>>()
         });
@@ -1541,10 +1550,10 @@ impl WorkspaceView {
         let agent = chip(
             self,
             Field::Agent,
-            Self::agent_avatar(task.agent.as_ref(), IconSize::Md, cx),
+            self.agent_avatar(task.agent.as_ref(), IconSize::Md, cx),
             match &task.agent {
                 Some(spec) => self.agent_spec_name(spec, cx),
-                None => "Default agent".to_owned(),
+                None => self.default_model_label(cx),
             },
             task.agent.is_none(),
             cx,
@@ -1718,7 +1727,7 @@ impl WorkspaceView {
     pub(super) fn test_task_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(scene) = std::env::var("AR_TEST_TASK_PAGE") else { return };
         let repo = self.workspace.active().map(std::path::Path::to_path_buf);
-        let agent = self.agents.first().map_or(ar_agents::AgentKind::Claude, |agent| agent.kind);
+        let agent = ar_agents::AgentKind::Hub;
         let mut make = |this: &mut Self, title: &str, purpose: &str, assignee: Assignee, worker, parent| {
             let new = NewTask {
                 title: title.into(),
@@ -1873,8 +1882,8 @@ fn describe_with(change: &Change, shown: &dyn Fn(&str) -> String) -> String {
                 }
             }
             (Field::Documents, _) => "changed the linked documents".into(),
-            (Field::Agent, Value::Null) => "removed the agent".into(),
-            (Field::Agent, _) => "changed the agent".into(),
+            (Field::Agent, Value::Null) => "set the model to the default".into(),
+            (Field::Agent, _) => "changed the model".into(),
             // Older tickets could name their planner.
             (Field::Planner, _) => "changed the planner".into(),
             (Field::Review, _) => "changed who it goes to when finished".into(),

@@ -1762,10 +1762,12 @@ impl WorkspaceView {
     fn settings_changed(&mut self, change: &Change, cx: &mut Context<Self>) {
         self.follow_enabled_agents(cx);
         let Change::Setting(id) = change else { return };
-        if id == "default_agent" {
+        if id == "default_model" {
+            // Threads not started, and tickets without a model, show the new one.
             for runner in self.runners.values() {
-                runner.update(cx, ThreadRunner::follow_default_agent);
+                runner.update(cx, |_, cx| cx.notify());
             }
+            cx.notify();
         }
         if !(id.starts_with("agent_defaults.") && id.rsplit('.').next() == Some("path")) {
             return;
@@ -1802,8 +1804,11 @@ impl WorkspaceView {
                 }
                 // Before they're asked, so their connectors answer as they are now.
                 this.share_agents(cx);
+                // Hub's Claude models are those the Claude Code there now has.
+                let claude = |agents: &[DetectedAgent]| agents.iter().find(|a| a.kind == AgentKind::Claude).cloned();
+                let claude_changed = claude(&before) != claude(&this.detected);
                 for agent in this.agents.clone() {
-                    if !before.contains(&agent) {
+                    if !before.contains(&agent) || (claude_changed && agent.kind == AgentKind::Hub) {
                         this.ask_models_of(&agent, cx);
                     }
                 }
@@ -2256,7 +2261,7 @@ fn thread_agents(enabled: &[DetectedAgent], detected: &[DetectedAgent], kind: Op
 fn enabled(detected: &[DetectedAgent], settings: &Settings) -> Vec<DetectedAgent> {
     detected
         .iter()
-        .filter(|agent| agents::supported(agent.kind) && settings.agents.contains(&agent.kind))
+        .filter(|agent| agents::supported(agent.kind) && settings.agent_enabled(agent.kind))
         .cloned()
         .collect()
 }

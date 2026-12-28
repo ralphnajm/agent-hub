@@ -18,7 +18,7 @@ use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_
 
 use super::chips::OnEdit;
 use super::{Choice, DATE_PRESETS, Edit, Field, FilterSet, Kind, Mark, ON, Tone, custom_days, custom_range};
-use crate::ui::assets::agent_icon;
+use crate::ui::assets::provider_icon;
 use crate::ui::avatar::BotAvatar;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -655,7 +655,7 @@ pub fn mark(mark: Mark, cx: &App) -> Option<AnyElement> {
     match mark {
         Mark::None => None,
         Mark::Bot(id) => Some(BotAvatar::new(id, IconSize::Md.px()).into_any_element()),
-        Mark::Agent(kind) => Some(agent_icon(kind).size(IconSize::Md.px()).into_any_element()),
+        Mark::Provider(provider) => Some(provider_icon(provider).size(IconSize::Md.px()).into_any_element()),
         Mark::Host(host) => Some(
             crate::ui::assets::host_icon(host)
                 .size(IconSize::Md.px())

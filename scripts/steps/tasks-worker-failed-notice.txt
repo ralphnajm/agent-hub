@@ -12,13 +12,6 @@ entity task "title=Refresh always"
 notext Ticket title
 click AH-1 Refresh always                 # its card opens its page
 text Leave a comment…
-key g
-text Choose agent…
-click Claude Code
-text Default model
-click Default model
-key Escape
-entity task "title=Refresh always" assignee.type=person assignee.id=operator agent.kind=claude
 mark
 click 1083 112                # its status
 changed 1010 177 130 35

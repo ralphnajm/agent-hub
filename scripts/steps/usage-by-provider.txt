@@ -1,4 +1,4 @@
-# Usage is a plan's, whichever agents run on it: Claude and ChatGPT, one entry each, with Claude Code, Codex and Hub on.
+# Usage is a plan's, whichever agents run on it: Claude and ChatGPT, one entry each, with Claude Code and Codex there too.
 # ChatGPT is read through Codex until Hub is signed in, then through Hub's sign-in, banked resets included; applying one
 # asks ChatGPT and lifts the limit. An agent asking for the usage gets the two plans. The real helper runs against a stand-in for OpenAI (scripts/fake-chatgpt.py);
 # Codex is scripts/fake-codex.py, whose account says 5% used.
@@ -9,14 +9,11 @@
 # setup: printf 5 > "$XDG/state/fake-codex-used"
 # env: AGENT_HUB_CHATGPT_URL=http://127.0.0.1:$FREE_PORT
 # env: AGENT_HUB_SECRETS=file
-# env: AR_TEST_SETTINGS=agents
+# env: AR_TEST_SETTINGS=models
 text Search settings
-# Hub isn't on: Codex's own sign-in reads the plan.
+# Hub isn't signed in: Codex's own sign-in reads the plan.
 within 20 sql SELECT json_extract(body, '$.status.windows[0].used_percent') FROM entities WHERE kind = 'plan_usage' AND id = 'chatgpt' => 5.0
 shot codex
-scroll 835 600 40
-settled
-click Enable Hub
 sh AGENT_HUB_CHATGPT_URL="http://127.0.0.1:$FREE_PORT" "$HOME/agent-hub" sign-in chatgpt --device >"$HOME/sign-in.txt" 2>&1
 # Signed in, the same record is what ChatGPT says to Hub: used up, with two resets.
 within 30 sql SELECT json_extract(body, '$.status.windows[0].used_percent') || ' ' || json_extract(body, '$.status.limit_resets.available_count') FROM entities WHERE kind = 'plan_usage' AND id = 'chatgpt' => 100.0 2

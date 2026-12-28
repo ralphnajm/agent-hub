@@ -1,23 +1,16 @@
 # A smaller model of Agent Hub's own agent takes the conversation up as it is, without a handoff: too long for it, the
 # conversation is summarized first. Killed while it is, the message the model never got goes along with what the app
 # says after the restart, and the older entries stay stored though they aren't sent again.
-# setup: "$ROOT/scripts/ui-agents.py" claude
+# setup: "$ROOT/scripts/ui-agents.py" hub
 # env: AGENT_HUB_PI_FAKE_MODEL=1
 # env: AGENT_HUB_PI_FAKE_LOG=$REPO/.git/requests.jsonl
-# env: AR_TEST_SETTINGS=agents
+# env: AR_TEST_SETTINGS=models
 # setup: python3 -c "import sys; print('take your time ' + 'filler ' * 6500, end='')" > "$REPO/big.txt"
 text Search settings
-scroll 835 600 40
-settled
-click Enable Hub
 within 20 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
 click 25 66
 settled
-click 1085 484
-settled
-click 966 202
 text Message Hub
-key Escape
 click 835 444
 type read big.txt
 key Return

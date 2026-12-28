@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 
 use ar_agents::{AgentKind, PermissionMode};
 
-use crate::Refused;
 use crate::sections::{self, Snapshot};
 use crate::{Error, Hub, Reader};
 
@@ -140,7 +139,9 @@ pub struct Settings {
     pub version: u64,
     /// Whether the user went through setup, choosing their agents and repos.
     pub setup_done: bool,
-    /// The agents the user enabled.
+    /// The agents besides Agent Hub's own that threads and bots from before
+    /// still run on, and Agent Hub's own where it was turned on; it's always
+    /// on now ([`Settings::agent_enabled`]).
     pub agents: Vec<AgentKind>,
     /// The folders of the repos the user works on.
     #[serde(alias = "projects")]
@@ -162,11 +163,14 @@ pub struct Settings {
     pub channel: Option<Channel>,
     pub general: General,
     pub appearance: Appearance,
-    /// The agent the user picked for tickets without one and new chats; read it
-    /// through [`Settings::chosen_agent`], as it may be off.
+    /// The model that new chats and bots, and tickets without one, start on, by
+    /// its id; none leaves it to Agent Hub's own agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    /// The default agent of earlier versions, kept for them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_agent: Option<AgentKind>,
-    /// What every agent may do without asking, in every thread and bot.
+    /// What threads still on Claude Code or Codex may do without asking.
     pub permission_mode: PermissionMode,
     /// Executable overrides, by agent.
     pub agent_defaults: BTreeMap<AgentKind, AgentDefaults>,
@@ -189,6 +193,7 @@ impl Default for Settings {
             channel: None,
             general: General::default(),
             appearance: Appearance::default(),
+            default_model: None,
             default_agent: None,
             permission_mode: PermissionMode::default(),
             // Agent Hub's own agent has no command to override.
@@ -199,30 +204,10 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The agent a ticket without one runs on: [`Self::chosen_agent`], else
-    /// the first agent enabled that isn't Agent Hub's own (which only the
-    /// user's choice makes the default), or Claude Code before setup. Bots and
-    /// planners don't go by it: a planner has its own rule (`ui::planner`).
-    pub fn default_agent(&self) -> AgentKind {
-        let first = || self.agents.iter().copied().find(|kind| *kind != AgentKind::Hub);
-        self.chosen_agent().or_else(first).unwrap_or(AgentKind::Claude)
-    }
-
-    /// The default agent the user picked, while it's on.
-    pub fn chosen_agent(&self) -> Option<AgentKind> {
-        self.default_agent.filter(|kind| self.agent_enabled(*kind))
-    }
-
-    /// Whether `kind` is the last agent the app can count on, which stays on:
-    /// bots and new threads need one besides Agent Hub's own, and so does planning
-    /// where Agent Hub's own isn't signed in.
-    pub fn is_last_agent(&self, kind: AgentKind) -> bool {
-        kind != AgentKind::Hub && !self.agents.iter().any(|agent| *agent != kind && *agent != AgentKind::Hub)
-    }
-
-    /// Whether the user has `kind` on.
+    /// Whether threads run on `kind`: always on Agent Hub's own agent, on the
+    /// others where the user had them on.
     pub fn agent_enabled(&self, kind: AgentKind) -> bool {
-        self.agents.contains(&kind)
+        kind == AgentKind::Hub || self.agents.contains(&kind)
     }
 
     pub fn agent_defaults(&self, kind: AgentKind) -> AgentDefaults {
@@ -266,16 +251,6 @@ impl Settings {
 
 impl Snapshot for Settings {
     const KIND: &str = "settings";
-
-    /// Agent Hub's own agent is named only once its schema step has run
-    /// ([`Hub::run_waiting_step`]), so an earlier version reads the settings until then.
-    fn check(&self, reader: &Reader<'_>) -> Result<(), Refused> {
-        let named = self.agents.contains(&AgentKind::Hub) || self.agent_defaults.contains_key(&AgentKind::Hub);
-        if named && !reader.own_agent_allowed().map_err(|err| Refused::Invalid(err.to_string()))? {
-            return Err(Refused::Invalid(format!("{} has to be turned on in Settings first", AgentKind::Hub.name())));
-        }
-        Ok(())
-    }
 }
 
 pub const KIND: &str = Settings::KIND;
@@ -286,11 +261,7 @@ pub fn read(reader: &Reader<'_>) -> Result<Settings, Error> {
 
 pub fn import(hub: &Hub, file: &Path, data_dir: &Path) -> std::io::Result<()> {
     crate::legacy::import::<Settings>(hub, "settings.import", file, data_dir, |value| {
-        let settings = migrate(value, &file.with_file_name("themes"))?;
-        if settings.agent_enabled(AgentKind::Hub) {
-            hub.run_waiting_step().map_err(std::io::Error::other)?;
-        }
-        Ok(settings)
+        migrate(value, &file.with_file_name("themes"))
     })
 }
 
@@ -388,17 +359,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::redundant_closure_for_method_calls)] // the method path isn't general over the reader's lifetime
-    fn a_file_with_the_apps_own_agent_on_lets_it_be_named() {
-        for (json, allowed) in
-            [(r#"{"version":4,"agents":["hub"]}"#, true), (r#"{"version":4,"agents":["claude"]}"#, false)]
-        {
-            let (_dir, hub) = imported(json);
-            assert_eq!(hub.read(|read| read.own_agent_allowed()).unwrap(), allowed);
-        }
-    }
-
-    #[test]
     fn older_files_migrate_on_import() {
         let (_dir, hub) = imported(V2);
         let v2 = settings(&hub);
@@ -472,7 +432,7 @@ mod tests {
                 Ok(())
             },
         );
-        assert!(matches!(refused, Err(Error::Refused(Refused::NotAllowed(_)))));
+        assert!(matches!(refused, Err(Error::Refused(crate::Refused::NotAllowed(_)))));
         assert!(!settings(&hub).setup_done);
     }
 

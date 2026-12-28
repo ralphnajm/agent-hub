@@ -20,10 +20,10 @@ click Message Claude Code
 type whichservers
 key Return
 item Servers: agent-hub; connectors: off; own: none.
-# Settings › Agents › MCP servers offers the new ones, and imports.
+# Settings › Models › MCP servers offers the new ones, and imports.
 click Demo · Settings
 text Search settings
-click Agents settings
+click Models settings
 text Import notes
 text Import tracker
 text Import docs
@@ -79,7 +79,7 @@ sh cd "$HOME" && sha256sum -c --quiet "$XDG/sums"
 sh python3 -c "import json, os; path = os.environ['HOME'] + '/.claude.json'; config = json.load(open(path)); config['mcpServers']['later'] = {'type': 'http', 'url': 'https://later.example.com/mcp'}; json.dump(config, open(path, 'w'))"
 click Demo · Settings
 text Search settings
-click Agents settings
+click Models settings
 text Import later
 shot found
 sh cd "$HOME" && sha256sum .claude.json > "$XDG/later-sum"

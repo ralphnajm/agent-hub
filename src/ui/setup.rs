@@ -1,44 +1,45 @@
-//! First-run setup: choose which of the installed agents to use, then the
-//! repos to work on, found from where those agents were used before, then
-//! the MCP servers to import from the agents' own files (a step skipped when
+//! First-run setup: sign in to Claude, `ChatGPT` or both, then choose the repos to
+//! work on, found from where Claude Code and Codex were used before, then the
+//! MCP servers to import from those agents' own files (a step skipped when
 //! there are none).
 
 use std::path::PathBuf;
 
 use gpui::{
     AppContext as _, Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
-use gpui_component::tag::Tag;
-use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 
-use crate::agents;
 use crate::repo_discovery;
-use crate::ui::assets::agent_icon;
+use crate::ui::assets::provider_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::mcp_import::{self, Choice};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::subscriptions::{self, Spot};
 use crate::ui::title_bar::{self, TitleBar};
-use ar_agents::{AgentKind, DetectedAgent};
+use ar_agents::{AgentKind, Provider};
 use ar_orbs::{OrbSize, OrbState};
 use ar_store::mcp::Own;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
-    Agents,
+    SignIn,
     Repos,
     Mcp,
 }
 
-/// Setup is done: the agents the user enabled, the repos they added, and
-/// the MCP servers they chose to import of those shown.
+/// The agents whose own files say what the user worked on.
+const USED_BEFORE: [AgentKind; 2] = [AgentKind::Claude, AgentKind::Codex];
+
+/// Setup is done: the repos the user added, and the MCP servers they chose to
+/// import of those shown.
 #[derive(Debug, Clone)]
 pub struct SetupDone {
-    pub agents: Vec<AgentKind>,
     pub repos: Vec<PathBuf>,
     pub mcp: Vec<Own>,
     pub mcp_shown: Vec<Own>,
@@ -50,37 +51,32 @@ struct Repo {
 }
 
 pub struct SetupView {
-    installed: Vec<DetectedAgent>,
+    /// Whether Hub's helper is there, which signs in to `ChatGPT`.
+    has_hub: bool,
     step: Step,
-    agents: Vec<AgentKind>,
     repos: Vec<Repo>,
     initial_folder: Option<PathBuf>,
     adding: bool,
-    /// The agents whose repos were looked for, and how many were found.
-    searched: Option<(Vec<AgentKind>, usize)>,
+    /// How many repos were found, once looked for.
+    searched: Option<usize>,
     searching: bool,
     /// The MCP servers found in the agents' own files, to choose from.
     mcp: Vec<Choice>,
     /// Looking for them, after the repos.
     looking: bool,
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<SetupDone> for SetupView {}
 
 impl SetupView {
-    pub fn new(
-        installed: Vec<DetectedAgent>,
-        agents: Vec<AgentKind>,
-        repos: Vec<PathBuf>,
-        initial_folder: Option<PathBuf>,
-    ) -> Self {
+    pub fn new(has_hub: bool, repos: Vec<PathBuf>, initial_folder: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let initial_folder = initial_folder.filter(|folder| !repos.contains(folder));
-        let agents = agents.into_iter().filter(|kind| agents::supported(*kind)).collect();
         let repos = repos.into_iter().map(|path| Repo { path, selected: true }).collect();
+        let (claude, chatgpt) = (subscriptions::global(cx), crate::chatgpt::changes(cx));
         Self {
-            installed,
-            step: Step::Agents,
-            agents,
+            has_hub,
+            step: Step::SignIn,
             repos,
             initial_folder,
             adding: false,
@@ -88,6 +84,7 @@ impl SetupView {
             searching: false,
             mcp: Vec::new(),
             looking: false,
+            _subscriptions: [cx.observe(&claude, |_, _, cx| cx.notify()), cx.observe(&chatgpt, |_, _, cx| cx.notify())],
         }
     }
 
@@ -109,21 +106,17 @@ impl SetupView {
             self.check_folders(vec![folder], window, cx);
         }
         cx.notify();
-        if self.searching || self.searched.as_ref().is_some_and(|(agents, _)| *agents == self.agents) {
+        if self.searching || self.searched.is_some() {
             return;
         }
         self.searching = true;
-        let agents = self.agents.clone();
-        let found = cx.background_spawn({
-            let agents = agents.clone();
-            async move { repo_discovery::discover(&agents) }
-        });
+        let found = cx.background_spawn(async { repo_discovery::discover(&USED_BEFORE) });
         cx.spawn(async move |this, cx| {
             let found = found.await;
             let _ = this.update(cx, |this, cx| {
                 let count = found.len();
                 this.add(found);
-                this.searched = Some((agents, count));
+                this.searched = Some(count);
                 this.searching = false;
                 cx.notify();
             });
@@ -165,7 +158,7 @@ impl SetupView {
         if !import {
             mcp.clear();
         }
-        cx.emit(SetupDone { agents: self.agents.clone(), repos: self.selected_repos(), mcp, mcp_shown });
+        cx.emit(SetupDone { repos: self.selected_repos(), mcp, mcp_shown });
     }
 
     fn toggle_mcp(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -173,14 +166,6 @@ impl SetupView {
             choice.chosen = !choice.chosen;
             cx.notify();
         }
-    }
-
-    fn toggle_agent(&mut self, kind: AgentKind, enabled: bool, cx: &mut Context<Self>) {
-        self.agents.retain(|k| *k != kind);
-        if enabled {
-            self.agents.push(kind);
-        }
-        cx.notify();
     }
 
     fn add_repos(window: &mut Window, cx: &mut Context<Self>) {
@@ -217,74 +202,37 @@ impl SetupView {
         .detach();
     }
 
-    fn render_agents(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sign_in(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let list = v_flex().gap_2().children(self.installed.iter().enumerate().map(|(index, agent)| {
-            let kind = agent.kind;
-            let supported = agents::supported(kind);
-            let enabled = self.agents.contains(&kind);
-            // The whole card toggles the agent, not just its checkbox.
+        let rows = v_flex().gap_2().children(Provider::ALL.map(|provider| {
+            // Signing in to ChatGPT goes through Hub's helper.
+            let usable = provider == Provider::Claude || self.has_hub;
+            let (line, tone) = subscriptions::line(provider, cx);
             h_flex()
-                .id(("agent", index))
                 .gap_3()
                 .px_3()
                 .py_2p5()
                 .rounded_md()
                 .border_1()
-                .border_color(if enabled { theme.ring } else { theme.border })
-                .when(supported, |this| {
-                    this.cursor_pointer()
-                        .hover(|style| style.bg(theme.muted))
-                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_agent(kind, !enabled, cx)))
-                })
-                .child(Checkbox::new(SharedString::from(kind.name())).checked(enabled).disabled(!supported).on_click(
-                    cx.listener(move |this, checked: &bool, _, cx| {
-                        // Otherwise the card toggles it back.
-                        cx.stop_propagation();
-                        this.toggle_agent(kind, *checked, cx);
-                    }),
-                ))
-                .child(
-                    agent_icon(kind)
-                        .size(IconSize::Lg.px())
-                        .when(!supported, |logo| logo.text_color(theme.muted_foreground)),
-                )
+                .border_color(theme.border)
+                .child(provider_icon(provider).size(IconSize::Lg.px()))
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(kind.name()))
-                        .child(div().text(Text::Sm, cx).truncate().text_color(theme.muted_foreground).child(
-                            SharedString::from(
-                                agent.version.clone().unwrap_or_else(|| agent.path.display().to_string()),
-                            ),
-                        )),
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(provider.name()))
+                        .child(div().text(Text::Sm, cx).truncate().text_color(tone.color(theme)).child(line)),
                 )
-                .when(!supported, |this| this.child(Tag::secondary().small().child("Coming soon")))
+                .children(subscriptions::buttons(provider, Spot::Row { id: "setup", usable }, cx))
         }));
-
-        let body = if self.installed.is_empty() {
-            div()
-                .text_color(theme.muted_foreground)
-                .child("No coding agents found. Install Claude Code, then open Agent Hub again.")
-                .into_any_element()
-        } else {
-            list.into_any_element()
-        };
-
-        step(
-            "Choose your agents",
-            "The coding agents installed on this computer. Agent Hub runs them with your own login and settings.",
-            body,
-            h_flex().justify_end().child(
-                Button::new("next")
-                    .label("Next")
-                    .primary()
-                    .disabled(self.agents.is_empty())
-                    .on_click(cx.listener(|this, _, window, cx| this.show_repos(window, cx))),
-            ),
-            cx,
-        )
+        // One is enough to start; the other can come later, in Settings.
+        let ready = Provider::ALL.into_iter().any(|provider| !subscriptions::lacks(provider, cx));
+        let next = Button::new("next")
+            .label(if ready { "Next" } else { "Skip" })
+            .when(ready, ButtonVariants::primary)
+            .when(!ready, ButtonVariants::ghost)
+            .on_click(cx.listener(|this, _, window, cx| this.show_repos(window, cx)));
+        step("Sign in", "One is enough", rows, h_flex().justify_end().child(next), cx)
     }
 
     fn render_repos(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -336,10 +284,10 @@ impl SetupView {
             }),
         );
 
-        let agents = self.agents.iter().map(|kind| kind.name()).collect::<Vec<_>>().join(" and ");
+        let agents = USED_BEFORE.map(AgentKind::name).join(" and ");
         let description = match &self.searched {
             _ if self.searching => format!("Looking in {agents}…"),
-            Some((_, found @ 1..)) => format!("{found} found in {agents}."),
+            Some(found @ 1..) => format!("{found} found in {agents}."),
             _ => "The folders your agents work in.".to_owned(),
         };
         let description = h_flex()
@@ -366,7 +314,7 @@ impl SetupView {
             h_flex()
                 .justify_between()
                 .child(Button::new("back").label("Back").ghost().on_click(cx.listener(|this, _, _, cx| {
-                    this.step = Step::Agents;
+                    this.step = Step::SignIn;
                     cx.notify();
                 })))
                 .child(
@@ -461,7 +409,7 @@ impl Render for SetupView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let number = match self.step {
-            Step::Agents => 1,
+            Step::SignIn => 1,
             Step::Repos => 2,
             Step::Mcp => 3,
         };
@@ -471,7 +419,7 @@ impl Render for SetupView {
             ),
         );
         let body = match self.step {
-            Step::Agents => self.render_agents(cx).into_any_element(),
+            Step::SignIn => self.render_sign_in(cx).into_any_element(),
             Step::Repos => self.render_repos(cx).into_any_element(),
             Step::Mcp => self.render_mcp(cx).into_any_element(),
         };

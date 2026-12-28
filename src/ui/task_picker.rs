@@ -1,5 +1,5 @@
 //! A task's properties as chips, each opening a searchable picker, as in
-//! Linear: status, priority, assignee, agent with model and effort, project,
+//! Linear: status, priority, assignee, model with effort, project,
 //! blockers and watchers. The same chips set the
 //! properties of a task on its page and of a new task in its dialog.
 
@@ -19,10 +19,10 @@ use serde::{Deserialize, Serialize};
 use super::board::status_icon;
 use super::sidebar::{matches_query, path_name};
 use super::workspace::WorkspaceView;
-use crate::ui::assets::agent_icon;
+use crate::ui::assets::provider_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_agents::AgentKind;
+use ar_agents::{AgentKind, Provider};
 use ar_tasks::{
     AgentChange, AgentSpec, Assignee, Edit, EstimateScale, MilestoneId, Op, Party, Priority, ProjectId, Status, Task,
     TaskId,
@@ -79,7 +79,7 @@ impl Field {
             Self::Status => "Change status…",
             Self::Priority => "Set priority…",
             Self::Assignee => "Assign to…",
-            Self::Agent => "Choose agent…",
+            Self::Agent => "Choose model…",
             Self::Repo => "Move to repo…",
             Self::Project => "Add to project…",
             Self::Milestone => "Set milestone…",
@@ -124,8 +124,8 @@ pub struct Picker {
     pub target: Target,
     search: Entity<InputState>,
     highlighted: usize,
-    /// The agent whose models and effort show, in place of the assignees.
-    agent: Option<AgentKind>,
+    /// The efforts of the model just picked show, in place of the models.
+    efforts: bool,
 }
 
 /// The properties a new task starts with; kept in its draft.
@@ -136,7 +136,7 @@ pub struct Props {
     pub priority: Priority,
     pub assignee: Assignee,
     pub agent: Option<AgentSpec>,
-    /// It runs its agent's strongest model.
+    /// It runs the strongest model.
     pub strongest: bool,
     pub repo: Option<PathBuf>,
     /// The project it's part of.
@@ -177,13 +177,12 @@ enum Pick {
     Priority(Priority),
     Assignee(Assignee),
     DefaultAgent,
-    /// Turns running the agent's strongest model on or off.
+    /// Turns running the strongest model on or off.
     Strongest,
-    /// Shows the agent's models and effort.
-    Agent(AgentKind),
-    /// Back from an agent's models to the assignees.
+    /// Back from a model's efforts to the models.
     Back,
-    Model(Option<String>),
+    Model(String),
+    SignIn(Provider),
     Effort(Option<String>),
     Repo(Option<PathBuf>),
     Project(Option<ProjectId>),
@@ -200,7 +199,7 @@ enum Pick {
 /// What an entry shows before its label.
 enum Mark {
     Icon(IconName, Hsla),
-    Agent(AgentKind),
+    Provider(Provider),
     /// A person's or bot's face.
     Party(Party),
     Host(ar_tasks::Host),
@@ -316,11 +315,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn agent_spec_name(&self, spec: &AgentSpec, cx: &App) -> String {
-        let mut name = spec.kind.name().to_owned();
-        if let Some(model) = &spec.model {
-            name.push_str(" · ");
-            name.push_str(&self.model_name(spec.kind, model, cx));
-        }
+        let mut name = self.catalog.read(cx).face(spec.kind, spec.model.as_deref()).1;
         if let Some(effort) = &spec.effort {
             name.push_str(" · ");
             name.push_str(&crate::ui::chat::effort_label(effort));
@@ -328,32 +323,21 @@ impl WorkspaceView {
         name
     }
 
-    pub(super) fn agent_avatar(spec: Option<&AgentSpec>, size: IconSize, cx: &App) -> AnyElement {
-        spec.map_or_else(
-            || icon(IconName::Sparkles, size).text_color(cx.theme().muted_foreground).into_any_element(),
-            |spec| agent_icon(spec.kind).size(size.px()).into_any_element(),
-        )
+    /// The logo of what a ticket runs on; of the default model without `spec`.
+    pub(super) fn agent_avatar(&self, spec: Option<&AgentSpec>, size: IconSize, cx: &App) -> AnyElement {
+        let (kind, model) = spec.map_or((AgentKind::Hub, None), |spec| (spec.kind, spec.model.as_deref()));
+        self.catalog.read(cx).face(kind, model).0.size(size.px()).into_any_element()
+    }
+
+    /// What a ticket without a model says: the one it will start on.
+    pub(super) fn default_model_label(&self, cx: &App) -> String {
+        let default =
+            self.catalog.read(cx).default_model().map(|model| crate::agents::model_name(&model.name).to_owned());
+        default.map_or_else(|| "Default model".to_owned(), |name| format!("Default · {name}"))
     }
 
     pub(super) fn bot_name(&self, id: &str) -> String {
         self.bots.iter().find(|bot| bot.id == id).map_or_else(|| id.to_owned(), |bot| bot.name.clone())
-    }
-
-    /// A model as its agent reported running it (`claude-opus-5-5`), by its
-    /// name in the catalog when it's there.
-    pub(super) fn reported_model_name(&self, kind: AgentKind, model: &str, cx: &App) -> String {
-        self.catalog_models(kind, cx)
-            .into_iter()
-            .filter(|option| option.model.as_deref() == Some(model) || option.id == model)
-            .min_by_key(|option| (option.id == "default", option.id.contains('['), option.id.len()))
-            .map_or_else(|| model.to_owned(), |option| option.name)
-    }
-
-    pub(super) fn model_name(&self, kind: AgentKind, id: &str, cx: &App) -> String {
-        self.catalog_models(kind, cx)
-            .into_iter()
-            .find(|option| option.id == id)
-            .map_or_else(|| id.to_owned(), |option| option.name)
     }
 
     /// The mark of `assignee`: your avatar, another person's or a bot.
@@ -408,7 +392,7 @@ impl WorkspaceView {
         window.defer(cx, move |window, cx| {
             let _ = focus.update(cx, |search, cx| search.focus(window, cx));
         });
-        self.board.picker = Some(Picker { field, target, search, highlighted: 0, agent: None });
+        self.board.picker = Some(Picker { field, target, search, highlighted: 0, efforts: false });
         cx.notify();
     }
 
@@ -477,9 +461,9 @@ impl WorkspaceView {
                 };
                 self.assignee_choices(&props.assignee, linear, cx)
             }
-            Field::Agent => match picker.agent {
-                Some(kind) => self.agent_choices(kind, props.agent.as_ref(), cx),
-                None => self.agent_kinds(&props, cx),
+            Field::Agent => match props.agent.as_ref().filter(|_| picker.efforts) {
+                Some(spec) => self.effort_choices(spec, cx),
+                None => self.model_choices(&props, cx),
             },
             Field::Repo => std::iter::once(Choice::new(
                 "No repo",
@@ -724,85 +708,76 @@ impl WorkspaceView {
             .collect()
     }
 
-    /// The default assignment, each agent, and the strongest model option.
-    fn agent_kinds(&self, props: &Props, cx: &App) -> Vec<Choice> {
+    /// The default model, the strongest option, then the models by provider,
+    /// with a Sign in where the provider isn't signed in.
+    fn model_choices(&self, props: &Props, cx: &App) -> Vec<Choice> {
         let muted = cx.theme().muted_foreground;
         let current = props.agent.as_ref();
-        let mut choices = vec![Choice::new(
-            "Default agent",
-            Mark::Icon(IconName::CircleDashed, muted),
-            current.is_none(),
-            Pick::DefaultAgent,
-        )];
-        for agent in &self.agents {
-            let mut choice = Choice::new(
-                agent.kind.name(),
-                Mark::Agent(agent.kind),
-                current.is_some_and(|spec| spec.kind == agent.kind),
-                Pick::Agent(agent.kind),
-            );
-            choice.more = true;
-            choices.push(choice);
-        }
-        choices.push(
+        let chosen = current.filter(|spec| spec.kind == AgentKind::Hub).and_then(|spec| spec.model.as_deref());
+        let mut choices = vec![
+            Choice::new(
+                "Default model",
+                Mark::Icon(IconName::CircleDashed, muted),
+                current.is_none(),
+                Pick::DefaultAgent,
+            ),
             Choice::new(
                 "Use the strongest model",
                 Mark::Icon(IconName::Crown, muted),
                 props.strongest,
                 Pick::Strongest,
-            )
-            .group("Model"),
-        );
+            ),
+        ];
+        let models = self.catalog_models(AgentKind::Hub, cx);
+        for group in super::models::groups(&models, cx) {
+            let mark = || group.provider.map_or(Mark::Icon(IconName::Sparkles, muted), Mark::Provider);
+            if let Some(provider) = group.provider.filter(|_| group.signed_out) {
+                let label = format!("Sign in to {}", provider.name());
+                choices.push(Choice::new(label, mark(), false, Pick::SignIn(provider)).group(group.name()));
+            }
+            for option in &group.models {
+                let mut choice = Choice::new(
+                    option.name.clone(),
+                    mark(),
+                    chosen == Some(option.id.as_str()),
+                    Pick::Model(option.id.clone()),
+                )
+                .group(group.name());
+                choice.more = !option.efforts.is_empty();
+                choices.push(choice);
+            }
+        }
         choices
     }
 
-    /// An agent's models and the chosen model's effort levels.
-    fn agent_choices(&self, kind: AgentKind, current: Option<&AgentSpec>, cx: &App) -> Vec<Choice> {
-        let theme = cx.theme();
-        let current = current.filter(|spec| spec.kind == kind);
-        let (model, effort) = current.map_or((None, None), |spec| (spec.model.clone(), spec.effort.clone()));
-        let is_agent = current.is_some();
-        let models = self.catalog_models(kind, cx);
-        let mut choices = vec![
-            Choice::new(kind.name(), Mark::Icon(IconName::ChevronLeft, theme.muted_foreground), false, Pick::Back),
-            Choice::new("Default model", Mark::Agent(kind), is_agent && model.is_none(), Pick::Model(None))
-                .group("Model"),
-        ];
-        choices.extend(models.iter().map(|option| {
+    /// The effort levels of the model picked, under its name, which goes back to the models.
+    fn effort_choices(&self, spec: &AgentSpec, cx: &App) -> Vec<Choice> {
+        let muted = cx.theme().muted_foreground;
+        let model = spec.model.as_deref().unwrap_or_default();
+        let name = self.catalog.read(cx).model_name(spec.kind, model);
+        let back = Choice::new(name, Mark::Icon(IconName::ChevronLeft, muted), false, Pick::Back);
+        let default = Choice::new(
+            "Default effort",
+            Mark::Icon(IconName::Brain, muted),
+            spec.effort.is_none(),
+            Pick::Effort(None),
+        );
+        let levels = self.efforts_of(model, cx).into_iter().map(|level| {
             Choice::new(
-                option.name.clone(),
-                Mark::Agent(kind),
-                model.as_deref() == Some(option.id.as_str()),
-                Pick::Model(Some(option.id.clone())),
+                crate::ui::chat::effort_label(&level).to_string(),
+                Mark::Icon(IconName::Brain, muted),
+                spec.effort.as_deref() == Some(level.as_str()),
+                Pick::Effort(Some(level)),
             )
-            .group("Model")
-        }));
-        let efforts = model
-            .as_deref()
-            .and_then(|model| models.iter().find(|option| option.id == model))
-            .or_else(|| models.first())
-            .map_or_default(|option| option.efforts.clone());
-        if !efforts.is_empty() {
-            choices.push(
-                Choice::new(
-                    "Default effort",
-                    Mark::Icon(IconName::Brain, theme.muted_foreground),
-                    is_agent && effort.is_none(),
-                    Pick::Effort(None),
-                )
-                .group("Effort"),
-            );
-            choices.extend(efforts.into_iter().map(|level| {
-                Choice::new(
-                    crate::ui::chat::effort_label(&level).to_string(),
-                    Mark::Icon(IconName::Brain, theme.muted_foreground),
-                    effort.as_deref() == Some(level.as_str()),
-                    Pick::Effort(Some(level)),
-                )
-                .group("Effort")
-            }));
-        }
-        choices
+            .group("Effort")
+        });
+        [back, default.group("Effort")].into_iter().chain(levels).collect()
+    }
+
+    /// The effort levels the model `id` takes.
+    fn efforts_of(&self, id: &str, cx: &App) -> Vec<String> {
+        let models = self.catalog_models(AgentKind::Hub, cx);
+        models.into_iter().find(|option| option.id == id).map_or_default(|option| option.efforts)
     }
 
     /// The tasks `target` can wait for, or hold up: open ones other than itself, those chosen first.
@@ -838,36 +813,29 @@ impl WorkspaceView {
 
     /// Does what choosing `pick` does, and closes the picker unless it stays open.
     fn pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((field, target, agent)) =
-            self.board.picker.as_ref().map(|picker| (picker.field, picker.target, picker.agent))
-        else {
+        let Some((field, target)) = self.board.picker.as_ref().map(|picker| (picker.field, picker.target)) else {
             return;
         };
         let Some(props) = self.props_of(target) else { return };
         let mut stays = field.stays_open();
-        let reset_search = |this: &mut Self, agent: Option<AgentKind>, window: &mut Window, cx: &mut Context<Self>| {
+        let show_efforts = |this: &mut Self, efforts: bool, window: &mut Window, cx: &mut Context<Self>| {
             if let Some(picker) = &mut this.board.picker {
-                picker.agent = agent;
+                picker.efforts = efforts;
                 picker.highlighted = 0;
                 picker.search.update(cx, |search, cx| search.set_value("", window, cx));
             }
         };
         let chosen = props.agent.as_ref();
         let agent_change = match &pick {
-            Pick::Agent(kind) => {
-                // Its models, asked now if they weren't yet (an agent not enabled, or still starting).
-                if self.catalog_models(*kind, cx).is_empty()
-                    && let Some(agent) = self.detected.iter().find(|agent| agent.kind == *kind).cloned()
-                {
-                    self.ask_models_of(&agent, cx);
-                }
-                reset_search(self, Some(*kind), window, cx);
+            Pick::Back => {
+                show_efforts(self, false, window, cx);
                 cx.notify();
                 return;
             }
-            Pick::Back => {
-                reset_search(self, None, window, cx);
-                cx.notify();
+            Pick::SignIn(provider) => {
+                let provider = *provider;
+                super::subscriptions::global(cx).update(cx, |sign_ins, cx| sign_ins.sign_in(provider, cx));
+                self.close_picker(window, cx);
                 return;
             }
             Pick::DefaultAgent => Some(None),
@@ -876,28 +844,14 @@ impl WorkspaceView {
                 None
             }
             Pick::Model(model) => {
-                stays = true;
-                agent.map(|kind| {
-                    // An effort carries over when the new model takes it.
-                    let effort = chosen.filter(|spec| spec.kind == kind).and_then(|spec| spec.effort.clone());
-                    let takes = |effort: &String| {
-                        model.as_deref().is_none_or(|model| {
-                            self.catalog_models(kind, cx)
-                                .iter()
-                                .find(|option| option.id == model)
-                                .is_none_or(|option| option.efforts.contains(effort))
-                        })
-                    };
-                    Some(AgentSpec { kind, model: model.clone(), effort: effort.filter(takes) })
-                })
+                let efforts = self.efforts_of(model, cx);
+                // An effort carries over when the new model takes it.
+                let effort = chosen.and_then(|spec| spec.effort.clone()).filter(|effort| efforts.contains(effort));
+                stays = !efforts.is_empty();
+                show_efforts(self, stays, window, cx);
+                Some(Some(AgentSpec { kind: AgentKind::Hub, model: Some(model.clone()), effort }))
             }
-            Pick::Effort(effort) => {
-                stays = true;
-                agent.map(|kind| {
-                    let model = chosen.filter(|spec| spec.kind == kind).and_then(|spec| spec.model.clone());
-                    Some(AgentSpec { kind, model, effort: effort.clone() })
-                })
-            }
+            Pick::Effort(effort) => chosen.map(|spec| Some(AgentSpec { effort: effort.clone(), ..spec.clone() })),
             _ => None,
         };
         match target {
@@ -1083,7 +1037,7 @@ impl WorkspaceView {
                 });
                 let mark = match choice.mark {
                     Mark::Icon(glyph, color) => icon(glyph, IconSize::Md).text_color(color).into_any_element(),
-                    Mark::Agent(kind) => agent_icon(kind).size(IconSize::Md.px()).into_any_element(),
+                    Mark::Provider(provider) => provider_icon(provider).size(IconSize::Md.px()).into_any_element(),
                     Mark::Party(party) => self.party_mark(&party, IconSize::Md, cx),
                     Mark::Host(host) => crate::ui::assets::host_icon(host).size(IconSize::Md.px()).into_any_element(),
                 };
@@ -1186,7 +1140,7 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// The models `kind` offers, as last asked.
+    /// What Agent Hub's own agent runs on, as last asked; `kind`'s for one from before.
     pub(super) fn catalog_models(&self, kind: AgentKind, cx: &App) -> Vec<ar_agents::ModelOption> {
         self.catalog.read(cx).models.get(&kind).cloned().unwrap_or_default()
     }

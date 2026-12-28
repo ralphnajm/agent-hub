@@ -134,11 +134,10 @@ fn an_older_file_is_backed_up_with_its_data_before_it_moves_on() {
     steps.push("CREATE TABLE later (x INTEGER);");
     let mut conn = rusqlite::Connection::open(&path).unwrap();
     let backup = migrate::migrate_with(&mut conn, Some(&path), &steps).unwrap().expect("a backup");
-    // The step that waited runs with it, now that it isn't the last.
     assert_eq!(migrate::version(&conn).unwrap(), migrate::latest() + 1);
     // The backup is the file as it was, data and version.
     let old = rusqlite::Connection::open(&backup).unwrap();
-    assert_eq!(migrate::version(&old).unwrap(), migrate::latest() - 1);
+    assert_eq!(migrate::version(&old).unwrap(), migrate::latest());
     let count: i64 = old.query_row("SELECT count(*) FROM entities", [], |row| row.get(0)).unwrap();
     assert_eq!(count, 1);
     // A new file has nothing to back up.
@@ -200,37 +199,24 @@ fn version_and_backups(path: &std::path::Path) -> (i64, usize) {
 }
 
 #[test]
-fn the_last_step_waits_until_its_turned_on() {
+fn a_file_from_before_hub_could_be_named_is_backed_up_and_migrated_once() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("hub.db");
-    let before = &migrate::STEPS[..migrate::STEPS.len() - 1];
-    let earlier = i64::try_from(before.len()).unwrap();
-    // However often it's opened, the file stays one the release before this opens.
+    let before = &migrate::STEPS[..12];
+    let mut conn = rusqlite::Connection::open(&path).unwrap();
+    migrate::migrate_with(&mut conn, Some(&path), before).unwrap();
+    drop(conn);
+    assert_eq!(version_and_backups(&path), (12, 0));
     for _ in 0..2 {
         let hub = Hub::open(&path).unwrap();
         hub.apply(&Actor::Operator, &Write(vec![note("a", "one")])).unwrap();
-        assert!(!hub.read(|read| read.own_agent_allowed()).unwrap());
+        drop(hub);
+        assert_eq!(version_and_backups(&path), (migrate::latest(), 1));
     }
-    assert_eq!(version_and_backups(&path), (earlier, 0));
-    let mut conn = rusqlite::Connection::open(&path).unwrap();
-    assert_eq!(migrate::migrate_with(&mut conn, Some(&path), before).unwrap(), None);
-    drop(conn);
-
-    // Turned on, it runs once, after a backup.
-    let hub = Hub::open(&path).unwrap();
-    hub.run_waiting_step().unwrap();
-    hub.run_waiting_step().unwrap();
-    assert!(hub.read(|read| read.own_agent_allowed()).unwrap());
-    drop(hub);
-    assert_eq!(version_and_backups(&path), (migrate::latest(), 1));
-    // From then on the release before says the data is newer; this one opens it as it is.
+    // From then on the release before says the data is newer.
     let mut conn = rusqlite::Connection::open(&path).unwrap();
     let refused = migrate::migrate_with(&mut conn, Some(&path), before);
-    assert!(matches!(refused, Err(Error::Newer { found, supported }) if (found, supported) == (earlier + 1, earlier)));
-    drop(conn);
-    let hub = Hub::open(&path).unwrap();
-    assert_eq!(hub.read(|read| read.get::<Note>("a")).unwrap(), Some(note("a", "one")));
-    assert_eq!(version_and_backups(&path), (migrate::latest(), 1));
+    assert!(matches!(refused, Err(Error::Newer { supported: 12, .. })));
 }
 
 #[test]

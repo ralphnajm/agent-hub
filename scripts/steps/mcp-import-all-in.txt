@@ -8,7 +8,7 @@
 text Message Claude Code
 click Demo · Settings
 text Search settings
-click Agents settings
+click Models settings
 # Both are offered: the user's and the repo's.
 text Import notes
 text Import docs

@@ -29,6 +29,8 @@ pub struct Options {
     pub repos: Vec<String>,
     /// The names of the themes in the themes folder.
     pub themes: Vec<String>,
+    /// The ids of the models there are.
+    pub models: Vec<String>,
 }
 
 /// A change that was made: what to tell the caller, and what to call it to the user.
@@ -53,16 +55,19 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::Secret { .. } => "secret",
         Kind::Integration(_) => "integration",
         Kind::Subscription(_) => "subscription",
-        Kind::AgentSwitch(_) => "agent_switch",
     }
 }
 
-/// Settings tools read but never change: what agents are allowed to do.
-const USER_ONLY: &[&str] = &["permission_mode"];
-
-fn settable(def: &Def) -> bool {
-    def.stored() && !USER_ONLY.contains(&def.id.as_str())
-}
+/// Settings there were, with what to do instead.
+const RETIRED: [(&str, &str); 3] = [
+    (
+        "default_agent",
+        "default_agent is default_model now: set default_model to a model, such as opus or gpt-6.2-sol, or to null for \
+         the newest Sol",
+    ),
+    ("permission_mode", "There's no permission mode any more: Hub always has full access"),
+    ("agents.hub.enabled", "Hub is always on"),
+];
 
 fn is_secret(def: &Def) -> bool {
     matches!(def.kind, Kind::Secret { .. })
@@ -81,7 +86,7 @@ fn entry(store: &Store, options: &Options, def: &Def) -> Value {
         out.insert("description".into(), def.description.clone().into());
     }
     out.insert("kind".into(), kind_name(&def.kind).into());
-    out.insert("settable".into(), settable(def).into());
+    out.insert("settable".into(), def.stored().into());
     match &def.kind {
         // Never a value or a default for a key; the user enters it in Settings.
         Kind::Secret { .. } => {
@@ -100,10 +105,6 @@ fn entry(store: &Store, options: &Options, def: &Def) -> Value {
         }
         // What the app works out, or does: nothing to read or set.
         Kind::Info | Kind::Action { .. } => return Value::Object(out),
-        Kind::AgentSwitch(kind) => {
-            out.insert("value".into(), store.read(|settings| settings.agent_enabled(*kind)).into());
-            return Value::Object(out);
-        }
         Kind::Choice(choices) => {
             let values: Vec<Value> =
                 choices.iter().map(|choice| json!({"value": choice.value, "label": choice.label})).collect();
@@ -113,7 +114,7 @@ fn entry(store: &Store, options: &Options, def: &Def) -> Value {
             let found = match source {
                 Source::Repos => options.repos.clone().into(),
                 Source::Themes => options.themes.clone().into(),
-                Source::Agents => store.read(|settings| json!(settings.agents)),
+                Source::Models => options.models.clone().into(),
             };
             out.insert("choices".into(), found);
         }
@@ -129,7 +130,7 @@ fn entry(store: &Store, options: &Options, def: &Def) -> Value {
     }
     out.insert("value".into(), store.get(&def.id));
     out.insert("default".into(), def.default.clone());
-    if settable(def) {
+    if def.stored() {
         out.insert("allowed".into(), def.allowed().into());
     }
     Value::Object(out)
@@ -157,6 +158,9 @@ fn pretty(value: &Value) -> String {
 }
 
 fn unknown(id: &str) -> String {
+    if let Some((_, instead)) = RETIRED.iter().find(|(retired, _)| *retired == id) {
+        return (*instead).to_owned();
+    }
     let near: Vec<&str> = schema::defs()
         .iter()
         .filter(|def| def.id.contains(id) || id.contains(&def.id))
@@ -205,12 +209,8 @@ pub fn set(store: &Store, actor: &Actor, id: &str, value: Value) -> Result<Chang
             def.tab.label()
         ));
     }
-    // What an agent may do is the user's call, never an agent's own.
-    if USER_ONLY.contains(&def.id.as_str()) {
-        return Err(format!("{} is the user's to change, in Settings › {}", def.label, def.tab.label()));
-    }
     let wrong = |reason: String| format!("{reason}. {} (`{}`) takes {}", def.label, def.id, def.allowed());
-    if !settable(def) {
+    if !def.stored() {
         return Err(wrong(format!("{} can't be set", def.label)));
     }
     let value = coerced(def, value);
@@ -233,7 +233,7 @@ pub fn set(store: &Store, actor: &Actor, id: &str, value: Value) -> Result<Chang
 
 pub fn definitions() -> Vec<Value> {
     let get_description = "Reads the app's settings, the ones the Settings page shows. With no arguments, lists every setting: id, tab, label, description, kind, current value, default and what it allows (choices, or a number's range). Give `id` for one, or `search` (words, as the Settings search takes them) to find some. Keys (such as an API key) have no value here, and integrations are read with integration_get.";
-    let set_description = "Changes one setting, checked exactly as the Settings page checks it, and returns the old and new value; an invalid value is refused with what the setting allows. The user sees a note that you changed it. Keys (such as an API key) and the permission mode can't be set: the user changes them in Settings.";
+    let set_description = "Changes one setting, checked exactly as the Settings page checks it, and returns the old and new value; an invalid value is refused with what the setting allows. The user sees a note that you changed it. Keys (such as an API key) can't be set: the user changes them in Settings.";
     let list = [
         (
             "settings_get",
@@ -306,10 +306,15 @@ mod tests {
     #[test]
     fn pick_settings_list_what_the_app_found() {
         let store = Store::in_memory(Settings::default());
-        let options = Options { repos: vec!["/work/a".into()], themes: vec!["Ocean".into()] };
+        let options = Options {
+            repos: vec!["/work/a".into()],
+            themes: vec!["Ocean".into()],
+            models: vec!["openai-codex/gpt-6.2-sol".into()],
+        };
         let one = |id| serde_json::from_str::<Value>(&get(&store, &options, Some(id), None).unwrap()).unwrap();
         assert_eq!(one("general.default_repo")["choices"], json!(["/work/a"]));
         assert_eq!(one("theme")["choices"], json!(["Ocean"]));
+        assert_eq!(one("default_model")["choices"], json!(["openai-codex/gpt-6.2-sol"]));
     }
 
     #[test]
@@ -325,12 +330,12 @@ mod tests {
     }
 
     #[test]
-    fn the_permission_mode_is_the_users() {
+    fn a_setting_that_went_says_what_took_its_place() {
         let store = Store::in_memory(Settings::default());
-        assert_eq!(one(&store, "permission_mode")["settable"], false);
-        let err = set(&store, &agent(), "permission_mode", "full_access".into()).unwrap_err();
-        assert!(err.contains("the user's to change"), "{err}");
-        assert_ne!(store.get("permission_mode"), Value::from("full_access"));
+        for (id, says) in [("default_agent", "default_model now"), ("permission_mode", "always has full access")] {
+            assert!(set(&store, &agent(), id, "claude".into()).unwrap_err().contains(says));
+            assert!(get(&store, &Options::default(), Some(id), None).unwrap_err().contains(says));
+        }
     }
 
     #[test]
@@ -365,7 +370,7 @@ mod tests {
         assert!(bad("shortcuts.new_thread", "a".into()).contains("modifier"));
         assert!(bad("shortcuts.fixed.open_thread", "ctrl-9".into()).contains("can't be set"));
         assert!(bad("about.version", "2".into()).contains("can't be set"));
-        assert!(bad("agents.claude.enabled", false.into()).contains("can't be set"));
+        assert!(bad("agents.claude.status", false.into()).contains("can't be set"));
         assert!(bad("no.such", Value::Null).contains("No setting no.such"));
         assert!(bad("shortcuts.focus_composer", schema::secondary("n").into()).contains("shortcuts.new_thread"));
     }

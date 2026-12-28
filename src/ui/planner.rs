@@ -9,11 +9,10 @@
 //! worktree is kept as the thread goes on, and goes the way a done thread's does once
 //! the plan is approved or the ticket moves on.
 
-use std::collections::HashMap;
-
 use gpui::{App, Context};
 
 use super::workspace::WorkspaceView;
+use crate::agents::{self, Use};
 use crate::clock::now_millis;
 use crate::runner::ThreadInit;
 use ar_agents::delivery::Origin;
@@ -22,39 +21,21 @@ use ar_store::threads::new_thread_id;
 use ar_tasks::sync;
 use ar_tasks::{AgentSpec, FileStore, Op, Role, TaskId, ThreadRef};
 
-/// How the Opus models of Agent Hub's own agent are named, on the user's Claude plan.
-const HUB_OPUS: &str = "claude-code/claude-opus-";
-
-/// Who plans a ticket, of the `enabled` agents as last checked: Opus, since a plan's
-/// mistakes carry through the whole build. On Agent Hub's own agent where that reaches
-/// Claude, else on Claude Code, else on Agent Hub's own default model. Its effort is
-/// said, its own default being lower than Claude Code's on Opus.
-fn choose_planner(
-    enabled: &[AgentKind],
-    readiness: &HashMap<AgentKind, Readiness>,
-    hub_models: &[ModelOption],
-) -> Result<AgentSpec, String> {
-    let usable = |kind| {
-        enabled.contains(&kind)
-            && !matches!(readiness.get(&kind), Some(Readiness::SignedOut { .. } | Readiness::Unsupported { .. }))
-    };
+/// What plans a ticket, of the `models` Agent Hub's own agent lists: Opus, since
+/// a plan's mistakes carry through the whole build, else the default model. Its
+/// effort is said, its own default being lower.
+fn choose_planner(readiness: Option<&Readiness>, models: &[ModelOption]) -> Result<AgentSpec, String> {
     // Its models come with its check, so it has none until it's ready.
-    let hub = usable(AgentKind::Hub) && !hub_models.is_empty();
-    let on_hub = |model| AgentSpec { kind: AgentKind::Hub, model, effort: Some("high".to_owned()) };
-    let opus = hub_models.iter().find(|model| hub && model.id.starts_with(HUB_OPUS));
-    if let Some(opus) = opus {
-        Ok(on_hub(Some(opus.id.clone())))
-    } else if usable(AgentKind::Claude) {
-        Ok(AgentSpec { kind: AgentKind::Claude, model: Some("opus".to_owned()), effort: None })
-    } else if hub {
-        Ok(on_hub(None))
-    } else {
-        Err(format!(
-            "Planning needs {}, or {} signed in: turn one on in Settings > Agents",
-            AgentKind::Claude.name(),
-            AgentKind::Hub.name()
-        ))
+    if matches!(readiness, Some(Readiness::SignedOut { .. } | Readiness::Unsupported { .. })) || models.is_empty() {
+        return Err("Planning needs Claude or ChatGPT signed in, in Settings > Models".to_owned());
     }
+    let high = |agent, model: Option<&str>| {
+        agents::nearest(agent, model, Some("high"), models, Use::Plan).map(|(spec, _)| spec)
+    };
+    let is_opus = |spec: &AgentSpec| spec.model.as_deref().is_some_and(|model| model.contains("opus"));
+    let opus = high(AgentKind::Claude, None).filter(is_opus);
+    let default = || high(AgentKind::Hub, agents::set_default(models).as_deref());
+    opus.or_else(default).ok_or_else(|| "No model is known to plan on yet: try again in a moment".to_owned())
 }
 
 /// Whether a ticket's planner thread on `agent` (`None` when nothing says) goes on:
@@ -78,8 +59,7 @@ impl WorkspaceView {
 
     fn new_planner(&self, cx: &App) -> Result<AgentSpec, String> {
         let catalog = self.catalog.read(cx);
-        let hub_models = catalog.models.get(&AgentKind::Hub).map_or(&[][..], Vec::as_slice);
-        choose_planner(&self.enabled_kinds(), &catalog.readiness, hub_models)
+        choose_planner(catalog.readiness.get(&AgentKind::Hub), catalog.models_of(AgentKind::Hub))
     }
 
     /// Checks that `id`'s planner could start before it moves into Planning: the one it
@@ -165,31 +145,21 @@ impl WorkspaceView {
 mod tests {
     use super::*;
 
-    const BOTH: &[AgentKind] = &[AgentKind::Claude, AgentKind::Hub];
-
     fn models(ids: &[&str]) -> Vec<ModelOption> {
         let model = |id: &&str| ModelOption {
             id: (*id).to_owned(),
             model: None,
             name: (*id).to_owned(),
-            efforts: Vec::new(),
+            efforts: vec!["medium".to_owned(), "high".to_owned()],
             detail: None,
         };
         ids.iter().map(model).collect()
     }
 
-    fn chosen(
-        enabled: &[AgentKind],
-        readiness: &[(AgentKind, Readiness)],
-        hub: &[&str],
-    ) -> Option<(AgentKind, Option<String>, Option<String>)> {
-        let readiness = readiness.iter().cloned().collect();
-        let spec = choose_planner(enabled, &readiness, &models(hub)).ok()?;
-        Some((spec.kind, spec.model, spec.effort))
-    }
-
-    fn signed_out() -> Readiness {
-        Readiness::SignedOut { command: "sign in".into() }
+    fn chosen(readiness: Option<&Readiness>, ids: &[&str]) -> Option<(Option<String>, Option<String>)> {
+        let spec = choose_planner(readiness, &models(ids)).ok()?;
+        assert_eq!(spec.kind, AgentKind::Hub);
+        Some((spec.model, spec.effort))
     }
 
     const GPT: &str = "openai-codex/gpt-6.2-sol";
@@ -197,50 +167,27 @@ mod tests {
     const SONNET: &str = "claude-code/claude-sonnet-5-5";
 
     #[test]
-    fn a_ticket_is_planned_on_opus_on_hub_where_it_reaches_claude() {
-        let hub = |model: &str| Some((AgentKind::Hub, Some(model.to_owned()), Some("high".to_owned())));
-        assert_eq!(chosen(BOTH, &[], &[GPT, SONNET, OPUS]), hub(OPUS));
-        // The first Opus it lists, whatever its version.
+    fn a_ticket_is_planned_on_the_newest_opus_there_is() {
+        let on = |model: &str| Some((Some(model.to_owned()), Some("high".to_owned())));
         let older = "claude-code/claude-opus-4-1";
-        assert_eq!(chosen(BOTH, &[], &[OPUS, older]), hub(OPUS));
-        assert_eq!(chosen(&[AgentKind::Hub], &[], &[older]), hub(older));
+        assert_eq!(chosen(None, &[GPT, SONNET, OPUS]), on(OPUS));
+        assert_eq!(chosen(None, &[older, OPUS]), on(OPUS));
+        assert_eq!(chosen(None, &[older]), on(older));
         // A check that failed says nothing against the models found before.
-        let unknown = (AgentKind::Hub, Readiness::Unknown("offline".into()));
-        assert_eq!(chosen(BOTH, &[unknown], &[OPUS]), hub(OPUS));
+        assert_eq!(chosen(Some(&Readiness::Unknown("offline".into())), &[OPUS]), on(OPUS));
     }
 
     #[test]
-    fn without_opus_on_hub_claude_code_plans_on_it() {
-        let claude = Some((AgentKind::Claude, Some("opus".to_owned()), None));
-        assert_eq!(chosen(BOTH, &[], &[GPT, SONNET]), claude);
-        // Hub not checked yet, signed out, or off.
-        assert_eq!(chosen(BOTH, &[], &[]), claude);
-        assert_eq!(chosen(BOTH, &[(AgentKind::Hub, signed_out())], &[OPUS]), claude);
-        assert_eq!(chosen(&[AgentKind::Claude], &[], &[OPUS]), claude);
-    }
-
-    #[test]
-    fn without_opus_anywhere_hub_plans_on_its_default_model() {
-        let default = Some((AgentKind::Hub, None, Some("high".to_owned())));
-        assert_eq!(chosen(&[AgentKind::Hub, AgentKind::Codex], &[], &[GPT]), default);
-        let old = Readiness::Unsupported { version: "1".into(), minimum: "2".into() };
-        for claude in [signed_out(), old] {
-            assert_eq!(chosen(BOTH, &[(AgentKind::Claude, claude)], &[GPT]), default);
-        }
-    }
-
-    #[test]
-    fn planning_is_refused_with_nothing_to_plan_on() {
-        assert_eq!(chosen(&[AgentKind::Codex], &[], &[]), None);
-        assert_eq!(chosen(&[AgentKind::Hub], &[], &[]), None);
-        let out = [(AgentKind::Claude, signed_out()), (AgentKind::Hub, signed_out())];
-        assert_eq!(chosen(BOTH, &out, &[OPUS]), None);
+    fn without_opus_its_the_default_model_and_with_nothing_signed_in_its_refused() {
+        assert_eq!(chosen(None, &[GPT, SONNET]), Some((None, Some("high".to_owned()))));
+        assert_eq!(chosen(None, &[]), None);
+        assert_eq!(chosen(Some(&Readiness::SignedOut { command: "sign in".into() }), &[OPUS]), None);
     }
 
     #[test]
     fn a_planner_thread_goes_on_while_its_agent_is_on() {
         // Whoever would be chosen now: Claude Code's stays once Hub can plan.
-        assert!(keeps(Some(AgentKind::Claude), BOTH));
+        assert!(keeps(Some(AgentKind::Claude), &[AgentKind::Claude, AgentKind::Hub]));
         assert!(!keeps(Some(AgentKind::Claude), &[AgentKind::Hub]));
         assert!(keeps(None, &[AgentKind::Hub]));
     }

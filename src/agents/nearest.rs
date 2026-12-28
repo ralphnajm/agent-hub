@@ -1,0 +1,397 @@
+//! What an agent, model and effort, as someone says them, are on Agent Hub's
+//! own agent: the one place that turns `claude`, `codex`, a short name such as
+//! `opus` or a model that's gone since into a model there is now.
+
+use ar_agents::{AgentKind, ModelOption, Provider};
+use ar_tasks::AgentSpec;
+
+/// The effort levels any model takes, lowest first.
+const EFFORTS: [&str; 9] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+
+/// What a model is for, which decides one that isn't named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Use {
+    /// A ticket's work, on its provider's strongest model when it asks for that.
+    Ticket { strongest: bool },
+    /// A chat's, or a bot's.
+    Chat,
+    /// A ticket's planner.
+    Plan,
+}
+
+/// How a model was arrived at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Took {
+    /// The one named, or the usual one with none named.
+    Asked,
+    /// The newest of the named one's family, itself not there.
+    Family,
+    /// The provider's usual one: nothing like the named one is there.
+    Usual,
+}
+
+/// The provider an agent's name stands for; Hub's says none.
+fn provider_of(agent: AgentKind) -> Option<Provider> {
+    match agent {
+        AgentKind::Claude => Some(Provider::Claude),
+        AgentKind::Codex => Some(Provider::ChatGpt),
+        AgentKind::Hub => None,
+    }
+}
+
+/// The models of `models` on `provider`'s plan, all of them without one.
+fn on(provider: Option<Provider>, models: &[ModelOption]) -> Vec<&ModelOption> {
+    let is_on = |model: &&ModelOption| provider.is_none() || AgentKind::Hub.plan(Some(&model.id)) == provider;
+    models.iter().filter(is_on).collect()
+}
+
+/// A model's id or name as people vary it: `claude-code/claude-opus-5-6`,
+/// `Claude Opus 5.6` and `opus-5.6` are one.
+fn plain(name: &str) -> String {
+    let name = name.trim().to_lowercase().replace([' ', '.', '_'], "-");
+    let name = name.rsplit('/').next().unwrap_or_default();
+    name.strip_prefix("claude-").unwrap_or(name).to_owned()
+}
+
+/// The words of a model's id that name its family: `opus`, `sol`. The
+/// providers' own names and `default` are nobody's family.
+fn family(id: &str) -> impl Iterator<Item = String> {
+    let words: Vec<String> = plain(id).split(['-', '[', ']']).map(str::to_owned).collect();
+    let names = |word: &String| {
+        word.len() > 2
+            && word.chars().all(|c| c.is_ascii_alphabetic())
+            && !["claude", "gpt", "default", "latest"].contains(&word.as_str())
+    };
+    words.into_iter().filter(names)
+}
+
+/// The newest model of the family `word` among `models`.
+fn newest<'a>(word: &str, models: &[&'a ModelOption]) -> Option<&'a ModelOption> {
+    let of_family = models.iter().filter(|model| family(&model.id).any(|name| name == word));
+    // The first listed of equals: an alias may stand beside the model it names.
+    of_family.rev().max_by_key(|model| ar_pi::model_version(&model.id)).copied()
+}
+
+/// The model `provider` runs work of `work` on when none is named.
+fn usual<'a>(provider: Provider, models: &[&'a ModelOption], work: Use) -> Option<&'a ModelOption> {
+    let of = |word| newest(word, models);
+    let own = || models.iter().find(|model| plain(&model.id) == "default").copied();
+    let found = match (provider, work) {
+        (Provider::Claude, Use::Ticket { strongest: true }) => of("fable"),
+        (Provider::Claude, Use::Ticket { strongest: false }) => of("sonnet"),
+        (Provider::Claude, Use::Plan) => of("opus"),
+        (Provider::Claude, Use::Chat) => own(),
+        (Provider::ChatGpt, Use::Ticket { strongest: true }) => of("astra"),
+        (Provider::ChatGpt, _) => of("sol"),
+    };
+    found.or_else(own).or_else(|| models.first().copied())
+}
+
+/// `effort` on `model`: as it is where the model has it, else the next lower
+/// one it has, else its lowest. None stays none.
+fn lowered(effort: Option<&str>, model: &ModelOption) -> Option<String> {
+    let rank = |effort: &str| EFFORTS.iter().position(|known| *known == effort);
+    let wanted = rank(effort?)?;
+    let below = model.efforts.iter().rev().find(|effort| rank(effort).is_some_and(|rank| rank <= wanted));
+    below.or(model.efforts.first()).cloned()
+}
+
+/// Whether `effort` is a level some model takes.
+fn is_effort(effort: &str) -> bool {
+    EFFORTS.contains(&effort)
+}
+
+/// What work of `agent` on `model` with `effort` runs on, on Agent Hub's own
+/// agent with its `models`: the same model if it's there, else the newest of
+/// its family, else its provider's usual one for `work`. None when the
+/// provider has no models there, such as while it's signed out. Agent Hub's own
+/// agent with no model named stays so: that's the default model.
+pub fn nearest(
+    agent: AgentKind,
+    model: Option<&str>,
+    effort: Option<&str>,
+    models: &[ModelOption],
+    work: Use,
+) -> Option<(AgentSpec, Took)> {
+    let provider = provider_of(agent);
+    let spec = |model: Option<String>, effort| AgentSpec { kind: AgentKind::Hub, model, effort };
+    let model = model.map(str::trim).filter(|model| !model.is_empty());
+    let Some(named) = model else {
+        let Some(provider) = provider else {
+            return Some((spec(None, effort.map(str::to_owned)), Took::Asked));
+        };
+        let model = usual(provider, &on(Some(provider), models), work)?;
+        return Some((spec(Some(model.id.clone()), lowered(effort, model)), Took::Asked));
+    };
+    let there = on(provider, models);
+    // Claude Code's own mix: Opus to plan, Sonnet to work.
+    let named = match named {
+        "opusplan" if work == Use::Plan => "opus",
+        "opusplan" => "sonnet",
+        named => named,
+    };
+    let is_named = |option: &&&ModelOption| plain(&option.id) == plain(named) || plain(&option.name) == plain(named);
+    let same = there.iter().find(|option| option.id == named).or_else(|| there.iter().find(is_named)).copied();
+    // The family alone (`opus`) is a name for its newest.
+    let alone = family(named).any(|word| word == plain(named));
+    let of_family = || family(named).find_map(|word| newest(&word, &there));
+    let (model, took) = if let Some(model) = same {
+        (model, Took::Asked)
+    } else if let Some(model) = of_family() {
+        (model, if alone { Took::Asked } else { Took::Family })
+    } else {
+        let provider = provider.or_else(|| AgentKind::Hub.plan(Some(named)))?;
+        (usual(provider, &on(Some(provider), models), work)?, Took::Usual)
+    };
+    Some((spec(Some(model.id.clone()), lowered(effort, model)), took))
+}
+
+/// What a tool's `agent`, `model` and `effort` come to, with what to say when
+/// it's another model than the one named.
+///
+/// # Errors
+/// For whoever called the tool: the provider isn't signed in, there's no such
+/// model (with those there are) or no such effort.
+pub fn asked(
+    agent: Option<AgentKind>,
+    model: Option<&str>,
+    effort: Option<&str>,
+    models: &[ModelOption],
+    work: Use,
+) -> Result<(AgentSpec, Option<String>), String> {
+    let agent = agent.unwrap_or(AgentKind::Hub);
+    if let Some(effort) = effort.filter(|effort| !is_effort(effort)) {
+        return Err(format!("There's no effort {effort}: use low, medium, high, xhigh or max"));
+    }
+    let there = on(provider_of(agent), models);
+    if there.is_empty() && (provider_of(agent).is_some() || model.is_some()) {
+        return Err(match provider_of(agent) {
+            Some(provider) => format!(
+                "{} isn't signed in, so it has no models: leave agent and model out to use the default model, or have \
+                 the user sign in under Settings › Models",
+                provider.name()
+            ),
+            None => "No models are known yet: leave model out to use the default model, or try again later".to_owned(),
+        });
+    }
+    let unknown = |model: &str| {
+        let names: Vec<&str> =
+            there.iter().map(|option| option.id.split_once('/').map_or(option.id.as_str(), |(_, name)| name)).collect();
+        format!("There's no model {model}: use one of {}", names.join(", "))
+    };
+    let (spec, took) = match (nearest(agent, model, effort, models, work), model) {
+        (Some((_, Took::Usual)) | None, Some(model)) => return Err(unknown(model)),
+        (Some(found), _) => found,
+        (None, None) => return Err("No models are known yet: try again later".to_owned()),
+    };
+    let name =
+        |id: &str| models.iter().find(|option| option.id == id).map_or(id.to_owned(), |option| option.name.clone());
+    let said = match (&spec.model, took) {
+        (Some(id), Took::Family) => {
+            Some(format!("There's no model {} now: this takes {} ({id})", model.unwrap_or_default(), name(id)))
+        }
+        _ => None,
+    };
+    let lower = spec.model.as_deref().zip(effort).filter(|(_, effort)| spec.effort.as_deref() != Some(*effort));
+    let lower = lower.map(|(id, effort)| match &spec.effort {
+        Some(taken) => format!("{} has no effort {effort}: this takes {taken}", name(id)),
+        None => format!("{} takes no effort", name(id)),
+    });
+    let said: Vec<String> = said.into_iter().chain(lower).collect();
+    Ok((spec, (!said.is_empty()).then(|| said.join(". "))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+    fn option(id: &str, name: &str, efforts: &[&str]) -> ModelOption {
+        ModelOption {
+            id: id.into(),
+            model: Some(id.into()),
+            name: name.into(),
+            efforts: efforts.iter().map(|effort| (*effort).to_owned()).collect(),
+            detail: None,
+        }
+    }
+
+    /// What Hub listed on Dec 28, 2026 with both signed in.
+    fn models() -> Vec<ModelOption> {
+        let gpt = [
+            "6.2-sol",
+            "6.1-sol",
+            "6-sol",
+            "5.6-sol",
+            "6.3-astra",
+            "6.2-astra",
+            "6.1-terra",
+            "6-astra",
+            "6-luna",
+            "5.6-luna",
+            "5.6-terra",
+        ];
+        let gpt = gpt.map(|name| {
+            let (version, family) = name.split_once('-').unwrap();
+            let family = format!("{}{}", family[..1].to_uppercase(), &family[1..]);
+            option(&format!("openai-codex/gpt-{name}"), &format!("GPT-{version} {family}"), &ALL)
+        });
+        let claude = [
+            ("default", "Default (Claude Opus 5.6)"),
+            ("claude-opus-5-6", "Claude Opus 5.6"),
+            ("claude-fable-5-2", "Claude Fable 5.2"),
+            ("claude-sonnet-5-6", "Claude Sonnet 5.6"),
+            ("claude-haiku-5-5", "Claude Haiku 5.5"),
+            ("claude-opus-5-5", "Claude Opus 5.5"),
+            ("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+            ("claude-fable-5-1", "Claude Fable 5.1"),
+            ("claude-haiku-4-5-20251001", "Claude Haiku 4.5"),
+            ("claude-sonnet-5", "Claude Sonnet 5"),
+            ("claude-opus-5", "Claude Opus 5"),
+            ("claude-fable-5", "Claude Fable 5"),
+            ("claude-opus-4-8", "Claude Opus 4.8"),
+            ("claude-opus-4-7", "Claude Opus 4.7"),
+            ("claude-opus-4-6", "Claude Opus 4.6"),
+            ("claude-sonnet-4-6", "Claude Sonnet 4.6"),
+        ];
+        let claude = claude.map(|(id, name)| {
+            let efforts: &[&str] = match id {
+                "claude-haiku-4-5-20251001" => &ALL[..3],
+                "claude-opus-4-6" | "claude-sonnet-4-6" => &["low", "medium", "high", "max"],
+                _ => &ALL,
+            };
+            option(&format!("claude-code/{id}"), name, efforts)
+        });
+        gpt.into_iter().chain(claude).collect()
+    }
+
+    const TICKET: Use = Use::Ticket { strongest: false };
+    const STRONGEST: Use = Use::Ticket { strongest: true };
+    const CLAUDE: AgentKind = AgentKind::Claude;
+    const CODEX: AgentKind = AgentKind::Codex;
+    const HUB: AgentKind = AgentKind::Hub;
+
+    /// The model without its provider's part, which `agent` must agree with.
+    fn took(agent: AgentKind, model: Option<&str>, work: Use) -> Option<(String, Took)> {
+        let (spec, took) = nearest(agent, model, None, &models(), work)?;
+        assert_eq!((spec.kind, spec.effort), (HUB, None));
+        let id = spec.model?;
+        if let Some(provider) = provider_of(agent) {
+            assert_eq!(HUB.plan(Some(&id)), Some(provider), "{agent:?} {model:?}");
+        }
+        Some((id.split_once('/')?.1.to_owned(), took))
+    }
+
+    #[test]
+    fn every_model_the_old_agents_listed_has_one_on_hub() {
+        // Claude Code's and Codex's own lists on Dec 28, 2026.
+        for (agent, model, expected, how) in [
+            (CLAUDE, "opus", "claude-opus-5-6", Took::Asked),
+            (CLAUDE, "fable", "claude-fable-5-2", Took::Asked),
+            (CLAUDE, "sonnet", "claude-sonnet-5-6", Took::Asked),
+            (CLAUDE, "haiku", "claude-haiku-5-5", Took::Asked),
+            (CLAUDE, "default", "default", Took::Asked),
+            (CLAUDE, "claude-opus-5-5", "claude-opus-5-5", Took::Asked),
+            (CLAUDE, "claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001", Took::Asked),
+            (CLAUDE, "claude-sonnet-5", "claude-sonnet-5", Took::Asked),
+            (CLAUDE, "claude-opus-4-8", "claude-opus-4-8", Took::Asked),
+            (CODEX, "gpt-6.3-astra", "gpt-6.3-astra", Took::Asked),
+            (CODEX, "gpt-6.2-sol", "gpt-6.2-sol", Took::Asked),
+            (CODEX, "gpt-6.1-terra", "gpt-6.1-terra", Took::Asked),
+            (CODEX, "gpt-6-luna", "gpt-6-luna", Took::Asked),
+            // Written another way.
+            (HUB, "claude-code/claude-opus-5-6", "claude-opus-5-6", Took::Asked),
+            (HUB, "openai-codex/gpt-6.2-sol", "gpt-6.2-sol", Took::Asked),
+            (HUB, "gpt-6.2-sol", "gpt-6.2-sol", Took::Asked),
+            (HUB, "GPT-6.2-Sol", "gpt-6.2-sol", Took::Asked),
+            (HUB, "Claude Opus 5.6", "claude-opus-5-6", Took::Asked),
+            (HUB, "opus 5.5", "claude-opus-5-5", Took::Asked),
+            (HUB, "opus", "claude-opus-5-6", Took::Asked),
+            (HUB, "sol", "gpt-6.2-sol", Took::Asked),
+            // Gone since: the newest of its family.
+            (CLAUDE, "claude-opus-4-1", "claude-opus-5-6", Took::Family),
+            (CLAUDE, "sonnet[1m]", "claude-sonnet-5-6", Took::Family),
+            (CODEX, "gpt-5-sol", "gpt-6.2-sol", Took::Family),
+            (HUB, "claude-code/claude-haiku-3", "claude-haiku-5-5", Took::Family),
+            // Of no family there is: its provider's usual.
+            (CLAUDE, "claude-lyric-9", "claude-sonnet-5-6", Took::Usual),
+            (CODEX, "o3", "gpt-6.2-sol", Took::Usual),
+            (HUB, "openai-codex/o3", "gpt-6.2-sol", Took::Usual),
+        ] {
+            assert_eq!(took(agent, Some(model), TICKET), Some((expected.to_owned(), how)), "{agent:?} {model}");
+        }
+        // Of no provider: nothing to go by.
+        assert_eq!(took(HUB, Some("gemini"), TICKET), None);
+    }
+
+    #[test]
+    fn without_a_model_its_the_providers_usual_one_for_the_work() {
+        for (agent, work, expected) in [
+            (CLAUDE, TICKET, "claude-sonnet-5-6"),
+            (CLAUDE, STRONGEST, "claude-fable-5-2"),
+            (CLAUDE, Use::Chat, "default"),
+            (CLAUDE, Use::Plan, "claude-opus-5-6"),
+            (CODEX, TICKET, "gpt-6.2-sol"),
+            (CODEX, STRONGEST, "gpt-6.3-astra"),
+            (CODEX, Use::Chat, "gpt-6.2-sol"),
+            (CODEX, Use::Plan, "gpt-6.2-sol"),
+        ] {
+            assert_eq!(took(agent, None, work), Some((expected.to_owned(), Took::Asked)), "{agent:?} {work:?}");
+        }
+        // Claude Code's own mix goes by the work.
+        assert_eq!(took(CLAUDE, Some("opusplan"), Use::Plan).unwrap().0, "claude-opus-5-6");
+        for work in [TICKET, Use::Chat] {
+            assert_eq!(took(CLAUDE, Some("opusplan"), work).unwrap().0, "claude-sonnet-5-6");
+        }
+        // Hub without a model is the default model, whatever that is at the start.
+        let (spec, _) = nearest(HUB, None, Some("high"), &[], TICKET).unwrap();
+        assert_eq!(spec, AgentSpec { kind: HUB, model: None, effort: Some("high".into()) });
+        // Nothing of a provider that's signed out.
+        let gpt: Vec<_> = models().into_iter().filter(|model| model.id.starts_with("openai")).collect();
+        assert_eq!(nearest(CLAUDE, None, None, &gpt, TICKET), None);
+        assert_eq!(nearest(CLAUDE, Some("opus"), None, &gpt, TICKET), None);
+    }
+
+    #[test]
+    fn an_effort_the_model_lacks_becomes_the_next_lower_one() {
+        for (agent, model, effort, expected) in [
+            (CLAUDE, "opus", None, None),
+            (CLAUDE, "opus", Some("high"), Some("high")),
+            (CODEX, "gpt-6.2-sol", Some("ultra"), Some("max")),
+            (CODEX, "gpt-6.3-astra", Some("persistent"), Some("max")),
+            (CLAUDE, "claude-haiku-4-5-20251001", Some("max"), Some("high")),
+            (CLAUDE, "claude-opus-4-6", Some("xhigh"), Some("high")),
+            (CODEX, "gpt-6.2-sol", Some("minimal"), Some("low")),
+        ] {
+            let (spec, _) = nearest(agent, Some(model), effort, &models(), TICKET).unwrap();
+            assert_eq!(spec.effort.as_deref(), expected, "{model} {effort:?}");
+        }
+        let plain = [option("claude-code/claude-haiku-4", "Claude Haiku 4", &[])];
+        assert_eq!(nearest(CLAUDE, Some("haiku"), Some("high"), &plain, TICKET).unwrap().0.effort, None);
+    }
+
+    #[test]
+    fn a_tool_hears_of_another_model_and_of_one_there_isnt() {
+        let ask = |agent, model, effort| asked(agent, model, effort, &models(), TICKET);
+        let model = |said: Result<(AgentSpec, Option<String>), String>| {
+            let (spec, note) = said.unwrap();
+            (spec.model.unwrap(), note)
+        };
+        assert_eq!(model(ask(None, Some("opus"), None)), ("claude-code/claude-opus-5-6".to_owned(), None));
+        let (id, note) = model(ask(Some(CODEX), Some("gpt-5-sol"), Some("high")));
+        assert_eq!(id, "openai-codex/gpt-6.2-sol");
+        assert_eq!(note.unwrap(), "There's no model gpt-5-sol now: this takes GPT-6.2 Sol (openai-codex/gpt-6.2-sol)");
+        let (_, note) = model(ask(Some(CODEX), None, Some("ultra")));
+        assert_eq!(note.unwrap(), "GPT-6.2 Sol has no effort ultra: this takes max");
+        // An agent's name leaves out the other provider's models, a full id or short name says its own.
+        let refused = ask(Some(CLAUDE), Some("gpt-6.2-sol"), None).unwrap_err();
+        assert!(refused.starts_with("There's no model gpt-6.2-sol: use one of default, claude-opus-5-6,"), "{refused}");
+        assert!(ask(None, Some("opuss"), None).unwrap_err().contains("gpt-6.2-sol"));
+        assert!(ask(None, Some("opus"), Some("hihg")).unwrap_err().contains("no effort hihg"));
+        // Signed out, or nothing known yet.
+        assert!(asked(Some(CLAUDE), None, None, &[], TICKET).unwrap_err().starts_with("Claude isn't signed in"));
+        assert!(asked(None, Some("opus"), None, &[], TICKET).unwrap_err().starts_with("No models are known yet"));
+        assert!(asked(Some(HUB), None, None, &[], TICKET).is_ok());
+    }
+}

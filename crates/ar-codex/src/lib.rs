@@ -68,7 +68,7 @@ impl Adapter for CodexAdapter {
 
     /// Astra when asked for the strongest; else none, so Codex runs its own
     /// recommended model at its default effort.
-    fn ticket_model(&self, strongest: bool, _models: &[ModelOption]) -> Option<String> {
+    fn ticket_model(&self, strongest: bool) -> Option<String> {
         strongest.then(|| "gpt-6.2-astra".to_owned())
     }
 
@@ -136,7 +136,7 @@ impl Adapter for CodexAdapter {
             || error.contains("out of credits")
             || error.starts_with("codex hit its ")
         {
-            "You've reached Codex's usage limit. The thread goes on by itself when it resets, or continue it with another agent."
+            "You've reached Codex's usage limit. The thread goes on by itself when it resets, or continue it with another model."
         } else if error.contains("not logged in") || error.contains("unauthorized") || error.contains("sign in") {
             "Sign in to Codex with `codex login` in a terminal, then send your message again."
         } else if error.contains("model") && (error.contains("not found") || error.contains("not supported")) {
@@ -1215,8 +1215,8 @@ mod tests {
     #[test]
     fn a_ticket_runs_codexs_own_model_and_effort_unless_it_asks_for_the_strongest() {
         let adapter = CodexAdapter;
-        assert_eq!(adapter.ticket_model(false, &[]), None);
-        assert_eq!(adapter.ticket_model(true, &[]).as_deref(), Some("gpt-6.2-astra"));
+        assert_eq!(adapter.ticket_model(false), None);
+        assert_eq!(adapter.ticket_model(true).as_deref(), Some("gpt-6.2-astra"));
         let opened = |model: Option<&str>| {
             let options = StartOptions { model: model.map(str::to_owned), ticket: true, ..StartOptions::default() };
             let mut codex = Codex::new(options, PathBuf::from("/p"));
@@ -1225,11 +1225,11 @@ mod tests {
             let turn: Value = serde_json::from_str(&codex.start_turn(&[])).unwrap();
             (thread["params"].clone(), turn["params"].clone())
         };
-        let (thread, turn) = opened(adapter.ticket_model(false, &[]).as_deref());
+        let (thread, turn) = opened(adapter.ticket_model(false).as_deref());
         for params in [&thread, &turn] {
             assert!(params.get("model").is_none() && params.get("effort").is_none(), "{params}");
         }
-        let (thread, turn) = opened(adapter.ticket_model(true, &[]).as_deref());
+        let (thread, turn) = opened(adapter.ticket_model(true).as_deref());
         assert_eq!((thread["model"].clone(), turn["model"].clone()), (json!("gpt-6.2-astra"), json!("gpt-6.2-astra")));
         assert!(turn.get("effort").is_none());
     }

@@ -99,7 +99,7 @@ impl WorkspaceView {
         let history = self.tasks.tasks().executed_by(&target).map_or_default(|task| self.tasks.history(task.id));
         if !participants::may_continue(&role, runner.read(cx).participants(), &history) {
             return Err(format!(
-                "Thread {id} doesn't work for you: only its participant (the user, or the bot whose task it is) or whoever runs its task continues it with another agent"
+                "Thread {id} doesn't work for you: only its participant (the user, or the bot whose task it is) or whoever runs its task continues it with another model"
             ));
         }
         // The runner's refusal is the operator's: an agent can't message a done thread.
@@ -139,7 +139,7 @@ fn done_refusal(id: &str, ticket: Option<&Task>) -> String {
     let back = if ticket.status == Status::InDevelopment { "to to_do and back " } else { "back " };
     format!(
         "Thread {id} is done and can't be continued as it is: to take up its work, move {key} {back}to \
-         in_development (task_update). To hand it to another agent, set that agent first (task_assign): the move \
+         in_development (task_update). To hand it to another model, set that model first (task_assign): the move \
          then starts it in a thread of its own"
     )
 }

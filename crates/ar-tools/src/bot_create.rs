@@ -30,7 +30,7 @@ pub fn parse(arguments: &Value) -> Result<Call, String> {
             AgentKind::ALL
                 .into_iter()
                 .find(|kind| kind.id() == id.trim())
-                .ok_or_else(|| format!("There is no agent {id:?}; use claude, codex or hub."))
+                .ok_or_else(|| format!("There is no agent {id:?}: name a model instead."))
         })
         .transpose()?;
     let model = text("model")?.map(str::trim);
@@ -48,14 +48,14 @@ pub fn parse(arguments: &Value) -> Result<Call, String> {
 pub fn definition() -> Value {
     json!({
         "name": TOOL,
-        "description": "Makes a new bot with its own home and thread. It starts on the instructions if given, and the user is told who made it. Answers with the bot's id, name, agent, home and thread (the id for thread_send).",
+        "description": "Makes a new bot with its own home and thread. It starts on the instructions if given, and the user is told who made it. Answers with the bot's id, name, agent, model, home and thread (the id for thread_send).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "name": { "type": "string", "description": "The bot's name." },
                 "instructions": { "type": "string", "description": "Starting instructions, kept in its home and sent as its first message." },
-                "agent": { "type": "string", "enum": ["claude", "codex", "hub"], "description": "An agent that's on. Omit for the New bot form's default." },
-                "model": { "type": "string", "description": "A model that agent offers. Omit for the agent's default." },
+                "model": { "type": "string", "description": "The model it runs on: a full id (claude-code/claude-opus-5-6) or a short name (opus, gpt-6.2-sol). Omit for the default model." },
+                "agent": { "type": "string", "enum": ["claude", "codex", "hub"], "description": "In place of model: claude for Claude's default, codex for ChatGPT's newest Sol, hub for the default model." },
             },
             "required": ["name"],
         },
@@ -89,7 +89,7 @@ mod tests {
             (json!({}), "A bot needs a name."),
             (json!({"name": " \n"}), "A bot needs a name."),
             (json!({"name": 42}), "Give name as text."),
-            (json!({"name": "Trial", "agent": "other"}), "There is no agent \"other\"; use claude, codex or hub."),
+            (json!({"name": "Trial", "agent": "other"}), "There is no agent \"other\": name a model instead."),
             (json!({"name": "Trial", "instructions": ["Watch."]}), "Give instructions as text."),
             (json!({"name": "Trial", "model": " "}), "Give a model name or leave model out."),
         ] {

@@ -9,10 +9,10 @@ pub use ar_agents::Provider;
 
 use ar_agents::AgentKind;
 use ar_pi::account::{Account as _, CALLBACK_PORT, SignInStep, SignedIn};
-use gpui::{App, AppContext as _, ClipboardItem, Context, Entity, Global, SharedString};
+use gpui::{App, AppContext as _, ClipboardItem, Context, Entity, Global, Hsla, SharedString};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::notification::Notification;
-use gpui_component::{Disableable as _, Sizable as _};
+use gpui_component::{Disableable as _, Sizable as _, Theme};
 
 use super::notifications::toast;
 use crate::login_process::{self, Control, Ended, Said};
@@ -474,6 +474,69 @@ pub fn buttons(which: Provider, spot: Spot, cx: &App) -> Vec<Button> {
     vec![sign_in("Sign in").disabled(!usable || unread)]
 }
 
+/// How `which` stands, in a line.
+pub fn line(which: Provider, cx: &App) -> (String, Tone) {
+    let plain = |line: &str| (line.to_owned(), Tone::Plain);
+    let Some(shared) = cx.try_global::<Shared>() else { return plain("Checking…") };
+    let this = shared.0.read(cx);
+    let state = this.state(which);
+    if let Some((line, warn)) = waiting(which, cx) {
+        return (line, if warn { Tone::Warning } else { Tone::Plain });
+    }
+    if state.signing_out {
+        return plain("Signing out…");
+    }
+    if state.confirming {
+        return ("Signs out Claude Code everywhere on this computer".to_owned(), Tone::Warning);
+    }
+    let failed = || state.failed.as_ref().map(|why| (format!("Error: {why}"), Tone::Error));
+    let as_whom =
+        |email: Option<&str>| email.map_or_else(|| "Signed in".to_owned(), |email| format!("Signed in as {email}"));
+    match which {
+        Provider::ChatGpt => {
+            let account = &crate::chatgpt::ACCOUNT;
+            if account.signed_in() {
+                return (as_whom(account.email().as_deref()), Tone::Plain);
+            }
+            failed().unwrap_or_else(|| {
+                let line = if account.ran_out() { "Needs sign-in: it ran out" } else { "Needs sign-in" };
+                (line.to_owned(), Tone::Warning)
+            })
+        }
+        Provider::Claude => match &this.account {
+            ClaudeAccount::Unread => plain("Checking…"),
+            ClaudeAccount::Missing => ("Claude Code isn't installed".to_owned(), Tone::Warning),
+            ClaudeAccount::Unknown => ("Error: couldn't ask Claude Code".to_owned(), Tone::Error),
+            ClaudeAccount::SignedOut => failed().unwrap_or(("Needs sign-in".to_owned(), Tone::Warning)),
+            // Hub runs Claude on a plan alone.
+            ClaudeAccount::SignedIn { plan: None, .. } => {
+                ("Signed in without a Claude plan, which Hub needs".to_owned(), Tone::Warning)
+            }
+            ClaudeAccount::SignedIn { email, plan: Some(tier) } => {
+                (format!("{} · {tier} plan", as_whom(email.as_deref())), Tone::Plain)
+            }
+        },
+    }
+}
+
+/// How a state reads.
+#[derive(Clone, Copy)]
+pub enum Tone {
+    Plain,
+    Warning,
+    Error,
+}
+
+impl Tone {
+    pub fn color(self, theme: &Theme) -> Hsla {
+        match self {
+            Self::Plain => theme.muted_foreground,
+            Self::Warning => theme.warning,
+            Self::Error => theme.danger,
+        }
+    }
+}
+
 /// What to do while a sign-in to `which` waits, and whether it needs
 /// attention; none when none waits.
 pub fn waiting(which: Provider, cx: &App) -> Option<(String, bool)> {
@@ -485,6 +548,22 @@ pub fn waiting(which: Provider, cx: &App) -> Option<(String, bool)> {
         Provider::ChatGpt => ("Waiting for the browser. Didn't open? Copy the link".to_owned(), false),
         Provider::Claude => ("No browser? Copy the link, then paste its code".to_owned(), false),
     })
+}
+
+/// Whether `which` is known to need a sign-in before its models run: not while
+/// how Claude Code stands is still unread, or couldn't be asked.
+pub fn signed_out(which: Provider, cx: &App) -> bool {
+    match which {
+        Provider::ChatGpt => !crate::chatgpt::ACCOUNT.signed_in(),
+        Provider::Claude => cx.try_global::<Shared>().is_some_and(|shared| {
+            let account = &shared.0.read(cx).account;
+            // Hub runs Claude on a plan alone.
+            matches!(
+                account,
+                ClaudeAccount::Missing | ClaudeAccount::SignedOut | ClaudeAccount::SignedIn { plan: None, .. }
+            )
+        }),
+    }
 }
 
 /// Whether a thread on Hub would still have to sign in to `which`.

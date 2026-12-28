@@ -18,7 +18,6 @@ use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use crate::runner::ThreadRunner;
-use crate::ui::assets::agent_icon;
 use crate::ui::attachments::{self, Clipped};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sidebar::path_name;
@@ -65,12 +64,16 @@ impl ChatView {
     /// What shows above the message box before the first message.
     pub(super) fn render_welcome(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let agent = self.agents.get(self.active(cx));
-        let name = agent.map_or("the agent", |agent| agent.kind.name());
+        // The model it will start on, or the agent of a thread from before.
+        let agent = self.agents.get(self.active(cx)).map(|agent| {
+            let model = self.thread(cx).face_model(cx);
+            self.catalog.read(cx).face(agent.kind, model.as_deref())
+        });
+        let name = agent.as_ref().map_or_else(|| "the agent".to_owned(), |(_, name)| name.clone());
         v_flex()
             .items_center()
             .gap_2()
-            .when_some(agent, |this, agent| {
+            .when_some(agent, |this, (mark, _)| {
                 this.child(
                     div()
                         .size_12()
@@ -80,7 +83,7 @@ impl ChatView {
                         .justify_center()
                         .rounded_full()
                         .bg(theme.secondary)
-                        .child(agent_icon(agent.kind).size(IconSize::Xl.px())),
+                        .child(mark.size(IconSize::Xl.px())),
                 )
             })
             .child(
@@ -229,7 +232,7 @@ impl ChatView {
                     .child(div().flex_1().child(SharedString::from(format!("{name} {off}."))))
                     .child(
                         Button::new("enable-agent")
-                            .label(if agent.is_missing() { "Open Settings" } else { "Enable it in Settings" })
+                            .label("Open Settings")
                             .small()
                             .outline()
                             .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::ui::OpenSettings), cx)),

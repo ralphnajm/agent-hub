@@ -1,10 +1,11 @@
 # A bot's worker on Codex pauses at its usage limit. The bot is told, with the
 # tool that carries the thread on (thread_continue_with), and uses it to go on
-# with Claude: same thread, in the worktree Codex worked in, and the task's
-# agent follows, with an entry in its history. A thread the work isn't for is
+# with Claude, on Hub: same thread, in the worktree Codex worked in, and the task's
+# model follows, with an entry in its history. A thread the work isn't for is
 # refused. Codex is scripts/fake-codex.py, whose turn fails at the limit for a
 # message with `workspace credits`, and reports its full 5-hour window only when read.
-# setup: "$ROOT/scripts/ui-agents.py" claude codex
+# setup: "$ROOT/scripts/ui-agents.py" claude codex --stand-in
+# setup: mkdir -p "$XDG/state" && date -d "+1 hour" +%s > "$XDG/state/fake-hub-limit"
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 # An operator's chat in the repo, which the task isn't for.
 click 835 444
@@ -23,19 +24,19 @@ sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status
 entity task "title=Keep the notes" agent.kind=codex
 within 20 entity thread "title=Task AH-1: Keep the notes" agent=codex state=paused
 # The bot hears of the pause, and how to go on sooner: with Claude, which has room.
-within 28 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%AH-1 (Keep the notes) is paused: ChatGPT''s usage limit is reached. ChatGPT hit its 5-hour limit (resets %)%Claude has room%thread_continue_with%agent "claude".' => 1
+within 28 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%AH-1 (Keep the notes) is paused: ChatGPT''s usage limit is reached. ChatGPT hit its 5-hour limit (resets %)%Claude has room%thread_continue_with%model "claude-code/default".' => 1
 sh python3 scripts/mcp-call.py "hello watcher" usage_status '{}' 'ChatGPT hit its 5-hour limit (resets '
 # Not a thread the work isn't for.
 sh python3 scripts/mcp-call.py "plain chat" thread_continue_with '{"thread": "@Task AH-1: Keep the notes", "agent": "claude"}' 2>&1 | grep -q "doesn't work for you"
 entity thread "title=Task AH-1: Keep the notes" agent=codex state=paused
 # The bot whose task it is carries it on with Claude.
 sh python3 scripts/mcp-call.py "hello watcher" thread_continue_with '{"thread": "@Task AH-1: Keep the notes", "agent": "claude", "reason": "Codex is out"}' "goes on with Claude"
-item Carrying on after Codex. Already done, not redone: nothing yet
-entity thread "title=Task AH-1: Keep the notes" agent=claude state=idle
+item OK: Agent Hub: you're continuing work that Codex started
+entity thread "title=Task AH-1: Keep the notes" agent=hub model=claude-code/claude-sonnet-5-5 state=idle
 sql SELECT json_extract(body, '$.paused') IS NULL FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Keep the notes' => 1
 # The task follows: its agent, and its history says who continued it and why.
-entity task "title=Keep the notes" agent.kind=claude status=in_development
-sql SELECT json_extract(body, '$.actor.type') || ': ' || json_extract(body, '$.change.with') || ': ' || json_extract(body, '$.change.reason') FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.type') = 'continued' => bot: Claude Haiku: Codex is out
+entity task "title=Keep the notes" agent.kind=hub agent.model=claude-code/claude-sonnet-5-5 status=in_development
+sql SELECT json_extract(body, '$.actor.type') || ': ' || json_extract(body, '$.change.with') || ': ' || json_extract(body, '$.change.reason') FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.type') = 'continued' => bot: Claude Sonnet 5.5: Codex is out
 # Claude works where Codex did: the worktree the thread has.
 sql SELECT json_extract(body, '$.session_folder') LIKE '%/.codex/worktrees/%' AND json_extract(body, '$.session_folder') = json_extract(body, '$.workspace') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Keep the notes' => 1
 sh python3 scripts/mcp-call.py "hello watcher" thread_send '{"thread": "@Task AH-1: Keep the notes", "message": "whereami"}'

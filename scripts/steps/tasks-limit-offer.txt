@@ -1,8 +1,8 @@
 # A ticket assigned to Claude Code pauses after its first turn hits the usage limit.
-# The bot sees the pause and the option to continue with Codex. The ticket's Work
-# row says why Claude Code is out. Once the ticket is the operator's, picking Codex in
+# The bot sees the pause and the option to continue on ChatGPT. The ticket's Work
+# row says why Claude Code is out. Once the ticket is the operator's, picking a GPT in
 # its thread's message box and sending carries on in the same thread, the ticket following.
-# setup: "$ROOT/scripts/ui-agents.py" claude codex
+# setup: "$ROOT/scripts/ui-agents.py" claude --stand-in
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
@@ -11,18 +11,17 @@ click Message Claude Code
 type hello watcher
 key Return
 item OK: hello watcher
-within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
 # Both plans' usage is known before the ticket starts.
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'plan_usage' AND json_array_length(json_extract(body, '$.status.windows')) > 0 => 2
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Port the parser\", \"purpose\": \"Stop at the limit.\", \"repo\": \"$REPO\", \"agent\": \"claude\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 within 20 entity thread "title=Task AH-1: Port the parser" agent=claude state=paused
 # The bot hears of the pause, of ChatGPT with room and of the tool that would move it.
-within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%AH-1 (Port the parser) is paused: Claude''s usage limit is reached. Claude hit its 5-hour limit (resets %). It goes on by itself%nothing moves unless you ask: ChatGPT has room%thread_continue_with%agent "codex".' => 1
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE '%AH-1 (Port the parser) is paused: Claude''s usage limit is reached. Claude hit its 5-hour limit (resets %). It goes on by itself%nothing moves unless you ask: ChatGPT has room%thread_continue_with%model "openai-codex/gpt-6.2-sol".' => 1
 # By then nothing moved: the ticket, its thread and Claude Code are as they were, and no comment says otherwise.
 entity task "title=Port the parser" agent.kind=claude status=in_development
 entity thread "title=Task AH-1: Port the parser" agent=claude state=paused
-sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.agent') = 'codex' => 0
+sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.agent') = 'hub' => 0
 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.task') = 't1' AND json_extract(body, '$.change.type') IN ('comment', 'continued') => 0
 # The ticket's Work row says why Claude Code is out, with Resume; the page has no button to go on elsewhere.
 click Tickets
@@ -43,17 +42,17 @@ sh python3 scripts/mcp-call.py "hello watcher" task_assign '{"id": "t1", "assign
 text Message Claude Code
 notext Works for Watcher
 notext Continue with
-# Codex is picked in the message box and the message sent.
-click 1010 835
-click 940 553
+# A GPT is picked in the message box and the message sent.
+click Model and effort
+click GPT-6.2 Sol
 shot picked
 key Escape
 click 835 795
 type go on with the parser
 key Return
-# The thread goes on with Codex: the same thread, from a handoff, and the ticket is Codex's.
-within 20 entity task "title=Port the parser" agent.kind=codex status=in_development
-within 20 sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.agent') = 'codex' AND json_extract(body, '$.paused') IS NULL => 1
+# The thread goes on with it: the same thread, from a handoff, and the ticket follows.
+within 20 entity task "title=Port the parser" agent.kind=hub agent.model=openai-codex/gpt-6.2-sol status=in_development
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '$.agent') = 'hub' AND json_extract(body, '$.paused') IS NULL => 1
 sql SELECT json_extract(body, '$.handoff') LIKE '%Task AH-1: Port the parser%Stop at the limit.%git status%' FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session' => 1
 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.task') = 't1' AND json_extract(body, '$.change.type') = 'continued' AND json_extract(body, '$.actor.type') = 'operator' => 1
 notext Continue with Codex

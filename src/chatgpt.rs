@@ -213,10 +213,6 @@ fn file_only() -> bool {
     std::env::var_os(crate::mcp::KEEP_IN).is_some_and(|keep| keep == "file")
 }
 
-fn hub_is_on() -> bool {
-    crate::data::settings().read(|settings| settings.agent_enabled(AgentKind::Hub))
-}
-
 fn read_file() -> Option<SignedIn> {
     std::fs::read(ACCOUNT.file(KEPT_FILE)).ok().and_then(|bytes| parse(&bytes))?.sign_in
 }
@@ -234,30 +230,25 @@ fn take(read: anyhow::Result<Option<Vec<u8>>>) {
     };
 }
 
-/// Reads the sign-in once Hub is on, and keeps the new ones from then on. The
-/// keyring is never asked while Hub is off.
+/// Reads the sign-in, and keeps the new ones from then on.
 pub fn init(cx: &mut App) {
-    let mut loaded = false;
-    if hub_is_on() {
-        loaded = true;
-        if file_only() {
-            *ACCOUNT.kept() = read_file();
-        } else {
-            let read = keyring::read(KEYRING, cx);
-            // Threads resumed as the app starts need it: wait a moment, no longer.
-            match cx.foreground_executor().block_with_timeout(KEYRING_WAIT, read) {
-                Ok(read) => take(read),
-                Err(read) => {
-                    tracing::warn!("The keyring is slow to answer: Hub isn't signed in until it does");
-                    cx.spawn(async move |cx| {
-                        let read = read.await;
-                        cx.update(|cx| {
-                            take(read);
-                            changed(cx);
-                        });
-                    })
-                    .detach();
-                }
+    if file_only() {
+        *ACCOUNT.kept() = read_file();
+    } else {
+        let read = keyring::read(KEYRING, cx);
+        // Threads resumed as the app starts need it: wait a moment, no longer.
+        match cx.foreground_executor().block_with_timeout(KEYRING_WAIT, read) {
+            Ok(read) => take(read),
+            Err(read) => {
+                tracing::warn!("The keyring is slow to answer: ChatGPT isn't signed in until it does");
+                cx.spawn(async move |cx| {
+                    let read = read.await;
+                    cx.update(|cx| {
+                        take(read);
+                        changed(cx);
+                    });
+                })
+                .detach();
             }
         }
     }
@@ -266,16 +257,6 @@ pub fn init(cx: &mut App) {
         let mut stuck = None;
         loop {
             cx.background_executor().timer(LOOK).await;
-            if !loaded && cx.update(|_| hub_is_on()) {
-                loaded = true;
-                if file_only() {
-                    *ACCOUNT.kept() = read_file();
-                } else {
-                    let read = cx.update(|cx| keyring::read(KEYRING, cx)).await;
-                    take(read);
-                }
-                cx.update(changed);
-            }
             let incoming = ACCOUNT.file(INCOMING);
             let Ok(new) = std::fs::read(&incoming) else { continue };
             if stuck.as_ref() == Some(&new) {

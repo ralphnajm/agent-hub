@@ -1,16 +1,13 @@
-# An MCP server added in Settings is for every repo and every agent: one
-# entry, which a Claude Code session gets in its launch configuration and a
-# Codex session in its thread's settings, each naming the variable that holds
-# the header's value. A server only an agent's own files name is left out
-# of the session (Claude Code loads only the app's configuration, without its
-# account connectors; Codex has it turned off for the thread), and the files
-# stay as they are.
-# Codex is scripts/fake-codex.py; both stand-ins say which servers they were
-# started with (`whichservers`).
-# setup: "$ROOT/scripts/ui-agents.py" claude codex
-# env: AR_TEST_SETTINGS=agents
+# An MCP server added in Settings is for every repo: one entry, which a Claude
+# Code session gets in its launch configuration, naming the variable that holds
+# the header's value. A server only the agent's own files name is left out of
+# the session (Claude Code loads only the app's configuration, without its
+# account connectors), and the files stay as they are. mcp-gateway-codex.txt has
+# the same of Codex. The stand-in says which servers it was started with
+# (`whichservers`).
+# setup: "$ROOT/scripts/ui-agents.py" claude
+# env: AR_TEST_SETTINGS=models
 text Search settings
-within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
 scroll 800 500 30             # the MCP servers, under the agents
 click Add
 text Command, or URL
@@ -41,18 +38,4 @@ key Return
 item Servers: agent-hub, gateway; connectors: off; own: none. Behind the gateway: issues. gateway: AGENT_HUB_GATEWAY_SECRET_0=Bearer tok-123.
 sh ! grep -r -q tok-123 "$XDG_RUNTIME_DIR/agent-hub"
 sh cmp "$HOME/.claude.json" "$XDG/claude-own"
-# A server only Codex's own file names, from now on.
-sh mkdir -p "$HOME/.codex" && printf '[mcp_servers.stray]\ncommand = "stray-mcp"\n' > "$HOME/.codex/config.toml"
-# A Codex session gets the app's, and not its own.
-click Start a chat
-text Message Claude Code
-click Agent and model         # the agent, from the message box's picker
-click Codex
-text Message Codex
-key Escape
-click Message Codex
-type whichservers too
-key Return
-item Servers: agent-hub, gateway; off: stray. Behind the gateway: issues. gateway: AGENT_HUB_GATEWAY_SECRET_0=Bearer tok-123.
-sh test "$(cat "$HOME/.codex/config.toml")" = "$(printf '[mcp_servers.stray]\ncommand = "stray-mcp"\n')"
 nolog tok-123

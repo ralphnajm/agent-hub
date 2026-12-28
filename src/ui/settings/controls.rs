@@ -3,25 +3,22 @@
 
 use ar_agents::AgentKind;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, Keystroke,
-    ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, FontWeight, IntoElement, Keystroke, ParentElement as _, PathPromptOptions, SharedString,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, Textarea};
 use gpui_component::kbd::Kbd;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_component::notification::Notification;
 use gpui_component::switch::Switch;
-use gpui_component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, tooltip::Tooltip, v_flex,
-};
+use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use serde_json::Value;
 
 use super::page::{Conflict, Field, SettingsPage, size_label};
 use super::{integrations, subscriptions};
 use super::{prefs, store};
 use crate::ui::icons::{IconName, icon};
+use crate::ui::models;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::settings::schema::{self, Choice, Def, Kind, Source};
 
@@ -40,7 +37,7 @@ impl SettingsPage {
         // An integration that's on says how it's doing where its description was.
         let host = integrations::host_of(&def.kind);
         // A subscription's row says its state.
-        let subscription = subscriptions::of(&def.kind).map(|which| self.subscription_line(def, which, cx));
+        let subscription = subscriptions::of(&def.kind).map(|which| self.subscription_line(which, cx));
         let description = subscription
             .as_ref()
             .map(|(line, _)| line.clone())
@@ -63,10 +60,8 @@ impl SettingsPage {
                         .child(SharedString::from(description)),
                 )
             });
-        // Its logo leads the row.
-        let logo = host
-            .map(|host| crate::ui::assets::host_icon(host).text_color(theme.foreground))
-            .or_else(|| subscriptions::of(&def.kind).map(crate::ui::assets::provider_icon));
+        // Its logo leads the row; a subscription's is on its group.
+        let logo = host.map(|host| crate::ui::assets::host_icon(host).text_color(theme.foreground));
         let text = match logo {
             Some(logo) => {
                 h_flex().flex_1().min_w_0().gap_3().child(logo.size(IconSize::Lg.px())).child(text).into_any_element()
@@ -106,7 +101,7 @@ impl SettingsPage {
     }
 
     /// What a row says under its control, when there's something to say: a
-    /// shortcut's keys that another has, or the risk of full access.
+    /// shortcut's keys that another has, or a plan's usage.
     fn render_note(&self, def: &'static Def, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
         if let Some(conflict) = self.conflict.as_ref().filter(|conflict| conflict.def.id == def.id) {
@@ -144,17 +139,7 @@ impl SettingsPage {
                     .into_any_element(),
             );
         }
-        let full_access = def.id == "permission_mode" && store().get(&def.id) == "full_access";
-        full_access.then(|| {
-            h_flex()
-                .pt_2()
-                .gap_1p5()
-                .text(Text::Xs, cx)
-                .text_color(theme.warning)
-                .child(icon(IconName::TriangleAlert, IconSize::Sm))
-                .child("Every session runs without asking, bots and resumed threads included")
-                .into_any_element()
-        })
+        subscriptions::of(&def.kind).and_then(|provider| Self::render_usage(provider, cx))
     }
 
     /// Gives the conflicting keys to their new shortcut, and its old keys to the other.
@@ -190,8 +175,9 @@ impl SettingsPage {
                 }))
                 .into_any_element(),
             Kind::Choice(options) => Self::render_menu(def, options.clone(), &value, cx),
+            Kind::Pick(Source::Models) => self.render_default_model(def, &value, cx),
             Kind::Pick(source) => {
-                let options = Self::options(*source, cx);
+                let options = self.options(*source, cx);
                 Self::render_menu(def, options, &value, cx)
             }
             Kind::Number { min, max, step, unit } => {
@@ -305,32 +291,8 @@ impl SettingsPage {
             Kind::Info => div()
                 .max_w(px(360.))
                 .text_color(theme.muted_foreground)
-                .child(SharedString::from(self.info(&def.id, cx).unwrap_or_default()))
+                .child(SharedString::from(self.info(&def.id).unwrap_or_default()))
                 .into_any_element(),
-            Kind::AgentSwitch(kind) => {
-                let kind = *kind;
-                let (on, last) = store().read(|settings| (settings.agent_enabled(kind), settings.is_last_agent(kind)));
-                let installed = self.detected.iter().any(|agent| agent.kind == kind);
-                // The last agent on stays on: the app needs one.
-                let last = on && last;
-                let switch = Switch::new(id("agent-switch"))
-                    .checked(on)
-                    .disabled(last || (!on && !installed))
-                    .accessibility_label(format!("Enable {}", kind.name()))
-                    .on_click(move |checked, _, cx| turn_agent(kind, *checked, cx));
-                let tip = if last {
-                    Some("At least one agent stays on")
-                } else if !on && !installed {
-                    Some(if kind == AgentKind::Hub { "This build came without it" } else { "Install it first" })
-                } else {
-                    None
-                };
-                div()
-                    .id(id("agent-switch-wrap"))
-                    .when_some(tip, |this, tip| this.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx)))
-                    .child(switch)
-                    .into_any_element()
-            }
         }
     }
 
@@ -420,15 +382,49 @@ impl SettingsPage {
             .into_any_element()
     }
 
+    /// The default model, which opens the models by provider, as every picker shows them.
+    fn render_default_model(&self, def: &'static Def, value: &Value, cx: &mut Context<Self>) -> AnyElement {
+        let catalog = self.catalog.read(cx);
+        let (logo, name) = catalog.face(AgentKind::Hub, None);
+        let label = match (value.is_null(), catalog.default_model()) {
+            (true, Some(_)) => format!("Automatic · {name}"),
+            // Nothing is signed in to start on.
+            (true, None) => "Automatic".to_owned(),
+            (false, _) => name,
+        };
+        let set = |pick: fn(&str) -> Value| -> models::OnPick {
+            let page = cx.entity();
+            std::rc::Rc::new(move |id, _, cx| page.update(cx, |this, cx| this.set(def, pick(id), cx)))
+        };
+        let (on_pick, automatic) = (set(|id| Value::from(id)), set(|_| Value::Null));
+        let current = value.as_str().map(str::to_owned);
+        let (face, catalog) = ((logo, label), self.catalog.clone());
+        models::ModelPicker {
+            id: "default-model",
+            name: "Choose default model",
+            face,
+            catalog,
+            current,
+            on_pick,
+            automatic: Some(automatic),
+        }
+        .popover(cx)
+        .anchor(gpui::Anchor::TopRight)
+        .into_any_element()
+    }
+
     /// The options the app knows for `source`, after the default (none).
-    fn options(source: Source, cx: &App) -> Vec<Choice> {
+    fn options(&self, source: Source, cx: &App) -> Vec<Choice> {
         let none = |label: &str| Choice { value: Value::Null, label: label.to_owned() };
         match source {
-            Source::Agents => std::iter::once(none("Automatic"))
-                .chain(store().read(|settings| settings.agents.clone()).into_iter().map(|kind| Choice {
-                    value: serde_json::to_value(kind).unwrap_or_default(),
-                    label: kind.name().to_owned(),
-                }))
+            Source::Models => std::iter::once(none("Automatic"))
+                .chain(
+                    self.catalog
+                        .read(cx)
+                        .models_of(AgentKind::Hub)
+                        .iter()
+                        .map(|model| Choice { value: Value::from(model.id.clone()), label: model.name.clone() }),
+                )
                 .collect(),
             Source::Repos => std::iter::once(none("The first repo"))
                 .chain(store().read(|settings| settings.repos.clone()).into_iter().map(|path| {
@@ -559,7 +555,7 @@ impl SettingsPage {
                 options.iter().find(|option| option.value == value).map(|option| option.label.clone())
             }
             Kind::Pick(source) => {
-                Self::options(*source, cx).into_iter().find(|option| option.value == value).map(|option| option.label)
+                self.options(*source, cx).into_iter().find(|option| option.value == value).map(|option| option.label)
             }
             Kind::Number { unit, .. } => value.as_f64().map(|number| format!("{number}{unit}")),
             Kind::Path { .. } | Kind::Shortcut { .. } => value
@@ -567,7 +563,7 @@ impl SettingsPage {
                 .filter(|text| !text.is_empty())
                 .map(|text| text.lines().next().unwrap_or_default().to_owned()),
             Kind::List => value.as_array().map(|items| format!("{}", items.len())),
-            Kind::Info => self.info(&def.id, cx),
+            Kind::Info => self.info(&def.id),
             Kind::Secret { .. } => match crate::voice::has_key() {
                 Some(true) => Some("Saved".to_owned()),
                 Some(false) => Some("Not set".to_owned()),
@@ -578,34 +574,8 @@ impl SettingsPage {
                 if on { "Enabled" } else { "Not enabled" }.to_owned()
             }),
             Kind::Subscription(_) | Kind::Action { .. } => None,
-            Kind::AgentSwitch(kind) => {
-                Some(if store().read(|settings| settings.agent_enabled(*kind)) { "On" } else { "Off" }.to_owned())
-            }
         }
     }
-}
-
-/// Turns `kind` on or off. Turning Agent Hub's own agent on for the first
-/// time copies the database, so that one happens in the background.
-fn turn_agent(kind: AgentKind, on: bool, cx: &mut App) {
-    let turn = move || store().set_agent(kind, on);
-    let failed = move |err: std::io::Error, cx: &mut App| {
-        tracing::error!("Could not turn {} on or off: {err}", kind.name());
-        crate::ui::notifications::toast(Notification::error(format!("Couldn't change {}: {err}", kind.name())), cx);
-    };
-    if kind != AgentKind::Hub {
-        if let Err(err) = turn() {
-            failed(err, cx);
-        }
-        return;
-    }
-    let turned = cx.background_spawn(async move { turn() });
-    cx.spawn(async move |cx| {
-        if let Err(err) = turned.await {
-            cx.update(|cx| failed(err, cx));
-        }
-    })
-    .detach();
 }
 
 /// `keys` drawn as keys; "First to ninth thread" stands for all nine.

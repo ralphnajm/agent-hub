@@ -3,11 +3,10 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ar_agents::AgentKind;
 use serde_json::Value;
 
 use super::Settings;
-use super::schema::{self, Def, Kind, Source};
+use super::schema::{self, Def, Kind};
 use crate::{Actor, Hub, Refused, sections};
 
 /// What changed.
@@ -116,15 +115,6 @@ impl Store {
             {
                 return Err(SetError::Conflict { id: id.into(), with: format!("shortcuts.{with}") });
             }
-            if def.kind == Kind::Pick(Source::Agents) && !value.is_null() {
-                let kind = serde_json::from_value(value.clone()).ok();
-                if !kind.is_some_and(|kind| settings.agent_enabled(kind)) {
-                    return Err(SetError::Invalid {
-                        id: id.into(),
-                        reason: "not one of the agents that are on".into(),
-                    });
-                }
-            }
             place(json, &def.pointer(), value);
             Ok(())
         })
@@ -227,24 +217,6 @@ impl Store {
         Ok(())
     }
 
-    /// Turns `kind` on or off; the last agent on stays on, and one turned off
-    /// is no longer the default agent. Turning Agent
-    /// Hub's own agent on first runs the schema step that lets it be named,
-    /// which copies the database: call it off the UI thread for that one.
-    pub fn set_agent(&self, kind: AgentKind, on: bool) -> std::io::Result<()> {
-        if on && kind == AgentKind::Hub {
-            self.hub.run_waiting_step().map_err(std::io::Error::other)?;
-        }
-        self.try_update(|settings| {
-            if on && !settings.agents.contains(&kind) {
-                settings.agents.push(kind);
-            } else if !on && !settings.is_last_agent(kind) {
-                settings.agents.retain(|agent| *agent != kind);
-                settings.default_agent = settings.default_agent.filter(|chosen| *chosen != kind);
-            }
-        })
-    }
-
     fn notify(&self, change: &Change) {
         let listeners: Vec<Listener> = self.listeners().iter().map(|(_, listener)| listener.clone()).collect();
         for listener in listeners {
@@ -273,11 +245,7 @@ pub fn changes(was: &Settings, now: &Settings) -> Vec<Change> {
     let (before, after) = (to_json(was), to_json(now));
     schema::defs()
         .iter()
-        .filter(|def| match &def.kind {
-            // The enabled agents are one list, so a switch changes with it.
-            Kind::AgentSwitch(kind) => was.agent_enabled(*kind) != now.agent_enabled(*kind),
-            _ => def.stored() && setting(&before, def) != setting(&after, def),
-        })
+        .filter(|def| def.stored() && setting(&before, def) != setting(&after, def))
         .map(|def| Change::Setting(def.id.clone()))
         .collect()
 }
@@ -308,7 +276,6 @@ fn check(def: &Def, value: Value) -> Result<Value, SetError> {
     match &def.kind {
         Kind::Action { .. }
         | Kind::Info
-        | Kind::AgentSwitch(_)
         | Kind::Secret { .. }
         | Kind::Integration(_)
         | Kind::Subscription(_)
@@ -364,63 +331,20 @@ fn remove(json: &mut Value, pointer: &str) {
 mod tests {
     use std::path::PathBuf;
 
+    use ar_agents::AgentKind;
+
     use super::super::{OnStart, ThemeMode, WindowGeometry};
     use super::*;
 
     #[test]
-    fn the_default_agent_is_one_that_is_on_and_hub_only_when_chosen() {
-        let store = Store::in_memory(Settings { agents: vec![AgentKind::Claude], ..Settings::default() });
-        let default = |store: &Store| store.settings().default_agent();
-        assert!(store.set("default_agent", "hub".into()).is_err(), "Hub is off");
-        assert!(store.set("default_agent", "gpt".into()).is_err());
-        store.set_agent(AgentKind::Hub, true).unwrap();
-        store.set_agent(AgentKind::Codex, true).unwrap();
-        assert_eq!(default(&store), AgentKind::Claude);
-        store.set("default_agent", "hub".into()).unwrap();
-        assert_eq!(default(&store), AgentKind::Hub);
-        // Turned off, it falls back to the first that isn't Hub, and stays unchosen.
-        store.set_agent(AgentKind::Hub, false).unwrap();
-        assert_eq!((default(&store), store.settings().default_agent), (AgentKind::Claude, None));
-        store.set_agent(AgentKind::Hub, true).unwrap();
-        assert_eq!(default(&store), AgentKind::Claude);
-        // Off without the switch, as setup can leave it, the choice doesn't count.
-        store.set("default_agent", "codex".into()).unwrap();
-        store.try_update(|settings| settings.agents.retain(|agent| *agent != AgentKind::Codex)).unwrap();
-        assert_eq!((default(&store), store.settings().chosen_agent()), (AgentKind::Claude, None));
-        store.set("default_agent", Value::Null).unwrap();
-        assert_eq!(store.settings().default_agent, None);
-    }
-
-    #[test]
-    fn the_apps_own_agent_is_stored_only_once_its_turned_on() {
-        let store = Store::in_memory(Settings { agents: vec![AgentKind::Claude], ..Settings::default() });
-        let stored = || serde_json::to_string(&store.settings()).unwrap();
-        assert!(!stored().contains("hub"), "nothing names it while it's off: {}", stored());
-        assert!(store.try_update(|settings| settings.agents.push(AgentKind::Hub)).is_err());
-        assert_eq!(store.settings().agents, [AgentKind::Claude]);
-
-        store.set_agent(AgentKind::Hub, true).unwrap();
-        assert_eq!(store.settings().agents, [AgentKind::Claude, AgentKind::Hub]);
-        // It's never the one the app falls back on, or counts on.
-        store.set_agent(AgentKind::Claude, false).unwrap();
-        assert_eq!(store.settings().agents, [AgentKind::Claude, AgentKind::Hub]);
-        store.set_agent(AgentKind::Codex, true).unwrap();
-        store.set_agent(AgentKind::Claude, false).unwrap();
-        assert_eq!(store.settings().agents, [AgentKind::Hub, AgentKind::Codex]);
-        assert_eq!(store.settings().default_agent(), AgentKind::Codex);
-        // Turned off, its schema step stays.
-        store.set_agent(AgentKind::Hub, false).unwrap();
-        assert_eq!(store.settings().agents, [AgentKind::Codex]);
-        store.try_update(|settings| settings.agents.push(AgentKind::Hub)).unwrap();
-    }
-
-    #[test]
-    fn turning_an_agent_off_is_a_change() {
-        let on = Settings { agents: vec![AgentKind::Claude, AgentKind::Codex], ..Settings::default() };
-        let mut off = on.clone();
-        off.agents.retain(|agent| *agent != AgentKind::Claude);
-        assert_eq!(changes(&on, &off), [Change::Setting("agents.claude.enabled".to_owned())]);
-        assert_eq!(changes(&off, &off), []);
+    fn the_default_model_is_set_and_cleared_and_hub_is_always_on() {
+        let store = Store::in_memory(Settings::default());
+        assert!(store.settings().agent_enabled(AgentKind::Hub));
+        assert!(!store.settings().agent_enabled(AgentKind::Claude));
+        assert_eq!(store.set("default_model", "claude-code/claude-opus-5-6".into()), Ok(true));
+        assert_eq!(store.settings().default_model.as_deref(), Some("claude-code/claude-opus-5-6"));
+        assert_eq!(store.reset("default_model"), Ok(true));
+        assert_eq!(store.settings().default_model, None);
     }
 
     #[test]
@@ -482,21 +406,19 @@ mod tests {
     #[test]
     fn agent_command_and_shortcuts_set_and_reset() {
         let store = Store::in_memory(Settings::default());
-        store.set("agent_defaults.codex.path", "/custom-codex".into()).unwrap();
-        store.set("permission_mode", "full_access".into()).unwrap();
+        store.set("agent_defaults.claude.path", "/custom-claude".into()).unwrap();
         store.set("shortcuts.new_thread", "ctrl-shift-n".into()).unwrap();
         let settings = store.settings();
-        assert_eq!(settings.permission_mode, ar_agents::PermissionMode::FullAccess);
-        assert_eq!(settings.agent_defaults(AgentKind::Codex).path, Some("/custom-codex".into()));
+        assert_eq!(settings.agent_defaults(AgentKind::Claude).path, Some("/custom-claude".into()));
         assert_eq!(settings.shortcuts.get("new_thread").map(String::as_str), Some("ctrl-shift-n"));
         assert!(matches!(store.set("shortcuts.fixed.open_thread", "ctrl-9".into()), Err(SetError::NotStored(_))));
 
         assert_eq!(store.reset("shortcuts.new_thread"), Ok(true));
         assert!(store.settings().shortcuts.is_empty(), "a reset shortcut isn't kept");
         assert_eq!(store.get("shortcuts.new_thread"), Value::String(schema::secondary("n")));
-        assert_eq!(store.reset("agent_defaults.codex.path"), Ok(true));
-        assert_eq!(store.reset("agent_defaults.codex.path"), Ok(false));
-        assert!(store.is_default("agent_defaults.codex.path"));
+        assert_eq!(store.reset("agent_defaults.claude.path"), Ok(true));
+        assert_eq!(store.reset("agent_defaults.claude.path"), Ok(false));
+        assert!(store.is_default("agent_defaults.claude.path"));
     }
 
     #[test]

@@ -1,21 +1,24 @@
-# A Claude chat made a bot that runs on Codex: the thread goes on with Codex, in the bot's
-# own home and not the chat's repo, with the conversation handed over as when another agent
-# is picked in the message box, and the bot's instructions.md is in that home.
-# setup: "$ROOT/scripts/ui-agents.py" claude codex
+# A chat on Claude made a bot that runs on GPT: the thread goes on with it, in the bot's
+# own home and not the chat's repo, with the conversation handed over, and the bot's
+# instructions.md is in that home. The form starts on the chat's model.
+click Model and effort
+click Claude Sonnet 5.5
 key Escape
-within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
 click 835 444
 type plan the docs
 key Return
 item OK: plan the docs
-entity thread "title=plan the docs" agent=claude state=idle
+entity thread "title=plan the docs" agent=hub model=claude-code/claude-sonnet-5-5 state=idle
 rclick plan the docs
 click Make a bot…
 text Starting instructions (optional)
 type Docs keeper
-click 698 373
+text Choose model
+shot form
+click Choose model
+click GPT-6.2 Astra
 click Make bot
-entity bot name="Docs keeper" agent=codex
-within 20 entity thread "title=plan the docs" agent=codex state=idle
+entity bot name="Docs keeper" agent=hub model=openai-codex/gpt-6.2-astra
+within 20 entity thread "title=plan the docs" agent=hub model=openai-codex/gpt-6.2-astra state=idle
 sh test -s "$XDG/data/agent-hub/bots/docs-keeper/instructions.md" || test -f "$XDG/data/agent-hub/bots/docs-keeper/instructions.md"
 shot bot-from-chat-agent

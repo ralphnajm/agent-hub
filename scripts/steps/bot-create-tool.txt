@@ -18,12 +18,15 @@ sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' A
 sql SELECT json_extract(body, '$.cards[0].title') FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT json_extract(body, '$.thread') FROM entities WHERE kind = 'bot' AND id = 'trial') AND json_extract(body, '$.origin') = 'thread' ORDER BY idx LIMIT 1 => Watcher
 within 20 item I am Trial.
 within 35 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT json_extract(body, '$.thread') FROM entities WHERE kind = 'bot' AND id = 'trial') AND json_extract(body, '$.type') = 'agent' AND json_extract(body, '$.text') LIKE '%Check the green lamp.%' => 1
-# The authenticated CLI can make a bot as well, even with no instructions and a duplicate name.
-sh python3 scripts/bot-shell.py watcher 'agent-hub call bot_create "{\"name\":\"Trial\",\"agent\":\"hub\",\"model\":\"claude-code/claude-haiku-5-5\"}"' > "$XDG/made.json"
+# The authenticated CLI can make a bot as well, even with no instructions and a duplicate name; its model goes by its short name.
+sh python3 scripts/bot-shell.py watcher 'agent-hub call bot_create "{\"name\":\"Trial\",\"model\":\"haiku\"}"' > "$XDG/made.json"
 entity bot id=trial-2 name=Trial agent=hub model=claude-code/claude-haiku-5-5
 sh thread=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["thread"])' "$XDG/made.json") && python3 scripts/bot-shell.py watcher "agent-hub call thread_send '{\"thread\":\"$thread\",\"message\":\"whichsetup\",\"reply\":false}'"
 within 35 item Model: claude-code/claude-haiku-5-5;
-# Refuse before creating anything when an agent is off or its model isn't offered.
-sh out=$(python3 scripts/bot-shell.py watcher 'agent-hub call bot_create "{\"name\":\"No bot\",\"agent\":\"codex\"}"' 2>&1); test $? -eq 1 && grep -q "Codex isn't on" <<< "$out"
-sh out=$(python3 scripts/bot-shell.py watcher 'agent-hub call bot_create "{\"name\":\"No bot\",\"agent\":\"hub\",\"model\":\"not-a-model\"}"' 2>&1); test $? -eq 1 && grep -q 'has no model not-a-model' <<< "$out"
+# `claude` and `codex` are their providers' models. A model that isn't offered is refused before anything is made.
+sh python3 scripts/bot-shell.py watcher 'agent-hub call bot_create "{\"name\":\"Sol\",\"agent\":\"codex\"}"' > /dev/null
+entity bot id=sol agent=hub model=openai-codex/gpt-6.2-sol
+sh python3 scripts/bot-shell.py watcher 'agent-hub call bot_create "{\"name\":\"Opus\",\"agent\":\"claude\"}"' > /dev/null
+entity bot id=opus agent=hub model=claude-code/default
+sh out=$(python3 scripts/bot-shell.py watcher 'agent-hub call bot_create "{\"name\":\"No bot\",\"model\":\"not-a-model\"}"' 2>&1); test $? -eq 1 && grep -q 'no model not-a-model: use one of' <<< "$out"
 noentity bot id=no-bot

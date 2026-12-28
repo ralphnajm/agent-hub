@@ -13,7 +13,7 @@ use crate::clock::now;
 use crate::connectors::{AgentConnector, PlanConnector, SharedAgent};
 use crate::data::{self, Live};
 use ar_agents::usage::{UsageStatus, UsageUpdate};
-use ar_agents::{AgentKind, DetectedAgent, Provider, Readiness};
+use ar_agents::{AgentKind, DetectedAgent, ModelOption, Provider, Readiness};
 use ar_pi::account::Account as _;
 use ar_tasks::routing::Vendor;
 
@@ -238,36 +238,24 @@ fn import(hub: &Hub, file: &Path, data_dir: &Path) {
     }
 }
 
-/// What a thread paused at a limit could go on with: the enabled agents, each
-/// on the plan it runs on with its usage. Hub is there once for each provider
-/// whose models it lists.
-pub fn vendors(kinds: impl IntoIterator<Item = AgentKind>, catalog: &Catalog, cx: &App) -> Vec<Vendor> {
+/// What a thread paused at a limit could go on with: each provider whose models
+/// Agent Hub's own agent lists, by the model that puts it there, with the usage
+/// of its plan.
+pub fn vendors(catalog: &Catalog, cx: &App) -> Vec<Vendor> {
+    let agent = AgentKind::Hub;
+    if matches!(catalog.readiness.get(&agent), Some(Readiness::SignedOut { .. } | Readiness::Unsupported { .. })) {
+        return Vec::new();
+    }
     let book = UsageBook::global(cx);
     let book = book.as_ref().map(|book| book.read(cx));
-    let vendor = |agent, model, provider| Vendor {
-        agent,
-        model,
-        provider,
-        usage: book.and_then(|book| book.status(provider)).cloned(),
+    let vendor = |provider| {
+        // The first listed is the provider's newest, or its own default.
+        let on_it = |model: &&ModelOption| agent.plan(Some(&model.id)) == Some(provider);
+        let model = catalog.models_of(agent).iter().find(on_it)?.id.clone();
+        let usage = book.and_then(|book| book.status(provider)).cloned();
+        Some(Vendor { agent, model: Some(model), provider, usage })
     };
-    kinds
-        .into_iter()
-        .filter(|kind| {
-            !matches!(catalog.readiness.get(kind), Some(Readiness::SignedOut { .. } | Readiness::Unsupported { .. }))
-        })
-        .flat_map(|agent| {
-            if agent != AgentKind::Hub {
-                return agent.plan(None).map(|provider| vendor(agent, None, provider)).into_iter().collect();
-            }
-            let models = catalog.models.get(&agent).map_or(&[][..], Vec::as_slice);
-            // The first listed is the provider's newest, or its own default.
-            let first = |provider| models.iter().find(|model| agent.plan(Some(&model.id)) == Some(provider));
-            Provider::ALL
-                .into_iter()
-                .filter_map(|provider| Some(vendor(agent, Some(first(provider)?.id.clone()), provider)))
-                .collect::<Vec<_>>()
-        })
-        .collect()
+    Provider::ALL.into_iter().filter_map(vendor).collect()
 }
 
 /// Made-up usage for screenshots: Claude with room, `ChatGPT` limited.

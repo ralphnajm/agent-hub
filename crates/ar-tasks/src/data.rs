@@ -385,10 +385,10 @@ fn applied_as(
     ar_data::import::refuse_while_unimported(tx, crate::legacy::DOMAIN)?;
     let mut tasks = load(&tx.read()).map_err(invalid)?;
     let before = tasks.clone();
-    let default_agent = if matches!(op, Op::Start { .. }) {
-        ar_data::settings::read(&tx.read()).map_err(invalid)?.default_agent()
+    let default_model = if matches!(op, Op::Start { .. }) {
+        ar_data::settings::read(&tx.read()).map_err(invalid)?.default_model
     } else {
-        ar_agents::AgentKind::Claude
+        None
     };
     // A bot named by its name is kept by its id.
     let mut op = op.clone();
@@ -444,7 +444,7 @@ fn applied_as(
         }
         _ => {}
     }
-    let applied = tasks.apply_with_threads(role, op.clone(), tx.now(), default_agent, |thread| {
+    let applied = tasks.apply_with_threads(role, op.clone(), tx.now(), default_model.as_deref(), |thread| {
         Ok(tx
             .read()
             .get::<StoredThread>(&thread.id)
@@ -512,15 +512,6 @@ fn write(
     for task in tasks.records() {
         let previous = before.get_including_deleted(task.id);
         if previous != Some(task) {
-            // Agent Hub's own agent is named only once it was turned on: an earlier version can't read it.
-            if task.agent.as_ref().is_some_and(|agent| agent.kind == ar_agents::AgentKind::Hub)
-                && !tx.read().own_agent_allowed().map_err(invalid)?
-            {
-                return Err(DataRefused::Invalid(format!(
-                    "{} isn't on: the user turns it on in Settings > Agents",
-                    ar_agents::AgentKind::Hub.name()
-                )));
-            }
             if let Some(previous) = previous {
                 crate::hosted::linear_edits::queue_issue(tx, previous, task)?;
             } else {

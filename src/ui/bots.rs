@@ -12,16 +12,18 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::notification::Notification;
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::board::Rail;
 use super::workspace::WorkspaceView;
+use crate::agents::{self, Use};
 use crate::clock::{now, now_millis};
 use crate::runner::{BotLink, ContinueWith, ThreadInit, ThreadRunner};
-use crate::ui::assets::agent_icon;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::models;
 use crate::ui::resize_handle::{Side, pane_toggle};
 use crate::ui::sizes::{BOT_AVATAR_LARGE, IconSize, SizeExt as _, Text};
+use ar_agents::AgentKind;
 use ar_store::bots::{Bot, NewBot, became_bot_prompt};
 use ar_store::thread_data::ThreadAction;
 use ar_store::threads::{Participant, TitleSource, new_thread_id};
@@ -32,8 +34,8 @@ use ar_tasks::{Assignee, Role, Status, Task, ThreadRef};
 pub struct BotForm {
     name: Entity<InputState>,
     instructions: Entity<TextareaState>,
-    /// The agent the bot runs as.
-    agent: Option<ar_agents::AgentKind>,
+    /// The model the bot runs on; the default one while none is picked.
+    model: Option<String>,
     /// The chat the bot is made from: it becomes the bot's thread.
     from_chat: Option<ThreadRef>,
     error: Option<String>,
@@ -125,7 +127,7 @@ impl WorkspaceView {
             let init = ThreadInit { bot: Some(link), ..ThreadInit::new(bot.thread.clone()) };
             let runner = self.add_runner(&home, init, cx);
             // A new thread of a bot whose agent is gone starts on who takes over, when it may by itself.
-            let successor = crate::agents::successor(bot.agent, &self.agents).filter(|_| self.bot_can_take(bot));
+            let successor = agents::successor(bot.agent, &self.agents).filter(|_| self.bot_can_take(bot));
             runner.update(cx, |runner, _| match successor {
                 Some(agent) => runner.choose(agent, None, None),
                 None => runner.choose(bot.agent, bot.model.clone(), bot.effort.clone()),
@@ -158,9 +160,11 @@ impl WorkspaceView {
         let instructions = cx
             .new(|cx| TextareaState::new(window, cx).auto_grow(6, 20).placeholder("Starting instructions (optional)"));
         name.update(cx, |name, cx| name.focus(window, cx));
-        let chat_agent =
-            from_chat.as_ref().and_then(|chat| self.workspace.thread(&chat.repo, &chat.id)).map(|meta| meta.agent);
-        let agent = chat_agent.or_else(|| crate::agents::bot_default(&self.agents));
+        // A chat goes on as the bot on the model it's on, or the nearest to that.
+        let model = from_chat.as_ref().and_then(|chat| self.workspace.thread(&chat.repo, &chat.id)).and_then(|meta| {
+            let models = self.catalog.read(cx).models_of(AgentKind::Hub);
+            agents::nearest(meta.agent, meta.model.as_deref(), None, models, Use::Chat)?.0.model
+        });
         let name_events = cx.subscribe(&name, |this: &mut Self, name, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let name = name.read(cx).value().trim().to_owned();
@@ -176,7 +180,7 @@ impl WorkspaceView {
             }
         });
         self.bot_form =
-            Some(BotForm { name, instructions, agent, from_chat, error: None, look: None, _name_events: name_events });
+            Some(BotForm { name, instructions, model, from_chat, error: None, look: None, _name_events: name_events });
         self.bot_settings = None;
         self.open_bot_id = None;
         self.repo_settings = None;
@@ -185,7 +189,7 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// The chat `chat` just became the bot `bot`, run by `agent`: the thread moves to the bot's
+    /// The chat `chat` just became the bot `bot`, run by `agent` on its model: the thread moves to the bot's
     /// home (its folder, whatever repo the chat was in, listed or not), where its next turn
     /// runs, and goes on with `agent` as when another agent is picked in the message box:
     /// a session of its own with the conversation handed over. Then its agent gets, out of the
@@ -194,7 +198,7 @@ impl WorkspaceView {
         &mut self,
         bot: &Bot,
         chat: &ThreadRef,
-        agent: ar_agents::AgentKind,
+        agent: AgentKind,
         instructions: &str,
         cx: &mut Context<Self>,
     ) {
@@ -225,13 +229,14 @@ impl WorkspaceView {
             runner.bot = Some(link);
             runner.begin(Participant::Operator, cx);
         });
-        let to = ContinueWith { agent, model: None, effort: None, reason: Some("The chat became a bot".into()) };
+        let reason = Some("The chat became a bot".into());
+        let to = ContinueWith { agent, model: bot.model.clone(), effort: None, reason };
         let thread = ThreadRef { repo: home.clone(), id: chat.id.clone() };
         if let Err(err) = self.continue_thread(&thread, &to, &Role::Operator, cx) {
             // A chat with nothing said yet has no conversation to hand over: it starts on the agent.
             tracing::info!(bot = %bot.id, "The chat goes on as the bot without a handover: {err}");
             runner.update(cx, |runner, _| {
-                runner.choose(agent, None, None);
+                runner.choose(agent, bot.model.clone(), None);
             });
         }
         let text = became_bot_prompt(&bot.name, &home, instructions);
@@ -243,18 +248,13 @@ impl WorkspaceView {
         let new = NewBot {
             name: form.name.read(cx).value().trim().to_owned(),
             instructions: form.instructions.read(cx).value().to_string(),
-            model: None,
+            model: form.model.clone(),
         };
         if new.name.is_empty() {
             form.error = Some("A bot needs a name.".into());
             cx.notify();
             return;
         }
-        let Some(agent) = form.agent.or_else(|| crate::agents::bot_default(&self.agents)) else {
-            form.error = Some(if self.agents.is_empty() { "Install an agent first." } else { "Pick an agent." }.into());
-            cx.notify();
-            return;
-        };
         let from_chat = form.from_chat.clone();
         // A turn in progress can't be carried over to the bot's home: it ends first.
         if let Some(runner) = from_chat.as_ref().and_then(|chat| self.runners.get(&chat.id))
@@ -266,7 +266,7 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        match self.make_bot(&new, agent, BotStart::Form(from_chat.as_ref()), cx) {
+        match self.make_bot(&new, agents::for_new_work(), BotStart::Form(from_chat.as_ref()), cx) {
             Ok(bot) => self.open_bot(&bot.id, window, cx),
             Err(err) => toast(Notification::error(err), cx),
         }
@@ -276,7 +276,7 @@ impl WorkspaceView {
     pub(super) fn make_bot(
         &mut self,
         new: &NewBot,
-        agent: ar_agents::AgentKind,
+        agent: AgentKind,
         start: BotStart<'_>,
         cx: &mut Context<Self>,
     ) -> Result<Bot, String> {
@@ -284,6 +284,10 @@ impl WorkspaceView {
             BotStart::Form(Some(chat)) => chat.id.clone(),
             _ => new_thread_id(now_millis()),
         };
+        // The default model as it is now stays the bot's.
+        let default = || agents::set_default(self.catalog.read(cx).models_of(agent));
+        let model = new.model.clone().or_else(|| (agent == AgentKind::Hub).then(default).flatten());
+        let new = &NewBot { model, ..new.clone() };
         let bot =
             self.bot_store.create(new, agent, thread, now()).map_err(|err| format!("Couldn't make the bot: {err}"))?;
         self.bots = self.bot_store.list();
@@ -446,27 +450,28 @@ impl WorkspaceView {
 
     fn render_bot_form(&self, form: &BotForm, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let agents: Vec<AnyElement> = self
-            .agents
-            .iter()
-            .enumerate()
-            .map(|(index, agent)| {
-                let kind = agent.kind;
-                Button::new(("bot-agent", index))
-                    .accessibility_label(kind.name())
-                    .child(h_flex().gap_1p5().child(agent_icon(kind).size(IconSize::Sm.px())).child(kind.name()))
-                    .small()
-                    .ghost()
-                    .selected(form.agent == Some(kind))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(form) = &mut this.bot_form {
-                            form.agent = Some(kind);
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            })
-            .collect();
+        let catalog = self.catalog.read(cx);
+        let current = catalog.or_default(AgentKind::Hub, form.model.as_deref()).map(str::to_owned);
+        let face = catalog.face(AgentKind::Hub, form.model.as_deref());
+        let view = cx.entity();
+        let on_pick: models::OnPick = std::rc::Rc::new(move |id, _, cx| {
+            view.update(cx, |this, cx| {
+                if let Some(form) = &mut this.bot_form {
+                    form.model = Some(id.to_owned());
+                }
+                cx.notify();
+            });
+        });
+        let model = models::ModelPicker {
+            id: "bot-model",
+            name: "Choose model",
+            face,
+            catalog: self.catalog.clone(),
+            current,
+            on_pick,
+            automatic: None,
+        }
+        .popover(cx);
         // The avatar the bot would get, in a slot that's there before it has a name.
         let avatar = match &form.look {
             Some((id, variant)) => {
@@ -503,15 +508,12 @@ impl WorkspaceView {
                     .child(div().text(Text::Xl, cx).font_weight(FontWeight::SEMIBOLD).child("New bot"))
                     .child(h_flex().gap_3().child(avatar).child(div().flex_1().min_w_0().child(Input::new(&form.name))))
                     .child(Textarea::new(&form.instructions))
-                    // With nothing picked by itself, even a single one is there to pick.
-                    .when(agents.len() > 1 || form.agent.is_none(), |this| {
-                        this.child(div().text_color(theme.muted_foreground).child("Agent"))
-                            .child(h_flex().gap_1().children(agents))
-                    })
-                    .when(form.agent == Some(ar_agents::AgentKind::Hub), |this| {
+                    .child(div().text_color(theme.muted_foreground).child("Model"))
+                    .child(h_flex().child(model))
+                    .child({
                         const ACCESS: &str = "Hub always has full access";
                         let note = div().id("bot-access").role(gpui::Role::Label).aria_value(ACCESS).child(ACCESS);
-                        this.child(note.text_color(theme.muted_foreground))
+                        note.text_color(theme.muted_foreground)
                     })
                     .when_some(form.error.clone(), |this, error| {
                         this.child(div().text_color(theme.danger).child(SharedString::from(error)))

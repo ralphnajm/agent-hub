@@ -691,8 +691,8 @@ fn reviewed_marks_and_drafts_are_imported_once_and_left_as_they_were() {
 }
 
 #[test]
-fn start_uses_assignment_then_settings_even_when_another_agent_has_more_usage_left() {
-    use ar_agents::AgentKind::{Claude, Codex};
+fn start_uses_assignment_then_the_default_model_whichever_plan_has_more_usage_left() {
+    use ar_agents::AgentKind::{Codex, Hub as Own};
     use ar_agents::Provider;
     use ar_agents::usage::{UsageUpdate, UsageWindow};
     use ar_data::settings::store::Store;
@@ -700,7 +700,6 @@ fn start_uses_assignment_then_settings_even_when_another_agent_has_more_usage_le
 
     let hub = std::sync::Arc::new(Hub::in_memory().unwrap());
     let settings = Store::new(hub.clone());
-    settings.try_update(|settings| settings.agents = vec![Claude, Codex]).unwrap();
     for (provider, id, used_percent) in [(Provider::Claude, "five_hour", 10.0), (Provider::ChatGpt, "primary", 90.0)] {
         let window = UsageWindow { id: id.into(), label: "5-hour".into(), used_percent, resets_at: None };
         let update = UsageUpdate { windows: vec![window], ..UsageUpdate::default() };
@@ -710,7 +709,7 @@ fn start_uses_assignment_then_settings_even_when_another_agent_has_more_usage_le
     let named = crate::AgentSpec { kind: Codex, model: Some("gpt".into()), effort: Some("high".into()) };
     let assigned = create(&hub, &Role::Operator, NewTask { agent: Some(named.clone()), ..work("Named") });
     let implicit = create(&hub, &Role::Operator, work("Default"));
-    // The Settings default at start, with both agents enabled and Claude having more room.
+    let strongest = create(&hub, &Role::Operator, NewTask { strongest: true, ..work("Strongest") });
     let start = |id, worker| {
         let moved =
             apply(&hub, &Role::Operator, Op::SetStatus { id, status: Status::InDevelopment, comment: None }).unwrap().0;
@@ -719,11 +718,14 @@ fn start_uses_assignment_then_settings_even_when_another_agent_has_more_usage_le
         apply(&hub, &Role::App, start).unwrap().1.get(id).unwrap().agent.clone().unwrap()
     };
     assert_eq!(start(assigned, "named"), named);
-    settings.try_update(|settings| settings.agents = vec![Codex, Claude]).unwrap();
-    assert_eq!(start(implicit, "default"), crate::AgentSpec { kind: Codex, model: None, effort: None });
-    settings.try_update(|settings| settings.agents.clear()).unwrap();
+    let own = |model: Option<&str>| crate::AgentSpec { kind: Own, model: model.map(str::to_owned), effort: None };
+    settings.set("default_model", "openai-codex/gpt-6.2-sol".into()).unwrap();
+    // The default as it is at the start; one that asks for the strongest names none.
+    assert_eq!(start(implicit, "default"), own(Some("openai-codex/gpt-6.2-sol")));
+    assert_eq!(start(strongest, "strongest"), own(None));
+    settings.reset("default_model").unwrap();
     let fallback = create(&hub, &Role::Operator, work("Fallback"));
-    assert_eq!(start(fallback, "fallback").kind, Claude);
+    assert_eq!(start(fallback, "fallback"), own(None));
 }
 
 mod routing_evidence {

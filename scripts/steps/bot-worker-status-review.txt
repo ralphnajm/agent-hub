@@ -21,7 +21,7 @@ sh python3 scripts/mcp-call.py "Task AH-1: Probe the job" task_complete '{"outco
 sh python3 scripts/mcp-call.py "hello watcher" pull_request_open '{"ticket":"t1","target":"main","title": "Look at the job", "summary": "Said hello."}' "Pull request PR-1 is open for the operator"
 entity review id=r1 requester.id=19d0000000a-1-0 reviewers.0.party.id=operator
 entity thread "title=Task AH-1: Probe the job" state=idle
-sh python3 scripts/mcp-call.py "hello watcher" thread_list '{}' "[idle] Task AH-1: Probe the job (Hub), works on AH-1"
+sh python3 scripts/mcp-call.py "hello watcher" thread_list '{}' "[idle] Task AH-1: Probe the job (GPT-6.2 Sol), works on AH-1"
 shot asked
 # Changes are asked for and the bot passes on what needs doing: the worker runs the job in the background and ends its turn.
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
@@ -31,7 +31,7 @@ entity thread "title=Task AH-1: Probe the job" state=idle
 shot job-running
 # The job ends and its agent goes on by itself, with no message: running, live and saved.
 entity thread "title=Task AH-1: Probe the job" state=running
-sh python3 scripts/mcp-call.py "hello watcher" thread_list '{}' "[running] Task AH-1: Probe the job (Hub), works on AH-1"
+sh python3 scripts/mcp-call.py "hello watcher" thread_list '{}' "[running] Task AH-1: Probe the job (GPT-6.2 Sol), works on AH-1"
 text 1 task running
 click 835 746                 # the pill opens the running tasks
 move 680 698                  # the ticket's row, with its ticket's card

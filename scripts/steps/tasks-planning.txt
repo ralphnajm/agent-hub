@@ -1,16 +1,15 @@
 # Planning is a ticket status: its owner moves a ticket there from the status picker, which starts a
-# planner in a thread of its own (read-only, in a worktree, here Claude Code on Opus). The
+# planner in a thread of its own (read-only, in a worktree, on Opus). The
 # planner's version of the Plan blocks the ticket on its owner. Send back (with what to change)
 # goes to the same planner thread, whose next version blocks it again. Approve moves the ticket
 # to To do without starting it; In development then builds the approved plan, on Sonnet, without
-# planning. The fake claude writes "Plan v<n> of <ticket>" with task_plan when it's the planner.
-# setup: "$ROOT/scripts/ui-agents.py" claude
-# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"claude","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# planning. The stand-in writes "Plan v<n> of <ticket>" with task_plan when it's the planner.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 click Conversations
 text Start a chat
 click Hubie
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => hubie
-click Message Claude Code
+click Message Hub
 type hello hubie
 key Return
 within 15 item OK: hello hubie
@@ -51,12 +50,12 @@ within 10 entity task "title=Export the board" status=to_do
 entity task_plan task=t1 versions.1.state=approved versions.1.decided.by.type=operator
 sql SELECT json_extract(body, '$.threads.executing.id') IS NULL FROM entities WHERE kind = 'task' AND id = 't1' => 1
 within 10 sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = (SELECT json_extract(body, '$.threads.planner.id') FROM entities WHERE kind = 'task' AND id = 't1') => done
-# In development builds the approved plan on Sonnet, in the agent's own setup, without planning.
+# In development builds the approved plan on Sonnet, without planning.
 click Tickets
 text Leave a comment…
 key s
 text Change status…
 click In development
-within 30 item Model: sonnet; mode: auto; agents: Explore on haiku.
+within 30 item Model: claude-code/claude-sonnet-5-5;
 within 10 sql SELECT count(*) FROM sequences WHERE owner = (SELECT json_extract(body, '$.threads.executing.id') FROM entities WHERE kind = 'task' AND id = 't1') AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%## Approved plan%Plan v2 of AH-1%build it%' => 1
 shot built

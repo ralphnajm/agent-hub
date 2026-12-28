@@ -1,0 +1,44 @@
+# A Codex session has Agent Hub's gateway in place of the user's MCP servers, as a Claude Code one does
+# (mcp-gateway.txt): it finds a server's tool through it and calls it, and the card names the server's own tool.
+# A server only Codex's own file names is turned off for the thread, and the file stays as it is.
+# setup: "$ROOT/scripts/ui-agents.py" codex
+# setup: cp "$ROOT/scripts/fake-mcp.py" "$XDG/../home/fake-mcp.py"
+# setup: mkdir -p "$HOME/.codex" && printf '[mcp_servers.stray]\ncommand = "stray-mcp"\n' > "$HOME/.codex/config.toml" && cp "$HOME/.codex/config.toml" "$XDG/codex-own"
+# env: AR_TEST_SETTINGS=models
+text Search settings
+scroll 800 500 30             # the MCP servers, under the agents
+click Add
+text Command, or URL
+type notes
+key Tab
+type python3 ${HOME}/fake-mcp.py
+click Variable
+type NOTES_TOKEN
+key Tab
+type tok-1
+scroll 800 500 30
+click Add
+entity mcp_server name=notes transport.type=stdio transport.env.0=NOTES_TOKEN enabled=true
+sh ! grep -a -q tok-1 "$HUB"
+click Conversations
+text Message Codex
+click Message Codex
+type whichservers
+key Return
+item Servers: agent-hub, gateway; off: stray. Behind the gateway: notes. gateway: AGENT_HUB_GATEWAY_SECRET_0=tok-1.
+click Message Codex
+type findtool list
+key Return
+item Found: notes.list_notes. notes says: notes keeps the user's notes. Add a note only when the user asks for one.
+# Codex asks about the gateway's tool; the card is the server's own tool's.
+click Message Codex
+type calltool notes list_notes all
+key Return
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"asking":%' AND body LIKE '%"tool":"mcp__notes__list_notes"%' => 1
+shot codex-card
+click Allow
+item Called: No notes.
+sh cmp "$HOME/.codex/config.toml" "$XDG/codex-own"
+# The value reached the server through the gateway, and is in no file or log on the way.
+sh ! grep -r -q tok-1 "$XDG_RUNTIME_DIR/agent-hub"
+nolog tok-1

@@ -21,12 +21,14 @@ use jiff::tz::TimeZone;
 use serde_json::Value;
 
 use super::board::Rail;
+use super::models;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
-use crate::ui::assets::agent_icon;
+use crate::runner::ContinueWith;
 use crate::ui::avatar::BotAvatar;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{BOT_AVATAR_LARGE, IconSize, SizeExt as _, Text};
+use ar_agents::AgentKind;
 use ar_profiles::picture::read_square_png;
 use ar_store::automations::{Action, Automation, describe_trigger};
 use ar_store::bots::{Bot, MEMORY_CAP};
@@ -455,14 +457,7 @@ impl WorkspaceView {
                             .gap_3()
                             .child(avatar)
                             .child(div().flex_1().min_w_0().child(Input::new(&settings.name)))
-                            .child(
-                                h_flex()
-                                    .flex_none()
-                                    .gap_1p5()
-                                    .text_color(theme.muted_foreground)
-                                    .child(agent_icon(bot.agent).size(IconSize::Md.px()))
-                                    .child(bot.agent.name()),
-                            ),
+                            .child(div().flex_none().child(self.render_bot_model(&bot, cx))),
                     )
                     .child(section("Automations"))
                     .child(self.render_bot_automations(&bot, cx))
@@ -483,6 +478,54 @@ impl WorkspaceView {
                     ),
             )
             .into_any_element()
+    }
+
+    /// The model the bot runs on, which opens the models to pick another.
+    fn render_bot_model(&self, bot: &Bot, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let catalog = self.catalog.read(cx);
+        let face = self.thread_face(&bot.thread, bot.agent, bot.model.as_deref(), cx);
+        let own = bot.agent == AgentKind::Hub;
+        let current = catalog.or_default(bot.agent, bot.model.as_deref()).filter(|_| own).map(str::to_owned);
+        let (view, id) = (cx.entity(), bot.id.clone());
+        let on_pick: models::OnPick = std::rc::Rc::new(move |model, _, cx| {
+            view.update(cx, |this, cx| this.set_bot_model(&id, model, cx));
+        });
+        models::ModelPicker {
+            id: "bot-settings-model",
+            name: "Choose model",
+            face,
+            catalog: self.catalog.clone(),
+            current,
+            on_pick,
+            automatic: None,
+        }
+        .popover(cx)
+        .anchor(gpui::Anchor::TopRight)
+    }
+
+    /// Has bot `id` go on with `model`, in the thread it has: with its
+    /// conversation as it is on Hub, handed over from an agent from before.
+    fn set_bot_model(&mut self, id: &str, model: &str, cx: &mut Context<Self>) {
+        let Some(bot) = self.bots.iter().find(|bot| bot.id == id).cloned() else { return };
+        let runner = self.bot_runner(&bot, cx);
+        let (agent, started, repo) = {
+            let runner = runner.read(cx);
+            (runner.agent_kind(), !runner.transcript.is_empty(), runner.cwd().to_path_buf())
+        };
+        if agent == Some(AgentKind::Hub) {
+            runner.update(cx, |runner, cx| runner.set_model(model, cx));
+            self.save_thread(&runner, cx);
+        } else if started {
+            let to = ContinueWith { agent: AgentKind::Hub, model: Some(model.to_owned()), effort: None, reason: None };
+            let thread = ar_tasks::ThreadRef { repo, id: bot.thread.clone() };
+            if let Err(err) = self.continue_thread(&thread, &to, &ar_tasks::Role::Operator, cx) {
+                toast(Notification::error(err), cx);
+            }
+        } else {
+            runner.update(cx, |runner, cx| runner.start_on(model, cx));
+        }
+        self.bots = self.bot_store.list();
+        cx.notify();
     }
 
     /// The settings page's avatar: a button to change it, which also takes a dropped image.

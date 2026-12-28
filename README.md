@@ -59,16 +59,16 @@ Bots work on a schedule or when something happens: an agent finishes, or a pull 
 small scripts for routine checks, which cost no tokens and wake the bot only when something needs thought. You get a
 notification when it's your turn.
 
-### Use the agents you already pay for
+### Use the plans you already pay for
 
-Agent Hub runs the Claude Code and Codex installed on your machine, with your own logins and settings. When one hits its
-usage limit, its work waits for the reset, or you continue it with the other. Set up your MCP servers once, and every
-agent has them.
+Agent Hub runs Claude's and ChatGPT's models on the plans you have, with your own sign-ins. Pick a model for each chat,
+ticket and bot, and see what's left of each plan. When one hits its usage limit, its work waits for the reset, or you
+continue it on the other. Set up your MCP servers once, and every agent has them.
 
 ## Get started
 
-You need [Claude Code](https://claude.com/claude-code) or Codex, installed and signed in (planning tickets needs Claude
-Code, or the experimental Hub agent signed in). On x86-64 Linux:
+You need a Claude or a ChatGPT plan. Claude's models run through [Claude Code](https://claude.com/claude-code), installed
+on your machine. On x86-64 Linux:
 
 ```sh
 repo=https://api.github.com/repositories/1415350920; curl -fsSL -H 'Accept: application/vnd.github.raw+json' "$repo/contents/scripts/install.sh" | bash -s -- --prerelease "$repo"
@@ -80,7 +80,8 @@ From then on, Agent Hub tells you about new versions and updates itself when you
 
 Then:
 
-1. Open Agent Hub and pick your agents and repos. It suggests the repos you've used with them.
+1. Open Agent Hub, sign in to Claude, ChatGPT or both, and pick your repos. It suggests those you've used with Claude
+   Code and Codex.
 2. Start a chat, or press **+** beside **Bots** and tell your first bot what it's for.
 3. Ask for something you've been putting off.
 

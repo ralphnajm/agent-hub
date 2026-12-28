@@ -10,7 +10,7 @@
 text Message Claude Code
 click Demo · Settings
 text Search settings
-click Agents settings
+click Models settings
 text Import from Claude Code and Codex
 scroll 800 500 30             # the MCP servers, under the agents
 click Add
@@ -26,7 +26,7 @@ within 30 textmatch notes · Connected
 # The token has run out when the screen is opened again: the check refreshes
 # it, and the server stays connected.
 click General settings
-click Agents settings
+click Models settings
 scroll 800 500 30
 within 30 sh grep -q grant=refresh_token "$XDG/oauth.log"
 within 30 textmatch notes · Connected

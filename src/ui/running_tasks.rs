@@ -14,7 +14,6 @@ use gpui_component::button::Button;
 use gpui_component::popover::Popover;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, tooltip::Tooltip, v_flex};
 
-use super::assets::agent_icon;
 use super::conversations::state_mark;
 use super::hover_card::{HoverCardExt as _, Target as Link};
 use super::work_state::{Standing, WorkState};
@@ -23,7 +22,6 @@ use crate::clock::now;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_agents::AgentKind;
 use ar_orbs::{OrbSize, OrbState};
 use ar_store::threads::ThreadState;
 use ar_tasks::TaskId;
@@ -48,8 +46,8 @@ struct Row {
     /// What shows of it: its key on its host if it's hosted, else `AH-N`.
     key: String,
     title: String,
-    agent: AgentKind,
-    model: String,
+    /// The logo and name of what it runs on.
+    face: (gpui_component::Icon, String),
     doing: WorkState,
     /// When its thread started, in Unix seconds.
     since: i64,
@@ -98,14 +96,11 @@ impl WorkspaceView {
                 let meta = self.workspace.thread(&thread.repo, &thread.id);
                 let runner = self.runners.get(&thread.id).map(|runner| runner.read(cx));
                 let agent = runner.and_then(crate::runner::ThreadRunner::agent_kind).or(meta.map(|meta| meta.agent))?;
-                let model = runner
-                    .and_then(|runner| runner.current_model(cx))
-                    .map(|model| model.name)
-                    .or_else(|| meta.and_then(|meta| meta.model.clone()))
-                    .unwrap_or_else(|| agent.name().into());
+                let model = meta.and_then(|meta| meta.model.as_deref());
+                let face = self.thread_face(&thread.id, agent, model, cx);
                 let doing = self.work_state(task, cx)?;
                 let since = meta.map_or(task.updated, |meta| meta.created);
-                Some(Row { id: task.id, key: task.key(), title: task.title.clone(), agent, model, doing, since })
+                Some(Row { id: task.id, key: task.key(), title: task.title.clone(), face, doing, since })
             })
             .collect();
         rows.sort_by_key(|row| row.doing.standing());
@@ -288,8 +283,8 @@ impl WorkspaceView {
                             .gap_1()
                             .text(Text::Xs, cx)
                             .text_color(theme.muted_foreground)
-                            .child(agent_icon(row.agent).size(IconSize::Sm.px()).flex_none())
-                            .child(div().min_w_0().truncate().child(SharedString::from(row.model)))
+                            .child(row.face.0.size(IconSize::Sm.px()).flex_none())
+                            .child(div().min_w_0().truncate().child(SharedString::from(row.face.1)))
                             .child(div().flex_none().child("·"))
                             .child(div().flex_none().text_color(color).child(word)),
                     ),

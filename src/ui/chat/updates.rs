@@ -13,7 +13,6 @@ use regex::Regex;
 
 use super::ChatView;
 use super::links::{chat_links, link_markdown};
-use crate::ui::assets::agent_icon;
 use crate::ui::avatar::BotAvatar;
 use crate::ui::hover_card::hover_link;
 use crate::ui::icons::{IconName, icon};
@@ -169,10 +168,14 @@ pub(super) fn render(
         let title = SharedString::from(THREAD_ID.replace_all(&card.title, "Thread").into_owned());
         // A bot writing from its own chat shows as itself; a worker as its agent.
         let mark = match card.source.as_ref() {
-            Some(source) => match crate::ui::avatar::bot_of_chat(&source.thread, cx) {
-                Some(bot) => BotAvatar::new(bot, IconSize::Md.px()).into_any_element(),
-                None => agent_icon(source.agent).size(IconSize::Sm.px()).flex_none().into_any_element(),
-            },
+            Some(source) => {
+                if let Some(bot) = crate::ui::avatar::bot_of_chat(&source.thread, cx) {
+                    BotAvatar::new(bot, IconSize::Md.px()).into_any_element()
+                } else {
+                    let (mark, _) = chat.catalog.read(cx).face(source.agent, source.model.as_deref());
+                    mark.size(IconSize::Sm.px()).flex_none().into_any_element()
+                }
+            }
             None => icon(IconName::Sparkles, IconSize::Sm).flex_none().into_any_element(),
         };
         let label = h_flex().min_w_0().gap_2().child(mark).child(div().min_w_0().truncate().child(title.clone()));

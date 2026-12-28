@@ -36,6 +36,7 @@ mod linear_sync;
 mod mcp_import;
 mod mcp_servers;
 mod mentions;
+mod models;
 mod notifications;
 #[allow(dead_code)]
 mod orb;
@@ -379,17 +380,14 @@ struct MainView {
 impl MainView {
     fn new(installed: Vec<DetectedAgent>, repo: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = settings::store().settings();
-        let set_up = settings.setup_done && !settings.agents.is_empty() && !settings.repos.is_empty();
+        let set_up = settings.setup_done && !settings.repos.is_empty();
         let screen = if let Some(test) = Self::test_screen(window, cx) {
             test
         } else if set_up {
             Screen::Workspace(Self::workspace(&installed, settings.clone(), repo.clone(), window, cx))
         } else {
-            // Agent Hub's own agent is an experiment, turned on in Settings only.
-            let offered: Vec<_> =
-                installed.iter().filter(|agent| agent.kind != ar_agents::AgentKind::Hub).cloned().collect();
-            let view = cx
-                .new(|_| setup::SetupView::new(offered, settings.agents.clone(), settings.repos.clone(), repo.clone()));
+            let has_hub = installed.iter().any(|agent| agent.kind == ar_agents::AgentKind::Hub);
+            let view = cx.new(|cx| setup::SetupView::new(has_hub, settings.repos.clone(), repo.clone(), cx));
             let subscription = cx.subscribe_in(&view, window, |this, _, done: &setup::SetupDone, window, cx| {
                 this.finish_setup(done.clone(), window, cx);
             });
@@ -489,7 +487,10 @@ impl MainView {
 
     fn finish_setup(&mut self, done: setup::SetupDone, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.setup_done = true;
-        self.settings.agents = done.agents;
+        // Earlier versions run it only when it's named.
+        if !self.settings.agents.contains(&ar_agents::AgentKind::Hub) {
+            self.settings.agents.push(ar_agents::AgentKind::Hub);
+        }
         self.settings.repos.clear();
         for repo in done.repos {
             self.settings.add_repo(repo);

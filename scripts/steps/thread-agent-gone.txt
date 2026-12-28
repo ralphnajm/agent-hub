@@ -5,18 +5,9 @@
 # the handoff. Done, History search finds it by a word Codex wrote.
 # Codex is scripts/fake-codex.py; Hub runs by its real helper on its fake model
 # (no network). Coordinates are for the default 1300x900 display.
-# setup: "$ROOT/scripts/ui-agents.py" claude codex
+# setup: "$ROOT/scripts/ui-agents.py" codex
 # env: AGENT_HUB_PI_FAKE_MODEL=1
-key Escape
-text Message Claude Code
-within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
-# The thread's agent: Codex, from the message box's picker, in a worktree of its own.
-mark
-click 1085 484
-changed 830 180 320 280
-click 1010 202
 text Message Codex
-key Escape
 click Choose workspace: demo · main
 text Search repos
 type demo
@@ -31,19 +22,9 @@ item Added zirconium to notes.txt.
 entity thread "title=editfile notes.txt" agent=codex state=idle
 sh test -f "$REPO/.codex/worktrees/"*/notes.txt
 shot codex
-# Codex goes, and Hub is turned on.
-key ctrl+comma
-click Agents settings
-settled
-scroll 835 600 40
-scroll 835 600 -2
-settled
-click Enable Codex
-sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["claude"]
-click Enable Hub
+# Codex goes.
+sh python3 -c "import os, sqlite3; db = sqlite3.connect(os.environ['HUB']); db.execute(\"UPDATE entities SET body = json_set(body, '$.value', json_array()) WHERE kind = 'settings' AND id = 'agents'\"); db.commit()"
 within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'hub' AND body LIKE '%"readiness":"ready"%' => 1
-click 25 66                   # Conversations
-settled
 restart
 # The thread as it was, still Codex's until something is written.
 item Added zirconium to notes.txt.

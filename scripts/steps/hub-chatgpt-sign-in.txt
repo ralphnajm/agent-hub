@@ -2,7 +2,7 @@
 # straight back (scripts/fake-chatgpt.py, fake-chatgpt-browser.sh): Sign in, signed in by itself; Sign out; Cancel,
 # with Settings closed meanwhile; the callback port taken, then the address pasted; quitting ends a waiting sign-in.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
-# setup: "$ROOT/scripts/ui-agents.py" claude
+# setup: "$ROOT/scripts/ui-agents.py" hub
 # setup: mkdir -p "$HOME/openai" "$HOME/bin" && ln -s "$ROOT/scripts/fake-chatgpt-browser.sh" "$HOME/bin/fake-browser"
 # setup: nohup python3 "$ROOT/scripts/fake-chatgpt.py" "$FREE_PORT" "$HOME/openai" >"$HOME/openai/server.log" 2>&1 &
 # env: AGENT_HUB_CHATGPT_URL=http://127.0.0.1:$FREE_PORT
@@ -10,13 +10,10 @@
 # env: AR_TEST_BROWSER=$HOME/bin/fake-browser
 # env: AGENT_HUB_SECRETS=file
 # env: AGENT_HUB_LOG=trace
-# env: AR_TEST_SETTINGS=agents
+# env: AR_TEST_SETTINGS=models
 text Search settings
-scroll 835 600 40
+scroll 835 600 10
 settled
-# Hub is off: there's nothing to sign in yet.
-disabled Sign in to ChatGPT
-click Enable Hub
 within 20 enabled Sign in to ChatGPT
 settled
 shot signed-out
@@ -40,11 +37,11 @@ shot waiting
 click Copy ChatGPT sign-in link
 sh for pid in $(pgrep -f -- "[-]-sign-in browser"); do tr '\0' '\n' <"/proc/$pid/environ"; done 2>/dev/null | grep -qx "AGENT_HUB_CHATGPT_CALLBACK=$AGENT_HUB_CHATGPT_CALLBACK"
 click 25 66
-notext Cancel ChatGPT sign-in
+notext Search settings
 click 25 846                  # Settings
-click Agents settings
+click Models settings
 settled
-scroll 835 600 40
+scroll 835 600 10
 settled
 within 10 text Cancel ChatGPT sign-in
 click Cancel ChatGPT sign-in
@@ -77,11 +74,7 @@ sh rm "$HOME/openai/browser-stays"
 click 25 66
 settled
 click Start a chat
-text Message Claude Code
-click Agent and model
-click Hub
 text Message Hub
-key Escape
 within 30 text Sign in to ChatGPT
 text Sign in to Claude
 settled
@@ -94,9 +87,9 @@ key Return
 within 30 item OK: hello there
 within 30 entity thread agent=hub state=idle
 key ctrl+comma
-click Agents settings
+click Models settings
 settled
-scroll 835 600 40
+scroll 835 600 10
 settled
 click Sign out of ChatGPT
 within 10 text Sign in to ChatGPT

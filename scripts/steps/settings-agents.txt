@@ -1,13 +1,15 @@
-# A legacy settings file still enables Claude Code and keeps its command override.
-# The Agents page and imported settings leave out the retired session defaults.
-# setup: "$ROOT/scripts/ui-agents.py" claude
+# An older settings file keeps its Claude Code command. The Models page has the default model, each provider's account
+# and Claude's program; what agents had there, and the permission mode, are gone.
 # setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agent_defaults']['claude'].update(model='opus', effort='high', instructions='Legacy extra instructions'); json.dump(settings, open(path, 'w'))"
-# env: AR_TEST_SETTINGS=agents
+# env: AR_TEST_SETTINGS=models
 text Search settings
-text Full access
-notext Default model
+text Choose default model
+text Sign out of Claude
+notext Full access
+notext Enable Claude Code
+notext Enable Codex
 notext Default effort
 notext Extra instructions
 sql SELECT json_extract(body, '$.value.claude.path') LIKE '%/fake-claude.py' FROM entities WHERE kind = 'settings' AND id = 'agent_defaults' => 1
 sql SELECT count(*) FROM entities, json_each(body, '$.value.claude') WHERE kind = 'settings' AND entities.id = 'agent_defaults' AND json_each.key IN ('model', 'effort', 'instructions') => 0
-shot agents
+shot models

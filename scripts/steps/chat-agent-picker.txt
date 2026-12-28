@@ -1,34 +1,19 @@
-# A started Claude Code chat offers Codex as soon as it is enabled in Settings.
-# Codex reports no models. Closing the picker leaves a trigger that can undo the pick.
-# setup: "$ROOT/scripts/ui-agents.py" claude
-# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
-# env: FAKE_CODEX_EMPTY_MODELS=1
+# A chat from before Hub stays on the agent it has, Claude Code here, until a model is picked in it: the next message
+# then carries it on there. The pick can be taken back before that.
+# setup: "$ROOT/scripts/ui-agents.py" claude --stand-in
 click Message Claude Code
 type start the notes
 key Return
 item OK: start the notes
 entity thread "title=start the notes" agent=claude state=idle
-click Agent and model
-notext Codex
-key Escape
-click Demo · Settings
-click Agents settings
-sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'settings_tab' => agents
-scroll 800 500 10
+click Model and effort
+text Stay on Claude Code
+text Claude Opus 5.5
 settled
-click Enable Codex
-within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
-click Conversations
-click start the notes
-click Agent and model
-click Codex
-text Message Codex
-key Escape
-notext Claude Code
-text Agent and model
-shot codex-without-models
-click Agent and model
-click Claude Code
+shot picker
+click GPT-6.2 Sol
+text Message Hub
+click Stay on Claude Code
 text Message Claude Code
 key Escape
 click Message Claude Code
@@ -36,3 +21,17 @@ type continue the notes
 key Return
 item OK: continue the notes
 entity thread "title=start the notes" agent=claude state=idle
+click Model and effort
+click Claude Sonnet 5.5
+text Message Hub
+notext Message Claude Code
+key Escape
+click Message Hub
+type and the index
+key Return
+within 20 item OK: and the index
+entity thread "title=start the notes" agent=hub model=claude-code/claude-sonnet-5-5 state=idle
+# It's Hub's now: there's no agent to stay with.
+click Model and effort
+notext Stay on Claude Code
+shot carried

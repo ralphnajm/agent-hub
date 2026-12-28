@@ -4,11 +4,13 @@
 //! with an executing thread keeps that thread's agent, as a pick is only
 //! replaced for work that hasn't started.
 
+use ar_agents::AgentKind;
 use ar_data::data_migrations::{Run, Script};
+use ar_data::settings::Settings;
 use ar_data::{Action, Error, Refused, Tx};
 use ar_store::thread_data::{StoredThread, ThreadAction};
 use ar_store::threads::ThreadState;
-use ar_tasks::Task;
+use ar_tasks::{AgentSpec, Task};
 
 use super::split_task_assignments::CombinedAssignment;
 
@@ -25,6 +27,19 @@ fn run(run: &mut Run<'_>) -> Result<usize, Error> {
         run.apply(&UseDefaultAgent)?;
     }
     Ok(count)
+}
+
+/// The default agent as it was then: the one picked while it's on, else the
+/// first on that isn't Hub.
+fn default_agent(settings: &Settings) -> AgentKind {
+    let chosen = settings.default_agent.filter(|kind| settings.agents.contains(kind));
+    let first = || settings.agents.iter().copied().find(|kind| *kind != AgentKind::Hub);
+    chosen.or_else(first).unwrap_or(AgentKind::Claude)
+}
+
+/// The model a ticket's work started on then.
+fn ticket_model(spec: &AgentSpec, strongest: bool) -> Option<String> {
+    spec.model.clone().or_else(|| crate::agents::adapter(spec.kind)?.ticket_model(strongest))
 }
 
 #[derive(Debug)]
@@ -62,7 +77,7 @@ impl Action for UseDefaultAgent {
             task.remove("picked_because");
             tx.put(&row);
         }
-        let default = ar_data::settings::read(&tx.read()).map_err(invalid)?.default_agent();
+        let default = default_agent(&ar_data::settings::read(&tx.read()).map_err(invalid)?);
         for mut row in tx.read().filter::<StoredThread>(WAITS, &[]).map_err(invalid)? {
             let meta = &mut row.meta;
             if meta.state == ThreadState::Paused && meta.session_id.is_none() {
@@ -71,9 +86,9 @@ impl Action for UseDefaultAgent {
                     .filter::<Task>("json_extract(body, '$.threads.executing.id') = ?2", &[&meta.id])
                     .map_err(invalid)?;
                 if let Some(mut task) = tasks.into_iter().find(Task::is_open) {
-                    let spec = task.agent_for_start(default);
+                    let spec = task.agent.clone().unwrap_or(AgentSpec { kind: default, model: None, effort: None });
                     meta.agent = spec.kind;
-                    meta.model = crate::agents::ticket_model(&spec, task.strongest, &[]);
+                    meta.model = ticket_model(&spec, task.strongest);
                     meta.effort.clone_from(&spec.effort);
                     if task.agent.is_none() {
                         task.agent = Some(spec);
@@ -98,7 +113,6 @@ impl Action for UseDefaultAgent {
 mod tests {
     use serde_json::json;
 
-    use ar_agents::AgentKind;
     use ar_data::{Actor, Entity, Hub};
     use ar_store::thread_data::StoredQueue;
     use ar_tasks::TaskId;

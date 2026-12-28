@@ -6,7 +6,7 @@
 # setup: cp "$ROOT/scripts/fake-mcp.py" "$XDG/../home/fake-mcp.py"
 # setup: printf '#!/bin/sh\nagent-hub call notes.add_note "{\\"text\\":\\"from a script\\"}"\n' > "$XDG/data/agent-hub/bots/watcher/scripts/note.sh" && chmod +x "$XDG/data/agent-hub/bots/watcher/scripts/note.sh"
 # setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":1,"items":[{"id":"a1","name":"Note check","trigger":{"type":"every","minutes":1440},"action":{"type":"run_script","script":"note.sh"},"created":%s}]}' $((now - 600)) > "$XDG/data/agent-hub/bots/watcher/automations.json"
-# env: AR_TEST_SETTINGS=agents
+# env: AR_TEST_SETTINGS=models
 text Search settings
 scroll 800 500 30             # the MCP servers, under the agents
 click Add

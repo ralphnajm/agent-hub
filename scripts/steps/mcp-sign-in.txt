@@ -11,7 +11,7 @@
 text Message Hub
 click Demo · Settings
 text Search settings
-click Agents settings
+click Models settings
 text Import from Claude Code and Codex
 scroll 800 500 30             # the MCP servers, under the agents
 click Add

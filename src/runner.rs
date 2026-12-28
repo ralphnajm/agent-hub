@@ -187,7 +187,7 @@ pub struct ThreadRunner {
     /// The agent of the thread, among `agents`; fixed once it has started.
     active: usize,
     /// Whether an agent, model or effort was picked for the thread: one not
-    /// started without a pick follows the default agent.
+    /// started without a pick starts on the default model.
     picked: bool,
     /// The model and effort picked for the thread, passed on when its session starts.
     model_choice: Option<String>,
@@ -534,6 +534,16 @@ impl BotLink {
         self.store.get(&self.id).and_then(|bot| bot.session_started)
     }
 
+    /// The bot goes on with another model of its agent, in the session it has.
+    fn set_model(&self, model: Option<String>, effort: Option<String>) {
+        if let Some(mut bot) = self.store.get(&self.id) {
+            (bot.model, bot.effort) = (model, effort);
+            if let Err(err) = self.store.save(&bot) {
+                tracing::error!("Could not save the bot {}: {err}", self.id);
+            }
+        }
+    }
+
     /// The bot goes on with another agent: its record follows its thread.
     fn set_agent(&self, agent: AgentKind, model: Option<String>, effort: Option<String>) {
         if let Some(mut bot) = self.store.get(&self.id) {
@@ -545,10 +555,9 @@ impl BotLink {
     }
 }
 
-/// Where the default agent the user picked in Settings is among `agents`.
-fn chosen_position(agents: &[DetectedAgent]) -> Option<usize> {
-    let chosen = crate::data::settings().read(ar_data::settings::Settings::chosen_agent)?;
-    agents.iter().position(|agent| agent.kind == chosen)
+/// Where what new threads run on is among `agents`.
+fn own_position(agents: &[DetectedAgent]) -> Option<usize> {
+    agents.iter().position(|agent| agent.kind == agents::for_new_work())
 }
 
 /// How a restored thread's first session starts: as its first message decided
@@ -569,13 +578,12 @@ impl ThreadRunner {
     ) -> Self {
         let SharedContext { agents, catalog, app_socket, app_requests, store, policies, reviews } = app;
         let meta = thread.meta;
-        // A thread keeps its own agent; a new one starts with the default agent the
-        // user picked, else the first enabled. A bot's gets its bot's (`choose`).
+        // A thread keeps its own agent; a new one starts on Agent Hub's own. A bot's
+        // gets its bot's (`choose`).
         let kind = meta.as_ref().map(|meta| meta.agent);
         let active = match kind {
             Some(kind) => agents.iter().position(|agent| agent.kind == kind),
-            None if thread.bot.is_none() => chosen_position(&agents),
-            None => None,
+            None => own_position(&agents),
         }
         .unwrap_or_default();
         // What a bot's worker asks goes to the bot, as the agent asks again; the operator's questions wait to be answered.
@@ -845,21 +853,27 @@ impl ThreadRunner {
         }
         self.active = kind.and_then(|kind| agents.iter().position(|agent| agent.kind == kind)).unwrap_or_default();
         self.agents = agents;
-        self.follow_default_agent(cx);
+        // Agent Hub's own agent may only have been found now.
+        if !self.picked && self.bot.is_none() {
+            self.active = own_position(&self.agents).unwrap_or(self.active);
+        }
         cx.notify();
     }
 
-    /// Moves a thread not started, with nothing picked for it, to the default
-    /// agent as the settings have it now. Never a bot's.
-    pub fn follow_default_agent(&mut self, cx: &mut Context<Self>) {
-        if self.picked || self.bot.is_some() || !self.transcript.items.is_empty() || self.session.is_some() {
-            return;
+    /// The model Agent Hub's own agent runs the thread on when none was picked
+    /// for it: the default model as its first session starts, then the agent's own.
+    fn unpicked_model(&self, cx: &App) -> Option<String> {
+        let kind = self.agent_kind()?;
+        let catalog = self.catalog.read(cx);
+        if kind == AgentKind::Hub
+            && self.transcript.session_id.is_none()
+            && let Some(model) = agents::set_default(catalog.models_of(kind))
+        {
+            return Some(model);
         }
-        let active = chosen_position(&self.agents).unwrap_or_default();
-        if active != self.active {
-            self.active = active;
-            cx.notify();
-        }
+        // Unpicked, it starts on the agent's default, else on the first it lists.
+        let first = || catalog.models_of(kind).first().map(|model| model.id.clone());
+        catalog.model.get(&kind).cloned().or_else(first)
     }
 
     /// Adds those of `agents` the thread doesn't know, such as one turned on
@@ -887,13 +901,7 @@ impl ThreadRunner {
     fn turn_plan(&self, cx: &App) -> Option<Provider> {
         let kind = self.agent_kind()?;
         let model = self.model_choice.clone().or_else(|| self.reported_model());
-        let model = model.or_else(|| {
-            // Unpicked, it starts on the agent's default, else on the first it lists.
-            let catalog = self.catalog.read(cx);
-            let first = || catalog.models.get(&kind).and_then(|models| models.first()).map(|model| model.id.clone());
-            catalog.model.get(&kind).cloned().or_else(first)
-        });
-        kind.plan(model.as_deref())
+        kind.plan(model.or_else(|| self.unpicked_model(cx)).as_deref())
     }
 
     /// The adapter whose plan and sign-in the turn runs on: Claude Code's for
@@ -1632,8 +1640,26 @@ impl ThreadRunner {
         if let Some(choice) = &self.model_choice {
             return models.into_iter().find(|option| &option.id == choice);
         }
-        let default = self.agent_kind().and_then(|kind| self.catalog.read(cx).model.get(&kind).cloned())?;
+        let default = self.unpicked_model(cx)?;
         models.into_iter().find(|option| option.model.as_deref() == Some(default.as_str()) || option.id == default)
+    }
+
+    /// The model that says what the thread runs on, for its mark: the one picked
+    /// or reported, else what it starts on.
+    pub fn face_model(&self, cx: &App) -> Option<String> {
+        let model = self.model_choice.clone().or_else(|| self.reported_model());
+        model.or_else(|| self.unpicked_model(cx).filter(|_| self.agent_kind() == Some(AgentKind::Hub)))
+    }
+
+    /// Has a thread not started run on Agent Hub's own agent with the model
+    /// `id`, as a bot from before whose first message hasn't gone.
+    pub fn start_on(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.choose(AgentKind::Hub, Some(id.to_owned()), None)
+            && let Some(bot) = &self.bot
+        {
+            bot.set_agent(AgentKind::Hub, Some(id.to_owned()), None);
+        }
+        cx.notify();
     }
 
     pub fn current_effort(&self, cx: &App) -> Option<String> {
@@ -3079,8 +3105,7 @@ impl ThreadRunner {
         let Some(agent) = self.agents.get(self.active).cloned() else { return false };
         // An agent the user turned off doesn't start: what's for it waits.
         if !crate::data::settings().read(|settings| settings.agent_enabled(agent.kind)) {
-            let changed =
-                self.push_error(format!("{} is disabled. Enable it in Settings > Agents.", agent.kind.name()));
+            let changed = self.push_error(format!("{} is off: pick a model to go on with.", agent.kind.name()));
             self.changed(changed, cx);
             return false;
         }
@@ -3095,6 +3120,10 @@ impl ThreadRunner {
             return false;
         }
         self.running_plan = self.turn_plan(cx);
+        // The default model as it is now stays the thread's, whatever becomes the default later.
+        if agent.kind == AgentKind::Hub && self.model_choice.is_none() && self.transcript.session_id.is_none() {
+            self.model_choice = agents::set_default(self.catalog.read(cx).models_of(agent.kind));
+        }
         // An agent whose conversation the app stores goes on from that.
         let context = match self.context_format().map(|format| self.stored_context(format, cx)) {
             Some(Ok(context)) => context,
@@ -4036,7 +4065,7 @@ impl ThreadRunner {
         cx: &mut Context<Self>,
     ) -> Result<Continued, String> {
         if self.transcript.is_empty() {
-            return Err("The thread hasn't started yet: pick its agent in the message box".into());
+            return Err("The thread hasn't started yet: pick its model in the message box".into());
         }
         if self.is_done() {
             return Err("The thread is done: send it a message to reopen it first".into());
@@ -4058,12 +4087,18 @@ impl ThreadRunner {
             return Err(format!("{name} isn't one of your agents"));
         };
         if !crate::data::settings().read(|settings| settings.agent_enabled(to.agent)) {
-            return Err(format!("{name} is disabled. Enable it in Settings > Agents."));
+            return Err(format!("{name} is off: name a model to go on with"));
         }
         if agents::adapter(to.agent).is_none() {
             return Err(format!("Agent Hub can't run {name} yet"));
         }
-        let model = self.model_of(to.agent, to.model.as_deref(), cx)?;
+        // Without a model named, its ticket's or the default one.
+        let own = || agents::set_default(self.catalog.read(cx).models_of(to.agent));
+        let unnamed = ticket_model.or_else(|| (to.agent == AgentKind::Hub).then(own).flatten());
+        let model = match (&to.model, &unnamed) {
+            (None, Some(unnamed)) => self.model_of(to.agent, Some(unnamed), cx).ok().flatten(),
+            (named, _) => self.model_of(to.agent, named.as_deref(), cx)?,
+        };
         if let (Some(effort), Some(model)) = (&to.effort, &model)
             && !model.efforts.is_empty()
             && !model.efforts.contains(effort)
@@ -4180,11 +4215,8 @@ impl ThreadRunner {
         }
         // The thread is the new agent's from here, in the folder it works in.
         self.active = index;
-        self.model_choice = to
-            .model
-            .as_ref()
-            .map(|choice| model.as_ref().map_or(choice.clone(), |model| model.id.clone()))
-            .or(ticket_model);
+        self.model_choice =
+            to.model.as_ref().map(|choice| model.as_ref().map_or(choice.clone(), |model| model.id.clone())).or(unnamed);
         self.effort_choice.clone_from(&to.effort);
         if !stays {
             self.in_worktree = gone.is_some();
@@ -4565,6 +4597,7 @@ impl ThreadRunner {
     pub fn set_model(&mut self, id: &str, cx: &mut Context<Self>) {
         self.model_choice = Some(id.to_owned());
         self.picked = true;
+        self.save_bots_model();
         if let Some(session) = &self.session
             && session.set_model(id).is_ok()
         {
@@ -4578,12 +4611,19 @@ impl ThreadRunner {
     pub fn set_effort(&mut self, effort: &str, cx: &mut Context<Self>) {
         self.effort_choice = Some(effort.to_owned());
         self.picked = true;
+        self.save_bots_model();
         if let Some(session) = &self.session
             && session.set_effort(effort).is_ok()
         {
             self.transcript.effort = Some(effort.to_owned());
         }
         cx.notify();
+    }
+
+    fn save_bots_model(&self) {
+        if let Some(bot) = &self.bot {
+            bot.set_model(self.model_choice.clone(), self.effort_choice.clone());
+        }
     }
 
     /// What a turn of Agent Hub's own agent in a bot's thread starts with. Its
@@ -4656,18 +4696,6 @@ impl ThreadRunner {
         self.model_choice = model;
         self.effort_choice = effort;
         true
-    }
-
-    /// Switches the thread to another of the agents, before its first message.
-    pub fn select_agent(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index == self.active || !self.transcript.items.is_empty() || self.session.is_some() {
-            return;
-        }
-        self.active = index;
-        self.picked = true;
-        self.model_choice = None;
-        self.effort_choice = None;
-        cx.notify();
     }
 
     /// Marks the items from `first` on as changed, to save and show.
@@ -4845,20 +4873,22 @@ fn render_pause_notices(mut message: Queued) -> Option<Queued> {
                 let offer = notices.iter().find_map(|notice| notice.offer.as_ref());
                 if let Some(offer) = offer {
                     let on = offer.to.plan(offer.model.as_deref()).map_or(offer.to.name(), Provider::name);
-                    let model = offer.model.as_ref().map_or_default(|model| format!(" and model \"{model}\""));
+                    let with = offer
+                        .model
+                        .as_ref()
+                        .map_or_else(|| format!("agent \"{}\"", offer.to.id()), |model| format!("model \"{model}\""));
                     format!(
                         "{heading} {}. {resumes} {when}, and nothing moves unless you ask: {on} has room, \
                          so to go on with it now, use thread_continue_with with a thread from {threads} \
-                         and agent \"{}\"{model}.",
-                        offer.reason,
-                        offer.to.id()
+                         and {with}.",
+                        offer.reason
                     )
                 } else {
                     let detail =
                         reason.map_or_else(String::new, |reason| format!(" {}.", reason.trim_end_matches('.')));
                     format!(
                         "{heading}{detail} {resumes} {when}. To go on sooner, use thread_continue_with with \
-                         a thread from {threads} and an agent that has room (usage_status shows which)."
+                         a thread from {threads} and a model whose plan has room (usage_status shows which)."
                     )
                 }
             })
@@ -5443,7 +5473,7 @@ mod tests {
         });
         let text = render_pause_notices(notice).unwrap().text;
         assert!(text.contains("Claude has room"), "{text}");
-        assert!(text.ends_with("and agent \"hub\" and model \"claude-code/default\"."), "{text}");
+        assert!(text.ends_with("and model \"claude-code/default\"."), "{text}");
     }
 
     #[test]
@@ -5484,7 +5514,6 @@ mod tests {
 /// Turns every agent on in the settings the tests share.
 #[cfg(all(test, unix))]
 fn all_agents_on() {
-    crate::data::settings().set_agent(AgentKind::Hub, true).unwrap();
     crate::data::settings().update(|settings| settings.agents = AgentKind::ALL.to_vec());
 }
 
@@ -5651,7 +5680,7 @@ mod handoff_tests {
         // One on Hub from its start takes another model, and switches away.
         let mut bench = Bench::new();
         hub(&mut bench);
-        bench.update(|runner, cx| runner.select_agent(1, cx));
+        bench.update(|runner, _| runner.choose(AgentKind::Hub, None, None));
         bench.send("hello");
         bench.wait("Hub's reply", |runner| answered(runner, "OK: hello"));
         // It's given who it is apart from what every turn is told.
@@ -5673,9 +5702,9 @@ mod handoff_tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/fake-hub.py");
         let claude = bench.read(|runner| runner.agents[0].clone());
         let hub = DetectedAgent { kind: AgentKind::Hub, path, version: None };
-        bench.update(|runner, cx| {
+        bench.update(|runner, _| {
             runner.know_agents(&[claude, hub]);
-            runner.select_agent(1, cx);
+            runner.choose(AgentKind::Hub, None, None);
         });
         let id = bench.bots.list()[0].id.clone();
         let home = bench.bots.home(&id);
@@ -5717,9 +5746,9 @@ mod handoff_tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/fake-hub.py");
         let claude = bench.read(|runner| runner.agents[0].clone());
         let hub = DetectedAgent { kind: AgentKind::Hub, path, version: None };
-        bench.update(|runner, cx| {
+        bench.update(|runner, _| {
             runner.know_agents(&[claude, hub]);
-            runner.select_agent(1, cx);
+            runner.choose(AgentKind::Hub, None, None);
         });
         bench.send("take what comes");
         let working = |item: &Item| matches!(item, Item::Agent { text, .. } if text.contains("Working on it"));
@@ -6413,7 +6442,7 @@ mod continue_tests {
                 let folder = cx.new(|cx| Folder::new(&works_in, cx));
                 let init = ThreadInit::new(ar_store::threads::new_thread_id(now_millis()));
                 let runner = cx.new(|cx| ThreadRunner::new(app, repo.clone(), init, folder, ToolPolicy::default(), cx));
-                runner.update(cx, |runner, cx| runner.select_agent(active, cx));
+                runner.update(cx, |runner, _| runner.choose(runner.agents[active].kind, None, None));
                 (runner, catalog)
             });
             Self { cx, runner, catalog, folder: works_in, repo, dir }
@@ -7174,7 +7203,7 @@ mod continue_tests {
         bench.wait("the reply", |runner| answered(runner, "OK: one"));
         let session = bench.session_id();
         let small = ContinueWith { model: Some("fake/small".into()), ..to(AgentKind::Hub) };
-        assert_eq!(bench.continue_with(&small, None).unwrap().label(), "Continued with Hub Small");
+        assert_eq!(bench.continue_with(&small, None).unwrap().label(), "Continued with Small");
         // Nothing was cut short: it waits for the next message.
         assert!(!bench.read(ThreadRunner::is_busy));
         bench.send("two");

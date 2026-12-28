@@ -35,7 +35,7 @@ impl SettingsPage {
     /// What the app draws in `tab` after its settings.
     pub(super) fn render_sections(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match self.tab {
-            Tab::Agents => self.render_servers(cx),
+            Tab::Models => self.render_servers(cx),
             Tab::Tasks => Self::render_reviewed(cx),
             Tab::Storage => Self::render_deleted_bots(cx),
             _ => Vec::new(),

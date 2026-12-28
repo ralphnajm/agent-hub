@@ -48,7 +48,7 @@ impl Adapter for ClaudeAdapter {
 
     /// Fable when asked for the strongest; else Sonnet: a ticket's worker builds its plan
     /// (written by its planner) and doesn't plan.
-    fn ticket_model(&self, strongest: bool, _models: &[ModelOption]) -> Option<String> {
+    fn ticket_model(&self, strongest: bool) -> Option<String> {
         Some(if strongest { "fable" } else { "sonnet" }.to_owned())
     }
 
@@ -173,7 +173,7 @@ impl Adapter for ClaudeAdapter {
             .iter()
             .any(|limit| error.contains(limit))
         {
-            "Your plan's limit is reached. The thread goes on by itself when it resets, or continue it with another agent."
+            "Your plan's limit is reached. The thread goes on by itself when it resets, or continue it with another model."
         } else if self.transient_error(&error) {
             "Another Claude Code process was renewing the sign-in; the thread tries again by itself."
         } else if error.contains("overloaded") {
@@ -1822,10 +1822,10 @@ mod tests {
     #[test]
     fn a_ticket_session_runs_sonnet_in_the_apps_mode_with_a_haiku_explore_agent() {
         let adapter = ClaudeAdapter;
-        assert_eq!(adapter.ticket_model(false, &[]).as_deref(), Some("sonnet"));
-        assert_eq!(adapter.ticket_model(true, &[]).as_deref(), Some("fable"));
+        assert_eq!(adapter.ticket_model(false).as_deref(), Some("sonnet"));
+        assert_eq!(adapter.ticket_model(true).as_deref(), Some("fable"));
         let ticket = StartOptions {
-            model: adapter.ticket_model(false, &[]),
+            model: adapter.ticket_model(false),
             permission_mode: Some(PermissionMode::Auto),
             ticket: true,
             ..StartOptions::default()

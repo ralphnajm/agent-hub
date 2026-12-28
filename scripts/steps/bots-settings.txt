@@ -8,17 +8,23 @@ shot new-bot-form
 notext Works in
 notext All repos
 type Helper
-click Hub
+click Choose model
+click Claude Haiku 5.5
+shot new-bot-model
 click Make bot
 sql SELECT count(*) > 0 FROM entities WHERE kind = 'bot' AND body LIKE '%"name":"Helper"%' => 1
-entity bot name=Helper agent=hub
-sql SELECT count(*) FROM entities WHERE kind = 'bot' AND (json_extract(body, '$.model') IS NOT NULL OR json_type(body, '$.max_workers') IS NOT NULL) => 0
+entity bot name=Helper agent=hub model=claude-code/claude-haiku-5-5
+sql SELECT count(*) FROM entities WHERE kind = 'bot' AND json_type(body, '$.max_workers') IS NOT NULL => 0
 # The bot row's context menu opens its settings.
 rclick Helper
 text Delete
 shot bot-menu
 click Settings
 shot settings
+# Its model, picked from the list every picker has.
+click Choose model
+click GPT-6 Luna
+entity bot name=Helper agent=hub model=openai-codex/gpt-6-luna
 # Its avatar is a button: what can be done with it.
 click Change avatar
 text Shuffle

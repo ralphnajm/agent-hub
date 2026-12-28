@@ -4,18 +4,15 @@
 # goes on by itself once the limit resets; a used-up window on an account with credits, where nothing more is sent, neither
 # by the turn that saw it nor by a new chat, until both go on after the reset. No token or account detail is in the app's logs, session traces or data.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
-# setup: "$ROOT/scripts/ui-agents.py" claude
+# setup: "$ROOT/scripts/ui-agents.py" hub
 # setup: chmod +x "$ROOT/scripts/fake-chatgpt.py" && ln -s "${BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/agent-hub}" "$HOME/agent-hub"
 # setup: mkdir -p "$HOME/openai" && nohup python3 "$ROOT/scripts/fake-chatgpt.py" "$FREE_PORT" "$HOME/openai" >"$HOME/openai/server.log" 2>&1 &
 # env: AGENT_HUB_CHATGPT_URL=http://127.0.0.1:$FREE_PORT
 # env: AGENT_HUB_SECRETS=file
 # env: AGENT_HUB_TRACE=1
 # env: AGENT_HUB_LOG=trace
-# env: AR_TEST_SETTINGS=agents
+# env: AR_TEST_SETTINGS=models
 text Search settings
-scroll 835 600 40
-settled
-click Enable Hub
 # Signed out: it says so until there's a sign-in.
 within 20 sql SELECT json_extract(body, '$.readiness') LIKE '%sign-in chatgpt%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
 shot signed-out
@@ -26,11 +23,7 @@ file $XDG/data/agent-hub/chatgpt-sign-in.json refresh-private
 click 25 66
 settled
 click Start a chat
-text Message Claude Code
-click Agent and model
-click Hub
 text Message Hub
-key Escape
 click Message Hub
 type hello there
 key Return
@@ -71,11 +64,7 @@ shot held
 click 25 66
 settled
 click Start a chat
-text Message Claude Code
-click Agent and model
-click Hub
 text Message Hub
-key Escape
 click Message Hub
 type another chat
 key Return

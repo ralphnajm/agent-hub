@@ -7,8 +7,10 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
-use ar_agents::AgentKind;
-use ar_tasks::{Actor, Assignee, Host, Party, Priority, Project, ProjectId, Status, Task, TaskId, Tasks, ThreadRef};
+use ar_agents::{AgentKind, Provider};
+use ar_tasks::{
+    Actor, AgentSpec, Assignee, Host, Party, Priority, Project, ProjectId, Status, Task, TaskId, Tasks, ThreadRef,
+};
 
 use crate::ui::filter::{
     Choice, Field, FilterSet, Kind, Mark, ON, QuickFilter, Subject, Tone, ViewLayout, count_choices,
@@ -26,7 +28,7 @@ pub const FIELDS: [Field; 18] = [
     field("involves", "Involving me", IconName::User, Kind::Choices, 0),
     field("status", "Status", IconName::CircleDashed, Kind::Choices, 1),
     field("assignee", "Assignee", IconName::User, Kind::Choices, 1),
-    field("agent", "Agent and model", IconName::Sparkles, Kind::Choices, 1),
+    field("agent", "Model", IconName::Sparkles, Kind::Choices, 1),
     field("creator", "Creator", IconName::UserPen, Kind::Choices, 1),
     field("priority", "Priority", IconName::SignalHigh, Kind::Choices, 1),
     field("relations", "Relations", IconName::Network, Kind::Choices, 1),
@@ -68,13 +70,16 @@ fn priority_key(priority: Priority) -> &'static str {
     }
 }
 
-fn agent_key(kind: AgentKind) -> &'static str {
-    match kind {
-        AgentKind::Claude => "claude",
-        AgentKind::Codex => "codex",
-        AgentKind::Hub => "hub",
-    }
+/// What a ticket on `spec` is found by: its provider, and its model with that.
+/// One left to the default model is on neither.
+fn model_keys(spec: &AgentSpec) -> Vec<String> {
+    let Some(provider) = spec.provider() else { return vec![DEFAULT_MODEL.to_owned()] };
+    let key = provider.id();
+    std::iter::once(key.to_owned()).chain(spec.model.iter().map(|model| format!("{key}/{model}"))).collect()
 }
+
+/// The tickets that name no model, among those with an agent.
+const DEFAULT_MODEL: &str = "default";
 
 /// A linked thread, as filters see it.
 #[derive(Debug, Clone, Default)]
@@ -161,11 +166,16 @@ impl Subject for TaskItem<'_> {
             }
             "agent" => match &task.agent {
                 Some(spec) => {
-                    let kind = agent_key(spec.kind);
-                    ["any".to_owned(), kind.to_owned()]
-                        .into_iter()
-                        .chain(spec.model.iter().map(|model| format!("{kind}/{model}")))
-                        .collect()
+                    let mut values = model_keys(spec);
+                    values.push("any".to_owned());
+                    // Views saved when agents were filtered by still match.
+                    if spec.is_of(AgentKind::Codex) {
+                        values.push("codex".to_owned());
+                    }
+                    if spec.is_of(AgentKind::Hub) {
+                        values.push("hub".to_owned());
+                    }
+                    values
                 }
                 None => one("none"),
             },
@@ -246,11 +256,12 @@ pub fn status_mark(status: Status) -> Mark {
     Mark::Icon(glyph, tone)
 }
 
-/// What else the menu's choices name: the bots, the agents and the repos.
+/// What else the menu's choices name: the bots, the models and the repos.
 pub struct Known<'a> {
     /// Bots, as (id, name).
     pub bots: Vec<(&'a str, &'a str)>,
-    pub agents: Vec<AgentKind>,
+    /// A model of an agent, by its name.
+    pub model_name: &'a dyn Fn(AgentKind, &str) -> String,
     pub repos: &'a [PathBuf],
     /// The projects tickets are grouped in.
     pub named_projects: &'a [Project],
@@ -297,25 +308,24 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
     }
     creator.push(Choice::new("app", "Agent Hub", icon(IconName::Sparkles, Tone::Muted)));
 
-    let mut kinds: BTreeSet<AgentKind> = known.agents.iter().copied().collect();
-    let mut models: BTreeSet<(AgentKind, String)> = BTreeSet::new();
-    for item in items {
-        if let Some(spec) = &item.task.agent {
-            kinds.insert(spec.kind);
-            models.extend(spec.model.iter().map(|model| (spec.kind, model.clone())));
+    let mut models: BTreeSet<(Provider, String, String)> = BTreeSet::new();
+    for spec in items.iter().filter_map(|item| item.task.agent.as_ref()) {
+        if let (Some(provider), Some(model)) = (spec.provider(), &spec.model) {
+            models.insert((provider, (known.model_name)(spec.kind, model), model.clone()));
         }
     }
     let agent = [
         Choice::new("any", "Any agent", icon(IconName::Sparkles, Tone::Muted)),
         Choice::new("none", "No agent", icon(IconName::CircleDashed, Tone::Muted)),
+        Choice::new(DEFAULT_MODEL, "Default model", icon(IconName::Sparkles, Tone::Muted)),
     ]
     .into_iter()
-    .chain(kinds.iter().flat_map(|&kind| {
-        let key = agent_key(kind);
-        std::iter::once(Choice::new(key, kind.name(), Mark::Agent(kind))).chain(
-            models.iter().filter(move |(of, _)| *of == kind).map(move |(_, model)| Choice {
+    .chain(Provider::ALL.into_iter().flat_map(|provider| {
+        let key = provider.id();
+        std::iter::once(Choice::new(key, provider.name(), Mark::Provider(provider))).chain(
+            models.iter().filter(move |(of, ..)| *of == provider).map(move |(_, name, model)| Choice {
                 nested: true,
-                ..Choice::new(format!("{key}/{model}"), model.clone(), Mark::None)
+                ..Choice::new(format!("{key}/{model}"), name.clone(), Mark::None)
             }),
         )
     }))
@@ -509,7 +519,7 @@ mod tests {
         create(NewTask {
             title: "Review the sync".into(),
             assignee: Assignee::Bot { id: "worker-owner".into() },
-            agent: Some(ar_tasks::AgentSpec { kind: AgentKind::Claude, model: Some("opus".into()), effort: None }),
+            agent: Some(AgentSpec { kind: AgentKind::Claude, model: Some("opus".into()), effort: None }),
             priority: Priority::Urgent,
             parent: Some(mine),
             ..NewTask::default()
@@ -631,7 +641,7 @@ mod tests {
         ]);
         let facts = Facts::new(&tasks, HashSet::new(), threads);
         assert_eq!(found(&tasks, &facts, &set(&[("thread", "any")])), [1, 2]);
-        let known = Known { bots: vec![], agents: vec![], repos: &[], named_projects: &[] };
+        let known = Known { bots: vec![], model_name: &|_, model| model.to_owned(), repos: &[], named_projects: &[] };
         let items: Vec<_> = tasks.all().map(|task| facts.item(task)).collect();
         let offered = &choices(&known, &facts, &items)["thread"];
         let values: Vec<&str> = offered.iter().map(|choice| choice.value.as_str()).collect();
@@ -654,7 +664,7 @@ mod tests {
         assert_eq!(found(&tasks, &facts, &set(&[("thread", "any")])), [1]);
         assert_eq!(found(&tasks, &facts, &set(&[("thread", &thread_key(&thread))])), [1]);
         let items: Vec<_> = tasks.all().map(|task| facts.item(task)).collect();
-        let known = Known { bots: vec![], agents: vec![AgentKind::Codex], repos: &[], named_projects: &[] };
+        let known = Known { bots: vec![], model_name: &|_, model| model.to_owned(), repos: &[], named_projects: &[] };
         let choices = choices(&known, &facts, &items);
         let count =
             |field: &str, value: &str| choices[field].iter().find(|choice| choice.value == value).unwrap().count;
@@ -669,7 +679,7 @@ mod tests {
         let mark = |value: &str| choices["assignee"].iter().find(|choice| choice.value == value).unwrap().mark.clone();
         assert_eq!(mark("bot:nightly"), Mark::Bot("nightly".into()));
         assert!(matches!(mark("bots"), Mark::Icon(IconName::Bot, _)));
-        assert!(choices["agent"].iter().any(|choice| choice.value == "codex"));
+        assert!(choices["agent"].iter().any(|choice| choice.value == "chatgpt" && choice.label == "ChatGPT"));
         assert_eq!(pin_name(&set(&[("assignee", "me"), ("waiting", ON)]), &choices), "Me, Waiting on me");
     }
 

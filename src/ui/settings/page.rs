@@ -25,7 +25,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::notifications::toast;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
-use ar_agents::{AgentKind, DetectedAgent, Readiness};
+use ar_agents::{AgentKind, DetectedAgent, Provider};
 use ar_store::settings::schema::{self, Def, Kind, Tab};
 use gpui_component::notification::Notification;
 
@@ -84,7 +84,7 @@ pub struct SettingsPage {
     pub(super) profiles_asked: std::collections::HashSet<PathBuf>,
     /// The connections and the connectors' states, in the Integrations tab.
     pub(super) connections: Entity<crate::data::Live<super::sections::Integrations>>,
-    /// The MCP servers every session gets, in the Agents tab.
+    /// The MCP servers every session gets, in the Models tab.
     pub(super) servers_view: Option<Entity<crate::ui::mcp_servers::McpServersView>>,
     search: Entity<InputState>,
     query: String,
@@ -199,7 +199,7 @@ impl SettingsPage {
             fields.insert(def.id.as_str(), field);
         }
         Self::measure(cx);
-        // The Agents tab shows each agent's usage, as it changes.
+        // The Models tab shows each plan's usage, as it changes.
         if let Some(book) = crate::usage::UsageBook::global(cx) {
             subscriptions.push(cx.observe(&book, |_, _, cx| cx.notify()));
         }
@@ -418,25 +418,18 @@ impl SettingsPage {
     }
 
     /// What the app works out for the setting `id`, such as a version.
-    pub(super) fn info(&self, id: &str, cx: &App) -> Option<String> {
+    pub(super) fn info(&self, id: &str) -> Option<String> {
         if id == "about.version" {
             return Some(config::BUILD.to_owned());
         }
-        let (kind, what) = id.strip_prefix("agents.")?.split_once('.')?;
-        let kind = AgentKind::ALL.into_iter().find(|agent| serde_json::to_value(agent).is_ok_and(|v| v == kind))?;
-        let agent = self.detected.iter().find(|agent| agent.kind == kind);
-        Some(match (what, agent) {
-            ("access", _) => "Always has full access".to_owned(),
-            (_, None) => "Not installed".to_owned(),
-            ("version", Some(agent)) => agent.version.clone().unwrap_or_else(|| "Unknown".to_owned()),
-            (_, Some(_)) => match self.catalog.read(cx).readiness.get(&kind) {
-                Some(Readiness::Ready) => "Signed in".to_owned(),
-                Some(Readiness::SignedOut { command }) => format!("Signed out: run {command}"),
-                Some(Readiness::Unsupported { minimum, .. }) => format!("Needs {minimum} or newer"),
-                Some(Readiness::Unknown(_)) => "Couldn't check".to_owned(),
-                None => "Not checked; enable it to use it".to_owned(),
-            },
-        })
+        if id != "agents.claude.version" {
+            return None;
+        }
+        let claude = self.detected.iter().find(|agent| agent.kind == AgentKind::Claude);
+        Some(claude.map_or_else(
+            || "Not installed".to_owned(),
+            |claude| claude.version.clone().unwrap_or_else(|| "Unknown".to_owned()),
+        ))
     }
 
     /// The folder a button of `id` is about, if it's one.
@@ -617,9 +610,6 @@ impl SettingsPage {
                 .child(self.tab.label())
                 .into_any_element(),
         ];
-        if self.tab == Tab::Agents {
-            children.extend(Self::render_usage(cx));
-        }
         let mut group: Option<&str> = None;
         for def in schema::of_tab(self.tab) {
             if def.group.is_some() && def.group.as_deref() != group {
@@ -677,7 +667,7 @@ impl SettingsPage {
 
     pub(super) fn render_group(def: &Def, cx: &App) -> AnyElement {
         let theme = cx.theme();
-        let kind = AgentKind::ALL.into_iter().find(|kind| Some(kind.name()) == def.group.as_deref());
+        let provider = Provider::ALL.into_iter().find(|provider| Some(provider.name()) == def.group.as_deref());
         div()
             .w_full()
             .max_w(px(COLUMN))
@@ -690,8 +680,8 @@ impl SettingsPage {
                     .gap_2()
                     .text(Text::Base, cx)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .when_some(kind, |this, kind| {
-                        this.child(crate::ui::assets::agent_icon(kind).size(IconSize::Md.px()))
+                    .when_some(provider, |this, provider| {
+                        this.child(crate::ui::assets::provider_icon(provider).size(IconSize::Md.px()))
                     })
                     .child(SharedString::from(def.group.clone().unwrap_or_default()))
                     .child(div().flex_1().h(px(1.)).ml_2().bg(theme.border)),
@@ -713,7 +703,7 @@ fn tab_icon(tab: Tab) -> IconName {
     match tab {
         Tab::General => IconName::Settings,
         Tab::Appearance => IconName::Palette,
-        Tab::Agents => IconName::Bot,
+        Tab::Models => IconName::Sparkles,
         Tab::Integrations => IconName::Plug,
         Tab::Tasks => IconName::SquareKanban,
         Tab::Keyboard => IconName::Keyboard,

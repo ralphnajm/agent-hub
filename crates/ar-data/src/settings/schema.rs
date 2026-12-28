@@ -15,7 +15,7 @@ use std::sync::LazyLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use ar_agents::{AgentKind, PermissionMode};
+use ar_agents::Provider;
 
 use super::Settings;
 
@@ -28,7 +28,9 @@ pub enum Tab {
     #[serde(alias = "automations", alias = "profile")]
     General,
     Appearance,
-    Agents,
+    // What it was called until the models were picked rather than their agents.
+    #[serde(alias = "agents")]
+    Models,
     Integrations,
     Tasks,
     Keyboard,
@@ -40,7 +42,7 @@ impl Tab {
     pub const ALL: [Self; 8] = [
         Self::General,
         Self::Appearance,
-        Self::Agents,
+        Self::Models,
         Self::Integrations,
         Self::Tasks,
         Self::Keyboard,
@@ -52,7 +54,7 @@ impl Tab {
         match self {
             Self::General => "General",
             Self::Appearance => "Appearance",
-            Self::Agents => "Agents",
+            Self::Models => "Models",
             Self::Integrations => "Integrations",
             Self::Tasks => "Tasks and pull requests",
             Self::Keyboard => "Keyboard",
@@ -81,8 +83,8 @@ pub enum Source {
     Repos,
     /// The themes from the themes folder.
     Themes,
-    /// The agents that are on.
-    Agents,
+    /// The models Agent Hub's own agent runs on.
+    Models,
 }
 
 /// What a setting holds, and so how the page shows it.
@@ -116,9 +118,6 @@ pub enum Kind {
     /// A subscription (`chatgpt`, `claude`): a row saying whether it's signed
     /// in, with Sign in and Sign out. Nothing of it is a setting in the file.
     Subscription(&'static str),
-    /// Whether the agent is on: in the enabled agents' list, which the app
-    /// changes as a whole, so it's no field of its own.
-    AgentSwitch(AgentKind),
 }
 
 /// A setting.
@@ -163,12 +162,7 @@ impl Def {
     pub fn stored(&self) -> bool {
         !matches!(
             self.kind,
-            Kind::Action { .. }
-                | Kind::Info
-                | Kind::AgentSwitch(_)
-                | Kind::Secret { .. }
-                | Kind::Integration(_)
-                | Kind::Subscription(_)
+            Kind::Action { .. } | Kind::Info | Kind::Secret { .. } | Kind::Integration(_) | Kind::Subscription(_)
         ) && !self.fixed_shortcut()
     }
 
@@ -192,9 +186,9 @@ impl Def {
             }
             Kind::Pick(Source::Repos) => "the path of one of the open repos, or null for none".into(),
             Kind::Pick(Source::Themes) => "the name of a theme, or null for the default".into(),
-            Kind::Pick(Source::Agents) => {
-                "one of the agents that are on (\"claude\", \"codex\" or \"hub\"), or null for the first one on that \
-                 isn't hub"
+            Kind::Pick(Source::Models) => {
+                "a model's id, as its choices list them, or a short name such as opus, or null for the newest Sol \
+                 (Claude's default when only Claude is signed in)"
                     .into()
             }
             Kind::Path { .. } => "a file or folder path, or null for none".into(),
@@ -207,7 +201,7 @@ impl Def {
                 "keys such as ctrl-shift-k, with a modifier unless a function key".into()
             }
             Kind::Shortcut { rebindable: false } => "fixed: it can't be changed".into(),
-            Kind::Action { .. } | Kind::Info | Kind::AgentSwitch(_) | Kind::Integration(_) | Kind::Subscription(_) => {
+            Kind::Action { .. } | Kind::Info | Kind::Integration(_) | Kind::Subscription(_) => {
                 "nothing: it can't be set here".into()
             }
             Kind::Secret { .. } => "nothing: only the user enters it, in Settings".into(),
@@ -370,7 +364,7 @@ fn choice(value: impl Into<Value>, label: &str) -> Choice {
 }
 
 fn build() -> Vec<Def> {
-    use Tab::{About, Agents, Appearance, General, Integrations, Keyboard, Storage};
+    use Tab::{About, Appearance, General, Integrations, Keyboard, Models, Storage};
     let mut defs = vec![
         // First in General; the page draws who the user is under it.
         Def::new("profile.refresh", General, "GitHub account", Kind::Action { button: "Refresh" })
@@ -390,9 +384,6 @@ fn build() -> Vec<Def> {
         Def::new("general.desktop_notifications", General, "Desktop notifications", Kind::Toggle)
             .describe("When a thread or task needs your input")
             .group("Startup and notifications"),
-        Def::new("general.auto_update_agents", General, "Update Claude Code and Codex automatically", Kind::Toggle)
-            .describe("Installs a newer version in the background; running threads keep the old one")
-            .group("Software updates"),
         Def::new(
             "appearance.theme",
             Appearance,
@@ -419,77 +410,29 @@ fn build() -> Vec<Def> {
         Def::new("appearance.animations", Appearance, "Animations", Kind::Toggle)
             .describe("The orbs while an agent works"),
     ];
-    let modes = PermissionMode::ALL.map(|mode| choice(serde_json::to_value(mode).unwrap_or_default(), mode.label()));
-    defs.push(
-        Def::new("default_agent", Agents, "Default agent", Kind::Pick(Source::Agents))
-            .describe("Runs tickets without an agent and starts new chats")
-            .group("All agents"),
-    );
-    defs.push(
-        Def::new("permission_mode", Agents, "Permission mode", Kind::Choice(modes.to_vec()))
-            .describe("Auto: the agent judges what's safe. Full access: no checks, fewer tokens")
-            .group("All agents"),
-    );
-    defs.push(
-        Def::new("voice.openai_key", Agents, "OpenAI API key (voice input)", Kind::Secret { placeholder: "sk-…" })
+    let (claude, chatgpt) = (Provider::Claude.name(), Provider::ChatGpt.name());
+    defs.extend([
+        Def::new("default_model", Models, "Default model", Kind::Pick(Source::Models))
+            .describe("Starts new chats and bots, and tickets without a model"),
+        Def::new("agents.claude.status", Models, "Account", Kind::Subscription("claude"))
+            .describe("The Claude plan its models run on, as Claude Code is signed in")
+            .group(claude),
+        Def::new("agent_defaults.claude.path", Models, "Command", Kind::Path { placeholder: "Found on PATH" })
+            .describe("The Claude Code program that runs Claude's models")
+            .group(claude),
+        Def::new("agents.claude.version", Models, "Version", Kind::Info)
+            .describe("Of the Claude Code program")
+            .group(claude),
+        Def::new("general.auto_update_agents", Models, "Update Claude Code and Codex automatically", Kind::Toggle)
+            .describe("Installs a newer version in the background; running threads keep the old one")
+            .group(claude),
+        Def::new("agents.chatgpt.status", Models, "Account", Kind::Subscription("chatgpt"))
+            .describe("The ChatGPT plan its models run on")
+            .group(chatgpt),
+        Def::new("voice.openai_key", Models, "OpenAI API key (voice input)", Kind::Secret { placeholder: "sk-…" })
             .describe("Kept in the system keyring")
-            .group("All agents"),
-    );
-    for kind in AgentKind::ALL {
-        let name = kind.name();
-        let own = kind == AgentKind::Hub;
-        let key =
-            serde_json::to_value(kind).ok().and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
-        defs.extend(
-            [
-                Some(Def::new(format!("agents.{key}.enabled"), Agents, "Enabled", Kind::AgentSwitch(kind)).describe(
-                    if own {
-                        "Experimental: Agent Hub's own agent. Once on, earlier versions can't open your data".to_owned()
-                    } else {
-                        format!("Use {name} in Agent Hub")
-                    },
-                )),
-                Some(
-                    Def::new(
-                        format!("agent_defaults.{key}.path"),
-                        Agents,
-                        "Command",
-                        Kind::Path { placeholder: "Found on PATH" },
-                    )
-                    .describe(format!("The {name} CLI the app runs")),
-                ),
-                Some(
-                    Def::new(format!("agents.{key}.access"), Agents, "Permission mode", Kind::Info)
-                        .describe("Not set by the mode for all agents"),
-                ),
-                Some(Def::new(format!("agents.{key}.version"), Agents, "Version", Kind::Info)),
-                Some(match kind {
-                    AgentKind::Hub => Def::new("agents.hub.chatgpt", Agents, "ChatGPT", Kind::Subscription("chatgpt"))
-                        .describe("Sign in to the ChatGPT plan it runs GPT on"),
-                    AgentKind::Claude => {
-                        Def::new("agents.claude.status", Agents, "Claude", Kind::Subscription("claude"))
-                            .describe("Claude Code's sign-in")
-                    }
-                    AgentKind::Codex => Def::new(format!("agents.{key}.status"), Agents, "Sign-in", Kind::Info)
-                        .describe("Whether the CLI is signed in"),
-                }),
-                if own {
-                    Some(
-                        Def::new("agents.hub.claude", Agents, "Claude", Kind::Subscription("claude"))
-                            .describe("The Claude plan it runs Claude on, as Claude Code is signed in"),
-                    )
-                } else {
-                    None
-                },
-            ]
-            .into_iter()
-            .flatten()
-            // Agent Hub's own agent comes with the app, so there's no command to pick; the
-            // others follow the mode for all agents.
-            .filter(|def| !def.id.ends_with(if own { ".path" } else { ".access" }))
-            .map(|def| def.group(name)),
-        );
-    }
+            .group("Voice input"),
+    ]);
     defs.extend([
         Def::new("integrations.linear", Integrations, "Linear", Kind::Integration("linear"))
             .describe("Sync tickets and projects with your Linear workspace"),
@@ -532,9 +475,8 @@ mod tests {
     #[test]
     fn ids_are_unique_and_stored_ones_are_in_the_settings() {
         let mut seen = std::collections::HashSet::new();
-        // The theme file and the default agent are left out of the JSON while there's none.
-        let set =
-            Settings { theme: Some(String::new()), default_agent: Some(AgentKind::Claude), ..Settings::default() };
+        // The theme file and the default model are left out of the JSON while there's none.
+        let set = Settings { theme: Some(String::new()), default_model: Some(String::new()), ..Settings::default() };
         let defaults = serde_json::to_value(set).unwrap();
         for def in defs() {
             assert!(seen.insert(&def.id), "{} twice", def.id);
@@ -598,21 +540,23 @@ mod tests {
     }
 
     #[test]
-    fn each_agent_has_a_switch_the_app_keeps_as_the_enabled_list() {
-        for kind in AgentKind::ALL {
-            let key = serde_json::to_value(kind).unwrap();
-            let switch = def(&format!("agents.{}.enabled", key.as_str().unwrap())).unwrap();
-            assert_eq!(switch.kind, Kind::AgentSwitch(kind));
-            assert!(!switch.stored(), "the enabled agents are one list, not a field each");
-        }
-    }
-
-    #[test]
-    fn the_apps_own_agent_is_experimental_and_takes_no_command() {
-        assert!(def("agents.hub.enabled").unwrap().description.starts_with("Experimental: "));
-        assert!(def("agent_defaults.hub.path").is_none());
-        assert_eq!(def("agents.hub.access").unwrap().kind, Kind::Info);
-        assert!(def("agents.claude.access").is_none());
+    fn each_provider_has_its_sign_in_and_claude_its_program() {
+        let of = |group: &str| {
+            let in_group = of_tab(Tab::Models).filter(|def| def.group.as_deref() == Some(group));
+            in_group.map(|def| def.id.as_str()).collect::<Vec<_>>()
+        };
+        assert_eq!(of("ChatGPT"), ["agents.chatgpt.status"]);
+        assert_eq!(
+            of("Claude"),
+            [
+                "agents.claude.status",
+                "agent_defaults.claude.path",
+                "agents.claude.version",
+                "general.auto_update_agents"
+            ]
+        );
+        // Where Settings opened before it was renamed.
+        assert_eq!(serde_json::from_value::<Tab>("agents".into()).unwrap(), Tab::Models);
     }
 
     #[test]
@@ -645,7 +589,7 @@ mod tests {
         let shown = Tab::shown();
         assert_eq!(
             shown,
-            [Tab::General, Tab::Appearance, Tab::Agents, Tab::Integrations, Tab::Keyboard, Tab::Storage, Tab::About]
+            [Tab::General, Tab::Appearance, Tab::Models, Tab::Integrations, Tab::Keyboard, Tab::Storage, Tab::About]
         );
     }
 
@@ -656,11 +600,12 @@ mod tests {
         assert_eq!(ids("light dark"), ["appearance.theme"]);
         assert_eq!(ids("ANIMATIONS"), ["appearance.animations"]);
         assert_eq!(ids("licenses"), ["about.licenses"]);
-        assert_eq!(ids("codex command"), ["agent_defaults.codex.path"]);
-        for query in ["Default model", "Default effort", "Extra instructions"] {
+        assert_eq!(ids("claude command"), ["agent_defaults.claude.path"]);
+        assert_eq!(ids("default model").first(), Some(&"default_model"));
+        for query in ["Permission mode", "Default effort", "Extra instructions"] {
             assert!(ids(query).is_empty(), "{query} still appears in search");
         }
-        assert_eq!(ids("New bots"), Vec::<&str>::new());
+        assert_eq!(ids("New bots"), ["default_model"]);
         assert_eq!(ids("Tasks at once"), Vec::<&str>::new());
         assert_eq!(ids("Bots and automations"), Vec::<&str>::new());
         assert_eq!(ids(""), Vec::<&str>::new());

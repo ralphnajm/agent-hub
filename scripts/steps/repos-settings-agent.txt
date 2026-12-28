@@ -1,20 +1,10 @@
-# A repo's open Settings tab follows the agents enabled in app Settings.
-# setup: "$ROOT/scripts/ui-agents.py" claude codex
-# setup: mkdir -p "$REPO/.claude/commands" "$REPO/.agents/skills/codex-check" && printf 'Claude setup\n' > "$REPO/.claude/commands/claude-check.md" && printf '%s\n' '---' 'name: codex-check' 'description: Codex setup' '---' > "$REPO/.agents/skills/codex-check/SKILL.md"
+# A repo's Settings tab shows what Hub finds in it: its skills, and Claude Code's commands aren't.
+# setup: mkdir -p "$REPO/.claude/commands" "$REPO/.agents/skills/tidy" && printf 'Claude setup\n' > "$REPO/.claude/commands/claude-check.md" && printf '%s\n' '---' 'name: tidy' 'description: Tidies a file' '---' > "$REPO/.agents/skills/tidy/SKILL.md"
 click Repos
 rclick demo · main · Uncommitted changes
 click Settings
 text Clean up now
-mark
-click Demo · Settings
-click Agents settings
-text Full access
-shot agents
-# Claude Code off: the repo's open Settings tab shows Codex's setup, not Claude's.
-scroll 835 500 5
-click Enable Claude Code
-within 10 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'agents' => ["codex"]
-click Repos
-text Demo · Settings
-within 20 sql SELECT count(*) FROM entities WHERE kind = 'repo_setup' AND id LIKE 'codex:%' => 1
-shot codex
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'repo_setup' AND id LIKE 'hub:%' AND body LIKE '%"tidy"%' AND body NOT LIKE '%claude-check%' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'repo_setup' AND id NOT LIKE 'hub:%' => 0
+settled
+shot setup

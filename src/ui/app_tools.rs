@@ -12,22 +12,14 @@ use gpui_component::notification::Notification;
 use super::bots::BotStart;
 use super::notifications::toast;
 use super::workspace::WorkspaceView;
-use ar_agents::{AgentKind, DetectedAgent};
+use crate::agents::{self, Use};
+use ar_agents::AgentKind;
 use ar_data::Actor;
 use ar_store::bots::NewBot;
-use ar_tasks::{Host, ThreadRef};
+use ar_tasks::{AgentSpec, Host, ThreadRef};
 use ar_tools::bot_create;
 use ar_tools::integrations::{self, Call as IntegrationCall, Effects};
 use ar_tools::settings::{self, Call as SettingsCall, Options};
-
-/// The form's default, or an explicit pick from the agents that are on.
-fn bot_agent(agents: &[DetectedAgent], requested: Option<AgentKind>) -> Result<AgentKind, String> {
-    match requested {
-        Some(agent) if agents.iter().any(|enabled| enabled.kind == agent) => Ok(agent),
-        Some(agent) => Err(format!("{} isn't on. Choose an agent that's on.", agent.name())),
-        None => crate::agents::bot_default(agents).ok_or_else(|| "Choose an agent that's on.".into()),
-    }
-}
 
 /// What the integration tools do outside the data layer, in the app.
 struct AppEffects<'a>(&'a mut App);
@@ -63,7 +55,7 @@ impl WorkspaceView {
         let who = self.caller_name(caller);
         let changed = if settings::NAMES.contains(&tool) {
             let call = settings::parse(tool, arguments).map_err(|err| format!("{err}"))?;
-            Self::settings_call(&actor, call, cx)?
+            self.settings_call(&actor, call, cx)?
         } else {
             let call = integrations::parse(tool, arguments).map_err(|err| format!("{err}"))?;
             self.integration_call(&actor, call, cx)?
@@ -86,48 +78,53 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         let call = bot_create::parse(arguments)?;
-        let agent = bot_agent(&self.agents, call.agent)?;
-        let model = if let Some(choice) = &call.model {
-            let runner = self.runners.get(&caller.id).ok_or("This conversation isn't running in Agent Hub")?;
-            let option = runner.read(cx).model_of(agent, Some(choice), cx)?.ok_or_else(|| {
-                format!("No models are known for {} yet. Leave model out or try again later.", agent.name())
-            })?;
-            Some(option.id)
-        } else {
-            None
+        let asked =
+            AgentSpec { kind: call.agent.unwrap_or_else(agents::for_new_work), model: call.model, effort: None };
+        let (spec, note) = match agents::old_agent_hook() {
+            Some(_) => (asked, None),
+            None => self.asked_model(&asked, Use::Chat, cx)?,
         };
-        let new = NewBot { name: call.name, instructions: call.instructions, model };
-        let bot = self.make_bot(&new, agent, BotStart::Tool(caller), cx)?;
+        let new = NewBot { name: call.name, instructions: call.instructions, model: spec.model };
+        let bot = self.make_bot(&new, spec.kind, BotStart::Tool(caller), cx)?;
         let who = self.caller_name(caller);
         tracing::info!(%who, thread = %caller.id, bot = %bot.id, "Made a bot");
         let id = bot.id.clone();
         let view = cx.weak_entity();
-        let note = Notification::success(format!("{who} made the bot {}", bot.name)).action(move |_, _, _| {
+        let toasted = Notification::success(format!("{who} made the bot {}", bot.name)).action(move |_, _, _| {
             let (id, view) = (id.clone(), view.clone());
             Button::new("new-bot-open").label("Open").small().ghost().on_click(move |_, window, cx| {
                 let _ = view.update(cx, |this, cx| this.open_bot(&id, window, cx));
                 window.clear_notifications(cx);
             })
         });
-        toast(note.autohide(true), cx);
+        toast(toasted.autohide(true), cx);
         Ok(serde_json::json!({
             "id": bot.id,
             "name": bot.name,
             "agent": bot.agent.id(),
+            "model": bot.model,
+            "note": note,
             "home": self.bot_store.home(&bot.id),
             "thread": bot.thread,
         })
         .to_string())
     }
 
-    fn settings_call(actor: &Actor, call: SettingsCall, cx: &App) -> Result<(String, Option<String>), String> {
+    fn settings_call(&self, actor: &Actor, call: SettingsCall, cx: &App) -> Result<(String, Option<String>), String> {
         let store = crate::data::settings();
         match call {
             SettingsCall::SettingsGet { id, search } => {
-                let options = Self::setting_options(cx);
+                let options = self.setting_options(cx);
                 Ok((settings::get(store, &options, id.as_deref(), search.as_deref())?, None))
             }
-            SettingsCall::SettingsSet { id, value } => {
+            SettingsCall::SettingsSet { id, mut value } => {
+                // A model goes by its short name too, as for the other tools.
+                if id.trim() == "default_model"
+                    && let Some(model) = value.as_str().filter(|model| !model.trim().is_empty())
+                {
+                    let models = self.catalog.read(cx).models_of(AgentKind::Hub);
+                    value = agents::asked(None, Some(model), None, models, Use::Chat)?.0.model.into();
+                }
                 let done = settings::set(store, actor, &id, value)?;
                 Ok((done.text, done.what))
             }
@@ -151,8 +148,8 @@ impl WorkspaceView {
         }
     }
 
-    /// The repos and themes the settings that pick one offer, as the Settings page lists them.
-    fn setting_options(cx: &App) -> Options {
+    /// The repos, themes and models the settings that pick one offer, as the Settings page lists them.
+    fn setting_options(&self, cx: &App) -> Options {
         let repos = crate::data::settings()
             .read(|settings| settings.repos.clone())
             .into_iter()
@@ -165,24 +162,19 @@ impl WorkspaceView {
             .map(ToString::to_string)
             .collect();
         themes.sort();
-        Options { repos, themes }
+        let models = self.catalog.read(cx).models_of(AgentKind::Hub).iter().map(|model| model.id.clone()).collect();
+        Options { repos, themes, models }
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bot_agent_defaults_like_the_form_and_refuses_an_agent_that_isnt_on() {
-        let detected = |kind: AgentKind| DetectedAgent { kind, path: kind.id().into(), version: None };
-        let agents = [detected(AgentKind::Claude), detected(AgentKind::Hub)];
-        assert_eq!(bot_agent(&agents, None), Ok(AgentKind::Claude));
-        assert_eq!(bot_agent(&agents, Some(AgentKind::Hub)), Ok(AgentKind::Hub));
-        assert_eq!(
-            bot_agent(&agents, Some(AgentKind::Codex)).unwrap_err(),
-            "Codex isn't on. Choose an agent that's on."
-        );
-        assert!(bot_agent(&agents[1..], None).is_err());
+    /// What the agent and model a tool named come to ([`agents::asked`]), with
+    /// what to say when it's another model.
+    pub(super) fn asked_model(
+        &self,
+        asked: &AgentSpec,
+        work: Use,
+        cx: &App,
+    ) -> Result<(AgentSpec, Option<String>), String> {
+        let models = self.catalog.read(cx).models_of(AgentKind::Hub);
+        agents::asked(Some(asked.kind), asked.model.as_deref(), asked.effort.as_deref(), models, work)
     }
 }

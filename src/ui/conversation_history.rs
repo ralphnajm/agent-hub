@@ -196,7 +196,12 @@ impl WorkspaceView {
             .hover(|row| row.bg(theme.sidebar_accent))
             .focus_visible(|row| row.bg(theme.sidebar_accent))
             .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&open.repo, &open.id, window, cx)))
-            .child(super::assets::agent_icon(meta.agent).size(IconSize::Lg.px()).flex_none())
+            .child(
+                self.thread_face(&thread.id, meta.agent, meta.model.as_deref(), cx)
+                    .0
+                    .size(IconSize::Lg.px())
+                    .flex_none(),
+            )
             .child(
                 v_flex()
                     .min_w_0()

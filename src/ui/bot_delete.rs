@@ -221,7 +221,7 @@ impl WorkspaceView {
     #[cfg(debug_assertions)]
     pub(super) fn test_bot_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(scene) = std::env::var("AR_TEST_BOT_DELETE") else { return };
-        let agent = crate::agents::bot_default(&self.agents).unwrap_or(ar_agents::AgentKind::Claude);
+        let agent = ar_agents::AgentKind::Hub;
         let new = ar_store::bots::NewBot {
             name: "Docs keeper".into(),
             instructions: "Check the README weekly.".into(),

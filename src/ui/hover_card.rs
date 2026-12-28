@@ -30,7 +30,6 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme as _, ThemeStyled as _, h_flex, v_flex};
 
-use super::assets::agent_icon;
 use super::avatar::party_avatar;
 use super::icons::{IconName, icon};
 use super::sizes::{IconSize, SizeExt as _, Text};
@@ -423,12 +422,13 @@ pub struct Card {
     pub footer: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     Ticket,
     Review,
     Document,
-    Thread(Option<AgentKind>),
+    /// Its agent, with the model it runs on.
+    Thread(Option<(AgentKind, Option<String>)>),
     File,
 }
 
@@ -566,7 +566,7 @@ pub fn ticket_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, now: i64) -> Ca
         facts.push(fact("Delegate", value).naming([delegate.clone()]));
     }
     if let Some(agent) = &task.agent {
-        facts.push(fact("Agent", (names.agent)(agent)));
+        facts.push(fact("Model", (names.agent)(agent)));
     }
     if let Some(repo) = &task.repo {
         facts.push(fact("Repo", super::sidebar::path_name(repo)));
@@ -670,8 +670,11 @@ pub fn review_card(name: ReviewRef, tasks: &Tasks, names: &Names<'_>, facts: &Re
 pub struct ThreadFacts {
     pub title: String,
     pub agent: AgentKind,
-    /// Its model, as the app names it.
+    /// The model it runs on.
     pub model: Option<String>,
+    /// What it runs on, as the app names it: its model, or the agent it ran on
+    /// for a thread from before Hub.
+    pub face: String,
     /// What its agent is doing: from its runner when it's loaded, else as saved.
     pub state: ThreadState,
     /// Idle, but work its agent started still runs in the background.
@@ -707,12 +710,8 @@ pub fn thread_card(facts: Option<&ThreadFacts>, now: i64) -> Card {
             ThreadState::Done => Some(state("Done", Tone::Success)),
         }
     };
-    let mut agent = facts.agent.name().to_owned();
-    if let Some(model) = &facts.model {
-        agent.push_str(" · ");
-        agent.push_str(model);
-    }
-    let mut lines = vec![fact("Agent", agent)];
+    let label = if facts.agent == AgentKind::Hub { "Model" } else { "Agent" };
+    let mut lines = vec![fact(label, facts.face.clone())];
     if let Some((task, title)) = &facts.task {
         lines.push(fact("Works on", format!("{task} {title}")));
     }
@@ -721,7 +720,7 @@ pub fn thread_card(facts: Option<&ThreadFacts>, now: i64) -> Card {
     }
     let title = facts.title.trim();
     Card {
-        kind: Kind::Thread(Some(facts.agent)),
+        kind: Kind::Thread(Some((facts.agent, facts.model.clone()))),
         id: None,
         title: if title.is_empty() { "New thread".to_owned() } else { title.to_owned() },
         state,
@@ -835,13 +834,17 @@ impl WorkspaceView {
     fn thread_facts(&self, thread: &ThreadRef, cx: &App) -> Option<ThreadFacts> {
         let meta = self.workspace.thread(&thread.repo, &thread.id)?;
         let runner = self.runners.get(&thread.id).map(|runner| runner.read(cx));
+        let catalog = self.catalog.read(cx);
         let now = crate::clock::now();
         let paused_until =
             self.paused_until(Some(meta), &thread.id, cx).map(|until| crate::usage::clock_time(until, now));
         Some(ThreadFacts {
             title: meta.title.clone(),
             agent: meta.agent,
-            model: meta.model.as_ref().map(|model| self.model_name(meta.agent, model, cx)),
+            model: runner
+                .and_then(|runner| runner.face_model(cx))
+                .or_else(|| catalog.or_default(meta.agent, meta.model.as_deref()).map(str::to_owned)),
+            face: self.thread_face(&thread.id, meta.agent, meta.model.as_deref(), cx).1,
             state: self.thread_state(meta, cx),
             background: self.thread_in_background(&thread.id, cx),
             asking: runner.is_some_and(crate::runner::ThreadRunner::asks_operator),
@@ -872,13 +875,15 @@ fn tone_color(tone: Tone, cx: &App) -> Hsla {
 
 fn render_card(card: &Card, window: &Window, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let mark = match card.kind {
+    let mark = match &card.kind {
         Kind::Ticket => {
             icon(IconName::SquareKanban, IconSize::Md).text_color(theme.muted_foreground).into_any_element()
         }
         Kind::Review => icon(IconName::Eye, IconSize::Md).text_color(theme.primary).into_any_element(),
         Kind::Document => icon(IconName::FileText, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
-        Kind::Thread(Some(agent)) => agent_icon(agent).size(IconSize::Md.px()).into_any_element(),
+        Kind::Thread(Some((agent, model))) => {
+            super::models::mark(*agent, model.as_deref()).size(IconSize::Md.px()).into_any_element()
+        }
         Kind::Thread(None) => {
             icon(IconName::MessagesSquare, IconSize::Md).text_color(theme.muted_foreground).into_any_element()
         }
@@ -1026,7 +1031,7 @@ mod tests {
         assert_eq!(fact_of(&card, "Assignee"), Some("You"));
         let assignee = card.facts.iter().find(|fact| fact.label == "Assignee").unwrap();
         assert_eq!(assignee.parties, [Party::operator()]);
-        assert_eq!(fact_of(&card, "Agent"), Some("Claude Code · opus"));
+        assert_eq!(fact_of(&card, "Model"), Some("Claude Code · opus"));
         assert_eq!(fact_of(&card, "Repo"), Some("app"));
         assert_eq!(fact_of(&card, "Parent"), Some("AH-1 Ship hover cards"));
         assert_eq!(fact_of(&card, "Review"), None);
@@ -1140,6 +1145,7 @@ mod tests {
             title: "Add hover cards".into(),
             agent: AgentKind::Claude,
             model: Some("Opus".into()),
+            face: "Claude Code · Opus 5".into(),
             state: ThreadState::Paused,
             background: false,
             asking: false,
@@ -1149,10 +1155,10 @@ mod tests {
             updated: 1_000,
         };
         let card = thread_card(Some(&facts), 1_000 + 300);
-        assert_eq!(card.kind, Kind::Thread(Some(AgentKind::Claude)));
+        assert_eq!(card.kind, Kind::Thread(Some((AgentKind::Claude, facts.model.clone()))));
         assert_eq!(card.title, "Add hover cards");
         assert_eq!(card.state, Some(state("Paused until 14:05", Tone::Warning)));
-        assert_eq!(fact_of(&card, "Agent"), Some("Claude Code · Opus"));
+        assert_eq!(fact_of(&card, "Agent"), Some("Claude Code · Opus 5"));
         assert_eq!(fact_of(&card, "Works on"), Some("AH-91 Hover cards"));
         assert_eq!(card.footer.as_deref(), Some("Active 5m ago"));
         assert_eq!(fact_of(&card, "Review"), None);

@@ -834,10 +834,10 @@ pub fn bot_prompt(
          context they need to decide, then pass on their answer to the thread.",
     );
     text.push_str(
-        "\n\nWhen you make work for an agent, name claude or codex, or leave the agent out to use the default; \
-         hub, Agent Hub's own experimental agent, only when the user asks for it. \
-         Leave out the model and effort to use that agent's defaults for a ticket. Work paused by a usage limit \
-         waits for the reset. When another agent has room, decide whether to continue with it \
+        "\n\nWhen you make work for an agent, name its model by a short name (opus, gpt-6.2-sol) or leave it out to use \
+         the default model; agent claude or codex alone stands for that provider's usual model for a ticket. \
+         Work paused by a usage limit \
+         waits for the reset. When the other provider's plan has room, decide whether to continue with it \
          (thread_continue_with) or wait. Ask for the strongest model only for work that's genuinely hard or ambiguous.",
     );
     text.push_str(
@@ -1034,7 +1034,7 @@ mod tests {
         assert!(prompt.contains("scripts/ in your home") && prompt.contains("agent-hub call --list"));
         assert!(prompt.contains("agent-hub notify") && prompt.contains("RunScript"));
         assert!(prompt.contains("watch a ticket that isn't yours when, and only"));
-        assert!(prompt.contains("name claude or codex, or leave the agent out to use the default"));
+        assert!(prompt.contains("or leave it out to use the default model"));
         assert!(prompt.contains("stop or pause work, do it with the tools, not messages"));
         // Context only: the tools describe themselves.
         assert!(!prompt.contains("task_") && !prompt.contains("at most"));

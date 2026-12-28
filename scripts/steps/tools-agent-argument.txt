@@ -1,0 +1,40 @@
+# What `agent` and `model` mean to the tools, as bots and scripts write them: `claude` and `codex` are models of their
+# providers on Hub, a model can be given alone by a short name, and one that's gone is the newest of its family, which
+# the answer says. `default_agent` says it's `default_model` now.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click Watcher
+click Message Hub
+type hello watcher
+key Return
+item OK: hello watcher
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'hub' AND body LIKE '%"readiness":"ready"%' => 1
+sh python3 scripts/mcp-call.py "hello watcher" task_create '{"title": "On claude", "agent": "claude"}'
+entity task "title=On claude" agent.kind=hub agent.model=claude-code/claude-sonnet-5-5
+sh python3 scripts/mcp-call.py "hello watcher" task_create '{"title": "On codex", "agent": "codex", "effort": "ultra"}' 'has no effort ultra: this takes'
+entity task "title=On codex" agent.kind=hub agent.model=openai-codex/gpt-6.2-sol
+sh python3 scripts/mcp-call.py "hello watcher" task_create '{"title": "On fable", "agent": "claude", "strongest": true}'
+entity task "title=On fable" agent.model=claude-code/claude-fable-5-2 strongest=true
+sh python3 scripts/mcp-call.py "hello watcher" task_create '{"title": "Old spelling", "assignee": "codex:gpt-6-luna:high"}'
+entity task "title=Old spelling" agent.kind=hub agent.model=openai-codex/gpt-6-luna agent.effort=high
+sh python3 scripts/mcp-call.py "hello watcher" task_create '{"title": "On hub", "agent": "hub"}'
+entity task "title=On hub" agent.kind=hub agent.model=null
+sh python3 scripts/mcp-call.py "hello watcher" task_create '{"title": "On nothing"}'
+entity task "title=On nothing" agent=null
+# A model alone, and one that's gone.
+sh python3 scripts/mcp-call.py "hello watcher" task_assign '{"id": "t6", "model": "opus"}'
+entity task "title=On nothing" agent.kind=hub agent.model=claude-code/claude-opus-5-5
+sh python3 scripts/mcp-call.py "hello watcher" task_assign '{"id": "t6", "model": "gpt-5-sol"}' "There's no model gpt-5-sol now: this takes GPT-6.2 Sol"
+entity task "title=On nothing" agent.model=openai-codex/gpt-6.2-sol
+sh python3 scripts/mcp-call.py "hello watcher" task_assign '{"id": "t6", "model": "gemini"}' 2>&1 | grep -q "no model gemini: use one of"
+sh python3 scripts/mcp-call.py "hello watcher" task_assign '{"id": "t6", "agent": null}'
+entity task "title=On nothing" agent=null
+# As a filter, they're the provider's tickets.
+sh python3 scripts/mcp-call.py "hello watcher" task_list '{"agent": "claude"}' "On claude"
+sh ! python3 scripts/mcp-call.py "hello watcher" task_list '{"agent": "claude"}' "On codex"
+sh python3 scripts/mcp-call.py "hello watcher" task_list '{"agent": "codex"}' "Old spelling"
+# The settings.
+sh python3 scripts/mcp-call.py "hello watcher" settings_set '{"id": "default_agent", "value": "claude"}' 2>&1 | grep -q "default_model now"
+sh python3 scripts/mcp-call.py "hello watcher" settings_set '{"id": "default_model", "value": "opus"}'
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'default_model' => claude-code/claude-opus-5-5
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t5", "status": "in_development"}' 2>&1 | grep -q "no repo"
+shot tickets

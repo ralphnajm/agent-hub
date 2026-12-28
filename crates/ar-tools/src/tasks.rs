@@ -438,6 +438,11 @@ pub trait TaskBase {
     fn files(&self) -> FileStore;
     /// Whom a comment can mention: the operator and the bots, by their names.
     fn mentionable(&self) -> Vec<Mentionable>;
+    /// What the agent, model and effort a caller named for a ticket come to on
+    /// the models there are, with what to tell them when it's others.
+    fn pick(&self, asked: AgentSpec, _strongest: bool) -> std::result::Result<(AgentSpec, Option<String>), String> {
+        Ok((asked, None))
+    }
 }
 
 /// The tasks of a data layer, changed through task actions: what the app's
@@ -646,6 +651,7 @@ fn answer(
         }
         Call::Create { mut new, project, milestone, estimate } => {
             refuse_inactive(base.hub(), &new.assignee)?;
+            let took = picked(base, &mut new.agent, new.strongest)?;
             if let Some(project) = project {
                 new.project = Some(project_named(base.hub(), &project)?);
             }
@@ -684,7 +690,7 @@ fn answer(
                 ),
                 None => String::new(),
             };
-            Ok(format!("Made {}{hosted}", line(task)))
+            Ok(format!("Made {}{took}{hosted}", line(task)))
         }
         Call::Delete { id, with_subtasks } => {
             let on_host = base.tasks().get(id).and_then(|task| task.remote.as_ref()).map(|remote| remote.host);
@@ -699,13 +705,22 @@ fn answer(
             let restored = applied.changed().into_iter().filter(|task| base.tasks().get(*task).is_some());
             Ok(format!("Restored {}", restored.map(|task| task.to_string()).collect::<Vec<_>>().join(", ")))
         }
-        Call::Change { id, changes } => {
+        Call::Change { id, mut changes } => {
             for change in &changes {
                 if let Change::Assign { assignee: Some(assignee), .. } = change {
                     refuse_inactive(base.hub(), assignee)?;
                 }
             }
             let id = resolve(id)?;
+            let mut took = String::new();
+            for change in &mut changes {
+                if let Change::Assign { agent: AgentChange::Set(agent), .. } = change {
+                    let strongest = base.tasks().get(id).is_some_and(|task| task.strongest);
+                    took = picked(base, agent, strongest)?;
+                }
+            }
+            let asks_strongest =
+                changes.iter().any(|change| matches!(change, Change::Edit(Edit { strongest: Some(true), .. })));
             let repo = base.tasks().get(id).and_then(|task| task.repo.clone());
             let repo = repo.unwrap_or_else(|| caller.repo.clone());
             // The files its texts link are copied first, so a missing one changes nothing.
@@ -744,7 +759,15 @@ fn answer(
                 }
             }
             let task = base.tasks().get(id).ok_or(format!("There's no task {id}"))?;
-            Ok(line(task) + &delegation_note(task, assigned))
+            let model = task.agent.as_ref().and_then(|agent| agent.model.as_ref()).filter(|_| asks_strongest);
+            if let Some(model) = model {
+                let _ = write!(
+                    took,
+                    "\nIt names a model, {model}, which wins over the strongest: task_assign agent claude or codex for \
+                     that provider's strongest, or null for the default's"
+                );
+            }
+            Ok(line(task) + &took + &delegation_note(task, assigned))
         }
         Call::Review { .. } | Call::ReviewMerged { .. } | Call::WorkMerged { .. } => {
             Err("Only the app opens pull requests and verifies merges".into())
@@ -1824,7 +1847,16 @@ pub(crate) fn agent_kind(name: &str) -> Result<AgentKind> {
         .find(|kind| {
             serde_json::to_value(kind).ok().and_then(|v| v.as_str().map(str::to_owned)).as_deref() == Some(name)
         })
-        .with_context(|| format!("{name} isn't an agent: use claude, codex or hub"))
+        .with_context(|| format!("{name} isn't an agent: name a model, or claude or codex for a model of theirs"))
+}
+
+/// Puts what `agent` comes to in its place ([`TaskBase::pick`]), and says so
+/// when it's another model or effort than the one named.
+fn picked(base: &impl TaskBase, agent: &mut Option<AgentSpec>, strongest: bool) -> std::result::Result<String, String> {
+    let Some(asked) = agent.take() else { return Ok(String::new()) };
+    let (spec, note) = base.pick(asked, strongest)?;
+    *agent = Some(spec);
+    Ok(note.map_or_else(String::new, |note| format!("\n{note}")))
 }
 
 /// Refuses `assignee` when they're a member their host has deactivated: they can't be given
@@ -1860,12 +1892,13 @@ fn agent_spec(text: &str) -> Result<AgentSpec> {
     Ok(AgentSpec { kind, model: part(parts.next()), effort: part(parts.next()) })
 }
 
-/// Accepts the old agent-in-assignee spelling as an agent working for the caller.
+/// Accepts the old agent-in-assignee spelling as an agent working for the caller,
+/// and a model by itself, whose provider goes by its name.
 fn assignment(args: &Args<'_>) -> Result<(Option<Assignee>, AgentChange)> {
     let mut agent = match args.0.get("agent") {
         None => AgentChange::Keep,
         Some(Value::Null) => AgentChange::Set(None),
-        Some(value) => match value.as_str().context("agent is claude, codex, hub or null")? {
+        Some(value) => match value.as_str().context("agent is claude, codex or null")? {
             "none" => AgentChange::Set(None),
             text => AgentChange::Set(Some(agent_spec(text)?)),
         },
@@ -1878,15 +1911,15 @@ fn assignment(args: &Args<'_>) -> Result<(Option<Assignee>, AgentChange)> {
         agent = AgentChange::Set(Some(agent_spec(text)?));
         assignee = Some(Assignee::Unassigned);
     }
+    let (model, effort) = (args.text("model"), args.text("effort"));
+    if model.is_some() && !matches!(agent, AgentChange::Set(Some(_))) {
+        agent = AgentChange::Set(Some(AgentSpec { kind: AgentKind::Hub, model: None, effort: None }));
+    }
     if let AgentChange::Set(Some(spec)) = &mut agent {
-        if let Some(model) = args.text("model") {
-            spec.model = Some(model.to_owned());
-        }
-        if let Some(effort) = args.text("effort") {
-            spec.effort = Some(effort.to_owned());
-        }
-    } else if args.text("model").is_some() || args.text("effort").is_some() {
-        bail!("Name an agent (claude, codex or hub) with model or effort");
+        spec.model = model.map(str::to_owned).or(spec.model.take());
+        spec.effort = effort.map(str::to_owned).or(spec.effort.take());
+    } else if effort.is_some() {
+        bail!("Name a model with effort");
     }
     Ok((assignee, agent))
 }
@@ -1955,10 +1988,11 @@ pub fn line(task: &Task) -> String {
         let _ = write!(assignment, ", delegated to {}", party_name(delegate));
     }
     if let Some(spec) = &task.agent {
-        let _ = write!(assignment, " · {}", spec.kind.name());
-        for part in [&spec.model, &spec.effort].into_iter().flatten() {
-            let _ = write!(assignment, ", {part}");
-        }
+        // On Agent Hub's own agent the model says it all; an old ticket names its agent.
+        let own = spec.kind == AgentKind::Hub;
+        let agent = (!own).then(|| spec.kind.name()).or((own && spec.model.is_none()).then_some("default model"));
+        let parts = agent.into_iter().chain([&spec.model, &spec.effort].into_iter().flatten().map(String::as_str));
+        let _ = write!(assignment, " · {}", parts.collect::<Vec<_>>().join(", "));
     }
     if task.strongest {
         assignment.push_str(", strongest model");
@@ -2229,7 +2263,7 @@ fn full_in(tasks: &Tasks, task: &Task, extras: Extras<'_>, history: &[Entry], fi
         );
     }
     if task.agent.is_none() {
-        text.push_str("\nAgent: default agent at start");
+        text.push_str("\nModel: the default one at start");
     }
     if let Some(ran) = &task.ran {
         let models = if ran.models.is_empty() { String::new() } else { format!(" on {}", ran.models.join(", ")) };
@@ -2410,13 +2444,15 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     let assignee = "Who owns the task, and whom its finished work waits on in review: operator (the person using Agent Hub), bot:<id> (a bot's name works too) or unassigned.";
     let agent = json!({
         "type": ["string", "null"],
-        "description": "Agent working for the assignee: claude, codex or hub (Agent Hub's own, experimental, when it's on in Settings). Omit on create, or set to null, to use the default agent at start."
+        "description": "Whose model does the work, when model isn't enough: claude (Sonnet for a ticket) or codex (ChatGPT's newest Sol). Omit it with model given. Omit both on create, or set it to null, to use the default model at start."
     });
     let model = id(
-        "Optional model for the agent, used as given. Left out, the agent runs its own defaults for a ticket: Claude Code runs Sonnet, and Codex its recommended model. A ticket's plan is written by its planner, on Opus where Claude is connected, not by this agent.",
+        "The model that does the work: a full id (claude-code/claude-opus-5-6) or a short name (opus, gpt-6.2-sol). A model that's gone becomes the newest of its family, and the answer says so. A ticket's plan is written by its planner, on Opus where Claude is connected, not by this model.",
     );
-    let effort = id("Optional effort for the agent, used as given; the agent's own default when left out.");
-    let strongest = |what: &str| json!({ "type": "boolean", "description": format!("{what}: Fable 5.2 on Claude Code, Astra on Codex, on Hub the newest Astra (the newest Fable when only Claude is signed in), at the agent's default effort. They cost much more: use it only for work that's genuinely hard or ambiguous. A model given wins.") });
+    let effort = id(
+        "Optional effort for the model: low, medium, high, xhigh or max, or the next lower one it has; its own default when left out.",
+    );
+    let strongest = |what: &str| json!({ "type": "boolean", "description": format!("{what}: Claude's newest Fable with agent claude, ChatGPT's newest Astra with codex, else the default model's provider's, at its default effort. They cost much more: use it only for work that's genuinely hard or ambiguous. A model given wins.") });
     let statuses = Status::ALL.map(status_name);
     let embeds = |text: &str| {
         format!(
@@ -2438,7 +2474,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                 "properties": {
                     "status": { "type": "array", "items": { "type": "string", "enum": statuses }, "description": "Only these statuses." },
                     "assignee": id(assignee),
-                    "agent": id("Only tasks using this agent: claude, codex or hub."),
+                    "agent": id("Only tasks on Claude's models (claude) or ChatGPT's (codex); hub finds those on any model of Hub's."),
                     "parent": id("Only the subtasks of this task."),
                     "text": id("Words that must all appear in the title or purpose."),
                     "repo": id("Only this repo's tasks, by its folder."),
@@ -2452,7 +2488,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
             "name": "task_create",
             "description": match role {
                 ToolRole::Agent | ToolRole::Worker => "Makes a task in Agent Hub's task list. Use it for a separate piece of work that should be done apart from yours (by another agent, or by the operator, such as a decision or an account only they have), as a subtask of your own task unless you give it another parent; or, when you have no task, for something you noticed that's out of your scope, such as a bug, for the operator to triage. Don't use it for the steps of your own work: that's set_steps.",
-                ToolRole::Bot => "Makes a task: one piece of work for the operator or a bot, with what to do and why, and for work an agent does, its agent (claude, codex or hub, or omit it to use the default). Use it to plan work by giving subtasks a parent and recording dependencies with blocked_by. Move a task to in_development when it's ready to start.",
+                ToolRole::Bot => "Makes a task: one piece of work for the operator or a bot, with what to do and why, and for work an agent does, its model (or omit it to use the default). Use it to plan work by giving subtasks a parent and recording dependencies with blocked_by. Move a task to in_development when it's ready to start.",
             }.to_owned() + " " + &embeds("its purpose"),
             "inputSchema": {
                 "type": "object",
@@ -2463,7 +2499,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "agent": agent,
                     "model": model,
                     "effort": effort,
-                    "strongest": strongest("Run the agent's strongest model"),
+                    "strongest": strongest("Run the strongest model"),
                     "priority": { "type": "string", "enum": ["urgent", "high", "normal", "low"] },
                     "parent": id("The task it's part of."),
                     "blocked_by": { "type": "array", "items": { "type": "string" }, "description": "Tasks this task waits for, such as [\"AH-3\"]." },
@@ -2514,7 +2550,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "milestone": { "type": ["string", "null"], "description": "Put the task in this milestone, by name or id (M-3), one of the project it's in (project_get lists them), or take it out of its milestone with null. Changing the project takes it out of a milestone the new project doesn't have." },
                     "estimate": { "type": ["integer", "string", "null"], "description": "How big it is: a whole number on the team's scale or, where the scale is t-shirt sizes, a size such as S (S is 2: XS 1, S 2, M 3, L 5, XL 8); null clears it. On a Linear ticket it must be one of the scale of its team." },
                     "priority": { "type": "string", "enum": ["urgent", "high", "normal", "low"] },
-                    "strongest": strongest("Whether it runs its agent's strongest model, from its next start"),
+                    "strongest": strongest("Whether it runs the strongest model, from its next start"),
                     "outcome": id("What the work ended with so far."),
                     "parent": id("The task it's part of."),
                     "add_blocked_by": { "type": "array", "items": { "type": "string" }, "description": "Tasks that block this one. Between two Linear tickets it goes to Linear as a relation; with a local ticket it stays here." },
@@ -2770,12 +2806,12 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     tools.extend(crate::processes::definitions());
     tools.push(json!({
         "name": "task_assign",
-        "description": "Use it to change the assignee or the agent working for them. On a Linear ticket the assignee is who has it in Linear (a teammate, or the operator); a bot given there is stored as the ticket's delegate, kept here, while Linear shows the operator as the assignee. Omit a field to keep its current value. Name claude, codex or hub, or set agent to null to use the default agent at start. A model or effort you give is used as it is.",
+        "description": "Use it to change the assignee or the model working for them. On a Linear ticket the assignee is who has it in Linear (a teammate, or the operator); a bot given there is stored as the ticket's delegate, kept here, while Linear shows the operator as the assignee. Omit a field to keep its current value. Name a model, or set agent to null to use the default model at start.",
         "inputSchema": {
             "type": "object",
             "properties": { "id": id("The task's id."), "assignee": id(assignee), "agent": agent, "model": model, "effort": effort },
             "required": ["id"],
-            "anyOf": [{ "required": ["assignee"] }, { "required": ["agent"] }],
+            "anyOf": [{ "required": ["assignee"] }, { "required": ["model"] }, { "required": ["agent"] }],
         },
     }));
     if role == ToolRole::Bot {
@@ -3932,7 +3968,7 @@ mod tests {
         let made = call("task_create", json!({"title": "Fix the login", "repo": "/p", "strongest": true}));
         let id: TaskId = made.split_whitespace().nth(1).unwrap().parse().unwrap();
         let read = call("task_get", json!({"id": id}));
-        assert!(read.contains("Agent: default agent at start"), "{read}");
+        assert!(read.contains("Model: the default one at start"), "{read}");
         call("task_assign", json!({"id": id, "agent": "codex", "model": "gpt", "effort": "high"}));
         let read = call("task_get", json!({"id": id}));
         assert!(read.contains("Codex, gpt, high, strongest model"), "{read}");
@@ -3941,7 +3977,7 @@ mod tests {
         let thread = ThreadRef { repo: "/p".into(), id: "worker".into() };
         base.apply(&Role::App, Op::Start { id, thread }).unwrap();
         let task = base.tasks().get(id).unwrap();
-        assert_eq!(task.agent.as_ref().unwrap().kind, AgentKind::Claude);
+        assert_eq!(task.agent.as_ref().unwrap().kind, AgentKind::Hub);
         assert!(task.strongest && task.goes_to_assignee());
         assert!(parse("task_create", &json!({"title": "x", "agent": "any"})).is_err());
     }
@@ -3983,6 +4019,11 @@ mod tests {
             ),
             (json!({"assignee": "codex:gpt:high"}), Some(Assignee::Unassigned), AgentChange::Set(Some(spec))),
             (json!({"agent": null}), None, AgentChange::Set(None)),
+            (
+                json!({"model": "opus"}),
+                None,
+                AgentChange::Set(Some(AgentSpec { kind: AgentKind::Hub, model: Some("opus".into()), effort: None })),
+            ),
         ] {
             let mut fields = fields;
             fields["id"] = json!("t1");

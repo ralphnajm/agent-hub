@@ -293,7 +293,8 @@ impl WorkspaceView {
     fn render_settings_tab(&mut self, repo: &Path, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         // Follows the agents enabled now: a view made for another agent is made again.
-        let agent = self.agents.first().cloned();
+        let own = self.agents.iter().find(|agent| agent.kind == ar_agents::AgentKind::Hub);
+        let agent = own.or(self.agents.first()).cloned();
         let current = self
             .repo_settings_tabs
             .get(repo)

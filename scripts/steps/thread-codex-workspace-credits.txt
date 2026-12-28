@@ -1,16 +1,8 @@
 # A workspace credit refusal has no windows in the failed turn. The account
 # read supplies its 5-hour reset for the chat and usage popover, and the turn
 # carries on after that reset.
-# setup: "$ROOT/scripts/ui-agents.py" claude codex
-key Escape
-text Message Claude Code
-within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
-mark
-click 1085 484
-changed 830 180 320 280
-click 1010 202
+# setup: "$ROOT/scripts/ui-agents.py" codex
 text Message Codex
-key Escape
 click 835 444
 type workspace credits briefly
 key Return

@@ -1,6 +1,7 @@
 # Claude Code and Codex update themselves when a check finds a newer version,
 # with no click. Agent Hub's own update stays an offer. A failed update keeps
 # its offer for a click.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # setup: bash "$ROOT/scripts/seed-updates.sh" auto
 file $XDG/state/updates/claude-started
 sh touch "$XDG/state/updates/allow-claude"

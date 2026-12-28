@@ -1,5 +1,6 @@
 # Claude Code updating in the background, while the app is open: the model
 # picker shows the new version's models with no restart.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # setup: bash "$ROOT/scripts/seed-updates.sh" auto
 # The update waits for the step, so the old list is seen first.
 file $XDG/state/updates/claude-started

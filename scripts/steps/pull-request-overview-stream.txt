@@ -4,7 +4,7 @@
 # Resolve), the agent asking again with what it said as a comment of its
 # own, a thread on a line as a compact card that opens in place, and the
 # approval.
-# setup: for bot in watcher:Watcher:19d0000000a-1-0; do id=${bot%%:*}; rest=${bot#*:}; name=${rest%%:*}; thread=${rest#*:}; mkdir -p "$XDG/data/agent-hub/bots/$id/memory" && printf '{"version":3,"id":"%s","name":"%s","agent":"claude","access":"all","thread":"%s","created":0}' "$id" "$name" "$thread" > "$XDG/data/agent-hub/bots/$id/bot.json" && printf 'Review.' > "$XDG/data/agent-hub/bots/$id/instructions.md"; done
+# setup: for bot in watcher:Watcher:19d0000000a-1-0; do id=${bot%%:*}; rest=${bot#*:}; name=${rest%%:*}; thread=${rest#*:}; mkdir -p "$XDG/data/agent-hub/bots/$id/memory" && printf '{"version":3,"id":"%s","name":"%s","agent":"hub","access":"all","thread":"%s","created":0}' "$id" "$name" "$thread" > "$XDG/data/agent-hub/bots/$id/bot.json" && printf 'Review.' > "$XDG/data/agent-hub/bots/$id/instructions.md"; done
 # setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more about the demo"
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/watcher" 19d0000000a-1-0 "Watcher chat"
 click 835 444
@@ -43,9 +43,9 @@ text Demo pushed 1 commit
 text Say more about the demo
 text Say even more
 text Watcher commented: The wording reads well to me.
-textmatch Claude Code asked you to review again · [0-9a-f]{7}
-text Claude Code commented: Added a line.
-text Claude Code commented on README.md:3
+textmatch Hub asked you to review again · [0-9a-f]{7}
+text Hub commented: Added a line.
+text Hub commented on README.md:3
 text Thread on README.md:3: Is this line too long?
 notext Resolve
 notext Reply

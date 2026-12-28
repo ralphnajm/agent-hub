@@ -17,11 +17,11 @@ click 1061 315                # You
 entity task "title=Review the docs" assignee.type=person assignee.id=operator
 key g
 text Choose agent…
-click Claude Code
+click Hub
 text Default model
 click Default model
 key Escape
-entity task "title=Review the docs" assignee.type=person assignee.id=operator agent.kind=claude
+entity task "title=Review the docs" assignee.type=person assignee.id=operator agent.kind=hub
 mark
 key s
 changed 1015 235 110 25

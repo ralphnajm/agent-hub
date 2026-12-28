@@ -3,6 +3,7 @@
 # first answer says how the browser is used, and a screenshot reaches the model. Hub's real helper runs on its fake
 # model; `npx` is a stand-in that runs scripts/fake-mcp.py, so nothing is downloaded and no Chrome is touched.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # setup: printf '#!/bin/sh\nexec python3 "%s/scripts/fake-mcp.py" --playwright "$@"\n' "$ROOT" > "$XDG/../bin/npx" && chmod +x "$XDG/../bin/npx"
 # env: AGENT_HUB_PI_FAKE_MODEL=1
 # env: AGENT_HUB_PI_FAKE_LOG=$REPO/.git/requests.jsonl

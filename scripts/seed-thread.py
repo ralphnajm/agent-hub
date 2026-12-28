@@ -22,7 +22,10 @@ for byte in os.fsencode(repo):
     key = ((key ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
 folder = os.path.join(xdg, "data", "agent-hub", "threads", f"{key:016x}")
 os.makedirs(folder, exist_ok=True)
-meta = {"id": thread, "agent": "claude", "title": title, "created": 1796000000, "updated": 1796000000,
+with open(os.path.join(xdg, "config", "agent-hub", "settings.json"), encoding="utf-8") as settings:
+    # The first agent that's on.
+    agent = json.load(settings)["agents"][0]
+meta = {"id": thread, "agent": agent, "title": title, "created": 1796000000, "updated": 1796000000,
         "state": state, "workspace": workspace}
 if state == "done":
     meta["finished_at"] = 1796000000

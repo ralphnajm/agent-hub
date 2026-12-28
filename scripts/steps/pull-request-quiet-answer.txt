@@ -1,11 +1,11 @@
 # The bot that opened its ticket's pull request is also its assignee and watcher.
 # The comment goes to its same session once, and its chat shows only a quiet row.
-# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 # setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO"
 click 25 65
 text Start a chat
 click Watcher
-text Message Claude Code
+text Message Hub
 click 835 444
 type hello watcher PR-1
 key Return

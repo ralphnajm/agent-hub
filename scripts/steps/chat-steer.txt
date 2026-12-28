@@ -1,5 +1,5 @@
 # A message sent while the agent works reaches it at the next point it can
-# take one in: the fake Claude's busy turn runs a 20 s tool call, then a 4 s
+# take one in: the stand-in's busy turn runs a 20 s tool call, then a 4 s
 # one, and takes in what was sent meanwhile as each ends. Until then the
 # message waits on one line above the message box: the next one joins it, Up
 # takes it back to change, and its x removes it.

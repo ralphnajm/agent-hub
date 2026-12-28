@@ -1,6 +1,7 @@
 # A ticket without an agent uses the default Claude Code ticket profile.
 # A named model wins and the strongest option still runs Fable, also on Agent Hub's own agent, which goes by the models it lists
 # (its real helper, on the plan of the stand-in Claude Code).
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # env: FAKE_CLAUDE_PLAN=max
 # env: FAKE_CLAUDE_LOG=$XDG_STATE_HOME/claude.jsonl
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
@@ -50,4 +51,4 @@ within 30 sql SELECT body LIKE '%"readiness":"ready"%' AND body LIKE '%claude-co
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Rethink search\", \"purpose\": \"Hello\", \"repo\": \"$REPO\", \"agent\": \"hub\", \"strongest\": true}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t4", "status": "in_development"}'
 within 30 sql SELECT json_extract(body, '$.agent') || ' ' || json_extract(body, '$.model') FROM entities WHERE kind = 'thread' AND id = (SELECT json_extract(body, '$.threads.executing.id') FROM entities WHERE kind = 'task' AND id = 't4') => hub claude-code/claude-fable-5-2
-within 30 sh grep -q '"model": "fable' "$XDG/state/claude.jsonl"
+within 30 file state/claude.jsonl "model": "fable

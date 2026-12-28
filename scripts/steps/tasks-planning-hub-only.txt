@@ -1,6 +1,6 @@
 # Without Claude Code or Claude on Hub, a ticket's planner runs on Hub's own default model, here its fake one (no
 # network), and isn't offered the tools that edit files. A rejection gives a second version from the same thread.
-# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['codex', 'hub']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+# setup: "$ROOT/scripts/ui-agents.py" codex hub
 # env: AGENT_HUB_PI_FAKE_MODEL=1
 # env: AGENT_HUB_PI_FAKE_LOG=$XDG_STATE_HOME/requests.jsonl
 within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'hub' AND body LIKE '%"readiness":"ready"%' => 1

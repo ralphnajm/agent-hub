@@ -14,7 +14,7 @@ sql SELECT json_extract(body, '$.text') LIKE '%Typed on the screen%' FROM entiti
 # Beside a chat.
 click Conversations
 click Quit saves
-click Message Claude Code
+click Message Hub
 type See DOC-1
 key Return
 item OK: See DOC-1

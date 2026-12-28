@@ -1,16 +1,16 @@
 # A task's thread whose agent ended its turn with its own command still running
 # in the background counts as running, not idle: in the pill above the bot's
 # message box and its panel, and in thread_list. It's idle again once the command ends and the agent has taken up its result.
-# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click Conversations
 text Start a chat
 click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
-click Message Claude Code
+click Message Hub
 type hello watcher
 key Return
 item OK: hello watcher
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Long check\", \"purpose\": \"Run the background job until $XDG/job-done.\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Long check\", \"purpose\": \"Run the background job until $XDG/job-done.\", \"repo\": \"$REPO\", \"assignee\": \"hub\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 # The turn has ended (the thread is saved idle) and the job still runs.
 within 20 sql SELECT count(*) FROM entities AS thread WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Long check' AND json_extract(body, '$.state') = 'idle' AND EXISTS (SELECT 1 FROM sequences WHERE kind = 'transcript_item' AND owner = thread.id AND body LIKE '%Started the job.%') => 1

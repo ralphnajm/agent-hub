@@ -1,166 +1,565 @@
 #!/usr/bin/env python3
-"""A stand-in for Agent Hub's own agent (`agent-hub-pi`): one turn a process,
-as `helper/src/protocol.ts` has it. A word in the message picks the turn:
+"""A stand-in for Agent Hub's own agent (`agent-hub-pi`), which the UI checks run on (scripts/check-ui.sh) and some
+of the runner's tests: one turn a process, as `helper/src/protocol.ts` has it. It never reaches a model.
 
-- `race`: settles as soon as a message is sent into it, without answering that
-- `take`: takes that message in, and replies to both
-- `slow`: works until it's stopped
-- `die`: ends without settling
-- `fills`, first in the message, in a bot's thread: hands over as the helper does before compacting, waiting for
-  the app's answer, which it adds to `hub-handoffs.jsonl`, and replies `OK: <message>`
-- `lost`, first in the message: ends before the message is in the conversation
-- `fail`: settles with an error
-- `hit the limit`, first in the message: the ChatGPT plan refuses it until an hour from now
-- `charged`, first in the message: Claude answers, but charges usage credits, until an hour from now
-- `refused`, first in the message: Claude's plan refuses it until an hour from now
-- `on go`, first in the message: says nothing until a file `go` is in its folder, then does what the rest says
-- `expired`, first in the message: asks for a new token, and replies with what it got
-- `call <name> <JSON arguments>`: calls that tool of the app's, and replies with what it answers
-- anything else: replies `OK: <message>`
+    fake-hub.py --version   the version of pi it says it is
+    fake-hub.py --models    MODELS, of the plans named after it
+    fake-hub.py --usage     the ChatGPT plan's usage: its 5-hour window is used up after `limit`, until it resets
+    fake-hub.py --title     names a chat as fake-claude.py does: `autoname` and `failtitle` in the message
+    fake-hub.py             a turn
 
-Its conversation is an entry each for the message and the reply, after a first one that's neither.
+A turn runs on the model it's asked for, else the first there is: signed in to ChatGPT, the first of MODELS; else
+`fake/echo`, which is on no plan.
 
-Each prompt is added to `hub-prompts.jsonl` in the folder it works in, with its process, the
-model and the messages of the entries it was given.
+A word in the message picks the turn. Those that go only by the start of the message:
+
+    call <name> <JSON arguments>   calls that tool of the app's, and replies with what it answers
+    on go …            says nothing until a file `go` is in its folder, then does what the rest says
+    lost               ends before the message is in the conversation
+    charged            Claude answers, but charges usage credits, until an hour from now
+    refused            Claude's plan refuses it until an hour from now
+    expired            asks for a new token, and replies with what it got
+    fills              in a bot's thread: hands over as the helper does before compacting, waiting for the app's
+                       answer, which it adds to `hub-handoffs.jsonl`, and replies `OK: <message>`
+    race               settles as soon as a message is sent into it, without answering that
+    take               takes that message in, and replies to both
+    die                ends without settling
+    fail               settles with an error
+
+The others mean what they do in scripts/fake-claude.py, in the helper's own messages (it asks for no permission):
+
+    tool, permission   a bash call, then "DONE"
+    question           ask_user with one question, then "<the answer>."; the request's id is `question-<n>` in the
+                       conversation's nth turn
+    questions          ask_user with two (QUESTIONS of fake-claude.py), then "Answers: <question>=<answer>; …"
+    thinking           thinks, then replies
+    edit               an edit of `notes.txt`, then "DONE"
+    error              settles with an error
+    limit              the model's plan refuses it, for an hour, or with `briefly` for 2 s
+    whichsetup         "Model: <its model>; effort: <its effort>."
+    narrate, busy, slow, hush, serveit, whoami, whereami, status-for-bot, make a trial bot
+    background job     a command run in the background, which the app tells it of when it ends: it goes on then; with
+                       `until <file>` and `then check` as there
+    Squash-merge …     an approved pull request's merge
+    Plan for …         a ticket's planner: the version counts the planner messages of the conversation it was given
+    anything else      "OK: <message>"
+
+and so does what it says to the app's own messages: a restart, a limit's reset, a worker's request, a handoff.
+
+A message sent into the turn is taken in once the running tool call ends, or else after the reply.
+
+Its conversation is an entry each for a message and a reply, after a first one that's neither. Each prompt is added to
+`hub-prompts.jsonl` in the folder it works in, with its process, the model and the messages of the entries it was
+given. As the app's helper in a check (`AR_TEST_HUB_HELPER`), both files are in the check's `$XDG_STATE_HOME` instead,
+since a repo's folder would show them as changes; so is `fake-hub-<bot>.json`, a bot's environment, for bot-shell.py.
 """
 
+import importlib.util
 import json
 import os
+from pathlib import Path
+import re
+import select
 import sys
 import time
+
+# What the words mean is fake-claude.py's.
+sys.dont_write_bytecode = True
+_spec = importlib.util.spec_from_file_location("fake_claude", Path(__file__).resolve().with_name("fake-claude.py"))
+claude = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(claude)
+
+EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+CHATGPT, CLAUDE = "openai-codex", "claude-code"
+# As the real helper lists them.
+MODELS = [
+    {"id": f"{provider}/{model}", "name": name, "efforts": EFFORTS}
+    for provider, model, name in [
+        (CHATGPT, "gpt-6.2-sol", "GPT-6.2 Sol"),
+        (CHATGPT, "gpt-6.2-astra", "GPT-6.2 Astra"),
+        (CHATGPT, "gpt-6-luna", "GPT-6 Luna"),
+        (CLAUDE, "default", "Default (Claude Opus 5.5)"),
+        (CLAUDE, "claude-opus-5-5", "Claude Opus 5.5"),
+        (CLAUDE, "claude-fable-5-2", "Claude Fable 5.2"),
+        (CLAUDE, "claude-sonnet-5-5", "Claude Sonnet 5.5"),
+        (CLAUDE, "claude-haiku-5-5", "Claude Haiku 5.5"),
+    ]
+]
+FAKE = [{"id": f"fake/{name.lower()}", "name": name, "efforts": []} for name in ("Echo", "Small")]
+# What stands before the new message when an earlier one never reached the agent (UNHEARD_END in src/runner.rs).
+UNHEARD_END = "What's sent now:\n\n"
+# What the app says of a command left in the background (ar_tools::processes::ended).
+ENDED = "Your background command"
+QUESTION = {"question": "Which color do you prefer?", "header": "Color",
+            "options": [{"label": "Red", "description": "Pick red"}, {"label": "Blue", "description": "Pick blue"}]}
+QUESTIONS = [{**{key: value for key, value in question.items() if key != "multiSelect"},
+              "multiple": question["multiSelect"]} for question in claude.QUESTIONS]
+
+
+def of_plans(plans):
+    return [model for model in MODELS if model["id"].split("/")[0] in plans]
+
+
+def ok(text):
+    """The plain reply to `text`, on one line as fake-claude.py's, so the lines of a message are found in it alone."""
+    return "OK: " + " ".join(text.split())
+
+
+def limit_file(name):
+    """Where a used-up limit is noted for the usage reads, in a check's own folders."""
+    state = os.environ.get("XDG_STATE_HOME")
+    return Path(state) / name if state else None
 
 
 def say(message):
     print(json.dumps(message), flush=True)
 
 
-def hear():
-    line = sys.stdin.readline()
-    return json.loads(line) if line else None
+class Stopped(Exception):
+    """The app stopped the turn."""
 
 
-entries = []
+class Turn:
+    def __init__(self):
+        self.buffer = b""
+        self.entries = []
+        self.calls = 0
+        # Messages sent into the turn, until taken in.
+        self.steers = []
 
+    # What the app says.
 
-def add(kind, **more):
-    entry = {"type": kind, "id": os.urandom(4).hex(), "parentId": entries[-1]["id"] if entries else None, **more}
-    entries.append(entry)
-    say({"type": "entry", "format": 3, "entry": entry})
+    def read(self, timeout=None):
+        """The app's next message, or None after `timeout` seconds; its end is this one's."""
+        deadline = None if timeout is None else time.time() + timeout
+        while b"\n" not in self.buffer:
+            left = None if deadline is None else max(0, deadline - time.time())
+            if not select.select([sys.stdin], [], [], left)[0]:
+                return None
+            chunk = os.read(sys.stdin.fileno(), 65536)
+            if not chunk:
+                sys.exit(0)
+            self.buffer += chunk
+        line, self.buffer = self.buffer.split(b"\n", 1)
+        return json.loads(line)
 
+    def hear(self, timeout=None):
+        """The next message that isn't about the turn itself: those are done as they come."""
+        deadline = None if timeout is None else time.time() + timeout
+        while message := self.read(None if deadline is None else max(0, deadline - time.time())):
+            kind = message["type"]
+            if kind == "abort":
+                raise Stopped
+            if kind == "steer":
+                self.steers.append(message)
+            elif kind == "recall":
+                kept = [steer for steer in self.steers if steer["id"] != message["id"]]
+                if len(kept) < len(self.steers):
+                    self.steers = kept
+                    say({"type": "steered", "id": message["id"], "taken": False})
+            else:
+                return message
+        return None
 
-def add_message(role, text):
-    add("message", message={"role": role, "content": text})
+    def rest(self, seconds):
+        """Works for `seconds`, or until stopped with None."""
+        deadline = None if seconds is None else time.time() + seconds
+        while deadline is None or time.time() < deadline:
+            self.hear(None if deadline is None else max(0, deadline - time.time()))
 
+    def take_in(self):
+        """Takes in what was sent into the turn; returns the texts."""
+        taken, self.steers = self.steers, []
+        for steer in taken:
+            say({"type": "steered", "id": steer["id"], "taken": True})
+            self.add_message("user", steer["text"])
+        return [steer["text"] for steer in taken]
 
-def reply(text):
-    say({"type": "text_start"})
-    say({"type": "text", "delta": text})
-    add_message("assistant", text)
+    # What it says.
 
+    def add(self, kind, **more):
+        parent = self.entries[-1]["id"] if self.entries else None
+        entry = {"type": kind, "id": os.urandom(4).hex(), "parentId": parent, **more}
+        self.entries.append(entry)
+        say({"type": "entry", "format": 3, "entry": entry})
 
-def turn():
-    opened, prompt = hear(), hear()
-    if not opened or not prompt:
-        return
-    text = prompt["text"]
-    entries.extend(opened["entries"])
-    before = [entry["message"]["content"] for entry in entries if entry["type"] == "message"]
-    with open(os.path.join(opened["cwd"], "hub-prompts.jsonl"), "a") as log:
-        log.write(json.dumps({"text": text, "pid": os.getpid(), "session": opened.get("sessionId"),
-                              "model": opened.get("model"), "before": before, "cwd": os.getcwd(),
-                              "system": opened["systemPrompt"], "bot": (opened.get("bot") or {}).get("prompt"),
-                              "handoff": (opened.get("bot") or {}).get("handoff", {}).get("due"),
-                              "readOnly": opened.get("readOnly"),
-                              "tools": [tool["name"] for tool in opened["tools"]],
-                              }) + "\n")
-    models = [{"id": f"fake/{name.lower()}", "name": name, "efforts": []} for name in ("Echo", "Small")]
-    say({"type": "ready", "sessionId": opened.get("sessionId", "hub-session"), "model": opened.get("model", "fake/echo"),
-         "models": models})
-    if not entries:
-        add("model_change")
-    if text.startswith("lost"):
-        sys.exit(3)
-    add_message("user", text)
-    # A handoff quotes the conversation: a word in that picks nothing.
-    picks = "" if text.startswith("Agent Hub: you're continuing") else text
-    if picks.startswith("on go "):
-        picks = picks.removeprefix("on go ")
-        while not os.path.exists(os.path.join(opened["cwd"], "go")):
-            time.sleep(0.02)
-    if picks.startswith("hit the limit"):
+    def add_message(self, role, text):
+        self.add("message", message={"role": role, "content": text})
+
+    def reply(self, *parts, pause=0.0):
+        """Says `parts`, one every `pause` seconds."""
+        say({"type": "text_start"})
+        said = ""
+        try:
+            for part in parts:
+                said += part
+                say({"type": "text", "delta": part})
+                if pause:
+                    self.rest(pause)
+        finally:
+            self.add_message("assistant", said)
+
+    def tool(self, name, args, run, tool_id=None):
+        """A call of the tool `name`: `run`, given its id, does it and returns its output and whether it failed."""
+        self.calls += 1
+        tool_id = tool_id or f"call-{self.calls}-{os.urandom(4).hex()}"
+        say({"type": "tool_start", "id": tool_id, "name": name, "args": args})
+        try:
+            output, failed = run(tool_id)
+        except Stopped:
+            say({"type": "tool_end", "id": tool_id, "output": "Stopped", "isError": True})
+            raise
+        say({"type": "tool_end", "id": tool_id, "output": output, "isError": failed})
+        return output, failed
+
+    def bash(self, command, seconds, output):
+        """A bash call that seems to take `seconds`; returns what was sent into the turn meanwhile."""
+        def run(_):
+            self.rest(seconds)
+            return output, False
+        self.tool("bash", {"command": command}, run)
+        return self.take_in()
+
+    def ask_app(self, name, args, shown=None, call_id=None):
+        """Has the app run its tool `name`, shown as a call of `shown` (a name and its arguments) if given."""
+        def run(tool_id):
+            say({"type": "tool_call", "id": tool_id, "name": name, "args": args})
+            try:
+                while (message := self.hear())["type"] != "tool_result":
+                    pass
+            except Stopped:
+                say({"type": "tool_cancel", "id": tool_id})
+                raise
+            return message["content"][0]["text"], message["isError"]
+        return self.tool(*(shown or (name, args)), run, call_id)
+
+    def call_tool(self, tool, args):
+        """Calls Agent Hub's own `tool`; its answer."""
+        return self.ask_app("mcp__agent-hub__" + tool, args)[0]
+
+    def work(self, *steps, multiline=False):
+        """A bash call of each of `steps` that is a number of seconds, and the agent's words for each that is a text;
+        returns what was sent into the turn meanwhile."""
+        taken = []
+        for number, step in enumerate(steps, 1):
+            if isinstance(step, str):
+                self.reply(step)
+            else:
+                command = f"sleep {step}" + ("\nprintf 'Step complete'" if multiline else "")
+                taken += self.bash(command, step, f"step {number} done")
+        return taken
+
+    def ask(self, questions):
+        """Asks the user; the answers in the order of `questions`, or None when they skipped them."""
+        turn = sum(entry["type"] == "message" and entry["message"]["role"] == "user" for entry in self.entries)
+        said, failed = self.ask_app("ask_user", {"questions": questions}, call_id=f"question-{turn}")
+        if failed:
+            return None
+        lines = said.splitlines()[1:]
+        return [line.removeprefix(f"- {asked['question']} ") for asked, line in zip(questions, lines)]
+
+    # Turns.
+
+    def refused_by(self, plan, seconds):
+        """`plan` refuses work for `seconds`; the error the turn ends with."""
+        until = int(time.time()) + seconds
+        on_claude = plan == CLAUDE
+        window = ({"id": "five_hour", "label": "5-hour"} if on_claude else {"id": "primary", "minutes": 300})
+        limits = {"windows": [{**window, "usedPercent": 100, "resetsAt": until}], "limited": True, "until": until}
+        if file := limit_file("fake-claude-limit" if on_claude else "fake-hub-limit"):
+            file.write_text(str(until))
+        if on_claude:
+            say({"type": "limits", "provider": CLAUDE, "limits": limits})
+            return "Claude Code plan limit (quota exceeded)."
+        say({"type": "limits", "limits": {"plan": "plus", **limits}})
+        return "You have hit your ChatGPT usage limit (plus plan)."
+
+    def run(self):
+        self.opened = opened = self.read()
+        self.cwd = opened["cwd"]
+        self.entries.extend(opened["entries"])
+        before = [entry["message"]["content"] for entry in self.entries if entry["type"] == "message"]
+        plans = [name for name, given in ((CHATGPT, opened.get("token")), (CLAUDE, opened.get("claude"))) if given]
+        models = of_plans(plans)
+        if CHATGPT not in plans:
+            models = FAKE + models
+        self.model = opened.get("model") or models[0]["id"]
+        self.effort = opened.get("effort") or (None if self.model.startswith("fake/") else "medium")
+        say({"type": "ready", "sessionId": opened.get("sessionId") or f"hub-session-{os.urandom(4).hex()}",
+             "model": self.model, "effort": self.effort, "models": models})
+        # None comes when the app only asks for the models.
+        text = self.read()["text"]
+        self.log(opened, text, before)
+        if not self.entries:
+            self.add("model_change")
+        if text.startswith("lost"):
+            sys.exit(3)
+        self.add_message("user", text)
+        try:
+            error = self.answer(text)
+            # What came too late for the turn's calls goes on in it, as pi does.
+            while not error and self.steers:
+                error = self.answer("\n".join(self.take_in()))
+        except Stopped:
+            error = "Stopped"
+        if not error:
+            say({"type": "usage", "tokens": 10, "costUsd": 0, "context": {"used": 10, "max": 100}})
+        say({"type": "settled", **({"error": error} if error else {})})
+        # The app has let go of this process by now: nothing it says from here on is heard.
+        say({"type": "text", "delta": "late"})
+
+    def log_folder(self):
+        return Path(os.environ["XDG_STATE_HOME"] if "AR_TEST_HUB_HELPER" in os.environ else self.cwd)
+
+    def log(self, opened, text, before):
+        bot = opened.get("bot") or {}
+        if "AR_TEST_HUB_HELPER" in os.environ and (name := os.environ.get("AGENT_HUB_BOT")):
+            (self.log_folder() / f"fake-hub-{name}.json").write_text(json.dumps(dict(os.environ)))
+        with open(self.log_folder() / "hub-prompts.jsonl", "a", encoding="utf-8") as log:
+            log.write(json.dumps({
+                "text": text, "pid": os.getpid(), "session": opened.get("sessionId"), "model": opened.get("model"),
+                "effort": opened.get("effort"), "before": before, "cwd": os.getcwd(),
+                "system": opened["systemPrompt"], "bot": bot.get("prompt"),
+                "handoff": bot.get("handoff", {}).get("due"), "readOnly": opened.get("readOnly"),
+                "tools": [tool["name"] for tool in opened["tools"]]}) + "\n")
+
+    def answer(self, text):
+        """Plays the turn `text` picks; the error it ends with, if it does."""
+        if text.startswith(claude.CONTINUATION):
+            # A handoff quotes the conversation: a word in that picks nothing.
+            return self.reply("OK: " + text)
+        if text.startswith("on go "):
+            text = text.removeprefix("on go ")
+            while not os.path.exists(os.path.join(self.cwd, "go")):
+                time.sleep(0.02)
+        turns = {"charged": self.charged, "refused": self.refused, "expired": self.expired, "fills": self.fills,
+                 "call ": self.call, "race": self.race, "take": self.take, "die": self.die, "fail ": self.fail}
+        for word, turn in turns.items():
+            if (text + " ").startswith(word):
+                return turn(text)
+        # What the last process never took in comes along.
+        text = text.split(UNHEARD_END)[-1]
+        text, asked, reset = claude.what_is_asked(text)
+        lowered = asked.lower()
+        if quiet := claude.quiet_review(asked):
+            return self.answer_quietly(*quiet)
+        if claude.to_planner(text):
+            return self.plan(text)
+        if "Reply from thread " in text and "**Checked:** the index is ready." in text:
+            return self.reply("Noted.")
+        if merge := claude.merge_asked(text):
+            return self.reply(claude.Session.squash(self, *merge))
+        if "status-for-bot" in lowered:
+            return self.reply(claude.STATUS)
+        # What a bot's worker asks it: noted, unless the bot is to bring it to the user.
+        if claude.FORWARDED in text:
+            return self.question() if "escalate" in lowered else self.reply("Noted.")
+        if text.startswith("Agent Hub restarted while you were working.") and self.opened.get("sessionId"):
+            return self.restarted(text)
+        if ENDED in text:
+            return self.job_ended(text)
+        if text.startswith("Your last turn was cut short") and claude.LIMIT_RESET in text:
+            return self.reply("Back at it.")
+        if reset and "count this notice" in text:
+            return self.reply(f"Reset noted with: {text}")
+        if "whereami" in lowered:
+            return self.reply(f"I am in {self.cwd}.")
+        if "whichsetup" in lowered:
+            return self.reply(f"Model: {self.model}; effort: {self.effort}.")
+        if "whoami" in lowered:
+            named = re.search(r"You are (.+?), a bot in Agent Hub", (self.opened.get("bot") or {}).get("prompt", ""))
+            return self.reply(f"I am {named.group(1)}." if named else "I am nobody's bot.")
+        if lowered.strip() == "make a trial bot":
+            return self.reply(claude.make_trial_bot(self.call_tool, "hub"))
+        if "serveit" in lowered:
+            return self.reply(self.call_tool("process_start", claude.WEB_SERVER))
+        # A bot with nothing to say: it looks something up, then ends its turn without a reply.
+        if "hush" in lowered:
+            self.work("Let me check.", 1)
+            return self.reply("NO_REPLY")
+        if "narrate" in lowered:
+            last = 30 if "hold" in lowered else 1
+            return self.done("The build passes.", self.work(1, 1, claude.NARRATED[0], 1, claude.NARRATED[1], 1, last))
+        if "busy until stopped" in lowered:
+            self.reply("Working.")
+            return self.rest(None)
+        if "busy" in lowered:
+            return self.done("Done.", self.work(20, 4, multiline="multiline" in lowered))
+        if "background job" in lowered:
+            return self.background_job(text, "then check" in lowered)
+        if "slow" in lowered:
+            return self.reply("Working on it, slowly:", *(f" step {n}." for n in range(1, 40)), pause=0.4)
+        if "questions" in lowered:
+            return self.questions()
+        turns = {"permission": self.probe, "tool": self.probe, "question": self.question, "thinking": self.thinking,
+                 "error": self.error, "limit": self.limit, "edit": self.edit}
+        for word, turn in turns.items():
+            if word in lowered:
+                return turn(lowered)
+        return self.reply(ok(text))
+
+    def answer_quietly(self, review, falls_back):
+        self.reply("I am checking the work on AH-1.")
+        if falls_back:
+            self.work(0.01)
+            return self.reply(f"I couldn't post an answer on Review {review}.")
+        # Keep the turn open while the test looks at the chat and opens the row.
+        gate = Path(os.environ["XDG_DATA_HOME"], "finish-quiet-review")
+        until = time.monotonic() + 40
+        while not gate.exists() and time.monotonic() < until:
+            self.rest(0.1)
+        result = self.call_tool("pull_request_comment", {"pull_request": review, "text": "The answer belongs here."})
+        assert f"Commented on pull request {review}" in result, result
+        # Even if the agent forgets NO_REPLY, the answer was posted.
+        return self.reply(f"I posted the answer on pull request {review}.")
+
+    def done(self, text, taken):
+        """The reply after some work, which says what it took in meanwhile."""
+        self.reply(" ".join([text, "Noted:", " / ".join(taken)]) if taken else text)
+
+    def charged(self, _):
         until = int(time.time()) + 3600
-        window = {"id": "primary", "usedPercent": 100, "minutes": 300, "resetsAt": until}
-        say({"type": "limits", "limits": {"plan": "plus", "windows": [window], "limited": True, "until": until}})
-        say({"type": "settled", "error": "You have hit your ChatGPT usage limit (plus plan)."})
-    elif picks.startswith("charged"):
-        until = int(time.time()) + 3600
-        say({"type": "limits", "provider": "claude-code", "limits": {"windows": [], "limited": False},
+        say({"type": "limits", "provider": CLAUDE, "limits": {"windows": [], "limited": False},
              "charged": {"until": until}})
-        say({"type": "settled", "error": "Claude Code billing: a request was charged to Claude usage credits."})
-    elif picks.startswith("refused"):
-        until = int(time.time()) + 3600
-        window = {"id": "five_hour", "label": "5-hour", "usedPercent": 100, "resetsAt": until}
-        say({"type": "limits", "provider": "claude-code",
-             "limits": {"windows": [window], "limited": True, "until": until}})
-        say({"type": "settled", "error": "Claude Code plan limit (quota exceeded)."})
-    elif picks.startswith("expired"):
-        say({"type": "token_needed", "provider": "openai-codex", "refused": 1})
-        answer = hear()
-        reply(f"{answer['type']}: {answer.get('error', '')}")
-        say({"type": "settled"})
-    elif picks.startswith("fills"):
-        # As before a compaction, mid-turn: nothing of the handoff itself is told, only that it was written.
-        say({"type": "handoff", "text": "Carry on: watch the index."})
-        answer = hear()
-        if not answer or answer.get("type") != "handoff_done":
-            return
-        with open(os.path.join(opened["cwd"], "hub-handoffs.jsonl"), "a") as log:
-            log.write(json.dumps(answer) + "\n")
-    elif "die" in picks:
+        return "Claude Code billing: a request was charged to Claude usage credits."
+
+    def refused(self, _):
+        return self.refused_by(CLAUDE, 3600)
+
+    def expired(self, _):
+        say({"type": "token_needed", "provider": CHATGPT, "refused": 1})
+        answer = self.hear()
+        self.reply(f"{answer['type']}: {answer.get('error', '')}")
+
+    def fills(self, text):
+        if self.opened.get("bot"):
+            # As before a compaction, mid-turn: nothing of the handoff itself is told, only that it was written.
+            say({"type": "handoff", "text": "Carry on: watch the index."})
+            answer = self.hear()
+            with open(self.log_folder() / "hub-handoffs.jsonl", "a", encoding="utf-8") as log:
+                log.write(json.dumps(answer) + "\n")
+        self.reply("OK: " + text)
+
+    def call(self, text):
+        _, name, args = text.split(" ", 2)
+        said, failed = self.ask_app(name, json.loads(args))
+        self.reply(("Refused: " if failed else "Heard: ") + said)
+
+    def until_sent_into(self):
+        self.reply("Working on it")
+        while not self.steers:
+            self.hear(0.02)
+
+    def race(self, _):
+        self.until_sent_into()
+        self.steers.clear()
+
+    def take(self, _):
+        self.until_sent_into()
+        for taken in self.take_in():
+            self.reply("Took: " + taken)
+
+    def die(self, _):
         sys.exit(3)
-    if picks.startswith("call "):
-        _, name, args = picks.split(" ", 2)
-        call = {"id": "call-1", "name": name, "args": json.loads(args)}
-        say({"type": "tool_start", **call})
-        say({"type": "tool_call", **call})
-        while (message := hear()) and message["type"] not in ("tool_result", "abort"):
-            pass
-        if not message or message["type"] == "abort":
-            say({"type": "tool_cancel", "id": "call-1"})
-            say({"type": "settled", "error": "Stopped"})
-            return
-        said, failed = message["content"][0]["text"], message["isError"]
-        say({"type": "tool_end", "id": message["id"], "output": said, "isError": failed})
-        reply(("Refused: " if failed else "Heard: ") + said)
-        say({"type": "settled"})
-    elif "fail" in picks:
-        say({"type": "settled", "error": "The fake model failed"})
-    elif any(word in picks for word in ["race", "take", "slow"]):
-        reply("Working on it")
-        while message := hear():
-            if message["type"] == "abort":
-                say({"type": "settled", "error": "Stopped"})
-                break
-            if message["type"] == "steer" and "race" in text:
-                say({"type": "settled"})
-                break
-            if message["type"] == "steer" and "take" in text:
-                say({"type": "steered", "id": message["id"], "taken": True})
-                add_message("user", message["text"])
-                reply("Took: " + message["text"])
-                say({"type": "settled"})
-                break
+
+    def fail(self, _):
+        return "The fake model failed"
+
+    def probe(self, _):
+        self.bash("echo hi > /tmp/ar-fixture-probe.txt", 0.1, "(no output)")
+        self.reply("DONE")
+
+    def question(self, _=None):
+        answers = self.ask([QUESTION])
+        self.reply(f"{answers[0]}." if answers else "Understood, I'll go on without an answer.")
+
+    def questions(self):
+        answers = self.ask(QUESTIONS)
+        if answers is None:
+            return self.reply("Understood, I'll go on without an answer.")
+        given = (f"{asked['question']}={answer}" for asked, answer in zip(QUESTIONS, answers))
+        return self.reply("Answers: " + "; ".join(given))
+
+    def thinking(self, _):
+        say({"type": "thinking_start"})
+        say({"type": "thinking", "delta": "Let me think."})
+        self.reply("I thought.")
+
+    def error(self, _):
+        return "There's an issue with the selected model. It may not exist or you may not have access to it."
+
+    def limit(self, lowered):
+        return self.refused_by(self.model.split("/")[0], 2 if "briefly" in lowered else 3600)
+
+    def edit(self, _):
+        edits = [{"oldText": "world", "newText": "there"}]
+        self.tool("edit", {"path": "notes.txt", "edits": edits}, lambda _: ("Edited notes.txt", False))
+        self.reply("DONE")
+
+    def background_job(self, text, check):
+        """Leaves a command running, which the app tells of when it ends, with the command: that picks the rest."""
+        gate = re.search(r"background job until (\S+?)\.?(?:\s|$)", text)
+        wait = f"until test -e '{gate.group(1)}'; do sleep 0.1; done" if gate else "sleep 2"
+        command = f"{wait}; echo passed # the job" + (", then check" if check else "")
+        shown = ("bash", {"command": command, "background": True})
+        self.ask_app("bash_background", {"command": command, "shell": ["/bin/sh", "-c"]}, shown)
+        self.reply("Started the job.")
+
+    def job_ended(self, text):
+        if "# the job" not in text:
+            return self.reply(ok(text))
+        if "# the job, then check" in text:
+            return self.done("The job passed.", self.work(1, "Checking its output.", 1))
+        return self.reply("The job passed, going on:", *(f" step {n}." for n in range(1, 31)), pause=0.3)
+
+    def restarted(self, text):
+        if claude.HELD_NOTE in text:
+            return self.reply(claude.Session.held_answers(self, text))
+        if "Reissue these unanswered requests" in text and "ask_user:" in text:
+            return self.questions() if QUESTIONS[1]["question"] in text else self.question()
+        return self.reply(f"Resumed session {self.opened['sessionId']}")
+
+    def plan(self, text):
+        ticket = re.search(r"\bAH-\d+\b", text)
+        ticket = ticket.group() if ticket else "AH-?"
+        if "nowrite" in text.lower():
+            return self.reply(f"Read the code for {ticket}.")
+        asked = [entry["message"] for entry in self.entries if entry["type"] == "message"]
+        version = sum(message["role"] == "user" and claude.to_planner(message["content"]) for message in asked)
+        answer = self.call_tool("task_plan", {"id": ticket, "plan": claude.plan_text(version, ticket)})
+        return self.reply(f"Wrote plan v{version} of {ticket}. {answer}")
+
+    # What fake-claude.py's `squash` goes on with.
+    until_merged = claude.Session.until_merged
+
+
+def usage():
+    """The plan's usage as `--usage` prints it."""
+    now = int(time.time())
+    file = limit_file("fake-hub-limit")
+    until = int(file.read_text()) if file and file.exists() else 0
+    limited = until > now
+    print(json.dumps({"plan": "plus", "complete": True, "limited": limited, **({"until": until} if limited else {}),
+                      "windows": [{"id": "primary", "usedPercent": 100 if limited else 7, "minutes": 300,
+                                   "resetsAt": until if limited else now + 18000},
+                                  {"id": "secondary", "usedPercent": 12, "minutes": 10080, "resetsAt": now + 400000}]}))
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else None
+    if mode == "--version":
+        print("1.11.0 (pi)")
+    elif mode == "--models":
+        print(json.dumps(of_plans(sys.argv[2:])))
+    elif mode == "--usage":
+        usage()
+    elif mode == "--title":
+        print(claude.title(json.load(sys.stdin)["prompt"]))
+    elif mode:
+        sys.exit(f"fake-hub.py doesn't know {mode}")
     else:
-        reply("OK: " + text)
-        say({"type": "usage", "tokens": 10, "costUsd": 0, "context": {"used": 10, "max": 100}})
-        say({"type": "settled"})
-    # The app has let go of this process by now: nothing it says from here on is heard.
-    say({"type": "text", "delta": "late"})
+        Turn().run()
 
 
-if sys.argv[1:] == ["--version"]:
-    print("1.11.0 (pi)")
-elif sys.argv[1:] == ["--models"]:
-    print("[]")
-else:
-    turn()
+if __name__ == "__main__":
+    main()

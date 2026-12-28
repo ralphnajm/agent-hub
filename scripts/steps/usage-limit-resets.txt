@@ -7,7 +7,7 @@
 # it applied (the card itself says nothing: it never changes height). Codex is
 # scripts/fake-codex.py, whose account has the two resets the setup writes and
 # a 5-hour window used up for an hour.
-# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+# setup: "$ROOT/scripts/ui-agents.py" claude codex
 # setup: python3 -c "import json, os, time; state = os.environ['XDG'] + '/state'; now = int(time.time()); open(state + '/fake-codex-limit', 'w').write(str(now + 3600)); json.dump([{'id': 'credit-soon', 'title': 'Full reset (Weekly + 5 hr)', 'expiresAt': now + 30 * 3600}, {'id': 'credit-later', 'title': 'Full reset (Weekly + 5 hr)', 'expiresAt': now + 20 * 86400}], open(state + '/fake-codex-resets.json', 'w'))"
 text Message Claude Code
 within 20 sql SELECT json_extract(body, '$.status.limit_resets.available_count') FROM entities WHERE kind = 'plan_usage' AND id = 'chatgpt' => 2

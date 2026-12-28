@@ -1,5 +1,6 @@
 # The status-bar button opens all three cached offers, without making network
 # calls from the dialog. The development build has a manual-upgrade row.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # setup: bash "$ROOT/scripts/seed-updates.sh"
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'software_update' => 3
 text Agent usage

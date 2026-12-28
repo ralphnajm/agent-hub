@@ -1,6 +1,7 @@
 # Restore three threads with work to do and an idle chat after a reset.
 # The idle chat clears its pause right away. The bot takes the last slot and
 # gets the reset note as part of its pending notice.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # setup: python3 "$ROOT/scripts/seed-limit-pauses.py"
 entity thread "title=Idle before limit" state=idle
 within 15 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-1' AND json_extract(body, '$.text') = 'Back at it.' => 1

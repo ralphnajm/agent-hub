@@ -38,7 +38,7 @@ make check
 | `make hot ARGS=path/to/repo` | Hot-patch changes with the Dioxus CLI (`dx`) |
 | `make screenshot NAME=thread ARGS=path/to/repo` | Capture the built app on a private headless display |
 | `make check` | Check third-party notices, formatting, lint, the helper, tests, desktop files and release metadata |
-| `make check-ui` | Run the headless UI flows in parallel against recorded agent sessions |
+| `make check-ui` | Run the headless UI flows in parallel against a stand-in agent |
 | `make licenses` | Regenerate the bundled third-party notices |
 | `make fmt`, `make fmt-check` | Format Rust code or verify its formatting |
 | `make lint`, `make test` | Run workspace Clippy with warnings as errors or run workspace tests |
@@ -91,10 +91,18 @@ and macOS; on other platforms the app builds without the helper, and only that a
 ## Headless UI checks
 
 `make check-ui` clicks through the built app headless, running each steps file
-under `scripts/steps/` against a fresh demo repo and a stand-in for Claude Code
-that replays recorded sessions. Build first with `make build`. While working on a
-flow, run the steps files for that area and any others that go through what you
+under `scripts/steps/` against a fresh demo repo and a stand-in for Agent Hub's own
+agent ([`fake-hub.py`](../scripts/fake-hub.py)), signed in to ChatGPT and Claude, where a
+word in the message picks what it does. Build first with `make build`. While working
+on a flow, run the steps files for that area and any others that go through what you
 changed. Whoever merges runs the full suite, once.
+
+A steps file about Claude Code or Codex themselves, or about the real helper, says so in
+a setup line ([`ui-agents.py`](../scripts/ui-agents.py)):
+
+```sh
+# setup: "$ROOT/scripts/ui-agents.py" claude codex
+```
 
 ```sh
 make check-ui STEPS="scripts/steps/tasks-*.txt"

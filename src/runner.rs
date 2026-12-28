@@ -6758,9 +6758,11 @@ mod continue_tests {
     #[test]
     fn the_apps_own_agent_runs_each_turn_in_a_process_of_its_own() {
         let mut bench = Bench::new(AgentKind::Hub, "");
+        let mut sessions = Vec::new();
         for text in ["one", "two"] {
             bench.send(text);
             bench.wait("the reply", |runner| answered(runner, &format!("OK: {text}")));
+            sessions.push(bench.session_id().expect("a session"));
             // The session ended with the turn, which isn't an interruption.
             assert!(bench.read(|runner| !runner.has_session() && !runner.is_interrupted() && !runner.is_busy()));
             assert_eq!(bench.read(ThreadRunner::state), ThreadState::Idle);
@@ -6768,7 +6770,7 @@ mod continue_tests {
         assert_eq!(bench.lines(), ["User: one", "Agent: OK: one", "User: two", "Agent: OK: two"]);
         let prompts = prompts(&bench);
         assert_ne!(prompts[0].1, prompts[1].1);
-        assert_eq!(bench.session_id().as_deref(), Some("hub-session"), "the conversation keeps its id");
+        assert_eq!(sessions[0], sessions[1], "the conversation keeps its id");
     }
 
     fn git(dir: &Path, args: &[&str]) {

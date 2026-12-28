@@ -1,6 +1,7 @@
 # The conversation of Agent Hub's own agent is stored in Agent Hub alone. Killed while the agent writes, while its tool
 # runs (hub-resume-compaction.txt has it summarizing), the app goes on from what's stored: what the model is sent then (the fake one writes it
 # down) starts with what it was sent before. Edit and resend cuts both what the chat shows and what the model is sent.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # env: AGENT_HUB_PI_FAKE_MODEL=1
 # env: AGENT_HUB_PI_FAKE_LOG=$REPO/.git/requests.jsonl
 # env: AR_TEST_SETTINGS=agents

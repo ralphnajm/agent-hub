@@ -1,0 +1,12 @@
+# Automations hear of a permission an agent asks for, which Claude Code does and Agent Hub's own agent never.
+# setup: "$ROOT/scripts/ui-agents.py" claude
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" "$XDG/data/agent-hub/bots/watcher/scripts" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: printf '%s\n' '#!/usr/bin/env python3' 'import json, os, re' 'print(*(re.sub(r"^Thread \S+", "Thread", e["text"]) for e in json.loads(os.environ["AGENT_HUB_EVENTS"])))' > "$XDG/data/agent-hub/bots/watcher/scripts/tell.py" && chmod +x "$XDG/data/agent-hub/bots/watcher/scripts/tell.py"
+# setup: printf '%s' '{"version":1,"next":5,"items":[{"id":"a1","name":"Failed","trigger":{"type":"on","event":"thread.failed","filters":{}},"action":{"type":"run_script","script":"tell.py"},"created":0},{"id":"a2","name":"Paused","trigger":{"type":"on","event":"thread.paused","filters":{}},"action":{"type":"run_script","script":"tell.py"},"created":0},{"id":"a3","name":"Asked","trigger":{"type":"on","event":"thread.asked","filters":{}},"action":{"type":"run_script","script":"tell.py"},"created":0},{"id":"a4","name":"Finished","trigger":{"type":"on","event":"thread.finished","filters":{}},"action":{"type":"run_script","script":"tell.py"},"created":0}]}' > "$XDG/data/agent-hub/bots/watcher/automations.json"
+click 835 444
+type run it with permission
+key Return
+within 30 sql SELECT json_extract(body, '$.output[0]') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a3' => Thread ("run it with permission") waits for permission to use "Bash".
+shot asked
+click Allow
+item {"type":"agent","text":"DONE"

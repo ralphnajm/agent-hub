@@ -3,7 +3,7 @@
 # command stopped by the delete. Its automations and scripts reach it as any bot's do. The real helper on its fake
 # model (no network).
 # env: AGENT_HUB_PI_FAKE_MODEL=1
-# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'hub']; json.dump(settings, open(path, 'w'))"
+# setup: "$ROOT/scripts/ui-agents.py" claude hub
 # setup: mkdir -p "$XDG/data/agent-hub/bots/runner/memory" "$XDG/data/agent-hub/bots/runner/scripts" && printf '%s' '{"version":3,"id":"runner","name":"Runner","agent":"hub","access":"all","thread":"19d0000000c-1-0","created":0}' > "$XDG/data/agent-hub/bots/runner/bot.json" && printf 'Run.' > "$XDG/data/agent-hub/bots/runner/instructions.md" && printf '#!/bin/sh\necho "disk is full"\nexit 3\n' > "$XDG/data/agent-hub/bots/runner/scripts/bad.sh" && chmod +x "$XDG/data/agent-hub/bots/runner/scripts/bad.sh"
 # setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":2,"items":[{"id":"a1","name":"Check in","trigger":{"type":"every","minutes":100000},"action":{"type":"message","text":"Time to check in"},"runs":0,"last_run":%s,"created":%s},{"id":"a2","name":"Disk check","trigger":{"type":"every","minutes":100000},"action":{"type":"run_script","script":"bad.sh","timeout_minutes":5},"runs":0,"last_run":%s,"created":%s}]}' $now $now $now $now > "$XDG/data/agent-hub/bots/runner/automations.json"
 within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'hub' AND body LIKE '%"readiness":"ready"%' => 1

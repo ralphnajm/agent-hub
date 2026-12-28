@@ -2,6 +2,7 @@
 # on, with thread_send or by moving its task into development, once the
 # agent's usage says the limit is gone; while it holds, the tool's answer says
 # when it resets.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 click 835 444
 type first thread
 key Return

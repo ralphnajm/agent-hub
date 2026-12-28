@@ -286,7 +286,11 @@ pub fn read(reader: &Reader<'_>) -> Result<Settings, Error> {
 
 pub fn import(hub: &Hub, file: &Path, data_dir: &Path) -> std::io::Result<()> {
     crate::legacy::import::<Settings>(hub, "settings.import", file, data_dir, |value| {
-        migrate(value, &file.with_file_name("themes"))
+        let settings = migrate(value, &file.with_file_name("themes"))?;
+        if settings.agent_enabled(AgentKind::Hub) {
+            hub.run_waiting_step().map_err(std::io::Error::other)?;
+        }
+        Ok(settings)
     })
 }
 
@@ -381,6 +385,17 @@ mod tests {
             .find(|entry| entry.file_name().to_string_lossy().starts_with("backup-"))
             .unwrap();
         assert_eq!(std::fs::read_to_string(backup.path().join("settings.json")).unwrap(), V3);
+    }
+
+    #[test]
+    #[allow(clippy::redundant_closure_for_method_calls)] // the method path isn't general over the reader's lifetime
+    fn a_file_with_the_apps_own_agent_on_lets_it_be_named() {
+        for (json, allowed) in
+            [(r#"{"version":4,"agents":["hub"]}"#, true), (r#"{"version":4,"agents":["claude"]}"#, false)]
+        {
+            let (_dir, hub) = imported(json);
+            assert_eq!(hub.read(|read| read.own_agent_allowed()).unwrap(), allowed);
+        }
     }
 
     #[test]

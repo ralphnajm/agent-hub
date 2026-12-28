@@ -1,4 +1,5 @@
 # The title bar keeps its file controls, and the single usage button opens the limits.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 notext Claude Code
 text Agent usage
 text Show files and changes

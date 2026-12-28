@@ -5,7 +5,7 @@
 # the handoff. Done, History search finds it by a word Codex wrote.
 # Codex is scripts/fake-codex.py; Hub runs by its real helper on its fake model
 # (no network). Coordinates are for the default 1300x900 display.
-# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+# setup: "$ROOT/scripts/ui-agents.py" claude codex
 # env: AGENT_HUB_PI_FAKE_MODEL=1
 key Escape
 text Message Claude Code

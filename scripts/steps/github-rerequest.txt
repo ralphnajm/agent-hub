@@ -8,7 +8,7 @@
 # setup: mkdir -p "$XDG/state" && printf asked > "$XDG/state/github-stage" && printf '%s %s\n' "$(git -C "$XDG/../github-source" rev-parse HEAD)" "$(git -C "$REPO" rev-parse main)" > "$XDG/state/github-commits"
 # setup: printf '#!/bin/sh\n[ "$1 $2" = "auth token" ] && { echo ghp_fixture; exit 0; }\nexit 1\n' > "$XDG/../bin/gh"
 # setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
-# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md" && printf '%s' '{"version":1,"next":1,"items":[{"id":"a1","name":"Reviews","trigger":{"type":"on","event":{"type":"review_waiting"}},"action":{"type":"message","text":"Look at it"},"created":0}]}' > "$XDG/data/agent-hub/bots/watcher/automations.json"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md" && printf '%s' '{"version":1,"next":1,"items":[{"id":"a1","name":"Reviews","trigger":{"type":"on","event":{"type":"review_waiting"}},"action":{"type":"message","text":"Look at it"},"created":0}]}' > "$XDG/data/agent-hub/bots/watcher/automations.json"
 # env: GIT_ALLOW_PROTOCOL=file
 # env: AGENT_HUB_SECRETS=file
 # env: AR_TEST_CURL=$REPO/../bin/fake-curl

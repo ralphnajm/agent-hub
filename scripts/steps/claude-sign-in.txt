@@ -2,6 +2,7 @@
 # would have, the row in Settings signs in by itself,
 # asks before it signs out, copies the link and takes a pasted code when the browser doesn't open, and Cancel leaves
 # no process. A thread that needs the sign-in says so, without a command, and signs in from there.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # setup: mkdir -p "$HOME/claude-account" && printf good-code >"$HOME/claude-account/code"
 # env: FAKE_CLAUDE_ACCOUNT=$HOME/claude-account
 # env: FAKE_CLAUDE_PLAN=max

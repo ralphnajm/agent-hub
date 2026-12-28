@@ -1,6 +1,7 @@
 # A smaller model of Agent Hub's own agent takes the conversation up as it is, without a handoff: too long for it, the
 # conversation is summarized first. Killed while it is, the message the model never got goes along with what the app
 # says after the restart, and the older entries stay stored though they aren't sent again.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # env: AGENT_HUB_PI_FAKE_MODEL=1
 # env: AGENT_HUB_PI_FAKE_LOG=$REPO/.git/requests.jsonl
 # env: AR_TEST_SETTINGS=agents

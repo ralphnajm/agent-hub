@@ -28,7 +28,7 @@ shot removed
 # back on its branch before it runs.
 click 1154 843
 entity thread state=idle
-text Message Claude Code
+text Message Hub
 type go on
 key Return
 entity thread state=idle

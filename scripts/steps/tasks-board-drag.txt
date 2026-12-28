@@ -22,8 +22,8 @@ key Escape
 notext Ticket title
 shot board
 drag 488 259 1056 300         # Ship the build: To do -> In development
-entity task "title=Ship the build" status=in_development agent.kind=claude
-within 20 entity thread "title=Task AH-2: Ship the build" agent=claude
+entity task "title=Ship the build" status=in_development agent.kind=hub
+within 20 entity thread "title=Task AH-2: Ship the build" agent=hub
 drag 1056 181 208 260         # Ship the build: In development -> Backlog
 entity task "title=Ship the build" status=backlog
 entity task "title=Draft the plan" status=to_do

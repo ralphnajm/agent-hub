@@ -1,5 +1,5 @@
 # A chat names itself after its first reply: the first line of its message is its name until
-# the agent's CLI answers the one-shot request for a title (scripts/fake-claude.py answers
+# its agent answers the request for a title (scripts/fake-hub.py answers
 # `autoname` messages with "Chat about <its first three words>"). That happens once: a later
 # turn asks for nothing, and the name stays across a restart. The History search finds it.
 click 835 444

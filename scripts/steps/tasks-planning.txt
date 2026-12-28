@@ -4,6 +4,7 @@
 # goes to the same planner thread, whose next version blocks it again. Approve moves the ticket
 # to To do without starting it; In development then builds the approved plan, on Sonnet, without
 # planning. The fake claude writes "Plan v<n> of <ticket>" with task_plan when it's the planner.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"claude","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 click Conversations
 text Start a chat

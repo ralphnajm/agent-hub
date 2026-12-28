@@ -46,7 +46,7 @@ text Search tickets
 click All tickets            # neither ticket is the operator's
 click AH-2 Write the card tests
 text Leave a comment…
-move 701 372                  # history: marked it blocked by AH-1
+move 642 372                  # history: marked it blocked by AH-1
 text Ticket AH-1 Check the greeting · In review
 shot page-history
 key Escape

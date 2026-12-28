@@ -7,7 +7,7 @@
 # Codex is scripts/fake-codex.py, whose turn fails at the limit for a message
 # with `limit`; both stand-ins answer the handoff with who they take over from
 # and what that agent said last, which they don't redo.
-# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+# setup: "$ROOT/scripts/ui-agents.py" claude codex
 key Escape
 text Message Claude Code
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1

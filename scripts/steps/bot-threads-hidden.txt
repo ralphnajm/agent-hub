@@ -3,16 +3,16 @@
 # The pill's row and an update's card open its ticket, and only the ticket's
 # menu opens the thread, to read. A ticket handed to a bot takes its thread
 # away from the operator, also where it's the chat on screen; handed back, it returns.
-# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click Conversations
 text Start a chat
 click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
-click Message Claude Code
+click Message Hub
 type hello watcher
 key Return
 item OK: hello watcher
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Sort the index\", \"purpose\": \"Stay busy until stopped.\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Sort the index\", \"purpose\": \"Stay busy until stopped.\", \"repo\": \"$REPO\", \"assignee\": \"hub\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 entity thread "title=Task AH-1: Sort the index" state=running
 
@@ -31,7 +31,7 @@ click Close ticket
 notext Leave a comment…
 
 # An update about a worker that stopped: its card opens the ticket too.
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Quick look\", \"purpose\": \"Say hello.\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Quick look\", \"purpose\": \"Say hello.\", \"repo\": \"$REPO\", \"assignee\": \"hub\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}'
 within 28 text 1 update: AH-2
 click 1 update: AH-2
@@ -87,25 +87,25 @@ notext Open thread Task AH-1: Sort the index
 click Ticket options
 click View worker thread
 text Works for Watcher
-notext Message Claude Code
+notext Message Hub
 shot read-only
 click Back
 text Leave a comment…
 
 # The operator's own ticket has its thread on it, which opens as a chat.
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Name the parts\", \"purpose\": \"Say hello.\", \"repo\": \"$REPO\", \"assignee\": \"operator\", \"agent\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Name the parts\", \"purpose\": \"Say hello.\", \"repo\": \"$REPO\", \"assignee\": \"operator\", \"agent\": \"hub\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t3", "status": "in_development"}'
 entity task "title=Name the parts" status=in_development idle=true
 key Escape
 text Search tickets
 click AH-3 Name the parts
 click Open thread Task AH-3: Name the parts
-text Message Claude Code
+text Message Hub
 sql SELECT count(*) FROM entities AS ui JOIN entities AS chat ON chat.id = json_extract(ui.body, '$.value[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'chat' AND chat.kind = 'thread' AND json_extract(chat.body, '$.title') = 'Task AH-3: Name the parts' => 1
 shot own-worker
 # @ there offers the repo's other threads, but none of the bot's. Its rows aren't in the
 # accessibility tree, and the matches are computed in the background: see the shot.
-click Message Claude Code
+click Message Hub
 type see @index
 wait 600
 shot mention
@@ -114,13 +114,13 @@ key Escape ctrl+a BackSpace
 sh python3 scripts/mcp-call.py "hello watcher" task_assign '{"id": "t3", "assignee": "bot:watcher"}'
 sql SELECT json_extract(body, '$.participants') FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-3: Name the parts' => [{"bot":"watcher"}]
 sql SELECT count(*) FROM entities AS ui JOIN entities AS chat ON chat.id = json_extract(ui.body, '$.value[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'chat' AND chat.kind = 'thread' AND json_extract(chat.body, '$.title') = 'Task AH-3: Name the parts' => 0
-text Message Claude Code
+text Message Hub
 notext Works for Watcher
 notext Task AH-3: Name the parts
 shot handed-over
 restart
 text Start a chat
-text Message Claude Code
+text Message Hub
 notext Works for Watcher
 notext Task AH-3: Name the parts
 click Tickets
@@ -131,6 +131,6 @@ notext Open thread Task AH-3: Name the parts
 within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.text') LIKE 'Resumed session%' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Sort the index') => 1
 sh python3 scripts/mcp-call.py "Task AH-1: Sort the index" task_assign '{"id": "t3", "assignee": "operator"}'
 click Open thread Task AH-3: Name the parts
-text Message Claude Code
+text Message Hub
 notext Works for Watcher
 shot handed-back

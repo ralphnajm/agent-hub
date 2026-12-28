@@ -1,6 +1,6 @@
 # A bot's home stays open after its turn. Its own menu has no Mark done,
 # and neither has the thread working on its task, which the operator only reads.
-# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 entity bot name=Watcher
 click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
@@ -15,7 +15,7 @@ notext Mark done
 key Escape
 notext Delete
 notext Mark done
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Tidy the readme\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Tidy the readme\", \"repo\": \"$REPO\", \"assignee\": \"hub\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 item OK: Task AH-1: Tidy the readme
 entity thread "title=Task AH-1: Tidy the readme" state=idle

@@ -21,7 +21,7 @@ click 700 131
 # The Overview: a thread on a line, opened in place, then comments after it to
 # make the page long, and scrolled until the thread is above what's shown.
 sh python3 scripts/mcp-call.py "review the demo" pull_request_comment '{"pull_request":"r1","text":"Is this line needed?","path":"README.md","line":3}' "Said in thread 1 of pull request PR-1"
-text Claude Code commented on README.md:3
+text Hub commented on README.md:3
 click Thread on README.md:3: Is this line needed?
 text Resolve
 sh python3 scripts/mcp-call.py "review the demo" pull_request_comment '{"pull_request":"r1","text":"First thought."}' "Commented on pull request PR-1"

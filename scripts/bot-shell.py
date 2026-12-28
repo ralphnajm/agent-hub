@@ -6,10 +6,12 @@
 The app gives its bot's agent session `AGENT_HUB_KEY`, `AGENT_HUB_APP_SOCKET`, `AGENT_HUB_BOT` and a
 `PATH` with the `agent-hub` shim first. This finds that session (the process of the headless app
 under `$XDG` whose environment names the bot) and runs the command with the same environment, so
-`agent-hub call …` and `agent-hub notify …` reach the app as that bot. Reads /proc: for check-ui only.
+`agent-hub call …` and `agent-hub notify …` reach the app as that bot. Agent Hub's own agent has a session only for a
+turn: its stand-in (scripts/fake-hub.py) leaves the environment of the bot's last one. Reads /proc: for check-ui only.
 Fails when the bot has no session, or the command fails; the command's output is passed on.
 """
 
+import json
 import os
 import pathlib
 import subprocess
@@ -17,7 +19,10 @@ import sys
 
 
 def session_environment(bot):
-    """The environment of the running session of `bot`, in the app whose data is under $XDG."""
+    """The environment of the session of `bot`, in the app whose data is under $XDG."""
+    left = pathlib.Path(os.environ["XDG"], "state", f"fake-hub-{bot}.json")
+    if left.exists():
+        return json.loads(left.read_text())
     wanted = {f"XDG_DATA_HOME={os.environ['XDG']}/data".encode(), f"AGENT_HUB_BOT={bot}".encode()}
     for proc in pathlib.Path("/proc").iterdir():
         if not proc.name.isdigit():

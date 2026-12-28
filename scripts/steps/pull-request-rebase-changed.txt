@@ -25,4 +25,4 @@ click 700 131
 text Approve
 settled
 click 102 61                  # Overview
-textmatch Claude Code asked you to review again · [0-9a-f]{7}
+textmatch Hub asked you to review again · [0-9a-f]{7}

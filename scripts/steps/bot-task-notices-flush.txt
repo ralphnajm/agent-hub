@@ -1,17 +1,17 @@
 # Sending the bot a message takes the batch along immediately. A worker told
 # to stop by its bot finishes without reporting that it stopped unexpectedly.
-# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click 25 65
 text Start a chat
 click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
-text Message Claude Code
+text Message Hub
 click 835 444
 type hello watcher
 key Return
 item OK: hello watcher
 entity thread "title=hello watcher" state=idle
-sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check the index\", \"purpose\": \"Work slowly.\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}"
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Check the index\", \"purpose\": \"Work slowly.\", \"repo\": \"$REPO\", \"assignee\": \"hub\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 entity thread "title=Task AH-1: Check the index" state=running
 sh python3 scripts/mcp-call.py "Task AH-1: Check the index" task_comment '{"text": "The index is ready to inspect"}'

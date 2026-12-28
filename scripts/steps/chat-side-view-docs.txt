@@ -6,7 +6,7 @@ item Ready.
 sh python3 scripts/mcp-call.py "Doc links" task_create '{"title":"Check the greeting"}' AH-1
 sh python3 scripts/mcp-call.py "Doc links" folder_create '{"name":"Guides"}' '"id": 1'
 sh python3 scripts/mcp-call.py "Doc links" doc_create '{"title":"Release guide","folder":1,"text":"First draft"}' DOC-1
-click Message Claude Code
+click Message Hub
 type Look at DOC-1 and AH-1
 key Return
 item OK: Look at DOC-1 and AH-1
@@ -21,7 +21,7 @@ click last DOC-1
 text Open full
 text Close document
 notext Archive
-text Message Claude Code
+text Message Hub
 shot beside
 # What's typed is saved once the typing pauses, as one more version.
 click Document
@@ -53,12 +53,12 @@ click last DOC-1
 text Close document
 click Close document
 notext Close document
-text Message Claude Code
+text Message Hub
 click last AH-1
 text Close ticket
 key Escape
 notext Close ticket
-text Message Claude Code
+text Message Hub
 # Esc closes a document beside the chat too (once the link's card, which Esc closes first, is gone).
 click last DOC-1
 text Close document
@@ -66,4 +66,4 @@ move 1000 700
 notext Document DOC-1 Release guide
 key Escape
 notext Close document
-text Message Claude Code
+text Message Hub

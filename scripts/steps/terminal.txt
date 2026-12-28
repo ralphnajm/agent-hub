@@ -4,7 +4,7 @@
 # its tab, and closing a tab hangs its shell up; Ctrl+` hides the panel when
 # it has the keys, and opens a new shell when there's none.
 # env: SHELL=/bin/bash
-click Message Claude Code
+click Message Hub
 type hello
 key Return
 item OK: hello

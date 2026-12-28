@@ -1,6 +1,6 @@
 # bot-avatars.txt in the light theme: the same flow and shots.
 # env: AR_TEST_THEME=light
-# setup: for bot in watcher:Watcher:19d0000000a-1-0 docs-keeper:Keeper:19d0000000b-1-0; do id=${bot%%:*}; rest=${bot#*:}; name=${rest%%:*}; thread=${rest#*:}; mkdir -p "$XDG/data/agent-hub/bots/$id/memory" && printf '{"version":3,"id":"%s","name":"%s","agent":"claude","access":"all","thread":"%s","created":0}' "$id" "$name" "$thread" > "$XDG/data/agent-hub/bots/$id/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/$id/instructions.md"; done
+# setup: for bot in watcher:Watcher:19d0000000a-1-0 docs-keeper:Keeper:19d0000000b-1-0; do id=${bot%%:*}; rest=${bot#*:}; name=${rest%%:*}; thread=${rest#*:}; mkdir -p "$XDG/data/agent-hub/bots/$id/memory" && printf '{"version":3,"id":"%s","name":"%s","agent":"hub","access":"all","thread":"%s","created":0}' "$id" "$name" "$thread" > "$XDG/data/agent-hub/bots/$id/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/$id/instructions.md"; done
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/watcher" 19d0000000a-1-0 "Watcher chat" "" idle "The demo is being checked."
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/docs-keeper" 19d0000000b-1-0 "Keeper chat"
 # setup: python3 "$ROOT/scripts/write-face.py" "$XDG/face.png"

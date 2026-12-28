@@ -2,7 +2,7 @@
 # only the newest shows (an answer to the user always does), and the earlier ones fold into "N earlier updates",
 # which opens to them. The bot is told with a note (it reaches the session, not
 # the conversation); an operator message starts a new run.
-# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 # setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":1,"items":[{"id":"a1","name":"Check in","trigger":{"type":"every","minutes":100000},"action":{"type":"message","text":"Time to check in"},"runs":0,"last_run":%s,"created":%s}]}' $now $now > "$XDG/data/agent-hub/bots/watcher/automations.json"
 click 25 65
 text Start a chat
@@ -37,7 +37,7 @@ click 2 earlier updates
 settled
 shot closed
 # The user writing starts a new run: its reply gets no note and has nothing before it.
-text Message Claude Code
+text Message Hub
 click 600 795
 type thanks
 key Return

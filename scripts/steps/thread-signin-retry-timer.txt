@@ -1,4 +1,5 @@
 # The same, waiting for the retry's time: the thread goes on by itself.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # env: AGENT_HUB_RETRY_DELAYS=3,3,3
 click 835 444
 type refresh please

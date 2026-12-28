@@ -1,5 +1,6 @@
 # No command of Agent Hub's own agent outlives a killed helper or the app: the one it waits for, and those left in the
 # background, whose shell is gone (scripts/leftover-commands.sh). Nor does one an ended turn left.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # setup: mkdir -p "$HOME/bin" && ln -s "$ROOT/scripts/leftover-commands.sh" "$HOME/bin/leftover"
 # env: AGENT_HUB_PI_FAKE_MODEL=1
 # env: AR_TEST_SETTINGS=agents

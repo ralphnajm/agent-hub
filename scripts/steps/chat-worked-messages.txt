@@ -1,7 +1,7 @@
 # What the agent says between its tool calls stays in the conversation: each
 # run of tool calls folds into its own Worked row, counting its own tools,
 # with the agent's words between the rows and its reply after the last.
-# The fake Claude's narrate turn: two calls, words, one call, words, two calls, the reply.
+# The stand-in's narrate turn: two calls, words, one call, words, two calls, the reply.
 click 835 444
 type narrate the build
 key Return

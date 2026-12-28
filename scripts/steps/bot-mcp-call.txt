@@ -2,7 +2,7 @@
 # connections (the server is scripts/fake-mcp.py, started by the app's own pool) and makes the call as the bot,
 # with nothing to allow first. A server that can't be reached or a tool that fails exits 1, and a script run by an
 # automation can make the call too. Pausing the bot refuses the next call (exit 3).
-# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" "$XDG/data/agent-hub/bots/watcher/scripts" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" "$XDG/data/agent-hub/bots/watcher/scripts" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 # setup: cp "$ROOT/scripts/fake-mcp.py" "$XDG/../home/fake-mcp.py"
 # setup: printf '#!/bin/sh\nagent-hub call notes.add_note "{\\"text\\":\\"from a script\\"}"\n' > "$XDG/data/agent-hub/bots/watcher/scripts/note.sh" && chmod +x "$XDG/data/agent-hub/bots/watcher/scripts/note.sh"
 # setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":1,"items":[{"id":"a1","name":"Note check","trigger":{"type":"every","minutes":1440},"action":{"type":"run_script","script":"note.sh"},"created":%s}]}' $((now - 600)) > "$XDG/data/agent-hub/bots/watcher/automations.json"
@@ -31,7 +31,7 @@ click Conversations
 click 25 65
 text Start a chat
 click Watcher
-text Message Claude Code
+text Message Hub
 click 835 444
 type hello watcher
 key Return
@@ -54,7 +54,7 @@ within 20 entity process name=scripts/note.sh thread=19d0000000a-1-0 status=exit
 sql SELECT json_extract(body, '$.output') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a1' => ["Noted in notes: from a script."]
 # A paused bot's call is refused.
 click Watcher
-click Message Claude Code
+click Message Hub
 type limit
 key Return
 within 15 sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0' => paused

@@ -1,11 +1,11 @@
 # A bot sets its own avatar with bot_settings_set: the next generated one, a picture in its
 # home, and the default again. The user is told, and a path out of its home is refused.
-# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 # setup: python3 "$ROOT/scripts/write-face.py" "$XDG/data/agent-hub/bots/watcher/me.png" && python3 "$ROOT/scripts/write-face.py" "$XDG/outside.png" && ln -s "$XDG/outside.png" "$XDG/data/agent-hub/bots/watcher/link.png"
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/watcher" 19d0000000a-1-0 "Watcher chat"
 text Watcher
 click Watcher
-text Message Claude Code
+text Message Hub
 sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" bot_settings_get '{}' '{"avatar":"default"}'
 sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" bot_settings_set '{"id":"avatar","value":"shuffle"}' "Changed your avatar"
 log A bot changed its avatar

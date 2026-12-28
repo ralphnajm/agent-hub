@@ -1,4 +1,5 @@
 # Deny, on a permission card, refuses the tool; the thread shows it denied.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 click 835 444
 type run it with permission
 key Return

@@ -2,12 +2,12 @@
 # its Worked row, leaving its final message: while it runs, its messages show.
 # The row opens to the notes and tool calls in order. A message sent mid-turn
 # stays, with the last words before it.
-# The fake Claude's narrate turn: two calls, words, one call, words, two calls, the reply.
-# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# The stand-in's narrate turn: two calls, words, one call, words, two calls, the reply.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click 25 65
 text Start a chat
 click Watcher
-text Message Claude Code
+text Message Hub
 click 835 444
 type narrate and hold the build
 key Return
@@ -48,17 +48,17 @@ move 835 760
 settled
 shot by-itself
 # Its words aren't in the accessibility tree: selecting the line copies them.
-drag 472 516 800 516
+drag 400 474 640 474
 key ctrl+c
 clipboard Started the job.
 click 400 700
 move 835 760
 restart
-text Message Claude Code
+text Message Hub
 textmatch Worked (for .*|briefly) · 2 tools
 move 835 760
 settled
 shot reopened
-drag 472 516 800 516
+drag 400 474 640 474
 key ctrl+c
 clipboard Started the job.

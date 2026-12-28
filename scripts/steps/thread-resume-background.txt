@@ -1,6 +1,8 @@
 # A thread whose turn ended with work running in the background is resumed once
 # after a restart, clean or not; an idle one is left alone, and quitting stops the
-# command its agent has running in a session of its own.
+# command its agent has running in a session of its own. It's Claude Code's: Agent Hub's own agent leaves such
+# work to the app (hub-background.txt).
+# setup: "$ROOT/scripts/ui-agents.py" claude
 click 835 444
 type idle chat
 key Return

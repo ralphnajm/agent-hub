@@ -1,7 +1,7 @@
 # A bot on a Linear ticket is its delegate: Linear keeps the operator as the assignee and never hears
 # of the bot. A bot can also create a ticket in Linear with task_create (host and team).
 # setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
-# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"claude","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 # env: AGENT_HUB_SECRETS=file
 # env: AR_TEST_CURL=$REPO/../bin/fake-curl
 # env: AR_TEST_SETTINGS=integrations
@@ -18,7 +18,7 @@ click Done
 click Conversations
 text Start a chat
 click Hubie
-click Message Claude Code
+click Message Hub
 type hello hubie
 key Return
 within 15 item OK: hello hubie

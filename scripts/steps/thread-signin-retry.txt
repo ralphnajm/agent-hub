@@ -1,6 +1,7 @@
 # A turn that fails because another Claude Code process was renewing the sign-in is
 # tried again by itself, in the same session: the thread shows Retrying, not Failed,
 # and Retry now goes on without waiting for the next try's time.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # env: AGENT_HUB_RETRY_DELAYS=120,120,120
 click 835 444
 type refresh please

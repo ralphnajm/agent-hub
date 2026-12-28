@@ -1,5 +1,6 @@
 # A cut-off turn continues once its usage limit resets. The reset note
 # appears on the same line as the continuation.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 click 835 444
 type hit the limit briefly
 key Return

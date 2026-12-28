@@ -85,7 +85,7 @@ screenshot:
 	scripts/screenshot.sh $(NAME) $(ARGS)
 
 # Click through the app headless (scripts/check-ui.sh): every steps file under scripts/steps/,
-# on a private Xvfb, against a fresh fixture and a recorded stand-in for Claude Code. Build it
+# on a private Xvfb, against a fresh fixture and a stand-in for Agent Hub's own agent. Build it
 # first. STEPS=file… selects files, JOBS=n sets the number of concurrent runs.
 check-ui:
 	scripts/check-ui.sh $(STEPS)

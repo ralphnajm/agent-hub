@@ -183,6 +183,13 @@ TURNS = {"permission": "tool", "tool": "tool", "question": "question", "thinking
          "subagent": "subagent", "error": "error", "limit": "limit", "edit": "mcp-edit"}
 
 
+# What the `status-for-bot` turn says.
+STATUS = ("**Checked:** the index is ready.\n\n- Read `README.md`.\n- Compared the current branch.\n- Ran the checks."
+          "\n\nThe full report is in the worker thread.")
+# What the `serveit` turn starts through Agent Hub's process_start, as an agent would: a small server.
+WEB_SERVER = {"command": "python3 -u -m http.server 0 --bind 127.0.0.1", "name": "web"}
+
+
 def load(name):
     with open(os.path.join(FIXTURES, f"{name}.jsonl"), encoding="utf-8") as lines:
         return [json.loads(line) for line in lines if line.strip()]
@@ -754,28 +761,12 @@ class Session:
         return self.reply(["The", "job", "passed,", "going", "on:"] + [f"step {n}." for n in range(1, 31)], 0.3)
 
     def turn(self, message):
-        text = text_of(message)
-        notice = LIMIT_RESET + "\n"
-        reset = text.startswith(notice)
-        text = text.removeprefix(notice)
-        # A bot's own last update, quoted in front of the message, isn't what it's asked.
-        asked = re.sub(r"^The user hasn't answered your last update.*?\nYour last update[^\n]*\n+", "", text, flags=re.S)
-        asked = re.sub(r"^You answered the user[^\n]*\n+", "", asked)
+        text, asked, reset = what_is_asked(text_of(message))
         lowered = asked.lower()
-        # It's echoed without the instructions in between, which would fill the chat.
-        text = re.sub(r"(hasn't answered your last update).*?\n(Your last update)", r"\1. \2", text, count=1, flags=re.S)
-        # The note after an answer is echoed behind the message, so the message still reads first.
-        text = re.sub(r"^(You answered the user)[^\n]*\n+(.*)", r"\2 [\1]", text, flags=re.S)
-        if re.match(r"Pull request (?:PR-|r)\d+: (?:changes requested|comments)\n\n", text):
-            # Match fixture keywords in the review feedback, without the app's instructions at the end.
-            lowered = text.rsplit("\n\n", 1)[0].lower()
-        quiet = re.match(r"The operator commented on pull request (PR-\d+) \(.*?\): Quiet review (answer|fallback)", asked)
-        if quiet:
-            review, mode = quiet.groups()
-            assert "The user reads your answer on the pull request, not in this chat." in asked
-            assert asked.endswith("End the turn with exactly NO_REPLY.")
+        if quiet := quiet_review(asked):
+            review, falls_back = quiet
             self.say("I am checking the work on AH-1.")
-            if mode == "fallback":
+            if falls_back:
                 return self.reply([f"I couldn't post an answer on Review {review}."], 0.01, work=(0.01,))
             # Keep the turn open while the test looks at the chat and opens the row.
             gate = Path(os.environ["XDG_DATA_HOME"], "finish-quiet-review")
@@ -809,18 +800,10 @@ class Session:
             return self.plan(text)
         if "Reply from thread " in text and "**Checked:** the index is ready." in text:
             return self.reply(["Noted."], 0.01)
-        merge = re.search(r"Squash-merge (\S+) into (\S+) as one commit", text)
-        review = re.search(r'pull_request_review with pull_request "([\w-]+)"', text)
-        ticket = re.search(r'task_complete with id "([\w-]+)"', text)
-        if merge and (review or ticket):
-            return self.reply(
-                self.squash(*merge.groups(), review and review.group(1), ticket and ticket.group(1)).split(), 0.01)
+        if merge := merge_asked(text):
+            return self.reply(self.squash(*merge).split(), 0.01)
         if "status-for-bot" in lowered:
-            return self.reply([
-                "**Checked:** the index is ready.",
-                "\n\n- Read `README.md`.\n- Compared the current branch.\n- Ran the checks.",
-                "\n\nThe full report is in the worker thread.",
-            ], 0.01)
+            return self.reply([STATUS], 0.01)
         # What a bot's worker asks it: noted, unless the bot is to bring it to the user.
         if FORWARDED in text:
             return self.replay("question") if "escalate" in lowered else self.reply(["Noted."], 0.01)
@@ -857,23 +840,11 @@ class Session:
                 self.tool_result(tool_id, answer)
                 return answer
 
-            answer = call("bot_create", {"name": "Trial", "instructions": "whoami"})
-            try:
-                made = json.loads(answer)
-                assert made["id"] == "trial" and made["name"] == "Trial" and made["agent"] == "claude"
-                assert (Path(made["home"]) / "instructions.md").read_text() == "whoami"
-                thread = made["thread"]
-            except (ValueError, KeyError, OSError, AssertionError):
-                return self.reply(f"Couldn't make Trial: {answer}".split(), 0.01)
-            sent = call("thread_send", {"thread": thread, "message": "Check the green lamp.", "reply": False})
-            return self.reply(("Trial is ready." if sent == f"Sent to thread {thread}." else sent).split(), 0.01)
+            return self.reply(make_trial_bot(call, "claude").split(), 0.01)
         if "whichsetup" in lowered:
             return self.reply(self.setup.split(), 0.01)
         if "serveit" in lowered:
-            # A small server, started through Agent Hub's process_start as an agent would.
-            started = self.call_tool("process_start", {
-                "command": "python3 -u -m http.server 0 --bind 127.0.0.1", "name": "web"})
-            return self.reply(started.split(), 0.01)
+            return self.reply(self.call_tool("process_start", WEB_SERVER).split(), 0.01)
         if "whoami" in lowered:
             return self.reply(f"I am {self.bot}.".split() if self.bot else ["I", "am", "nobody's", "bot."], 0.01)
         if text.startswith("Agent Hub restarted while you were working.") and self.resumed:
@@ -923,9 +894,7 @@ class Session:
             return self.reply(f"Read the code for {ticket}.".split(), 0.01)
         n = self.plans.get(ticket, 0) + 1
         self.plans[ticket] = n
-        answer = self.call_tool("task_plan", {
-            "id": ticket,
-            "plan": f"Plan v{n} of {ticket}\n\n1. Read the README\n2. Fix the typo in its first line"})
+        answer = self.call_tool("task_plan", {"id": ticket, "plan": plan_text(n, ticket)})
         return self.reply(f"Wrote plan v{n} of {ticket}. {answer}".split(), 0.01)
 
     def run(self):
@@ -946,6 +915,65 @@ class Session:
                 first = self.queued[0]
                 texts = self.take_in()
                 self.turn({**first, "message": {"role": "user", "content": "\n".join(texts)}})
+
+
+def what_is_asked(text):
+    """A message as it's echoed, the part of it that asks for something (which picks the turn), and whether the
+    app said first that a usage limit has reset."""
+    notice = LIMIT_RESET + "\n"
+    reset = text.startswith(notice)
+    text = text.removeprefix(notice)
+    # A bot's own last update, quoted in front of the message, isn't what it's asked.
+    asked = re.sub(r"^The user hasn't answered your last update.*?\nYour last update[^\n]*\n+", "", text, flags=re.S)
+    asked = re.sub(r"^You answered the user[^\n]*\n+", "", asked)
+    # It's echoed without the instructions in between, which would fill the chat.
+    text = re.sub(r"(hasn't answered your last update).*?\n(Your last update)", r"\1. \2", text, count=1, flags=re.S)
+    # The note after an answer is echoed behind the message, so the message still reads first.
+    text = re.sub(r"^(You answered the user)[^\n]*\n+(.*)", r"\2 [\1]", text, flags=re.S)
+    if re.match(r"Pull request (?:PR-|r)\d+: (?:changes requested|comments)\n\n", text):
+        # The review's feedback, without the app's instructions at the end.
+        asked = text.rsplit("\n\n", 1)[0]
+    return text, asked, reset
+
+
+def quiet_review(asked):
+    """The pull request of an operator's comment `Quiet review answer`, or `fallback`, and whether it's that one."""
+    quiet = re.match(r"The operator commented on pull request (PR-\d+) \(.*?\): Quiet review (answer|fallback)", asked)
+    if not quiet:
+        return None
+    assert "The user reads your answer on the pull request, not in this chat." in asked
+    assert asked.endswith("End the turn with exactly NO_REPLY.")
+    return quiet.group(1), quiet.group(2) == "fallback"
+
+
+def merge_asked(text):
+    """The merge an approved pull request's answer asks for: its branch, its base, the pull request and the ticket."""
+    merge = re.search(r"Squash-merge (\S+) into (\S+) as one commit", text)
+    review = re.search(r'pull_request_review with pull_request "([\w-]+)"', text)
+    ticket = re.search(r'task_complete with id "([\w-]+)"', text)
+    if merge and (review or ticket):
+        return *merge.groups(), review and review.group(1), ticket and ticket.group(1)
+    return None
+
+
+def make_trial_bot(call, agent):
+    """Makes a bot on `agent` and writes to it, with `call` for Agent Hub's tools; what to say of it."""
+    # Agent Hub's own agent is a new bot's only when it's named.
+    named = {"agent": agent} if agent == "hub" else {}
+    answer = call("bot_create", {"name": "Trial", "instructions": "whoami", **named})
+    try:
+        made = json.loads(answer)
+        assert made["id"] == "trial" and made["name"] == "Trial" and made["agent"] == agent
+        assert (Path(made["home"]) / "instructions.md").read_text() == "whoami"
+        thread = made["thread"]
+    except (ValueError, KeyError, OSError, AssertionError):
+        return f"Couldn't make Trial: {answer}"
+    sent = call("thread_send", {"thread": thread, "message": "Check the green lamp.", "reply": False})
+    return "Trial is ready." if sent == f"Sent to thread {thread}." else sent
+
+
+def plan_text(version, ticket):
+    return f"Plan v{version} of {ticket}\n\n1. Read the README\n2. Fix the typo in its first line"
 
 
 def carried_on(text):
@@ -971,6 +999,11 @@ def name_chat(args):
     for required in ("--model haiku", "--tools  ", "--strict-mcp-config", "--no-session-persistence"):
         if required not in flags:
             sys.exit(f"fake-claude.py: the title request lacks {required.strip()}: {args[:-1]}")
+    print(title(prompt))
+
+
+def title(prompt):
+    """What the request `prompt` for a chat's title is answered with."""
     first = re.search(r"<first_message>\n(.*?)\n</first_message>", prompt, re.S)
     message = first.group(1) if first else ""
     # What was asked, for the checks: one line a request in $XDG_STATE_HOME/fake-title-requests.
@@ -979,12 +1012,11 @@ def name_chat(args):
         with open(os.path.join(state, "fake-title-requests"), "a") as asked:
             asked.write("asked: " + (message.strip().splitlines() or [""])[0] + "\n")
     if "failtitle" in message:
-        sys.exit("fake-claude.py: no title today")
+        sys.exit("no title today")
     if "autoname" in message:
-        print("Chat about " + " ".join(message.split()[:3]))
-    else:
-        # A title that is the first line, as a model might give a short message.
-        print(message.strip().splitlines()[0] if message.strip() else "")
+        return "Chat about " + " ".join(message.split()[:3])
+    # A title that is the first line, as a model might give a short message.
+    return message.strip().splitlines()[0] if message.strip() else ""
 
 
 def emit(line):

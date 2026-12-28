@@ -2,6 +2,7 @@
 # the ticket's page, with Back: a bar in the message box's place says whose it
 # is and opens that bot. Nothing there writes, answers or stops, by mouse or by
 # key. Reassigning the ticket makes the thread the operator's, and back, in place.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan the work.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
 click Conversations
 text Start a chat

@@ -19,7 +19,7 @@ click Open full
 click Files
 text Filter files
 click 102 61
-textmatch Claude Code asked you to review · [0-9a-f]{7}
+textmatch Hub asked you to review · [0-9a-f]{7}
 enabled Merge
 notext This branch has conflicts with main
 # Advance only the target. The merge base and head haven't changed.
@@ -37,8 +37,8 @@ sh printf 'One more tip.\n' >> "$REPO/tips.md"
 sh scripts/commit-work.sh "$REPO" "Add a tip"
 sh python3 scripts/mcp-call.py "hello there" pull_request_open '{"title":"Check the demo","summary":"Added a tip."}' "Pull request PR-1 is updated"
 entity review id=r1 request.snapshot.base_branch=main
-textmatch Claude Code asked you to review · [0-9a-f]{7}
-textmatch Claude Code asked you to review again · [0-9a-f]{7}
+textmatch Hub asked you to review · [0-9a-f]{7}
+textmatch Hub asked you to review again · [0-9a-f]{7}
 sh python3 scripts/mcp-call.py "hello there" pull_request_get '{"id":"r1"}' > "$XDG/review-get"
 sh old_head=$(sed -n '1p' "$XDG/first-version"); old_target=$(sed -n '2p' "$XDG/first-version"); grep -E "Unix time [0-9]+, head $old_head, target tip $old_target, merge base $old_target" "$XDG/review-get"
 sh head=$(git -C "$REPO" rev-parse HEAD); target=$(git -C "$REPO" rev-parse main); base=$(git -C "$REPO" merge-base main HEAD); grep -E "Unix time [0-9]+, head $head, target tip $target, merge base $base" "$XDG/review-get"

@@ -2,6 +2,7 @@
 # straight back (scripts/fake-chatgpt.py, fake-chatgpt-browser.sh): Sign in, signed in by itself; Sign out; Cancel,
 # with Settings closed meanwhile; the callback port taken, then the address pasted; quitting ends a waiting sign-in.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # setup: mkdir -p "$HOME/openai" "$HOME/bin" && ln -s "$ROOT/scripts/fake-chatgpt-browser.sh" "$HOME/bin/fake-browser"
 # setup: nohup python3 "$ROOT/scripts/fake-chatgpt.py" "$FREE_PORT" "$HOME/openai" >"$HOME/openai/server.log" 2>&1 &
 # env: AGENT_HUB_CHATGPT_URL=http://127.0.0.1:$FREE_PORT

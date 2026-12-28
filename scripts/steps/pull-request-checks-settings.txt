@@ -4,6 +4,7 @@
 # setup: mkdir -p "$REPO/.agent-hub" && printf '%s\n' '{"version":1,"checks":[{"name":"unit","command":"make test","paths":["src/**"]}]}' > "$REPO/.agent-hub/checks.json"
 window
 click Repos
+textmatch demo · main.*
 rclick 124 96
 click Settings
 text Remove unit

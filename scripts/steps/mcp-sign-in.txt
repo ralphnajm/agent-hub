@@ -8,7 +8,7 @@
 # setup: nohup timeout 600 python3 "$ROOT/scripts/fake-mcp.py" --http "$FREE_PORT" --oauth --log "$XDG/oauth.log" > /dev/null 2>&1 < /dev/null & echo $! > "$XDG/fake.pid"
 # setup: ln -s "$ROOT/scripts/fake-browser.sh" "$XDG/../bin/fake-browser"
 # env: AR_TEST_BROWSER=$REPO/../bin/fake-browser
-text Message Claude Code
+text Message Hub
 click Demo · Settings
 text Search settings
 click Agents settings

@@ -1,7 +1,7 @@
 # A workspace credit refusal has no windows in the failed turn. The account
 # read supplies its 5-hour reset for the chat and usage popover, and the turn
 # carries on after that reset.
-# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+# setup: "$ROOT/scripts/ui-agents.py" claude codex
 key Escape
 text Message Claude Code
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1

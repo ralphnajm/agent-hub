@@ -4,6 +4,7 @@
 # goes on by itself once the limit resets; a used-up window on an account with credits, where nothing more is sent, neither
 # by the turn that saw it nor by a new chat, until both go on after the reset. No token or account detail is in the app's logs, session traces or data.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # setup: chmod +x "$ROOT/scripts/fake-chatgpt.py" && ln -s "${BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/agent-hub}" "$HOME/agent-hub"
 # setup: mkdir -p "$HOME/openai" && nohup python3 "$ROOT/scripts/fake-chatgpt.py" "$FREE_PORT" "$HOME/openai" >"$HOME/openai/server.log" 2>&1 &
 # env: AGENT_HUB_CHATGPT_URL=http://127.0.0.1:$FREE_PORT

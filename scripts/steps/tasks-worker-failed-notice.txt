@@ -1,5 +1,6 @@
 # A ticket's worker whose turns keep failing on the sign-in refresh race (the app tries each again,
 # three times, then gives up) ends Failed, and its owner hears: the operator gets a notification.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # env: AGENT_HUB_RETRY_DELAYS=1,1,1
 click Tickets
 text Search tickets

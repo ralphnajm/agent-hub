@@ -7,7 +7,7 @@
 # nothing listens at the third's address.
 # setup: cp "$ROOT/scripts/fake-mcp.py" "$XDG/../home/fake-mcp.py"
 # setup: nohup timeout 600 python3 "$ROOT/scripts/fake-mcp.py" --http "$FREE_PORT" --oauth > /dev/null 2>&1 < /dev/null & echo $! > "$XDG/fake.pid"
-text Message Claude Code
+text Message Hub
 click Demo · Settings
 text Search settings
 click Agents settings

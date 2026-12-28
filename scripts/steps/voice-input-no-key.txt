@@ -10,7 +10,7 @@ noitem Never heard.
 click Open Settings
 text Search settings
 shot settings
-click 930 602
+click sk-…
 type sk-test-123
 key Return
 text Clear

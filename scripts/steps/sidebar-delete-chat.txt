@@ -18,7 +18,8 @@ sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' => 1
 click 835 795
 type draft for deletion
 sql SELECT count(*) FROM entities WHERE kind = 'thread_draft' => 1
-sh python3 -c 'import json, os; from pathlib import Path; xdg = Path(os.environ["XDG"]); agents = json.loads((xdg / "state/agent-hub/agents.json").read_text())["agents"]; assert len(agents) == 2; (xdg / "agent-pid").write_text(str(agents[-1]["pid"]))'
+# Its agent's process, as the stand-in noted it with the turn. The idle chat has none.
+sh python3 -c 'import json, os; turns = open(os.environ["XDG"] + "/state/hub-prompts.jsonl").read().splitlines(); print(json.loads(turns[-1])["pid"])' > "$XDG/agent-pid" && kill -0 "$(cat "$XDG/agent-pid")"
 rclick 180 131
 text Delete
 key Up Return

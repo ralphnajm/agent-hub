@@ -1,7 +1,7 @@
 # A process an agent started opens as a terminal attached to it: its output
 # shows live, and what's typed reaches it, so Ctrl+C stops the server, which
 # says so in its output before it ends.
-click Message Claude Code
+click Message Hub
 type serveit
 key Return
 within 15 entity process id=p1 name=web status=running

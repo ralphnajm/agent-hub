@@ -37,9 +37,9 @@ entity review id=r1 title="Check the new demo"
 text You edited the title
 # An update from the author is a comment of its own and never replaces the summary.
 sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Check the new demo","summary":"Fixed the nits"}' "Pull request PR-1 on AH-1 is updated"
-text Claude Code commented: Fixed the nits
+text Hub commented: Fixed the nits
 entity review id=r1 request.summary="The new design"
 # The author's agent rewrites it with pull_request_update.
 sh python3 scripts/mcp-call.py "review the demo" pull_request_update '{"pull_request":"r1","summary":"The agent rewrote it"}' "Edited pull request PR-1"
 entity review id=r1 request.summary="The agent rewrote it"
-text Claude Code edited the description
+text Hub edited the description

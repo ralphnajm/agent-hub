@@ -1,9 +1,10 @@
 #!/bin/bash
 # Clicks through the app headless: runs each steps file under scripts/steps/
 # (or the ones named) with scripts/screenshot.sh INPUT=…, on a private Xvfb,
-# each against a fresh fixture: a demo git repo, and settings with only
-# Claude Code on, whose CLI is scripts/fake-claude.py (recorded sessions, no
-# model). Runs JOBS files at a time (default: half the CPUs, from 1 to 6), each
+# each against a fresh fixture: a demo git repo, and settings with only Agent
+# Hub's own agent on, signed in to ChatGPT and Claude, whose helper is
+# scripts/fake-hub.py (no model). `# setup: "$ROOT/scripts/ui-agents.py" claude`
+# in a steps file has others on instead. Runs JOBS files at a time (default: half the CPUs, from 1 to 6), each
 # on its own display, session bus, home and runtime folder. Prints each file's result
 # as it finishes, then a summary; fails if any step fails or the app panics.
 #
@@ -86,13 +87,12 @@ GITCONFIG
 {
   "version": 4,
   "setup_done": true,
-  "agents": ["claude"],
   "repos": ["$repo"],
   "last_repo": "$repo",
-  "main_window": {"width": ${SIZE%%x*}, "height": ${SIZE##*x}, "maximized": false},
-  "agent_defaults": {"claude": {"path": "$root/scripts/fake-claude.py"}}
+  "main_window": {"width": ${SIZE%%x*}, "height": ${SIZE##*x}, "maximized": false}
 }
 JSON
+        XDG="$dir/xdg" "$root/scripts/ui-agents.py" hub --stand-in
         # A port of this case's own, for a stand-in server a steps file starts.
         FREE_PORT=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
         export FREE_PORT
@@ -108,6 +108,10 @@ JSON
                 "# env: "*) env+=("$(REPO="$repo" envsubst <<< "${line#\# env: }")") ;;
             esac
         done < "$steps"
+        # The stand-in for the helper, unless the steps file has the real one.
+        if [ -e "$dir/xdg/state/fake-hub" ]; then
+            env+=("AR_TEST_HUB_HELPER=$root/scripts/fake-hub.py")
+        fi
         # Software rendering and screenshot encoding can otherwise each use
         # every CPU in every worker.
         export LP_NUM_THREADS=${LP_NUM_THREADS:-2} MAGICK_THREAD_LIMIT=${MAGICK_THREAD_LIMIT:-1}

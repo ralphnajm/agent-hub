@@ -1,7 +1,7 @@
 # Typing / in a chat on Agent Hub's own agent lists the skills it finds, the repo's and the user's; picking one asks the
 # model to use it by its name and file. Signed in to Claude alone, it names the chat with Haiku. Hub runs by its real
 # helper and pi-claude-code against a stand-in Claude Code (scripts/fake-claude.py, on a plan).
-# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'hub']; settings['default_agent'] = 'hub'; json.dump(settings, open(path, 'w'))"
+# setup: "$ROOT/scripts/ui-agents.py" claude hub --default hub
 # setup: mkdir -p "$REPO/.agents/skills/tidy" "$HOME/.claude/skills/journal" && printf -- '---\nname: tidy\ndescription: Tidies the text of a file\n---\nTidy it.\n' > "$REPO/.agents/skills/tidy/SKILL.md" && printf -- '---\nname: journal\ndescription: Keeps a daily journal\n---\nWrite it.\n' > "$HOME/.claude/skills/journal/SKILL.md"
 # env: AGENT_HUB_SECRETS=file
 # env: FAKE_CLAUDE_PLAN=max

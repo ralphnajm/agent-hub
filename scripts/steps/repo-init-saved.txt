@@ -6,7 +6,7 @@ text Initialize Git repo?
 shot saved-offer
 key Escape
 notext Initialize Git repo?
-text Message Claude Code
+text Message Hub
 sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'repos' AND body LIKE '%/demo"%' => 1
 nofile $REPO/.git/HEAD
 click 835 444

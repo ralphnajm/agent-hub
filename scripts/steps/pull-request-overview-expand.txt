@@ -55,9 +55,9 @@ click 700 131
 text Copy main
 # Compact: the first comment and the reply count, not the reply.
 text Thread on src/main.rs:7: Say hi instead? · Outdated
-notext Claude Code: Kept hello: it matches the README.
+notext Hub: Kept hello: it matches the README.
 click Thread on src/main.rs:7: Say hi instead? · Outdated
-text Claude Code: Kept hello: it matches the README.
+text Hub: Kept hello: it matches the README.
 text You: Say hi instead?
 text Show in Files
 text Reply
@@ -72,7 +72,7 @@ sql SELECT json_extract(body, '$.request.threads[0].comments[2].text') FROM enti
 text You: Then say so in a comment.
 # Fold it again.
 click Fold thread on src/main.rs:7
-notext Claude Code: Kept hello: it matches the README.
+notext Hub: Kept hello: it matches the README.
 text Thread on src/main.rs:7: Say hi instead? · Outdated
 # Show in Files is the current code: the new line is there, the old one only in the thread's card.
 click Thread on src/main.rs:7: Say hi instead? · Outdated

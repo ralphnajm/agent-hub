@@ -1,6 +1,7 @@
 # Agent Hub's own agent is off, marked experimental, and named nowhere in the data, whose version stays the release
 # before's. Turning it on in Settings backs the data up, moves its version on and stores the agent; turning it off
 # again leaves the version. Its row says it always has full access, as the permission mode (Auto) doesn't apply.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # env: AR_TEST_SETTINGS=agents
 text Search settings
 sql SELECT user_version FROM pragma_user_version => 12

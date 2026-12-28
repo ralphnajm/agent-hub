@@ -1,6 +1,7 @@
 # Agent Hub's own agent as the default, signed in to neither ChatGPT nor Claude (the stand-in Claude Code is on no
 # plan): a ticket started without an agent stays on Hub, which says it has no model and offers both sign-ins. No other
 # agent takes it. Hub runs by its real helper (no network).
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # env: AGENT_HUB_SECRETS=file
 # env: AR_TEST_SETTINGS=agents
 text Search settings

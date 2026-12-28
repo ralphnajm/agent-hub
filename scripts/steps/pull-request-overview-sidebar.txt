@@ -43,7 +43,7 @@ text Demo pushed 1 commit
 # Whole page: the column is beside the conversation.
 text Status
 text Author
-text Author Claude Code
+text Author Hub
 text Reviewer You
 text Ticket
 textmatch Ticket AH-1: Check the greeting, .*
@@ -57,7 +57,7 @@ notext Author
 text Demo pushed 1 commit
 shot hidden
 click Show pull request properties
-text Author Claude Code
+text Author Hub
 # The ticket opens from its row.
 click Ticket AH-1: Check the greeting, In development
 text Back to tickets

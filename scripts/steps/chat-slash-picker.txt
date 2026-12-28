@@ -2,6 +2,7 @@
 # The picker's matches are computed in the background and its rows aren't in the
 # accessibility tree, so nothing shows when they are ready: plain waits.
 # The agent's commands are read in the background as the app starts.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 click 835 444
 wait 1500
 type /

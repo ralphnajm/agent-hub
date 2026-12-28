@@ -1,6 +1,7 @@
 # Claude Code updated by hand while the app is open: once the app reads the new
 # version (here through Update, which finds it current), the model picker shows
 # its models with no restart.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # setup: bash "$ROOT/scripts/seed-updates.sh"
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'software_update' => 3
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'claude' AND body LIKE '%"Fable"%' => 1

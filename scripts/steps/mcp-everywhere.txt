@@ -8,6 +8,7 @@
 # The stand-in agent says which servers it was started with (`whichservers`),
 # and whether it loaded its account's connectors and its own files' servers.
 # The server is scripts/fake-mcp.py; the app checks it itself.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # setup: cp "$ROOT/scripts/fake-mcp.py" "$XDG/../home/fake-mcp.py"
 text Message Claude Code
 click Demo · Settings

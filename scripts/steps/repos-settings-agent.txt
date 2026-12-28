@@ -1,5 +1,5 @@
 # A repo's open Settings tab follows the agents enabled in app Settings.
-# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+# setup: "$ROOT/scripts/ui-agents.py" claude codex
 # setup: mkdir -p "$REPO/.claude/commands" "$REPO/.agents/skills/codex-check" && printf 'Claude setup\n' > "$REPO/.claude/commands/claude-check.md" && printf '%s\n' '---' 'name: codex-check' 'description: Codex setup' '---' > "$REPO/.agents/skills/codex-check/SKILL.md"
 click Repos
 rclick demo · main · Uncommitted changes

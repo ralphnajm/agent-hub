@@ -1,5 +1,6 @@
 # On the first run, a plain folder passed on the command line is offered Git
 # initialization before it joins the repo list.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # setup: mv "$REPO/.git" "$REPO/../original.git" && sed -i -e 's/"setup_done": true/"setup_done": false/' -e 's/"repos": \[.*\]/"repos": []/' "$XDG/config/agent-hub/settings.json"
 # env: GIT_CEILING_DIRECTORIES=$REPO/..
 text Next

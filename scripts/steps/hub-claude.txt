@@ -6,7 +6,7 @@
 # setup: ln -s "${BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/agent-hub}" "$HOME/agent-hub"
 # setup: mkdir -p "$HOME/openai" && nohup python3 "$ROOT/scripts/fake-chatgpt.py" "$FREE_PORT" "$HOME/openai" >"$HOME/openai/server.log" 2>&1 &
 # Codex is on too (scripts/fake-codex.py): Claude Code can't be turned off with only Agent Hub's own agent left.
-# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
+# setup: "$ROOT/scripts/ui-agents.py" claude codex
 # env: AGENT_HUB_CHATGPT_URL=http://127.0.0.1:$FREE_PORT
 # env: AGENT_HUB_SECRETS=file
 # env: FAKE_CLAUDE_PLAN=max

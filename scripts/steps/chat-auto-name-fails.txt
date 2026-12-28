@@ -5,7 +5,7 @@ type failtitle fix the index
 key Return
 item OK: failtitle fix the index
 file state/fake-title-requests asked: failtitle fix the index
-within 20 log Could not ask Claude Code for a chat's name
+within 20 log Could not ask Hub for a chat's name
 entity thread "title=failtitle fix the index" state=idle
 noentity thread title_source=auto
 noitem Could not

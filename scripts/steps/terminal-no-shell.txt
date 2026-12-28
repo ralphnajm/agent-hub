@@ -1,7 +1,7 @@
 # A shell that can't start, with no other terminal open, is a notification and
 # no blank panel: the panel stays hidden and the keys stay with the message box.
 # env: SHELL=/nonexistent/shell
-click Message Claude Code
+click Message Hub
 type hello
 key Return
 item OK: hello

@@ -1,6 +1,7 @@
 # Turns of Agent Hub's own agent, by its real helper on its fake model (no network): each runs in a process of its own,
 # which is gone once the turn is. A message sent while a tool runs goes into the turn; one sent as the turn ends arrives
 # once either way; Stop ends the turn, and what waited goes with the next message.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # env: AGENT_HUB_PI_FAKE_MODEL=1
 # env: AR_TEST_SETTINGS=agents
 text Search settings

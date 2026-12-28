@@ -42,7 +42,7 @@ sql SELECT count(*) FROM entities, json_each(json_extract(body, '$.request.timel
 sql SELECT count(*) FROM entities, json_each(body, '$.request.timeline') WHERE entities.kind = 'review' AND entities.id = 'r1' AND json_extract(value, '$.event') = 'comment' => 1
 click 600 162                 # Review row
 click 102 61                  # Overview
-text Claude Code commented: Rebased onto main.
+text Hub commented: Rebased onto main.
 notext asked you to review again
 notext rebased
 shot rebased

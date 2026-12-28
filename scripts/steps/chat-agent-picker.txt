@@ -1,5 +1,6 @@
 # A started Claude Code chat offers Codex as soon as it is enabled in Settings.
 # Codex reports no models. Closing the picker leaves a trigger that can undo the pick.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 # setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
 # env: FAKE_CODEX_EMPTY_MODELS=1
 click Message Claude Code

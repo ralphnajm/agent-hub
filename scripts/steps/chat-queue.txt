@@ -1,5 +1,5 @@
 # A message sent during a turn with no tool call to end (the slow reply)
-# waits (shown above the message box) until the turn ends; then Claude Code
+# waits (shown above the message box) until the turn ends; then Hub
 # takes it in, in a turn of its own.
 click 835 444
 type go slow please

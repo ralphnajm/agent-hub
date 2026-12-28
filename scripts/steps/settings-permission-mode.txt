@@ -1,5 +1,6 @@
 # One permission mode for every agent, in Settings › Agents: Auto by default,
 # Full access when picked, kept in the settings.
+# setup: "$ROOT/scripts/ui-agents.py" claude
 click 25 845
 text Search settings
 click 210 60

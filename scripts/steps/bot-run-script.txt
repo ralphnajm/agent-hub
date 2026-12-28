@@ -2,14 +2,14 @@
 # as a process of the bot (in its side panel with its log while it runs), and its outcome is the automation's run in
 # the popover. A script that calls `agent-hub notify` lands a notice in the bot's thread; one that exits with
 # a failure gives the bot one failure notice with its last lines.
-# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" "$XDG/data/agent-hub/bots/watcher/scripts" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" "$XDG/data/agent-hub/bots/watcher/scripts" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 # setup: printf '#!/bin/sh\necho checking "$1"\nagent-hub notify "codex is back"\n' > "$XDG/data/agent-hub/bots/watcher/scripts/ok.sh" && printf '#!/bin/sh\necho "disk is full"\nexit 3\n' > "$XDG/data/agent-hub/bots/watcher/scripts/bad.sh" && chmod +x "$XDG/data/agent-hub/bots/watcher/scripts/ok.sh" "$XDG/data/agent-hub/bots/watcher/scripts/bad.sh"
 # setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":2,"items":[{"id":"a1","name":"Codex check","trigger":{"type":"every","minutes":1440},"action":{"type":"run_script","script":"ok.sh","args":["two words"]},"created":%s},{"id":"a2","name":"Disk check","trigger":{"type":"every","minutes":1440},"action":{"type":"run_script","script":"scripts/bad.sh","timeout_minutes":5},"created":%s}]}' $((now - 600)) $((now - 600)) > "$XDG/data/agent-hub/bots/watcher/automations.json"
 click 25 65
 text Start a chat
 click Watcher
 # The session runs, so the bot hears notices.
-text Message Claude Code
+text Message Hub
 click 835 444
 type hello watcher
 key Return
@@ -44,7 +44,7 @@ rclick Disk check
 click Run now
 within 20 entity process name=scripts/bad.sh status=exited exit_code=3
 sql SELECT json_extract(body, '$.outcome') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a2' => Failed: exit 3
-within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.text') LIKE '%scripts/bad.sh failed: disk is full%' => 1
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%scripts/bad.sh failed: disk is full%' => 1
 click Disk check
 textmatch .+: Failed: exit 3
 text disk is full

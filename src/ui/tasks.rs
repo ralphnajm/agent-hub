@@ -762,6 +762,10 @@ impl WorkspaceView {
         if ar_tools::settings::NAMES.contains(&tool) || ar_tools::integrations::NAMES.contains(&tool) {
             return self.app_tool(&caller, tool, arguments, cx);
         }
+        if tool == ar_tools::app_usage::TOOL {
+            self.bot_of_thread(thread).ok_or("Only bots see how the app is used")?;
+            return self.app_usage_tool(arguments);
+        }
         if tool == ar_tools::bot_create::TOOL {
             return self.bot_create_tool(&caller, arguments, cx);
         }

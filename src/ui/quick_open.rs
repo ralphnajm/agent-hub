@@ -27,6 +27,7 @@ use super::sidebar::path_name;
 use super::sizes::{IconSize, SizeExt as _, Text};
 use super::workspace::WorkspaceView;
 use crate::quick_open::{Hit, Index, LIMIT, Row, Tab, Target};
+use ar_data::app_usage::Count;
 use ar_repo::files::Entry;
 use ar_repo::grep::{self, Running};
 
@@ -373,9 +374,15 @@ impl QuickOpen {
     }
 
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end(false, window, cx);
+    }
+
+    /// Closes the search, a result of it `opened` or not.
+    fn end(&mut self, opened: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.shown {
             return;
         }
+        crate::app_usage::record(Count::Searched { tab: self.tab.counted(), opened });
         self.shown = false;
         self.choosing_repo = false;
         self.searching = None;
@@ -416,7 +423,7 @@ impl QuickOpen {
                 cx.notify();
             }
             target => {
-                self.close(window, cx);
+                self.end(true, window, cx);
                 cx.emit(QuickOpenEvent::Open(target));
             }
         }

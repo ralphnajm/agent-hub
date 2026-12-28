@@ -25,6 +25,7 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::subscriptions::{self as sign_in, Provider, Spot};
 use ar_agents::AgentKind;
 use ar_agents::{Readiness, StepStatus};
+use ar_data::app_usage::{Command, How};
 use ar_repo::worktree::{Kept, Landed};
 
 impl ChatView {
@@ -504,7 +505,10 @@ impl ChatView {
                                     .primary()
                                     .rounded_full()
                                     .tooltip("Stop")
-                                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        crate::app_usage::ran(Command::StopAgent, How::Button);
+                                        this.stop(cx);
+                                    }))
                             });
                             let send = (!busy || can_send || recording).then(|| {
                                 let button = Button::new("send")

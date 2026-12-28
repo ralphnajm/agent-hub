@@ -10,6 +10,7 @@ use gpui::{Context, Window};
 use gpui_component::input::{Escape, MoveDown, MoveUp};
 
 use ar_agents::transcript::Item;
+use ar_data::app_usage::{Command, How};
 
 impl ChatView {
     /// The user's messages in the thread, oldest first: each as it shows
@@ -93,6 +94,7 @@ impl ChatView {
         if runner.works_for().is_some() || !(runner.transcript.busy && runner.has_session()) {
             return false;
         }
+        crate::app_usage::ran(Command::StopAgent, How::Shortcut);
         self.stop(cx);
         true
     }

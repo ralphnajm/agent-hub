@@ -42,7 +42,7 @@ impl WorkspaceView {
     }
 
     /// The tab showing in `repo`.
-    fn active_tab(&self, repo: &Path) -> Option<RepoTab> {
+    pub(super) fn active_tab(&self, repo: &Path) -> Option<RepoTab> {
         let tabs = self.sidebar.repo_tabs.get(repo)?;
         tabs.tabs.get(tabs.active?).cloned()
     }

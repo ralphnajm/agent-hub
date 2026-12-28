@@ -17,6 +17,7 @@ use ar_agents::AgentKind;
 use ar_data::Actor;
 use ar_store::bots::NewBot;
 use ar_tasks::{AgentSpec, Host, ThreadRef};
+use ar_tools::app_usage;
 use ar_tools::bot_create;
 use ar_tools::integrations::{self, Call as IntegrationCall, Effects};
 use ar_tools::settings::{self, Call as SettingsCall, Options};
@@ -68,6 +69,14 @@ impl WorkspaceView {
             toast(Notification::info(format!("{who} changed {what}")), cx);
         }
         Ok(text)
+    }
+
+    /// How the app is used over the days asked for, up to now.
+    pub(super) fn app_usage_tool(&self, arguments: &serde_json::Value) -> Result<String, String> {
+        let (from, to) = app_usage::parse(arguments, crate::clock::today())?;
+        let hub = self.tasks.hub();
+        crate::app_usage::write(hub);
+        hub.read(|read| app_usage::report(read, from, to)).map_err(|err| err.to_string())
     }
 
     /// Makes a bot on behalf of the caller, without opening it.

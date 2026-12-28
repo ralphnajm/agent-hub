@@ -59,7 +59,7 @@ impl ReviewsPage {
         Self { cursor: None, screens: Vec::new(), focus: cx.focus_handle(), history_input, history_scroll }
     }
 
-    fn screen(&self, id: ReviewId) -> Option<&Entity<ReviewScreen>> {
+    pub(super) fn screen(&self, id: ReviewId) -> Option<&Entity<ReviewScreen>> {
         self.screens.iter().find(|(of, ..)| *of == id).map(|(_, screen, _)| screen)
     }
 }

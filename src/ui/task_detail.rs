@@ -34,6 +34,7 @@ use crate::ui::assets::{app_mark, host_icon};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::resize_handle::{Side, Split, pane_toggle, pane_visible, show_pane, workspace_width};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_data::app_usage::How;
 use ar_store::threads::relative_time;
 use ar_store::ui_state::Pane;
 use ar_tasks::data::HistoryEntry;
@@ -542,6 +543,9 @@ impl WorkspaceView {
             "shift-m" if self.tasks.tasks().get(id).is_some_and(|task| task.project.is_some()) => Field::Milestone,
             _ => return false,
         };
+        if let Some(command) = field.command() {
+            crate::app_usage::ran(command, How::Shortcut);
+        }
         show_pane(Pane::TaskProperties);
         self.open_picker(field, Target::Task(id), window, cx);
         true

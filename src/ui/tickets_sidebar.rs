@@ -14,6 +14,7 @@ use super::tickets_view::TicketScope;
 use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_data::app_usage::{Command, How};
 use ar_tasks::projects::{Project, ProjectId, ProjectStatus};
 
 pub use ar_store::ui_state::{ProjectTab, TicketsPage};
@@ -178,7 +179,9 @@ impl WorkspaceView {
                 let menu =
                     menu.item(PopupMenuItem::new("New ticket").icon(icon(IconName::Plus, IconSize::Sm)).on_click(
                         move |_, window, cx| {
-                            let _ = ticket.update(cx, |this, cx| this.new_ticket_here(window, cx));
+                            let _ = ticket.update(cx, |this, cx| {
+                                this.run(Command::NewTicket, How::Menu, window, cx);
+                            });
                         },
                     ));
                 let project = |label: SharedString, team: Option<String>| {

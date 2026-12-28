@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ar_data::app_usage::SearchTab;
 use ar_repo::files::Entry;
 use ar_repo::fuzzy;
 use ar_repo::grep::Match;
@@ -48,6 +49,18 @@ impl Tab {
             Self::Documents => "Documents",
             Self::Reviews => "Pull requests",
             Self::Conversations => "Conversations",
+        }
+    }
+
+    /// What it's counted as.
+    pub fn counted(self) -> SearchTab {
+        match self {
+            Self::Files => SearchTab::Files,
+            Self::Contents => SearchTab::Contents,
+            Self::Tickets => SearchTab::Tickets,
+            Self::Documents => SearchTab::Documents,
+            Self::Reviews => SearchTab::PullRequests,
+            Self::Conversations => SearchTab::Conversations,
         }
     }
 

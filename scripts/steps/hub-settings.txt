@@ -3,7 +3,7 @@
 # setup: "$ROOT/scripts/ui-agents.py" hub
 # env: AR_TEST_SETTINGS=models
 text Search settings
-sql SELECT user_version FROM pragma_user_version => 13
+sql SELECT user_version FROM pragma_user_version => 14
 notext Enable Hub
 notext Permission mode
 text Choose default model

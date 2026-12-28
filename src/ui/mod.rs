@@ -10,6 +10,7 @@ mod bot_mcp;
 mod bot_settings;
 mod bots;
 mod chat;
+mod commands;
 mod continue_with;
 mod conversation_history;
 mod conversations;
@@ -279,6 +280,7 @@ pub fn run(agents: Vec<DetectedAgent>, repo: Option<PathBuf>) {
         places::init(cx);
         // What other processes write (the tools agents call) reaches the views too.
         crate::data::follow_other_processes(cx);
+        crate::app_usage::keep_writing(cx);
         theme::init(store::themes_dir(), cx);
         syntax::init(cx);
         doc_editor::init(cx);
@@ -298,6 +300,7 @@ pub fn run(agents: Vec<DetectedAgent>, repo: Option<PathBuf>) {
         cx.on_app_quit(|cx| {
             // What's typed in a document and not yet saved.
             documents::flush_all(cx);
+            crate::app_usage::write(crate::data::database());
             crate::data::recover_running(crate::data::database());
             crate::processes::quit(crate::data::database());
             terminal::quit();

@@ -9,7 +9,8 @@
 //! - **Writes**: [`Hub::apply`] runs an action in one transaction: the action
 //!   validates, puts and deletes entities and queues outbound effects; its
 //!   changes go to the change log, its effects to the outbox, and it all
-//!   commits or none of it does.
+//!   commits or none of it does. The one thing written otherwise is how the
+//!   app is used, which is no change to the user's data (see [`app_usage`]).
 //! - **Reads**: [`Hub::read`] gives a [`Reader`] over a read connection.
 //! - **Changes**: [`Hub::subscribe`] hears every commit's changed entities,
 //!   so views re-read what they show.
@@ -25,6 +26,7 @@
 //! effects out) sits on top and writes through the same actions.
 
 mod action;
+pub mod app_usage;
 pub mod catalog;
 pub mod data_migrations;
 mod entity;

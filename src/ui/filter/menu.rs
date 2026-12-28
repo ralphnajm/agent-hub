@@ -18,10 +18,12 @@ use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_
 
 use super::chips::OnEdit;
 use super::{Choice, DATE_PRESETS, Edit, Field, FilterSet, Kind, Mark, ON, Tone, custom_days, custom_range};
+use crate::app_usage::ran;
 use crate::ui::assets::provider_icon;
 use crate::ui::avatar::BotAvatar;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_data::app_usage::{Command, How};
 
 const PANEL_WIDTH: f32 = 248.;
 const LIST_HEIGHT: f32 = 480.;
@@ -608,6 +610,9 @@ pub fn filter_button(
         .open(open)
         .track_focus(&focus)
         .on_open_change(move |open, window, cx| {
+            if *open {
+                ran(Command::FilterTickets, How::Button);
+            }
             toggle.update(cx, |menu, cx| if *open { menu.show(window, cx) } else { menu.hide(window, cx) });
         })
         .trigger(

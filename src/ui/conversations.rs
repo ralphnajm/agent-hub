@@ -32,6 +32,7 @@ use crate::ui::chat::activity_orb;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_data::app_usage::{Command, How};
 use ar_orbs::{OrbSize, OrbState};
 use ar_repo::worktree::Removal;
 use ar_store::bots::Bot;
@@ -588,7 +589,7 @@ impl WorkspaceView {
                     .tooltip(tooltip)
                     .on_click(cx.listener(move |this, _, window, cx| match heading {
                         Heading::Bots => this.open_bot_form(window, cx),
-                        Heading::Chats => this.new_chat(window, cx),
+                        Heading::Chats => this.run(Command::NewChat, How::Button, window, cx),
                     })),
             )
             .into_any_element()

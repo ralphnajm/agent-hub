@@ -18,6 +18,7 @@ use super::ChatView;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::voice::{self, Capture};
+use ar_data::app_usage::{Command, How};
 use ar_voice::Choice;
 
 /// A press longer than this is held, and letting go stops the recording;
@@ -173,6 +174,8 @@ impl ChatView {
         voice::read_soon(cx);
         match Capture::start() {
             Ok(capture) => {
+                let how = if matches!(held, Some(Source::Key)) { How::Shortcut } else { How::Button };
+                crate::app_usage::ran(Command::VoiceInput, how);
                 let ticker = cx.spawn(async move |this, cx| {
                     loop {
                         let still = cx.update(|cx| cx.reduce_motion() || !crate::ui::settings::prefs(cx).animations);

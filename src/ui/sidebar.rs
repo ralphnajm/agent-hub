@@ -17,6 +17,7 @@ use super::workspace::WorkspaceView;
 use super::{OpenSettings, QuickOpen, ToggleSidebar};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, NAV_BUTTON_SIZE, NAV_RAIL_WIDTH, SizeExt as _, TITLE_BAR_CONTROL_SIZE, Text};
+use ar_data::app_usage::{Command, How};
 use ar_store::settings::schema::Tab;
 use ar_store::ui_state::SidebarState;
 
@@ -150,9 +151,9 @@ impl WorkspaceView {
             .child(icon(glyph, IconSize::Md))
             .accessibility_label(label)
             .tooltip_with_action(label, &ToggleSidebar, None)
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
-                this.toggle_sidebar(cx);
+                this.run(Command::ToggleSidebar, How::Button, window, cx);
             }))
     }
 
@@ -211,7 +212,7 @@ impl WorkspaceView {
                     .child(icon(IconName::Search, IconSize::Lg))
                     .accessibility_label("Search")
                     .tooltip_with_action("Search", &QuickOpen, None)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_quick_open(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Command::Search, How::Button, window, cx))),
             )
             .child(entry(
                 "rail-conversations",
@@ -255,7 +256,7 @@ impl WorkspaceView {
                         cx,
                     ))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_app_settings(window, cx);
+                        this.run(Command::Settings, How::Button, window, cx);
                         if let Some(page) = &this.app_settings {
                             page.update(cx, |page, cx| page.open_tab(Tab::General, window, cx));
                         }

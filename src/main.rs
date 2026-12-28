@@ -2,6 +2,7 @@
 //! installed on the machine, to chat with them and review their work.
 
 mod agents;
+mod app_usage;
 mod bot_keys;
 mod browser;
 mod chatgpt;

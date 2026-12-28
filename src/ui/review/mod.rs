@@ -20,7 +20,7 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme as _, h_flex};
 
-pub use screen::{ReviewScreen, ScreenEvent};
+pub use screen::{ReviewScreen, ScreenEvent, ScreenTab};
 
 use super::thread_route::Route;
 use super::workspace::WorkspaceView;

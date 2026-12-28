@@ -31,11 +31,13 @@ use super::tickets_sidebar::TicketsPage;
 use super::tickets_view::{TicketScope, TicketsView};
 use super::work_state::{Standing, WorkState};
 use super::workspace::WorkspaceView;
+use crate::app_usage::ran;
 use crate::clock::now;
 use crate::ui::host_mark::ticket_key;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::places;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_data::app_usage::{Command, How};
 use ar_store::threads::ThreadState;
 use ar_store::ui_state::Pane;
 use ar_tasks::{
@@ -1100,7 +1102,7 @@ impl WorkspaceView {
                     .small()
                     .tooltip("New ticket (N)")
                     .accessibility_label("New ticket")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_new_task(None, window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Command::NewTicket, How::Button, window, cx))),
             )
             .into_any_element()
     }
@@ -1316,7 +1318,7 @@ impl WorkspaceView {
                         })
                     }
                     "n" if this.board.showing != Showing::Deleted => {
-                        this.open_new_task(None, window, cx);
+                        this.run(Command::NewTicket, How::Shortcut, window, cx);
                         true
                     }
                     _ => this.task_page_key(key, window, cx),
@@ -1468,9 +1470,10 @@ impl WorkspaceView {
                             .ghost()
                             .small()
                             .tooltip("New ticket")
-                            .on_click(
-                                cx.listener(move |this, _, window, cx| this.open_new_task_in(&added, window, cx)),
-                            ),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                ran(Command::NewTicket, How::Button);
+                                this.open_new_task_in(&added, window, cx);
+                            })),
                     ),
             )
             .child(

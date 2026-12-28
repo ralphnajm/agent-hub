@@ -2,6 +2,7 @@
 //! (`agent-hub --mcp-tools`), and how it reaches the running app; and the
 //! gateway to the user's own MCP servers (`agent-hub --mcp-gateway`).
 
+pub mod app_usage;
 pub mod bot_create;
 pub mod bot_settings;
 pub mod cli;

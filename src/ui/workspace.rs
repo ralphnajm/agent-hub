@@ -30,6 +30,7 @@ use crate::ui::bot_settings::{AutomationForm, BotSettings};
 use crate::ui::bots::BotForm;
 use crate::ui::chat::ChatView;
 use crate::ui::chat::VoiceSource;
+use crate::ui::commands::{Shown, dispatched};
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::files::{FilesPanel, Folder, Folders};
 use crate::ui::hover_card::HoverCards;
@@ -53,6 +54,7 @@ use ar_agents::policy::ToolPolicy;
 use ar_agents::{AgentKind, Capabilities, DetectedAgent, ModelOption, Provider, Readiness};
 use ar_data::Actor;
 use ar_data::Entity as _;
+use ar_data::app_usage::{Command, How};
 use ar_data::catalog::{AgentOffer, Asked, CatalogAction, RepoOffer};
 use ar_profiles::Profile;
 use ar_profiles::data::{AuthorProfile, OperatorProfile};
@@ -312,6 +314,8 @@ pub struct WorkspaceView {
     /// The Reviews screen's screens and keys.
     pub(super) reviews_page: super::reviews_page::ReviewsPage,
     pub(super) projects_page: super::projects_page::ProjectsPage,
+    /// What was on screen as the window last drew, to count what's opened.
+    pub(super) shown: Option<Shown>,
 }
 
 /// Where a repo just added shows.
@@ -626,6 +630,7 @@ impl WorkspaceView {
             review_events: None,
             reviews_page: super::reviews_page::ReviewsPage::new(&review_history_query, window, cx),
             projects_page: super::projects_page::ProjectsPage::new(),
+            shown: None,
         };
         this.show_tickets(TicketScope::All, window, cx);
         this.tasks_changed(cx);
@@ -1068,7 +1073,7 @@ impl WorkspaceView {
     }
 
     /// Opens the chat `step` places after the open one in the list (before, when negative).
-    fn step_thread(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn step_thread(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         let order = self.chat_order(cx);
         if order.is_empty() {
             return;
@@ -1089,6 +1094,7 @@ impl WorkspaceView {
 
     /// Opens the chat at `index`, as the list shows them.
     fn open_nth_thread(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        crate::app_usage::ran(Command::NumberedChat, How::Shortcut);
         if let Some((repo, id)) = self.chat_order(cx).get(index).cloned() {
             self.open_thread(&repo, &id, window, cx);
         }
@@ -1895,9 +1901,13 @@ impl WorkspaceView {
         Some(settings)
     }
 
+    pub(super) fn terminals_open(&self, cx: &App) -> bool {
+        self.terminals.read(cx).is_open()
+    }
+
     /// Shows the terminals or hides them: a new one opens where the user is
     /// (see [`Self::terminal_folder`]) when there's none.
-    fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.terminal_folder(cx);
         let terminals = self.terminals.clone();
         terminals.update(cx, |terminals, cx| terminals.toggle(&folder, window, cx));
@@ -1951,6 +1961,7 @@ impl Render for WorkspaceView {
         self.leave_worker_view();
         self.clear_visible_unread(cx);
         self.note_places(cx);
+        self.count_places(cx);
         let theme = cx.theme().clone();
         let app_settings = self.app_settings.clone();
         let section = self.rail();
@@ -2048,14 +2059,14 @@ impl Render for WorkspaceView {
             // Where the keys rest when nothing shown takes them: a child nothing can click, so a click
             // on bare ground doesn't move them there, under the handlers of this element.
             .child(div().absolute().size_0().track_focus(&self.root_focus))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
-            .on_action(cx.listener(|this, _: &NewThread, window, cx| this.new_chat(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+                this.run(Command::ToggleSidebar, dispatched(window), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewThread, window, cx| {
+                this.run(Command::NewChat, dispatched(window), window, cx);
+            }))
             .on_action(cx.listener(|this, _: &FocusComposer, window, cx| {
-                if this.sidebar.history_open {
-                    this.focus_history(window, cx);
-                } else if let Some(chat) = this.active_chat().cloned() {
-                    chat.update(cx, |chat, cx| chat.focus_input(window, cx));
-                }
+                this.run(Command::FocusMessage, dispatched(window), window, cx);
             }))
             .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
                 let beside = this.visible_chat().is_some_and(|chat| {
@@ -2100,10 +2111,18 @@ impl Render for WorkspaceView {
             .on_modifiers_changed(
                 cx.listener(|this, _: &gpui::ModifiersChangedEvent, window, cx| this.voice_keys_up(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &NextThread, window, cx| this.step_thread(1, window, cx)))
-            .on_action(cx.listener(|this, _: &PreviousThread, window, cx| this.step_thread(-1, window, cx)))
-            .on_action(cx.listener(|this, _: &NextReview, window, cx| this.next_review(window, cx)))
-            .on_action(cx.listener(|this, _: &QuickOpen, window, cx| this.toggle_quick_open(window, cx)))
+            .on_action(cx.listener(|this, _: &NextThread, window, cx| {
+                this.run(Command::NextChat, dispatched(window), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousThread, window, cx| {
+                this.run(Command::PreviousChat, dispatched(window), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextReview, window, cx| {
+                this.run(Command::NextPullRequest, dispatched(window), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &QuickOpen, window, cx| {
+                this.run(Command::Search, dispatched(window), window, cx);
+            }))
             .on_action(cx.listener(|this, _: &OpenThread1, window, cx| this.open_nth_thread(0, window, cx)))
             .on_action(cx.listener(|this, _: &OpenThread2, window, cx| this.open_nth_thread(1, window, cx)))
             .on_action(cx.listener(|this, _: &OpenThread3, window, cx| this.open_nth_thread(2, window, cx)))
@@ -2113,9 +2132,15 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &OpenThread7, window, cx| this.open_nth_thread(6, window, cx)))
             .on_action(cx.listener(|this, _: &OpenThread8, window, cx| this.open_nth_thread(7, window, cx)))
             .on_action(cx.listener(|this, _: &OpenThread9, window, cx| this.open_nth_thread(8, window, cx)))
-            .on_action(cx.listener(|_, _: &ShowShortcuts, window, cx| show_shortcuts(window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| this.toggle_terminal(window, cx)))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_app_settings(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
+                this.run(Command::Shortcuts, dispatched(window), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| {
+                this.run(Command::ToggleTerminal, dispatched(window), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.run(Command::Settings, dispatched(window), window, cx);
+            }))
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                 // Delete asks to delete the selected bot.
                 if bots
@@ -2142,9 +2167,9 @@ impl Render for WorkspaceView {
                     this.focus_history(window, cx);
                     return;
                 }
-                if find_key && let Some(chat) = this.visible_chat().cloned() {
+                if find_key && this.visible_chat().is_some() {
                     cx.stop_propagation();
-                    chat.update(cx, |chat, cx| chat.open_find(window, cx));
+                    this.run(Command::FindInChat, How::Shortcut, window, cx);
                     return;
                 }
                 // Escape goes back from a bot's thread when Stop Turn has other keys.
@@ -2167,7 +2192,7 @@ impl Render for WorkspaceView {
                     && this.worker_chat().is_none()
                 {
                     cx.stop_propagation();
-                    this.new_ticket_here(window, cx);
+                    this.run(Command::NewTicket, How::Shortcut, window, cx);
                     return;
                 }
                 if !tasks
@@ -2191,10 +2216,10 @@ impl Render for WorkspaceView {
                 }
                 if find_key || (key == "/" && !modifiers.modified() && !window.has_focused_input(cx)) {
                     cx.stop_propagation();
-                    this.focus_task_search(window, cx);
+                    this.run(Command::SearchTickets, How::Shortcut, window, cx);
                 } else if key == "f" && !modifiers.modified() && !window.has_focused_input(cx) {
                     cx.stop_propagation();
-                    this.open_task_filters(window, cx);
+                    this.run(Command::FilterTickets, How::Shortcut, window, cx);
                 } else if key == "n"
                     && !modifiers.modified()
                     && !window.has_focused_input(cx)
@@ -2202,7 +2227,7 @@ impl Render for WorkspaceView {
                 {
                     // Also when the board itself hasn't the focus, such as after its filter menu closed.
                     cx.stop_propagation();
-                    this.open_new_task(None, window, cx);
+                    this.run(Command::NewTicket, How::Shortcut, window, cx);
                 }
             }))
             .bg(theme.background)

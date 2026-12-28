@@ -38,6 +38,7 @@ use ar_agents::{
     PromptAnswer, Provider, Session, StartOptions, ToolContent,
 };
 use ar_data::Entity as _;
+use ar_data::app_usage::{Answerer, Count};
 use ar_pi::account::Account as _;
 use ar_repo::worktree::{Kept, Landed, Removal};
 use ar_store::bots::{
@@ -59,6 +60,7 @@ use ar_tools::processes as process_tools;
 use ar_tools::tasks::ToolRole;
 use ar_tools::{ipc, mcp};
 
+use crate::app_usage::Wait;
 use crate::usage::UsageBook;
 
 /// Paused runners share one pace for automatic recovery, across repos and agents.
@@ -282,6 +284,8 @@ pub struct ThreadRunner {
     /// the agent: the last one was stopped or refused by the agent's usage
     /// limit, or the session is the fresh one it led to.
     handoff_put_off: bool,
+    /// Times the user's wait for the agent's first words.
+    wait: Wait,
     /// The user wrote and no finished turn has settled it yet.
     answer_owed: bool,
     /// The last finished turn was a bot or review turn with nothing to read.
@@ -703,6 +707,7 @@ impl ThreadRunner {
             handoff: None,
             rollover_check: None,
             handoff_put_off: false,
+            wait: Wait::default(),
             answer_owed: false,
             quiet_end: false,
             review_comment_baseline: None,
@@ -1735,7 +1740,12 @@ impl ThreadRunner {
             pauses: Vec::new(),
         };
         let steps = self.delivery.deliver_first(message);
-        self.run(steps, cx)
+        self.wait.ask(Instant::now());
+        let started = self.run(steps, cx);
+        if !started {
+            self.wait.forget();
+        }
+        started
     }
 
     /// Sends the user's message while a turn runs: at the earliest point the
@@ -1926,6 +1936,8 @@ impl ThreadRunner {
         // A reset time already past says nothing: the agent's usage is read again instead.
         let until = until.filter(|until| *until > now());
         self.pause = Some(Pause::limit(now(), until, interrupted));
+        // Waiting for a limit isn't waiting for the agent.
+        self.wait.forget();
         tracing::info!(thread = %self.id, ?until, "Paused by the agent's usage limit");
         let steps = self.delivery.stopped();
         self.run(steps, cx);
@@ -2910,8 +2922,29 @@ impl ThreadRunner {
         // A slash command is for the CLI, which may answer it without a word;
         // Agent Hub's own agent has only skills, which are messages like any.
         let command = text.starts_with('/') && self.agent_kind() != Some(AgentKind::Hub);
+        if origin == Origin::User {
+            self.wait.hear();
+        }
         if origin.is_user() && !command {
             self.answer_owed = true;
+        }
+    }
+
+    /// Counts how long the user waited, as `event` is the first the agent says to them: words
+    /// or a question. A turn that ends without either was no answer, unless it's tried again.
+    fn time_answer(&mut self, event: &Event, trying_again: bool) {
+        let says = match event {
+            Event::TextDelta(text) => !text.trim().is_empty(),
+            Event::PermissionRequest(_) => true,
+            Event::TurnFinished { .. } | Event::Exited { .. } if !trying_again => {
+                self.wait.turn_ended();
+                false
+            }
+            _ => false,
+        };
+        if says && let Some(after) = self.wait.answer(Instant::now()) {
+            let by = if self.bot.is_some() { Answerer::Bot } else { Answerer::Chat };
+            crate::app_usage::record(Count::Answered { by, after });
         }
     }
 
@@ -3513,6 +3546,7 @@ impl ThreadRunner {
         // The process's own exit, after the turn's error that is already waiting on its retry.
         let swallow_exit = transient && matches!(event, Event::Exited { .. }) && self.retry.is_some();
         let retry_in = (transient && !swallow_exit).then(|| retry_delay(self.retry_attempts + 1, &self.id)).flatten();
+        self.time_answer(&event, retry_in.is_some() || swallow_exit);
         if matches!(event, Event::TurnFinished { .. } | Event::Exited { .. }) {
             self.finish_routing_turn(refused.is_some(), cx);
         }
@@ -4516,6 +4550,7 @@ impl ThreadRunner {
     }
 
     fn stop_with(&mut self, note: Option<String>, cx: &mut Context<Self>) {
+        self.wait.forget();
         if self.retry.is_some() {
             self.stop_retry(cx);
             return;

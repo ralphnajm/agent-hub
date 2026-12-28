@@ -1,0 +1,51 @@
+# How the app is used is counted by day: screens and tabs opened, commands by shortcut, button and menu, how the global
+# search ends, and the wait for the agent's first words. A bot reads the totals with app_usage; nobody else can. They're
+# also saved at quit, and nothing typed or opened is in them.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/watcher" 19d0000000a-1-0 "Watcher chat"
+# A message in a chat, answered.
+click Start a chat
+click Message Hub
+type my private words
+key Return
+item OK: my private words
+# New ticket by its key, then its button.
+click Tickets
+text Search tickets
+key n
+text Ticket title
+key Escape
+notext Ticket title
+click New ticket
+text Ticket title
+key Escape
+notext Ticket title
+# The search, closed on Tickets with nothing opened, then on Files with a file opened.
+key ctrl+p
+text Search Files
+click Search Tickets
+key Escape
+notext Search Files
+click Search
+text Search Files
+type README
+text README.md · demo
+key Return
+notext Search Files
+# A bot's thread is running once it's opened.
+click Conversations
+click Watcher
+text Message Hub
+sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" app_usage '{}' > "$XDG/app-usage.json"
+sh python3 -c "import json, os; u = json.load(open(os.environ['XDG'] + '/app-usage.json')); print(u); assert u['opened']['tickets.board'] == 1 and u['opened']['new_ticket'] == 2 and u['opened']['repo.file'] == 1 and u['opened']['bot'] == 1; assert u['commands']['new_ticket'] == {'button': 1, 'shortcut': 1} and u['commands']['search'] == {'button': 1, 'shortcut': 1}; assert u['search'] == {'files': {'result_opened': 1}, 'tickets': {'closed': 1}}; assert u['first_answer']['chat']['count'] == 1; assert 'terminal' in u['never']['opened']"
+sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" app_usage '{"from":"2020-01-01","to":"2020-01-02"}' '"opened": {}'
+# Not for an agent, whatever role its tool server is started with.
+sh ! python3 scripts/mcp-call.py "my private words" app_usage '{}'
+sh ! env MCP_ROLE=bot python3 scripts/mcp-call.py "my private words" app_usage '{}'
+# Nothing of it is an action, and what comes after is saved as the app quits.
+sql SELECT count(*) FROM actions WHERE name LIKE '%app_usage%' => 0
+click Documents
+notext Message Hub
+restart
+sql SELECT count FROM app_usage WHERE what = 'opened' AND name = 'documents' => 1
+sql SELECT count(*) FROM app_usage WHERE day || what || name || way LIKE '%private%' OR name LIKE '%README%' => 0

@@ -386,7 +386,8 @@ impl Hub {
     /// operator's, agents' and bots' after [`KEEP_PEOPLE`], everything else
     /// (connectors' reads, the app's own asks) after [`KEEP_MACHINES`]. Never
     /// one the subscribers haven't been told of ([`Self::catch_up`] reads from
-    /// there). Then gives the freed pages back. How many actions it forgot.
+    /// there). The app's usage goes after its own time ([`crate::app_usage`]).
+    /// Then gives the freed pages back. How many actions it forgot.
     pub fn prune(&self) -> Result<usize, Error> {
         self.prune_at(self.now())
     }
@@ -401,6 +402,9 @@ impl Hub {
             let values = params![floor, now - KEEP_PEOPLE, now - KEEP_MACHINES];
             tx.execute(&format!("DELETE FROM changes WHERE seq IN (SELECT seq FROM actions WHERE {old})"), values)?;
             let pruned = tx.execute(&format!("DELETE FROM actions WHERE {old}"), values)?;
+            if let Ok(now) = jiff::Timestamp::from_second(now) {
+                crate::app_usage::prune(&tx, now.to_zoned_datetime(jiff::tz::TimeZone::system()).date())?;
+            }
             tx.commit()?;
             pruned
         };

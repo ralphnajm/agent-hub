@@ -20,8 +20,10 @@ use super::files::{FileEvent, FilesPanel};
 use super::resize_handle::{Side, pane_toggle};
 use super::sidebar::{chevron, path_name};
 use super::workspace::WorkspaceView;
+use crate::app_usage::ran;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_data::app_usage::{Command, How};
 use ar_repo::worktree::{self, Listed};
 use ar_store::ui_state::{Pane, RepoPage, SidebarGroup, SidebarState};
 
@@ -339,7 +341,10 @@ impl WorkspaceView {
                     PopupMenuItem::new("New chat in this repo")
                         .icon(icon(IconName::MessagesSquare, IconSize::Sm))
                         .on_click(move |_, window, cx| {
-                            let _ = chat.update(cx, |this, cx| this.new_chat_in(&chat_repo, window, cx));
+                            let _ = chat.update(cx, |this, cx| {
+                                ran(Command::NewChat, How::Menu);
+                                this.new_chat_in(&chat_repo, window, cx);
+                            });
                         }),
                 )
                 .item(

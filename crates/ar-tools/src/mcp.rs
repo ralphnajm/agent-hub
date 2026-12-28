@@ -145,6 +145,7 @@ pub fn describe(tool: &str, input: &str) -> Option<Described> {
         "pull_request_update" => shown("Edited a pull request", None),
         "pull_request_review" => shown("Reviewed a pull request", None),
         "pull_request_add_reviewer" => shown("Added a reviewer", None),
+        crate::app_usage::TOOL => shown("Looked at how the app is used", None),
         "usage_status" => shown("Checked the agents' usage", None),
         "process_start" => shown("Started a process", None),
         "process_list" => shown("Listed the processes", None),

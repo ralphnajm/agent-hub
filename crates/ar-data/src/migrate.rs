@@ -156,6 +156,16 @@ pub const STEPS: &[&str] = &[
     // 13: rows can name Agent Hub's own agent (`hub`), which earlier versions can't read. Nothing
     // to convert: the version alone keeps them from opening the file.
     "-- rows can name `hub`",
+    // 14: how the app is used, a row per day and thing counted (`crate::app_usage`).
+    "CREATE TABLE app_usage (
+        day TEXT NOT NULL,
+        what TEXT NOT NULL,
+        name TEXT NOT NULL,
+        way TEXT NOT NULL,
+        count INTEGER NOT NULL,
+        millis INTEGER NOT NULL,
+        PRIMARY KEY (day, what, name, way)
+    ) WITHOUT ROWID;",
 ];
 
 /// Marks a step that can't run in a transaction, such as one that vacuums.

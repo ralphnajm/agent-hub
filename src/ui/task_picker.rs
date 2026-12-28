@@ -19,10 +19,12 @@ use serde::{Deserialize, Serialize};
 use super::board::status_icon;
 use super::sidebar::{matches_query, path_name};
 use super::workspace::WorkspaceView;
+use crate::app_usage::ran;
 use crate::ui::assets::provider_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::{AgentKind, Provider};
+use ar_data::app_usage::{Command, How};
 use ar_tasks::{
     AgentChange, AgentSpec, Assignee, Edit, EstimateScale, MilestoneId, Op, Party, Priority, ProjectId, Status, Task,
     TaskId,
@@ -51,6 +53,21 @@ pub enum Field {
 }
 
 impl Field {
+    /// The command its key runs on a ticket's page, if it has one.
+    pub(super) fn command(self) -> Option<Command> {
+        Some(match self {
+            Self::Status => Command::TicketStatus,
+            Self::Priority => Command::TicketPriority,
+            Self::Assignee => Command::TicketAssignee,
+            Self::Agent => Command::TicketModel,
+            Self::Project => Command::TicketProject,
+            Self::Milestone => Command::TicketMilestone,
+            Self::Repo | Self::Estimate | Self::BlockedBy | Self::Blocking | Self::Watchers | Self::Host => {
+                return None;
+            }
+        })
+    }
+
     fn disabled_on(self, view: &WorkspaceView, task: &Task, cx: &App) -> Option<SharedString> {
         let remote = task.remote.as_ref()?;
         match self {
@@ -1021,6 +1038,9 @@ impl WorkspaceView {
             .on_open_change(move |opened, window, cx| {
                 on_change.update(cx, |this, cx| {
                     if *opened {
+                        if let (Target::Task(_), Some(command)) = (target, field.command()) {
+                            ran(command, How::Button);
+                        }
                         this.open_picker(field, target, window, cx);
                     } else if this
                         .board

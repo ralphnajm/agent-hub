@@ -28,10 +28,12 @@ use super::task_picker::mark_slot;
 use super::tickets_sidebar::{ProjectTab, TicketsPage};
 use super::tickets_view::TicketScope;
 use super::workspace::WorkspaceView;
+use crate::clock::today;
 use crate::ui::assets::host_icon;
 use crate::ui::avatar::party_menu_item;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_data::app_usage::{Command, How};
 use ar_store::ui_state::{Anchor, Pane};
 use ar_tasks::project_updates::{self, Health, ProjectUpdate, ProjectUpdateId};
 use ar_tasks::projects::{NewProject, Op, Project, ProjectEdit, ProjectId, ProjectStatus};
@@ -163,11 +165,6 @@ fn full_time(seconds: i64) -> String {
         |_| seconds.to_string(),
         |at| at.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string(),
     )
-}
-
-/// The days of the week, the month and today, in local time, for the date presets.
-fn today() -> Date {
-    jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::system()).date()
 }
 
 /// The coming Sunday (today, on a Sunday): the end of the week.
@@ -944,7 +941,7 @@ impl WorkspaceView {
                     ),
                 )
             })
-            .when_some(open, |bar, (id, _, archived)| {
+            .when_some(open, |bar, (_, _, archived)| {
                 bar.child(
                     Button::new("project-new-ticket")
                         .icon(icon(IconName::Plus, IconSize::Sm))
@@ -952,7 +949,9 @@ impl WorkspaceView {
                         .ghost()
                         .small()
                         .tooltip("New ticket (N)")
-                        .on_click(cx.listener(move |this, _, window, cx| this.new_ticket_in(id, window, cx))),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.run(Command::NewTicket, How::Button, window, cx)),
+                        ),
                 )
                 .children(movable.map(|id| self.move_project_button(id, cx)))
                 .child(

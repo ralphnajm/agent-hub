@@ -383,6 +383,10 @@ impl SettingsPage {
         cx.notify();
     }
 
+    pub fn tab(&self) -> Tab {
+        self.tab
+    }
+
     pub fn open_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
         // The MCP servers screen opens anew, and asks the agents how they're doing.

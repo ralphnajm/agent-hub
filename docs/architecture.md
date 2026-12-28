@@ -39,6 +39,37 @@ which would look like a first run.
 Version 13 changes nothing but the version: from it on, rows can name [Agent Hub's own agent](#agent-hubs-own-agent)
 (`hub`), which an earlier release can't read. The file is backed up before it, as before any step.
 
+### How the app is used
+
+The app counts how it's used ([`ar_data::app_usage`](../crates/ar-data/src/app_usage.rs)), so a feature nobody uses
+can be told from one nobody finds. **It stays in `hub.db` on this computer: the app sends it nowhere**, and no
+connector reads it. The one way out is the `app_usage` tool, which gives the user's own bots the totals; what a bot
+reads goes to the model it runs on, as with any tool's answer.
+
+| Counted | By |
+| --- | --- |
+| Screens, tabs and panels opened | place, such as `tickets.board` or `chat.files` |
+| Commands run | command, and `shortcut`, `button` or `menu` |
+| The global search | the tab it closed on, and whether a result was opened |
+| The wait from sending a message to the agent's first words (or question) | a chat or a bot's thread, in groups from `up_to_2s` to `over_5m`, with the time in all |
+
+- **Only names from the fixed lists in that file, counts and durations.** `Count` can't hold anything else: no text,
+  title, path, query or id.
+- **Daily totals**: the `app_usage` table has a row per day (the user's local one), thing and way. Counts add up in
+  memory ([`src/app_usage.rs`](../src/app_usage.rs)) and are written together every minute, at quit and before the
+  tool answers; a crash loses the last minute. They're written beside the actions, not as one: a count changes nothing
+  of the user's, and would fill the action log and wake its subscribers.
+- **Kept 90 days**, today included: `Hub::prune` drops older ones with the action log's.
+
+It's counted where everything passes, not in each button. The workspace compares what it shows each time it draws
+(`WorkspaceView::count_places`): what came on screen since counts, however it was reached, but not what the app starts
+on, another item on the same screen, or a panel that comes back with its screen. `WorkspaceView::run`
+([`src/ui/commands.rs`](../src/ui/commands.rs)) is the command dispatch: a new command with a shortcut goes in `Command`
+and runs through it, from its keys, buttons and menus alike. A few act on something of their own (stopping the agent,
+voice input, a ticket's fields) and are counted there. The search counts as it closes. The thread runner times the
+answer: a message that waits for a running turn isn't answered by that turn's words, and a turn that is stopped, fails,
+says nothing or hits a usage limit isn't timed.
+
 ### Data migrations
 
 The schema (tables and indexes) changes through `ar_data::migrate::STEPS`, one version at a
@@ -1646,6 +1677,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `bot_create` | Makes a new bot with its home and thread. Takes `name`, optional `instructions` (saved and sent as a first message from the caller), an optional enabled `agent` (`claude`, `codex` or `hub`; defaults as in New bot) and an optional `model` that agent offers. Answers with JSON fields `id`, `name`, `agent`, `home` and `thread` (for `thread_send`). The bot appears in the sidebar without opening it; a toast names its creator and offers to open it. Every role, including bot scripts through `agent-hub call`. |
 | `bot_settings_get`, `bot_settings_set` | A bot only, and only its own settings: `avatar` reads `default`, `generated` or `image`, and is set to `"default"`, `"shuffle"` (the next generated look) or `{"image": "<path in its home>"}`. The user is told of a change. A picture is read in the background, so the call answers once it's kept. |
 | `usage_status` | The usage of each plan (`plans`, by `provider`) from the app's local copy: each window's share used and reset time, whether the plan is limited and until when, credits, banked resets. Every role has it. |
+| `app_usage` | A bot only: how the app itself is used, as totals over a range of days (`from` and `to`, both included; the last 7 days by default), with what never happened in it and the first day counted. Read-only. See [How the app is used](#how-the-app-is-used). |
 
 [`ar-tools`](../crates/ar-tools/src/tasks.rs) also defines the
 `automation_*` tools (create, list, update, pause, delete) for its bot role. The
@@ -2332,7 +2364,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/bots/<id>/` | A bot's home: `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with, `checkpoint.md` (its last handoff to a fresh session), `avatar/` (the picture chosen for it, if any). Its definition is a `bot` entity in `hub.db` (changed by `BotAction`s); `bot.json` from before the data layer is imported once and no longer written. Its thread works in the bot's home folder. A bot isn't tied to repos: it works in any and keeps the repos it looks after in its memory; the data migration `2026_12_08_bots_without_access` drops the `access` older bots kept | 3 |
 | `~/.local/share/agent-hub/trash/bots/<id>/` | A deleted bot's home, moved here whole; its entity is stamped `deleted` (Unix seconds). Restoring moves it back with its automations paused; it's removed (home and entity) at startup 30 days after its deletion. Its id stays taken meanwhile, so the move back never collides | 3 |
 | `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations and their run history, as Agent Hub kept them before the data layer: imported once into `hub.db` (`automation` entities changed by `AutomationAction`s, the runs a sequence per bot; the scheduler reads them there; the events waiting for each in `automation_pending`) and no longer written. Triggers from before events had filters are converted as they're read | 1 |
-| `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the plans' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, the threads' records, drafts and waiting messages, their conversations (in `sequences`, a row per item), the always-allow rules, the bots and their automations, the MCP servers (without their secret values), git state, the processes agents start (not their output) and profiles; other domains move in one at a time | [Database migrations](../crates/ar-data/src/migrate.rs), [data migrations](../src/migrations) |
+| `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the plans' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, the threads' records, drafts and waiting messages, their conversations (in `sequences`, a row per item), the always-allow rules, the bots and their automations, the MCP servers (without their secret values), git state, the processes agents start (not their output), profiles and [how the app is used](#how-the-app-is-used); other domains move in one at a time | [Database migrations](../crates/ar-data/src/migrate.rs), [data migrations](../src/migrations) |
 | `~/.local/share/agent-hub/mcp-secrets.json` | The values of the MCP servers' environment variables and headers, only where there's no system keyring to keep them in; mode 0600 | Unversioned |
 | `$XDG_RUNTIME_DIR/agent-hub/mcp/` (the state folder's `run/` without one) | Each running Claude Code session's MCP configuration, naming variables rather than values; mode 0600, removed with the session and at startup | Unversioned |
 | `~/.local/share/agent-hub/chatgpt-sign-in.new.json`, `chatgpt-sign-in.json` | The [ChatGPT sign-in](#gpt-on-the-chatgpt-plan): one waiting to be kept, and the kept one where there's no system keyring; mode 0600 | 1 |

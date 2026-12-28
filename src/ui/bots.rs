@@ -2,6 +2,8 @@
 //! and its settings (`bot_settings.rs`). The bots are
 //! listed with the chats (`conversations.rs`).
 
+use std::path::{Path, PathBuf};
+
 use super::notifications::toast;
 use gpui::StatefulInteractiveElement as _;
 use gpui::{
@@ -15,6 +17,7 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::board::Rail;
+use super::work_state::WorkState;
 use super::workspace::WorkspaceView;
 use crate::agents::{self, Use};
 use crate::clock::{now, now_millis};
@@ -28,7 +31,8 @@ use ar_store::bots::{Bot, NewBot, became_bot_prompt};
 use ar_store::thread_data::ThreadAction;
 use ar_store::threads::{Participant, TitleSource, new_thread_id};
 use ar_store::ui_state::Pane;
-use ar_tasks::{Assignee, Role, Status, Task, ThreadRef};
+use ar_tasks::participants::bot_of;
+use ar_tasks::{Role, ThreadRef};
 
 /// A bot being made.
 pub struct BotForm {
@@ -51,24 +55,42 @@ pub(super) enum BotStart<'a> {
     Tool(&'a ThreadRef),
 }
 
+/// What a thread that works for `works_for` is at, as a session of `bot`: none when it isn't
+/// one of that bot's, or isn't at work.
+fn session_state(works_for: Option<&str>, bot: &str, state: impl FnOnce() -> WorkState) -> Option<WorkState> {
+    (works_for == Some(bot)).then(state).filter(WorkState::at_work)
+}
+
 impl WorkspaceView {
-    /// The bot `id`'s running tasks: those it owns that are in development,
-    /// with a thread executing them, and the other open ones whose thread is
-    /// at work, such as a planner or a fix while the ticket is in review; by id.
-    pub(super) fn bot_running_tasks(&self, id: &str, cx: &App) -> Vec<&Task> {
-        let assignee = Assignee::Bot { id: id.to_owned() };
-        let mut tasks: Vec<&Task> = self
-            .tasks
-            .tasks()
-            .all()
-            .filter(|task| task.works_for() == assignee)
-            .filter(|task| {
-                (task.status == Status::InDevelopment && task.threads.executing.is_some())
-                    || self.work_state(task, cx).is_some_and(|state| state.at_work())
-            })
-            .collect();
-        tasks.sort_by_key(|task| task.id);
-        tasks
+    /// The sessions of bot `id` that are at work, and what each is at: the threads that work for
+    /// it (never its own chat), whatever their tickets' statuses and also without one.
+    pub(super) fn bot_sessions(&self, id: &str, cx: &App) -> Vec<(ThreadRef, WorkState)> {
+        let loaded = self.runners.values().filter_map(|runner| {
+            let runner = runner.read(cx);
+            let state = session_state(runner.works_for(), id, || Self::loaded_work_state(runner, cx))?;
+            Some((ThreadRef { repo: runner.cwd().into(), id: runner.id().into() }, state))
+        });
+        // Since a restart, a paused one isn't loaded until something needs it.
+        let saved = self.workspace.all_threads().filter(|meta| !self.runners.contains_key(&meta.id));
+        let saved = saved.filter_map(|meta| {
+            let works_for = bot_of(&meta.participants, self.bot_of_thread(&meta.id).is_some());
+            let state = session_state(works_for, id, || self.saved_work_state(meta, cx))?;
+            Some((ThreadRef { repo: self.saved_thread_repo(&meta.id)?, id: meta.id.clone() }, state))
+        });
+        loaded.chain(saved).collect()
+    }
+
+    /// The repo of saved thread `id`, whose record has only the repo's key: as its ticket has
+    /// it, else the one it's found in.
+    fn saved_thread_repo(&self, id: &str) -> Option<PathBuf> {
+        let tickets = self.tasks.tasks().all();
+        let mut linked = tickets.flat_map(|task| [&task.threads.executing, &task.threads.planner]).flatten();
+        if let Some(thread) = linked.find(|thread| thread.id == id) {
+            return Some(thread.repo.clone());
+        }
+        let homes = self.bots.iter().map(|bot| self.bot_store.home(&bot.id));
+        let mut repos = self.workspace.chat_repos().map(Path::to_path_buf).chain(homes);
+        repos.find(|repo| self.workspace.thread(repo, id).is_some())
     }
 
     /// Whether bot `id` is there, and not deleted.
@@ -540,5 +562,30 @@ impl WorkspaceView {
                     ),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bots_sessions_are_the_threads_that_work_for_it_while_they_are_at_work() {
+        let counted = |works_for, state| session_state(works_for, "hubie", || state).is_some();
+        for state in [
+            WorkState::Background,
+            WorkState::Retrying,
+            WorkState::OnBot("Hubie".into()),
+            WorkState::OnYou,
+            WorkState::Paused(None),
+        ] {
+            assert!(counted(Some("hubie"), state.clone()), "{state:?}");
+            // Another bot's, and the operator's own, the bot's chat among them.
+            assert!(!counted(Some("ada"), state.clone()), "{state:?}");
+            assert!(!counted(None, state.clone()), "{state:?}");
+        }
+        for state in [WorkState::Idle, WorkState::Stopped, WorkState::Failed] {
+            assert!(!counted(Some("hubie"), state.clone()), "{state:?}");
+        }
     }
 }

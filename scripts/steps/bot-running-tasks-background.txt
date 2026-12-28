@@ -1,6 +1,7 @@
 # A task's thread whose agent ended its turn with its own command still running
-# in the background counts as running, not idle: in the pill above the bot's
-# message box and its panel, and in thread_list. It's idle again once the command ends and the agent has taken up its result.
+# in the background counts as working, not idle: in the pill above the bot's
+# message box and its panel, and in thread_list. The pill goes once the command
+# ends and the agent has taken up its result.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click Conversations
 text Start a chat
@@ -14,9 +15,9 @@ sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Long c
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 # The turn has ended (the thread is saved idle) and the job still runs.
 within 20 sql SELECT count(*) FROM entities AS thread WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-1: Long check' AND json_extract(body, '$.state') = 'idle' AND EXISTS (SELECT 1 FROM sequences WHERE kind = 'transcript_item' AND owner = thread.id AND body LIKE '%Started the job.%') => 1
-text 1 task running
+text 1 agent working
 sh python3 scripts/mcp-call.py "hello watcher" thread_list '{}' "[running in background] Task AH-1: Long check"
-click 1 task running
+click 1 agent working
 text Open AH-1 · Long check
 # The row's "Running in background" and its mark are only painted: see the shot.
 # The orb keeps the window changing, so it can't settle: give the panel a moment to open.
@@ -27,5 +28,6 @@ notext Open AH-1 · Long check
 # The command ends: the agent goes on by itself, and is idle when it's done.
 sh touch "$XDG/job-done"
 within 30 item step 30.
-within 20 text 1 task idle
+entity thread "title=Task AH-1: Long check" state=idle
+within 20 notext 1 agent working
 shot idle

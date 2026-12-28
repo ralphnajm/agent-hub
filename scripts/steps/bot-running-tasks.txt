@@ -1,5 +1,6 @@
-# A bot with tasks running shows how many above its message box; the pill
-# opens a panel of them, and a row opens that task's ticket, beside the chat.
+# A bot with agents at work shows how many above its message box; the pill
+# opens a panel of them, and a row opens its ticket, beside the chat. An agent
+# whose ticket is gone counts on, and its row opens its thread, to read.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click Conversations
 text Start a chat
@@ -13,10 +14,10 @@ shot none-running
 sh for n in 1 2; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Busy task $n\", \"purpose\": \"Stay busy until stopped.\", \"repo\": \"$REPO\", \"assignee\": \"hub\"}" || exit; done
 sh for n in 1 2; do python3 scripts/mcp-call.py "hello watcher" task_update "{\"id\": \"t$n\", \"status\": \"in_development\"}" || exit; done
 sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.status') = 'in_development' AND json_extract(body, '$.threads.executing.id') IS NOT NULL => 2
-text 2 tasks running
+text 2 agents working
 shot two-running
 # The pill opens the panel of them.
-click 2 tasks running
+click 2 agents working
 text Open AH-2 · Busy task 2
 shot panel
 # Escape closes it; from the message box, Shift+Tab focuses the pill and Enter opens it.
@@ -34,7 +35,7 @@ shot ticket
 click Close ticket
 notext Leave a comment…
 # Clicking the first row opens its ticket.
-click 2 tasks running
+click 2 agents working
 click Open AH-1 · Busy task 1
 text Leave a comment…
 text Message Hub
@@ -42,12 +43,25 @@ notext Works for Watcher
 shot ticket-click
 click Close ticket
 notext Leave a comment…
-# The pill follows the tasks as they end, and goes with the last.
-text 2 tasks running
+# The pill follows the agents as they end.
+text 2 agents working
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "cancelled"}'
-text 1 task running
+text 1 agent working
 shot one-running
-sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "cancelled"}'
-notext 1 task running
+# Its ticket deleted, the agent works on: its row has the thread's title and opens the thread.
+sh python3 scripts/mcp-call.py "hello watcher" task_delete '{"id": "t2"}'
+entity thread "title=Task AH-2: Busy task 2" state=running
+click 1 agent working
+notext Open AH-2 · Busy task 2
+shot no-ticket
+click Open Task AH-2: Busy task 2
+text Works for Watcher
+notext Message Hub
+shot thread
+click Back
+text Message Hub
+# It goes with the last.
+sh python3 scripts/mcp-call.py "hello watcher" thread_stop '{"thread": "@Task AH-2: Busy task 2"}' "Stopped thread"
+notext 1 agent working
 settled
 shot none-left

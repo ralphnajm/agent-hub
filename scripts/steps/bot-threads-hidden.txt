@@ -1,7 +1,7 @@
 # The operator never comes across a bot's worker thread: with one at work, it's
 # not in Conversations, History, the global search, @ or the board's filters.
 # The pill's row and an update's card open its ticket, and only the ticket's
-# menu opens the thread, to read. A ticket handed to a bot takes its thread
+# menu opens the thread, to read, while it has a ticket. A ticket handed to a bot takes its thread
 # away from the operator, also where it's the chat on screen; handed back, it returns.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click Conversations
@@ -17,12 +17,12 @@ sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status
 entity thread "title=Task AH-1: Sort the index" state=running
 
 # Not in Conversations: no row under the bot, and nothing to open one with.
-text 1 task running
+text 1 agent working
 notext Task AH-1: Sort the index
 notext Show task threads
 shot conversations
 # The pill's row opens the ticket, beside the chat.
-click 1 task running
+click 1 agent working
 click Open AH-1 · Sort the index
 text Leave a comment…
 notext Works for Watcher

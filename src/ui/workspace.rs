@@ -280,7 +280,7 @@ pub struct WorkspaceView {
     pub(super) root_focus: gpui::FocusHandle,
     /// The bot shown on the Bots side.
     pub(super) open_bot_id: Option<String>,
-    /// The panel of the open bot's running tasks, above its message box.
+    /// The panel of the open bot's sessions at work, above its message box.
     pub(super) running: super::running_tasks::RunningPanel,
     /// A bot being made.
     pub(super) bot_form: Option<BotForm>,

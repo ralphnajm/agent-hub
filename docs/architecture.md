@@ -1494,7 +1494,8 @@ links to tickets do), and only the operator's threads as chats. With no ticket l
 nothing to open, and the link is drawn as plain text. Lists of threads (Conversations, History,
 `@`, the Linked thread filter, a ticket's Threads) leave out what `WorkspaceView::threads_bot`
 finds to be a bot's, and unread marks, the rail's badge and reopening the last chat do too. The
-one way in is the ticket's menu.
+ways in are the ticket's menu and, for a thread at work without a ticket, its row in the panel of
+the bot's pill.
 
 Reassigning a ticket moves its thread between the two. From a bot to the operator, its row
 is on the ticket again, it can be written in and what it waits on is asked there. From the
@@ -2442,8 +2443,10 @@ was left on (`ui_state::ProjectTab`) and the list's tab and search are in the sa
 
 What a ticket's work is at has one reading, `WorkspaceView::work_state` (`src/ui/work_state.rs`): the
 state of `Task::work_thread` (its planner's thread while the plan is being made, else its worker's),
-from the runner when it's loaded, else the saved record. The pill above a bot's message box, the
-board's card and the page's Work row all show it. The row is there while the ticket is open and has a
+from the runner when it's loaded, else the saved record. The board's card and the page's Work row
+show it. The pill above a bot's message box counts sessions, not tickets, in the same states:
+`WorkspaceView::bot_sessions` is every thread that works for the bot (`ThreadRunner::works_for`, or
+the saved record's participants) and is at work (`WorkState::at_work`), whatever its ticket's status. The row is there while the ticket is open and has a
 thread, so a state takes the last one's place without moving the rows below; details are in its
 tooltip, and its end holds Pause or Resume, disabled with the reason when neither applies.
 

@@ -1,8 +1,9 @@
 //! Where a link to a thread leads. The operator never comes across a bot's
 //! threads: a link to one opens its ticket, a bot's own chat opens as that
 //! bot, and only the operator's threads open as chats. Every link to a thread
-//! goes through here ([`WorkspaceView::open_linked_thread`]); the one way into
-//! a bot's thread is its ticket's menu (`worker_view`).
+//! goes through here ([`WorkspaceView::open_linked_thread`]); the ways into
+//! a bot's thread are its ticket's menu and, without a ticket, the pill of the bot's sessions
+//! (`worker_view`).
 
 use gpui::{App, Context, Window};
 

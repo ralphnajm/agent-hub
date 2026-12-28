@@ -1,7 +1,7 @@
 //! A bot's thread, read over the page it was opened from (its ticket's), as a
 //! review is: with Back, and gone once that page is. It isn't kept across
-//! restarts; the ticket is. The ticket's menu is the only way in: a link to such
-//! a thread opens its ticket (`thread_route`). The operator only reads it: see
+//! restarts; the ticket is. The ticket's menu is the way in, or the pill of the bot's
+//! sessions for one without a ticket: a link to such a thread opens its ticket (`thread_route`). The operator only reads it: see
 //! `chat::read_only`.
 
 use std::path::PathBuf;

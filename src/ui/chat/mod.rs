@@ -968,7 +968,7 @@ impl Render for ChatView {
                 })
                 // Items keep the space after them themselves, so a folded one takes none.
                 .with_row_style(StyleRefinement::default().pb(px(0.)))
-                // Clear of the pill of a bot's tasks, centered over the message box too.
+                // Clear of the pill of a bot's sessions, centered over the message box too.
                 .when(self.has_running_tasks(cx), |scroller| {
                     scroller.with_jump_button_style(StyleRefinement::default().mb(px(36.)))
                 });

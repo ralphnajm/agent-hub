@@ -1,6 +1,7 @@
-# The pill above a bot's message box sums up what its tasks' threads are
-# doing, not just that they're in development: idle, paused by a usage limit,
-# or running, with the running ones first in its panel. It sits centered over
+# The pill above a bot's message box counts its sessions by what they do,
+# whatever their tickets' statuses: working or paused by a usage limit, the
+# working ones first in its panel, also after a restart. Idle ones don't
+# count, and with nothing else there's no pill. It sits centered over
 # the message box, and the conversation beside it still takes clicks.
 # setup: "$ROOT/scripts/ui-agents.py" claude codex
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
@@ -27,17 +28,13 @@ type fourth filler line of words
 key Return
 item OK: fourth filler line of words
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
-# Two tasks whose agents answer and stop: all idle.
+# Two tasks whose agents answer and stop: nothing counts, though both are in development.
 sh for n in 1 2; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Quick task $n\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}" || exit; done
 sh for n in 1 2; do python3 scripts/mcp-call.py "hello watcher" task_update "{\"id\": \"t$n\", \"status\": \"in_development\"}" || exit; done
 within 20 sql SELECT count(*) FROM entities AS thread WHERE kind = 'thread' AND json_extract(body, '$.title') LIKE 'Task AH-_: Quick task _' AND json_extract(body, '$.state') = 'idle' AND EXISTS (SELECT 1 FROM sequences WHERE kind = 'transcript_item' AND owner = thread.id AND body LIKE '%OK:%') => 2
-text All idle
-mark
-click 835 746
-changed 625 612 425 115
+notext 1 agent working
+notext 2 agents working
 shot all-idle
-key Escape
-restored 625 612 425 115
 sh for n in 1 2; do python3 scripts/mcp-call.py "hello watcher" task_update "{\"id\": \"t$n\", \"status\": \"cancelled\"}" || exit; done
 # Two Codex tasks that hit the usage limit: all paused.
 sh for n in 3 4; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Limited task $n\", \"purpose\": \"Reach the limit.\", \"repo\": \"$REPO\", \"assignee\": \"codex\"}" || exit; done
@@ -65,22 +62,23 @@ mark
 click 836 697
 changed 472 100 300 500
 # One task at work and one done with its turn, beside the paused ones: the
-# running one leads the panel, the idle one ends it.
+# working one leads the panel, the idle one isn't in it.
 sh for n in 5 6; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"$([ $n = 5 ] && echo Busy || echo Quick) task $n\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}" || exit; done
 sh for n in 5 6; do python3 scripts/mcp-call.py "hello watcher" task_update "{\"id\": \"t$n\", \"status\": \"in_development\"}" || exit; done
 within 20 sql SELECT count(*) FROM entities AS thread WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-6: Quick task 6' AND json_extract(body, '$.state') = 'idle' AND EXISTS (SELECT 1 FROM sequences WHERE kind = 'transcript_item' AND owner = thread.id AND body LIKE '%OK:%') => 1
 entity thread "title=Task AH-5: Busy task 5" state=running
-text 1 running · 2 paused · 1 idle
+text 1 working · 2 paused
 mark
 click 835 746
-changed 625 500 425 230
-shot some-running
-# In review, the one still at work counts on; the idle one is done with.
+changed 625 560 425 170
+text Open AH-5 · Busy task 5
+notext Open AH-6 · Quick task 6
+shot some-working
+# In review, the one still at work counts on.
 key Escape
 sh for n in 5 6; do python3 scripts/mcp-call.py "hello watcher" task_update "{\"id\": \"t$n\", \"status\": \"in_review\"}" || exit; done
 entity thread "title=Task AH-5: Busy task 5" state=running
-text 1 running · 2 paused
-notext 1 running · 2 paused · 1 idle
+text 1 working · 2 paused
 shot in-review
 # Each ticket's page says the same of its own work.
 click Tickets
@@ -97,3 +95,10 @@ click Back to tickets
 click AH-6 Quick task 6
 text Work: Idle
 disabled Pause work
+# After a restart the paused ones, which aren't loaded, count from their records.
+sh python3 scripts/mcp-call.py "hello watcher" thread_stop '{"thread": "@Task AH-5: Busy task 5"}' "Stopped thread"
+restart
+click Conversations
+click Watcher
+text All paused
+shot restarted

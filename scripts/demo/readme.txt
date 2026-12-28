@@ -20,7 +20,7 @@ sh python3 scripts/mcp-call.py "Search and paging" task_update '{"id":"t4","add_
 sh for n in 2 3; do python3 scripts/mcp-call.py "Search and paging" task_update "{\"id\":\"t$n\",\"status\":\"in_development\"}" || exit; done
 click Ada
 item I split it into tickets
-text 2 tasks running
+text 2 agents working
 move 1000 700
 wait 1500
 shot bot

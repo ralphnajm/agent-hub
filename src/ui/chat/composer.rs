@@ -533,7 +533,7 @@ impl ChatView {
                     ),
             );
 
-        // A bot's tasks running, floating over the conversation's end.
+        // A bot's sessions at work, floating over the conversation's end.
         let running = if answering { None } else { self.render_running_tasks(cx) };
         v_flex()
             .relative()
@@ -615,20 +615,20 @@ impl ChatView {
 }
 
 impl ChatView {
-    /// In a bot's own thread, the pill of the tasks it has running, while it has any.
+    /// In a bot's own thread, the pill of the sessions it has at work, while it has any.
     fn render_running_tasks(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let bot = self.thread(cx).bot.as_ref()?.id.clone();
         let workspace = self.workspace.as_ref()?.upgrade()?;
         workspace.update(cx, |workspace, cx| workspace.render_running_tasks(&bot, cx))
     }
 
-    /// Whether the pill of a bot's tasks shows above the message box.
+    /// Whether the pill of a bot's sessions shows above the message box.
     pub(super) fn has_running_tasks(&self, cx: &App) -> bool {
         let Some(bot) = self.thread(cx).bot.as_ref() else { return false };
         self.workspace
             .as_ref()
             .and_then(gpui::WeakEntity::upgrade)
-            .is_some_and(|workspace| !workspace.read(cx).bot_running_tasks(&bot.id, cx).is_empty())
+            .is_some_and(|workspace| !workspace.read(cx).bot_sessions(&bot.id, cx).is_empty())
     }
 
     /// Attaches the files at `paths` to the message: each a chip at the

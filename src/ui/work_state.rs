@@ -1,6 +1,6 @@
-//! What a ticket's work is at: its thread's live state (its worker's, or its planner's while
-//! the plan is being made) in one shape, read by the pill above its bot's message box, its
-//! card and its page. And the page's Work row, which holds Pause and Resume.
+//! What a thread is at, in one shape: a ticket's (its worker's, or its planner's while the plan
+//! is being made) on its card and its page, and a bot's sessions in the pill above its message
+//! box. And the page's Work row, which holds Pause and Resume.
 
 use gpui::{
     AnyElement, App, Context, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -22,10 +22,10 @@ use crate::usage::clock_time;
 use ar_agents::delivery::{BotNotice, NoticeKind, Origin};
 use ar_agents::transcript::{Activity, Item};
 use ar_orbs::{OrbSize, OrbState};
-use ar_store::threads::{Pause, PausedBy, ThreadState};
+use ar_store::threads::{Pause, PausedBy, ThreadMeta, ThreadState};
 use ar_tasks::{Assignee, Task, TaskId, ThreadRef};
 
-/// What a ticket's thread is doing now.
+/// What a thread is doing now.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum WorkState {
     /// The agent works: the orb and the word for what it's at.
@@ -118,9 +118,15 @@ impl WorkState {
         }
     }
 
-    /// Whether its agent is in the middle of something, also while that waits for an answer.
+    /// Whether its agent is in the middle of something, also while that waits for an answer or
+    /// is paused.
     pub(super) fn at_work(&self) -> bool {
-        self.standing() == Standing::Running || matches!(self, Self::OnBot(_) | Self::OnYou)
+        match self {
+            Self::Working(..) | Self::Background | Self::Retrying | Self::OnBot(_) | Self::OnYou | Self::Paused(_) => {
+                true
+            }
+            Self::Failed | Self::Stopped | Self::Idle => false,
+        }
     }
 
     /// The state in a word or two, at `now`.
@@ -157,26 +163,38 @@ impl WorkspaceView {
     /// What the work on `task` is at, while it's open and a thread works on it or plans it.
     pub(super) fn work_state(&self, task: &Task, cx: &App) -> Option<WorkState> {
         let thread = task.work_thread().filter(|_| task.is_open())?;
-        let Some(runner) = self.runners.get(&thread.id).map(|runner| runner.read(cx)) else {
-            let meta = self.workspace.thread(&thread.repo, &thread.id);
-            let state = meta.map_or(ThreadState::Idle, |meta| self.thread_state(meta, cx));
-            // A saved pause may be past: the state says whether it still holds.
-            let pause = meta.and_then(|meta| meta.paused.clone()).filter(|_| state == ThreadState::Paused);
-            return Some(WorkState::of(Seen { state, pause, ..Seen::default() }));
-        };
+        Some(match self.runners.get(&thread.id) {
+            Some(runner) => Self::loaded_work_state(runner.read(cx), cx),
+            None => self
+                .workspace
+                .thread(&thread.repo, &thread.id)
+                .map_or(WorkState::Idle, |meta| self.saved_work_state(meta, cx)),
+        })
+    }
+
+    /// What the thread saved as `meta`, which isn't loaded, is at.
+    pub(super) fn saved_work_state(&self, meta: &ThreadMeta, cx: &App) -> WorkState {
+        let state = self.thread_state(meta, cx);
+        // A saved pause may be past: the state says whether it still holds.
+        let pause = meta.paused.clone().filter(|_| state == ThreadState::Paused);
+        WorkState::of(Seen { state, pause, ..Seen::default() })
+    }
+
+    /// What the thread `runner` runs is at.
+    pub(super) fn loaded_work_state(runner: &ThreadRunner, cx: &App) -> WorkState {
         let asks = if runner.asks_operator() {
             Some(Asked::Operator)
         } else {
             // What a bot's thread asks is its bot's to answer, also while the bot can't take it.
             runner.works_for().filter(|_| runner.asks_bot()).map(|bot| Asked::Bot(crate::ui::avatar::bot_name(bot, cx)))
         };
-        Some(WorkState::of(Seen {
+        WorkState::of(Seen {
             state: runner.state(),
             pause: runner.pause().cloned(),
             activity: runner.activity(),
             background: runner.in_background(),
             asks,
-        }))
+        })
     }
 
     /// The bot `task` works for, if it's one's.
@@ -420,6 +438,7 @@ mod tests {
         assert_eq!(saved(ThreadState::Retrying), WorkState::Retrying);
         for state in [editing, background, WorkState::Retrying] {
             assert_eq!((state.standing(), state.control()), (Standing::Running, Control::Pause), "{state:?}");
+            assert!(state.at_work(), "{state:?}");
         }
     }
 
@@ -430,6 +449,7 @@ mod tests {
         assert_eq!(you.word(0), "Waiting on you");
         for state in [bot, you] {
             assert_eq!((state.standing(), state.control()), (Standing::Waiting, Control::Pause), "{state:?}");
+            assert!(state.at_work(), "{state:?}");
         }
     }
 
@@ -453,6 +473,7 @@ mod tests {
         assert_eq!(yours.word(now), "Paused");
         for state in [limit, yours, saved(ThreadState::Paused)] {
             assert_eq!((state.standing(), state.control()), (Standing::Paused, Control::Resume), "{state:?}");
+            assert!(state.at_work(), "{state:?}");
         }
     }
 
@@ -466,6 +487,7 @@ mod tests {
         ] {
             let state = saved(state);
             assert_eq!((state.word(0).as_ref(), state.standing()), (word, standing));
+            assert!(!state.at_work(), "{state:?}");
             assert!(matches!(state.control(), Control::Off(why) if why.starts_with("Nothing to pause")), "{state:?}");
         }
     }

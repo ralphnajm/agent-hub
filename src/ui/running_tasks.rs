@@ -1,9 +1,9 @@
-//! The tasks a bot has in development or an agent at work on, from its thread: a pill centered
-//! above the message box that sums up what their threads are doing ("2
-//! running · 1 paused") and opens a panel of them. Each row shows the task,
-//! its agent, what its thread is doing and for how long, the working ones
-//! first. Clicking a row or pressing Enter on the highlighted row opens its
-//! ticket beside the chat.
+//! The sessions a bot has at work, from its thread: a pill centered above the
+//! message box that counts them by what they do ("2 working · 1 paused") and
+//! opens a panel of them. Each row shows the session's ticket (its thread's
+//! title when it has none), its agent, what it's doing and for how long, the
+//! working ones first. Clicking a row or pressing Enter on the highlighted row
+//! opens its ticket beside the chat, or its thread to read.
 
 use gpui::{
     AnyElement, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
@@ -24,9 +24,9 @@ use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_orbs::{OrbSize, OrbState};
 use ar_store::threads::ThreadState;
-use ar_tasks::TaskId;
+use ar_tasks::{TaskId, ThreadRef};
 
-/// The panel of a bot's running tasks: whether it's open, the row the keys
+/// The panel of a bot's sessions at work: whether it's open, the row the keys
 /// are on, and where they go while it's open.
 pub(super) struct RunningPanel {
     open: bool,
@@ -40,11 +40,13 @@ impl RunningPanel {
     }
 }
 
-/// One running task as its row shows it.
+/// One session at work as its row shows it.
 struct Row {
-    id: TaskId,
-    /// What shows of it: its key on its host if it's hosted, else `AH-N`.
-    key: String,
+    thread: ThreadRef,
+    /// The ticket it's on, or was last: its id and what shows of it, its key on its host if
+    /// it's hosted, else `AH-N`.
+    ticket: Option<(TaskId, String)>,
+    /// Its ticket's title, or its own without one.
     title: String,
     /// The logo and name of what it runs on.
     face: (gpui_component::Icon, String),
@@ -53,62 +55,58 @@ struct Row {
     since: i64,
 }
 
-impl Standing {
-    const ALL: [Self; 4] = [Self::Running, Self::Waiting, Self::Paused, Self::Idle];
+/// What the pill counts, in its order, and the word for each.
+const COUNTED: [(Standing, &str); 3] =
+    [(Standing::Running, "working"), (Standing::Waiting, "waiting"), (Standing::Paused, "paused")];
 
-    fn word(self) -> &'static str {
-        match self {
-            Self::Running => "running",
-            Self::Waiting => "waiting",
-            Self::Paused => "paused",
-            Self::Idle => "idle",
-        }
-    }
-}
-
-/// The pill's label for tasks standing as `standings` (in any order): how
-/// many run, then how many wait, are paused or idle; "All paused" when they
-/// all stand alike and none runs.
+/// The pill's label for sessions standing as `standings` (in any order): how
+/// many agents work, then how many wait or are paused; "All paused" when they
+/// all stand alike and none works.
 fn summary(standings: &[Standing]) -> String {
-    let counts: Vec<(Standing, usize)> = Standing::ALL
+    let counts: Vec<(Standing, &str, usize)> = COUNTED
         .into_iter()
-        .map(|kind| (kind, standings.iter().filter(|standing| **standing == kind).count()))
-        .filter(|(_, count)| *count > 0)
+        .map(|(kind, word)| (kind, word, standings.iter().filter(|standing| **standing == kind).count()))
+        .filter(|(.., count)| *count > 0)
         .collect();
     match counts.as_slice() {
         [] => String::new(),
-        [(kind, 1)] => format!("1 task {}", kind.word()),
-        [(Standing::Running, count)] => format!("{count} tasks running"),
-        [(kind, _)] => format!("All {}", kind.word()),
-        parts => parts.iter().map(|(kind, count)| format!("{count} {}", kind.word())).collect::<Vec<_>>().join(" · "),
+        [(_, word, 1)] => format!("1 agent {word}"),
+        [(Standing::Running, word, count)] => format!("{count} agents {word}"),
+        [(_, word, _)] => format!("All {word}"),
+        parts => parts.iter().map(|(_, word, count)| format!("{count} {word}")).collect::<Vec<_>>().join(" · "),
     }
 }
 
 impl WorkspaceView {
-    /// The running tasks of bot `bot`, as the panel's rows show
-    /// them: running first, then waiting on someone, paused and idle.
+    /// The sessions bot `bot` has at work, as the panel's rows show them:
+    /// working first, then waiting on someone, then paused.
     fn running_rows(&self, bot: &str, cx: &gpui::App) -> Vec<Row> {
         let mut rows: Vec<Row> = self
-            .bot_running_tasks(bot, cx)
+            .bot_sessions(bot, cx)
             .into_iter()
-            .filter_map(|task| {
-                let thread = task.work_thread()?;
+            .filter_map(|(thread, doing)| {
                 let meta = self.workspace.thread(&thread.repo, &thread.id);
                 let runner = self.runners.get(&thread.id).map(|runner| runner.read(cx));
                 let agent = runner.and_then(crate::runner::ThreadRunner::agent_kind).or(meta.map(|meta| meta.agent))?;
                 let model = meta.and_then(|meta| meta.model.as_deref());
                 let face = self.thread_face(&thread.id, agent, model, cx);
-                let doing = self.work_state(task, cx)?;
-                let since = meta.map_or(task.updated, |meta| meta.created);
-                Some(Row { id: task.id, key: task.key(), title: task.title.clone(), face, doing, since })
+                let task = self.tasks.tasks().ticket_of(&thread);
+                let title = task.map(|task| &task.title).or(meta.map(|meta| &meta.title)).cloned().unwrap_or_default();
+                let since = meta.map_or_else(now, |meta| meta.created);
+                Some(Row { ticket: task.map(|task| (task.id, task.key())), thread, title, face, doing, since })
             })
             .collect();
-        rows.sort_by_key(|row| row.doing.standing());
+        // Those without a ticket last, and always in the same order.
+        rows.sort_by(|a, b| {
+            let order =
+                |row: &Row| (row.doing.standing(), row.ticket.is_none(), row.ticket.as_ref().map(|(id, _)| *id));
+            order(a).cmp(&order(b)).then_with(|| a.thread.id.cmp(&b.thread.id))
+        });
         rows
     }
 
     /// The pill above the message box of bot `bot`'s thread while it has
-    /// running tasks, summing up what they do and opening the panel
+    /// sessions at work, counting them by what they do and opening the panel
     /// of them.
     pub(super) fn render_running_tasks(&mut self, bot: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let standings: Vec<Standing> = self.running_rows(bot, cx).iter().map(|row| row.doing.standing()).collect();
@@ -124,9 +122,9 @@ impl WorkspaceView {
                 orb("running-tasks-orb", OrbState::Working, OrbSize::Small).tint(theme.primary).into_any_element()
             }
             Standing::Waiting => icon(IconName::CircleAlert, IconSize::Sm).text_color(theme.warning).into_any_element(),
+            // An idle one isn't counted.
             Standing::Paused | Standing::Idle => {
-                let state = if first == Standing::Paused { ThreadState::Paused } else { ThreadState::Idle };
-                let (glyph, color, _) = state_mark(state, cx);
+                let (glyph, color, _) = state_mark(ThreadState::Paused, cx);
                 icon(glyph, IconSize::Sm).text_color(color).into_any_element()
             }
         };
@@ -164,7 +162,7 @@ impl WorkspaceView {
         )
     }
 
-    /// The panel of bot `bot`'s running tasks, a row each.
+    /// The panel of bot `bot`'s sessions at work, a row each.
     fn render_running_panel(&mut self, bot: &str, cx: &mut Context<Self>) -> AnyElement {
         let rows = self.running_rows(bot, cx);
         self.running.highlighted = self.running.highlighted.min(rows.len().saturating_sub(1));
@@ -188,7 +186,7 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// Up and Down move between the rows, Enter opens the highlighted one's ticket.
+    /// Up and Down move between the rows, Enter opens what the highlighted one leads to.
     fn running_key(&mut self, bot: &str, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if event.keystroke.modifiers != gpui::Modifiers::default() {
             return false;
@@ -198,9 +196,8 @@ impl WorkspaceView {
             "up" => self.running.highlighted = self.running.highlighted.saturating_sub(1),
             "down" => self.running.highlighted = (self.running.highlighted + 1).min(count.saturating_sub(1)),
             "enter" => {
-                let task = self.running_rows(bot, cx).get(self.running.highlighted).map(|row| row.id);
-                if let Some(id) = task {
-                    self.open_running_task(id, window, cx);
+                if let Some(row) = self.running_rows(bot, cx).get(self.running.highlighted) {
+                    self.open_session(&row.thread, row.ticket.as_ref().map(|(id, _)| *id), window, cx);
                 }
             }
             _ => return false,
@@ -209,33 +206,48 @@ impl WorkspaceView {
         true
     }
 
-    fn open_running_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the session in `thread`: its ticket beside the chat, else the thread itself, to read.
+    fn open_session(
+        &mut self,
+        thread: &ThreadRef,
+        ticket: Option<TaskId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.running.open = false;
-        Self::open_ticket_here(id, window, cx);
+        match ticket {
+            Some(id) => Self::open_ticket_here(id, window, cx),
+            None => self.open_worker_view(thread, window, cx),
+        }
         cx.notify();
     }
 
     fn render_running_row(&self, index: usize, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let (mark, color) = self.work_mark(format!("running-orb-{}", row.id), &row.doing, IconSize::Sm, cx);
+        let (mark, color) = self.work_mark(format!("running-orb-{}", row.thread.id), &row.doing, IconSize::Sm, cx);
         // Who paused it and why, which its page has in a tooltip.
         let word = match &row.doing {
             WorkState::Paused(Some(pause)) => pause.label().into(),
             state => state.word(now()),
         };
-        let id = row.id;
+        let (ticket, key) = row.ticket.unzip();
+        let (name, link, tip) = match (ticket, &key) {
+            (Some(id), Some(key)) => (format!("Open {key} · {}", row.title), Link::Ticket(id), "Open ticket"),
+            _ => (format!("Open {}", row.title), Link::Thread(row.thread.clone()), "Open thread"),
+        };
+        let thread = row.thread;
         let highlighted = index == self.running.highlighted;
         h_flex()
             .id(("running-task", index))
             .role(gpui::Role::Button)
-            .aria_label(format!("Open {} · {}", row.key, row.title))
-            .hover_card(Link::Ticket(id))
+            .aria_label(name)
+            .hover_card(link)
             .px_2()
             .py_1p5()
             .gap_2()
             .rounded_md()
             .cursor_pointer()
-            .tooltip(|window, cx| Tooltip::new("Open ticket").build(window, cx))
+            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
             .when(highlighted, |row| row.bg(theme.accent))
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
                 if this.running.highlighted != index {
@@ -244,7 +256,7 @@ impl WorkspaceView {
                 }
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.open_running_task(id, window, cx);
+                this.open_session(&thread, ticket, window, cx);
             }))
             .child(div().flex_none().w(IconSize::Md.px()).flex().justify_center().child(mark))
             .child(
@@ -254,13 +266,13 @@ impl WorkspaceView {
                     .child(
                         h_flex()
                             .gap_1p5()
-                            .child(
+                            .children(key.map(|key| {
                                 div()
                                     .flex_none()
                                     .text(Text::Xs, cx)
                                     .text_color(theme.muted_foreground)
-                                    .child(SharedString::from(row.key.clone())),
-                            )
+                                    .child(SharedString::from(key))
+                            }))
                             .child(
                                 div()
                                     .flex_1()
@@ -312,16 +324,17 @@ mod tests {
     use super::{Standing, running_for, summary};
 
     #[test]
-    fn the_summary_counts_what_the_threads_do() {
-        use Standing::{Idle, Paused, Running, Waiting};
-        assert_eq!(summary(&[Running]), "1 task running");
-        assert_eq!(summary(&[Running, Running]), "2 tasks running");
-        assert_eq!(summary(&[Paused, Running, Running]), "2 running · 1 paused");
-        assert_eq!(summary(&[Idle, Paused, Waiting, Running]), "1 running · 1 waiting · 1 paused · 1 idle");
+    fn the_summary_counts_what_the_agents_do() {
+        use Standing::{Paused, Running, Waiting};
+        assert_eq!(summary(&[]), "");
+        assert_eq!(summary(&[Running]), "1 agent working");
+        assert_eq!(summary(&[Running, Running]), "2 agents working");
+        assert_eq!(summary(&[Paused, Running, Running]), "2 working · 1 paused");
+        assert_eq!(summary(&[Paused, Waiting, Running]), "1 working · 1 waiting · 1 paused");
         assert_eq!(summary(&[Paused, Paused, Paused]), "All paused");
-        assert_eq!(summary(&[Idle, Idle, Idle]), "All idle");
-        assert_eq!(summary(&[Paused]), "1 task paused");
-        assert_eq!(summary(&[Idle, Paused, Paused, Idle, Paused, Paused]), "4 paused · 2 idle");
+        assert_eq!(summary(&[Waiting, Waiting]), "All waiting");
+        assert_eq!(summary(&[Paused]), "1 agent paused");
+        assert_eq!(summary(&[Waiting]), "1 agent waiting");
     }
 
     #[test]

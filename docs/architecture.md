@@ -66,7 +66,7 @@ It's counted where everything passes, not in each button. The workspace compares
 on, another item on the same screen, or a panel that comes back with its screen. `WorkspaceView::run`
 ([`src/ui/commands.rs`](../src/ui/commands.rs)) is the command dispatch: a new command with a shortcut goes in `Command`
 and runs through it, from its keys, buttons and menus alike. A few act on something of their own (stopping the agent,
-voice input, a ticket's fields, Fetch in Repos, which has no shortcut) and are counted there. The search counts as it closes. The thread runner times the
+voice input, a ticket's fields, Fetch in Repos, which has no shortcut, and the search of a repo's commits) and are counted there. The search counts as it closes. The thread runner times the
 answer: a message that waits for a running turn isn't answered by that turn's words, and a turn that is stopped, fails,
 says nothing or hits a usage limit isn't timed.
 
@@ -278,7 +278,7 @@ The dependencies column lists direct dependencies within this workspace.
 
 | Crate | Owns | Depends on |
 | --- | --- | --- |
-| [`ar-repo`](../crates/ar-repo) | Git access, workspace and branch information, branches and other refs (`refs`), the commit graph (`graph`), one commit in full (`commit`), what isn't committed (`working`), changes and diffs, file indexing and path matching, finding text in files for the global search (`grep`, a `git grep` run on demand, with no index), filesystem watching, and making (for Agent Hub's own agent), inspecting and removing worktrees. Git reads use `git --no-optional-locks`. | None |
+| [`ar-repo`](../crates/ar-repo) | Git access, workspace and branch information, branches and other refs (`refs`), the commit graph (`graph`) and the search of its commits (`search`), one commit in full (`commit`), what isn't committed (`working`), changes and diffs, file indexing and path matching, finding text in files for the global search (`grep`, a `git grep` run on demand, with no index), filesystem watching, and making (for Agent Hub's own agent), inspecting and removing worktrees. Git reads use `git --no-optional-locks`. | None |
 | [`ar-agents`](../crates/ar-agents) | CLI detection, the `Adapter` and `Protocol` interfaces, process sessions and supervision, neutral events and transcripts, permission policy, message delivery, and the MCP servers a session is launched with (`mcp`). | None |
 | [`ar-claude`](../crates/ar-claude) | Claude Code readiness and repo history, reading Claude's own configuration (never writing it), a session's MCP configuration (`mcp`), typed stream-JSON messages, and translation between Claude Code and `ar-agents`. | `ar-agents` |
 | [`ar-codex`](../crates/ar-codex) | Codex readiness and repo history, reading Codex's own `config.toml` (never writing it), a thread's MCP settings (`mcp`), typed `codex app-server` JSON-RPC messages, and translation between Codex and `ar-agents`: one server per session, a thread per conversation, a turn per message; worktrees made with git. | `ar-agents` |
@@ -286,7 +286,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, the gateway to the user's MCP servers and its MCP client (`gateway`), workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), the process tools' definitions and answers (`processes`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-pty`, `ar-repo`, `ar-store`, `ar-tasks` |
 | [`ar-pty`](../crates/ar-pty) | Long-running commands in a pseudo-terminal each (`run`: a process group of its own, output appended to a log file, SIGTERM then SIGKILL to the group, stopping them all at quit), reading a PTY's output into styled lines as a terminal shows them (`screen`: ANSI colours, carriage returns, erased lines), a log's last lines or what came since a cursor (`log`), the local address a server shows (`url`), the shells of the terminals the user opens (`session`), a terminal's screen and scrollback over `alacritty_terminal` (`terminal`), and what a key sends to a terminal's program (`keys`). | None |
 | [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes, versioned migrations that back the file up first, and the runner of the app's data migrations (`data_migrations`). Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
-| [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, repo permission rules, reviewed marks, the app's MCP servers (`mcp`), git state and worktree removals (`git_data`), repos' refs, commit graphs, uncommitted changes and fetches (`git_refs`, `git_graph`, `git_working`, `git_fetch`), the sweep of the agents' worktrees (`worktree_sweep`), the processes agents and bots start (`processes`), and durable file helpers. | `ar-agents`, `ar-repo` |
+| [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, repo permission rules, reviewed marks, the app's MCP servers (`mcp`), git state and worktree removals (`git_data`), repos' refs, commit graphs, uncommitted changes and fetches (`git_refs`, `git_graph`, `git_search`, `git_working`, `git_fetch`), the sweep of the agents' worktrees (`worktree_sweep`), the processes agents and bots start (`processes`), and durable file helpers. | `ar-agents`, `ar-repo` |
 | [`ar-tasks`](../crates/ar-tasks) | The task model and the pull requests on tickets and threads (`review`), state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` checks usage for manual continuation offers, and `routing_history` records what ran on each ticket and how the work turned out. See [Routing](#routing). | `ar-agents`, `ar-data`, `ar-store`, `ar-video` |
 | [`ar-orbs`](../crates/ar-orbs) | The animated orbs' geometry. The app renders it. | None |
 | [`ar-video`](../crates/ar-video) | What kind of video a file's bytes are, and, through the machine's `ffmpeg`, its length and a still of it. | None |
@@ -396,7 +396,7 @@ for their threads), kept records for done threads, and the repo's `worktree_summ
 worktrees left and the disk each takes), which Settings shows and which a removal updates. It
 logs what it removes.
 
-Repos shows a repo's commit graph, which follows the same path in four parts:
+Repos shows a repo's commit graph, which follows the same path in these parts:
 
 - **Refs.** With each folder read of a repo listed in Repos, the git connector reads its branches with
   how far each is from its upstream, its remotes, tags, worktrees, stashes and `HEAD`
@@ -417,6 +417,17 @@ Repos shows a repo's commit graph, which follows the same path in four parts:
   holds up nothing pull requests wait for. When the tips move, the graph is read again as deep as the
   reader is, at most every 2 seconds, and the one shown stays until the new one's pages are there.
   100,000 commits are listed at most.
+- **Searching.** The field over the graph asks for the commits that hold what's typed (`SearchAction::Ask`), as a
+  `git_search` entity per repo ([`ar_store::git_search`](../crates/ar-store/src/git_search.rs)): the query, whether
+  it's of text or paths, and what was found, 500 commits at most. A new query takes the entity over, so an answer
+  counts only for the one there now, and the view shows none but that of what's typed. The `git_graph` connector
+  searches on a thread of its own beside the graphs, one search at a time, and kills git as soon as its query isn't
+  wanted any more: replaced, left, or no longer on screen while it ran. When the tips move, the same query is asked
+  again and what was found stays until the answer. Git only lists the commits, with their messages or the names of
+  their files, and [`ar_repo::search`](../crates/ar-repo/src/search.rs) does the matching: nothing typed reaches git,
+  and in a repo of 30,000 commits it takes less time than git's own path patterns. Case never counts. An author's
+  address is searched only for a query with an `@`, as most commits of a repo share a domain. Merges aren't listed
+  by path.
 - **Fetching.** The button over the graph asks for a fetch of the repo's remotes (`FetchAction::Ask`, a
   `fetch_request`). While the graph is on screen in the window in use, so does the view itself, for those last
   fetched over 5 minutes ago (`AskDue`), unless that's off in the repo's settings (`auto_fetch`). A connector of

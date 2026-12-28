@@ -69,12 +69,12 @@ impl Running {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn is_stopped(&self) -> bool {
+    pub(crate) fn is_stopped(&self) -> bool {
         self.lock().stopped
     }
 
     /// Holds `child` until it's taken back, killed at once if the search was stopped meanwhile.
-    fn hold(&self, mut child: Child) -> u32 {
+    pub(crate) fn hold(&self, mut child: Child) -> u32 {
         let id = child.id();
         let mut processes = self.lock();
         if processes.stopped {
@@ -84,7 +84,7 @@ impl Running {
         id
     }
 
-    fn take(&self, id: u32) -> Option<Child> {
+    pub(crate) fn take(&self, id: u32) -> Option<Child> {
         self.lock().children.remove(&id)
     }
 }

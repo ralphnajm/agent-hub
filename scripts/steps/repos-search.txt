@@ -1,0 +1,114 @@
+# Ctrl+F over a repo's graph searches all its commits, by message, author or id,
+# or with Path by the files they changed, removed ones too. A result opens in the
+# panel, also one far below what's read of the graph, and Escape goes to it there.
+# Elsewhere Ctrl+F does what it did, and nothing changes in the repo.
+# setup: cd "$REPO" && base=$(git rev-parse HEAD) && now=$(date +%s) && commit() { printf 'commit refs/heads/main\nmark :%d\nauthor %s %d +0000\ncommitter Demo <demo@example.com> %d +0000\ndata %d\n%s\nfrom %s\n' "$1" "$2" "$(($3))" "$(($3))" "${#4}" "$4" "$5"; } && { commit 1 'Ada Byron <ada@example.com>' now-900000 'Keep a.b as it is' "$base"; printf 'M 644 inline lib/Session.rs\ndata 4\none\n\n'; commit 2 'Bo <bo@example.com>' now-800000 'Take -x and [ too' :1; printf 'D lib/Session.rs\n\n'; for n in $(seq 3 1500); do commit "$n" 'Demo <demo@example.com>' "now-(1501-n)*60" "Commit $n" ":$((n - 1))"; echo; done; } | git fast-import --quiet --force && git reset -q --hard && git rev-parse main~1499 > "$REPO/../id" && md5sum < "$REPO/.git/index" > "$REPO/../index"
+click Repos
+click demo · main
+text Commit 1500
+within 10 entity git_graph commits=500 more=true
+settled
+# More than are listed.
+key ctrl+f
+type commit
+within 10 text 500+ commits
+text Commit 1500
+scroll 640 500 400
+text Only the first 500 are listed
+settled
+shot more
+# Taken as it's typed: neither a pattern nor an option.
+key ctrl+a
+type a.b
+text 1 commit
+text Keep a.b as it is
+key ctrl+a
+type -x
+text 1 commit
+text Take -x and [ too
+key ctrl+a
+type [
+text Take -x and [ too
+key ctrl+a
+type zzz
+text No commits found
+notext Take -x and [ too
+settled
+shot none
+# By author, in any case.
+key ctrl+a
+type ada byron
+text 1 commit
+settled
+shot text
+click Keep a.b as it is
+text Commit Keep a.b as it is
+text lib/Session.rs
+entity git_graph commits=500 more=true
+# Leaving goes to it, though the graph wasn't read that far.
+key Escape
+within 15 entity git_graph commits=1501
+text Take -x and [ too
+text Keep a.b as it is
+text Commit 5
+notext Commit 1500
+noentity git_search by=text
+settled
+shot graph
+# By its id.
+key ctrl+f
+sh cut -c1-7 "$REPO/../id" | tr -d '\n' > "$REPO/../short"
+copy UTF8_STRING $REPO/../short
+key ctrl+v
+text 1 commit
+text Keep a.b as it is
+# A path, of a file that's gone; the switch searches again at once.
+key ctrl+a
+type b/session
+text No commits found
+click Path
+text 2 commits
+text Take -x and [ too
+settled
+shot path
+restart
+text 2 commits
+text Take -x and [ too
+settled
+# With the keys: down to the second, and back to the graph at it.
+key ctrl+f Down Down
+text Commit Keep a.b as it is
+key Up
+text Commit Take -x and [ too
+key Escape
+text Commit 5
+notext 2 commits
+text Commit Take -x and [ too
+settled
+# Picking a branch leaves the search.
+key ctrl+f
+type session
+text 2 commits
+click Show files of demo
+click Branches of demo
+click last main · no upstream
+notext 2 commits
+text Commit 1500
+# In a file, Ctrl+F isn't the graph's.
+click Files of demo
+click README.md
+text Close README.md
+key ctrl+f
+settled
+click History
+notext 2 commits
+settled
+# What couldn't be searched says so.
+sh cd "$REPO" && mv .git/objects .git/gone && mkdir .git/objects
+key ctrl+f
+type demo
+within 10 textmatch Couldn't search the commits: .*
+sh cd "$REPO" && rmdir .git/objects && mv .git/gone .git/objects
+settled
+shot failed
+sh md5sum < "$REPO/.git/index" | cmp - "$REPO/../index"

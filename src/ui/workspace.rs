@@ -287,6 +287,8 @@ pub struct WorkspaceView {
     pub(super) bot_focus: gpui::FocusHandle,
     /// The window's content, which takes the keys when nothing on screen does.
     pub(super) root_focus: gpui::FocusHandle,
+    /// The repo whose graph was on screen when the window last drew.
+    graph_with_keys: Option<PathBuf>,
     /// The bot shown on the Bots side.
     pub(super) open_bot_id: Option<String>,
     /// The panel of the open bot's sessions at work, above its message box.
@@ -632,6 +634,7 @@ impl WorkspaceView {
             deleted_bots: Vec::new(),
             bot_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
+            graph_with_keys: None,
             open_bot_id: None,
             running: super::running_tasks::RunningPanel::new(cx),
             bot_form: None,
@@ -1976,6 +1979,13 @@ impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_history(cx);
         self.prepare_repos(cx);
+        // A graph that comes on screen takes the keys from what showed before, so Ctrl+F searches it at
+        // once, and so it does after the row clicked is gone.
+        let graph = self.graph_on_screen();
+        if graph.is_some() && (graph != self.graph_with_keys || window.focused(cx).is_none()) {
+            self.root_focus.focus(window, cx);
+        }
+        self.graph_with_keys = graph;
         self.prepare_reviews(window, cx);
         self.leave_worker_view();
         self.clear_visible_unread(cx);
@@ -2101,8 +2111,10 @@ impl Render for WorkspaceView {
                         this.close_worker_view(window, cx);
                     }
                 } else if this.rail() == Rail::Repos {
-                    // Back from the file open to its repo's graph.
-                    this.back_to_graph(cx);
+                    // Back from the search of the graph, or from the file open to its repo's graph.
+                    if !this.leave_graph_search(window, cx) {
+                        this.back_to_graph(cx);
+                    }
                 } else if let Some(chat) = this.visible_chat().cloned() {
                     chat.update(cx, |chat, cx| {
                         if !chat.voice_cancel(cx) && !chat.close_find(window, cx) {
@@ -2189,6 +2201,10 @@ impl Render for WorkspaceView {
                 if find_key && this.visible_chat().is_some() {
                     cx.stop_propagation();
                     this.run(Command::FindInChat, How::Shortcut, window, cx);
+                    return;
+                }
+                if find_key && !this.quick_open.read(cx).is_shown() && this.search_graph(window, cx) {
+                    cx.stop_propagation();
                     return;
                 }
                 // Escape goes back from a bot's thread when Stop Turn has other keys.

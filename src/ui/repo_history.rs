@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _,
+    ParentElement as _, Render, ScrollStrategy, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     Subscription, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
@@ -20,7 +20,7 @@ use crate::data::Live;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::Entity as _;
-use ar_store::git_history::{self, GitHistory, GitHistoryAction, HistoryRequest};
+use ar_store::git_history::{self, GitHistory, GitHistoryAction, HistoryCommit, HistoryRequest};
 use ar_store::threads::relative_time;
 use ar_store::ui_state::HistoryOf;
 
@@ -146,41 +146,15 @@ impl RepoHistory {
     }
 
     fn render_row(&self, index: usize, history: &GitHistory, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let commit = &history.commits[index];
         let (id, path) = (commit.id.clone(), commit.path.clone());
         let open = self.open.as_ref() == Some(&commit.id);
         let (view, in_graph) = (cx.weak_entity(), commit.id.clone());
         let details = format!("{} · {} · {}", commit.author, relative_time(now(), commit.time), commit.short_id());
-        h_flex()
-            .id(("history-commit", index))
-            .role(gpui::Role::ListItem)
-            .aria_label(SharedString::from(commit.subject.clone()))
-            .aria_value(SharedString::from(details.clone()))
-            .w_full()
-            .h(px(48.))
-            .px_3()
-            .tab_index(0)
-            .cursor_pointer()
-            .aria_selected(open)
-            .hover(|row| row.bg(theme.list_hover))
-            .when(open, |row| row.bg(theme.list_active))
+        commit_row(("history-commit", index), commit, details, open, cx)
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(HistoryEvent::Open { commit: id.clone(), path: path.clone() });
             }))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().truncate().child(SharedString::from(commit.subject.clone())))
-                    .child(
-                        div()
-                            .truncate()
-                            .text(Text::Sm, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(details)),
-                    ),
-            )
             .context_menu(move |menu, _, _| {
                 let (view, commit) = (view.clone(), in_graph.clone());
                 menu.item(PopupMenuItem::new("Show in graph").icon(icon(IconName::Network, IconSize::Sm)).on_click(
@@ -245,6 +219,43 @@ impl Render for RepoHistory {
         };
         v_flex().size_full().child(header).child(div().flex_1().min_h_0().font_weight(FontWeight::NORMAL).child(body))
     }
+}
+
+/// The row of a commit in a flat list, its `details` under what it says: the caller's to click.
+pub(super) fn commit_row(
+    id: impl Into<gpui::ElementId>,
+    commit: &HistoryCommit,
+    details: String,
+    picked: bool,
+    cx: &App,
+) -> Stateful<gpui::Div> {
+    let theme = cx.theme().clone();
+    h_flex()
+        .id(id)
+        .role(gpui::Role::ListItem)
+        .aria_label(SharedString::from(commit.subject.clone()))
+        .aria_value(SharedString::from(details.clone()))
+        .w_full()
+        .h(px(48.))
+        .px_3()
+        .tab_index(0)
+        .cursor_pointer()
+        .aria_selected(picked)
+        .hover(|row| row.bg(theme.list_hover))
+        .when(picked, |row| row.bg(theme.list_active))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(div().truncate().child(SharedString::from(commit.subject.clone())))
+                .child(
+                    div()
+                        .truncate()
+                        .text(Text::Sm, cx)
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(details)),
+                ),
+        )
 }
 
 /// `text` in the middle of a panel that has nothing else to show.

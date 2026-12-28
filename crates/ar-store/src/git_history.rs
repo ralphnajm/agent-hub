@@ -165,7 +165,7 @@ pub fn read(root: &Path, of: &HistoryOf, want: usize, kept: &[GitHistory], at: i
     Ok(GitHistory { root: root.to_path_buf(), path: path.to_owned(), from, head, commits, more, at })
 }
 
-fn listed(commit: ar_repo::git::Commit, path: String) -> HistoryCommit {
+pub(crate) fn listed(commit: ar_repo::git::Commit, path: String) -> HistoryCommit {
     HistoryCommit {
         id: commit.id,
         author: commit.author,

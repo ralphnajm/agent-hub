@@ -211,6 +211,8 @@ icon stands only where no particular bot is meant.
   most, then "+3"), its subject, author, time and short id. The author goes first as the room narrows,
   then the id. The commit checked out is a ring, and the branch checked out an accent chip.
   Uncommitted changes are the top row, a ring too, with a dotted line down the first lane to the commit checked out.
+  The search field is a row over it, with **Path** beside it; where it's narrow, an icon opens it in the place of
+  the branch and Fetch. What it finds takes the graph's place, in the history panel's two-line rows.
 - **Conversations list**: a muted 12px heading per section, **Bots** then **Chats**. A bot row is
   its avatar, name, an orb while it works and a "Needs you" badge, all of its own chat: the threads
   of its workers aren't listed, and links to them open their tickets. A chat row is its state mark (an orb while running), title, the repo (and

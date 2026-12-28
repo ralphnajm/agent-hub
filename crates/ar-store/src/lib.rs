@@ -15,6 +15,7 @@ pub mod git_fetch;
 pub mod git_graph;
 pub mod git_history;
 pub mod git_refs;
+pub mod git_search;
 pub mod git_working;
 pub mod instance;
 pub mod links;

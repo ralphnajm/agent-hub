@@ -8,6 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -21,6 +22,7 @@ use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, Sync
 use ar_data::usage::{self, APPLY_RESET, PlanUsage, UsageAction, UsageRefresh, key as agent_key};
 use ar_data::{Action, Effect, Entity as _};
 use ar_pi::account::Account as _;
+use ar_repo::grep::Running;
 use ar_repo::worktree::NotRemoved;
 use ar_store::git_content::{self, ContentRequest, GitContentAction};
 use ar_store::git_data::{self, GitAction, GitRequest, GitState};
@@ -28,6 +30,7 @@ use ar_store::git_fetch::{self, FetchAction, FetchRequest};
 use ar_store::git_graph::{self, GraphAction, GraphRequest};
 use ar_store::git_history::{self, GitHistoryAction, HistoryRequest};
 use ar_store::git_refs::ReadRefs;
+use ar_store::git_search::{self, GitSearch, SearchAction};
 use ar_store::git_working::{self, WorkingAction, WorkingRequest};
 use ar_store::processes;
 use ar_store::thread_data;
@@ -767,9 +770,14 @@ impl Connector for GitConnector {
 /// How long after a repo's graph was read the next one, from commits moved since, is.
 const GRAPH_EVERY: Duration = Duration::from_secs(2);
 
-/// The repos' commit graphs (`ar_store::git_graph`), read as Repos asks. Apart
+/// How often the graphs and the search look whether something else is asked of them, while either runs.
+const GRAPH_TURN: Duration = Duration::from_millis(20);
+
+/// The repos' commit graphs (`ar_store::git_graph`), read as Repos asks, and
+/// the search of their commits (`ar_store::git_search`). Apart
 /// from [`GitConnector`]: the first page of a very long history can take git
-/// seconds, which nothing else should wait for.
+/// seconds, which nothing else should wait for. The search has a thread of its
+/// own, so neither waits for the other.
 pub struct GraphConnector {
     /// Where the pages go, with the rest of git's content.
     cache: PathBuf,
@@ -801,33 +809,9 @@ impl GraphConnector {
         };
         read.insert(graph.root.clone(), (Instant::now(), before));
     }
-}
 
-impl Connector for GraphConnector {
-    fn name(&self) -> &str {
-        git_graph::CONNECTOR
-    }
-
-    /// An interval, for the pull it starts with: a request left from the last
-    /// run triggers nothing.
-    fn schedule(&self) -> Schedule {
-        Schedule {
-            interval: Some(Duration::from_hours(1)),
-            triggers: vec![Trigger::Change(GraphRequest::KIND)],
-            ..Schedule::default()
-        }
-    }
-
-    fn next_pull(&self, _: &Context<'_>) -> Option<Instant> {
-        self.due.get()
-    }
-
-    /// Git is local: it's always there to ask.
-    fn status(&self) -> ConnectorStatus {
-        ConnectorStatus::Synced { at: 0 }
-    }
-
-    fn pull(&self, ctx: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
+    /// Reads the graphs asked for.
+    fn graphs(&self, ctx: &Context<'_>) -> Result<(), SyncError> {
         self.due.set(None);
         for request in ctx.read(git_graph::requests)? {
             let kept = ctx.read(|read| git_graph::graph(read, &request.root))?;
@@ -859,6 +843,100 @@ impl Connector for GraphConnector {
             // At once, rather than with the other repos'.
             ctx.apply(&GraphAction::Read { request, result })?;
         }
+        Ok(())
+    }
+}
+
+/// Runs the search that waits, if one does, and any asked for by the time it's
+/// done. One the view no longer wants is stopped with its git process.
+fn search_commits(ctx: &Context<'_>) -> Result<(), SyncError> {
+    while !ctx.is_stopping()
+        && let Some(asked) = ctx.read(git_search::waiting)?.into_iter().next()
+    {
+        let started = Instant::now();
+        let running = Running::default();
+        let result = std::thread::scope(|scope| {
+            let search = scope.spawn(|| git_search::read(&asked, &running));
+            while !search.is_finished() {
+                let wanted = || ctx.read(|read| git_search::is_wanted(read, &asked)).unwrap_or(false);
+                if ctx.is_stopping() || !wanted() {
+                    running.stop();
+                }
+                std::thread::sleep(GRAPH_TURN);
+            }
+            search.join().unwrap_or_else(|_| Err(anyhow::anyhow!("The search panicked")))
+        });
+        let took = started.elapsed();
+        let result = match result {
+            Ok(Some(found)) => {
+                tracing::debug!(by = ?asked.by, commits = found.commits.len(), ?took, "Searched the commits");
+                Ok(found)
+            }
+            Ok(None) => {
+                tracing::debug!(by = ?asked.by, ?took, "Stopped a search of the commits");
+                continue;
+            }
+            Err(err) => {
+                tracing::warn!("Couldn't search the commits of {}: {err:#}", asked.root.display());
+                Err(format!("{err:#}"))
+            }
+        };
+        ctx.apply(&SearchAction::Read { asked, result })?;
+    }
+    Ok(())
+}
+
+impl Connector for GraphConnector {
+    fn name(&self) -> &str {
+        git_graph::CONNECTOR
+    }
+
+    /// An interval, for the pull it starts with: a request left from the last
+    /// run triggers nothing.
+    fn schedule(&self) -> Schedule {
+        Schedule {
+            interval: Some(Duration::from_hours(1)),
+            triggers: vec![Trigger::Change(GraphRequest::KIND), Trigger::Change(GitSearch::KIND)],
+            ..Schedule::default()
+        }
+    }
+
+    fn next_pull(&self, _: &Context<'_>) -> Option<Instant> {
+        self.due.get()
+    }
+
+    /// Git is local: it's always there to ask.
+    fn status(&self) -> ConnectorStatus {
+        ConnectorStatus::Synced { at: 0 }
+    }
+
+    fn pull(&self, ctx: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
+        let ctx = &*ctx;
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let searches = scope.spawn(|| {
+                while !done.load(Ordering::Acquire) {
+                    search_commits(ctx)?;
+                    std::thread::sleep(GRAPH_TURN);
+                }
+                Ok(())
+            });
+            // The graphs go on while a search runs, and a search asked for as a graph is read starts at once.
+            loop {
+                let read = self.graphs(ctx);
+                let searching = || ctx.read(git_search::waiting).is_ok_and(|waiting| !waiting.is_empty());
+                if read.is_err() || ctx.is_stopping() || !searching() {
+                    done.store(true, Ordering::Release);
+                }
+                read?;
+                if searches.is_finished() {
+                    return searches
+                        .join()
+                        .unwrap_or_else(|_| Err(SyncError::Failed("A search of the commits panicked".into())));
+                }
+                std::thread::sleep(GRAPH_TURN);
+            }
+        })?;
         Ok(Vec::new())
     }
 
@@ -1135,6 +1213,7 @@ impl Connector for WorktreeConnector {
 mod tests {
     use ar_agents::usage::UsageWindow;
     use ar_agents::{AgentKind, Source};
+    use ar_repo::search::By;
 
     use super::*;
 
@@ -1194,6 +1273,52 @@ mod tests {
         assert_eq!(commands, [("notes", true), ("tidy", true)]);
     }
 
+    #[test]
+    fn only_the_search_asked_for_last_is_answered_and_graphs_are_read_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("demo");
+        std::fs::create_dir(&root).unwrap();
+        let git = |args: &[&str]| {
+            let git = std::process::Command::new("git").arg("-C").arg(&root).args(args).status().unwrap();
+            assert!(git.success(), "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(root.join("a.txt"), "one").unwrap();
+        git(&["add", "-A"]);
+        let who = ["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "commit.gpgsign=false"];
+        git(&[&who[..], &["commit", "-qm", "Start"]].concat());
+
+        let hub = Arc::new(ar_data::Hub::in_memory().unwrap());
+        let connector = GraphConnector::new(dir.path().join("cache"));
+        let engine = ar_data::sync::Engine::start(&hub, vec![Box::new(connector)]).unwrap();
+        let app = ar_data::Actor::App;
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let started = Instant::now();
+            while !done() {
+                assert!(started.elapsed() < Duration::from_secs(20), "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let kept = || hub.read(|read| git_search::search(read, &root)).unwrap();
+        for n in 0..20 {
+            let ask =
+                |query: &str, by| SearchAction::Ask { root: root.clone(), query: query.into(), by, tips: "a".into() };
+            hub.apply(&app, &ask("a.t", By::Path)).unwrap();
+            // Before it's begun, or as it runs.
+            std::thread::sleep(Duration::from_millis(n * 2));
+            hub.apply(&app, &ask("start", By::Text)).unwrap();
+            until("the search is answered", &|| kept().is_some_and(|kept| !kept.waiting));
+            let kept = kept().unwrap();
+            assert_eq!((kept.query.as_str(), kept.failed.as_deref()), ("start", None));
+            let commits = kept.found.unwrap().commits;
+            assert_eq!((commits.len(), commits[0].path.as_str()), (1, ""));
+        }
+        let graph = GraphAction::Ask { root: root.clone(), tips: "a".into(), want: 1, until: None };
+        hub.apply(&app, &graph).unwrap();
+        until("the graph is read", &|| hub.read(|read| git_graph::graph(read, &root)).unwrap().is_some());
+        engine.shutdown();
+    }
+
     /// The review views and the review and task tools read git only through
     /// the store: no `git` process starts from them. The git connector here is
     /// the only caller of what reads git for reviews.
@@ -1230,6 +1355,7 @@ mod tests {
                 "src/ui/repo_working.rs",
                 "src/ui/repo_fetch.rs",
                 "src/ui/repo_links.rs",
+                "src/ui/repo_search.rs",
                 "src/ui/repo_tabs.rs",
                 "src/ui/repos.rs",
                 "crates/ar-tasks/src/data.rs",
@@ -1256,6 +1382,7 @@ mod tests {
             "git_content::range",
             "git_history::read(",
             "git_graph::read(",
+            "git_search::read(",
             "git_working::read",
             "git_fetch::fetch(",
             "refs::read",
@@ -1289,6 +1416,7 @@ mod tests {
                         "git_content::fetch(",
                         "git_history::read(",
                         "git_graph::read(",
+                        "git_search::read(",
                         "git_working::read",
                         "git_fetch::fetch(",
                         "refs::read",

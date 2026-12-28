@@ -51,7 +51,7 @@ they pass.
 ### See where every branch stands
 
 Open a repo on its commit graph: how its branches relate, which are ahead of their upstream or behind it, and what was
-committed last, with its tags, worktrees and stashes a click away.
+committed last, with its tags, worktrees and stashes a click away. Search all of it by message, author, id or path.
 
 ### Keep Linear and GitHub, skip the tab switching
 

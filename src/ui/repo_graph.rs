@@ -5,7 +5,7 @@
 //! at a time as the list scrolls, and only the pages near what shows are kept
 //! in memory. Nothing here runs git: it follows what the connectors read
 //! (`ar_store::git_refs`, `git_graph`, `git_working`) and asks for more, only while it's on
-//! screen. Fetching what it follows is `ui::repo_fetch`'s.
+//! screen. Fetching what it follows is `ui::repo_fetch`'s, and searching the commits `ui::repo_search`'s.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -25,6 +25,7 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use super::repo_branches::{NAMED, upstream_mark, upstream_words};
 use super::repo_commit::{Picked, files_words};
 use super::repo_links::{self, Link, Links, link, more};
+use super::repo_search::Search;
 use super::repo_tabs::graph_width;
 use crate::clock::now;
 use crate::data::Live;
@@ -147,7 +148,7 @@ fn labels(refs: &Refs, fetches: &Fetches, links: &Links) -> HashMap<String, Vec<
 
 /// What's picked in the graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Pick {
+pub(super) enum Pick {
     /// A row's commit, or a stash's.
     Commit(String),
     Uncommitted,
@@ -186,12 +187,12 @@ pub struct RepoGraph {
     request: Entity<Live<Option<GraphRequest>>>,
     labels: HashMap<String, Vec<Label>>,
     /// The graph the rows are of: the last one read, once its first page is here.
-    shown: Option<GitGraph>,
+    pub(super) shown: Option<GitGraph>,
     pages: BTreeMap<usize, Rc<Page>>,
     loading: HashMap<usize, Task<()>>,
     /// The lanes the rows seen so far reach.
     width: usize,
-    picked: Option<Pick>,
+    pub(super) picked: Option<Pick>,
     working: Entity<Live<Option<WorkingTree>>>,
     /// How many rows are over the commits': the uncommitted changes' one, while there are any.
     lead: usize,
@@ -201,7 +202,8 @@ pub struct RepoGraph {
     asked: Option<Asked>,
     /// Whether pages gone from the cache were asked for again.
     mending: bool,
-    on_screen: bool,
+    pub(super) on_screen: bool,
+    pub(super) search: Search,
     scroll: UniformListScrollHandle,
     swapping: Task<()>,
     /// How many rows each long section of the Branches list shows, where more were asked for.
@@ -227,6 +229,7 @@ impl RepoGraph {
         cx.observe(&graph, |this, _, cx| this.graph_read(cx)).detach();
         // An answer that changed nothing, or a failure.
         cx.observe(&request, |_, _, cx| cx.notify()).detach();
+        let search = Search::new(root.clone(), view, cx);
         let mut this = Self {
             root,
             refs,
@@ -251,6 +254,7 @@ impl RepoGraph {
             asked: None,
             mending: false,
             on_screen: false,
+            search,
             scroll: UniformListScrollHandle::new(),
             swapping: Task::ready(()),
             listed: HashMap::new(),
@@ -306,6 +310,7 @@ impl RepoGraph {
             // What failed before is tried again.
             self.asked = None;
             self.follow(cx);
+            self.ask_search(cx);
             self.ticking = cx.spawn(async move |this, cx| {
                 loop {
                     cx.background_executor().timer(TICK).await;
@@ -314,14 +319,16 @@ impl RepoGraph {
                     }
                 }
             });
-        } else if !on_screen {
+        } else if !on_screen && self.on_screen {
             self.ticking = Task::ready(());
+            self.rest_search(cx);
         }
         self.on_screen = on_screen;
     }
 
     /// Where it's left, for the next start.
     pub fn note(&self, view: &mut RepoView) {
+        view.search = self.search.note();
         (view.commit, view.uncommitted) = match &self.picked {
             Some(Pick::Commit(commit)) => (Some(commit.clone()), false),
             Some(Pick::Uncommitted) => (None, true),
@@ -370,6 +377,7 @@ impl RepoGraph {
     fn refs_moved(&mut self, cx: &mut Context<Self>) {
         self.refs_revision += 1;
         self.follow(cx);
+        self.ask_search(cx);
         self.name_commits(cx);
     }
 
@@ -481,8 +489,15 @@ impl RepoGraph {
         });
     }
 
-    /// Picks `commit` and goes to it, or for a stash to `at`, the commit it was made on.
+    /// Picks `commit` and goes to it, or for a stash to `at`, the commit it was made on, leaving the search.
     pub fn go(&mut self, commit: String, at: Option<String>, cx: &mut Context<Self>) {
+        self.search.close();
+        self.forget_search(cx);
+        self.go_to(commit, at, cx);
+    }
+
+    /// The same, with the search left as it is.
+    pub(super) fn go_to(&mut self, commit: String, at: Option<String>, cx: &mut Context<Self>) {
         self.going = Some((at.unwrap_or_else(|| commit.clone()), ScrollStrategy::Center));
         self.picked = Some(Pick::Commit(commit));
         self.seek(cx);
@@ -496,6 +511,10 @@ impl RepoGraph {
         if let Some(row) = row {
             let about = Some((row.author.clone(), row.time));
             return Some(Picked { id, subject: Some(row.subject.clone()), about, stash: false });
+        }
+        if let Some(found) = self.search.commit(&id, cx) {
+            let about = Some((found.author.clone(), found.time));
+            return Some(Picked { id, subject: Some(found.subject.clone()), about, stash: false });
         }
         let stash = self.refs(cx).and_then(|refs| refs.stashes.iter().find(|stash| stash.commit == id));
         Some(match stash {
@@ -567,7 +586,7 @@ impl RepoGraph {
     }
 
     /// Where the branch checked out stands, and when the remotes were fetched.
-    fn render_head(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_head(&self, narrow: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let refs = self.refs(cx)?;
         let branch = refs.head.branch.as_ref();
         let name = match (branch, &refs.head.commit) {
@@ -598,6 +617,7 @@ impl RepoGraph {
                 .text(Text::Sm, cx)
                 .child(head)
                 .child(div().flex_1())
+                .children(if narrow { self.render_search_button(cx) } else { None })
                 .children(self.render_fetch(cx).into_iter().flatten())
                 .into_any_element(),
         )
@@ -636,7 +656,7 @@ impl RepoGraph {
             .into_any_element()
     }
 
-    fn pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
+    pub(super) fn pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
         self.picked = Some(pick);
         super::resize_handle::show_pane(ar_store::ui_state::Pane::RepoHistory);
         cx.notify();
@@ -907,6 +927,7 @@ impl Render for RepoGraph {
         let lead = self.lead;
         let failed = self.request.read(cx).get().as_ref().and_then(|request| request.failed.clone());
         let body = match &self.shown {
+            _ if self.search.is_on() => self.render_found(cx),
             None => {
                 let text = failed
                     .map_or_else(|| "Reading…".to_owned(), |failed| format!("Couldn't read the commits: {failed}"));
@@ -954,7 +975,19 @@ impl Render for RepoGraph {
                 .into_any_element()
             }
         };
-        v_flex().size_full().children(self.render_head(cx)).child(div().flex_1().min_h_0().child(body))
+        // Its own row, or where it's narrow the head's place once it's opened.
+        let (head, search) = if narrow && self.search_is_open() {
+            (None, self.render_search(true, window, cx))
+        } else {
+            (self.render_head(narrow, cx), if narrow { None } else { self.render_search(false, window, cx) })
+        };
+        v_flex()
+            .size_full()
+            .relative()
+            .child(self.render_search_rest())
+            .children(head)
+            .children(search)
+            .child(div().flex_1().min_h_0().child(body))
     }
 }
 

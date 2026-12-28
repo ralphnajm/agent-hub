@@ -5,7 +5,7 @@
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::ops::ControlFlow;
-use std::process::Stdio;
+use std::process::{Child, Stdio};
 
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -140,18 +140,7 @@ pub fn read(
     if tips.commits.is_empty() {
         return Ok(());
     }
-    let mut child = repo
-        .command()
-        .args(["log", "-z", "--date-order", "--no-show-signature", "--encoding=UTF-8", "--ignore-missing"])
-        .args([&format!("--skip={skip}"), FORMAT, "--stdin"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("Could not run git")?;
-    // Git reads every tip before it writes anything.
-    let input = tips.commits.iter().fold(String::new(), |input, commit| input + commit + "\n");
-    let sent = child.stdin.take().map(|mut stdin| stdin.write_all(input.as_bytes()));
+    let (mut child, sent) = log(repo, tips, &["log", "--date-order", &format!("--skip={skip}"), FORMAT])?;
     let mut output = BufReader::new(child.stdout.take().context("git has no output")?);
     let mut record = Vec::new();
     loop {
@@ -171,6 +160,29 @@ pub fn read(
             return Ok(());
         }
     }
+    ended(child, sent)
+}
+
+/// Starts `args`, a `git log`, on the commits `tips` reach, there being some: its records end with a
+/// NUL. Also says whether git took the tips, for [`ended`].
+pub(crate) fn log(repo: &Repo, tips: &Tips, args: &[&str]) -> Result<(Child, std::io::Result<()>)> {
+    let mut child = repo
+        .command()
+        .args(args)
+        .args(["-z", "--no-show-signature", "--encoding=UTF-8", "--ignore-missing", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Could not run git")?;
+    // Git reads every tip before it writes anything.
+    let input = tips.commits.iter().fold(String::new(), |input, commit| input + commit + "\n");
+    let sent = child.stdin.take().map_or(Ok(()), |mut stdin| stdin.write_all(input.as_bytes()));
+    Ok((child, sent))
+}
+
+/// Waits for a [`log`] read to its end: why it failed, if it did.
+pub(crate) fn ended(mut child: Child, sent: std::io::Result<()>) -> Result<()> {
     let mut said = String::new();
     if let Some(mut stderr) = child.stderr.take() {
         let _ = stderr.read_to_string(&mut said);
@@ -178,8 +190,7 @@ pub fn read(
     if !child.wait()?.success() {
         bail!("git log failed: {}", said.trim());
     }
-    sent.transpose().context("Could not tell git what to list")?;
-    Ok(())
+    sent.context("Could not tell git what to list")
 }
 
 /// A commit as [`FORMAT`] prints it, not laid out yet.

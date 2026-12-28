@@ -33,6 +33,7 @@ use super::resize_handle::{Split, pane_visible, show_pane, workspace_width};
 use super::sidebar::path_name;
 use super::sizes::{IconSize, SizeExt as _, Text};
 use super::workspace::WorkspaceView;
+use ar_data::app_usage::How;
 use ar_store::ui_state::{Pane, RepoPage, RepoTab, RepoTabs};
 
 /// What a tab says: a file's name, or the file's name and the commit's short id.
@@ -195,6 +196,25 @@ impl WorkspaceView {
             other => other,
         };
         self.tab_shown(repo, cx);
+    }
+
+    /// The graph on screen, where there's one to search.
+    fn searchable_graph(&self, cx: &App) -> Option<Entity<RepoGraph>> {
+        let repo = self.graph_on_screen().filter(|repo| !self.outside_git(repo, cx))?;
+        self.repo_graphs.get(&repo).cloned()
+    }
+
+    /// Goes to the search of the graph on screen (Ctrl+F); false without one.
+    pub(super) fn search_graph(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(graph) = self.searchable_graph(cx) else { return false };
+        graph.update(cx, |graph, cx| graph.open_search(How::Shortcut, window, cx));
+        true
+    }
+
+    /// Leaves the search of the graph on screen (Escape); false where there's none.
+    pub(super) fn leave_graph_search(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let graph = self.searchable_graph(cx);
+        graph.is_some_and(|graph| graph.update(cx, |graph, cx| graph.close_search(window, cx)))
     }
 
     /// Goes back from the tab showing (Escape) to the repo's graph.

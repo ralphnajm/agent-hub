@@ -648,6 +648,15 @@ pub struct RepoTabs {
     pub active: Option<usize>,
 }
 
+/// What a repo's commits were searched for in Repos.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RepoSearch {
+    pub text: String,
+    /// Whether that's in the paths of the files they changed.
+    pub by_path: bool,
+}
+
 /// How a repo was left in Repos.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -662,6 +671,8 @@ pub struct RepoView {
     pub uncommitted: bool,
     /// The commit at the top of its graph, when scrolled.
     pub top: Option<String>,
+    /// What was searched for over its graph.
+    pub search: Option<RepoSearch>,
 }
 
 /// The window-width ranges that have independent pane preferences.
@@ -1170,6 +1181,7 @@ mod tests {
                     commit: Some("1a2b3c4d".into()),
                     uncommitted: true,
                     top: Some("5e6f7a8b".into()),
+                    search: Some(RepoSearch { text: "login".into(), by_path: true }),
                 },
             )]
             .into(),

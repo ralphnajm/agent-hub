@@ -120,6 +120,8 @@ named! {
         ToggleTerminal = "toggle_terminal",
         /// Fetching a repo's remotes, not those fetched by themselves.
         Fetch = "fetch",
+        /// Finding commits over a repo's graph.
+        SearchCommits = "search_commits",
         Shortcuts = "shortcuts",
         Settings = "settings",
     }

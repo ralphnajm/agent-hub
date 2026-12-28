@@ -1,6 +1,7 @@
 //! What reviewing a pull request from GitHub queues for it, and how a pull treats what hasn't
 //! gone out yet.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use ar_data::{Actor as DataActor, Hub};
@@ -61,7 +62,7 @@ fn pulled() -> PulledReview {
         draft: false,
         changes_requested: false,
         approved: false,
-        reviewer_answers: Default::default(),
+        reviewer_answers: BTreeMap::new(),
         involves_viewer: true,
         checks: ReviewChecks::Passing,
         check_runs: Vec::new(),

@@ -1,5 +1,6 @@
 //! Sending to GitHub, through the engine and a `curl` that answers from recorded fixtures.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -103,7 +104,7 @@ fn pulled() -> PulledReview {
         draft: false,
         changes_requested: false,
         approved: false,
-        reviewer_answers: Default::default(),
+        reviewer_answers: BTreeMap::new(),
         involves_viewer: true,
         checks: ReviewChecks::Passing,
         check_runs: Vec::new(),

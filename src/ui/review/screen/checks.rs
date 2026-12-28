@@ -114,7 +114,7 @@ impl ReviewScreen {
         let hosted = review.host() == ReviewHost::Github
             && runs.iter().any(|run| run.source == review_checks::CheckSource::Github);
         if checks.is_none() && !hosted {
-            return self.show_empty_checks.then(|| self.empty_checks(cx));
+            return self.show_empty_checks.then(|| Self::empty_checks(cx));
         }
         let theme = cx.theme().clone();
         let mut reasons = self.gate_reasons(Gate::Merge, cx);
@@ -125,7 +125,7 @@ impl ReviewScreen {
         let summary = if checks.is_some_and(|checks| !checks.errors.is_empty()) {
             "The checks file is invalid".to_owned()
         } else if !current {
-            format!("Reading the checks for {}…", head.get(..8).unwrap_or(&head))
+            format!("Reading the checks for {}…", head.get(..8).unwrap_or(head))
         } else if runs.iter().any(|run| run.state.is_live()) {
             format!("Running · {passed} of {} required passed", required.len())
         } else if required.is_empty() {
@@ -198,7 +198,7 @@ impl ReviewScreen {
         Some(card.into_any_element())
     }
 
-    fn empty_checks(&self, cx: &App) -> AnyElement {
+    fn empty_checks(cx: &App) -> AnyElement {
         h_flex()
             .id("review-checks")
             .role(gpui::Role::Group)

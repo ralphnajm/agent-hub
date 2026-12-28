@@ -22,6 +22,8 @@ mod bot_assignees_by_id;
 mod bot_threads_without_the_operator;
 #[path = "2026_12_08_bots_without_access.rs"]
 mod bots_without_access;
+#[path = "2026_12_27_close_cancelled_pull_requests.rs"]
+mod close_cancelled_pull_requests;
 #[path = "2026_12_14_done_ticket_plans_archived.rs"]
 mod done_ticket_plans_archived;
 #[path = "2026_12_09_drop_done_fold.rs"]
@@ -40,6 +42,8 @@ mod linear_planning_state;
 mod mcp_servers_everywhere;
 #[path = "2026_12_14_mcp_sign_in_by_the_app.rs"]
 mod mcp_sign_in_by_the_app;
+#[path = "2026_12_27_open_approved_pull_requests.rs"]
+mod open_approved_pull_requests;
 #[path = "2026_12_11_person_external_as_accounts.rs"]
 mod person_external_as_accounts;
 #[path = "2026_12_11_plans_as_documents.rs"]
@@ -56,8 +60,6 @@ mod pull_request_events;
 mod pull_request_keys;
 #[path = "2026_12_28_pull_request_reviewer_answers.rs"]
 mod pull_request_reviewer_answers;
-#[path = "2026_12_27_pull_request_states.rs"]
-mod pull_request_states;
 #[path = "2026_12_08_queued_usage_limit_notices.rs"]
 mod queued_usage_limit_notices;
 #[path = "2026_12_11_repo_storage_names.rs"]
@@ -134,7 +136,7 @@ pub const SCRIPTS: &[Script] = &[
     split_task_assignments::SCRIPT,
     thread_participants::SCRIPT,
     tickets_have_people::SCRIPT,
-    pull_request_states::CLOSED,
+    close_cancelled_pull_requests::SCRIPT,
     reviews_as_their_own_entities::SCRIPT,
     // Reads typed tasks, so after the scripts that bring them to their current shape. Scripts
     // are recorded by name, so moving this one re-runs nothing where it already ran.
@@ -188,7 +190,7 @@ pub const SCRIPTS: &[Script] = &[
     pull_request_keys::SCRIPT,
     // Raw automation rows: after the script that gives them events with filters.
     pull_request_events::SCRIPT,
-    pull_request_states::OPEN,
+    open_approved_pull_requests::SCRIPT,
     pull_request_reviewer_answers::SCRIPT,
 ];
 

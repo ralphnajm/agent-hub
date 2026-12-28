@@ -530,7 +530,7 @@ mod tests {
                 draft: false,
                 changes_requested: false,
                 approved: false,
-                reviewer_answers: Default::default(),
+                reviewer_answers: BTreeMap::new(),
                 involves_viewer: true,
                 checks: ReviewChecks::None,
                 check_runs: Vec::new(),

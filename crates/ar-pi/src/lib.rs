@@ -19,19 +19,21 @@ use anyhow::Context as _;
 use serde_json::{Value, json};
 
 pub mod account;
+pub mod config;
 pub mod wire;
 
 use account::Account;
+use ar_agents::config::RepoConfig;
 use ar_agents::delivery::Steering;
 use ar_agents::title::TitleRequest;
 use ar_agents::usage::{
     Credits, LimitReset, LimitResets, ResetRequest, UsageUpdate, UsageWindow, clock_time, limit_text, window_label,
 };
 use ar_agents::{
-    AccessToken, Adapter, AgentKind, AppToolCall, Attachment, BACKGROUND_COMMAND, Choice, Compaction, ContextEntry,
-    ContextUsage, Decoded, DetectedAgent, Event, FileEdit, ModelOption, PermissionMode, PermissionRequest, Prompt,
-    PromptAnswer, Protocol, Provider, Question, Readiness, Session, StartOptions, ToolCall, ToolContent, ToolKind,
-    WorkUsage,
+    AccessToken, Adapter, AgentKind, AppToolCall, Attachment, BACKGROUND_COMMAND, Capabilities, Choice, Compaction,
+    ContextEntry, ContextUsage, Decoded, DetectedAgent, Event, FileEdit, ModelOption, PermissionMode,
+    PermissionRequest, Prompt, PromptAnswer, Protocol, Provider, Question, Readiness, Session, StartOptions, ToolCall,
+    ToolContent, ToolKind, WorkUsage, parse_version,
 };
 use wire::FromHelper;
 
@@ -56,6 +58,66 @@ const CLAUDE: &str = "claude-code";
 /// The Claude Code that turns on Claude were last tested with. They depend on
 /// its flags and output, and it updates by itself, so an error names it.
 pub const TESTED_CLAUDE: &str = "2.1.332";
+
+/// What pi-claude-code says when Claude Code no longer does what it expects.
+const BROKEN_CLAUDE: [&str; 6] = [
+    "exited before",
+    "stream-json",
+    "Incomplete Claude Code",
+    "history replay",
+    "incremental stream",
+    "complete token usage",
+];
+
+/// What's said of a Claude Code whose output Hub can't follow: its version, and
+/// the older ones on this computer to go back to.
+fn broken_claude(claude: Option<&Path>) -> String {
+    let installed = claude.and_then(|claude| Some((version_file(&claude.canonicalize().ok()?)?, claude)));
+    let said = match &installed {
+        Some(((_, version), _)) => format!("Claude Code {version} is installed"),
+        None => "Claude Code may have changed".to_owned(),
+    };
+    let older = installed.map_or_else(Vec::new, |((version, _), claude)| older_versions(claude, version));
+    let way = if older.is_empty() {
+        "A ChatGPT model from the model menu can go on with the thread meanwhile.".to_owned()
+    } else {
+        format!(
+            "To go back, set Settings > Agents > Claude Code > Command to an older one on this computer, then send \
+             your message again: {}",
+            older.join(", ")
+        )
+    };
+    format!("{said}, and Hub was last tested with {TESTED_CLAUDE}. {way}")
+}
+
+/// The version `file` is named after, as Claude Code's installer names each
+/// one it keeps.
+fn version_file(file: &Path) -> Option<((u32, u32, u32), String)> {
+    let name = file.file_name()?.to_str()?;
+    let version = name.starts_with(|c: char| c.is_ascii_digit()).then(|| parse_version(name)).flatten()?;
+    Some((version, name.to_owned()))
+}
+
+/// The programs kept beside the one `claude` leads to that are older than
+/// `version`, newest first.
+fn older_versions(claude: &Path, version: (u32, u32, u32)) -> Vec<String> {
+    let folder = claude.canonicalize().ok().and_then(|real| Some(real.parent()?.to_path_buf()));
+    let kept = folder.and_then(|folder| std::fs::read_dir(folder).ok()).into_iter().flatten().flatten();
+    let mut older: Vec<_> = kept
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file())
+        .filter_map(|path| Some((version_file(&path)?.0, path.display().to_string())))
+        .filter(|(kept, _)| *kept < version)
+        .collect();
+    older.sort_unstable_by(|a, b| b.cmp(a));
+    older.into_iter().map(|(_, path)| path).collect()
+}
+
+/// The numbers of a model's version in its `id`, such as 6 and 3 of
+/// `openai-codex/gpt-6.3-astra`. A date in it is none of them.
+fn model_version(id: &str) -> Vec<u32> {
+    id.split(|c: char| !c.is_ascii_digit()).filter_map(|part| part.parse().ok()).filter(|part| *part < 1000).collect()
+}
 
 /// The version of pi's session format its entries are in
 /// (`CURRENT_SESSION_VERSION`). When a pi update changes it, the entries
@@ -287,24 +349,37 @@ impl Adapter for PiAdapter {
         Vec::new()
     }
 
+    /// The strongest of the provider it runs on by default, the first it
+    /// lists: the newest Astra of `ChatGPT`'s, the newest Fable of Claude's.
+    fn ticket_model(&self, strongest: bool, models: &[ModelOption]) -> Option<String> {
+        let provider = models.first().filter(|_| strongest)?.id.split('/').next()?;
+        let family = match provider {
+            CLAUDE => "fable",
+            account::PROVIDER => "astra",
+            _ => return None,
+        };
+        let of_family =
+            |id: &str| id.strip_prefix(provider).is_some_and(|name| name.split(['/', '-']).any(|part| part == family));
+        let strongest = models.iter().filter(|model| of_family(&model.id)).max_by_key(|model| model_version(&model.id));
+        strongest.map(|model| model.id.clone())
+    }
+
+    fn repo_config(&self, repo: &Path, home: &Path) -> RepoConfig {
+        config::repo_config(repo, home)
+    }
+
     fn hint(&self, error: &str) -> Option<String> {
         let claude_unsigned = self.needs_sign_in(error) == Some(Provider::Claude);
         let claude = if claude_unsigned {
             "Sign in to Claude, then send your message again."
         } else if error.contains("charged to Claude usage credits") {
-            "Turn usage credits off at claude.ai/settings/usage to keep this from happening. Continue with… Claude \
-             Code goes on in the same folder."
+            "Turn usage credits off at claude.ai/settings/usage to keep this from happening. A ChatGPT model from the \
+             model menu can go on with the thread now."
         } else if error.contains("did not accept this request on your Claude plan limits") {
-            "Continue with… Claude Code runs the thread in the same folder."
-        } else if ["exited before", "stream-json", "Incomplete Claude Code", "history replay"]
-            .iter()
-            .any(|broken| error.contains(broken))
-            && !error.contains("plan limit")
-        {
-            return Some(format!(
-                "Hub was last tested with Claude Code {TESTED_CLAUDE}. Continue with… Claude Code goes on in the same \
-                 folder."
-            ));
+            "Send your message again. If Claude refuses it again, a ChatGPT model from the model menu can go on with \
+             the thread."
+        } else if BROKEN_CLAUDE.iter().any(|broken| error.contains(broken)) && !error.contains("plan limit") {
+            return Some(broken_claude((self.claude)().as_deref()));
         } else {
             return (self.needs_sign_in(error) == Some(Provider::ChatGpt))
                 .then(|| "Sign in to ChatGPT, then send your message again.".to_owned());
@@ -348,11 +423,16 @@ impl Adapter for PiAdapter {
     }
 
     fn name_chat(&self, agent: &DetectedAgent, request: &TitleRequest) -> anyhow::Result<Option<String>> {
-        if !self.account.signed_in() {
+        let prompt = request.prompt();
+        let named = if self.account.signed_in() {
+            let token = self.account.fresh(&agent.path, None).map_err(anyhow::Error::msg)?;
+            account::title(&agent.path, &token, &prompt)?
+        } else if let Some(claude) = (self.claude)() {
+            account::title_on_claude(&agent.path, &claude, &prompt)?
+        } else {
             return Ok(None);
-        }
-        let token = self.account.fresh(&agent.path, None).map_err(anyhow::Error::msg)?;
-        Ok(ar_agents::title::clean(&account::title(&agent.path, &token, &request.prompt())?))
+        };
+        Ok(ar_agents::title::clean(&named))
     }
 
     fn context_format(&self) -> Option<u32> {
@@ -379,6 +459,7 @@ impl Adapter for PiAdapter {
         let mut pi = Pi::new(options.clone(), cwd.to_path_buf());
         pi.token = self.account.current();
         pi.claude = (self.claude)();
+        pi.home = std::env::home_dir();
         Session::start(agent, Box::new(pi), cwd, options)
     }
 }
@@ -422,6 +503,9 @@ pub struct Pi {
     token: Option<AccessToken>,
     /// The `claude` command for turns on Claude.
     claude: Option<PathBuf>,
+    /// The user's home folder, whose skills it offers with the repo's; none
+    /// says nothing of skills.
+    home: Option<PathBuf>,
     /// The tokens it was given, which no trace keeps.
     secrets: Vec<ar_agents::mcp::Secret>,
 }
@@ -696,11 +780,17 @@ impl Protocol for Pi {
         };
         let events = &mut decoded.events;
         match message {
-            FromHelper::Ready { session_id, model, effort, models } => events.extend([
-                Event::Started { id: session_id, model: model.clone(), folder: None },
-                Event::Models(models.into_iter().map(option).collect()),
-                Event::Settings { model, effort },
-            ]),
+            FromHelper::Ready { session_id, model, effort, models } => {
+                if let Some(home) = &self.home {
+                    let commands = config::skills(&self.folder, home);
+                    events.push(Event::Capabilities(Capabilities { commands, subagents: Vec::new() }));
+                }
+                events.extend([
+                    Event::Started { id: session_id, model: model.clone(), folder: None },
+                    Event::Models(models.into_iter().map(option).collect()),
+                    Event::Settings { model, effort },
+                ]);
+            }
             FromHelper::TextStart => events.push(Event::TextStarted),
             FromHelper::Text { delta } => events.push(Event::TextDelta(delta)),
             FromHelper::ThinkingStart => events.push(Event::ThinkingStarted),
@@ -969,11 +1059,78 @@ mod tests {
             "Claude Code billing: a request was charged to Claude usage credits instead of your plan limits.",
             "Claude Code billing: Anthropic did not accept this request on your Claude plan limits and wants to",
         ] {
-            assert!(adapter.hint(error).unwrap().contains("Continue with… Claude Code"), "{error}");
+            let hint = adapter.hint(error).unwrap();
+            assert!(hint.contains("ChatGPT model") && !hint.contains("Continue with"), "{hint}");
         }
         let broken = adapter.hint("Claude Code exited before completing its response (exit 1)").unwrap();
-        assert!(broken.contains(TESTED_CLAUDE));
+        assert!(broken.contains(TESTED_CLAUDE) && broken.contains("ChatGPT model"), "{broken}");
         assert_eq!(adapter.hint("Claude Code plan limit (quota exceeded): Incomplete Claude Code upstream"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_broken_claude_names_its_version_and_the_older_ones_there_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let versions = dir.path().join("versions");
+        std::fs::create_dir(&versions).unwrap();
+        for version in ["2.1.99", "2.1.357", "2.1.358", "2.1.360", "notes.txt"] {
+            std::fs::write(versions.join(version), "").unwrap();
+        }
+        let claude = dir.path().join("claude");
+        std::os::unix::fs::symlink(versions.join("2.1.358"), &claude).unwrap();
+        let hint = broken_claude(Some(&claude));
+        let versions = versions.canonicalize().unwrap();
+        assert!(hint.starts_with("Claude Code 2.1.358 is installed"), "{hint}");
+        let older = format!("again: {0}/2.1.357, {0}/2.1.99", versions.display());
+        assert!(hint.contains("Settings > Agents > Claude Code > Command") && hint.ends_with(&older), "{hint}");
+        // Nothing older to go back to, or installed another way.
+        for file in ["2.1.99", "notes.txt"] {
+            let hint = broken_claude(Some(&versions.join(file)));
+            assert!(!hint.contains("Settings") && hint.contains(TESTED_CLAUDE), "{hint}");
+        }
+    }
+
+    #[test]
+    fn the_strongest_is_the_newest_of_its_family_on_the_provider_it_runs_on() {
+        let adapter = PiAdapter::new(&SIGNED_OUT, || None);
+        let models = |ids: &[&str]| -> Vec<ModelOption> {
+            let model = |id: &&str| ModelOption {
+                id: (*id).to_owned(),
+                model: None,
+                name: String::new(),
+                efforts: Vec::new(),
+                detail: None,
+            };
+            ids.iter().map(model).collect()
+        };
+        let claude = [
+            "claude-code/default",
+            "claude-code/claude-opus-5-6",
+            "claude-code/claude-fable-5-20251001",
+            "claude-code/claude-fable-5-2",
+            "claude-code/claude-fable-5-1",
+        ];
+        let gpt = ["openai-codex/gpt-6.2-sol", "openai-codex/gpt-6-astra", "openai-codex/gpt-6.3-astra"];
+        let strongest = |ids: &[&str]| adapter.ticket_model(true, &models(ids));
+        assert_eq!(strongest(&claude).as_deref(), Some("claude-code/claude-fable-5-2"));
+        assert_eq!(strongest(&[&gpt[..], &claude[..]].concat()).as_deref(), Some("openai-codex/gpt-6.3-astra"));
+        assert_eq!(strongest(&["openai-codex/gpt-10-astra", gpt[2]]).as_deref(), Some("openai-codex/gpt-10-astra"));
+        assert_eq!(strongest(&["fake/echo"]), None);
+        assert_eq!(strongest(&[]), None);
+        assert_eq!(adapter.ticket_model(false, &models(&gpt)), None);
+    }
+
+    #[test]
+    fn a_session_says_which_skills_there_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = dir.path().join("repo/.claude/skills/tidy");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\ndescription: Tidies\n---\n").unwrap();
+        let mut pi =
+            Pi { home: Some(dir.path().join("home")), ..Pi::new(StartOptions::default(), dir.path().join("repo")) };
+        let events = pi.decode(r#"{"type":"ready","sessionId":"s","models":[]}"#).events;
+        let Event::Capabilities(offered) = &events[0] else { panic!("{events:?}") };
+        assert_eq!((offered.commands[0].name.as_str(), offered.commands[0].skill), ("tidy", true));
     }
 
     #[test]

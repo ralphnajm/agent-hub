@@ -314,3 +314,24 @@ test.each(["stop", "kill"])("a %p during a search leaves no claude", async (how)
   await turn.ended();
   await until(() => !alive(pid));
 });
+
+test("a chat is named by Haiku on the Claude plan, and by nothing without one", async () => {
+  using dir = claudeFolder();
+  const state = join(dir.path, "state");
+  mkdirSync(state);
+  const named = async (plan: string, message: string) => {
+    const child = Bun.spawn([HELPER, "--title"], {
+      cwd: dir.path,
+      env: { PATH: process.env.PATH, HOME: dir.path, XDG_STATE_HOME: state, FAKE_CLAUDE_PLAN: plan },
+      stdin: new Blob([JSON.stringify({ claude: FAKE, prompt: `<first_message>\n${message}\n</first_message>` })]),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    return { out: (await new Response(child.stdout).text()).trim(), code: await child.exited };
+  };
+  expect(await named("max", "autoname fix the index")).toEqual({ out: "Chat about autoname fix the", code: 0 });
+  expect(await named("max", "failtitle")).toEqual({ out: "", code: 1 });
+  const asked = readFileSync(join(state, "fake-title-requests"), "utf8");
+  expect(await named("", "autoname fix the index")).toEqual({ out: "", code: 0 });
+  expect(readFileSync(join(state, "fake-title-requests"), "utf8")).toBe(asked);
+});

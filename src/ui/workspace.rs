@@ -113,6 +113,11 @@ impl Catalog {
         })
     }
 
+    /// The models `agent` offers, as it last said.
+    pub fn models_of(&self, agent: AgentKind) -> &[ModelOption] {
+        self.models.get(&agent).map_or(&[], Vec::as_slice)
+    }
+
     fn fill_agents(&mut self, offers: &[AgentOffer]) {
         for offer in offers {
             let agent = offer.agent;

@@ -633,7 +633,7 @@ impl WorkspaceView {
         let spec = self.taking(named.clone());
         let taken_over = spec != named;
         // The agent's own setup for a ticket's work, unless the ticket names a model.
-        let model = crate::agents::ticket_model(&spec, task.strongest);
+        let model = crate::agents::ticket_model(&spec, task.strongest, self.catalog.read(cx).models_of(spec.kind));
         let ar_tasks::AgentSpec { kind, effort, .. } = spec.clone();
         if !self.agents.iter().any(|agent| agent.kind == kind) {
             return Err(format!("{} isn't one of your agents", kind.name()));

@@ -9,6 +9,11 @@ notes of its GitHub release.
 
 ### Added
 
+- Typing `/` in a chat on Hub lists the skills it finds in the repo and your home folder. Pick one, or type its name, and Hub uses it.
+- "Use the strongest model" works on Hub: the newest Astra on your ChatGPT plan, or the newest Fable when only Claude is signed in.
+- Hub follows your own `~/.claude/CLAUDE.md` before the repo's instructions, and reads the index of the notes Claude Code keeps on the repo (its memory). It never changes those notes, and bots, which have a memory of their own, don't get them.
+- Hub's chats are named for you with only Claude signed in too, by Haiku on your Claude plan.
+
 - Agents and bot scripts can make a bot with `bot_create`. It appears in the sidebar and starts on any instructions they give it. A notification says who made it and lets you open it.
 
 - A ticket's planner can run on Hub. When Hub is on and reaches Claude, it plans on Opus; otherwise Claude Code does, as before, and with neither Opus, Hub plans on its own default model, so a ChatGPT plan alone is enough. On Hub the planner has no tools that edit files, though its shell could still write. A ticket already being planned stays with the planner it has.
@@ -47,6 +52,7 @@ notes of its GitHub release.
 
 - Usage and limits are shown by plan, Claude and ChatGPT, each with its own logo, in the status bar, Settings, chats, tickets and notices. Codex and Hub no longer show the same ChatGPT plan twice with different numbers, and a limit says whose it is: "ChatGPT hit its 5-hour limit". A limit on one plan never holds up work on the other. What you had is carried over.
 - Signed in to ChatGPT, Hub reads everything Codex did: the limits of single models and your banked limit resets, which you apply from the usage popover or Settings without Codex.
+- When Claude Code changes in a way Hub can't follow, the error names your version and the older ones still on your computer, to set as Claude Code's Command in Settings. Hub's other Claude errors suggest going on with a ChatGPT model instead of Claude Code.
 - When a ticket's work is paused at a limit, its bot can also be offered Hub on the other plan's models.
 - For agents and scripts, `usage_status` answers `plans`, each with a `provider` (`claude` or `chatgpt`) and `name`, in place of `agents`.
 

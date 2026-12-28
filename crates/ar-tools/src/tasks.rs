@@ -2416,7 +2416,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         "Optional model for the agent, used as given. Left out, the agent runs its own defaults for a ticket: Claude Code runs Sonnet, and Codex its recommended model. A ticket's plan is written by its planner, on Opus where Claude is connected, not by this agent.",
     );
     let effort = id("Optional effort for the agent, used as given; the agent's own default when left out.");
-    let strongest = |what: &str| json!({ "type": "boolean", "description": format!("{what}: Fable 5.2 on Claude Code, Astra on Codex, at the agent's default effort. They cost much more: use it only for work that's genuinely hard or ambiguous. A model given wins.") });
+    let strongest = |what: &str| json!({ "type": "boolean", "description": format!("{what}: Fable 5.2 on Claude Code, Astra on Codex, on Hub the newest Astra (the newest Fable when only Claude is signed in), at the agent's default effort. They cost much more: use it only for work that's genuinely hard or ambiguous. A model given wins.") });
     let statuses = Status::ALL.map(status_name);
     let embeds = |text: &str| {
         format!(

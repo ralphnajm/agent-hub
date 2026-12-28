@@ -88,9 +88,14 @@ pub fn label(kind: AgentKind, model: Option<&ar_agents::ModelOption>) -> String 
 /// The model a ticket's work starts on with `spec`: the one it names, as
 /// it is; else its agent's strongest when the ticket asks for it
 /// (`strongest`), or the agent's own setup for a ticket's work
-/// ([`Adapter::ticket_model`]); none for the agent's own default.
-pub fn ticket_model(spec: &ar_tasks::AgentSpec, strongest: bool) -> Option<String> {
-    spec.model.clone().or_else(|| adapter(spec.kind)?.ticket_model(strongest).map(str::to_owned))
+/// ([`Adapter::ticket_model`]), of the `models` it offers; none for the
+/// agent's own default.
+pub fn ticket_model(spec: &ar_tasks::AgentSpec, strongest: bool, models: &[ar_agents::ModelOption]) -> Option<String> {
+    let model = spec.model.clone().or_else(|| adapter(spec.kind)?.ticket_model(strongest, models));
+    if strongest && model.is_none() {
+        tracing::warn!("{} has no strongest model to run a ticket on: it runs its default", spec.kind.name());
+    }
+    model
 }
 
 /// A short name for a chat from its first message and reply, asked of its
@@ -180,16 +185,31 @@ mod tests {
         let spec =
             |kind, model: Option<&str>| ar_tasks::AgentSpec { kind, model: model.map(str::to_owned), effort: None };
         // Claude Code works on Sonnet; Codex runs its recommended model.
-        assert_eq!(ticket_model(&spec(AgentKind::Claude, None), false).as_deref(), Some("sonnet"));
-        assert_eq!(ticket_model(&spec(AgentKind::Codex, None), false), None);
+        assert_eq!(ticket_model(&spec(AgentKind::Claude, None), false, &[]).as_deref(), Some("sonnet"));
+        assert_eq!(ticket_model(&spec(AgentKind::Codex, None), false, &[]), None);
         // The strongest: Fable 5.2, Astra.
-        assert_eq!(ticket_model(&spec(AgentKind::Claude, None), true).as_deref(), Some("fable"));
-        assert_eq!(ticket_model(&spec(AgentKind::Codex, None), true).as_deref(), Some("gpt-6.2-astra"));
+        assert_eq!(ticket_model(&spec(AgentKind::Claude, None), true, &[]).as_deref(), Some("fable"));
+        assert_eq!(ticket_model(&spec(AgentKind::Codex, None), true, &[]).as_deref(), Some("gpt-6.2-astra"));
+        // Agent Hub's own agent goes by what it offers now.
+        let astra = [ar_agents::ModelOption {
+            id: "openai-codex/gpt-6.3-astra".into(),
+            model: None,
+            name: "GPT-6.3 Astra".into(),
+            efforts: Vec::new(),
+            detail: None,
+        }];
+        let hub = |model| spec(AgentKind::Hub, model);
+        assert_eq!(ticket_model(&hub(None), true, &astra).as_deref(), Some("openai-codex/gpt-6.3-astra"));
+        assert_eq!(ticket_model(&hub(None), false, &astra), None);
+        assert_eq!(ticket_model(&hub(None), true, &[]), None);
         // A model named wins over both.
         for strongest in [false, true] {
-            assert_eq!(ticket_model(&spec(AgentKind::Claude, Some("sonnet")), strongest).as_deref(), Some("sonnet"));
             assert_eq!(
-                ticket_model(&spec(AgentKind::Codex, Some("gpt-6.2-sol")), strongest).as_deref(),
+                ticket_model(&spec(AgentKind::Claude, Some("sonnet")), strongest, &[]).as_deref(),
+                Some("sonnet")
+            );
+            assert_eq!(
+                ticket_model(&spec(AgentKind::Codex, Some("gpt-6.2-sol")), strongest, &[]).as_deref(),
                 Some("gpt-6.2-sol")
             );
         }

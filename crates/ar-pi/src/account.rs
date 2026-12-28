@@ -180,8 +180,15 @@ pub(crate) fn reset(program: &Path, access: &str, request: &ResetRequest) -> Res
     }
 }
 
-/// What a small model says when asked `prompt`.
+/// What a small model of the `ChatGPT` plan says when asked `prompt`.
 pub(crate) fn title(program: &Path, token: &AccessToken, prompt: &str) -> Result<String> {
     let token = json!({"provider": PROVIDER, "access": token.access.expose(), "expires": token.expires});
     run(program, &["--title"], &json!({"prompt": prompt, "token": token}).to_string(), Duration::from_secs(45))
+}
+
+/// What Haiku says when asked `prompt`, through the `claude` command; nothing
+/// when that isn't signed in to a Claude plan.
+pub(crate) fn title_on_claude(program: &Path, claude: &Path, prompt: &str) -> Result<String> {
+    let input = json!({"prompt": prompt, "claude": claude.display().to_string()});
+    run(program, &["--title"], &input.to_string(), Duration::from_secs(45))
 }

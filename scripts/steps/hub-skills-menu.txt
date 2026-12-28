@@ -1,0 +1,32 @@
+# Typing / in a chat on Agent Hub's own agent lists the skills it finds, the repo's and the user's; picking one asks the
+# model to use it by its name and file. Signed in to Claude alone, it names the chat with Haiku. Hub runs by its real
+# helper and pi-claude-code against a stand-in Claude Code (scripts/fake-claude.py, on a plan).
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'hub']; settings['default_agent'] = 'hub'; json.dump(settings, open(path, 'w'))"
+# setup: mkdir -p "$REPO/.agents/skills/tidy" "$HOME/.claude/skills/journal" && printf -- '---\nname: tidy\ndescription: Tidies the text of a file\n---\nTidy it.\n' > "$REPO/.agents/skills/tidy/SKILL.md" && printf -- '---\nname: journal\ndescription: Keeps a daily journal\n---\nWrite it.\n' > "$HOME/.claude/skills/journal/SKILL.md"
+# env: AGENT_HUB_SECRETS=file
+# env: FAKE_CLAUDE_PLAN=max
+within 30 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+within 10 sql SELECT group_concat(json_extract(value, '$.name') || ' ' || json_extract(value, '$.source')) FROM entities, json_each(body, '$.capabilities.commands') WHERE kind = 'repo_offer' AND json_extract(body, '$.agent') = 'hub' => tidy project,journal user
+click Message Hub
+# The picker's rows aren't in the accessibility tree: once it stops changing, they're there.
+type /
+settled
+shot open
+type tid
+settled
+key Return
+type autoname the readme
+key Return
+within 30 item Claude: Use the tidy skill: read
+item demo/.agents/skills/tidy/SKILL.md and do what it says.
+item /tidy autoname the readme
+within 30 entity thread agent=hub state=idle title_source=auto "title=Chat about /tidy autoname the"
+# The user's, once the session itself says what there is.
+click Message Hub
+type /jou
+settled
+shot user
+key Return
+key Return
+within 30 item skills/journal/SKILL.md and do what it says.
+shot sent

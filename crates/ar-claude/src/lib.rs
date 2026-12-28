@@ -48,8 +48,8 @@ impl Adapter for ClaudeAdapter {
 
     /// Fable when asked for the strongest; else Sonnet: a ticket's worker builds its plan
     /// (written by its planner) and doesn't plan.
-    fn ticket_model(&self, strongest: bool) -> Option<&'static str> {
-        Some(if strongest { "fable" } else { "sonnet" })
+    fn ticket_model(&self, strongest: bool, _models: &[ModelOption]) -> Option<String> {
+        Some(if strongest { "fable" } else { "sonnet" }.to_owned())
     }
 
     fn protocol(&self) -> Box<dyn Protocol> {
@@ -1822,10 +1822,10 @@ mod tests {
     #[test]
     fn a_ticket_session_runs_sonnet_in_the_apps_mode_with_a_haiku_explore_agent() {
         let adapter = ClaudeAdapter;
-        assert_eq!(adapter.ticket_model(false), Some("sonnet"));
-        assert_eq!(adapter.ticket_model(true), Some("fable"));
+        assert_eq!(adapter.ticket_model(false, &[]).as_deref(), Some("sonnet"));
+        assert_eq!(adapter.ticket_model(true, &[]).as_deref(), Some("fable"));
         let ticket = StartOptions {
-            model: adapter.ticket_model(false).map(str::to_owned),
+            model: adapter.ticket_model(false, &[]),
             permission_mode: Some(PermissionMode::Auto),
             ticket: true,
             ..StartOptions::default()

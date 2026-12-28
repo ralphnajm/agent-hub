@@ -125,15 +125,39 @@ export function hooks(report: (limits: Limits, charged?: Charged) => void) {
   };
 }
 
+/** How long naming a chat may take. */
+const TITLE_MS = 40_000;
+
+/** What Haiku answers `prompt` on the plan `command` is signed in to; nothing without one. */
+export async function title(command: string, prompt: string): Promise<string> {
+  process.env.PI_CLAUDE_CODE_COMMAND = command;
+  if (!(await onPlan())) return "";
+  const args = ["-p", "--model", "haiku", "--tools", "", "--setting-sources", "", "--strict-mcp-config"];
+  args.push("--disable-slash-commands", "--no-session-persistence", "--output-format", "text", "--", prompt);
+  const env = planEnvironment(process.env);
+  const child = spawnCommand(command, args, { cwd: process.cwd(), env, stdio: ["ignore", "pipe", "ignore"] });
+  const timer = setTimeout(() => killProcessTree(child), TITLE_MS);
+  const ended = new Promise<number | null>((resolve, reject) => child.once("close", resolve).once("error", reject));
+  let said = "";
+  child.stdout!.setEncoding("utf8").on("data", (text: string) => (said += text));
+  try {
+    const code = await ended;
+    if (code !== 0) throw new Error(`Claude Code didn't name the chat (exit ${code ?? "by a signal"})`);
+    return said;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** How long a search may take. */
 const SEARCH_MS = 60_000;
 const ASK = "Call WebSearch exactly once with the query and allowed_domains you're given, unchanged. Then answer: done.";
 
-/** The environment of a search: nothing that bills anywhere but the plan, and nothing of the user's added to it. */
-export function searchEnvironment(env: Record<string, string | undefined>): Record<string, string> {
+/** The environment of a request beside a turn's: nothing that bills anywhere but the plan, and nothing of the user's added to it. */
+export function planEnvironment(env: Record<string, string | undefined>): Record<string, string> {
   const other = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
   const set = [...other, "ANTHROPIC_FOUNDRY_API_KEY"].filter((name) => env[name] && !/^(0|false|no|off)$/i.test(env[name]!));
-  if (set.length > 0) throw new Error(`Hub doesn't search with ${set.join(" or ")} set: it wouldn't use your Claude plan`);
+  if (set.length > 0) throw new Error(`Hub doesn't ask Claude with ${set.join(" or ")} set: it wouldn't use your Claude plan`);
   const kept = Object.entries(env).filter(
     (entry): entry is [string, string] =>
       entry[1] !== undefined && !["ANTHROPIC_API_KEY", "CLAUDE_CODE_EXTRA_BODY"].includes(entry[0].toUpperCase()),
@@ -187,7 +211,7 @@ export function searcher(of: { command: string; folder: string; plan: ReturnType
   return async (query, domains, signal) => {
     of.plan.gate();
     if (of.plan.usedUp()) throw new Error("The Claude plan's limit is used up, so Hub doesn't search");
-    const env = searchEnvironment(process.env);
+    const env = planEnvironment(process.env);
     signal?.throwIfAborted();
     mkdirSync(of.folder, { recursive: true });
     const args = ["-p", "--model", "haiku", "--tools", "WebSearch", "--allowedTools", "WebSearch"];

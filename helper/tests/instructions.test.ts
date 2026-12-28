@@ -1,9 +1,9 @@
 // What a turn knows of the repo and the user's own folder, as the model is sent it.
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { withImports } from "../src/instructions.ts";
-import { ask, folder } from "./helper.ts";
+import { withImports, withSkill } from "../src/instructions.ts";
+import { ask, folder, open, Turn } from "./helper.ts";
 
 function write(root: string, files: Record<string, string>) {
   for (const [path, text] of Object.entries(files)) {
@@ -97,4 +97,73 @@ test("skills come from the repo and the home folder, the repo's first, and nothi
   for (const known of ["Ships it here", "Lints it", "Plans it"]) expect(said).toContain(known);
   expect(said).toContain(join(repo, ".agents/skills/ship/SKILL.md"));
   for (const not of ["Ships it anywhere", "Never this"]) expect(said).not.toContain(not);
+});
+
+/** Where Claude Code keeps what it has on the repo at `path`. */
+const noted = (path: string) => `home/.claude/projects/${realpathSync(path).replace(/[^a-zA-Z0-9]/g, "-")}/memory/MEMORY.md`;
+
+test("the user's own CLAUDE.md comes before the repo's, with what it imports from the home folder", async () => {
+  using dir = folder();
+  write(dir.path, {
+    "repo/.git/HEAD": "",
+    "repo/AGENTS.md": "Rule of the repo.",
+    "home/.claude/CLAUDE.md": "Rule of mine.\n@~/notes/style.md @../../secret.md",
+    "home/notes/style.md": "Rule of style.",
+    "secret.md": "Never this",
+  });
+  const said = await prompt(dir.path, join(dir.path, "repo"));
+  const at = ["Rule of mine.", "Rule of style.", "Rule of the repo."].map((rule) => said.indexOf(rule));
+  expect(at.every((place, index) => place > (at[index - 1] ?? -1))).toBe(true);
+  expect(said).not.toContain("Never this");
+  // Working on it, it's there once.
+  write(dir.path, { "home/.claude/.git/HEAD": "" });
+  expect((await prompt(dir.path, join(dir.path, "home/.claude"))).split("Rule of mine.")).toHaveLength(2);
+});
+
+test("Claude Code's notes on the repo are listed, also in its worktrees, and not for a bot", async () => {
+  using dir = folder();
+  const repo = join(dir.path, "my.repo");
+  const git = (...args: string[]) =>
+    expect(Bun.spawnSync(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args]).exitCode).toBe(0);
+  write(dir.path, { "my.repo/AGENTS.md": "Be kind.", "my.repo/sub/a.txt": "" });
+  git("init", "-q");
+  git("add", ".");
+  git("-c", "commit.gpgsign=false", "commit", "-qm", "a");
+  const tree = join(repo, ".agent-hub/worktrees/a");
+  git("worktree", "add", "-q", tree);
+  const index = `- [Tests](tests.md): run them\n${"- more\n".repeat(300)}- too far`;
+  write(dir.path, { [noted(repo)]: index });
+  for (const cwd of [repo, join(repo, "sub"), tree]) {
+    const said = await prompt(dir.path, cwd);
+    expect(said).toContain(`<project_instructions path="${join(dir.path, noted(repo))}">`);
+    expect(said.indexOf("[Tests](tests.md)")).toBeGreaterThan(said.indexOf("Be kind."));
+    expect(said).toContain("Don't change any");
+    expect(said).not.toContain("too far");
+  }
+  expect(readFileSync(join(dir.path, noted(repo)), "utf8")).toBe(index);
+  const log = join(dir.path, "bot.jsonl");
+  const bot = { prompt: "You are Keeper.", handoff: { request: "Hand over.", threshold: 150_000 } };
+  const env = { AGENT_HUB_PI_FAKE_LOG: log, HOME: join(dir.path, "home") };
+  await ask(repo, "hello", { bot }, env);
+  await ask(repo, "hello", {}, { ...env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
+  expect(readFileSync(log, "utf8")).toContain("Be kind.");
+  expect(readFileSync(log, "utf8")).not.toContain("tests.md");
+});
+
+test("a message that starts with a skill asks for it by name", async () => {
+  const skills = [{ name: "ship", filePath: "/s/ship/SKILL.md" }, { name: "ship-it", filePath: "/s/ship-it/SKILL.md" }];
+  const use = (name: string) => `Use the ${name} skill: read /s/${name}/SKILL.md and do what it says.`;
+  expect(withSkill("/ship", skills)).toBe(use("ship"));
+  expect(withSkill("/ship-it now\nplease", skills)).toBe(`${use("ship-it")}\n\nnow\nplease`);
+  for (const other of ["/shipping", "/home/me/a.txt", "do /ship", "ship"]) expect(withSkill(other, skills)).toBe(other);
+
+  // One the model isn't told of by itself, in a turn and sent into it.
+  using dir = folder();
+  write(dir.path, { ".git/HEAD": "", ".claude/skills/quiet/SKILL.md": "---\nname: quiet\ndescription: Hush\ndisable-model-invocation: true\n---\n" });
+  const file = join(dir.path, ".claude/skills/quiet/SKILL.md");
+  const turn = new Turn(dir.path);
+  turn.send(open(dir.path));
+  turn.send({ type: "prompt", text: "/quiet down" });
+  await turn.until("settled");
+  expect(turn.text()).toContain(`Use the quiet skill: read ${file} and do what it says.`);
 });

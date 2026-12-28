@@ -73,7 +73,7 @@ impl Action for UseDefaultAgent {
                 if let Some(mut task) = tasks.into_iter().find(Task::is_open) {
                     let spec = task.agent_for_start(default);
                     meta.agent = spec.kind;
-                    meta.model = crate::agents::ticket_model(&spec, task.strongest);
+                    meta.model = crate::agents::ticket_model(&spec, task.strongest, &[]);
                     meta.effort.clone_from(&spec.effort);
                     if task.agent.is_none() {
                         task.agent = Some(spec);

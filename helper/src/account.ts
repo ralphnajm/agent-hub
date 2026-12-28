@@ -148,10 +148,14 @@ export async function reset() {
   answer(redeemed);
 }
 
-/** A title for a chat, from a small model. */
+/** A title for a chat, from a small model: of the ChatGPT plan with a `token`, else Claude's Haiku through `claude`. */
 export async function title() {
   start();
-  const { prompt, token } = await input<{ prompt: string; token: Token }>();
+  const { prompt, token, claude } = await input<{ prompt: string; token?: Token; claude?: string }>();
+  if (!token) {
+    if (claude) process.stdout.write(await (await import("./claude.ts")).title(claude, prompt));
+    return;
+  }
   const { offered, runtime } = await import("./turn.ts");
   const credentials = new AppCredentials(() => {});
   credentials.give(token);

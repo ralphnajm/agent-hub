@@ -3,6 +3,8 @@
 //! settings view and to fill in what a session doesn't say. Not its MCP
 //! servers: those are the app's own to keep ([`crate::mcp`]).
 
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 
 use crate::{Capabilities, SlashCommand, Source, Subagent};
@@ -93,6 +95,72 @@ impl Capabilities {
 /// Where something no file defines comes from.
 fn unfiled(name: &str) -> Source {
     if name.contains(':') { Source::Plugin } else { Source::Builtin }
+}
+
+/// The skill `file` (a `SKILL.md`) describes, named after its folder when it
+/// doesn't say; `None` when it can't be read.
+pub fn skill(file: &Path, source: Source) -> Option<SlashCommand> {
+    let front = front_matter(&std::fs::read_to_string(file).ok()?);
+    let folder = file.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
+    Some(SlashCommand {
+        name: front.get("name").filter(|name| !name.is_empty()).unwrap_or(folder),
+        description: front.get("description").unwrap_or_default(),
+        argument_hint: None,
+        skill: true,
+        source,
+    })
+}
+
+/// What's in `dir`, in order of its name.
+pub fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
+    let mut entries: Vec<PathBuf> =
+        std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+    entries.sort();
+    entries
+}
+
+/// The `key: value` lines of a Markdown file's front matter, with folded
+/// (`>`) and literal (`|`) values joined into one line.
+pub struct FrontMatter(Vec<(String, String)>);
+
+impl FrontMatter {
+    pub fn get(&self, key: &str) -> Option<String> {
+        self.0.iter().find(|(name, _)| name == key).map(|(_, value)| value.clone())
+    }
+}
+
+/// The front matter `text` starts with, empty without one.
+pub fn front_matter(text: &str) -> FrontMatter {
+    let mut fields: Vec<(String, String)> = Vec::new();
+    let mut lines = text.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return FrontMatter(fields);
+    }
+    for line in lines {
+        if line.trim() == "---" {
+            break;
+        }
+        // An indented line continues the value before it.
+        if line.starts_with([' ', '\t']) {
+            if let Some((_, value)) = fields.last_mut() {
+                if !value.is_empty() {
+                    value.push(' ');
+                }
+                value.push_str(line.trim());
+            }
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else { continue };
+        let value = value.trim();
+        let value = if matches!(value, ">" | "|" | ">-" | "|-") { "" } else { value };
+        let unquoted = value
+            .strip_prefix('"')
+            .and_then(|value| value.strip_suffix('"'))
+            .or_else(|| value.strip_prefix('\'').and_then(|value| value.strip_suffix('\'')))
+            .unwrap_or(value);
+        fields.push((key.trim().to_owned(), unquoted.to_owned()));
+    }
+    FrontMatter(fields)
 }
 
 #[cfg(test)]

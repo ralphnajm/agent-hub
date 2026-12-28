@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use serde_json::Value;
 
-use ar_agents::config::{Decision, Hook, PermissionRule, RepoConfig, Scope};
+use ar_agents::config::{self, Decision, Hook, PermissionRule, RepoConfig, Scope, front_matter, sorted_entries};
 use ar_agents::mcp::{Found, RemoteKind, Secret, Transport};
 use ar_agents::{SlashCommand, Source, Subagent};
 
@@ -260,16 +260,7 @@ fn commands(dir: &Path, source: Source) -> Vec<SlashCommand> {
         });
     }
     for skill in sorted_entries(&dir.join("skills")) {
-        let Ok(text) = std::fs::read_to_string(skill.join("SKILL.md")) else { continue };
-        let front = front_matter(&text);
-        let folder = skill.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        commands.push(SlashCommand {
-            name: front.get("name").filter(|name| !name.is_empty()).unwrap_or(folder),
-            description: front.get("description").unwrap_or_default(),
-            argument_hint: None,
-            skill: true,
-            source,
-        });
+        commands.extend(config::skill(&skill.join("SKILL.md"), source));
     }
     commands
 }
@@ -291,13 +282,6 @@ fn subagents(dir: &Path, source: Source) -> Vec<Subagent> {
         .collect()
 }
 
-fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
-    let mut entries: Vec<PathBuf> =
-        std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
-    entries.sort();
-    entries
-}
-
 /// The `.md` files under `dir`, in order.
 fn markdown_files(dir: &Path, found: &mut Vec<PathBuf>) {
     for path in sorted_entries(dir) {
@@ -307,49 +291,6 @@ fn markdown_files(dir: &Path, found: &mut Vec<PathBuf>) {
             found.push(path);
         }
     }
-}
-
-/// The `key: value` lines of a Markdown file's front matter, with folded
-/// (`>`) and literal (`|`) values joined into one line.
-struct FrontMatter(Vec<(String, String)>);
-
-impl FrontMatter {
-    fn get(&self, key: &str) -> Option<String> {
-        self.0.iter().find(|(name, _)| name == key).map(|(_, value)| value.clone())
-    }
-}
-
-fn front_matter(text: &str) -> FrontMatter {
-    let mut fields: Vec<(String, String)> = Vec::new();
-    let mut lines = text.lines();
-    if lines.next().map(str::trim) != Some("---") {
-        return FrontMatter(fields);
-    }
-    for line in lines {
-        if line.trim() == "---" {
-            break;
-        }
-        // An indented line continues the value before it.
-        if line.starts_with([' ', '\t']) {
-            if let Some((_, value)) = fields.last_mut() {
-                if !value.is_empty() {
-                    value.push(' ');
-                }
-                value.push_str(line.trim());
-            }
-            continue;
-        }
-        let Some((key, value)) = line.split_once(':') else { continue };
-        let value = value.trim();
-        let value = if matches!(value, ">" | "|" | ">-" | "|-") { "" } else { value };
-        let unquoted = value
-            .strip_prefix('"')
-            .and_then(|value| value.strip_suffix('"'))
-            .or_else(|| value.strip_prefix('\'').and_then(|value| value.strip_suffix('\'')))
-            .unwrap_or(value);
-        fields.push((key.trim().to_owned(), unquoted.to_owned()));
-    }
-    FrontMatter(fields)
 }
 
 #[cfg(test)]

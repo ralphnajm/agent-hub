@@ -39,7 +39,7 @@ import {
 import { AppCredentials } from "./credentials.ts";
 import { prepare } from "./environment.ts";
 import { FAKE_MODEL, fakeProvider } from "./fake.ts";
-import { skillFolders, withImports } from "./instructions.ts";
+import { instructions, skillFolders, withSkill } from "./instructions.ts";
 import type { AppTool, Content, FromApp, FromHelper, Image, Limits, ModelInfo, Open } from "./protocol.ts";
 import { type Search, webTools } from "./web.ts";
 
@@ -150,6 +150,9 @@ const blocks = (content: Content[]) =>
 const images = (images: Image[] | undefined) =>
   images?.map(({ mediaType, data }) => ({ type: "image" as const, data, mimeType: mediaType }));
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** The user's `text` as the model gets it: a skill picked by its name is asked for. */
+const asked = (session: AgentSession, text: string) => withSkill(text, session.resourceLoader.getSkills().skills);
 
 /**
  * The app gives only what the last compaction keeps of a long conversation,
@@ -278,7 +281,7 @@ class Steers {
     if (this.closed) return;
     this.queued.push(steer);
     try {
-      await this.session.steer(steer.text, images(steer.images));
+      await this.session.steer(asked(this.session, steer.text), images(steer.images));
     } catch {
       // Refused: the app sends it as the next turn's message.
       this.queued = this.queued.filter((queued) => queued !== steer);
@@ -361,7 +364,9 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
         // pi's own places for them; ours are the agents' shared ones.
         noSkills: true,
         additionalSkillPaths: skillFolders(open.cwd),
-        agentsFilesOverride: ({ agentsFiles }) => ({ agentsFiles: withImports(agentsFiles) }),
+        agentsFilesOverride: ({ agentsFiles }) => ({
+          agentsFiles: instructions(open.cwd, agentsFiles, !!open.bot),
+        }),
         noPromptTemplates: true,
         noThemes: true,
         systemPrompt: open.systemPrompt,
@@ -591,7 +596,7 @@ export async function run(): Promise<void> {
     session.subscribe(report(session, () => steers!, send, !!handoff));
     if (handoff && first.bot!.handoff.due) await startOver(session, handoff);
     if (aborted) throw new Error("Stopped");
-    await session.prompt(prompt.text, {
+    await session.prompt(asked(session, prompt.text), {
       images: images(prompt.images),
       expandPromptTemplates: false,
       preflightResult: () => started.resolve(),

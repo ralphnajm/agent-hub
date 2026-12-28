@@ -34,7 +34,7 @@ impl WorkspaceView {
         // A ticket goes on with the agent's setup for its work, unless a model is named.
         let ticket_model = ticket.and_then(|ticket| {
             let named = AgentSpec { kind: to.agent, model: to.model.clone(), effort: None };
-            agents::ticket_model(&named, ticket.strongest)
+            agents::ticket_model(&named, ticket.strongest, self.catalog.read(cx).models_of(to.agent))
         });
         let asks = task.and_then(|id| {
             sync::task_message(self.tasks.tasks(), id, &ar_tasks::FileStore::app(), &self.tasks.history(id))

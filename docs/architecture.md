@@ -1017,8 +1017,18 @@ sweeping it is the same as for the other agents' ([Git state](#git-state)).
 `CLAUDE.md`, of the folder and of each one above it; a worktree's file replaces its main checkout's. pi doesn't follow
 `@path` imports, so the helper adds each imported file after the one that names it: outside code, up to five deep, each
 once, and only within the repo of the file that has the import, so a repo's text can't have a file from elsewhere sent
-to the model by itself. Skills come from `.agents/skills` and `.claude/skills`, in the repo and then in the home folder;
-the first of a name counts. The model sees their names and descriptions and reads the file of one it needs.
+to the model by itself. Before the repo's comes the user's own `~/.claude/CLAUDE.md` (or `CLAUDE_CONFIG_DIR`'s), whose
+imports may be anywhere in the home folder. After it comes the index of Claude Code's memory of the repo
+(`projects/<main checkout's path>/memory/MEMORY.md` there, its first 200 lines), with a line that says whose notes they
+are and not to change them. Nothing there is ever written by Hub. A bot's own thread goes without it, having a memory of
+its own, and so does everything when `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set.
+
+Skills come from `.agents/skills` and `.claude/skills`, in the repo and then in the home folder; the first of a name
+counts. The model sees their names and descriptions and reads the file of one it needs. The `/` menu lists the same ones,
+read from the files by the app ([`ar_pi::config`](../crates/ar-pi/src/config.rs), on the reader shared in
+`ar_agents::config`) as each session starts and when it asks what Hub offers. A message that starts with `/name` shows
+as it was typed, and the helper asks the model to use that skill, by its name and file (`withSkill`), so one the model
+isn't told of (`disable-model-invocation`) works too.
 
 **The app's tools run in the app.** There's no MCP server for this agent: `StartOptions::app_tools` holds the catalog
 (`ar_tools::mcp::catalog`), with the same tools per role, definitions, answers and refusals as the
@@ -1139,8 +1149,10 @@ and the app share. Secrets go to and from it on stdin and stdout, never in argum
   - one request of each turn or chat name when the limit was used up elsewhere (Codex, ChatGPT, another computer)
     since the app last read it;
   - one request of each turn running beside the one that saw it, since a running helper isn't told.
-- **Chat names** come from the plan's smallest model at low effort (`--title`), for chats on Claude too; signed out of
-  ChatGPT, a chat keeps its first line.
+- **Chat names** come from the plan's smallest model at low effort (`--title`), for chats on Claude too. With only
+  Claude signed in, Haiku names them through a `claude -p` of its own with no tools, settings or saved session
+  (`title` in [`claude.ts`](../helper/src/claude.ts)). None is asked for while the plan that would answer is used up or
+  held (`ThreadRunner::naming_held`), nor signed out of both.
 - **Stand-in.** `AGENT_HUB_CHATGPT_URL`, taken only as an `http` address of this machine, sends the sign-in and the
   backend to [`scripts/fake-chatgpt.py`](../scripts/fake-chatgpt.py) in the checks.
 
@@ -1178,8 +1190,9 @@ does between two models of one provider. [`claude.ts`](../helper/src/claude.ts) 
   computer. The app never reads Claude's credentials. A thread that needs either sign-in has its button
   (`Adapter::needs_sign_in`).
 - **Sign-in and errors** are the plan's: the sign-in gate, the retry of a transient failure and the hints are Claude
-  Code's. A refusal of third-party use says to go on with Claude Code, and a failure that looks like a changed CLI
-  names the version last tested (`ar_pi::TESTED_CLAUDE`), since Claude Code updates itself.
+  Code's. A refusal of third-party use or a charge says a ChatGPT model can go on. A failure that looks like a changed
+  CLI names the version installed, the one last tested (`ar_pi::TESTED_CLAUDE`), since Claude Code updates itself, and
+  the older ones its installer kept beside it, to choose as Claude Code's Command in Settings.
 - **No process is left.** The helper closes its `claude` processes before it disposes of the session, and they stay in
   the helper's process group, so whatever ends a helper ends them. A killed helper can leave the extension's
   `pi-claude-code-*` folder in the temporary folder.
@@ -1953,7 +1966,9 @@ Existing tickets have no plan; nothing was converted.
     effort.
   - **Use the strongest model** (`strongest` on the task and in `task_create` and
     `task_update`): Fable 5.2 (`fable`) on Claude Code, Astra (`gpt-6.2-astra`) on
-    Codex, at the agent's default effort. A model named on the ticket wins.
+    Codex, and on Hub the newest of either that it lists, of the provider it runs on by
+    default: Astra on ChatGPT's, Fable on Claude's. It runs at the agent's default
+    effort. A model named on the ticket wins.
 
 Each task start or handoff adds a pick to a `routing_work` entity in `hub.db`
 ([`ar_tasks::routing_history`](../crates/ar-tasks/src/routing_history.rs)): the

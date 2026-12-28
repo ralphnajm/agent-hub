@@ -1023,8 +1023,7 @@ impl ThreadRunner {
     /// the background; the first line stays its name until one comes, and if
     /// none does.
     fn name_after_first_turn(&mut self, cx: &mut Context<Self>) {
-        // Its chats are named by a model of the ChatGPT plan's, which would spend credits too.
-        if self.gpt_used_up(cx).is_some() {
+        if self.naming_held(cx) {
             return;
         }
         let agent = self.agents.get(self.active).filter(|agent| !agent.is_missing()).cloned();
@@ -1038,6 +1037,21 @@ impl ThreadRunner {
             let _ = this.update(cx, |this, cx| this.named(name, cx));
         })
         .detach();
+    }
+
+    /// Whether the plan that names the chats of Agent Hub's own agent is used
+    /// up or held: the request would spend credits too. It's `ChatGPT`'s, or
+    /// Claude's when only that is signed in.
+    fn naming_held(&self, cx: &App) -> bool {
+        if self.agent_kind() != Some(AgentKind::Hub) {
+            return false;
+        }
+        let provider = if crate::chatgpt::ACCOUNT.signed_in() { Provider::ChatGpt } else { Provider::Claude };
+        UsageBook::global(cx).is_some_and(|book| {
+            let book = book.read(cx);
+            book.held_until(provider).is_some()
+                || book.status(provider).is_some_and(|status| status.used_up(now()).is_some())
+        })
     }
 
     fn named(&mut self, name: Option<String>, cx: &mut Context<Self>) {
@@ -1882,8 +1896,8 @@ impl ThreadRunner {
     /// Keeps a turn from starting until `until`, and pauses the thread until then.
     fn hold_for_credits(&mut self, until: i64, cx: &mut Context<Self>) {
         let said = format!(
-            "Claude usage credits were charged, so Hub starts no Claude turn until {}. Continue with… Claude Code goes \
-             on now.",
+            "Claude usage credits were charged, so Hub starts no Claude turn until {}. A ChatGPT model can go on \
+             now.",
             crate::usage::clock_time(until, now())
         );
         let changed = self.push_error(said);
@@ -2852,8 +2866,10 @@ impl ThreadRunner {
     /// Whether the user's messages since the last finished turn still need
     /// an answer: a turn a bot ends without one is asked for it once.
     fn note_message(&mut self, origin: Origin, text: &str) {
-        // A slash command is for the CLI, which may answer it without a word.
-        if origin.is_user() && !text.starts_with('/') {
+        // A slash command is for the CLI, which may answer it without a word;
+        // Agent Hub's own agent has only skills, which are messages like any.
+        let command = text.starts_with('/') && self.agent_kind() != Some(AgentKind::Hub);
+        if origin.is_user() && !command {
             self.answer_owed = true;
         }
     }

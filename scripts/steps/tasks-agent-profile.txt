@@ -1,5 +1,8 @@
 # A ticket without an agent uses the default Claude Code ticket profile.
-# A named model wins and the strongest option still runs Fable.
+# A named model wins and the strongest option still runs Fable, also on Agent Hub's own agent, which goes by the models it lists
+# (its real helper, on the plan of the stand-in Claude Code).
+# env: FAKE_CLAUDE_PLAN=max
+# env: FAKE_CLAUDE_LOG=$XDG_STATE_HOME/claude.jsonl
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
@@ -35,3 +38,16 @@ notext Any agent
 click Use the strongest model
 entity task "title=Fix the typo" strongest=true agent.kind=claude
 within 5 text Ran Haiku · Med · Strongest model
+# Hub, turned on: the newest Fable it lists, with only Claude signed in.
+key Escape
+key ctrl+comma
+click Agents settings
+settled
+scroll 835 600 40
+settled
+click Enable Hub
+within 30 sql SELECT body LIKE '%"readiness":"ready"%' AND body LIKE '%claude-code/claude-fable-5-2%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Rethink search\", \"purpose\": \"Hello\", \"repo\": \"$REPO\", \"agent\": \"hub\", \"strongest\": true}"
+sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t4", "status": "in_development"}'
+within 30 sql SELECT json_extract(body, '$.agent') || ' ' || json_extract(body, '$.model') FROM entities WHERE kind = 'thread' AND id = (SELECT json_extract(body, '$.threads.executing.id') FROM entities WHERE kind = 'task' AND id = 't4') => hub claude-code/claude-fable-5-2
+within 30 sh grep -q '"model": "fable' "$XDG/state/claude.jsonl"

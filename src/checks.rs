@@ -1,6 +1,6 @@
 //! The `checks` connector on the sync engine: runs a repo's checks
 //! (`ar_repo::checks`) on the head a review pinned, and keeps what the merge
-//! gate reads (`ar_tasks::review_checks`).
+//! gate reads (`ar_tasks::pull_request_checks`).
 //!
 //! For each review the git connector follows, on its own branch and not on a
 //! host, it reads `.agent-hub/checks.json` from the base branch's newest tip
@@ -23,10 +23,10 @@ use ar_data::{Action, Actor, Effect, Entity as _, Hub};
 use ar_repo::checks::{self, Check};
 use ar_repo::git::Repo;
 use ar_store::processes;
-use ar_tasks::CodeReview;
-use ar_tasks::ReviewHost;
-use ar_tasks::review_checks::{CONNECTOR, CheckRun, CheckSource, CheckState, ChecksAction, RepoChecks};
-use ar_tasks::review_git::{self, ReviewGit};
+use ar_tasks::PullRequest;
+use ar_tasks::PullRequestHost;
+use ar_tasks::pull_request_checks::{CONNECTOR, CheckRun, CheckSource, CheckState, ChecksAction, RepoChecks};
+use ar_tasks::pull_request_git::{self, PullRequestGit};
 
 use crate::clock::now;
 
@@ -65,11 +65,11 @@ pub fn log_id(review: &str, head: &str, n: usize) -> String {
 }
 
 /// The reviews to check: on a branch of their own, local, pinned.
-fn wanted(tasks: &ar_tasks::Tasks) -> Vec<&CodeReview> {
-    review_git::followed(tasks)
+fn wanted(tasks: &ar_tasks::Tasks) -> Vec<&PullRequest> {
+    pull_request_git::followed(tasks)
         .into_iter()
         .filter(|review| {
-            review.host() == ReviewHost::Local
+            review.host() == PullRequestHost::Local
                 && review.request.merges().is_some()
                 && review.request.snapshot.is_some()
                 && !review.request.unpinned()
@@ -93,7 +93,7 @@ fn fetch_now(repo: &Repo, branch: &str, started: i64) -> (Option<i64>, Option<St
 
 impl ChecksConnector {
     /// What to record of `review`'s checks, and the runs to add.
-    fn read(review: &CodeReview, kept: Option<&RepoChecks>, started: i64) -> Option<(RepoChecks, Vec<CheckRun>)> {
+    fn read(review: &PullRequest, kept: Option<&RepoChecks>, started: i64) -> Option<(RepoChecks, Vec<CheckRun>)> {
         let snapshot = review.request.snapshot.as_ref()?;
         let base_branch = snapshot.base_branch.clone()?;
         let repo = Repo::discover(review.repo.as_deref()?).ok()?;
@@ -139,7 +139,7 @@ impl ChecksConnector {
     }
 
     /// Starts `run` of `check` (number `n` in the file) for `review`: its files exported, its process started.
-    fn start(&self, review: &CodeReview, check: &Check, n: usize, run: &CheckRun, ctx: &Context<'_>) {
+    fn start(&self, review: &PullRequest, check: &Check, n: usize, run: &CheckRun, ctx: &Context<'_>) {
         let log = log_id(&review.id.key(), &run.head, n);
         let dir = self.work.join(format!("{}-{}", review.id.key(), run.head.get(..8).unwrap_or(&run.head)));
         let fail = |reason: String| {
@@ -237,7 +237,7 @@ impl ChecksConnector {
 }
 
 /// Plans check `check` (number `n`) for `head` of `review`: queued, or skipped for its paths.
-fn plan(review: &CodeReview, head: &str, check: &Check, _n: usize, changed: &[String]) -> CheckRun {
+fn plan(review: &PullRequest, head: &str, check: &Check, _n: usize, changed: &[String]) -> CheckRun {
     let applies = check.applies(changed);
     CheckRun {
         review: review.id,
@@ -285,9 +285,9 @@ impl Connector for ChecksConnector {
         Schedule {
             interval: Some(EVERY),
             triggers: vec![
-                Trigger::Change(ReviewGit::KIND),
+                Trigger::Change(PullRequestGit::KIND),
                 Trigger::Change(CheckRun::KIND),
-                Trigger::Change(<review_git::ReviewGitRequest as ar_data::Entity>::KIND),
+                Trigger::Change(<pull_request_git::PullRequestGitRequest as ar_data::Entity>::KIND),
             ],
             ..Schedule::default()
         }
@@ -299,7 +299,8 @@ impl Connector for ChecksConnector {
 
     fn pull(&self, ctx: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
         let started = now();
-        let (tasks, book) = ctx.read(|read| Ok((ar_tasks::data::load(read)?, ar_tasks::review_checks::book(read)?)))?;
+        let (tasks, book) =
+            ctx.read(|read| Ok((ar_tasks::data::load(read)?, ar_tasks::pull_request_checks::book(read)?)))?;
         let mut actions: Vec<Box<dyn Action>> = Vec::new();
         let reviews = wanted(&tasks);
         for review in &reviews {
@@ -378,7 +379,7 @@ impl Connector for ChecksConnector {
 
 impl ChecksConnector {
     /// Removes the copies of heads no run of waits for or runs in.
-    fn clean(&self, book: &ar_tasks::review_checks::Book, tasks: &ar_tasks::Tasks) {
+    fn clean(&self, book: &ar_tasks::pull_request_checks::Book, tasks: &ar_tasks::Tasks) {
         let Ok(entries) = std::fs::read_dir(&self.work) else { return };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();

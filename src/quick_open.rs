@@ -16,7 +16,7 @@ use ar_repo::files::Entry;
 use ar_repo::fuzzy;
 use ar_repo::grep::Match;
 use ar_tasks::documents::DocId;
-use ar_tasks::{Host, ReviewId, Status, TaskId, ThreadRef};
+use ar_tasks::{Host, PullRequestId, Status, TaskId, ThreadRef};
 
 /// The most results shown.
 pub const LIMIT: usize = 100;
@@ -90,7 +90,7 @@ pub enum Target {
     },
     Ticket(TaskId),
     Document(DocId),
-    Review(ReviewId),
+    Review(PullRequestId),
     Conversation(ThreadRef),
     /// Not an item: the repo the files are narrowed to, picked from the repo chip; none for all repos.
     Repo(Option<PathBuf>),
@@ -240,7 +240,7 @@ impl Index {
     pub fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
         let hits = self.ranked(query, limit);
         // A pull request asked for by the key it had.
-        match ReviewId::current_query(query) {
+        match PullRequestId::current_query(query) {
             Some(current) if hits.is_empty() => self.ranked(&current, limit),
             _ => hits,
         }
@@ -511,7 +511,7 @@ mod tests {
 
     #[test]
     fn a_host_stays_with_its_row() {
-        let rows = vec![Row::new(Target::Review(ReviewId(3)), "Fix it").key("PR-3").host(Host::Github)];
+        let rows = vec![Row::new(Target::Review(PullRequestId(3)), "Fix it").key("PR-3").host(Host::Github)];
         let index = Index::new(Tab::Reviews, rows);
         let hit = &index.search("fix", 10)[0];
         assert_eq!(index.row(hit.index).unwrap().host, Some(Host::Github));

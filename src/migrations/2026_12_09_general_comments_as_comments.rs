@@ -2,7 +2,7 @@
 //! `review_comment` naming no thread or file, was a comment thread on "the
 //! review", which took replies and was resolved. It's now a comment on the
 //! review's conversation, as on a pull request's: an event in its timeline
-//! (`ReviewChange::Comment`), with nothing to resolve. Each such thread
+//! (`PullRequestChange::Comment`), with nothing to resolve. Each such thread
 //! becomes one comment for each thing said in it, in order of time, and what
 //! happened to the thread (started, resolved, reopened) goes with it. An
 //! Overview comment was sent as an answer without a verdict; that answer goes
@@ -15,8 +15,8 @@ use std::collections::BTreeSet;
 
 use ar_data::data_migrations::{Run, Script};
 use ar_data::{Action, Error, Refused, Tx};
-use ar_tasks::CodeReview;
-use ar_tasks::model::{ReviewChange, ReviewEvent, ReviewRequest, Verdict};
+use ar_tasks::PullRequest;
+use ar_tasks::model::{PullRequestChange, PullRequestEvent, ReviewRequest, Verdict};
 
 pub const SCRIPT: Script = Script { name: "2026_12_09_general_comments_as_comments", run };
 
@@ -26,7 +26,7 @@ pub(super) const GENERAL_THREADS: &str = "EXISTS (SELECT 1 FROM json_each(body, 
      WHERE json_extract(value, '$.path') IS NULL)";
 
 fn run(run: &mut Run<'_>) -> Result<usize, Error> {
-    let old = run.read(|read| Ok(comments_to_convert(&read.filter::<CodeReview>(GENERAL_THREADS, &[])?)))?;
+    let old = run.read(|read| Ok(comments_to_convert(&read.filter::<PullRequest>(GENERAL_THREADS, &[])?)))?;
     if old > 0 {
         run.apply(&MakeComments)?;
     }
@@ -34,7 +34,7 @@ fn run(run: &mut Run<'_>) -> Result<usize, Error> {
 }
 
 /// How many threads in `reviews` are comments on the whole, to convert.
-pub(super) fn comments_to_convert(reviews: &[CodeReview]) -> usize {
+pub(super) fn comments_to_convert(reviews: &[PullRequest]) -> usize {
     reviews.iter().map(|review| general_comments(&review.request).len()).sum()
 }
 
@@ -46,12 +46,12 @@ fn general_comments(request: &ReviewRequest) -> BTreeSet<u64> {
     let mut found = BTreeSet::new();
     for event in &request.timeline {
         match &event.what {
-            ReviewChange::Commented { thread } if general(thread) => {
+            PullRequestChange::Commented { thread } if general(thread) => {
                 found.insert(*thread);
             }
-            ReviewChange::Submitted { verdict: Verdict::Commented, comment: None, threads, round: None, .. }
-                if !threads.is_empty() && threads.iter().all(general) =>
-            {
+            PullRequestChange::Submitted {
+                verdict: Verdict::Commented, comment: None, threads, round: None, ..
+            } if !threads.is_empty() && threads.iter().all(general) => {
                 found.extend(threads.iter().copied());
             }
             _ => {}
@@ -62,11 +62,11 @@ fn general_comments(request: &ReviewRequest) -> BTreeSet<u64> {
 
 /// Makes `threads` of `request` comments in its timeline.
 fn make_comments(request: &mut ReviewRequest, threads: &BTreeSet<u64>) {
-    let names_them = |what: &ReviewChange| match what {
-        ReviewChange::Commented { thread } | ReviewChange::Resolved { thread } | ReviewChange::Reopened { thread } => {
-            threads.contains(thread)
-        }
-        ReviewChange::Submitted {
+    let names_them = |what: &PullRequestChange| match what {
+        PullRequestChange::Commented { thread }
+        | PullRequestChange::Resolved { thread }
+        | PullRequestChange::Reopened { thread } => threads.contains(thread),
+        PullRequestChange::Submitted {
             edited: None,
             verdict: Verdict::Commented,
             comment: None,
@@ -79,13 +79,13 @@ fn make_comments(request: &mut ReviewRequest, threads: &BTreeSet<u64>) {
     request.timeline.retain(|event| !names_them(&event.what));
     let (converted, kept) = std::mem::take(&mut request.threads).into_iter().partition(|t| threads.contains(&t.id));
     request.threads = kept;
-    let mut comments: Vec<ReviewEvent> = converted
+    let mut comments: Vec<PullRequestEvent> = converted
         .into_iter()
         .flat_map(|thread| thread.comments)
-        .map(|said| ReviewEvent {
+        .map(|said| PullRequestEvent {
             at: said.at,
             by: said.by,
-            what: ReviewChange::Comment { remote: None, text: said.text, edited: None, deleted: false },
+            what: PullRequestChange::Comment { remote: None, text: said.text, edited: None, deleted: false },
         })
         .collect();
     comments.sort_by_key(|comment| comment.at);
@@ -106,7 +106,7 @@ impl Action for MakeComments {
 
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
         let invalid = |err: Error| Refused::Invalid(err.to_string());
-        for mut review in tx.read().filter::<CodeReview>(GENERAL_THREADS, &[]).map_err(invalid)? {
+        for mut review in tx.read().filter::<PullRequest>(GENERAL_THREADS, &[]).map_err(invalid)? {
             let threads = general_comments(&review.request);
             if !threads.is_empty() {
                 make_comments(&mut review.request, &threads);
@@ -122,7 +122,7 @@ mod tests {
     use ar_data::{Actor as DataActor, Hub};
     use ar_tasks::data::load;
     use ar_tasks::model::{Actor, CommentThread, ThreadComment};
-    use ar_tasks::{ReviewId, ReviewOn, TaskId};
+    use ar_tasks::{PullRequestId, PullRequestOn, TaskId};
 
     use super::*;
 
@@ -145,23 +145,23 @@ mod tests {
         }
     }
 
-    fn event(at: i64, by: Actor, what: ReviewChange) -> ReviewEvent {
-        ReviewEvent { at, by, what }
+    fn event(at: i64, by: Actor, what: PullRequestChange) -> PullRequestEvent {
+        PullRequestEvent { at, by, what }
     }
 
-    fn review(id: u64, request: ReviewRequest) -> CodeReview {
-        CodeReview {
+    fn review(id: u64, request: ReviewRequest) -> PullRequest {
+        PullRequest {
             remote: None,
-            id: ReviewId(id),
+            id: PullRequestId(id),
             title: format!("Review {id}"),
             repo: None,
-            on: ReviewOn::Ticket { ticket: TaskId(1) },
+            on: PullRequestOn::Ticket { ticket: TaskId(1) },
             reviewers: Vec::new(),
             linked_from: None,
             requester: None,
             merger: false,
             created_by: Actor::Operator,
-            status: ar_tasks::ReviewStatus::Open,
+            status: ar_tasks::PullRequestStatus::Open,
             request,
             created: 1,
             updated: 2,
@@ -169,7 +169,7 @@ mod tests {
     }
 
     #[derive(Debug)]
-    struct Before(Vec<CodeReview>);
+    struct Before(Vec<PullRequest>);
 
     impl Action for Before {
         fn name(&self) -> &'static str {
@@ -188,7 +188,7 @@ mod tests {
     fn comments_on_the_whole_become_comments_once_and_answers_keep_theirs() {
         let agent = Actor::Agent { thread: ar_tasks::ThreadRef { repo: "/p".into(), id: "a".into() } };
         let operator = Actor::Operator;
-        let commented = |threads: Vec<u64>| ReviewChange::Submitted {
+        let commented = |threads: Vec<u64>| PullRequestChange::Submitted {
             edited: None,
             remote: None,
             verdict: Verdict::Commented,
@@ -207,14 +207,14 @@ mod tests {
                 thread(4, None, &[(20, operator.clone(), "Close, but not yet")], false),
             ],
             timeline: vec![
-                event(5, agent.clone(), ReviewChange::Requested { version: None }),
+                event(5, agent.clone(), PullRequestChange::Requested { version: None }),
                 event(10, operator.clone(), commented(vec![1])),
-                event(11, agent.clone(), ReviewChange::Commented { thread: 2 }),
-                event(13, agent.clone(), ReviewChange::Resolved { thread: 1 }),
+                event(11, agent.clone(), PullRequestChange::Commented { thread: 2 }),
+                event(13, agent.clone(), PullRequestChange::Resolved { thread: 1 }),
                 event(
                     20,
                     operator.clone(),
-                    ReviewChange::Submitted {
+                    PullRequestChange::Submitted {
                         edited: None,
                         remote: None,
                         verdict: Verdict::ChangesRequested,
@@ -241,22 +241,26 @@ mod tests {
         assert_eq!(super::super::run_one(&hub, SCRIPT), 2);
         assert_eq!(super::super::run_one(&hub, SCRIPT), 0, "once");
         let tasks = hub.read(load).unwrap();
-        let request = |id| &tasks.review_records().find(|review| review.id == ReviewId(id)).unwrap().request;
-        let comment =
-            |text: &str| ReviewChange::Comment { remote: None, text: text.to_owned(), edited: None, deleted: false };
+        let request = |id| &tasks.review_records().find(|review| review.id == PullRequestId(id)).unwrap().request;
+        let comment = |text: &str| PullRequestChange::Comment {
+            remote: None,
+            text: text.to_owned(),
+            edited: None,
+            deleted: false,
+        };
         let r1 = request(1);
         assert_eq!(r1.threads.iter().map(|thread| thread.id).collect::<Vec<_>>(), [3, 4]);
         assert_eq!(
             r1.timeline,
             [
-                event(5, agent.clone(), ReviewChange::Requested { version: None }),
+                event(5, agent.clone(), PullRequestChange::Requested { version: None }),
                 event(10, operator.clone(), comment("Why a table?")),
                 event(11, agent.clone(), comment("Tests pass")),
                 event(12, agent.clone(), comment("It's shared")),
                 event(
                     20,
                     operator,
-                    ReviewChange::Submitted {
+                    PullRequestChange::Submitted {
                         edited: None,
                         remote: None,
                         verdict: Verdict::ChangesRequested,

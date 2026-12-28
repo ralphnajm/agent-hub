@@ -3,10 +3,12 @@
 use std::collections::BTreeMap;
 
 use ar_tasks::hosted::PulledPerson;
-use ar_tasks::hosted::reviews::{PulledCheck, PulledReview, PulledReviewComment, PulledRound, PulledThread};
+use ar_tasks::hosted::pull_requests::{
+    PulledCheck, PulledPullRequest, PulledPullRequestComment, PulledRound, PulledThread,
+};
 use ar_tasks::model::{MergeCommit, Verdict};
-use ar_tasks::review::ReviewChecks;
-use ar_tasks::review_checks::CheckState;
+use ar_tasks::pull_request::PullRequestChecks;
+use ar_tasks::pull_request_checks::CheckState;
 use ar_tasks::{Account, RemoteId};
 use serde::{Deserialize, Serialize};
 
@@ -415,7 +417,7 @@ fn remote(id: String, url: String) -> RemoteId {
 }
 
 impl PullRequest {
-    pub fn pulled(self, viewer: &Account) -> (PulledReview, Vec<PulledPerson>) {
+    pub fn pulled(self, viewer: &Account) -> (PulledPullRequest, Vec<PulledPerson>) {
         let mut people = People { viewer, others: BTreeMap::new() };
         let author = self.author.map(|person| people.add(person));
         let requested: Vec<_> = nodes(self.review_requests)
@@ -451,10 +453,10 @@ impl PullRequest {
                     .any(|body| mentions(body, login))
             });
         let checks = match self.status_check_rollup.as_ref().map(|check| check.state.as_str()) {
-            Some("SUCCESS") => ReviewChecks::Passing,
-            Some("FAILURE" | "ERROR") => ReviewChecks::Failing,
-            Some("PENDING" | "EXPECTED") => ReviewChecks::Running,
-            _ => ReviewChecks::None,
+            Some("SUCCESS") => PullRequestChecks::Passing,
+            Some("FAILURE" | "ERROR") => PullRequestChecks::Failing,
+            Some("PENDING" | "EXPECTED") => PullRequestChecks::Running,
+            _ => PullRequestChecks::None,
         };
         let checks_unreported = self.status_check_rollup.as_ref().is_some_and(|rollup| rollup.state == "EXPECTED");
         let (check_runs, checks_truncated) = self.status_check_rollup.map_or_else(Default::default, Rollup::pulled);
@@ -463,7 +465,7 @@ impl PullRequest {
             subject: commit.message_headline,
             at: seconds(&at),
         });
-        let review = PulledReview {
+        let review = PulledPullRequest {
             id: self.id,
             number: self.number,
             url: self.url,
@@ -595,8 +597,8 @@ impl Round {
 }
 
 impl Comment {
-    fn pulled(self, people: &mut People<'_>) -> PulledReviewComment {
-        PulledReviewComment {
+    fn pulled(self, people: &mut People<'_>) -> PulledPullRequestComment {
+        PulledPullRequestComment {
             remote: remote(self.id, self.url),
             by: self.author.map(|person| people.add(person)),
             at: seconds(&self.created_at),
@@ -645,7 +647,7 @@ mod tests {
         let (review, people) = response.pull_request().unwrap().unwrap().pulled(&viewer);
         assert!(review.involves_viewer);
         assert_eq!(review.reviewers, ["583231"]);
-        assert_eq!(review.checks, ReviewChecks::Running);
+        assert_eq!(review.checks, PullRequestChecks::Running);
         assert_eq!(review.rounds[0].verdict, Verdict::Approved);
         assert_eq!(review.threads[0].comments[0].round, review.rounds[0].remote.id);
         assert_eq!(review.threads[0].comments.len(), 2);
@@ -655,7 +657,7 @@ mod tests {
         assert!(!people.iter().any(|person| person.login.as_deref() == Some("ada")));
     }
 
-    fn pulled_from(json: &str) -> PulledReview {
+    fn pulled_from(json: &str) -> PulledPullRequest {
         let viewer = Account { id: "583231".into(), login: Some("ada".into()), url: None };
         let graph: Graph = serde_json::from_str(json).unwrap();
         graph.pull_request().unwrap().unwrap().pulled(&viewer).0
@@ -664,7 +666,7 @@ mod tests {
     #[test]
     fn the_status_checks_come_in_with_their_state_requirement_and_link() {
         let review = pulled_from(include_str!("../tests/fixtures/pull_20_checks.json"));
-        assert_eq!(review.checks, ReviewChecks::Failing);
+        assert_eq!(review.checks, PullRequestChecks::Failing);
         assert!(!review.checks_truncated);
         let by = |name: &str| review.check_runs.iter().find(|run| run.name == name).unwrap_or_else(|| panic!("{name}"));
         let built = by("CI / build");

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use ar_data::data_migrations::{Run, Script};
 use ar_data::{Action, Entity, Error, Refused, Tx};
-use ar_tasks::{CodeReview, Party};
+use ar_tasks::{Party, PullRequest};
 
 pub const SCRIPT: Script = Script { name: "2026_12_08_reviews_have_reviewers", run };
 
@@ -19,7 +19,7 @@ pub const SCRIPT: Script = Script { name: "2026_12_08_reviews_have_reviewers", r
 struct ReviewRow(Value);
 
 impl Entity for ReviewRow {
-    const KIND: &'static str = CodeReview::KIND;
+    const KIND: &'static str = PullRequest::KIND;
 
     fn id(&self) -> String {
         self.0["id"].as_str().unwrap_or_default().to_owned()
@@ -58,7 +58,7 @@ impl Action for ListReviewers {
                 .and_then(|reviewer| serde_json::from_value::<Party>(reviewer).ok())
                 .unwrap_or_else(Party::operator);
             body.insert("reviewers".into(), json!([{ "party": party }]));
-            let review: CodeReview = serde_json::from_value(row.0)
+            let review: PullRequest = serde_json::from_value(row.0)
                 .map_err(|err| Refused::Invalid(format!("Could not migrate review {id}: {err}")))?;
             tx.put(&review);
         }
@@ -70,7 +70,7 @@ impl Action for ListReviewers {
 mod tests {
     use ar_data::{Actor as DataActor, Hub};
     use ar_tasks::data::load;
-    use ar_tasks::{ReviewId, Reviewer};
+    use ar_tasks::{PullRequestId, Reviewer};
 
     use super::*;
 
@@ -115,7 +115,8 @@ mod tests {
         assert_eq!(super::super::run_one(&hub, SCRIPT), 4);
         assert_eq!(super::super::run_one(&hub, SCRIPT), 0, "once");
         let tasks = hub.read(load).unwrap();
-        let reviewers = |id| tasks.review_records().find(|review| review.id == ReviewId(id)).unwrap().reviewers.clone();
+        let reviewers =
+            |id| tasks.review_records().find(|review| review.id == PullRequestId(id)).unwrap().reviewers.clone();
         let hubie = Party::Bot { id: "hubie".into() };
         assert_eq!(reviewers(1), [Reviewer::first(hubie.clone())]);
         for id in [2, 3, 4] {

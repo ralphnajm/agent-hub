@@ -10,12 +10,12 @@ use ar_data::sync::Context;
 use ar_http::Request;
 use ar_tasks::connection::{Connection, HostedRepo, PullRequests, connection, repo_sync_off};
 use ar_tasks::hosted::PulledPerson;
-use ar_tasks::hosted::reviews::{PulledReviews, by_repo, refresh_requests};
-use ar_tasks::{Account, CodeReview, ConnectionAction, Host, HostedAction, ReviewId};
+use ar_tasks::hosted::pull_requests::{PulledPullRequests, by_repo, refresh_requests};
+use ar_tasks::{Account, ConnectionAction, Host, HostedAction, PullRequest, PullRequestId};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::wire::{Graph, Listed, PullRequest, ReviewNodes};
+use crate::wire::{self, Graph, Listed, ReviewNodes};
 use crate::{API, CHECK_EVERY, Failure, GithubConnector};
 
 pub const POLL_EVERY: Duration = Duration::from_mins(1);
@@ -69,7 +69,7 @@ enum Job {
     },
     Missing {
         repo: String,
-        ids: Vec<(ReviewId, String)>,
+        ids: Vec<(PullRequestId, String)>,
     },
 }
 
@@ -334,7 +334,7 @@ impl Pull<'_, '_> {
         Ok((Page { etag: response.header("etag").map(str::to_owned), next, rows }, false))
     }
 
-    fn read(&self, repo: &HostedRepo, number: u64) -> Result<Option<PullRequest>, Failure> {
+    fn read(&self, repo: &HostedRepo, number: u64) -> Result<Option<wire::PullRequest>, Failure> {
         let (owner, name) = repo.name.split_once('/').ok_or_else(|| failed("Invalid GitHub repository name"))?;
         let request = Request::post_json(
             format!("{API}/graphql"),
@@ -356,8 +356,8 @@ impl Pull<'_, '_> {
         })
     }
 
-    fn empty(&self, repo: &HostedRepo, selection: PullRequests) -> PulledReviews {
-        PulledReviews {
+    fn empty(&self, repo: &HostedRepo, selection: PullRequests) -> PulledPullRequests {
+        PulledPullRequests {
             repo: repo.path.clone(),
             scope: repo.name.clone(),
             selection,
@@ -378,7 +378,7 @@ impl Pull<'_, '_> {
         }
     }
 
-    fn store(&self, page: PulledReviews) -> Result<(), Failure> {
+    fn store(&self, page: PulledPullRequests) -> Result<(), Failure> {
         self.ctx.apply(&HostedAction::StoreReviews(Box::new(page))).map_err(failed)?;
         Ok(())
     }
@@ -478,7 +478,7 @@ impl Pull<'_, '_> {
         &self,
         repo: &HostedRepo,
         selection: PullRequests,
-        batch: &[(ReviewId, String)],
+        batch: &[(PullRequestId, String)],
     ) -> Result<(), Failure> {
         let ids: Vec<_> = batch.iter().map(|(_, id)| id).collect();
         let response = self.send(Request::post_json(
@@ -509,11 +509,11 @@ impl Pull<'_, '_> {
 }
 
 /// Whether a listed row can have its pull request read: it's open, or already a review here.
-fn matters(row: &Listed, known: &BTreeMap<u64, &CodeReview>) -> bool {
+fn matters(row: &Listed, known: &BTreeMap<u64, &PullRequest>) -> bool {
     row.state == "open" || known.contains_key(&row.number)
 }
 
-fn queue_missing<'a>(cursor: &mut Cursor, repo: &HostedRepo, reviews: impl Iterator<Item = &'a CodeReview>) {
+fn queue_missing<'a>(cursor: &mut Cursor, repo: &HostedRepo, reviews: impl Iterator<Item = &'a PullRequest>) {
     let ids: Vec<_> = reviews.filter_map(|review| Some((review.id, review.remote.as_ref()?.id.clone()?))).collect();
     for batch in ids.chunks(PAGE_SIZE) {
         cursor.jobs.push_back(Job::Missing { repo: repo.name.clone(), ids: batch.to_vec() });

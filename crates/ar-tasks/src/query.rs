@@ -6,30 +6,30 @@ use std::path::PathBuf;
 use ar_agents::AgentKind;
 
 use crate::model::{Actor, Assignee, Party, Status, Task, TaskId, ThreadRef};
-use crate::review::CodeReview;
+use crate::pull_request::PullRequest;
 use crate::tasks::Tasks;
 
 /// Every review, in the sections the Reviews screen shows, each newest
 /// activity first.
 #[derive(Debug, Clone, Default)]
-pub struct ReviewInbox<'a> {
+pub struct PullRequestInbox<'a> {
     /// Open, the reviewers' turn, and the operator is one of them.
-    pub waiting_on_you: Vec<&'a CodeReview>,
+    pub waiting_on_you: Vec<&'a PullRequest>,
     /// Open, and waiting on someone else: its author (changes requested) or other reviewers.
-    pub waiting_on_others: Vec<&'a CodeReview>,
+    pub waiting_on_others: Vec<&'a PullRequest>,
     /// Ended: approved, merged, answered with a choice, closed or cancelled.
-    pub done: Vec<&'a CodeReview>,
+    pub done: Vec<&'a PullRequest>,
 }
 
-impl ReviewInbox<'_> {
+impl PullRequestInbox<'_> {
     /// Every review, section after section.
-    pub fn all(&self) -> impl Iterator<Item = &CodeReview> {
+    pub fn all(&self) -> impl Iterator<Item = &PullRequest> {
         self.waiting_on_you.iter().chain(&self.waiting_on_others).chain(&self.done).copied()
     }
 }
 
 /// When a review last had something happen to it, in Unix seconds.
-pub fn review_activity(review: &CodeReview) -> i64 {
+pub fn review_activity(review: &PullRequest) -> i64 {
     review.request.last_activity().map_or(review.updated, |at| at.max(review.updated))
 }
 
@@ -181,8 +181,8 @@ impl Tasks {
     }
 
     /// Every review there is to see, by who it waits on, newest activity first.
-    pub fn review_inbox(&self) -> ReviewInbox<'_> {
-        let mut inbox = ReviewInbox::default();
+    pub fn review_inbox(&self) -> PullRequestInbox<'_> {
+        let mut inbox = PullRequestInbox::default();
         for review in self.reviews().filter(|review| review.request.hosted.as_ref().is_none_or(|pr| pr.in_scope)) {
             if review.awaits_operator() {
                 inbox.waiting_on_you.push(review);
@@ -200,8 +200,8 @@ impl Tasks {
 
     /// The reviews on a thread rather than a ticket that wait on the
     /// operator (those on tickets wait through their ticket), newest first.
-    pub fn thread_reviews_waiting_on_operator(&self) -> Vec<&CodeReview> {
-        let mut reviews: Vec<&CodeReview> =
+    pub fn thread_reviews_waiting_on_operator(&self) -> Vec<&PullRequest> {
+        let mut reviews: Vec<&PullRequest> =
             self.reviews().filter(|review| review.ticket().is_none() && review.awaits_operator()).collect();
         reviews.reverse();
         reviews

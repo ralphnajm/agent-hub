@@ -1,7 +1,7 @@
 //! The Checks section of a review's Overview, as a pull request's: each
 //! check of the repo's checks file with its state, how long it took and
 //! its log (opened by clicking its row), and what the merge gate waits on
-//! (`ar_tasks::review_checks`). It reads local data only.
+//! (`ar_tasks::pull_request_checks`). It reads local data only.
 
 use gpui::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -10,25 +10,25 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
-use super::{ReviewScreen, ScreenTab};
+use super::{PullRequestScreen, ScreenTab};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_tasks::CodeReview;
-use ar_tasks::ReviewHost;
-use ar_tasks::review::ReviewChecks;
-use ar_tasks::review_checks::{self, CheckRun, CheckState, ChecksAction, Gate};
+use ar_tasks::PullRequest;
+use ar_tasks::PullRequestHost;
+use ar_tasks::pull_request::PullRequestChecks;
+use ar_tasks::pull_request_checks::{self, CheckRun, CheckState, ChecksAction, Gate};
 
 /// The most lines of a log a row shows.
 const LOG_LINES: usize = 60;
 
-impl ReviewScreen {
+impl PullRequestScreen {
     /// What stops review `self.id` at the merge gate now (approving or merging it); nothing when nothing does.
     pub(super) fn gate_reasons(&self, to: Gate, cx: &App) -> Vec<String> {
         let Some(review) = self.reviews.read(cx).get(self.id) else { return Vec::new() };
         let Some(snapshot) = review.request.snapshot.as_ref() else { return Vec::new() };
         let book = self.checks.read(cx).get();
         let runs = book.runs_of(self.id, &snapshot.head);
-        review_checks::gate(review, book.of(self.id), &runs, to, Some(crate::clock::now()))
+        pull_request_checks::gate(review, book.of(self.id), &runs, to, Some(crate::clock::now()))
     }
 
     /// What GitHub's required checks still wait on before a pull request merges.
@@ -36,25 +36,25 @@ impl ReviewScreen {
         let Some(review) = self.reviews.read(cx).get(self.id) else { return Vec::new() };
         let Some(snapshot) = review.request.snapshot.as_ref() else { return Vec::new() };
         let book = self.checks.read(cx).get();
-        review_checks::hosted_gate(review, &book.runs_of(self.id, &snapshot.head))
+        pull_request_checks::hosted_gate(review, &book.runs_of(self.id, &snapshot.head))
     }
 
     /// The header button points to the host's checks, or jumps to the local Checks section.
     pub(super) fn render_checks_button(&self, cx: &mut Context<Self>) -> Option<Button> {
         let review = self.reviews.read(cx).get(self.id)?;
         let (checks, url) = match review.host() {
-            ReviewHost::Local => (self.local_check_status(review, cx), None),
-            ReviewHost::Github => (
-                review.request.hosted.as_ref().map_or(ReviewChecks::None, |pr| pr.checks),
+            PullRequestHost::Local => (self.local_check_status(review, cx), None),
+            PullRequestHost::Github => (
+                review.request.hosted.as_ref().map_or(PullRequestChecks::None, |pr| pr.checks),
                 review.remote.as_ref().and_then(|remote| remote.url.as_ref()).map(|url| format!("{url}/checks")),
             ),
         };
         let theme = cx.theme();
         let (glyph, color, label) = match checks {
-            ReviewChecks::Passing => (IconName::CircleCheck, theme.success, "Checks passing"),
-            ReviewChecks::Failing => (IconName::CircleX, theme.danger, "Checks failing"),
-            ReviewChecks::Running => (IconName::CircleDot, theme.warning, "Checks running"),
-            ReviewChecks::None => (IconName::CircleDashed, theme.muted_foreground, "No checks"),
+            PullRequestChecks::Passing => (IconName::CircleCheck, theme.success, "Checks passing"),
+            PullRequestChecks::Failing => (IconName::CircleX, theme.danger, "Checks failing"),
+            PullRequestChecks::Running => (IconName::CircleDot, theme.warning, "Checks running"),
+            PullRequestChecks::None => (IconName::CircleDashed, theme.muted_foreground, "No checks"),
         };
         Some(
             Button::new("review-checks-link")
@@ -77,27 +77,27 @@ impl ReviewScreen {
         )
     }
 
-    fn local_check_status(&self, review: &CodeReview, cx: &App) -> ReviewChecks {
+    fn local_check_status(&self, review: &PullRequest, cx: &App) -> PullRequestChecks {
         let book = self.checks.read(cx).get();
-        let Some(checks) = book.of(self.id).filter(|checks| checks.gated()) else { return ReviewChecks::None };
+        let Some(checks) = book.of(self.id).filter(|checks| checks.gated()) else { return PullRequestChecks::None };
         let Some(head) = review.request.snapshot.as_ref().map(|snapshot| &snapshot.head) else {
-            return ReviewChecks::None;
+            return PullRequestChecks::None;
         };
         if !checks.errors.is_empty() {
-            return ReviewChecks::Failing;
+            return PullRequestChecks::Failing;
         }
         if checks.head != *head || review.request.unpinned() {
-            return ReviewChecks::Running;
+            return PullRequestChecks::Running;
         }
         let runs = book.runs_of(self.id, head);
         if runs.iter().any(|run| !run.state.is_clear() && !run.state.is_live()) {
-            ReviewChecks::Failing
+            PullRequestChecks::Failing
         } else if runs.iter().any(|run| run.state.is_live()) {
-            ReviewChecks::Running
+            PullRequestChecks::Running
         } else if runs.is_empty() {
-            ReviewChecks::None
+            PullRequestChecks::None
         } else {
-            ReviewChecks::Passing
+            PullRequestChecks::Passing
         }
     }
 
@@ -111,8 +111,8 @@ impl ReviewScreen {
         let checks = book.of(self.id).filter(|checks| checks.gated());
         let runs: Vec<CheckRun> = book.runs_of(self.id, head).into_iter().cloned().collect();
         // A pull request with no checks on GitHub has no section, unless the repo's own are there.
-        let hosted = review.host() == ReviewHost::Github
-            && runs.iter().any(|run| run.source == review_checks::CheckSource::Github);
+        let hosted = review.host() == PullRequestHost::Github
+            && runs.iter().any(|run| run.source == pull_request_checks::CheckSource::Github);
         if checks.is_none() && !hosted {
             return self.show_empty_checks.then(|| Self::empty_checks(cx));
         }
@@ -135,7 +135,7 @@ impl ReviewScreen {
         };
         let busy = runs.iter().any(|run| run.state.is_live());
         let id = self.id;
-        let local = runs.iter().any(|run| run.source == review_checks::CheckSource::Local);
+        let local = runs.iter().any(|run| run.source == pull_request_checks::CheckSource::Local);
         let rerun_all = (open && current && local).then(|| {
             Button::new("checks-rerun-all")
                 .icon(icon(IconName::RotateCw, IconSize::Sm))
@@ -230,19 +230,20 @@ impl ReviewScreen {
         };
         let label = format!("{}, {}", run.name, run.state.label().to_lowercase());
         let (id, name) = (self.id, run.name.clone());
-        let again = (can_run && !run.state.is_live() && run.source == review_checks::CheckSource::Local).then(|| {
-            Button::new(SharedString::from(format!("check-rerun-{n}")))
-                .icon(icon(IconName::RotateCw, IconSize::Sm))
-                .ghost()
-                .small()
-                .tooltip("Run again")
-                .accessibility_label(format!("Run {} again", run.name))
-                .on_click(move |_, _, cx| {
-                    let again = ChecksAction::Rerun { review: id, name: Some(name.clone()) };
-                    crate::data::apply(ar_data::Actor::Operator, again, cx);
-                })
-        });
-        let hosted_url = run.url.clone().filter(|_| run.source == review_checks::CheckSource::Github);
+        let again =
+            (can_run && !run.state.is_live() && run.source == pull_request_checks::CheckSource::Local).then(|| {
+                Button::new(SharedString::from(format!("check-rerun-{n}")))
+                    .icon(icon(IconName::RotateCw, IconSize::Sm))
+                    .ghost()
+                    .small()
+                    .tooltip("Run again")
+                    .accessibility_label(format!("Run {} again", run.name))
+                    .on_click(move |_, _, cx| {
+                        let again = ChecksAction::Rerun { review: id, name: Some(name.clone()) };
+                        crate::data::apply(ar_data::Actor::Operator, again, cx);
+                    })
+            });
+        let hosted_url = run.url.clone().filter(|_| run.source == pull_request_checks::CheckSource::Github);
         let log = (opened && hosted_url.is_none()).then(|| Self::render_check_log(run, cx));
         let toggle = key.clone();
         v_flex()

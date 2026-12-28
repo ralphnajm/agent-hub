@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::ThreadRef;
 use crate::sync::{self, Effect};
-use crate::{Applied, ReviewId, Tasks};
+use crate::{Applied, PullRequestId, Tasks};
 
 const CONNECTOR: &str = "review-delivery";
 
@@ -26,7 +26,7 @@ pub enum Kind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Feedback {
-    pub review: ReviewId,
+    pub review: PullRequestId,
     pub thread: ThreadRef,
     pub text: String,
     pub kind: Kind,
@@ -62,7 +62,7 @@ pub(crate) fn queue(tx: &mut Tx<'_>, tasks: &Tasks, applied: &Applied) -> Result
     let mut behind = HashMap::new();
     for (id, _, _) in &applied.reviews {
         if let Some(review) = tasks.review_records().find(|review| review.id == *id) {
-            behind.insert(*id, crate::review_checks::behind(&tx.read(), review).map_err(crate::data::invalid)?);
+            behind.insert(*id, crate::pull_request_checks::behind(&tx.read(), review).map_err(crate::data::invalid)?);
         }
     }
     let behind = |id| behind.get(&id).copied().unwrap_or_default();
@@ -83,7 +83,7 @@ pub(crate) fn queue(tx: &mut Tx<'_>, tasks: &Tasks, applied: &Applied) -> Result
 
 /// Sends `text` about review `review` to the agent of `thread` at once, as
 /// the app's own word on it (such as why its diff couldn't be pinned).
-pub(crate) fn deliver(tx: &mut Tx<'_>, review: ReviewId, thread: ThreadRef, text: String) -> Result<(), Refused> {
+pub(crate) fn deliver(tx: &mut Tx<'_>, review: PullRequestId, thread: ThreadRef, text: String) -> Result<(), Refused> {
     let payload = serde_json::to_value(Feedback { review, thread, text, kind: Kind::Immediate })
         .map_err(|err| Refused::Invalid(err.to_string()))?;
     tx.effect(CONNECTOR, "review.feedback", payload);

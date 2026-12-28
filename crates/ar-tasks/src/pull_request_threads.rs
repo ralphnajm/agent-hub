@@ -3,14 +3,15 @@
 
 use std::collections::BTreeMap;
 
-use crate::model::{CommentThread, ReviewFile};
+use crate::model::{CommentThread, PullRequestFile};
 
 /// Files as they are at a review's head, by path.
 pub type Texts = BTreeMap<String, String>;
 
 /// The paths that differ between what a review showed (`before`) and what it shows `now`.
-pub fn changed_paths(before: &[ReviewFile], now: &[ReviewFile]) -> Vec<String> {
-    let blob = |files: &[ReviewFile], path: &str| files.iter().find(|file| file.path == path).map(|f| f.blob.clone());
+pub fn changed_paths(before: &[PullRequestFile], now: &[PullRequestFile]) -> Vec<String> {
+    let blob =
+        |files: &[PullRequestFile], path: &str| files.iter().find(|file| file.path == path).map(|f| f.blob.clone());
     let mut changed: Vec<String> = now
         .iter()
         .filter(|file| blob(before, &file.path).as_ref() != Some(&file.blob))
@@ -31,7 +32,7 @@ const FINDABLE: usize = 8;
 /// Threads on a whole file or on the review never are. A range across both
 /// sides goes by the lines of its new side, while its removed lines stay
 /// removed as long as its file is part of the work.
-pub fn follow(thread: &mut CommentThread, files: &[ReviewFile], texts: &Texts, changed: &[String]) {
+pub fn follow(thread: &mut CommentThread, files: &[PullRequestFile], texts: &Texts, changed: &[String]) {
     let (Some(path), Some(mut lines)) = (thread.path.as_deref(), thread.lines()) else { return };
     if thread.outdated {
         return;

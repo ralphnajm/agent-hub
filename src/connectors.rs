@@ -36,9 +36,9 @@ use ar_store::processes;
 use ar_store::thread_data;
 use ar_store::ui_state::HistoryOf;
 use ar_store::worktree_sweep::{self, SweepRequest};
-use ar_tasks::CodeReview;
-use ar_tasks::review_git::{self, MergeClaim, ReviewGitAction, ReviewGitRequest};
-use ar_tasks::{ReviewId, TaskId};
+use ar_tasks::PullRequest;
+use ar_tasks::pull_request_git::{self, MergeClaim, PullRequestGitAction, PullRequestGitRequest};
+use ar_tasks::{PullRequestId, TaskId};
 
 use crate::agents;
 use crate::clock::now;
@@ -419,15 +419,15 @@ const REVIEWS_EVERY: Duration = Duration::from_mins(1);
 const ON_SCREEN_EVERY: Duration = Duration::from_secs(2);
 
 /// The reviews on screen, with how many screens show each.
-static ON_SCREEN: Mutex<BTreeMap<ReviewId, usize>> = Mutex::new(BTreeMap::new());
+static ON_SCREEN: Mutex<BTreeMap<PullRequestId, usize>> = Mutex::new(BTreeMap::new());
 
 /// Review `id` is on a screen until this is dropped: the git connector checks
 /// its branches every [`ON_SCREEN_EVERY`] meanwhile, reading it again only
 /// when one moved (two `rev-parse`s a check, and nothing written otherwise).
-pub struct OnScreen(ReviewId);
+pub struct OnScreen(PullRequestId);
 
 impl OnScreen {
-    pub fn new(id: ReviewId) -> Self {
+    pub fn new(id: PullRequestId) -> Self {
         *ON_SCREEN.lock().unwrap_or_else(PoisonError::into_inner).entry(id).or_default() += 1;
         Self(id)
     }
@@ -445,7 +445,7 @@ impl Drop for OnScreen {
     }
 }
 
-pub(crate) fn on_screen() -> Vec<ReviewId> {
+pub(crate) fn on_screen() -> Vec<PullRequestId> {
     ON_SCREEN.lock().unwrap_or_else(PoisonError::into_inner).keys().copied().collect()
 }
 
@@ -484,7 +484,7 @@ pub fn tasks_on_screen() -> Vec<TaskId> {
 /// reads git for what the views show: it reads the folders the app asks for
 /// (`ar_store::git_data`), with the branches, tags and the rest of the repos
 /// among them (`ar_store::git_refs`), the reviews' branches, pins and merge claims
-/// (`ar_tasks::review_git`) and the content of their diffs into a cache
+/// (`ar_tasks::pull_request_git`) and the content of their diffs into a cache
 /// (`ar_store::git_content`), on the engine's thread, so the views never run
 /// git themselves.
 pub struct GitConnector {
@@ -585,49 +585,51 @@ impl GitConnector {
     /// or refs changed), on screen, or any every minute.
     fn reviews(&self, read: &[GitState], ctx: &Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
         let started = now();
-        let (tasks, book) = ctx.read(|read| Ok((ar_tasks::data::load(read)?, review_git::book(read)?)))?;
+        let (tasks, book) = ctx.read(|read| Ok((ar_tasks::data::load(read)?, pull_request_git::book(read)?)))?;
         let mut actions: Vec<Box<dyn Action>> = Vec::new();
         let mut done = Vec::new();
         // The reviews pinned now, as they will be: the claims about them waited for it.
-        let mut pinned_now: HashMap<ReviewId, CodeReview> = HashMap::new();
-        for request in ctx.read(review_git::requests)? {
+        let mut pinned_now: HashMap<PullRequestId, PullRequest> = HashMap::new();
+        for request in ctx.read(pull_request_git::requests)? {
             let Some(review) = tasks.review(request.review) else { continue };
             if ctx.is_stopping() {
                 return Ok(actions);
             }
             done.push(review.id);
             actions.push(if let Some(asked) = &request.pin {
-                match review_git::pin(review, asked, &self.cache, started) {
-                    Ok(review_git::Pinned { git, snapshot, texts }) => {
+                match pull_request_git::pin(review, asked, &self.cache, started) {
+                    Ok(pull_request_git::Pinned { git, snapshot, texts }) => {
                         tracing::info!("Pinned pull request {}", review.id);
-                        if let Some(pinned) = review_git::pinned_as(review, asked.ask, &snapshot.0) {
+                        if let Some(pinned) = pull_request_git::pinned_as(review, asked.ask, &snapshot.0) {
                             pinned_now.insert(review.id, pinned);
                         }
                         let (git, snapshot) = (Box::new(git), Box::new(snapshot));
-                        Box::new(ReviewGitAction::Pinned { git, snapshot, texts, ask: asked.ask })
+                        Box::new(PullRequestGitAction::Pinned { git, snapshot, texts, ask: asked.ask })
                     }
                     Err(error) => {
                         tracing::info!("Couldn't pin pull request {}: {error}", review.id);
-                        Box::new(ReviewGitAction::PinFailed { review: review.id, error, ask: asked.ask })
+                        Box::new(PullRequestGitAction::PinFailed { review: review.id, error, ask: asked.ask })
                     }
                 }
             } else {
-                let git = review_git::read(review, book.get(review.id), &self.cache, started);
-                Box::new(ReviewGitAction::read(review, git, request.at))
+                let git = pull_request_git::read(review, book.get(review.id), &self.cache, started);
+                Box::new(PullRequestGitAction::read(review, git, request.at))
             });
         }
         for claim in book.claims.iter().filter(|claim| claim.outcome.is_none()) {
             let review = match &claim.of {
-                review_git::Claimed::Review { review } => pinned_now.get(review).or_else(|| tasks.review(*review)),
-                review_git::Claimed::Work { .. } => None,
+                pull_request_git::Claimed::Review { review } => {
+                    pinned_now.get(review).or_else(|| tasks.review(*review))
+                }
+                pull_request_git::Claimed::Work { .. } => None,
             };
             // A claim about a review waiting on its pin waits too.
-            let Some(outcome) = review_git::check(claim, review) else { continue };
+            let Some(outcome) = pull_request_git::check(claim, review) else { continue };
             tracing::info!("Checked the merge of {:?} as {}: {outcome:?}", claim.of, claim.commit);
-            actions.push(Box::new(ReviewGitAction::Checked { claim: claim.id.clone(), outcome }));
+            actions.push(Box::new(PullRequestGitAction::Checked { claim: claim.id.clone(), outcome }));
         }
         let all = self.reviews_read.get().is_none_or(|at| at.elapsed() + Duration::from_secs(1) >= REVIEWS_EVERY);
-        let moved = |review: &CodeReview| {
+        let moved = |review: &PullRequest| {
             review.repo.as_deref().is_some_and(|repo| {
                 read.iter().any(|state| {
                     [&state.info.root, &state.info.worktree_of]
@@ -638,7 +640,7 @@ impl GitConnector {
             })
         };
         let shown = on_screen();
-        for review in review_git::followed(&tasks) {
+        for review in pull_request_git::followed(&tasks) {
             if done.contains(&review.id) || !(all || moved(review) || shown.contains(&review.id)) {
                 continue;
             }
@@ -646,11 +648,11 @@ impl GitConnector {
                 return Ok(actions);
             }
             let kept = book.get(review.id);
-            if kept.is_some_and(|kept| review_git::current(kept, review_git::tips(review).as_ref())) {
+            if kept.is_some_and(|kept| pull_request_git::current(kept, pull_request_git::tips(review).as_ref())) {
                 continue;
             }
-            let git = review_git::read(review, kept, &self.cache, started);
-            actions.push(Box::new(ReviewGitAction::read(review, git, started)));
+            let git = pull_request_git::read(review, kept, &self.cache, started);
+            actions.push(Box::new(PullRequestGitAction::read(review, git, started)));
         }
         if all {
             self.reviews_read.set(Some(Instant::now()));
@@ -672,7 +674,7 @@ impl Connector for GitConnector {
                 Trigger::Change(GitRequest::KIND),
                 Trigger::Change(ContentRequest::KIND),
                 Trigger::Change(HistoryRequest::KIND),
-                Trigger::Change(ReviewGitRequest::KIND),
+                Trigger::Change(PullRequestGitRequest::KIND),
                 Trigger::Change(MergeClaim::KIND),
             ],
             ..Schedule::default()
@@ -1326,7 +1328,7 @@ mod tests {
     fn only_the_git_connector_reads_git_for_reviews() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut sources: Vec<PathBuf> = Vec::new();
-        let mut folders = vec![root.join("src/ui/review")];
+        let mut folders = vec![root.join("src/ui/pull_request")];
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();
@@ -1339,7 +1341,7 @@ mod tests {
         }
         sources.extend(
             [
-                "src/reviews.rs",
+                "src/pull_requests.rs",
                 "src/tasks.rs",
                 "src/ui/tasks.rs",
                 "src/ui/board.rs",
@@ -1359,7 +1361,7 @@ mod tests {
                 "src/ui/repo_tabs.rs",
                 "src/ui/repos.rs",
                 "crates/ar-tasks/src/data.rs",
-                "crates/ar-tasks/src/review.rs",
+                "crates/ar-tasks/src/pull_request.rs",
                 "crates/ar-tasks/src/reviews.rs",
                 "crates/ar-tasks/src/review_delivery.rs",
                 "crates/ar-tasks/src/tasks.rs",
@@ -1387,10 +1389,10 @@ mod tests {
             "git_fetch::fetch(",
             "refs::read",
             "all_worktrees(",
-            "review_git::read(",
-            "review_git::pin(",
-            "review_git::check(",
-            "review_git::tips(",
+            "pull_request_git::read(",
+            "pull_request_git::pin(",
+            "pull_request_git::check(",
+            "pull_request_git::tips(",
         ];
         for path in &sources {
             let text = std::fs::read_to_string(path).unwrap();
@@ -1410,9 +1412,9 @@ mod tests {
                 } else if path.extension().is_some_and(|ext| ext == "rs") && !path.ends_with("src/connectors.rs") {
                     let text = std::fs::read_to_string(&path).unwrap();
                     for call in [
-                        "review_git::read(",
-                        "review_git::pin(",
-                        "review_git::check(",
+                        "pull_request_git::read(",
+                        "pull_request_git::pin(",
+                        "pull_request_git::check(",
                         "git_content::fetch(",
                         "git_history::read(",
                         "git_graph::read(",

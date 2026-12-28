@@ -9,12 +9,14 @@ use serde_json::json;
 
 use super::super::PulledPerson;
 use super::super::github_edits::{self, GITHUB, GithubEditAction};
-use super::super::reviews::{PulledCheck, PulledReview, PulledReviewComment, PulledReviews, PulledRound, PulledThread};
+use super::super::pull_requests::{
+    PulledCheck, PulledPullRequest, PulledPullRequestComment, PulledPullRequests, PulledRound, PulledThread,
+};
 use crate::connection::{ConnectionAction, HostedRepo, PullRequests};
-use crate::model::{MergeCommit, ReviewAnswer, ReviewChange, Verdict};
-use crate::review::{ReviewChecks, ReviewId};
-use crate::review_checks::{CheckRun, CheckSource, CheckState};
-use crate::{Account, CodeReview, HostedAction, Op, RemoteId, Role, Status, TaskAction};
+use crate::model::{MergeCommit, PullRequestChange, ReviewAnswer, Verdict};
+use crate::pull_request::{PullRequestChecks, PullRequestId};
+use crate::pull_request_checks::{CheckRun, CheckSource, CheckState};
+use crate::{Account, HostedAction, Op, PullRequest, RemoteId, Role, Status, TaskAction};
 
 fn connector() -> DataActor {
     DataActor::Connector { name: GITHUB.into() }
@@ -32,8 +34,8 @@ fn viewer() -> PulledPerson {
     }
 }
 
-fn comment(id: &str, by: &str, at: i64, body: &str) -> PulledReviewComment {
-    PulledReviewComment {
+fn comment(id: &str, by: &str, at: i64, body: &str) -> PulledPullRequestComment {
+    PulledPullRequestComment {
         remote: RemoteId { id: Some(id.into()), url: None },
         by: Some(by.into()),
         at,
@@ -43,8 +45,8 @@ fn comment(id: &str, by: &str, at: i64, body: &str) -> PulledReviewComment {
     }
 }
 
-fn pulled() -> PulledReview {
-    PulledReview {
+fn pulled() -> PulledPullRequest {
+    PulledPullRequest {
         id: "PR_1".into(),
         number: 17,
         url: "https://github.com/o/demo/pull/17".into(),
@@ -64,7 +66,7 @@ fn pulled() -> PulledReview {
         approved: false,
         reviewer_answers: BTreeMap::new(),
         involves_viewer: true,
-        checks: ReviewChecks::Passing,
+        checks: PullRequestChecks::Passing,
         check_runs: Vec::new(),
         checks_unreported: false,
         checks_truncated: false,
@@ -85,8 +87,8 @@ fn pulled() -> PulledReview {
     }
 }
 
-fn store(hub: &Hub, review: PulledReview, asked_at: i64) {
-    let page = PulledReviews {
+fn store(hub: &Hub, review: PulledPullRequest, asked_at: i64) {
+    let page = PulledPullRequests {
         repo: PathBuf::from("/demo"),
         scope: "o/demo".into(),
         selection: PullRequests::InvolvingMe,
@@ -100,7 +102,7 @@ fn store(hub: &Hub, review: PulledReview, asked_at: i64) {
     hub.apply(&connector(), &HostedAction::StoreReviews(Box::new(page))).unwrap();
 }
 
-fn world() -> (Hub, ReviewId) {
+fn world() -> (Hub, PullRequestId) {
     let hub = Hub::in_memory().unwrap();
     hub.apply(
         &connector(),
@@ -119,11 +121,11 @@ fn world() -> (Hub, ReviewId) {
     )
     .unwrap();
     store(&hub, pulled(), 3);
-    let id = hub.read(|read| Ok(read.all::<CodeReview>()?[0].id)).unwrap();
+    let id = hub.read(|read| Ok(read.all::<PullRequest>()?[0].id)).unwrap();
     (hub, id)
 }
 
-fn review(hub: &Hub, id: ReviewId) -> CodeReview {
+fn review(hub: &Hub, id: PullRequestId) -> PullRequest {
     hub.read(|read| crate::data::review(read, id)).unwrap().unwrap()
 }
 
@@ -132,11 +134,11 @@ fn say(hub: &Hub, role: Role, op: Op) -> Result<ar_data::Applied, ar_data::Error
     hub.apply(&actor, &TaskAction::new(role, op))
 }
 
-fn comment_op(id: ReviewId, thread: Option<u64>, text: &str) -> Op {
+fn comment_op(id: PullRequestId, thread: Option<u64>, text: &str) -> Op {
     Op::ReviewComment { id, thread, text: Some(text.into()), resolve: None, path: None, lines: None, code: None }
 }
 
-fn resolve_op(id: ReviewId, thread: u64, resolve: bool) -> Op {
+fn resolve_op(id: PullRequestId, thread: u64, resolve: bool) -> Op {
     Op::ReviewComment {
         id,
         thread: Some(thread),
@@ -313,7 +315,7 @@ fn what_was_sent_before_its_answer_came_back_is_found_by_its_marker_and_not_adde
         .request
         .timeline
         .iter()
-        .filter(|event| matches!(&event.what, ReviewChange::Comment { text, .. } if text == "Looks good"))
+        .filter(|event| matches!(&event.what, PullRequestChange::Comment { text, .. } if text == "Looks good"))
         .count();
     assert_eq!(conversation, 1);
     assert_eq!(mine.request.threads[0].comments.len(), 2);
@@ -377,7 +379,7 @@ fn a_round_sent_before_its_answer_came_back_keeps_the_numbers_of_its_threads() {
         .timeline
         .iter()
         .filter_map(|event| match &event.what {
-            ReviewChange::Submitted { remote, comment, threads, .. } => {
+            PullRequestChange::Submitted { remote, comment, threads, .. } => {
                 Some((remote.is_some(), comment.clone(), threads.clone()))
             }
             _ => None,
@@ -417,7 +419,8 @@ fn a_merged_pull_request_finishes_its_ticket_and_changes_requested_moves_it_back
         hub.apply(&DataActor::Operator, &action).unwrap();
         action.take().unwrap().1.all().last().unwrap().id
     };
-    hub.apply(&DataActor::Operator, &super::super::reviews::LinkReview { review: id, ticket: ticket.key() }).unwrap();
+    hub.apply(&DataActor::Operator, &super::super::pull_requests::LinkPullRequest { review: id, ticket: ticket.key() })
+        .unwrap();
     let status = |hub: &Hub| hub.read(|read| read.get::<crate::Task>(&ticket.key())).unwrap().unwrap().status;
     assert_eq!(status(&hub), Status::InReview);
     let answer = Op::Answer {
@@ -442,12 +445,12 @@ fn a_merged_pull_request_finishes_its_ticket_and_changes_requested_moves_it_back
 #[test]
 fn rows_from_before_the_flag_still_read() {
     // `Op::ForOperator` wraps ops and nothing stored changed shape: no migration is needed.
-    let change: ReviewChange = serde_json::from_value(json!({"event": "comment", "text": "Old"})).unwrap();
-    assert!(matches!(change, ReviewChange::Comment { remote: None, .. }));
+    let change: PullRequestChange = serde_json::from_value(json!({"event": "comment", "text": "Old"})).unwrap();
+    assert!(matches!(change, PullRequestChange::Comment { remote: None, .. }));
 }
 
 /// The review with the operator's own comments on GitHub: a conversation comment and a reply.
-fn with_my_comments() -> (Hub, ReviewId) {
+fn with_my_comments() -> (Hub, PullRequestId) {
     let (hub, id) = world();
     let mut pull = pulled();
     pull.updated = 20;
@@ -457,7 +460,7 @@ fn with_my_comments() -> (Hub, ReviewId) {
     (hub, id)
 }
 
-fn edit_comment(id: ReviewId, comment: &str, text: Option<&str>) -> Op {
+fn edit_comment(id: PullRequestId, comment: &str, text: Option<&str>) -> Op {
     Op::EditReviewComment { id, comment: comment.parse().unwrap(), text: text.map(str::to_owned) }
 }
 
@@ -529,7 +532,7 @@ fn rewriting_or_deleting_the_operators_own_comments_goes_to_github() {
     assert_eq!(mine.request.threads[0].comments[1].text, "Because of the readme");
     assert!(mine.request.threads[0].comments[1].edited.is_some());
     assert!(mine.request.timeline.iter().any(
-        |event| matches!(&event.what, ReviewChange::Comment { text, edited: Some(_), .. } if text == "Looks great")
+        |event| matches!(&event.what, PullRequestChange::Comment { text, edited: Some(_), .. } if text == "Looks great")
     ));
 
     // Deleting goes as a delete, and a pull that still has the comment doesn't bring it back.
@@ -545,7 +548,7 @@ fn rewriting_or_deleting_the_operators_own_comments_goes_to_github() {
             .request
             .timeline
             .iter()
-            .any(|event| matches!(&event.what, ReviewChange::Comment { deleted: true, .. }))
+            .any(|event| matches!(&event.what, PullRequestChange::Comment { deleted: true, .. }))
     );
 }
 
@@ -570,7 +573,7 @@ fn a_comment_edited_on_github_updates_here_and_one_still_being_sent_waits() {
         .timeline
         .iter()
         .enumerate()
-        .find(|(_, event)| matches!(&event.what, ReviewChange::Comment { text, .. } if text == "On its way"))
+        .find(|(_, event)| matches!(&event.what, PullRequestChange::Comment { text, .. } if text == "On its way"))
         .unwrap();
     let on_its_way = mine.request.event_ref(index).unwrap().to_string();
     assert!(say(&hub, Role::Operator, edit_comment(id, &on_its_way, Some("Changed my mind"))).is_err());
@@ -579,7 +582,7 @@ fn a_comment_edited_on_github_updates_here_and_one_still_being_sent_waits() {
             .request
             .timeline
             .iter()
-            .filter(|event| matches!(&event.what, ReviewChange::Comment { text, .. } if text == "On its way"))
+            .filter(|event| matches!(&event.what, PullRequestChange::Comment { text, .. } if text == "On its way"))
             .count(),
         1
     );
@@ -591,7 +594,7 @@ fn a_comment_edited_on_github_updates_here_and_one_still_being_sent_waits() {
         .request
         .timeline
         .iter()
-        .position(|event| matches!(&event.what, ReviewChange::Comment { text, .. } if text == "Bot note"))
+        .position(|event| matches!(&event.what, PullRequestChange::Comment { text, .. } if text == "Bot note"))
         .unwrap();
     let reference = mine.request.event_ref(bots).unwrap().to_string();
     say(&hub, bot(), edit_comment(id, &reference, Some("Bot note, again"))).unwrap();
@@ -610,7 +613,7 @@ fn check(name: &str, state: CheckState, required: bool) -> PulledCheck {
     }
 }
 
-fn github_runs(hub: &Hub, id: ReviewId) -> Vec<CheckRun> {
+fn github_runs(hub: &Hub, id: PullRequestId) -> Vec<CheckRun> {
     let mut runs = hub
         .read(|read| Ok(read.all::<CheckRun>()?.into_iter().filter(|run| run.review == id).collect::<Vec<_>>()))
         .unwrap();
@@ -637,7 +640,7 @@ fn a_pull_stores_github_checks_replaces_them_with_the_head_and_leaves_local_runs
         log: None,
         url: None,
     };
-    let read = crate::review_checks::RepoChecks {
+    let read = crate::pull_request_checks::RepoChecks {
         review: id,
         head: "head".into(),
         base: "main".into(),
@@ -649,8 +652,8 @@ fn a_pull_stores_github_checks_replaces_them_with_the_head_and_leaves_local_runs
         at: 0,
     };
     hub.apply(
-        &DataActor::Connector { name: crate::review_checks::CONNECTOR.into() },
-        &crate::review_checks::ChecksAction::Planned { checks: Box::new(read), runs: vec![local.clone()] },
+        &DataActor::Connector { name: crate::pull_request_checks::CONNECTOR.into() },
+        &crate::pull_request_checks::ChecksAction::Planned { checks: Box::new(read), runs: vec![local.clone()] },
     )
     .unwrap();
     let mut fresh = pulled();
@@ -687,7 +690,7 @@ fn a_pull_stores_github_checks_replaces_them_with_the_head_and_leaves_local_runs
 fn merge_is_refused_while_a_required_github_check_fails_or_waits_and_close_never_is() {
     let (hub, id) = world();
     let mut fresh = pulled();
-    fresh.checks = ReviewChecks::Failing;
+    fresh.checks = PullRequestChecks::Failing;
     fresh.check_runs = vec![check("CI / tests", CheckState::Failed, true), check("lint", CheckState::Failed, false)];
     store(&hub, fresh.clone(), 4);
     let refused = hub.apply(&DataActor::Operator, &GithubEditAction::Merge { review: id }).unwrap_err().to_string();
@@ -695,13 +698,13 @@ fn merge_is_refused_while_a_required_github_check_fails_or_waits_and_close_never
     assert!(!refused.contains("lint"), "an optional check never stops it: {refused}");
     assert!(unsent(&hub).iter().all(|(kind, _)| kind != "pr.merge"));
 
-    fresh.checks = ReviewChecks::Running;
+    fresh.checks = PullRequestChecks::Running;
     fresh.check_runs = vec![check("CI / tests", CheckState::Running, true)];
     store(&hub, fresh.clone(), 5);
     let refused = hub.apply(&DataActor::Operator, &GithubEditAction::Merge { review: id }).unwrap_err().to_string();
     assert!(refused.contains("waiting for GitHub check CI / tests"), "{refused}");
 
-    fresh.checks = ReviewChecks::Passing;
+    fresh.checks = PullRequestChecks::Passing;
     fresh.check_runs = vec![check("CI / tests", CheckState::Passed, true)];
     store(&hub, fresh, 6);
     hub.apply(&DataActor::Operator, &GithubEditAction::Merge { review: id }).unwrap();
@@ -712,7 +715,7 @@ fn merge_is_refused_while_a_required_github_check_fails_or_waits_and_close_never
 fn close_is_not_gated_by_failing_checks() {
     let (hub, id) = world();
     let mut fresh = pulled();
-    fresh.checks = ReviewChecks::Failing;
+    fresh.checks = PullRequestChecks::Failing;
     fresh.check_runs = vec![check("CI / tests", CheckState::Failed, true)];
     store(&hub, fresh, 4);
     hub.apply(&DataActor::Operator, &GithubEditAction::Close { review: id }).unwrap();

@@ -272,7 +272,7 @@ mod tests {
         use ar_store::thread_data::StoredThread;
         use ar_tasks::legacy_reviews::{REVIEW_TASKS, ReviewRow, TASK_DRAFTS};
         use ar_tasks::reviews::ReviewDraft;
-        use ar_tasks::{CodeReview, ReviewRef};
+        use ar_tasks::{PullRequest, PullRequestRef};
         use bot_threads_without_the_operator::SHARED;
 
         const ONE_REVIEWER: &str = "json_type(body, '$.reviewers') IS NULL";
@@ -293,11 +293,11 @@ mod tests {
                 Ok([
                     ("task rows", read.count_where::<ReviewRow>("1 = 1", &[])?),
                     ("review task rows", read.count_where::<ReviewRow>(REVIEW_TASKS, &[])?),
-                    ("reviews", read.count_where::<CodeReview>("1 = 1", &[])?),
+                    ("reviews", read.count_where::<PullRequest>("1 = 1", &[])?),
                     ("drafts", read.count_where::<ReviewDraft>("1 = 1", &[])?),
                     ("drafts under task ids", read.count_where::<ReviewDraft>(TASK_DRAFTS, &[])?),
-                    ("reviews with one reviewer", read.count_where::<CodeReview>(ONE_REVIEWER, &[])?),
-                    ("reviews waiting on a bot", read.count_where::<CodeReview>(ON_A_BOT, &[])?),
+                    ("reviews with one reviewer", read.count_where::<PullRequest>(ONE_REVIEWER, &[])?),
+                    ("reviews waiting on a bot", read.count_where::<PullRequest>(ON_A_BOT, &[])?),
                     ("threads of several", read.count_where::<StoredThread>(SHARED, &[])?),
                 ])
             })
@@ -305,9 +305,9 @@ mod tests {
         };
         let general = |hub: &Hub| {
             hub.read(|read| {
-                let reviews = read.filter::<CodeReview>(general_comments_as_comments::GENERAL_THREADS, &[])?;
+                let reviews = read.filter::<PullRequest>(general_comments_as_comments::GENERAL_THREADS, &[])?;
                 let summaries =
-                    read.count_where::<CodeReview>(update_summaries_as_comments::UPDATES_WITH_SUMMARIES, &[])?;
+                    read.count_where::<PullRequest>(update_summaries_as_comments::UPDATES_WITH_SUMMARIES, &[])?;
                 Ok((reviews.len(), general_comments_as_comments::comments_to_convert(&reviews), summaries))
             })
             .unwrap()
@@ -316,7 +316,7 @@ mod tests {
         let comments = |hub: &Hub| {
             let Ok(tasks) = hub.read(ar_tasks::data::load) else { return 0 };
             let events = tasks.review_records().flat_map(|review| &review.request.timeline);
-            events.filter(|event| matches!(event.what, ar_tasks::model::ReviewChange::Comment { .. })).count()
+            events.filter(|event| matches!(event.what, ar_tasks::model::PullRequestChange::Comment { .. })).count()
         };
         println!("Before: {:?}", counts(&hub));
         let (with_general, to_convert, summaries) = general(&hub);
@@ -366,7 +366,7 @@ mod tests {
             );
         }
         for name in std::env::var("AR_MIGRATE_REVIEWS").unwrap_or_default().split(',').filter(|n| !n.is_empty()) {
-            let named: ReviewRef = name.trim().parse().unwrap();
+            let named: PullRequestRef = name.trim().parse().unwrap();
             assert!(tasks.review_records().any(|review| review.is_named(named)), "{name} names a review");
         }
         // Once: a second start finds nothing to do.

@@ -19,7 +19,7 @@ use ar_store::reviewed::{Mark, Marks, ReviewedStore, repo_key};
 use crate::data::invalid;
 use crate::model::ReviewAnswer;
 use crate::permissions::Role;
-use crate::review::ReviewId;
+use crate::pull_request::PullRequestId;
 use crate::tasks::{Applied, Op, Tasks};
 
 /// What marks the reviews imported.
@@ -45,7 +45,7 @@ impl Entity for ReviewedMark {
 /// What the operator wrote on an open review and hasn't sent, as the app keeps it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReviewDraft {
-    pub review: ReviewId,
+    pub review: PullRequestId,
     pub draft: Value,
 }
 
@@ -96,13 +96,13 @@ pub enum ReviewAction {
     /// Forgets every mark of `repo`.
     ClearMarks { repo: PathBuf },
     /// Keeps what was written on `review`; none forgets it.
-    Draft { review: ReviewId, draft: Option<Value> },
+    Draft { review: PullRequestId, draft: Option<Value> },
     /// Answers `review` (a task change, by the operator's rules) and forgets its draft.
-    Answer { review: ReviewId, answer: ReviewAnswer, done: Mutex<Option<(Applied, Tasks)>> },
+    Answer { review: PullRequestId, answer: ReviewAnswer, done: Mutex<Option<(Applied, Tasks)>> },
 }
 
 impl ReviewAction {
-    pub fn answer(review: ReviewId, answer: ReviewAnswer) -> Self {
+    pub fn answer(review: PullRequestId, answer: ReviewAnswer) -> Self {
         Self::Answer { review, answer, done: Mutex::new(None) }
     }
 

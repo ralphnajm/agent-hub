@@ -15,24 +15,24 @@ use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use super::board::Rail;
 use super::conversation_history::{history_empty, history_header, history_link, history_page};
 use super::empty::empty_state;
-use super::review::{ReviewScreen, ScreenEvent};
-use super::review_row::{ReviewRow, Section};
+use super::pull_request::{PullRequestScreen, ScreenEvent};
+use super::pull_request_row::{PullRequestRow, Section};
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_tasks::ReviewId;
+use ar_tasks::PullRequestId;
 
 /// How many reviews' screens stay alive, the last ones shown.
 const KEPT: usize = 8;
 
 /// The Reviews screen's live state; what's selected and the history's search
 /// are in the sidebar's saved state.
-pub struct ReviewsPage {
+pub struct PullRequestsPage {
     /// The review the keys are on in the list.
-    cursor: Option<ReviewId>,
+    cursor: Option<PullRequestId>,
     /// The screens of the reviews shown lately, the latest first.
-    screens: Vec<(ReviewId, Entity<ReviewScreen>, Subscription)>,
+    screens: Vec<(PullRequestId, Entity<PullRequestScreen>, Subscription)>,
     /// What the list's keys go to.
     focus: FocusHandle,
     /// The history page's search, and how far its results are scrolled.
@@ -40,7 +40,7 @@ pub struct ReviewsPage {
     history_scroll: ScrollHandle,
 }
 
-impl ReviewsPage {
+impl PullRequestsPage {
     pub fn new(query: &str, window: &mut Window, cx: &mut Context<WorkspaceView>) -> Self {
         let history_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search pull request history").default_value(query));
@@ -59,14 +59,14 @@ impl ReviewsPage {
         Self { cursor: None, screens: Vec::new(), focus: cx.focus_handle(), history_input, history_scroll }
     }
 
-    pub(super) fn screen(&self, id: ReviewId) -> Option<&Entity<ReviewScreen>> {
+    pub(super) fn screen(&self, id: PullRequestId) -> Option<&Entity<PullRequestScreen>> {
         self.screens.iter().find(|(of, ..)| *of == id).map(|(_, screen, _)| screen)
     }
 }
 
 /// What the list shows, in order.
 struct Listing {
-    sections: [(Section, Vec<ReviewRow>); 2],
+    sections: [(Section, Vec<PullRequestRow>); 2],
 }
 
 impl WorkspaceView {
@@ -75,7 +75,7 @@ impl WorkspaceView {
         self.tasks.tasks().review_inbox().waiting_on_you.len()
     }
 
-    fn review_requester(&self, review: &ar_tasks::CodeReview) -> String {
+    fn review_requester(&self, review: &ar_tasks::PullRequest) -> String {
         review
             .requester
             .as_ref()
@@ -83,14 +83,14 @@ impl WorkspaceView {
             .map_or_else(|| self.actor_name(&review.created_by), |meta| meta.title.clone())
     }
 
-    fn listed_review(&self, review: &ar_tasks::CodeReview) -> ReviewRow {
-        ReviewRow::new(review, self.tasks.tasks(), Some(self.review_requester(review)))
+    fn listed_review(&self, review: &ar_tasks::PullRequest) -> PullRequestRow {
+        PullRequestRow::new(review, self.tasks.tasks(), Some(self.review_requester(review)))
     }
 
     /// The open reviews, by who they wait on.
     fn review_listing(&self) -> Listing {
         let inbox = self.tasks.tasks().review_inbox();
-        let rows = |reviews: &[&ar_tasks::CodeReview]| {
+        let rows = |reviews: &[&ar_tasks::PullRequest]| {
             reviews.iter().map(|review| self.listed_review(review)).collect::<Vec<_>>()
         };
         Listing {
@@ -102,22 +102,22 @@ impl WorkspaceView {
     }
 
     /// The done reviews, newest first, those matching the history's search.
-    fn done_reviews(&self) -> Vec<ReviewRow> {
+    fn done_reviews(&self) -> Vec<PullRequestRow> {
         let query = self.sidebar.review_history_query.trim().to_lowercase();
         let inbox = self.tasks.tasks().review_inbox();
-        let rows: Vec<ReviewRow> = inbox.done.iter().map(|review| self.listed_review(review)).collect();
-        let matching = |query: &str| -> Vec<ReviewRow> {
+        let rows: Vec<PullRequestRow> = inbox.done.iter().map(|review| self.listed_review(review)).collect();
+        let matching = |query: &str| -> Vec<PullRequestRow> {
             rows.iter().filter(|row| query.is_empty() || row.matches(query)).cloned().collect()
         };
         let found = matching(&query);
-        match ReviewId::current_query(&query) {
+        match PullRequestId::current_query(&query) {
             Some(current) if found.is_empty() => matching(&current.to_lowercase()),
             _ => found,
         }
     }
 
     /// The reviews the list shows, in order, for the keys.
-    fn visible_reviews(&self) -> Vec<ReviewId> {
+    fn visible_reviews(&self) -> Vec<PullRequestId> {
         self.review_listing().sections.into_iter().flat_map(|(_, rows)| rows.into_iter().map(|row| row.id)).collect()
     }
 
@@ -134,14 +134,14 @@ impl WorkspaceView {
     pub(super) fn reviews_screen_focused(&self, window: &Window, cx: &App) -> bool {
         self.rail() == Rail::Reviews
             && self.sidebar.review.is_some_and(|id| {
-                self.reviews_page.screen(ReviewId(id)).is_some_and(|screen| screen.read(cx).has_focus(window, cx))
+                self.reviews_page.screen(PullRequestId(id)).is_some_and(|screen| screen.read(cx).has_focus(window, cx))
             })
     }
 
     /// Makes sure the selected review has its screen, and that only it follows its branch.
     pub(super) fn prepare_reviews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let showing = self.rail() == Rail::Reviews && self.review_screen.is_none();
-        let selected = self.sidebar.review.map(ReviewId);
+        let selected = self.sidebar.review.map(PullRequestId);
         if showing
             && let Some(id) = selected
             && self.reviews_page.screen(id).is_none()
@@ -157,7 +157,7 @@ impl WorkspaceView {
     }
 
     /// Builds review `id`'s screen and keeps it; false when there's no such review.
-    fn add_review_screen(&mut self, id: ReviewId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn add_review_screen(&mut self, id: PullRequestId, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(screen) = self.new_review_screen(id, window, cx) else { return false };
         let subscription = cx.subscribe_in(&screen, window, |this, _, event: &ScreenEvent, window, cx| match event {
             ScreenEvent::Close | ScreenEvent::OpenFull => this.deselect_review(window, cx),
@@ -169,7 +169,13 @@ impl WorkspaceView {
     }
 
     /// Opens review `id` beside the list; `focus` gives it the keys.
-    pub(super) fn select_review(&mut self, id: ReviewId, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select_review(
+        &mut self,
+        id: PullRequestId,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.reviews_page.cursor = Some(id);
         self.sidebar.review = Some(id.0);
         self.sidebar.review_history_open = false;
@@ -198,9 +204,9 @@ impl WorkspaceView {
 
     /// The next review waiting on the operator after the one open, from anywhere.
     pub(super) fn next_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let waiting: Vec<ReviewId> =
+        let waiting: Vec<PullRequestId> =
             self.tasks.tasks().review_inbox().waiting_on_you.iter().map(|review| review.id).collect();
-        let current = self.sidebar.review.map(ReviewId).filter(|_| self.rail() == Rail::Reviews);
+        let current = self.sidebar.review.map(PullRequestId).filter(|_| self.rail() == Rail::Reviews);
         let next = match current.and_then(|id| waiting.iter().position(|of| *of == id)) {
             Some(at) => waiting.get((at + 1) % waiting.len()).copied(),
             None => waiting.first().copied(),
@@ -219,7 +225,7 @@ impl WorkspaceView {
         if visible.is_empty() {
             return;
         }
-        let from = self.reviews_page.cursor.or_else(|| self.sidebar.review.map(ReviewId));
+        let from = self.reviews_page.cursor.or_else(|| self.sidebar.review.map(PullRequestId));
         let at = from.and_then(|id| visible.iter().position(|of| *of == id));
         let to = match at {
             Some(at) => at.saturating_add_signed(step).min(visible.len() - 1),
@@ -252,7 +258,7 @@ impl WorkspaceView {
             "j" | "down" => self.move_review_cursor(1, cx),
             "k" | "up" => self.move_review_cursor(-1, cx),
             "enter" if !event.is_held => {
-                let Some(id) = self.reviews_page.cursor.or_else(|| self.sidebar.review.map(ReviewId)) else {
+                let Some(id) = self.reviews_page.cursor.or_else(|| self.sidebar.review.map(PullRequestId)) else {
                     return;
                 };
                 self.select_review(id, true, window, cx);
@@ -266,7 +272,7 @@ impl WorkspaceView {
     pub(super) fn render_reviews_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let listing = self.review_listing();
-        let (now, selected) = (now(), self.sidebar.review.map(ReviewId));
+        let (now, selected) = (now(), self.sidebar.review.map(PullRequestId));
         let cursor = self.reviews_page.cursor;
         let total: usize = listing.sections.iter().map(|(_, rows)| rows.len()).sum();
 
@@ -386,7 +392,7 @@ impl WorkspaceView {
 
     /// The top bar: the open review's, or the screen's name.
     pub(super) fn render_reviews_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let screen = self.sidebar.review.and_then(|id| self.reviews_page.screen(ReviewId(id)).cloned());
+        let screen = self.sidebar.review.and_then(|id| self.reviews_page.screen(PullRequestId(id)).cloned());
         match screen {
             Some(screen) => screen.update(cx, |screen, cx| screen.render_header(cx)),
             None if self.review_history_showing() => history_header("Pull request history", cx),
@@ -405,7 +411,7 @@ impl WorkspaceView {
 
     /// The open review, or a prompt to open one.
     pub(super) fn render_reviews_main(&self, cx: &mut Context<Self>) -> AnyElement {
-        let screen = self.sidebar.review.and_then(|id| self.reviews_page.screen(ReviewId(id)).cloned());
+        let screen = self.sidebar.review.and_then(|id| self.reviews_page.screen(PullRequestId(id)).cloned());
         let body = match screen {
             Some(screen) => div().size_full().child(screen).into_any_element(),
             None if self.review_history_showing() => return self.render_review_history(cx),

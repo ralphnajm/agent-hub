@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::model::{Actor, Party, Status, TaskId, ThreadRef};
-use crate::review::ReviewId;
+use crate::pull_request::PullRequestId;
 
 /// One change to a task: when, by whom, and what.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,11 +160,11 @@ pub enum Cause {
     /// Its parent was cancelled.
     ParentCancelled { parent: TaskId },
     /// Its review was answered, or its work merged.
-    Reviewed { review: ReviewId },
+    Reviewed { review: PullRequestId },
     /// Work on it was completed.
     Completed,
     /// Its agent asked for this review of its work.
-    ReviewRequested { review: ReviewId },
+    ReviewRequested { review: PullRequestId },
     /// Blocked by a comment asking these parties to respond.
     WaitingOn { parties: Vec<Party> },
     /// `party`, whom it waited on, commented: back to where it was. Only in

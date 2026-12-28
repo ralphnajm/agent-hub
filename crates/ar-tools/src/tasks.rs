@@ -15,21 +15,22 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::{Value, json};
 
 use ar_agents::AgentKind;
-use ar_tasks::ReviewHost;
+use ar_tasks::PullRequestHost;
 use ar_tasks::history::{Cause, Change as Changed, Entry, PlanEvent};
 use ar_tasks::hosted::files::{HostedFiles, readable};
 use ar_tasks::keys;
 use ar_tasks::mentions::{self, Mentionable};
 use ar_tasks::model::{
-    LineComment, LineRange, ReviewAnswer, ReviewChange, ReviewItem, ReviewReply, ReviewRequest, ReviewState, Verdict,
+    LineComment, LineRange, PullRequestChange, PullRequestItem, PullRequestState, ReviewAnswer, ReviewReply,
+    ReviewRequest, Verdict,
 };
 use ar_tasks::plan::{PlanState, PlanVersion};
+use ar_tasks::pull_request_edit::CommentRef;
 use ar_tasks::query::{AssigneeFilter, Filter};
-use ar_tasks::review_edit::CommentRef;
 use ar_tasks::{
-    Actor, AgentChange, AgentSpec, Applied, Assignee, CodeReview, Edit, EstimateScale, FileStore, Host, MilestoneId,
-    NewHost, NewReview, NewTask, Op, Party, Priority, Project, ProjectId, ProjectMilestone, ReviewId, ReviewOn,
-    ReviewRef, Role, Status, Task, TaskId, Tasks, ThreadRef,
+    Actor, AgentChange, AgentSpec, Applied, Assignee, Edit, EstimateScale, FileStore, Host, MilestoneId, NewHost,
+    NewPullRequest, NewTask, Op, Party, Priority, Project, ProjectId, ProjectMilestone, PullRequest, PullRequestId,
+    PullRequestOn, PullRequestRef, Role, Status, Task, TaskId, Tasks, ThreadRef,
 };
 
 /// Who the tool server serves, for which tools it lists.
@@ -226,7 +227,7 @@ pub enum Call {
     },
     /// Ask for a review of work: its ticket's review, opened or updated.
     Review {
-        new: Box<NewReview>,
+        new: Box<NewPullRequest>,
         target: Option<String>,
         /// The head branch to review in `new.repo`, whatever is checked out there.
         branch: Option<String>,
@@ -238,12 +239,12 @@ pub enum Call {
         path: PathBuf,
         comment: Option<String>,
     },
-    ReviewList(ReviewFilter),
-    ReviewGet(ReviewRef),
+    ReviewList(PullRequestFilter),
+    ReviewGet(PullRequestRef),
     /// Say something in a review's thread (or start one on a file), or resolve it; or, naming neither, comment
     /// on the review's conversation. A reply opens a resolved thread again.
     ReviewComment {
-        review: ReviewRef,
+        review: PullRequestRef,
         thread: Option<u64>,
         text: Option<String>,
         resolve: Option<bool>,
@@ -254,7 +255,7 @@ pub enum Call {
     },
     /// Rewrite a review's title or summary.
     ReviewUpdate {
-        review: ReviewRef,
+        review: PullRequestRef,
         title: Option<String>,
         summary: Option<String>,
         /// Posted to the review's host as the operator, at their request.
@@ -262,21 +263,21 @@ pub enum Call {
     },
     /// Rewrite one of the caller's comments on a review (`text`), or delete it.
     ReviewEditComment {
-        review: ReviewRef,
+        review: PullRequestRef,
         comment: CommentRef,
         text: Option<String>,
         for_operator: bool,
     },
     /// Answer a review: a bot's own answer, or the user's as an agent heard it.
     ReviewAnswer {
-        review: ReviewRef,
+        review: PullRequestRef,
         answer: ReviewAnswer,
         /// Posted to the review's host as the operator, at their request.
         for_operator: bool,
     },
     /// Ask `party` to review it too, telling them `note`.
     ReviewAddReviewer {
-        review: ReviewRef,
+        review: PullRequestRef,
         party: Party,
         note: Option<String>,
         for_operator: bool,
@@ -284,7 +285,7 @@ pub enum Call {
     /// The work of a review was merged into its base branch as `commit`,
     /// which the app looks up.
     ReviewMerged {
-        review: ReviewRef,
+        review: PullRequestRef,
         commit: String,
     },
     /// The work of a ticket was squash-merged directly, to be verified by the app.
@@ -322,8 +323,8 @@ pub enum PlanCall {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ReviewFilter {
-    status: Option<ReviewStatus>,
+pub struct PullRequestFilter {
+    status: Option<PullRequestStatus>,
     ticket: Option<TaskId>,
     repo: Option<PathBuf>,
     pending_for_operator: bool,
@@ -332,7 +333,7 @@ pub struct ReviewFilter {
 /// Where a review stands, as `pull_request_list` filters by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum ReviewStatus {
+enum PullRequestStatus {
     Draft,
     /// Waiting on its reviewer.
     Open,
@@ -343,16 +344,16 @@ enum ReviewStatus {
     Closed,
 }
 
-impl ReviewStatus {
-    fn of(review: &CodeReview) -> Option<Self> {
+impl PullRequestStatus {
+    fn of(review: &PullRequest) -> Option<Self> {
         Some(match review.state() {
-            ReviewState::Draft => Self::Draft,
-            ReviewState::Open | ReviewState::WaitingOnReviewer => Self::Open,
-            ReviewState::ChangesRequested => Self::ChangesRequested,
-            ReviewState::Approved => Self::Approved,
-            ReviewState::Merged => Self::Merged,
-            ReviewState::Closed => Self::Closed,
-            ReviewState::Chose(_) => return None,
+            PullRequestState::Draft => Self::Draft,
+            PullRequestState::Open | PullRequestState::WaitingOnReviewer => Self::Open,
+            PullRequestState::ChangesRequested => Self::ChangesRequested,
+            PullRequestState::Approved => Self::Approved,
+            PullRequestState::Merged => Self::Merged,
+            PullRequestState::Closed => Self::Closed,
+            PullRequestState::Chose(_) => return None,
         })
     }
 }
@@ -531,8 +532,8 @@ pub fn show_keys(tasks: &Tasks, text: &str) -> String {
             .and_then(|digits| digits.parse::<u64>().ok().map(TaskId::hosted))
             .and_then(|id| tasks.get_including_deleted(id).map(Task::key));
         let key = key.or_else(|| {
-            let id = word.strip_prefix('q')?.parse::<u64>().ok().map(ReviewId::hosted)?;
-            tasks.review(id).map(CodeReview::key)
+            let id = word.strip_prefix('q')?.parse::<u64>().ok().map(PullRequestId::hosted)?;
+            tasks.review(id).map(PullRequest::key)
         });
         shown.push_str(key.as_deref().unwrap_or(word));
         word.clear();
@@ -567,7 +568,7 @@ fn answer(
             let tasks = base.tasks();
             let Some(task) = tasks.get(id) else {
                 // A review that was a task is named by the id it had.
-                return Err(match review_named(tasks, ReviewRef::Task(id)) {
+                return Err(match review_named(tasks, PullRequestRef::Task(id)) {
                     Ok(review) => format!("{id} is pull request {}: read it with pull_request_get", review.id),
                     Err(_) => format!("There's no task {id}"),
                 });
@@ -836,14 +837,14 @@ fn answer(
             slots.extend(answer.line_comments.iter_mut().map(|comment| &mut comment.text));
             slots.extend(answer.replies.iter_mut().map(|reply| &mut reply.text));
             let texts = review_uploads(base, role, folder, id, for_operator, slots)?;
-            let merge_already_asked = base.tasks().review(id).is_some_and(CodeReview::awaits_agent_merge);
+            let merge_already_asked = base.tasks().review(id).is_some_and(PullRequest::awaits_agent_merge);
             let op = Op::Answer { id, answer };
             let done = base.apply(role, if for_operator { Op::ForOperator(Box::new(op)) } else { op }).map(|_| ());
             keep_review_texts(base, id, texts, done.is_ok());
             done?;
             let review = base.tasks().review(id).ok_or("The pull request is gone")?.clone();
             // What its requester is told, which is what to do next when that's the caller.
-            let behind = base.hub().read(|read| ar_tasks::review_checks::behind(read, &review));
+            let behind = base.hub().read(|read| ar_tasks::pull_request_checks::behind(read, &review));
             let behind = behind.map_err(|err| err.to_string())?;
             let told = ar_tasks::sync::answer_message(&review, behind, !merge_already_asked);
             let store = base.files();
@@ -854,8 +855,8 @@ fn answer(
 
 /// What a review comment or answer says of where it went, for a pull request from GitHub: the
 /// operator's own are sent, and a bot's or agent's stay in Agent Hub unless posted for the operator.
-fn host_note(tasks: &Tasks, id: ReviewId, role: &Role, for_operator: bool) -> String {
-    if !tasks.review(id).is_some_and(|review| review.host() == ReviewHost::Github) {
+fn host_note(tasks: &Tasks, id: PullRequestId, role: &Role, for_operator: bool) -> String {
+    if !tasks.review(id).is_some_and(|review| review.host() == PullRequestHost::Github) {
         return String::new();
     }
     if for_operator || *role == Role::Operator {
@@ -871,7 +872,7 @@ fn host_note(tasks: &Tasks, id: ReviewId, role: &Role, for_operator: bool) -> St
 fn review_comment(
     base: &mut impl TaskBase,
     role: &Role,
-    id: ReviewId,
+    id: PullRequestId,
     thread: Option<u64>,
     text: Option<String>,
     resolve: Option<bool>,
@@ -912,7 +913,7 @@ fn review_uploads(
     base: &mut impl TaskBase,
     role: &Role,
     folder: &Path,
-    id: ReviewId,
+    id: PullRequestId,
     for_operator: bool,
     texts: Vec<&mut String>,
 ) -> std::result::Result<Vec<ar_tasks::files::Upload>, String> {
@@ -956,7 +957,7 @@ fn review_uploads(
 }
 
 /// Keeps the files of `uploads` with review `id` once its texts are saved, or drops them.
-fn keep_review_texts(base: &mut impl TaskBase, id: ReviewId, uploads: Vec<ar_tasks::files::Upload>, saved: bool) {
+fn keep_review_texts(base: &mut impl TaskBase, id: PullRequestId, uploads: Vec<ar_tasks::files::Upload>, saved: bool) {
     let store = base.files();
     let home = base.tasks().review(id).map(|review| store.review_home(review));
     for upload in uploads {
@@ -1228,7 +1229,7 @@ fn blocking_hint(err: String, status: Status, mentionable: &[Mentionable]) -> St
 
 /// The review `name` names (its id, or a task id it had when reviews were
 /// tasks).
-pub fn review_named(tasks: &Tasks, name: ReviewRef) -> std::result::Result<&CodeReview, String> {
+pub fn review_named(tasks: &Tasks, name: PullRequestRef) -> std::result::Result<&PullRequest, String> {
     tasks.review_named(name).ok_or(format!("There's no pull request {name}"))
 }
 
@@ -1498,18 +1499,18 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 .transpose()?
                 .map(str::to_owned);
             Call::Review {
-                new: Box::new(NewReview {
+                new: Box::new(NewPullRequest {
                     title: args.text("title").context("title is missing")?.to_owned(),
                     ticket: args.task("ticket")?,
                     repo: args.repo().map(PathBuf::from),
                     request,
-                    ..NewReview::default()
+                    ..NewPullRequest::default()
                 }),
                 target,
                 branch,
             }
         }
-        "pull_request_list" => Call::ReviewList(ReviewFilter {
+        "pull_request_list" => Call::ReviewList(PullRequestFilter {
             status: serde_json::from_value(arguments["status"].clone())
                 .context("status is draft, open, changes_requested, approved, merged or closed")?,
             ticket: args.task("ticket")?,
@@ -1638,7 +1639,7 @@ fn lines_of(arguments: &Value) -> Result<Option<LineRange>> {
 }
 
 /// The items of a `pull_request_open` call.
-fn review_items(items: Option<&Value>) -> Result<Vec<ReviewItem>> {
+fn review_items(items: Option<&Value>) -> Result<Vec<PullRequestItem>> {
     let Some(items) = items else { return Ok(Vec::new()) };
     let items = items.as_array().context("items is a list")?;
     items
@@ -1647,15 +1648,15 @@ fn review_items(items: Option<&Value>) -> Result<Vec<ReviewItem>> {
             let args = Args(item);
             let text = |key: &str| args.text(key).with_context(|| format!("an item's {key} is missing"));
             Ok(match args.text("type").unwrap_or("file") {
-                kind @ ("file" | "diff") => ReviewItem::File {
+                kind @ ("file" | "diff") => PullRequestItem::File {
                     path: text("path")?.to_owned(),
                     line: item.get("line").and_then(Value::as_u64).and_then(|line| u32::try_from(line).ok()),
                     diff: kind == "diff",
                     version: None,
                 },
-                "link" => ReviewItem::Link { url: text("url")?.to_owned() },
-                "text" => ReviewItem::Text { text: text("text")?.to_owned() },
-                "output" => ReviewItem::Output {
+                "link" => PullRequestItem::Link { url: text("url")?.to_owned() },
+                "text" => PullRequestItem::Text { text: text("text")?.to_owned() },
+                "output" => PullRequestItem::Output {
                     command: text("command")?.to_owned(),
                     output: item.get("output").and_then(Value::as_str).unwrap_or_default().to_owned(),
                 },
@@ -1784,7 +1785,7 @@ impl Args<'_> {
     }
 
     /// The review `key` names, by its id or a task id it had.
-    fn review(&self, key: &str) -> Result<ReviewRef> {
+    fn review(&self, key: &str) -> Result<PullRequestRef> {
         let id = self.text(key).with_context(|| format!("{key} is missing"))?;
         id.parse().map_err(|err: String| anyhow!(err))
     }
@@ -2022,16 +2023,16 @@ pub fn lines(tasks: &[&Task]) -> String {
     tasks.iter().map(|task| line(task)).collect::<Vec<_>>().join("\n")
 }
 
-fn review_lines(tasks: &Tasks, filter: &ReviewFilter) -> String {
+fn review_lines(tasks: &Tasks, filter: &PullRequestFilter) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |time| i64::try_from(time.as_secs()).unwrap_or(i64::MAX));
-    let mut reviews: Vec<&CodeReview> = tasks
+    let mut reviews: Vec<&PullRequest> = tasks
         .reviews()
         .filter(|review| {
             filter.ticket.is_none_or(|ticket| review.ticket() == Some(ticket))
                 && filter.repo.as_ref().is_none_or(|repo| review.repo.as_ref() == Some(repo))
-                && filter.status.is_none_or(|wanted| ReviewStatus::of(review) == Some(wanted))
+                && filter.status.is_none_or(|wanted| PullRequestStatus::of(review) == Some(wanted))
                 && (!filter.pending_for_operator || review.awaits_operator())
         })
         .collect();
@@ -2055,15 +2056,15 @@ fn review_lines(tasks: &Tasks, filter: &ReviewFilter) -> String {
         .join("\n")
 }
 
-fn review_heading(review: &CodeReview) -> String {
+fn review_heading(review: &PullRequest) -> String {
     let on = match &review.on {
-        ReviewOn::Ticket { ticket } => format!("Ticket {ticket}"),
-        ReviewOn::Thread { thread } => format!("Thread {}", thread.id),
-        ReviewOn::Unlinked => "Unlinked".to_owned(),
+        PullRequestOn::Ticket { ticket } => format!("Ticket {ticket}"),
+        PullRequestOn::Thread { thread } => format!("Thread {}", thread.id),
+        PullRequestOn::Unlinked => "Unlinked".to_owned(),
     };
     let state = match review.state() {
-        ReviewState::WaitingOnReviewer => "open".to_owned(),
-        ReviewState::Chose(choice) => format!("chose {choice}"),
+        PullRequestState::WaitingOnReviewer => "open".to_owned(),
+        PullRequestState::Chose(choice) => format!("chose {choice}"),
         other => other.label().to_lowercase(),
     };
     format!("Pull request {} · {on} · {} [{state}]", review.key(), review.title)
@@ -2072,7 +2073,7 @@ fn review_heading(review: &CodeReview) -> String {
 /// A review in full: what it asks, the work it shows, its threads with
 /// their replies and where they stand, and what happened to it. The
 /// reviewer's comments not sent yet stay private.
-fn full_review(review: &CodeReview) -> String {
+fn full_review(review: &PullRequest) -> String {
     let request = &review.request;
     let mut text = review_heading(review);
     if !request.aliases.is_empty() {
@@ -2111,18 +2112,18 @@ fn full_review(review: &CodeReview) -> String {
         text.push_str("\n\nItems:");
         for item in &request.items {
             match item {
-                ReviewItem::File { path, line, diff, .. } => {
+                PullRequestItem::File { path, line, diff, .. } => {
                     let kind = if *diff { "Diff" } else { "File" };
                     let line = line.map_or_else(String::new, |line| format!(":{line}"));
                     let _ = write!(text, "\n- {kind}: {path}{line}");
                 }
-                ReviewItem::Link { url } => {
+                PullRequestItem::Link { url } => {
                     let _ = write!(text, "\n- Link: {url}");
                 }
-                ReviewItem::Text { text: note } => {
+                PullRequestItem::Text { text: note } => {
                     let _ = write!(text, "\n- Note: {note}");
                 }
-                ReviewItem::Output { command, output } => {
+                PullRequestItem::Output { command, output } => {
                     let _ = write!(text, "\n- Output of {command}:\n{output}");
                 }
             }
@@ -2150,41 +2151,41 @@ fn full_review(review: &CodeReview) -> String {
         let who = actor_name(&event.by);
         let id = request.event_ref(index).map_or_else(String::new, |id| format!("[{id}] "));
         let what = match &event.what {
-            ReviewChange::Requested { .. } => "asked for it".to_owned(),
-            ReviewChange::Updated { .. } => "updated the work and asked again".to_owned(),
-            ReviewChange::Submitted { verdict, comment, edited, .. } => {
+            PullRequestChange::Requested { .. } => "asked for it".to_owned(),
+            PullRequestChange::Updated { .. } => "updated the work and asked again".to_owned(),
+            PullRequestChange::Submitted { verdict, comment, edited, .. } => {
                 let edited = if edited.is_some() { " (note edited)" } else { "" };
                 let said = comment.as_deref().map_or_default(|comment| format!("{edited}: {comment}"));
                 // An agent doesn't review: it wrote down what the user said in its conversation.
                 let recorded = if matches!(event.by, Actor::Agent { .. }) { " for the user, in chat" } else { "" };
                 format!("answered{recorded}, {}{said}", verdict.label())
             }
-            ReviewChange::Commented { thread } => format!("started thread {thread}"),
-            ReviewChange::Comment { deleted: true, .. } => "commented: (deleted)".to_owned(),
-            ReviewChange::Comment { text, edited, .. } => {
+            PullRequestChange::Commented { thread } => format!("started thread {thread}"),
+            PullRequestChange::Comment { deleted: true, .. } => "commented: (deleted)".to_owned(),
+            PullRequestChange::Comment { text, edited, .. } => {
                 let edited = if edited.is_some() { " (edited)" } else { "" };
                 format!("commented{edited}: {}", text.trim().replace('\n', "\n    "))
             }
-            ReviewChange::Edited { title: true, summary: true } => "edited the title and summary".to_owned(),
-            ReviewChange::Edited { title: true, .. } => "edited the title".to_owned(),
-            ReviewChange::Edited { .. } => "edited the summary".to_owned(),
-            ReviewChange::Resolved { thread } => format!("resolved thread {thread}"),
-            ReviewChange::Reopened { thread } => format!("reopened thread {thread}"),
-            ReviewChange::Merged { commit, subject } => {
+            PullRequestChange::Edited { title: true, summary: true } => "edited the title and summary".to_owned(),
+            PullRequestChange::Edited { title: true, .. } => "edited the title".to_owned(),
+            PullRequestChange::Edited { .. } => "edited the summary".to_owned(),
+            PullRequestChange::Resolved { thread } => format!("resolved thread {thread}"),
+            PullRequestChange::Reopened { thread } => format!("reopened thread {thread}"),
+            PullRequestChange::Merged { commit, subject } => {
                 format!("merged it as {}: {subject}", commit.get(..7).unwrap_or(commit))
             }
-            ReviewChange::ReviewerAdded { party, note } => {
+            PullRequestChange::ReviewerAdded { party, note } => {
                 let said = note.as_deref().map_or_default(|note| format!(": {note}"));
                 format!("asked {} to review it too{said}", party_name(party))
             }
-            ReviewChange::GateOverridden { reasons, note } => {
+            PullRequestChange::GateOverridden { reasons, note } => {
                 let said = if note.is_empty() { String::new() } else { format!(" ({note})") };
                 format!("let it through the merge gate anyway{said}; it stopped on: {}", reasons.join("; "))
             }
-            ReviewChange::MergedWithoutGate { reasons } => {
+            PullRequestChange::MergedWithoutGate { reasons } => {
                 format!("found it merged with the merge gate unsatisfied: {}", reasons.join("; "))
             }
-            ReviewChange::Cancelled => "closed it with its ticket".to_owned(),
+            PullRequestChange::Cancelled => "closed it with its ticket".to_owned(),
         };
         let _ = write!(text, "\n- {id}{who} {what}");
         if let Some(version) = event.version() {
@@ -2413,7 +2414,7 @@ fn assignee_name(assignee: &Assignee) -> String {
 }
 
 /// Whom `review` waits on, by name.
-fn reviewer_names(review: &CodeReview) -> String {
+fn reviewer_names(review: &PullRequest) -> String {
     let names: Vec<String> = review.reviewers.iter().map(|reviewer| party_name(&reviewer.party)).collect();
     if names.is_empty() { "nobody".to_owned() } else { names.join(", ") }
 }
@@ -2906,7 +2907,7 @@ mod tests {
     }
 
     /// A data layer with a ticket's review asked for by the agent in `caller`, which works on it.
-    fn base_with_review() -> (tempfile::TempDir, HubTasks, ThreadRef, ReviewId) {
+    fn base_with_review() -> (tempfile::TempDir, HubTasks, ThreadRef, PullRequestId) {
         let dir = tempfile::tempdir().unwrap();
         let hub = std::sync::Arc::new(ar_data::Hub::open(&dir.path().join("hub.db")).unwrap());
         let caller = ThreadRef { repo: dir.path().join("repo"), id: "session".into() };
@@ -2925,7 +2926,7 @@ mod tests {
     }
 
     /// `role` asks for a review of work in `repo`: from a chat of its own, if not an agent's.
-    fn ask_for_review(base: &mut HubTasks, role: &Role, title: &str, repo: &Path) -> ReviewId {
+    fn ask_for_review(base: &mut HubTasks, role: &Role, title: &str, repo: &Path) -> PullRequestId {
         let Call::Review { mut new, .. } = parse(
             "pull_request_open",
             &json!({
@@ -2949,7 +2950,7 @@ mod tests {
             .unwrap()
     }
 
-    fn changes_requested(base: &mut HubTasks, review: ReviewId) {
+    fn changes_requested(base: &mut HubTasks, review: PullRequestId) {
         let comment = LineComment {
             path: "login.rs".into(),
             line: Some(2),
@@ -3306,7 +3307,7 @@ mod tests {
 
         let comment = json!({"pull_request": review, "verdict": "comment", "note": "Checking the search"});
         call(&mut base, &bot, &caller, "pull_request_review", comment).unwrap();
-        assert_eq!(base.tasks().review(review).unwrap().state(), ReviewState::WaitingOnReviewer);
+        assert_eq!(base.tasks().review(review).unwrap().state(), PullRequestState::WaitingOnReviewer);
         let changes = json!({
             "pull_request": review, "verdict": "request_changes", "note": "Nearly",
             "comments": [{"path": "search.rs", "line": 3, "text": "Name it"}]
@@ -3336,7 +3337,7 @@ mod tests {
         let thread = base.tasks().review(review).unwrap().request.thread(1).unwrap();
         assert!(thread.resolved);
         assert_eq!(thread.comments.last().unwrap().by, Actor::Bot { id: "reviewer".into() });
-        assert_eq!(base.tasks().review(review).unwrap().state(), ReviewState::Approved);
+        assert_eq!(base.tasks().review(review).unwrap().state(), PullRequestState::Approved);
     }
 
     #[test]
@@ -3360,7 +3361,7 @@ mod tests {
         let picked = json!({"title": "Search", "summary": "Ready", "reviewer": "operator"});
         assert!(parse("pull_request_open", &picked).unwrap_err().to_string().contains("leave out reviewer"));
         let asked = Op::RequestReview {
-            review: NewReview { title: "Search".into(), ..NewReview::default() },
+            review: NewPullRequest { title: "Search".into(), ..NewPullRequest::default() },
             texts: std::collections::BTreeMap::default(),
         };
         let refused = format!("{:?}", base.apply(&agent, asked).unwrap_err());
@@ -3412,7 +3413,7 @@ mod tests {
         let said = json!({"pull_request": review, "verdict": "approve", "note": "\"Ok you can commit to main\""});
         let told = call(&mut base, &agent, &caller, "pull_request_review", said).unwrap();
         assert!(told.starts_with(&format!("Pull request {review}: approved")), "{told}");
-        assert_eq!(base.tasks().review(review).unwrap().state(), ReviewState::Approved);
+        assert_eq!(base.tasks().review(review).unwrap().state(), PullRequestState::Approved);
         let detail = call(&mut base, &agent, &caller, "pull_request_get", json!({"id": review})).unwrap();
         let line =
             "the agent of thread session answered for the user, in chat, approved: \"Ok you can commit to main\"";
@@ -3423,7 +3424,7 @@ mod tests {
         let close = json!({"pull_request": second, "verdict": "close", "note": "\"Drop it\": replaced by t9"});
         let told = call(&mut base, &agent, &caller, "pull_request_review", close).unwrap();
         assert_eq!(told, format!("Pull request {second}: closed\n\n\"Drop it\": replaced by t9"));
-        assert_eq!(base.tasks().review(second).unwrap().state(), ReviewState::Closed);
+        assert_eq!(base.tasks().review(second).unwrap().state(), PullRequestState::Closed);
         // A merge is the app's to look up in the repository.
         let merged =
             parse("pull_request_review", &json!({"pull_request": review, "verdict": "merged", "commit": "abc1234"}));
@@ -3576,8 +3577,8 @@ mod tests {
         assert_eq!(
             new.request.items,
             [
-                ReviewItem::File { path: "src/login.rs".into(), line: Some(42), diff: true, version: None },
-                ReviewItem::Link { url: "http://localhost:3000".into() }
+                PullRequestItem::File { path: "src/login.rs".into(), line: Some(42), diff: true, version: None },
+                PullRequestItem::Link { url: "http://localhost:3000".into() }
             ]
         );
         assert!(parse("pull_request_open", &json!({"title": "x"})).is_err());
@@ -4198,8 +4199,8 @@ mod tests {
         let said = |base: &HubTasks| -> Vec<String> {
             let request = &base.tasks().review(review).unwrap().request;
             let events = request.timeline.iter().filter_map(|event| match &event.what {
-                ReviewChange::Comment { text, .. } => Some(text.clone()),
-                ReviewChange::Submitted { comment, .. } => comment.clone(),
+                PullRequestChange::Comment { text, .. } => Some(text.clone()),
+                PullRequestChange::Submitted { comment, .. } => comment.clone(),
                 _ => None,
             });
             let threads = request.threads.iter().flat_map(|thread| thread.comments.iter().map(|c| c.text.clone()));

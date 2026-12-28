@@ -1,5 +1,5 @@
 //! The tasks in the data layer (`hub.db`): each task an entity, each history
-//! entry an entity, each code review an entity, and the numbers the next task
+//! entry an entity, each pull request an entity, and the numbers the next task
 //! and review get. Every change runs as a [`TaskAction`]: it loads the tasks
 //! and reviews in its transaction, applies its [`Op`] with the same rules and
 //! permission checks as in memory, and writes the tasks and reviews it
@@ -17,8 +17,8 @@ use crate::history::Entry;
 use crate::model::{Status, Task, TaskId};
 use crate::permissions::Role;
 use crate::plan::{Plan, PlanRecord};
+use crate::pull_request::{PullRequest, PullRequestId};
 use crate::query::{AssigneeFilter, Filter};
-use crate::review::{CodeReview, ReviewId};
 use crate::tasks::{Applied, Op, Refused, Tasks};
 
 impl Entity for Task {
@@ -58,7 +58,7 @@ impl Entity for Counter {
     }
 }
 
-impl Entity for CodeReview {
+impl Entity for PullRequest {
     const KIND: &'static str = "review";
     fn id(&self) -> String {
         self.id.key()
@@ -67,11 +67,11 @@ impl Entity for CodeReview {
 
 /// The number the next review gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewCounter {
+pub struct PullRequestCounter {
     pub next: u64,
 }
 
-impl Entity for ReviewCounter {
+impl Entity for PullRequestCounter {
     const KIND: &'static str = "review_counter";
     fn id(&self) -> String {
         "next".into()
@@ -91,8 +91,8 @@ impl Entity for PlanRecord {
 pub const KINDS: &[&str] = &[
     Task::KIND,
     Counter::KIND,
-    CodeReview::KIND,
-    ReviewCounter::KIND,
+    PullRequest::KIND,
+    PullRequestCounter::KIND,
     PlanRecord::KIND,
     DocVersion::KIND,
     crate::people::Person::KIND,
@@ -106,7 +106,7 @@ pub const KINDS: &[&str] = &[
 /// the numbers the next of each get.
 pub fn load(read: &Reader<'_>) -> Result<Tasks, Error> {
     let next = read.get::<Counter>("next")?.map_or(1, |counter| counter.next);
-    let next_review = read.get::<ReviewCounter>("next")?.map_or(1, |counter| counter.next);
+    let next_review = read.get::<PullRequestCounter>("next")?.map_or(1, |counter| counter.next);
     let mut plans = Vec::new();
     for record in read.all::<PlanRecord>()? {
         plans.push(Plan::from_record(&record, documents::versions(read, record.document)?));
@@ -119,15 +119,15 @@ pub fn load(read: &Reader<'_>) -> Result<Tasks, Error> {
         .map(|milestone| (milestone.id, milestone.project));
     Ok(Tasks::new(read.all::<Task>()?, next)
         .with_milestones(milestones)
-        .with_reviews(read.all::<CodeReview>()?, next_review)
+        .with_reviews(read.all::<PullRequest>()?, next_review)
         .with_plans(plans)
         .with_projects(projects.map(|project| project.id))
         .with_hosted_files(crate::hosted::files::HostedFiles::read(read)?))
 }
 
 /// Review `id`, if it's kept.
-pub fn review(read: &Reader<'_>, id: ReviewId) -> Result<Option<CodeReview>, Error> {
-    read.get::<CodeReview>(&id.key())
+pub fn review(read: &Reader<'_>, id: PullRequestId) -> Result<Option<PullRequest>, Error> {
+    read.get::<PullRequest>(&id.key())
 }
 
 /// Everything that happened to `id`, oldest first.
@@ -355,7 +355,7 @@ pub(crate) fn run(
 }
 
 /// [`run`], for a role the transaction's actor was found to act as: the git
-/// connector pinning what a review shows (`crate::review_git`) acts as the app.
+/// connector pinning what a review shows (`crate::pull_request_git`) acts as the app.
 pub(crate) fn run_as(
     tx: &mut Tx<'_>,
     role: &Role,
@@ -409,26 +409,32 @@ fn applied_as(
     match op.unwrapped() {
         Op::Answer { id, answer } if answer.verdict.merges() => {
             if let Some(review) = tasks.review(*id) {
-                let reasons = crate::review_checks::reasons(
+                let reasons = crate::pull_request_checks::reasons(
                     &tx.read(),
                     review,
-                    crate::review_checks::Gate::of(&answer.verdict),
+                    crate::pull_request_checks::Gate::of(&answer.verdict),
                     Some(tx.now()),
                 )
                 .map_err(invalid)?;
                 if !reasons.is_empty() {
-                    return Ok(Err(Refused::Invalid(crate::review_checks::refusal(*id, &reasons))));
+                    return Ok(Err(Refused::Invalid(crate::pull_request_checks::refusal(*id, &reasons))));
                 }
             }
         }
         Op::OverrideGate { id, note, .. } => {
-            let Some(review) = tasks.review(*id) else { return Ok(Err(Refused::NoReview(crate::ReviewRef::Id(*id)))) };
+            let Some(review) = tasks.review(*id) else {
+                return Ok(Err(Refused::NoReview(crate::PullRequestRef::Id(*id))));
+            };
             let head = review.request.snapshot.as_ref().map_or_default(|snapshot| snapshot.head.clone());
             let mut open = review.clone();
             open.request.gate_override = None;
-            let reasons =
-                crate::review_checks::reasons(&tx.read(), &open, crate::review_checks::Gate::Merge, Some(tx.now()))
-                    .map_err(invalid)?;
+            let reasons = crate::pull_request_checks::reasons(
+                &tx.read(),
+                &open,
+                crate::pull_request_checks::Gate::Merge,
+                Some(tx.now()),
+            )
+            .map_err(invalid)?;
             op = Op::OverrideGate { id: *id, note: note.clone(), head, reasons };
         }
         Op::ReviewMerged { id, .. } => {
@@ -436,9 +442,13 @@ fn applied_as(
             if let Some(review) = tasks.review(*id)
                 && !review.request.answer.as_ref().is_some_and(|answer| answer.verdict.merges())
             {
-                let reasons =
-                    crate::review_checks::reasons(&tx.read(), review, crate::review_checks::Gate::Merge, None)
-                        .map_err(invalid)?;
+                let reasons = crate::pull_request_checks::reasons(
+                    &tx.read(),
+                    review,
+                    crate::pull_request_checks::Gate::Merge,
+                    None,
+                )
+                .map_err(invalid)?;
                 gate_breach = Some((*id, reasons)).filter(|(_, reasons)| !reasons.is_empty());
             }
         }
@@ -462,10 +472,10 @@ fn applied_as(
     }
     write(tx, role, &before, &mut tasks, &applied)?;
     // What the review shows is the git connector's to pin, once it's recorded.
-    if let (Op::RequestReview { review: crate::NewReview { pin: Some(pin), .. }, .. }, Some(review)) =
+    if let (Op::RequestReview { review: crate::NewPullRequest { pin: Some(pin), .. }, .. }, Some(review)) =
         (&op, applied.review.and_then(|id| tasks.review(id)))
     {
-        crate::review_git::ask_pin(tx, review, pin);
+        crate::pull_request_git::ask_pin(tx, review, pin);
     }
     crate::review_delivery::queue(tx, &tasks, &applied)?;
     crate::hosted::github_edits::queue(tx, &before, &tasks, &op, &role.actor())?;
@@ -564,7 +574,7 @@ fn write(
         }
     }
     if tasks.next_review_number() != before.next_review_number() {
-        tx.put(&ReviewCounter { next: tasks.next_review_number() });
+        tx.put(&PullRequestCounter { next: tasks.next_review_number() });
     }
     write_plans(tx, role, before, tasks)?;
     archive_done_plans(tx, before, tasks)

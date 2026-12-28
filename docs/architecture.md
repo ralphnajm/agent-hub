@@ -110,10 +110,10 @@ updated time and when a pull last stored it); a local one carries none, so "loca
 a link table.
 
 A hosted row doesn't take a local number: its id is in a namespace of its own, the same `u64` with bit 40 set
-(`TaskId::hosted`, `ReviewId::hosted`), stored `h42` and `q42` beside `t42` and `r42` and numbered from
+(`TaskId::hosted`, `PullRequestId::hosted`), stored `h42` and `q42` beside `t42` and `r42` and numbered from
 `hosted_task_counter` and `hosted_review_counter` ([`keys`](../crates/ar-tasks/src/keys.rs)). The bit is below
 2^53 so the number is exact in any JSON reader, and ids are stored as their strings anyway. A hosted id never
-shows: what shows is `Task::key()` / `CodeReview::key()` (`AH-155` or the key on the host; a hosted item whose
+shows: what shows is `Task::key()` / `PullRequest::key()` (`AH-155` or the key on the host; a hosted item whose
 host hasn't answered yet shows the host's name), and `Tasks::key_of` / `review_key_of` where only an id is at
 hand. Keys typed at the edge go through `keys::resolve_task` / `resolve_review`: the local forms, then the
 remote key, then a ticket's `aliases` (keys it had on its host, and its `AH-N` if it was moved there). The
@@ -571,12 +571,12 @@ area ([`ui::terminal`](../src/ui/terminal/mod.rs)); a process (above) opens in t
 ## Pull requests
 
 A pull request, local or on GitHub (told apart by its host), is an entity of its own, never a
-task; the code and storage still call them reviews. It's a `CodeReview` (kind `review`, numbered
+task; storage still calls them reviews. It's a `PullRequest` (kind `review`, numbered
 from the `review_counter` entity and shown as `PR-1`, `PR-2`…; see Ticket and pull request keys
 below) in
-[`ar_tasks::review`](../crates/ar-tasks/src/review.rs). It's on the ticket whose work it
-holds (`ReviewOn::Ticket`), or, for work on no ticket, on the thread that asked for it
-(`ReviewOn::Thread`). It keeps its `reviewers`, whom it waits on (see Reviewers and answers below), the thread that asked
+[`ar_tasks::pull_request`](../crates/ar-tasks/src/pull_request.rs). It's on the ticket whose work it
+holds (`PullRequestOn::Ticket`), or, for work on no ticket, on the thread that asked for it
+(`PullRequestOn::Thread`). It keeps its `reviewers`, whom it waits on (see Reviewers and answers below), the thread that asked
 (which hears the answers), whether it is open or closed and its `ReviewRequest`
 (snapshot, threads, timeline, answer). It never shows on the board or in the task list.
 
@@ -597,7 +597,7 @@ pull request, as it does every ticket.
   GitHub supplies its own review decision; approval there never asks an agent to merge.
   Work on GitHub is merged by the operator on GitHub or with the app’s Merge button.
 - **Comments.** A comment on the pull request's conversation is a
-  `ReviewChange::Comment` in its timeline: posted at once, by the operator from the Overview's
+  `PullRequestChange::Comment` in its timeline: posted at once, by the operator from the Overview's
   comment box or by anyone with `pull_request_comment` naming no thread or file, on an open pull request or
   one that's over (not a cancelled one). It isn't a thread: nothing replies in it or resolves it,
   and it's answered with another comment. It reaches the pull request's author (the thread that asked,
@@ -607,7 +607,7 @@ pull request, as it does every ticket.
   the pull request as a whole that were such comments (started by `review_comment`, or by an Overview
   comment sent as an answer without a verdict that carried nothing else) comments, one for each
   thing said in them.
-- **Host and ticket.** `CodeReview::host()` chooses the host's behavior. The properties pane
+- **Host and ticket.** `PullRequest::host()` chooses the host's behavior. The properties pane
   shows Local or GitHub, and an unlinked pull request on either host can be linked to a ticket
   here. A local pull request linked from a thread still updates in place when that thread asks
   for another review without naming a ticket. The header's checks button opens the Overview's Checks section for local work, or the
@@ -625,10 +625,10 @@ pull request, as it does every ticket.
 - **Editing.** As on GitHub, the title and summary are rewritten (`Op::EditReview`, the
   `pull_request_update` tool, a field on the pull request screen) by its author (its `created_by`
   or requesting thread, so the bot that opened it), the operator and the app; the timeline
-  records `ReviewChange::Edited`, with no diff. `pull_request_open` never touches the summary. A
+  records `PullRequestChange::Edited`, with no diff. `pull_request_open` never touches the summary. A
   posted comment, a thread's reply or an answer's note is rewritten or deleted
   (`Op::EditReviewComment`, `pull_request_comment` with `comment`, the pencil and bin on the card) only
-  by whoever wrote it. Comments carry no id: `ar_tasks::review_edit::CommentRef` names one by
+  by whoever wrote it. Comments carry no id: `ar_tasks::pull_request_edit::CommentRef` names one by
   where it is (`t3.1`, thread 3's second comment; `c<unix second>` a conversation comment;
   `a<unix second>` an answer's note), which `pull_request_get` prints. Comments are only appended and
   a deleted one stays as a tombstone (`deleted`, no text), so the names never move; deleting a
@@ -650,7 +650,7 @@ pull request, as it does every ticket.
   answer). An update marks a thread
   `outdated` when its lines no longer read as they did (`RequestReview::texts` has the files as
   they are now); it stays, folded, with the code it was written on. Resolved threads fold too.
-- **Timeline.** What happens is a `ReviewEvent` in `timeline`: asked, asked again after an
+- **Timeline.** What happens is a `PullRequestEvent` in `timeline`: asked, asked again after an
   update (with the files that changed since), comments, every answer, threads started,
   resolved and reopened by a reply, merged, cancelled. As on GitHub, pushing commits is
   apart from saying something: what an update's `pull_request_open` says is a comment of its own
@@ -664,7 +664,7 @@ pull request, as it does every ticket.
   commit's subject opens what it changed alone in Files. The Files tab shows the diff with the
   threads under their lines.
 - **Open boxes.** A line comment, reply or edit box never stops an answer: it goes without what
-  the box holds, and a box with unsent text keeps the screen open (`ReviewScreen::keep_unsent`).
+  the box holds, and a box with unsent text keeps the screen open (`PullRequestScreen::keep_unsent`).
   A click outside a box closes it when it holds nothing unsent, after the click has done its own
   job (`close_unused`), and opening another box goes back to one with unsent text instead of
   replacing it. Ctrl+Enter sends the focused box, and otherwise answers.
@@ -682,13 +682,13 @@ pull request, as it does every ticket.
   content. The pull request screen follows those refs as they move. Each request records the target
   tip, merge base and head commit IDs in its timeline event, with the time of the request.
   The Overview shows its short head ID and `pull_request_get` lists the full record. Older requests
-  with no recorded version have no IDs on their events. The latest `ReviewSnapshot` keeps file
+  with no recorded version have no IDs on their events. The latest `PullRequestSnapshot` keeps file
   blob IDs and commits for the timeline and comment anchors. The app keeps that snapshot's head
   alive at `refs/agent-hub/reviews/<id>/head`. Viewed marks are by blob ID.
 - **Git, through the connector.** The pull request screen, the ticket's row, hover cards and
   the board read pull requests from the local store only, and no view or tool of theirs or of tasks
   runs git: the `git` connector is the only caller
-  ([`ar_tasks::review_git`](../crates/ar-tasks/src/review_git.rs), run from
+  ([`ar_tasks::pull_request_git`](../crates/ar-tasks/src/pull_request_git.rs), run from
   [`src/connectors.rs`](../src/connectors.rs)). What pull requests need of git is a `review_git`
   entity per pull request in hub.db: the head and base refs with their commits, the range shown
   (the pinned merge-base and the head), how far the base is behind its remote, the changed files
@@ -698,7 +698,7 @@ pull request, as it does every ticket.
   and cached by commit or blob ID under the cache folder
   ([`ar_store::git_content`](../crates/ar-store/src/git_content.rs): a view applies
   `GitContentAction::Ask`, a `git_content_request`, and reads the cache when the request is
-  gone; kept 30 days). The connector reads a pull request when asked (`ReviewGitAction::Ask`, a
+  gone; kept 30 days). The connector reads a pull request when asked (`PullRequestGitAction::Ask`, a
   `review_git_request`: on `pull_request_open`, and when the pull request screen opens), with a folder
   whose repository changed (the watcher sees refs move in the main checkout and linked
   worktrees alike), and every minute for every open or approved, unmerged pull request, writing
@@ -710,11 +710,11 @@ pull request, as it does every ticket.
   `branch` the folder is the repo and the head is that branch's ref, whatever is checked out, kept in
   `PinState::branch` so updates keep it) and
   answers at once with the pull request's id, saying the diff is being pinned; the connector pins
-  it (`ReviewGitAction::Pinned`, which applies `Op::ReviewPinned`: the snapshot, the request's
+  it (`PullRequestGitAction::Pinned`, which applies `Op::ReviewPinned`: the snapshot, the request's
   version, the threads started before the request followed to it, the files the update
   changed), or tells the agent why it couldn't (`PinFailed`, which applies `Op::ReviewPinFailed`
   and sends a message to its thread). An update that names no branch first looks at the
-  pull request's own (`review_git::moved`: the pinned branch's ref against the snapshot, never a
+  pull request's own (`pull_request_git::moved`: the pinned branch's ref against the snapshot, never a
   folder's checkout): with new commits there, that branch is what's pinned (`PinAsk::moved`), and
   the same changes on a newer base are a plain rebase, which keeps its answers. Otherwise
   the pull request follows the branch checked out in the folder. A new pull request that names no target is refused with the
@@ -733,16 +733,16 @@ pull request, as it does every ticket.
   then (or the one asked for before); a claim waiting on it is rejected with that reason.
 - **Merging.** The git connector checks the live target and head commits with
   [`git merge-tree --write-tree`](https://git-scm.com/docs/git-merge-tree), using a temporary
-  object store, as it reads the pull request (`ReviewGit::conflicts`). When either tip moves it checks again. The Overview lists conflicting files
+  object store, as it reads the pull request (`PullRequestGit::conflicts`). When either tip moves it checks again. The Overview lists conflicting files
   and disables Merge while conflicts remain. Resolving them is the agent's job.
   Approving work on a branch of its own doesn't finish the ticket yet: the answer
   the agent gets (`sync::merge_instructions`) tells it to squash-merge the branch into its base
   as one commit (no merge commit, no push) and to report the commit with `pull_request_review`
   (`verdict: "merged"`). The app records the claim (`report_merge` in
-  [`src/ui/review/mod.rs`](../src/ui/review/mod.rs): a `merge_claim`); the git connector
+  [`src/ui/pull_request/mod.rs`](../src/ui/pull_request/mod.rs): a `merge_claim`); the git connector
   checks that the commit is on the target and matches a squash of the pinned head branch
-  (`review_git::check`) and writes what it found, and the app, following that data, settles the
-  claim (`review_git::SettleClaim`), which applies `Op::ReviewMerged` in the same write: the
+  (`pull_request_git::check`) and writes what it found, and the app, following that data, settles the
+  claim (`pull_request_git::SettleClaim`), which applies `Op::ReviewMerged` in the same write: the
   pull request is over, the ticket done, and the timeline says "Merged as <short id>: <subject>". A
   claim checked while the app was closed is settled when it starts. Each claim has an id of its
   own, so a corrected claim about the same work is checked and answered apart. When Agent Hub saw the merge on the base branch first and closed it itself, the agent's word is still claimed and checked against the pinned branches, and a claim of the same commit settles as gone through. The tool call
@@ -772,7 +772,7 @@ pull request, as it does every ticket.
   the ticket's work with `pull_request_open` and `ticket`, so the bot is the requester and hears
   the operator's answers and comments through the usual routing. Whoever asks again becomes
   the requester. `pull_request_open` has no reviewer to
-  pick. Anyone but the author (`CodeReview::is_author`: who asked, or the agent of the thread
+  pick. Anyone but the author (`PullRequest::is_author`: who asked, or the agent of the thread
   that asked or works on its ticket) adds reviewers while it's open (`Op::AddReviewer`: the
   `pull_request_add_reviewer` tool, and Add reviewer on the pull request screen's Overview); it then waits
   on them too, the timeline says so, an added bot hears it with the note, and an added
@@ -802,7 +802,7 @@ Pull requests were tasks (a subtask of kind `review`, and before that one follow
 The data migration `2026_12_08_reviews_as_their_own_entities` makes each of them, or each
 follow-up chain, one `review` entity, numbered in order of creation, with the task ids it had as
 `aliases`: "Review t71" in a chat, a link, `pull_request_get t71` and the ticket's history still name
-it (`ReviewRef`), and `task_get t71` points to it. Their comments become threads (resolved where
+it (`PullRequestRef`), and `task_get t71` points to it. Their comments become threads (resolved where
 a later round no longer carried them, outdated otherwise) and their answers timeline events; a
 ticket keeps its newest open review open and the others are cancelled; drafts and history
 causes are re-keyed to the new ids, and the review tasks are removed, freeing their ids in the
@@ -848,7 +848,7 @@ branch can't weaken its own gate: a change to the file is enforced once it lands
 checks file therefore needs one ungated merge). A repo with no file at its base has no gate at
 all; an invalid one stops every merge, with its problems as the reason, until it's fixed.
 
-**Runs** (`ar_tasks::review_checks`): the `checks` connector (`src/checks.rs`) follows each local
+**Runs** (`ar_tasks::pull_request_checks`): the `checks` connector (`src/checks.rs`) follows each local
 pull request the git connector follows that has a branch of its own and a pinned head. For each it
 reads the file at the target's tip, fetches the base's remote (`git fetch <remote> <branch>`,
 leaving `FETCH_HEAD` alone, which says when every branch was fetched) when the file asks and the last fetch is over a minute old (without a remote
@@ -869,7 +869,7 @@ app or the operator) queues a finished run again with the attempt counted, and a
 earlier attempt is dropped. A run has a `source`: `local`, or `github` for the status checks of
 a pull request, whose connector writes into the same list.
 
-**The merge gate** ([`ar_tasks::review_checks::gate`](../crates/ar-tasks/src/review_checks.rs)):
+**The merge gate** ([`ar_tasks::pull_request_checks::gate`](../crates/ar-tasks/src/pull_request_checks.rs)):
 one pure function, used by the data layer's task action for every route that approves or merges
 (the Merge and Approve buttons, `pull_request_review` with `approve`, an agent recording the operator's
 approval), and told which of the two it's asked for (`Gate`). Both are refused with
@@ -879,23 +879,23 @@ running is "waiting for check x". **Merging** (`Op::Answer` with any merging ver
 `Approved`, and a merge of a pull request nobody answered) also waits for the base to have been fetched
 in the last two minutes (and without error) and for the head not to be behind the base's tip.
 **Approving** leaves those two out: the approval's message to the author says the branch is behind
-(`review_checks::behind`), the author rebases before merging, and a rebase that changes nothing
+(`pull_request_checks::behind`), the author rebases before merging, and a rebase that changes nothing
 keeps the approval, so that merge is no breach. A hosted pull request merges on its host and isn't
 gated here. **Merge anyway** is the operator's alone (`Op::OverrideGate`, refused in code to
-anyone else): it records the reasons on the timeline (`ReviewChange::GateOverridden`) and lets
+anyone else): it records the reasons on the timeline (`PullRequestChange::GateOverridden`) and lets
 that head through, and a new head needs a new override. The app can't stop an agent merging with
 git by hand, so a merge found on the base branch (an agent's `merged` report or the app seeing
 it) of a pull request that was never approved through the gate stands but is recorded as
-`ReviewChange::MergedWithoutGate` with the reasons.
+`PullRequestChange::MergedWithoutGate` with the reasons.
 
 **GitHub's status checks** come in with the pull request's own read (`pull.graphql`, one
 `statusCheckRollup { contexts(first: 100) }` on the head commit: no extra request, so no extra
 polling beyond the sync's pacer). `StoreReviews` stores each check run or status as a
-`CheckRun { source: github }` of the head it was read for (`HostedReview.checks_head` says which
+`CheckRun { source: github }` of the head it was read for (`HostedPullRequest.checks_head` says which
 head; runs of another head or no longer listed go; local runs are never touched), so the
 Checks section lists them after the repo's own, each row opening its run. A token that can't read
 checks still reads the pull request, with none. The **hosted gate**
-(`review_checks::hosted_gate`, used by `github_edits::land`) applies to **Merge** only, never to
+(`pull_request_checks::hosted_gate`, used by `github_edits::land`) applies to **Merge** only, never to
 approving or Close, as on GitHub: a required check still queued, running or not passed, a rollup
 still `EXPECTED` (required checks that haven't reported), or more checks than were read while the
 rollup isn't green, refuses the merge with its reason. Optional checks never stop it, and there's
@@ -1823,16 +1823,16 @@ still read, and `2026_12_23_pull_request_events` rewrites the stored ones.
   `ticket created`, whoever it's assigned to. Watching, linked threads, a plan's answer, deleting and restoring say
   nothing. Linear doesn't say who changed an issue, so that's done by `host:linear`; a new issue and a comment have
   their person.
-- **What's new on a pull request** (`ar_tasks::events::reviews`). A pull writes the whole conversation again, so comments,
+- **What's new on a pull request** (`ar_tasks::events::pull_requests`). A pull writes the whole conversation again, so comments,
   answers and updates are told apart by comparing: by their id on GitHub, or, while only here, by who said it when, so
   an edit is no event. One new from GitHub that says the same as one that was only here and now isn't is that one,
   sent: a bot's comment doesn't come back as the operator's. An answer with text is one `pull request reviewed` and one
   `pull request commented`, with its line comments in them. GitHub doesn't say who pushed or whether it was a rebase, so any
   push to one on GitHub is `pull request updated`; a local one's plain rebase says nothing.
 - **Old news.** What happened more than 24 hours ago (`NEWS_FOR`) is dropped when it's first seen, and a repo's first
-  import raises nothing (`PulledReviews::backfill`, `Tx::put_unobserved`), nor does any page of Linear's imports
+  import raises nothing (`PulledPullRequests::backfill`, `Tx::put_unobserved`), nor does any page of Linear's imports
   (`Pulled::backfill`, `Tx::unobserved`). `pull request waiting` is about now: it's raised for
-  each person or bot a pull request starts waiting on (`CodeReview::awaits`), however old it is.
+  each person or bot a pull request starts waiting on (`PullRequest::awaits`), however old it is.
 - **A new build.** `app started` says whether the app is another build than the last: the executable's size and
   modification time (`build_of`, which in an AppImage are those it was packaged with) against the `last_build`
   entity, noted by `NoteBuild` at each start.
@@ -2569,9 +2569,9 @@ change that dropping a card on one makes, are in [`src/ui/grouping.rs`](../src/u
 #### Ticket and pull request keys
 
 A ticket is `AH-155` (Agent Hub) and a pull request `PR-9` wherever (one on GitHub is `repo#123`) people and agents
-see or write one: the `Display` of `TaskId` and `ReviewId`, in the app, notices, tool output
+see or write one: the `Display` of `TaskId` and `PullRequestId`, in the app, notices, tool output
 and tool descriptions. Their numbers are what they are. The store keeps the forms from before
-keys: `TaskId::key` (`t155`) and `ReviewId::key` (`r9`) are the ids of their rows, of history
+keys: `TaskId::key` (`t155`) and `PullRequestId::key` (`r9`) are the ids of their rows, of history
 entries (`t155.00000003`), of what other rows say of them, of a ticket's files folder and of the
 ref that keeps what a pull request shows (`refs/agent-hub/reviews/r9/head`); serde writes those forms
 too. `FromStr` reads `AH-155` and `PR-9` in any case, and the old forms people, agents and

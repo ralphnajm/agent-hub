@@ -1,14 +1,16 @@
-//! A code review, as a pull request: an entity of its own with its own ids
-//! (`r3`), never a task. It's attached to the ticket whose work it reviews,
-//! or, when there's no ticket, to the thread that asked for it (an agent
-//! asking for a look in a plain chat). A ticket has one open review at a
-//! time, and the review drives it ([`crate::tasks`]): asking for it moves
-//! the ticket into review, requesting changes back into development, and
-//! its work landing on the base branch finishes it.
+//! A pull request, local or on GitHub: an entity of its own with its own ids
+//! (`PR-3`), never a task. It was called a review, and the store still says
+//! so (kind `review`, id `r3`), as do names and comments here. It's attached
+//! to the ticket whose work it holds, or, when there's no ticket, to the
+//! thread that asked for it (an agent asking for a look in a plain chat). A
+//! ticket has one open pull request at a time, and it drives the ticket
+//! ([`crate::tasks`]): asking for it moves the ticket into review, requesting
+//! changes back into development, and its work landing on the base branch
+//! finishes it.
 //!
 //! What it shows and what was said on it is its [`ReviewRequest`]; reviews
 //! from when they were tasks keep their task ids as aliases, which still
-//! name them ([`ReviewRef`]).
+//! name them ([`PullRequestRef`]).
 //!
 //! Whom it waits on is its [`Reviewer`]s. The first comes from where the
 //! work came from, never from its author: the assignee of the ticket, so a
@@ -24,17 +26,17 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::model::{
-    Actor, HOSTED, Party, ReviewChange, ReviewRequest, ReviewState, TaskId, ThreadRef, Verdict, WaitingOn, number,
-    strip_key,
+    Actor, HOSTED, Party, PullRequestChange, PullRequestState, ReviewRequest, TaskId, ThreadRef, Verdict, WaitingOn,
+    number, strip_key,
 };
 use crate::remote::{Host, Remote};
 
 /// A review's id: `PR-3` (pull request) as people and agents see and write
 /// it. The store keys it as [`Self::key`], `r3`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ReviewId(pub u64);
+pub struct PullRequestId(pub u64);
 
-impl ReviewId {
+impl PullRequestId {
     /// What comes before the number where it's shown: `PR-3`.
     pub const PREFIX: &str = "PR-";
     /// Every prefix read before the number: what pull requests were called too.
@@ -75,15 +77,15 @@ impl ReviewId {
 }
 
 /// `PR-3`; a hosted id shows as its stored key. Callers holding the review
-/// show [`CodeReview::key`] instead.
-impl fmt::Display for ReviewId {
+/// show [`PullRequest::key`] instead.
+impl fmt::Display for PullRequestId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.is_hosted() { f.write_str(&self.key()) } else { write!(f, "{}{}", Self::PREFIX, self.0) }
     }
 }
 
 /// Reads `PR-3` and `CR-3` in any case, and `r3`, as reviews were named before keys.
-impl FromStr for ReviewId {
+impl FromStr for PullRequestId {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
@@ -99,13 +101,13 @@ impl FromStr for ReviewId {
     }
 }
 
-impl Serialize for ReviewId {
+impl Serialize for PullRequestId {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(&self.key())
     }
 }
 
-impl<'de> Deserialize<'de> for ReviewId {
+impl<'de> Deserialize<'de> for PullRequestId {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         String::deserialize(deserializer)?.parse().map_err(serde::de::Error::custom)
     }
@@ -114,12 +116,12 @@ impl<'de> Deserialize<'de> for ReviewId {
 /// What names a review: its id (`PR-3`), or the task id it had when reviews
 /// were tasks (`t71`), which still names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReviewRef {
-    Id(ReviewId),
+pub enum PullRequestRef {
+    Id(PullRequestId),
     Task(TaskId),
 }
 
-impl fmt::Display for ReviewRef {
+impl fmt::Display for PullRequestRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Id(id) => id.fmt(f),
@@ -129,7 +131,7 @@ impl fmt::Display for ReviewRef {
     }
 }
 
-impl FromStr for ReviewRef {
+impl FromStr for PullRequestRef {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
@@ -143,8 +145,8 @@ impl FromStr for ReviewRef {
     }
 }
 
-impl From<ReviewId> for ReviewRef {
-    fn from(id: ReviewId) -> Self {
+impl From<PullRequestId> for PullRequestRef {
+    fn from(id: PullRequestId) -> Self {
         Self::Id(id)
     }
 }
@@ -152,7 +154,7 @@ impl From<ReviewId> for ReviewRef {
 /// What a review is attached to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum ReviewOn {
+pub enum PullRequestOn {
     /// The ticket whose work it reviews.
     Ticket { ticket: TaskId },
     /// The thread that asked for it, which works on no ticket.
@@ -161,7 +163,7 @@ pub enum ReviewOn {
     Unlinked,
 }
 
-impl ReviewOn {
+impl PullRequestOn {
     pub const fn ticket(&self) -> Option<TaskId> {
         match self {
             Self::Ticket { ticket } => Some(*ticket),
@@ -173,7 +175,7 @@ impl ReviewOn {
 /// Whether a pull request is active. Its draft, review and merge details live in the request.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ReviewStatus {
+pub enum PullRequestStatus {
     #[default]
     Open,
     Closed,
@@ -182,7 +184,7 @@ pub enum ReviewStatus {
 /// The rolled-up status of the checks on a hosted review's head.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ReviewChecks {
+pub enum PullRequestChecks {
     #[default]
     None,
     Passing,
@@ -192,10 +194,10 @@ pub enum ReviewChecks {
 
 /// Details the host supplies for a pull request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HostedReview {
+pub struct HostedPullRequest {
     pub number: u64,
     pub draft: bool,
-    pub checks: ReviewChecks,
+    pub checks: PullRequestChecks,
     /// The head commit its status checks were read for; none until they were.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checks_head: Option<String>,
@@ -211,12 +213,12 @@ pub struct HostedReview {
 
 /// Where a pull request lives. GitHub is the only external pull request host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReviewHost {
+pub enum PullRequestHost {
     Local,
     Github,
 }
 
-impl ReviewHost {
+impl PullRequestHost {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Local => "Local",
@@ -232,15 +234,15 @@ impl ReviewHost {
     }
 }
 
-/// A code review.
+/// A pull request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CodeReview {
-    pub id: ReviewId,
+pub struct PullRequest {
+    pub id: PullRequestId,
     /// What it reviews, in a few words.
     pub title: String,
     #[serde(default)]
     pub repo: Option<PathBuf>,
-    pub on: ReviewOn,
+    pub on: PullRequestOn,
     /// The thread this pull request belonged to before it was linked to a ticket.
     /// Unlike `requester`, it doesn't change when someone else asks for another review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -258,7 +260,7 @@ pub struct CodeReview {
     pub merger: bool,
     pub created_by: Actor,
     #[serde(default)]
-    pub status: ReviewStatus,
+    pub status: PullRequestStatus,
     /// What it shows, the conversation on it and how it ended.
     #[serde(default)]
     pub request: ReviewRequest,
@@ -270,7 +272,7 @@ pub struct CodeReview {
     pub remote: Option<Remote>,
 }
 
-impl CodeReview {
+impl PullRequest {
     /// What shows as its key: its key on its host (`agent-review#123`), else `PR-9`.
     pub fn key(&self) -> String {
         match &self.remote {
@@ -286,46 +288,46 @@ impl CodeReview {
     }
 
     /// The host governs what can act on its branch, review and merge.
-    pub const fn host(&self) -> ReviewHost {
-        if self.remote.is_none() { ReviewHost::Local } else { ReviewHost::Github }
+    pub const fn host(&self) -> PullRequestHost {
+        if self.remote.is_none() { PullRequestHost::Local } else { PullRequestHost::Github }
     }
 
     /// Whether it still takes comments and an answer.
     pub fn is_open(&self) -> bool {
-        self.status == ReviewStatus::Open
+        self.status == PullRequestStatus::Open
     }
 
     /// Whether `name` names it: its id, or the task id it had.
-    pub fn is_named(&self, name: ReviewRef) -> bool {
+    pub fn is_named(&self, name: PullRequestRef) -> bool {
         match name {
-            ReviewRef::Id(id) => id == self.id,
-            ReviewRef::Task(id) => self.request.aliases.contains(&id),
+            PullRequestRef::Id(id) => id == self.id,
+            PullRequestRef::Task(id) => self.request.aliases.contains(&id),
         }
     }
 
     /// Where it stands.
-    pub fn state(&self) -> ReviewState {
+    pub fn state(&self) -> PullRequestState {
         let verdict = self.request.answer.as_ref().map(|answer| &answer.verdict);
         if self.request.merged.is_some() {
-            return ReviewState::Merged;
+            return PullRequestState::Merged;
         }
         if !self.is_open() {
             return match verdict {
                 // A branchless request can be answered without anything to merge.
-                Some(Verdict::Approved) if self.request.merges().is_none() => ReviewState::Approved,
-                Some(Verdict::Chose(choice)) => ReviewState::Chose(choice.clone()),
-                _ => ReviewState::Closed,
+                Some(Verdict::Approved) if self.request.merges().is_none() => PullRequestState::Approved,
+                Some(Verdict::Chose(choice)) => PullRequestState::Chose(choice.clone()),
+                _ => PullRequestState::Closed,
             };
         }
         if self.request.hosted.as_ref().is_some_and(|pr| pr.draft) {
-            return ReviewState::Draft;
+            return PullRequestState::Draft;
         }
         match verdict {
-            Some(Verdict::Approved) => ReviewState::Approved,
-            Some(Verdict::Merge) => ReviewState::Open,
-            _ if self.request.waiting_on == WaitingOn::Author => ReviewState::ChangesRequested,
-            _ if self.reviewers.iter().any(|reviewer| reviewer.answer.is_none()) => ReviewState::WaitingOnReviewer,
-            _ => ReviewState::Open,
+            Some(Verdict::Approved) => PullRequestState::Approved,
+            Some(Verdict::Merge) => PullRequestState::Open,
+            _ if self.request.waiting_on == WaitingOn::Author => PullRequestState::ChangesRequested,
+            _ if self.reviewers.iter().any(|reviewer| reviewer.answer.is_none()) => PullRequestState::WaitingOnReviewer,
+            _ => PullRequestState::Open,
         }
     }
 
@@ -335,17 +337,17 @@ impl CodeReview {
 
     /// Local work authorized to merge, as opposed to a GitHub approval.
     pub fn awaits_agent_merge(&self) -> bool {
-        self.host() == ReviewHost::Local && self.is_open() && self.request.awaits_merge()
+        self.host() == PullRequestHost::Local && self.is_open() && self.request.awaits_merge()
     }
 
     /// Whether it closed with its ticket, and no longer takes edits or comments.
     pub fn closed_with_ticket(&self) -> bool {
-        !self.is_open() && self.request.timeline.iter().any(|event| event.what == ReviewChange::Cancelled)
+        !self.is_open() && self.request.timeline.iter().any(|event| event.what == PullRequestChange::Cancelled)
     }
 
     /// Whether it's open and waits on its reviewer.
     pub fn awaits_reviewer(&self) -> bool {
-        matches!(self.state(), ReviewState::WaitingOnReviewer | ReviewState::Approved)
+        matches!(self.state(), PullRequestState::WaitingOnReviewer | PullRequestState::Approved)
             && self.is_open()
             && self.reviewers.iter().any(|reviewer| reviewer.answer.is_none())
     }
@@ -358,7 +360,7 @@ impl CodeReview {
 
     /// Whether it waits on `party`: open, the reviewers' turn, and they're one.
     pub fn awaits(&self, party: &Party) -> bool {
-        if self.state() == ReviewState::ChangesRequested {
+        if self.state() == PullRequestState::ChangesRequested {
             return self.created_by.party().as_ref() == Some(party);
         }
         self.awaits_reviewer() && self.reviewer(party).is_some_and(|reviewer| reviewer.answer.is_none())
@@ -368,7 +370,7 @@ impl CodeReview {
     pub fn record_reviewer_answer(&mut self, by: &Actor, verdict: &Verdict) {
         let party = by.party().or_else(|| {
             // In a local thread an agent submits a review to record the operator's feedback.
-            (self.host() == ReviewHost::Local && matches!(by, Actor::Agent { .. })).then(Party::operator)
+            (self.host() == PullRequestHost::Local && matches!(by, Actor::Agent { .. })).then(Party::operator)
         });
         if let Some(reviewer) = self.reviewers.iter_mut().find(|r| Some(&r.party) == party.as_ref()) {
             reviewer.record(verdict);
@@ -378,7 +380,7 @@ impl CodeReview {
     /// Whether `actor`'s approval stands: their last verdict here, and nobody asked them again since.
     pub fn approved_by(&self, actor: &Actor) -> bool {
         let last = self.request.timeline.iter().rev().find_map(|event| match &event.what {
-            ReviewChange::Submitted { verdict, .. } if event.by == *actor && *verdict != Verdict::Commented => {
+            PullRequestChange::Submitted { verdict, .. } if event.by == *actor && *verdict != Verdict::Commented => {
                 Some(verdict)
             }
             _ => None,
@@ -411,8 +413,8 @@ impl CodeReview {
         }
         let Actor::Agent { thread } = actor else { return false };
         let on = match &self.on {
-            ReviewOn::Thread { thread } => Some(thread),
-            ReviewOn::Ticket { .. } | ReviewOn::Unlinked => None,
+            PullRequestOn::Thread { thread } => Some(thread),
+            PullRequestOn::Ticket { .. } | PullRequestOn::Unlinked => None,
         };
         [self.requester.as_ref(), on, working].into_iter().flatten().any(|author| author == thread)
     }
@@ -462,7 +464,7 @@ impl Reviewer {
 
 /// A review, as an agent (or the app on its behalf) asks for it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct NewReview {
+pub struct NewPullRequest {
     pub title: String,
     pub repo: Option<PathBuf>,
     /// The ticket whose work it reviews; none for the asking thread's own
@@ -473,11 +475,11 @@ pub struct NewReview {
     /// What the git connector pins for it once it's recorded: the committed
     /// work of the branch checked out in a folder. None for a review that
     /// keeps the snapshot it comes with (in `request`), or shows none.
-    pub pin: Option<crate::review_git::PinAsk>,
+    pub pin: Option<crate::pull_request_git::PinAsk>,
     /// What it shows: summary, items, choices and the snapshot of the work.
     pub request: ReviewRequest,
     /// The comparison recorded for this request, supplied by the app.
-    pub version: Option<crate::model::ReviewVersion>,
+    pub version: Option<crate::model::PullRequestVersion>,
     /// Set by the app when a request for an existing review finds its branch
     /// holding the same changes as the work reviewed, only on a newer base (a
     /// plain rebase). The review moves to the new head silently: no event,
@@ -488,7 +490,7 @@ pub struct NewReview {
 /// What happened to a review in an op, for what follows on threads (what's
 /// kept is its timeline).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReviewNews {
+pub enum PullRequestNews {
     Opened,
     /// Its author asked again after changing the work.
     Updated,
@@ -524,28 +526,28 @@ mod tests {
 
     #[test]
     fn ids_show_as_keys_read_old_forms_too_and_old_task_ids_still_name_a_review() {
-        assert_eq!(ReviewId(3).to_string(), "PR-3");
-        assert_eq!(ReviewId(3).key(), "r3");
-        assert_eq!("CR-3".parse::<ReviewId>(), Ok(ReviewId(3)));
+        assert_eq!(PullRequestId(3).to_string(), "PR-3");
+        assert_eq!(PullRequestId(3).key(), "r3");
+        assert_eq!("CR-3".parse::<PullRequestId>(), Ok(PullRequestId(3)));
         for read in ["PR-3", "pr-3", "cr-3", "r3", "R3", " PR-3 "] {
-            assert_eq!(read.parse::<ReviewId>(), Ok(ReviewId(3)), "{read}");
+            assert_eq!(read.parse::<PullRequestId>(), Ok(PullRequestId(3)), "{read}");
         }
-        assert_eq!("t71".parse::<ReviewRef>(), Ok(ReviewRef::Task(TaskId(71))));
-        assert_eq!(" cr-12 ".parse::<ReviewId>(), Ok(ReviewId(12)));
-        assert_eq!("r3".parse::<ReviewId>(), Ok(ReviewId(3)));
-        assert_eq!(" R12 ".parse::<ReviewId>(), Ok(ReviewId(12)));
+        assert_eq!("t71".parse::<PullRequestRef>(), Ok(PullRequestRef::Task(TaskId(71))));
+        assert_eq!(" cr-12 ".parse::<PullRequestId>(), Ok(PullRequestId(12)));
+        assert_eq!("r3".parse::<PullRequestId>(), Ok(PullRequestId(3)));
+        assert_eq!(" R12 ".parse::<PullRequestId>(), Ok(PullRequestId(12)));
         for wrong in ["t3", "3", "AH-3", "CR-", "CR-x", "WW-9512"] {
-            assert!(wrong.parse::<ReviewId>().is_err(), "{wrong}");
+            assert!(wrong.parse::<PullRequestId>().is_err(), "{wrong}");
         }
-        assert_eq!(serde_json::to_string(&ReviewId(3)).unwrap(), "\"r3\"");
-        assert_eq!(serde_json::from_str::<ReviewId>("\"r3\"").unwrap(), ReviewId(3));
-        assert_eq!("CR-3".parse::<ReviewRef>(), Ok(ReviewRef::Id(ReviewId(3))));
-        assert_eq!("r3".parse::<ReviewRef>(), Ok(ReviewRef::Id(ReviewId(3))));
-        assert_eq!("t71".parse::<ReviewRef>(), Ok(ReviewRef::Task(TaskId(71))));
-        assert_eq!(ReviewRef::Id(ReviewId(3)).to_string(), "PR-3");
-        assert_eq!(ReviewRef::Task(TaskId(71)).to_string(), "t71");
+        assert_eq!(serde_json::to_string(&PullRequestId(3)).unwrap(), "\"r3\"");
+        assert_eq!(serde_json::from_str::<PullRequestId>("\"r3\"").unwrap(), PullRequestId(3));
+        assert_eq!("CR-3".parse::<PullRequestRef>(), Ok(PullRequestRef::Id(PullRequestId(3))));
+        assert_eq!("r3".parse::<PullRequestRef>(), Ok(PullRequestRef::Id(PullRequestId(3))));
+        assert_eq!("t71".parse::<PullRequestRef>(), Ok(PullRequestRef::Task(TaskId(71))));
+        assert_eq!(PullRequestRef::Id(PullRequestId(3)).to_string(), "PR-3");
+        assert_eq!(PullRequestRef::Task(TaskId(71)).to_string(), "t71");
         for wrong in ["x1", "t", "tx", "AH-71"] {
-            assert!(wrong.parse::<ReviewRef>().is_err(), "{wrong}");
+            assert!(wrong.parse::<PullRequestRef>().is_err(), "{wrong}");
         }
     }
 }

@@ -695,18 +695,18 @@ pub struct TaskThreads {
     pub attached: Vec<ThreadRef>,
 }
 
-/// What a review ([`crate::review::CodeReview`]) asks to look at, the
+/// What a review ([`crate::pull_request::PullRequest`]) asks to look at, the
 /// conversation on it (comment threads and what happened, in order) and who
 /// it waits on. It stays open through the author's updates until it's
 /// merged or closed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hosted: Option<crate::review::HostedReview>,
+    pub hosted: Option<crate::pull_request::HostedPullRequest>,
     #[serde(default)]
     pub summary: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub items: Vec<ReviewItem>,
+    pub items: Vec<PullRequestItem>,
     /// Answers to pick from, when the request is a question.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
@@ -718,12 +718,12 @@ pub struct ReviewRequest {
     pub threads: Vec<CommentThread>,
     /// What happened to it, oldest first: asked, updated, answered, commented on, threads resolved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub timeline: Vec<ReviewEvent>,
+    pub timeline: Vec<PullRequestEvent>,
     /// What the work changed when it was last asked for: what the review
     /// shows, whatever happens to the branch since. None for a review asked
     /// before reviews kept one, until the app takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub snapshot: Option<ReviewSnapshot>,
+    pub snapshot: Option<PullRequestSnapshot>,
     /// The commit its work became on the base branch, once it was merged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged: Option<MergeCommit>,
@@ -750,7 +750,7 @@ impl ReviewRequest {
     pub fn files(&self) -> Vec<&str> {
         let mut paths: Vec<&str> = Vec::new();
         for item in &self.items {
-            if let ReviewItem::File { path, .. } = item
+            if let PullRequestItem::File { path, .. } = item
                 && !paths.contains(&path.as_str())
             {
                 paths.push(path);
@@ -769,7 +769,7 @@ impl ReviewRequest {
     }
 
     /// The files its work changed when it was last asked for.
-    pub fn changed_files(&self) -> &[ReviewFile] {
+    pub fn changed_files(&self) -> &[PullRequestFile] {
         self.snapshot.as_ref().map_or(&[], |snapshot| snapshot.files.as_slice())
     }
 
@@ -885,7 +885,7 @@ impl WaitingOn {
 
 /// Where a review stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReviewState {
+pub enum PullRequestState {
     Draft,
     Open,
     /// Open, and the reviewer's turn.
@@ -901,7 +901,7 @@ pub enum ReviewState {
     Closed,
 }
 
-impl ReviewState {
+impl PullRequestState {
     pub fn label(&self) -> String {
         match self {
             Self::Draft => "Draft".into(),
@@ -919,7 +919,7 @@ impl ReviewState {
 /// The branch pair and the committed comparison recorded at a review request.
 /// The branch refs move separately from this historical snapshot.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewSnapshot {
+pub struct PullRequestSnapshot {
     /// The commit the changes are compared with: where the work left its base branch.
     pub base: String,
     /// The work's head commit.
@@ -931,17 +931,17 @@ pub struct ReviewSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_branch: Option<String>,
     /// The files that differ, with their versions at the head.
-    pub files: Vec<ReviewFile>,
+    pub files: Vec<PullRequestFile>,
     /// The work's commits since its base, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub commits: Vec<ReviewCommit>,
+    pub commits: Vec<PullRequestCommit>,
     /// When it was taken, in Unix seconds.
     pub at: i64,
 }
 
 /// A file a review's work changed, as it was when the review was last asked for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewFile {
+pub struct PullRequestFile {
     pub path: String,
     /// Its git blob id, or "deleted" for a file the work deleted.
     pub blob: String,
@@ -964,7 +964,7 @@ impl MergeCommit {
 
 /// A commit of a review's work.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewCommit {
+pub struct PullRequestCommit {
     pub id: String,
     pub subject: String,
     /// Unix seconds.
@@ -976,7 +976,7 @@ pub struct ReviewCommit {
     pub email: String,
 }
 
-impl ReviewCommit {
+impl PullRequestCommit {
     pub fn short_id(&self) -> &str {
         self.id.get(..7).unwrap_or(&self.id)
     }
@@ -984,7 +984,7 @@ impl ReviewCommit {
 
 /// A conversation on a review: on a line or a range of lines of a file, or
 /// on a file. Whoever reviews and whoever asked both reply in it and resolve
-/// it. What's said on the review as a whole is a [`ReviewChange::Comment`].
+/// it. What's said on the review as a whole is a [`PullRequestChange::Comment`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommentThread {
     /// Its number in its review, from 1: how replies name it.
@@ -1135,32 +1135,32 @@ impl ThreadComment {
 
 /// Something that happened to a review.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewEvent {
+pub struct PullRequestEvent {
     /// Unix seconds.
     pub at: i64,
     pub by: Actor,
     #[serde(flatten)]
-    pub what: ReviewChange,
+    pub what: PullRequestChange,
 }
 
 /// The three commits recorded when a review was requested.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewVersion {
+pub struct PullRequestVersion {
     pub target_tip: String,
     pub merge_base: String,
     pub head: String,
 }
 
-impl ReviewVersion {
+impl PullRequestVersion {
     pub fn short_head(&self) -> &str {
         self.head.get(..7).unwrap_or(&self.head)
     }
 }
 
-impl ReviewEvent {
-    pub fn version(&self) -> Option<&ReviewVersion> {
+impl PullRequestEvent {
+    pub fn version(&self) -> Option<&PullRequestVersion> {
         match &self.what {
-            ReviewChange::Requested { version } | ReviewChange::Updated { version, .. } => version.as_ref(),
+            PullRequestChange::Requested { version } | PullRequestChange::Updated { version, .. } => version.as_ref(),
             _ => None,
         }
     }
@@ -1168,17 +1168,17 @@ impl ReviewEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
-pub enum ReviewChange {
+pub enum PullRequestChange {
     /// It was asked for.
     Requested {
-        version: Option<ReviewVersion>,
+        version: Option<PullRequestVersion>,
     },
     /// Its author changed the work and asked its reviewers again, with the
     /// files that changed since it was last asked for. As on a pull request,
     /// the commits pushed show by themselves, and what the author said goes
     /// as a [`Self::Comment`] of its own after it.
     Updated {
-        version: Option<ReviewVersion>,
+        version: Option<PullRequestVersion>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         changed: Vec<String>,
     },
@@ -1259,7 +1259,7 @@ pub enum ReviewChange {
 /// Something a review asks to look at.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum ReviewItem {
+pub enum PullRequestItem {
     /// A file, or its diff, from a line.
     File {
         path: String,
@@ -1537,10 +1537,10 @@ mod tests {
         assert_eq!(serde_json::from_str::<TaskId>("\"h42\"").unwrap(), hosted);
         // A number that a float reader keeps exactly.
         assert!(hosted.0 < (1 << 53));
-        let review = crate::ReviewId::hosted(3);
+        let review = crate::PullRequestId::hosted(3);
         assert_eq!((review.key(), review.is_hosted()), ("q3".to_owned(), true));
-        assert_eq!("q3".parse::<crate::ReviewId>(), Ok(review));
-        assert_eq!("PR-3".parse::<crate::ReviewId>(), Ok(crate::ReviewId(3)));
+        assert_eq!("q3".parse::<crate::PullRequestId>(), Ok(review));
+        assert_eq!("PR-3".parse::<crate::PullRequestId>(), Ok(crate::PullRequestId(3)));
     }
 
     #[test]

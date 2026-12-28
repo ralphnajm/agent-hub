@@ -15,7 +15,7 @@ use ar_agents::delivery::{BotNotice, NoticeKind, Origin};
 use ar_agents::transcript::{Item, ToolStatus};
 use ar_store::threads::Participants;
 use ar_tasks::events::InThread;
-use ar_tasks::{Actor, Party, ReviewId, Status, Task, TaskId, Tasks, ThreadRef, sync::ThreadEvent};
+use ar_tasks::{Actor, Party, PullRequestId, Status, Task, TaskId, Tasks, ThreadRef, sync::ThreadEvent};
 
 use super::board::Rail;
 use super::requests::Routed;
@@ -47,7 +47,7 @@ fn unread_for_user(participants: Option<&Participants>, unread: bool) -> bool {
 enum Opens {
     Thread(ThreadRef),
     Task(TaskId),
-    Review(ReviewId),
+    Review(PullRequestId),
 }
 
 /// The tasks waiting on the operator for a request of their own: assigned
@@ -65,7 +65,7 @@ pub(super) fn operator_requests(tasks: &Tasks) -> BTreeSet<TaskId> {
 
 /// The reviews on no ticket that wait on the operator: those on tickets
 /// wait through their ticket ([`operator_requests`]).
-pub(super) fn operator_reviews(tasks: &Tasks) -> BTreeSet<ReviewId> {
+pub(super) fn operator_reviews(tasks: &Tasks) -> BTreeSet<PullRequestId> {
     tasks.thread_reviews_waiting_on_operator().iter().map(|review| review.id).collect()
 }
 
@@ -301,7 +301,7 @@ impl WorkspaceView {
     }
 
     /// Tells the operator about review `id` with `reason`, unless they're looking at it.
-    pub(super) fn notify_review(&mut self, id: ReviewId, reason: impl Into<String>, cx: &mut Context<Self>) {
+    pub(super) fn notify_review(&mut self, id: PullRequestId, reason: impl Into<String>, cx: &mut Context<Self>) {
         let beside = self.visible_chat().and_then(|chat| chat.read(cx).review().cloned());
         let shown = self.review_screen.iter().chain(beside.iter()).any(|screen| screen.read(cx).id == id);
         if let Some(review) = self.tasks.tasks().review(id)
@@ -314,7 +314,7 @@ impl WorkspaceView {
 
     /// Why review `id` waits on the operator, when someone asked them: who
     /// added them as a reviewer, and what they said.
-    fn asked_to_review(&self, id: ReviewId) -> Option<String> {
+    fn asked_to_review(&self, id: PullRequestId) -> Option<String> {
         let review = self.tasks.tasks().review(id)?;
         let reviewer = review.reviewer(&Party::operator())?;
         let by = self.actor_name(reviewer.added_by.as_ref()?);
@@ -354,7 +354,7 @@ impl WorkspaceView {
     pub(super) fn notify_task_requests(&mut self, cx: &mut Context<Self>) {
         let reviews = operator_reviews(self.tasks.tasks());
         if reviews != self.operator_reviews {
-            let new: Vec<ReviewId> = reviews.difference(&self.operator_reviews).copied().collect();
+            let new: Vec<PullRequestId> = reviews.difference(&self.operator_reviews).copied().collect();
             self.operator_reviews = reviews;
             for id in new {
                 let reason = self.asked_to_review(id).unwrap_or_else(|| "Review requested".to_owned());

@@ -1,7 +1,7 @@
 //! A thread's file viewer: beside the chat, what changed in the thread's
 //! workspace and its files; in the chat's place, the file opened from them,
 //! as its diff (unified or side by side) or its whole contents with the
-//! changes in place. Reviews have their own screen (`ui::review`).
+//! changes in place. Reviews have their own screen (`ui::pull_request`).
 //!
 //! A [`Folder`] follows one workspace folder (shared by the threads working
 //! in it) and refreshes when files change; each thread has its own
@@ -1643,7 +1643,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // A thread's worktree, whose thread isn't loaded: nothing else holds its folder.
         let repo = Repo::init(dir.path()).unwrap();
-        let reviews = cx.new(crate::reviews::Reviews::new);
+        let reviews = cx.new(crate::pull_requests::PullRequests::new);
         let window = cx.add_empty_window();
         let mut folders = Folders::default();
         let folder = window.update(|_, cx| folders.folder(&repo.root, false, cx));
@@ -1653,8 +1653,8 @@ mod tests {
         // The review opens with the folder, and the one who asked for it lets go.
         let screen = window.update(|window, cx| {
             cx.new(|cx| {
-                let id = ar_tasks::ReviewId(1);
-                crate::ui::review::ReviewScreen::new(id, None, reviews, &folder, window, cx)
+                let id = ar_tasks::PullRequestId(1);
+                crate::ui::pull_request::PullRequestScreen::new(id, None, reviews, &folder, window, cx)
             })
         });
         drop(folder);

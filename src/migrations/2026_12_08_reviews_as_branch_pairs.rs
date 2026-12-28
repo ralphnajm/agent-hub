@@ -12,8 +12,8 @@ use ar_data::data_migrations::{Run, Script};
 use ar_repo::{files::WorkspaceInfo, pinned};
 use ar_store::thread_data::StoredThread;
 use ar_tasks::data::{TaskAction, load};
-use ar_tasks::review_git;
-use ar_tasks::{CodeReview, Op, ReviewId, Role};
+use ar_tasks::pull_request_git;
+use ar_tasks::{Op, PullRequest, PullRequestId, Role};
 
 pub const SCRIPT: Script = Script { name: "2026_12_08_reviews_as_branch_pairs", run };
 
@@ -21,13 +21,14 @@ pub const SCRIPT: Script = Script { name: "2026_12_08_reviews_as_branch_pairs", 
 const UNPINNED: &str = "json_type(body, '$.request.snapshot') IS NULL AND json_type(body, '$.request.pin') IS NULL";
 
 fn run(run: &mut Run<'_>) -> Result<usize, Error> {
-    if run.read(|read| read.count_where::<CodeReview>(UNPINNED, &[]))? == 0 {
+    if run.read(|read| read.count_where::<PullRequest>(UNPINNED, &[]))? == 0 {
         return Ok(0);
     }
     let tasks = run.read(load)?;
     let mut pinned_reviews = 0;
-    let queued: Vec<ReviewId> = run.read(review_git::requests)?.into_iter().map(|asked| asked.review).collect();
-    let legacy = |review: &&CodeReview| {
+    let queued: Vec<PullRequestId> =
+        run.read(pull_request_git::requests)?.into_iter().map(|asked| asked.review).collect();
+    let legacy = |review: &&PullRequest| {
         review.request.snapshot.is_none() && review.request.pin.is_none() && !queued.contains(&review.id)
     };
     for review in tasks.reviews().filter(legacy) {
@@ -60,18 +61,18 @@ fn run(run: &mut Run<'_>) -> Result<usize, Error> {
 }
 
 /// What a pinned branch shows, as a review keeps it.
-fn snapshot(pinned: pinned::Pinned) -> ar_tasks::model::ReviewSnapshot {
-    use ar_tasks::model::{ReviewCommit, ReviewFile, ReviewSnapshot};
-    ReviewSnapshot {
+fn snapshot(pinned: pinned::Pinned) -> ar_tasks::model::PullRequestSnapshot {
+    use ar_tasks::model::{PullRequestCommit, PullRequestFile, PullRequestSnapshot};
+    PullRequestSnapshot {
         base: pinned.base,
         head: pinned.head,
         branch: pinned.branch,
         base_branch: pinned.base_branch,
-        files: pinned.files.into_iter().map(|(path, blob)| ReviewFile { path, blob }).collect(),
+        files: pinned.files.into_iter().map(|(path, blob)| PullRequestFile { path, blob }).collect(),
         commits: pinned
             .commits
             .into_iter()
-            .map(|commit| ReviewCommit {
+            .map(|commit| PullRequestCommit {
                 id: commit.id,
                 subject: commit.subject,
                 time: commit.time,
@@ -90,9 +91,9 @@ mod tests {
 
     use ar_data::Hub;
     use ar_tasks::model::ReviewRequest;
-    use ar_tasks::review_git::PinAsk;
-    use ar_tasks::review_threads::Texts;
-    use ar_tasks::{NewReview, NewTask, ThreadRef};
+    use ar_tasks::pull_request_git::PinAsk;
+    use ar_tasks::pull_request_threads::Texts;
+    use ar_tasks::{NewPullRequest, NewTask, ThreadRef};
 
     use super::*;
 
@@ -141,7 +142,7 @@ mod tests {
             ask: 0,
         });
         let request = ReviewRequest { summary: "Done".into(), ..ReviewRequest::default() };
-        let review = NewReview { title: "Fix it".into(), request, pin, ..NewReview::default() };
+        let review = NewPullRequest { title: "Fix it".into(), request, pin, ..NewPullRequest::default() };
         let id = apply(&hub, &Role::Agent { thread: worker }, Op::RequestReview { review, texts: Texts::new() })
             .review
             .unwrap();
@@ -151,7 +152,7 @@ mod tests {
         let review = hub.read(|read| ar_tasks::data::review(read, id)).unwrap().unwrap();
         assert_eq!(review.request.snapshot, None);
         assert_eq!(review.request.pin.and_then(|pin| pin.target).as_deref(), Some("release"));
-        let asked = hub.read(review_git::requests).unwrap();
+        let asked = hub.read(pull_request_git::requests).unwrap();
         assert_eq!(asked[0].pin.as_ref().and_then(|pin| pin.target.as_deref()), Some("release"));
     }
 }

@@ -36,14 +36,14 @@ Everything below was read on `gpui-rewrite` at `2a4b4742`.
 | A connector's status: synced, syncing, offline, error, needs sign-in | `ConnectorStatus`, `Reader::connector_states` | Used |
 | A ticket's reference to another tracker | `Task.external: Option<ExternalRef>` (`source`, `id`, `url`), [`crates/ar-tasks/src/model.rs`](../crates/ar-tasks/src/model.rs) | Nothing sets it |
 | A person's id in each tracker | `Person.external: BTreeMap<String, String>`, [`people.rs`](../crates/ar-tasks/src/people.rs) | Nothing sets it |
-| A host on rows | `host: Option<String>` on `ReviewRow` ([`src/ui/review_row.rs`](../src/ui/review_row.rs)) and on quick open's `Row` ([`src/quick_open.rs`](../src/quick_open.rs)) | Always `None` |
+| A host on rows | `host: Option<String>` on `PullRequestRow` ([`src/ui/pull_request_row.rs`](../src/ui/pull_request_row.rs)) and on quick open's `Row` ([`src/quick_open.rs`](../src/quick_open.rs)) | Always `None` |
 | Repo folders | `repo` in tickets, pull requests, thread references, settings, filters, and tools | Local (section 4) |
 | Secrets in the system keyring, never in an action, effect or log | `keyring::Item` in [`src/keyring.rs`](../src/keyring.rs); `Kind::Secret` settings | Three items: MCP values, MCP sign-in tokens, the OpenAI key |
 | HTTP | `curl` and `gh` as subprocesses ([`ar-profiles`](../crates/ar-profiles), `src/update.rs`, `ar-voice`, the gateway's client). No HTTP crate, no async runtime | |
 | Settings → Integrations | `Tab::Integrations` in [`settings/schema.rs`](../crates/ar-data/src/settings/schema.rs), hidden while it has no settings | Empty |
 
 Not there yet: labels on tickets, projects as things of their own, a pull request on neither a ticket nor
-a thread (`ReviewOn` has `Ticket` and `Thread`), and any code that talks to Linear or to GitHub's
+a thread (`PullRequestOn` has `Ticket` and `Thread`), and any code that talks to Linear or to GitHub's
 pull requests.
 
 ## 1. Host and remote identity
@@ -71,12 +71,12 @@ pub struct Remote {
 | `Task` | `remote: Option<Remote>` | Replaces `external`. `id` is the Linear issue's UUID, `key` its identifier |
 | `Project` (new, section 4) | `remote: Option<Remote>` | Linear projects have no key; they go by name |
 | `Document` | `remote: Option<Remote>` | Linear documents have no key; they keep a `DOC-N` |
-| `CodeReview` | `remote: Option<Remote>` | `id` is the pull request's node id, `key` is `<repo>#<number>` |
-| `ThreadComment`, `Change::Comment`, `ReviewChange::Comment`, `CommentThread`, a submitted round | `remote: Option<RemoteId>` (`id`, `url`) | Enough to update, reply to or resolve the same thing there, and to recognise it in a pull. Their host is their parent's |
+| `PullRequest` | `remote: Option<Remote>` | `id` is the pull request's node id, `key` is `<repo>#<number>` |
+| `ThreadComment`, `Change::Comment`, `PullRequestChange::Comment`, `CommentThread`, a submitted round | `remote: Option<RemoteId>` (`id`, `url`) | Enough to update, reply to or resolve the same thing there, and to recognise it in a pull. Their host is their parent's |
 | `Person` | `accounts: BTreeMap<Host, Account>` (`id`, `login`, `url`) | Replaces `external`. A map, because one person is on Linear and on GitHub |
 
 An item is on one host, so `remote` is a single value, not a list. A pull request that belongs to a
-Linear ticket is a relation between two items (`ReviewOn::Ticket`), not a second identity.
+Linear ticket is a relation between two items (`PullRequestOn::Ticket`), not a second identity.
 
 ### Fields, not a link table
 
@@ -128,14 +128,14 @@ Local tickets stay `AH-N`, local pull requests `PR-N`. A hosted item shows its `
 the app shows a key. It must not take an `AH` or `PR` number: importing a Linear workspace would
 jump the next local ticket to `AH-9000`.
 
-- `TaskId` and `ReviewId` get a second namespace for hosted rows, numbered from their own counters
+- `TaskId` and `PullRequestId` get a second namespace for hosted rows, numbered from their own counters
   (`hosted_task_counter`, `hosted_review_counter`), with the stored forms `h42` and `q42` beside
   `t42` and `r42`. They stay small `Copy` ids, so relations, history ids (`h42.00000003`), files
   folders and the review ref (`refs/agent-hub/reviews/q42/head`) work as they do now.
 - The remote key isn't the row id because it isn't stable: a Linear issue moved to another team
   gets a new identifier.
 - A hosted id never shows. What shows is the item's key: `Task::key()` gives `AH-155` or
-  `WW-9514`, `CodeReview::key()` gives `PR-9` or `agent-review#123`. Today that's the `Display` of
+  `WW-9514`, `PullRequest::key()` gives `PR-9` or `agent-review#123`. Today that's the `Display` of
   the id; with hosted rows it needs the entity, so call sites that print an id from an id alone
   move to the entity's key.
 - Reading a key at the edge (tools, links in chat, Ctrl+P): `AH-155` and `PR-9` as now; anything
@@ -319,7 +319,7 @@ action also queues the effect, so the two commit together.
 | `linear` | `comment.create`, `comment.update` | `Op::Comment` by the operator, and `Op::CommentForOperator` by a bot or agent (`Change::Comment.for_operator`); a bot's or agent's plain comment queues nothing. An edit follows the comment's own `remote` |
 | `linear` | `project.create`, `project.update` (one field each), `document.create`, `document.update` | Project and document ops |
 | `linear` | `project_update.post`, `project_update.edit`, `project_update.delete` (`projectUpdateCreate`, `projectUpdateUpdate`, `projectUpdateDelete`) | `ProjectUpdateAction`, on a hosted project's update (AH-247; local for now) |
-| `github` | `pr.comment` | A comment in the Overview box (`ReviewChange::Comment`) by the operator, or by a bot or agent with `for_operator` |
+| `github` | `pr.comment` | A comment in the Overview box (`PullRequestChange::Comment`) by the operator, or by a bot or agent with `for_operator` |
 | `github` | `pr.review` | A submitted round: the verdict, the summary, the threads it starts and its replies |
 | `github` | `pr.thread.reply`, `pr.thread.resolve`, `pr.thread.unresolve` | `Op::ReviewComment` by the operator, or by a bot or agent with `for_operator` (`Op::ForOperator`); a bot's resolve without it is refused |
 | `github` | `pr.merge`, `pr.close` | Merge and Close, operator only |
@@ -392,8 +392,8 @@ whichever is current. We don't merge text.
 1. **Pull.** The repo's list answers `200` with a new ETag; `#123` was updated. One GraphQL query
    reads it: title, body, author, base and head refs with their commit ids, state, requested
    reviewers, reviews, review threads with comments, issue comments, mergeability.
-2. `ar-github` translates it to a `PulledReview` and returns `HostedAction::Store`.
-3. **Store.** The action finds or makes the `CodeReview`, links its ticket (section 3), maps
+2. `ar-github` translates it to a `PulledPullRequest` and returns `HostedAction::Store`.
+3. **Store.** The action finds or makes the `PullRequest`, links its ticket (section 3), maps
    reviews to timeline rounds and review threads to `CommentThread`s by their `RemoteId`, and
    writes a `review_git_request` naming the pull request's refs.
 4. **Git.** The git connector fetches the head and base commits into the app's own refs
@@ -401,7 +401,7 @@ whichever is current. We don't merge text.
    any other: files, stats, blob ids, conflicts. From here the pull request screen doesn't know the
    pull request is hosted.
 5. **Review.** Ralph comments on two lines and presses Request changes · 2. The round is stored
-   locally at once (`ReviewChange::Submitted`), and a `pr.review` effect is queued with the event
+   locally at once (`PullRequestChange::Submitted`), and a `pr.review` effect is queued with the event
    `REQUEST_CHANGES` and the two comments (path, line, side).
 6. **Push.** The connector creates the review. It stores the review's and each thread's `RemoteId`
    with the ack, so the next pull recognises them instead of adding them again.
@@ -480,21 +480,21 @@ new `DocVersion` by the person who made it; saving here makes a version and queu
 
 | GitHub | Ours | Notes |
 | --- | --- | --- |
-| Pull request | `CodeReview` | `remote.scope` is `owner/name`; `repo` is the local folder whose origin that is |
+| Pull request | `PullRequest` | `remote.scope` is `owner/name`; `repo` is the local folder whose origin that is |
 | Number, node id, URL | `remote.key` (`<repo>#<n>`), `remote.id`, `remote.url` | |
 | Title, body | `title`, the request's `summary` | |
 | Author | `requester`: a person, through `accounts.github` | A new `Actor::Person` here too |
 | Base ← head | The pull request's branch pair | The base is the local branch of that name, as today |
 | Requested reviewers | `reviewers` | Teams as reviewers aren't mapped |
-| Open / closed / merged | `ReviewStatus` and `merged` | |
+| Open / closed / merged | `PullRequestStatus` and `merged` | |
 | Draft | Open, `waiting_on: Author` | Shown in the detail line as "Draft"; no new state |
-| Review (approve, request changes, comment) | A `ReviewChange::Submitted` round with `Verdict::Approved`, `ChangesRequested`, `Commented` | Its body is the round's comment, its comments the round's threads |
+| Review (approve, request changes, comment) | A `PullRequestChange::Submitted` round with `Verdict::Approved`, `ChangesRequested`, `Commented` | Its body is the round's comment, its comments the round's threads |
 | Review thread | `CommentThread` | `path`, `line`, `end_line`, sides map one to one; `isResolved` → `resolved`, `isOutdated` → `outdated` |
 | Review comment | `ThreadComment` | |
-| Issue comment on the pull request | `ReviewChange::Comment` | The Overview's comments |
+| Issue comment on the pull request | `PullRequestChange::Comment` | The Overview's comments |
 | Commits | The snapshot's commits | From git, after the fetch |
 | Merge | `Op::ReviewMerged` with the merge commit | Squash when the repo allows it, else the repo's default |
-| Mergeable / conflicts | `ReviewGit::conflicts` | Ours, from `git merge-tree`, as today |
+| Mergeable / conflicts | `PullRequestGit::conflicts` | Ours, from `git merge-tree`, as today |
 | Checks | One rolled-up state on the pull request (`checks`: passing, failing, running, none) | An icon in the pull request's header that opens the checks on GitHub |
 
 **Whom it waits on** follows from GitHub's data: a review requested from the viewer, or the
@@ -512,7 +512,7 @@ open pull requests waiting on their author once more.
 
 **What a pull brings sets automations off** (`on pull request opened`, `commented`, `waiting` and the rest, see
 [Architecture](architecture.md#events-that-set-automations-off)), told apart by comparing the pull request before and after.
-A repo's first listing marks what it imports (`PulledReviews::backfill`), so none of it does, and what's dated more
+A repo's first listing marks what it imports (`PulledPullRequests::backfill`), so none of it does, and what's dated more
 than a day ago doesn't either.
 
 **The ticket of a pull request**, first match:
@@ -521,7 +521,7 @@ than a day ago doesn't either.
    local pull request. That one *becomes* the hosted one (a ticket has one open pull request).
 2. The head branch or the title contains a key of a ticket in the store: `AH-123`, or a Linear
    identifier (`WW-9514`, also as Linear writes it in branch names, `ww-9514-…`).
-3. Neither: `ReviewOn::Unlinked`, a third variant. The pull request has no ticket; Link to ticket on
+3. Neither: `PullRequestOn::Unlinked`, a third variant. The pull request has no ticket; Link to ticket on
    its page sets one.
 
 A linked pull request drives its ticket as a local one does: opened → In review, changes
@@ -760,7 +760,7 @@ A token is never in an entity, an action, an effect's payload or a log line, per
 All within DESIGN.md: labels name things, no transient inline status text, outcomes as toasts,
 disabled controls say why on hover.
 
-- **Host as data.** `ReviewRow.host` and quick open's `Row.host` become `Option<Host>`, filled
+- **Host as data.** `PullRequestRow.host` and quick open's `Row.host` become `Option<Host>`, filled
   from `remote`. The strings "github.com" and "linear.app" go.
 - **The mark.** A hosted item shows its host's logo, 14px, monochrome and tinted by the theme,
   from `assets/icons/hosts/` (as the agents' logos are; Lucide has no brand marks). No mark means
@@ -824,11 +824,11 @@ detail is.
 
 - **Purpose.** Give tickets, documents and pull requests the identity of section 1, with nothing syncing
   yet. Add `Host`, `Remote` and `RemoteId` in `ar-tasks`; `remote` on `Task` (replacing
-  `external`), `Document` and `CodeReview`; `RemoteId` on comments, threads and rounds; `accounts`
+  `external`), `Document` and `PullRequest`; `RemoteId` on comments, threads and rounds; `accounts`
   on `Person` (replacing `external`); the two migrations and the two indexes. Add the hosted id
   namespaces (`h42`, `q42`) with their counters, the entity's key (`AH-155` or the remote key),
   key lookup at the edge through `entities_by_remote_key`, and `aliases` on tickets. In the UI,
-  `ReviewRow.host` and quick open's `Row.host` become `Option<Host>` filled from `remote`, the
+  `PullRequestRow.host` and quick open's `Row.host` become `Option<Host>` filled from `remote`, the
   host mark and header chip of section 8 replace the text, and the ticket filters and the Pull requests
   page get a Host field. Tested with hosted fixtures written straight into the store.
 - **Depends on.** 1.
@@ -949,8 +949,8 @@ detail is.
 - **Purpose.** Pull requests of the chosen repos appear on the Pull requests page and open
   in the pull request page, read-only for now (sections 2 "Pull" and 3 "GitHub"). Add the `ar-github`
   crate (wire types, recorded fixtures): the per-repo list with ETags, one GraphQL read per
-  changed pull request, and `PulledReview` stored as a `CodeReview` with its rounds, threads,
-  comments, state, whom it waits on and the rolled-up checks. Add `ReviewOn::Unlinked`, the
+  changed pull request, and `PulledPullRequest` stored as a `PullRequest` with its rounds, threads,
+  comments, state, whom it waits on and the rolled-up checks. Add `PullRequestOn::Unlinked`, the
   linking to a ticket by branch then by key, and Link to ticket. Have the git connector fetch the
   head and base into `refs/agent-hub/reviews/<id>/` so the existing screen shows the diff. Upsert
   the people it meets, with the viewer as the operator. Honour the scope setting (involving me, or
@@ -967,7 +967,7 @@ detail is.
   effect marker before sending again. Merge goes through GitHub (squash where allowed); a refusal
   is a toast with GitHub's reason. A linked ticket follows its pull request's state.
 - **Built:** Dec 15. Differences from the plan: a GitHub pull request's refreshes through a
-  `RefreshReview` entity written with each ack (no `github.sent` trigger); the Merge method comes
+  `RefreshPullRequest` entity written with each ack (no `github.sent` trigger); the Merge method comes
   from GraphQL, not REST; Close has its own button.
 - **Depends on.** 11.
 - **Size.** L.

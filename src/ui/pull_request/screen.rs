@@ -15,7 +15,7 @@
 
 mod checks;
 
-use ar_tasks::ReviewHost;
+use ar_tasks::PullRequestHost;
 use ar_tasks::hosted::files::{HostedFiles, review_refusal};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -49,7 +49,7 @@ use gpui_component::{
 
 use super::status_chip;
 use crate::data::Live;
-use crate::reviews::{Reviews, ViewStatus};
+use crate::pull_requests::{PullRequests, ViewStatus};
 use crate::ui::attachments::{Clipped, cursor_to_end, editor_content};
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::empty::empty_state;
@@ -73,15 +73,15 @@ use ar_store::ui_state::Pane;
 use ar_store::ui_state::ReviewLayout;
 use ar_syntax::Language;
 use ar_tasks::hosted::github_edits;
-use ar_tasks::hosted::reviews::LinkReview;
+use ar_tasks::hosted::pull_requests::LinkPullRequest;
 use ar_tasks::model::{
-    Actor, CommentThread, LineComment, LineRange, ReviewChange, ReviewCommit, ReviewEvent, ReviewItem, ReviewRequest,
-    ReviewSnapshot, Verdict,
+    Actor, CommentThread, LineComment, LineRange, PullRequestChange, PullRequestCommit, PullRequestEvent,
+    PullRequestItem, PullRequestSnapshot, ReviewRequest, Verdict,
 };
-use ar_tasks::review_checks::Gate;
-use ar_tasks::review_edit::CommentRef;
-use ar_tasks::review_git::{ReviewGit, ReviewGitAction, ThreadPlace};
-use ar_tasks::{CodeReview, Party, RemoteId, ReviewId, TaskId, ThreadRef};
+use ar_tasks::pull_request_checks::Gate;
+use ar_tasks::pull_request_edit::CommentRef;
+use ar_tasks::pull_request_git::{PullRequestGit, PullRequestGitAction, ThreadPlace};
+use ar_tasks::{Party, PullRequest, PullRequestId, RemoteId, TaskId, ThreadRef};
 
 /// The width of the list of files.
 const FILES_WIDTH: f32 = 300.;
@@ -257,7 +257,7 @@ impl TextBox {
     }
 }
 
-impl TakesFiles for ReviewScreen {
+impl TakesFiles for PullRequestScreen {
     type Text = TextBox;
 
     fn add_files(&mut self, text: TextBox, clipped: Vec<Clipped>, window: &mut Window, cx: &mut Context<Self>) {
@@ -287,25 +287,25 @@ impl TakesFiles for ReviewScreen {
 }
 
 /// The text box `which`, on `input`: files pasted into it or dropped on it go in.
-fn text_box(which: TextBox, input: &Entity<TextareaState>, view: WeakEntity<ReviewScreen>) -> impl IntoElement {
+fn text_box(which: TextBox, input: &Entity<TextareaState>, view: WeakEntity<PullRequestScreen>) -> impl IntoElement {
     let target = div().id(which.id()).rounded_md().border_1().border_color(gpui::transparent_black());
     takes_files(target.child(task_files::textarea(input)), which, view)
 }
 
 /// The + button that picks files for text box `which`.
-fn attach(which: TextBox, view: WeakEntity<ReviewScreen>) -> Button {
+fn attach(which: TextBox, view: WeakEntity<PullRequestScreen>) -> Button {
     attach_button(which, SharedString::from(format!("{}-attach", which.id())), view)
 }
 
 /// Where the texts of review `id` find their files: in its draft while they're
 /// being written, then in its home.
-fn file_dirs(review: &CodeReview) -> [PathBuf; 2] {
+fn file_dirs(review: &PullRequest) -> [PathBuf; 2] {
     let store = ar_tasks::FileStore::app();
     [store.draft_dir(&ar_tasks::files::review_draft(review.id)), store.review_home(review)]
 }
 
 /// `text` in a box of review `review`, its files as chips.
-fn written_content(text: &str, review: Option<&CodeReview>, cx: &App) -> InputContent {
+fn written_content(text: &str, review: Option<&PullRequest>, cx: &App) -> InputContent {
     editor_content(text, &review.map(file_dirs).map_or_default(Vec::from), &crate::tasks::hosted_files(cx))
 }
 
@@ -335,7 +335,11 @@ fn unsent(input: &Entity<TextareaState>, was: &str, cx: &App) -> bool {
 }
 
 /// Marks `element` as part of the box of `input`: a press in it isn't outside.
-fn in_box<E: gpui::InteractiveElement>(element: E, input: &Entity<TextareaState>, view: WeakEntity<ReviewScreen>) -> E {
+fn in_box<E: gpui::InteractiveElement>(
+    element: E,
+    input: &Entity<TextareaState>,
+    view: WeakEntity<PullRequestScreen>,
+) -> E {
     let id = input.entity_id();
     element.capture_any_mouse_down(move |_, _, cx| {
         let _ = view.update(cx, |this, _| {
@@ -384,7 +388,7 @@ struct Lands {
 impl Lands {
     /// Where the work `snapshot` pinned lands, as `git` (the connector's
     /// last read, if any) has its branches now.
-    fn of(snapshot: &ReviewSnapshot, git: Option<&ReviewGit>) -> Option<Self> {
+    fn of(snapshot: &PullRequestSnapshot, git: Option<&PullRequestGit>) -> Option<Self> {
         let head = snapshot.branch.clone()?;
         let stored = snapshot.base_branch.clone()?;
         let base = git.and_then(|git| git.base.as_ref()).map_or(stored, |tip| tip.branch.clone());
@@ -396,7 +400,7 @@ impl Lands {
 
 /// What the screen last loaded from: the review's snapshot, what the git
 /// connector read of it, and whether it's reading it again.
-type Seen = (Option<ReviewSnapshot>, Option<ReviewGit>, bool);
+type Seen = (Option<PullRequestSnapshot>, Option<PullRequestGit>, bool);
 
 /// A comment not sent yet, a thread or the comment box, under a line or a file's header.
 #[derive(Clone)]
@@ -447,9 +451,9 @@ struct ThreadCard {
 /// Something the Overview's stream shows, in its place in time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Moment<'a> {
-    Commit(&'a ReviewCommit),
+    Commit(&'a PullRequestCommit),
     /// The `index`th event of the review's timeline.
-    Event(usize, &'a ReviewEvent),
+    Event(usize, &'a PullRequestEvent),
 }
 
 /// The review's commits (as it keeps them from when it was last asked for)
@@ -460,7 +464,7 @@ pub fn stream(request: &ReviewRequest) -> Vec<Moment<'_>> {
     stream_with_commits(request, commits)
 }
 
-fn stream_with_commits<'a>(request: &'a ReviewRequest, commits: &'a [ReviewCommit]) -> Vec<Moment<'a>> {
+fn stream_with_commits<'a>(request: &'a ReviewRequest, commits: &'a [PullRequestCommit]) -> Vec<Moment<'a>> {
     let mut commits: Vec<_> = commits.iter().rev().collect();
     commits.sort_by_key(|commit| commit.time);
     let mut commits = commits.into_iter().peekable();
@@ -496,7 +500,7 @@ pub fn thread_status(thread: &CommentThread) -> String {
 /// someone who reviews, and `reviewers` are whom it waits on. An answer an
 /// agent wrote down is the operator's, given in the chat.
 pub fn event_line(
-    event: &ReviewEvent,
+    event: &PullRequestEvent,
     who: &str,
     place: impl Fn(u64) -> String,
     party: impl Fn(&Party) -> String,
@@ -505,10 +509,10 @@ pub fn event_line(
     let recorded = matches!(event.by, Actor::Agent { .. });
     let whom = |added: &Party| if added.is_operator() { "you".to_owned() } else { party(added) };
     match &event.what {
-        ReviewChange::Requested { version: None } => (IconName::Eye, format!("{who} opened the pull request")),
-        ReviewChange::Requested { .. } | ReviewChange::Updated { .. } => {
+        PullRequestChange::Requested { version: None } => (IconName::Eye, format!("{who} opened the pull request")),
+        PullRequestChange::Requested { .. } | PullRequestChange::Updated { .. } => {
             let names: Vec<String> = reviewers.iter().map(whom).collect();
-            let again = if matches!(event.what, ReviewChange::Updated { .. }) { " again" } else { "" };
+            let again = if matches!(event.what, PullRequestChange::Updated { .. }) { " again" } else { "" };
             let mut line = match names.as_slice() {
                 [] if again.is_empty() => format!("{who} opened the pull request"),
                 [] => format!("{who} asked for a review again"),
@@ -521,7 +525,7 @@ pub fn event_line(
             }
             (IconName::Eye, line)
         }
-        ReviewChange::Submitted { verdict, .. } if recorded => {
+        PullRequestChange::Submitted { verdict, .. } if recorded => {
             let said = match verdict {
                 Verdict::Approved => "Approved".to_owned(),
                 Verdict::ChangesRequested => "Changes requested".to_owned(),
@@ -532,7 +536,7 @@ pub fn event_line(
             };
             (verdict_icon(verdict), format!("{said} by you in chat (recorded by {who})"))
         }
-        ReviewChange::Submitted { verdict, .. } => {
+        PullRequestChange::Submitted { verdict, .. } => {
             let did = match verdict {
                 Verdict::Approved => "approved".to_owned(),
                 Verdict::ChangesRequested => "requested changes".to_owned(),
@@ -543,27 +547,29 @@ pub fn event_line(
             };
             (verdict_icon(verdict), format!("{who} {did}"))
         }
-        ReviewChange::Commented { thread } => {
+        PullRequestChange::Commented { thread } => {
             (IconName::MessageSquare, format!("{who} commented on {}", place(*thread)))
         }
-        ReviewChange::Comment { .. } => (IconName::MessageSquare, format!("{who} commented")),
-        ReviewChange::Resolved { thread } => {
+        PullRequestChange::Comment { .. } => (IconName::MessageSquare, format!("{who} commented")),
+        PullRequestChange::Resolved { thread } => {
             (IconName::CircleCheck, format!("{who} resolved the thread on {}", place(*thread)))
         }
-        ReviewChange::Reopened { thread } => {
+        PullRequestChange::Reopened { thread } => {
             (IconName::MessageSquare, format!("{who} reopened the thread on {}", place(*thread)))
         }
-        ReviewChange::Merged { commit, subject } => {
+        PullRequestChange::Merged { commit, subject } => {
             let short = commit.get(..7).unwrap_or(commit);
             let by = if matches!(event.by, Actor::App) { String::new() } else { format!(" by {who}") };
             (IconName::GitMerge, format!("Merged as {short}{by}: {subject}"))
         }
-        ReviewChange::ReviewerAdded { party: added, .. } => {
+        PullRequestChange::ReviewerAdded { party: added, .. } => {
             (IconName::UserPlus, format!("{who} asked {} to review", whom(added)))
         }
-        ReviewChange::Edited { title: true, summary: false } => (IconName::Pencil, format!("{who} edited the title")),
-        ReviewChange::Edited { .. } => (IconName::Pencil, format!("{who} edited the description")),
-        ReviewChange::GateOverridden { reasons, note } => {
+        PullRequestChange::Edited { title: true, summary: false } => {
+            (IconName::Pencil, format!("{who} edited the title"))
+        }
+        PullRequestChange::Edited { .. } => (IconName::Pencil, format!("{who} edited the description")),
+        PullRequestChange::GateOverridden { reasons, note } => {
             let why = if note.is_empty() { String::new() } else { format!(" ({note})") };
             let stopped = reasons.join("; ");
             (
@@ -571,10 +577,10 @@ pub fn event_line(
                 format!("{who} let it through the merge gate anyway{why}: it stopped on {stopped}"),
             )
         }
-        ReviewChange::MergedWithoutGate { reasons } => {
+        PullRequestChange::MergedWithoutGate { reasons } => {
             (IconName::TriangleAlert, format!("Merged with the merge gate unsatisfied: {}", reasons.join("; ")))
         }
-        ReviewChange::Cancelled => (IconName::CircleX, format!("{who} closed the pull request with its ticket")),
+        PullRequestChange::Cancelled => (IconName::CircleX, format!("{who} closed the pull request with its ticket")),
     }
 }
 
@@ -633,12 +639,12 @@ struct ScrollSelection {
     painted: Cell<bool>,
 }
 
-pub struct ReviewScreen {
-    pub id: ReviewId,
+pub struct PullRequestScreen {
+    pub id: PullRequestId,
     /// The thread that asked, and its title; none for a bot's worker, which the operator
     /// doesn't come across.
     pub(super) thread: Option<(ThreadRef, String)>,
-    reviews: Entity<Reviews>,
+    reviews: Entity<PullRequests>,
     /// The repository's top, which the files' paths start from.
     root: PathBuf,
     /// The repo folder, whose operator writes the comments.
@@ -651,7 +657,7 @@ pub struct ReviewScreen {
     pane: bool,
     mode: DiffMode,
     loaded: Option<Result<Loaded, String>>,
-    requested: Option<ReviewSnapshot>,
+    requested: Option<PullRequestSnapshot>,
     /// What it loaded from last.
     seen: Option<Seen>,
     /// The diff asked of the git connector, by its name in the cache, until it's there.
@@ -659,7 +665,7 @@ pub struct ReviewScreen {
     /// The diffs asked of the git connector, as they stand.
     content: Entity<Live<Vec<ContentRequest>>>,
     /// What the checks connector read of the repo's checks, and how each ran.
-    checks: Entity<Live<ar_tasks::review_checks::Book>>,
+    checks: Entity<Live<ar_tasks::pull_request_checks::Book>>,
     /// The checks whose logs are open, by name.
     checks_open: HashSet<String>,
     /// Show the empty section when opened from the header.
@@ -680,7 +686,7 @@ pub struct ReviewScreen {
     /// What the summary or comment being rewritten said as its box opened.
     editing_was: String,
     /// The one commit Files shows, opened from the Overview; none for all the work.
-    commit: Option<ReviewCommit>,
+    commit: Option<PullRequestCommit>,
     /// The commits whose authors were asked for, to show their faces.
     authors_of: Vec<String>,
     /// The resolved and outdated threads opened by hand.
@@ -707,14 +713,14 @@ pub struct ReviewScreen {
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<ScreenEvent> for ReviewScreen {}
+impl EventEmitter<ScreenEvent> for PullRequestScreen {}
 
-impl ReviewScreen {
+impl PullRequestScreen {
     /// Review `id`, of the work in `folder`, which `thread` (with its title) asked for.
     pub fn new(
-        id: ReviewId,
+        id: PullRequestId,
         thread: Option<(ThreadRef, String)>,
-        reviews: Entity<Reviews>,
+        reviews: Entity<PullRequests>,
         folder: &Entity<Folder>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -782,7 +788,7 @@ impl ReviewScreen {
                 }
             }),
         ];
-        let checks_book = Live::new(ar_tasks::review_checks::KINDS, ar_tasks::review_checks::book, cx);
+        let checks_book = Live::new(ar_tasks::pull_request_checks::KINDS, ar_tasks::pull_request_checks::book, cx);
         subscriptions.push(cx.observe(&checks_book, |_, _, cx| cx.notify()));
         let mut this = Self {
             id,
@@ -830,7 +836,7 @@ impl ReviewScreen {
             _subscriptions: subscriptions,
         };
         // What was read last shows at once; the git connector reads it again now.
-        crate::data::apply(ar_data::Actor::App, ReviewGitAction::Ask { review: id }, cx);
+        crate::data::apply(ar_data::Actor::App, PullRequestGitAction::Ask { review: id }, cx);
         this.load(cx);
         this
     }
@@ -843,7 +849,7 @@ impl ReviewScreen {
         }
         if shown {
             self.on_screen = Some(crate::connectors::OnScreen::new(self.id));
-            crate::data::apply(ar_data::Actor::App, ReviewGitAction::Ask { review: self.id }, cx);
+            crate::data::apply(ar_data::Actor::App, PullRequestGitAction::Ask { review: self.id }, cx);
         } else {
             self.on_screen = None;
         }
@@ -1072,7 +1078,7 @@ impl ReviewScreen {
 
     /// Whether the review still takes comments and an answer.
     fn open(&self, cx: &App) -> bool {
-        self.reviews.read(cx).get(self.id).is_some_and(CodeReview::is_open)
+        self.reviews.read(cx).get(self.id).is_some_and(PullRequest::is_open)
     }
 
     /// What shows beside the time of something said on a pull request from GitHub: that it's on its
@@ -1084,7 +1090,7 @@ impl ReviewScreen {
         waiting: Option<github_edits::Mark>,
         cx: &App,
     ) -> Option<&'static str> {
-        if !self.reviews.read(cx).get(self.id).is_some_and(|review| review.host() == ReviewHost::Github) {
+        if !self.reviews.read(cx).get(self.id).is_some_and(|review| review.host() == PullRequestHost::Github) {
             return None;
         }
         match (remote.is_some(), waiting) {
@@ -1259,14 +1265,14 @@ impl ReviewScreen {
                 let title = input.read(cx).value().trim().to_owned();
                 let changed = self.reviews.read(cx).get(id).is_some_and(|review| review.title != title);
                 if !title.is_empty() && changed {
-                    self.reviews.update(cx, |_, cx| Reviews::edit_review(id, Some(title), None, cx));
+                    self.reviews.update(cx, |_, cx| PullRequests::edit_review(id, Some(title), None, cx));
                 }
             }
             Editing::Summary(input) => {
                 let summary = input.read(cx).value().trim().to_owned();
                 let changed = self.reviews.read(cx).request(id).is_some_and(|request| request.summary != summary);
                 if changed {
-                    self.reviews.update(cx, |_, cx| Reviews::edit_review(id, None, Some(summary), cx));
+                    self.reviews.update(cx, |_, cx| PullRequests::edit_review(id, None, Some(summary), cx));
                 }
             }
             Editing::Comment(comment, input) => {
@@ -1274,7 +1280,7 @@ impl ReviewScreen {
                 if text.is_empty() {
                     self.drop_files(input.read(cx).value().as_ref(), cx);
                 } else {
-                    self.reviews.update(cx, |_, cx| Reviews::rewrite_comment(id, comment, Some(text), cx));
+                    self.reviews.update(cx, |_, cx| PullRequests::rewrite_comment(id, comment, Some(text), cx));
                 }
             }
         }
@@ -1326,7 +1332,7 @@ impl ReviewScreen {
     /// Deletes the posted comment `comment`.
     fn delete_comment(&mut self, comment: CommentRef, cx: &mut Context<Self>) {
         let id = self.id;
-        self.reviews.update(cx, |_, cx| Reviews::rewrite_comment(id, comment, None, cx));
+        self.reviews.update(cx, |_, cx| PullRequests::rewrite_comment(id, comment, None, cx));
     }
 
     /// What shows while the git connector hasn't pinned what the review's
@@ -1439,7 +1445,7 @@ impl ReviewScreen {
                 reviews.add_comment(id, composer.target.comment(text, code), cx);
             } else {
                 // Over, nothing is left to send it with: it's posted on its own.
-                Reviews::post_single(id, composer.target.comment(text, code), cx);
+                PullRequests::post_single(id, composer.target.comment(text, code), cx);
             }
         });
         if let Some(was) = was {
@@ -1511,7 +1517,7 @@ impl ReviewScreen {
     fn look_up_authors(&mut self, cx: &mut Context<Self>) {
         // The commits the Overview lists: a pull request's are what git read of it.
         let reviews = self.reviews.read(cx);
-        let hosted = reviews.get(self.id).is_some_and(|review| review.host() == ReviewHost::Github);
+        let hosted = reviews.get(self.id).is_some_and(|review| review.host() == PullRequestHost::Github);
         let commits = if hosted {
             reviews.git(self.id).map_or(&[][..], |git| git.commits.as_slice())
         } else {
@@ -1536,7 +1542,7 @@ impl ReviewScreen {
     }
 
     /// Shows what `commit` changed on its own in Files.
-    fn open_commit(&mut self, commit: ReviewCommit, cx: &mut Context<Self>) {
+    fn open_commit(&mut self, commit: PullRequestCommit, cx: &mut Context<Self>) {
         // A box with unsent text waits for all the changes to show again.
         if self.composer.as_ref().is_some_and(|composer| !unsent(&composer.input, &composer.was, cx)) {
             self.drop_composer(cx);
@@ -1646,7 +1652,7 @@ impl ReviewScreen {
         if verdict == Verdict::Approved
             && self.reviews.read(cx).get(self.id).is_some_and(|review| {
                 review.awaits_agent_merge()
-                    || (review.host() == ReviewHost::Github && review.approved_by(&Actor::Operator))
+                    || (review.host() == PullRequestHost::Github && review.approved_by(&Actor::Operator))
             })
         {
             return;
@@ -1682,7 +1688,8 @@ impl ReviewScreen {
             return;
         }
         let id = self.id;
-        self.reviews.update(cx, |_, cx| Reviews::post_single(id, LineComment::on(String::new(), None, text, None), cx));
+        self.reviews
+            .update(cx, |_, cx| PullRequests::post_single(id, LineComment::on(String::new(), None, text, None), cx));
         self.overall.update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
     }
@@ -1806,7 +1813,7 @@ impl ReviewScreen {
         let title = self.reviews.read(cx).get(self.id).map_or_default(|task| task.title.clone());
         let hosted =
             self.reviews.read(cx).get(self.id).and_then(|review| review.remote.clone().map(|r| (r, review.key())));
-        let ticket = self.reviews.read(cx).get(self.id).and_then(CodeReview::ticket);
+        let ticket = self.reviews.read(cx).get(self.id).and_then(PullRequest::ticket);
         let ticket_key = ticket.map(|id| self.reviews.read(cx).ticket_key(id));
         h_flex()
             .flex_1()
@@ -1966,7 +1973,7 @@ impl ReviewScreen {
             })
             .flatten();
         let task = reviews.get(self.id).cloned();
-        let github = task.as_ref().is_some_and(|review| review.host() == ReviewHost::Github);
+        let github = task.as_ref().is_some_and(|review| review.host() == PullRequestHost::Github);
         let agent_merging = task.as_ref().filter(|r| r.awaits_agent_merge()).map(|r| {
             let who = match &r.created_by {
                 Actor::Operator | Actor::App => "The agent".into(),
@@ -1978,7 +1985,7 @@ impl ReviewScreen {
         let approved_here = github && task.as_ref().is_some_and(|r| r.approved_by(&Actor::Operator));
         let approved = approved_here
             || (agent_merging.is_some()
-                && task.as_ref().is_some_and(|r| r.state() == ar_tasks::model::ReviewState::Approved));
+                && task.as_ref().is_some_and(|r| r.state() == ar_tasks::model::PullRequestState::Approved));
         let unapprovable = unapprovable
             .or_else(|| agent_merging.clone().filter(|_| pending == 0))
             .or_else(|| (approved_here && pending == 0).then(|| "You approved it".into()));
@@ -2141,7 +2148,7 @@ impl ReviewScreen {
                         return false;
                     }
                     let hub = crate::data::hub(cx);
-                    let action = LinkReview { review: id, ticket };
+                    let action = LinkPullRequest { review: id, ticket };
                     let work = cx.background_spawn(async move { hub.apply(&ar_data::Actor::Operator, &action) });
                     let _ = view.update(cx, |_, cx| {
                         cx.spawn_in(window, async move |view, cx| {
@@ -2981,7 +2988,7 @@ impl ReviewScreen {
     /// The review's properties, as sections of rows like a ticket's: its
     /// status, who made it and whom it waits on, the ticket and branches it
     /// is about, and when it was opened.
-    fn render_properties(&self, review: &CodeReview, now: i64, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_properties(&self, review: &PullRequest, now: i64, cx: &mut Context<Self>) -> gpui::Div {
         let theme = cx.theme().clone();
         let muted = |glyph| icon(glyph, IconSize::Md).text_color(theme.muted_foreground).into_any_element();
         let author = self.name(&review.created_by);
@@ -3087,7 +3094,7 @@ impl ReviewScreen {
     /// Whom the review waits on: the one its work is for, then those added,
     /// with who added them (what they were told is in the timeline); and, while it's open,
     /// Add reviewer, offering whoever isn't one yet.
-    fn render_reviewers(&self, review: &CodeReview, cx: &App) -> AnyElement {
+    fn render_reviewers(&self, review: &PullRequest, cx: &App) -> AnyElement {
         let theme = cx.theme().clone();
         let outgoing = self.reviews.read(cx).outgoing(self.id);
         let rows = review.reviewers.iter().enumerate().map(|(index, reviewer)| {
@@ -3144,7 +3151,7 @@ impl ReviewScreen {
                         let (party, reviews) = (party.clone(), reviews.clone());
                         let item = crate::ui::avatar::party_menu_item(party.clone(), name.clone(), Some(repo.clone()));
                         menu = menu.item(item.on_click(move |_, _, cx| {
-                            reviews.update(cx, |_, cx| Reviews::add_reviewer(id, party.clone(), cx));
+                            reviews.update(cx, |_, cx| PullRequests::add_reviewer(id, party.clone(), cx));
                         }));
                     }
                     menu
@@ -3163,7 +3170,7 @@ impl ReviewScreen {
     /// threads it started (those on files as compact cards that open them in
     /// Files). Threads nothing names (from before reviews had a timeline)
     /// come last.
-    fn render_stream(&self, review: &CodeReview, now: i64, cx: &Context<Self>) -> Vec<AnyElement> {
+    fn render_stream(&self, review: &PullRequest, now: i64, cx: &Context<Self>) -> Vec<AnyElement> {
         let request = &review.request;
         let mut reviewers: Vec<Party> = review
             .reviewers
@@ -3177,8 +3184,8 @@ impl ReviewScreen {
         let images = Shown::of(review, &[], &crate::tasks::hosted_files(cx));
         let mut rows = Vec::new();
         // Commits one after another, with nothing between them, show as pushed together.
-        let mut pushed: Vec<&ReviewCommit> = Vec::new();
-        let flush = |pushed: &mut Vec<&ReviewCommit>, rows: &mut Vec<AnyElement>| {
+        let mut pushed: Vec<&PullRequestCommit> = Vec::new();
+        let flush = |pushed: &mut Vec<&PullRequestCommit>, rows: &mut Vec<AnyElement>| {
             if !pushed.is_empty() {
                 let first = pushed.first().map_or_default(|commit| commit.id.clone());
                 rows.push(
@@ -3190,7 +3197,7 @@ impl ReviewScreen {
             }
         };
         let git = self.reviews.read(cx).git(review.id);
-        let timeline = if review.host() == ReviewHost::Github {
+        let timeline = if review.host() == PullRequestHost::Github {
             stream_with_commits(request, git.map_or(&[][..], |git| git.commits.as_slice()))
         } else {
             stream(request)
@@ -3205,17 +3212,17 @@ impl ReviewScreen {
             };
             flush(&mut pushed, &mut rows);
             // A comment taken back is gone, as on GitHub; it stays in the timeline for the ones after it.
-            if matches!(event.what, ReviewChange::Comment { deleted: true, .. }) {
+            if matches!(event.what, PullRequestChange::Comment { deleted: true, .. }) {
                 continue;
             }
             let who = self.name(&event.by);
             let (glyph, line) = event_line(event, &who, place, |party| self.party_name(party), &reviewers);
-            if let ReviewChange::ReviewerAdded { party, .. } = &event.what {
+            if let PullRequestChange::ReviewerAdded { party, .. } = &event.what {
                 reviewers.push(party.clone());
             }
             let started: Vec<u64> = match &event.what {
-                ReviewChange::Submitted { threads, .. } => threads.clone(),
-                ReviewChange::Commented { thread } => vec![*thread],
+                PullRequestChange::Submitted { threads, .. } => threads.clone(),
+                PullRequestChange::Commented { thread } => vec![*thread],
                 _ => Vec::new(),
             };
             let started: Vec<&CommentThread> = started
@@ -3224,9 +3231,9 @@ impl ReviewScreen {
                 .filter_map(|thread| request.thread(thread))
                 .collect();
             let (said, card) = match &event.what {
-                ReviewChange::Comment { text, .. } => (Some(text), true),
-                ReviewChange::Submitted { comment, .. } => (comment.as_ref(), true),
-                ReviewChange::ReviewerAdded { note, .. } => (note.as_ref(), false),
+                PullRequestChange::Comment { text, .. } => (Some(text), true),
+                PullRequestChange::Submitted { comment, .. } => (comment.as_ref(), true),
+                PullRequestChange::ReviewerAdded { note, .. } => (note.as_ref(), false),
                 _ => (None, false),
             };
             let said = said.filter(|said| !said.trim().is_empty());
@@ -3254,7 +3261,9 @@ impl ReviewScreen {
                 moment = moment.child(indented(self.render_started(thread, cx)));
             }
             let remote = match &event.what {
-                ReviewChange::Submitted { remote, .. } | ReviewChange::Comment { remote, .. } => remote.as_ref(),
+                PullRequestChange::Submitted { remote, .. } | PullRequestChange::Comment { remote, .. } => {
+                    remote.as_ref()
+                }
                 _ => None,
             };
             let anchor = remote
@@ -3345,7 +3354,7 @@ impl ReviewScreen {
     }
 
     /// Commits pushed together: who pushed how many, then each of them.
-    fn render_pushed(commits: &[&ReviewCommit], now: i64, cx: &Context<Self>) -> AnyElement {
+    fn render_pushed(commits: &[&PullRequestCommit], now: i64, cx: &Context<Self>) -> AnyElement {
         let authors: Vec<String> = commits
             .iter()
             .map(|commit| {
@@ -3374,7 +3383,7 @@ impl ReviewScreen {
 
     /// A commit on the stream's line: its author's face, its subject (which
     /// opens what it changed in Files), its short id and when it was made.
-    fn render_commit(commit: &ReviewCommit, now: i64, cx: &Context<Self>) -> AnyElement {
+    fn render_commit(commit: &PullRequestCommit, now: i64, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let author = crate::ui::avatar::author(&commit.id, cx);
         let name = author.as_ref().map_or_else(|| commit.author.clone(), |profile| profile.name.clone());
@@ -3419,11 +3428,11 @@ impl ReviewScreen {
     }
 
     /// What shows by the time of something said in a round or on the conversation of a pull request from GitHub.
-    fn event_mark(&self, event: &ReviewEvent, cx: &App) -> Option<&'static str> {
+    fn event_mark(&self, event: &PullRequestEvent, cx: &App) -> Option<&'static str> {
         let outgoing = self.reviews.read(cx).outgoing(self.id);
         let (remote, waiting) = match &event.what {
-            ReviewChange::Comment { text, remote, .. } => (remote.as_ref(), outgoing.comment(event.at, text)),
-            ReviewChange::Submitted { remote, .. } => (remote.as_ref(), outgoing.round(event.at)),
+            PullRequestChange::Comment { text, remote, .. } => (remote.as_ref(), outgoing.comment(event.at, text)),
+            PullRequestChange::Submitted { remote, .. } => (remote.as_ref(), outgoing.round(event.at)),
             _ => return None,
         };
         self.sent_mark(&event.by, remote, waiting.filter(|_| remote.is_none()), cx)
@@ -3436,7 +3445,7 @@ impl ReviewScreen {
         &self,
         id: &str,
         index: usize,
-        event: &ReviewEvent,
+        event: &PullRequestEvent,
         who: &str,
         line: &str,
         text: &str,
@@ -3447,7 +3456,7 @@ impl ReviewScreen {
         let theme = cx.theme();
         let mark = self.event_mark(event, cx);
         let (reference, edited) = match &event.what {
-            ReviewChange::Comment { edited, .. } | ReviewChange::Submitted { edited, .. } => {
+            PullRequestChange::Comment { edited, .. } | PullRequestChange::Submitted { edited, .. } => {
                 (self.reviews.read(cx).request(self.id).and_then(|request| request.event_ref(index)), *edited)
             }
             _ => (None, None),
@@ -3595,7 +3604,7 @@ impl ReviewScreen {
     }
 }
 
-impl Render for ReviewScreen {
+impl Render for PullRequestScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let content = match self.tab {
@@ -3765,7 +3774,7 @@ fn section(title: &'static str, cx: &App) -> gpui::Div {
     )
 }
 
-fn open_review_link(url: &str, view: &WeakEntity<ReviewScreen>, window: &mut Window, cx: &mut App) {
+fn open_review_link(url: &str, view: &WeakEntity<PullRequestScreen>, window: &mut Window, cx: &mut App) {
     if !view.update(cx, |this, cx| this.preview_link(url, window, cx)).unwrap_or(false) {
         cx.open_url(url);
     }
@@ -3787,15 +3796,15 @@ impl Default for Shown {
 impl Shown {
     /// What `review`'s summary, conversation and threads show, and the texts
     /// `written` on it and not sent yet.
-    fn of(review: &CodeReview, written: &[&str], hosted: &HostedFiles) -> Self {
+    fn of(review: &PullRequest, written: &[&str], hosted: &HostedFiles) -> Self {
         let dirs = Vec::from(file_dirs(review));
         let request = &review.request;
         let mut texts: Vec<&str> = vec![&request.summary];
         for event in &request.timeline {
             match &event.what {
-                ReviewChange::Comment { text, .. }
-                | ReviewChange::Submitted { comment: Some(text), .. }
-                | ReviewChange::ReviewerAdded { note: Some(text), .. } => texts.push(text),
+                PullRequestChange::Comment { text, .. }
+                | PullRequestChange::Submitted { comment: Some(text), .. }
+                | PullRequestChange::ReviewerAdded { note: Some(text), .. } => texts.push(text),
                 _ => {}
             }
         }
@@ -3838,7 +3847,7 @@ fn review_text(
     id: impl Into<ElementId>,
     text: &str,
     shown: &Shown,
-    view: &WeakEntity<ReviewScreen>,
+    view: &WeakEntity<PullRequestScreen>,
     cx: &App,
 ) -> AnyElement {
     use crate::ui::attachments::{Block, HostSources, blocks_of, embedded, host_shown};
@@ -3877,11 +3886,11 @@ fn review_text(
 
 /// A review item that isn't a file: a link, a note or a command's output.
 /// The view hears when a command's output is highlighted.
-fn render_item(index: usize, item: &ReviewItem, view: &Entity<ReviewScreen>, cx: &App) -> Option<AnyElement> {
+fn render_item(index: usize, item: &PullRequestItem, view: &Entity<PullRequestScreen>, cx: &App) -> Option<AnyElement> {
     let theme = cx.theme();
     Some(match item {
-        ReviewItem::File { .. } => return None,
-        ReviewItem::Link { url } => {
+        PullRequestItem::File { .. } => return None,
+        PullRequestItem::Link { url } => {
             let link = url.clone();
             let view = view.downgrade();
             h_flex()
@@ -3893,13 +3902,13 @@ fn render_item(index: usize, item: &ReviewItem, view: &Entity<ReviewScreen>, cx:
                 .child(div().min_w_0().truncate().text_color(theme.link).child(SharedString::from(url.clone())))
                 .into_any_element()
         }
-        ReviewItem::Text { text } => h_flex()
+        PullRequestItem::Text { text } => h_flex()
             .gap_2()
             .items_start()
             .child(div().pt_0p5().child(icon(IconName::TextQuote, IconSize::Sm).text_color(theme.muted_foreground)))
             .child(div().min_w_0().child(SharedString::from(text.clone())))
             .into_any_element(),
-        ReviewItem::Output { command, output } => v_flex()
+        PullRequestItem::Output { command, output } => v_flex()
             .gap_1()
             .child(
                 h_flex()
@@ -3958,7 +3967,7 @@ fn note_card(cx: &App) -> gpui::Div {
 /// A thread: where it is and whether it's resolved or outdated, then (one
 /// that's neither, or opened by hand) the lines an outdated one was written
 /// on, what was said in it, and Reply and Resolve while its review is open.
-fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyElement {
+fn render_thread(card: &ThreadCard, view: &WeakEntity<PullRequestScreen>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let thread = &card.thread;
     let id = thread.id;
@@ -4178,7 +4187,7 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<ReviewScreen>, cx: &App) -
 }
 
 /// Edit and Delete for a posted comment, as small buttons.
-fn comment_tools(key: &str, comment: CommentRef, text: &str, view: &WeakEntity<ReviewScreen>) -> gpui::Div {
+fn comment_tools(key: &str, comment: CommentRef, text: &str, view: &WeakEntity<PullRequestScreen>) -> gpui::Div {
     let (edit, delete) = (view.clone(), view.clone());
     let text = text.to_owned();
     h_flex()
@@ -4209,7 +4218,12 @@ fn comment_tools(key: &str, comment: CommentRef, text: &str, view: &WeakEntity<R
 }
 
 /// The field a posted comment is rewritten in, with Cancel and Save.
-fn comment_editor(key: &str, input: &Entity<TextareaState>, view: &WeakEntity<ReviewScreen>, cx: &App) -> gpui::Div {
+fn comment_editor(
+    key: &str,
+    input: &Entity<TextareaState>,
+    view: &WeakEntity<PullRequestScreen>,
+    cx: &App,
+) -> gpui::Div {
     let (cancel, save) = (view.clone(), view.clone());
     in_box(v_flex(), input, view.clone()).gap_2().child(text_box(TextBox::Comment, input, view.clone())).child(
         h_flex()
@@ -4259,7 +4273,7 @@ fn pending_tag(cx: &App) -> impl IntoElement + use<> {
 }
 
 /// A comment or a thread under its line or file, or the comment box.
-fn render_note(note: &Note, view: &WeakEntity<ReviewScreen>, cx: &App) -> AnyElement {
+fn render_note(note: &Note, view: &WeakEntity<PullRequestScreen>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let card = note_card(cx).mx_3();
     match note {
@@ -4499,13 +4513,13 @@ mod tests {
 
     #[test]
     fn the_timeline_says_who_did_what() {
-        let event = |by: Actor, what: ReviewChange| ReviewEvent { at: 0, by, what };
+        let event = |by: Actor, what: PullRequestChange| PullRequestEvent { at: 0, by, what };
         let agent = || Actor::Agent { thread: ThreadRef { repo: "/p".into(), id: "a".into() } };
-        let line = |event: &ReviewEvent, who: &str| {
+        let line = |event: &PullRequestEvent, who: &str| {
             let reviewers = [Party::Bot { id: "hubie".into() }, Party::operator()];
             event_line(event, who, |_| "src/a.rs:4".to_owned(), |party| format!("{party:?}"), &reviewers).1
         };
-        let submitted = |verdict| ReviewChange::Submitted {
+        let submitted = |verdict| PullRequestChange::Submitted {
             edited: None,
             remote: None,
             verdict,
@@ -4514,10 +4528,10 @@ mod tests {
             round: None,
         };
         assert_eq!(
-            line(&event(agent(), ReviewChange::Requested { version: None }), "Claude Code"),
+            line(&event(agent(), PullRequestChange::Requested { version: None }), "Claude Code"),
             "Claude Code opened the pull request"
         );
-        let updated = ReviewChange::Updated { version: None, changed: vec!["a".into(), "b".into()] };
+        let updated = PullRequestChange::Updated { version: None, changed: vec!["a".into(), "b".into()] };
         assert_eq!(
             line(&event(agent(), updated), "Claude Code"),
             "Claude Code asked Bot { id: \"hubie\" } and you to review again"
@@ -4534,44 +4548,48 @@ mod tests {
             "Closed by you in chat (recorded by Claude Code)"
         );
         assert_eq!(
-            line(&event(Actor::Operator, ReviewChange::Resolved { thread: 1 }), "You"),
+            line(&event(Actor::Operator, PullRequestChange::Resolved { thread: 1 }), "You"),
             "You resolved the thread on src/a.rs:4"
         );
-        let merged = || ReviewChange::Merged { commit: "6072c50aa11".into(), subject: "Add the list".into() };
+        let merged = || PullRequestChange::Merged { commit: "6072c50aa11".into(), subject: "Add the list".into() };
         assert_eq!(line(&event(agent(), merged()), "Claude Code"), "Merged as 6072c50 by Claude Code: Add the list");
         // Found on the base branch by the app: nobody reported it.
         assert_eq!(line(&event(Actor::App, merged()), "Agent Hub"), "Merged as 6072c50: Add the list");
         let hubie = Actor::Bot { id: "hubie".into() };
-        let added = |party| ReviewChange::ReviewerAdded { party, note: Some("Yours to settle".into()) };
+        let added = |party| PullRequestChange::ReviewerAdded { party, note: Some("Yours to settle".into()) };
         assert_eq!(line(&event(hubie.clone(), added(Party::operator())), "Hubie"), "Hubie asked you to review");
         let other = Party::Bot { id: "other".into() };
         assert_eq!(line(&event(hubie, added(other)), "Hubie"), "Hubie asked Bot { id: \"other\" } to review");
-        let comment = ReviewChange::Comment { remote: None, text: "Why a table?".into(), edited: None, deleted: false };
+        let comment =
+            PullRequestChange::Comment { remote: None, text: "Why a table?".into(), edited: None, deleted: false };
         assert_eq!(line(&event(Actor::Operator, comment), "You"), "You commented");
     }
 
     #[test]
     fn the_stream_merges_commits_and_events_in_order_of_time() {
-        let commit = |id: &str, time| ReviewCommit {
+        let commit = |id: &str, time| PullRequestCommit {
             id: id.into(),
             subject: format!("Commit {id}"),
             time,
             author: String::new(),
             email: String::new(),
         };
-        let event = |at, what| ReviewEvent { at, by: Actor::Operator, what };
+        let event = |at, what| PullRequestEvent { at, by: Actor::Operator, what };
         let request = ReviewRequest {
             // Kept newest first.
-            snapshot: Some(ReviewSnapshot {
+            snapshot: Some(PullRequestSnapshot {
                 commits: vec![commit("c3", 40), commit("c2", 20), commit("c1", 5)],
-                ..ReviewSnapshot::default()
+                ..PullRequestSnapshot::default()
             }),
             timeline: vec![
-                event(10, ReviewChange::Requested { version: None }),
-                event(20, ReviewChange::Comment { remote: None, text: "Why?".into(), edited: None, deleted: false }),
+                event(10, PullRequestChange::Requested { version: None }),
+                event(
+                    20,
+                    PullRequestChange::Comment { remote: None, text: "Why?".into(), edited: None, deleted: false },
+                ),
                 event(
                     30,
-                    ReviewChange::Submitted {
+                    PullRequestChange::Submitted {
                         edited: None,
                         remote: None,
                         verdict: Verdict::Approved,

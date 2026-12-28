@@ -5,7 +5,7 @@
 //! for a follow-up review (`previous`), and a review had no timeline.
 //!
 //! Only the data migration that turns them into review entities
-//! ([`crate::review::CodeReview`]) reads them, through [`ReviewsAsEntities`]:
+//! ([`crate::pull_request::PullRequest`]) reads them, through [`ReviewsAsEntities`]:
 //! each chain of follow-ups becomes one review ([`merge_chains`]), each
 //! review an entity on its ticket (or on the thread that asked for it,
 //! when it was on none) that keeps its task ids as aliases, and the review
@@ -22,12 +22,12 @@ use serde_json::Value;
 
 use ar_data::{Action, Entity, Refused, Tx};
 
-use crate::data::{Counter, HistoryEntry, ReviewCounter, invalid};
+use crate::data::{Counter, HistoryEntry, PullRequestCounter, invalid};
 use crate::model::{
-    Actor, Assignee, CommentThread, LineComment, Party, ReviewChange, ReviewEvent, ReviewRequest, Status, Task, TaskId,
-    TaskThreads, ThreadComment, ThreadRef, Verdict, WaitingOn,
+    Actor, Assignee, CommentThread, LineComment, Party, PullRequestChange, PullRequestEvent, ReviewRequest, Status,
+    Task, TaskId, TaskThreads, ThreadComment, ThreadRef, Verdict, WaitingOn,
 };
-use crate::review::{CodeReview, ReviewId, ReviewOn, ReviewStatus};
+use crate::pull_request::{PullRequest, PullRequestId, PullRequestOn, PullRequestStatus};
 
 /// Which task rows are reviews.
 pub const REVIEW_TASKS: &str = "json_extract(body, '$.kind.type') = 'review'";
@@ -223,16 +223,17 @@ fn merge(chain: &[ReviewTask], ticket_open: bool) -> ReviewTask {
     for (round, task) in chain.iter().enumerate() {
         let asked = task.request();
         let what = if round == 0 {
-            ReviewChange::Requested { version: None }
+            PullRequestChange::Requested { version: None }
         } else {
-            ReviewChange::Updated { version: None, changed: Vec::new() }
+            PullRequestChange::Updated { version: None, changed: Vec::new() }
         };
-        request.timeline.push(ReviewEvent { at: task.created, by: task.created_by.clone(), what });
+        request.timeline.push(PullRequestEvent { at: task.created, by: task.created_by.clone(), what });
         // What a later round said is a comment of its own, as an update's is.
         let summary = asked.summary.trim();
         if round > 0 && !summary.is_empty() {
-            let what = ReviewChange::Comment { remote: None, text: summary.to_owned(), edited: None, deleted: false };
-            request.timeline.push(ReviewEvent { at: task.created, by: task.created_by.clone(), what });
+            let what =
+                PullRequestChange::Comment { remote: None, text: summary.to_owned(), edited: None, deleted: false };
+            request.timeline.push(PullRequestEvent { at: task.created, by: task.created_by.clone(), what });
         }
         let reviewer = task.assignee.actor().unwrap_or(Actor::Operator);
         if let Some(answer) = &asked.answer {
@@ -277,7 +278,7 @@ fn merge(chain: &[ReviewTask], ticket_open: bool) -> ReviewTask {
                     outdated: false,
                 });
             }
-            let what = ReviewChange::Submitted {
+            let what = PullRequestChange::Submitted {
                 remote: None,
                 verdict: answer.verdict.clone(),
                 comment: closing,
@@ -285,9 +286,13 @@ fn merge(chain: &[ReviewTask], ticket_open: bool) -> ReviewTask {
                 round: None,
                 edited: None,
             };
-            request.timeline.push(ReviewEvent { at: task.updated, by: reviewer, what });
+            request.timeline.push(PullRequestEvent { at: task.updated, by: reviewer, what });
         } else if task.status == Status::Cancelled && round + 1 == chain.len() {
-            request.timeline.push(ReviewEvent { at: task.updated, by: Actor::App, what: ReviewChange::Cancelled });
+            request.timeline.push(PullRequestEvent {
+                at: task.updated,
+                by: Actor::App,
+                what: PullRequestChange::Cancelled,
+            });
         }
     }
     for (id, round, comment) in started_in {
@@ -376,23 +381,23 @@ impl Action for ReviewsAsEntities {
         let merged = merge_chains(&mut rows, |ticket| tasks.get(&ticket).is_some_and(Task::is_open));
         let mut gone: Vec<TaskId> = merged.removed.iter().map(|(old, _)| *old).collect();
 
-        let mut next = tx.read().get::<ReviewCounter>("next").map_err(invalid)?.map_or(1, |counter| counter.next);
-        let kept = tx.read().all::<CodeReview>().map_err(invalid)?;
+        let mut next = tx.read().get::<PullRequestCounter>("next").map_err(invalid)?.map_or(1, |counter| counter.next);
+        let kept = tx.read().all::<PullRequest>().map_err(invalid)?;
         next = next.max(kept.iter().map(|review| review.id.0 + 1).max().unwrap_or(1));
         let mut next_task = tx.read().get::<Counter>("next").map_err(invalid)?.map_or(1, |counter| counter.next);
         next_task = next_task.max(tasks.keys().chain(rows.iter().map(|r| &r.id)).map(|id| id.0 + 1).max().unwrap_or(1));
         // Every task id that named a review, and the review it names now.
-        let mut renamed: BTreeMap<TaskId, ReviewId> = BTreeMap::new();
+        let mut renamed: BTreeMap<TaskId, PullRequestId> = BTreeMap::new();
 
         rows.sort_by_key(|row| row.id);
-        let mut converted: Vec<CodeReview> = Vec::new();
+        let mut converted: Vec<PullRequest> = Vec::new();
         for row in rows {
             gone.push(row.id);
             let Some(on) = on(tx, &row, &mut tasks, &mut next_task)? else {
                 tracing::info!("Dropped review {}, deleted with no ticket to come back with", row.id);
                 continue;
             };
-            let id = ReviewId(next);
+            let id = PullRequestId(next);
             next += 1;
             let mut request = row.request().clone();
             let mut aliases = vec![row.id];
@@ -402,16 +407,16 @@ impl Action for ReviewsAsEntities {
             }
             request.aliases = aliases;
             let status = match row.status {
-                Status::Done | Status::Cancelled => ReviewStatus::Closed,
-                _ => ReviewStatus::Open,
+                Status::Done | Status::Cancelled => PullRequestStatus::Closed,
+                _ => PullRequestStatus::Open,
             };
             if row.status == Status::Cancelled {
                 request.answer = None;
-                if !request.timeline.iter().any(|event| event.what == ReviewChange::Cancelled) {
-                    request.timeline.push(ReviewEvent {
+                if !request.timeline.iter().any(|event| event.what == PullRequestChange::Cancelled) {
+                    request.timeline.push(PullRequestEvent {
                         at: row.updated,
                         by: Actor::App,
-                        what: ReviewChange::Cancelled,
+                        what: PullRequestChange::Cancelled,
                     });
                 }
             }
@@ -419,13 +424,13 @@ impl Action for ReviewsAsEntities {
                 Assignee::Bot { id } => Party::Bot { id: id.clone() },
                 _ => Party::operator(),
             };
-            let review = CodeReview {
+            let review = PullRequest {
                 remote: None,
                 id,
                 title: row.title.clone(),
                 repo: row.repo.clone(),
                 on,
-                reviewers: vec![crate::review::Reviewer::first(reviewer)],
+                reviewers: vec![crate::pull_request::Reviewer::first(reviewer)],
                 linked_from: None,
                 requester: row.requester(),
                 merger: false,
@@ -443,12 +448,12 @@ impl Action for ReviewsAsEntities {
             if let (Some(ticket), true) = (review.ticket(), review.is_open())
                 && !open_on.insert(ticket)
             {
-                review.status = ReviewStatus::Closed;
+                review.status = PullRequestStatus::Closed;
                 review.request.answer = None;
-                review.request.timeline.push(ReviewEvent {
+                review.request.timeline.push(PullRequestEvent {
                     at: review.updated,
                     by: Actor::App,
-                    what: ReviewChange::Cancelled,
+                    what: PullRequestChange::Cancelled,
                 });
             }
         }
@@ -456,7 +461,7 @@ impl Action for ReviewsAsEntities {
             tx.put(review);
         }
         if next > 1 {
-            tx.put(&ReviewCounter { next });
+            tx.put(&PullRequestCounter { next });
         }
         tx.put(&Counter { next: next_task });
 
@@ -505,18 +510,18 @@ fn on(
     row: &ReviewTask,
     tasks: &mut BTreeMap<TaskId, Task>,
     next_task: &mut u64,
-) -> Result<Option<ReviewOn>, Refused> {
+) -> Result<Option<PullRequestOn>, Refused> {
     let ticket = row.parent.filter(|ticket| tasks.contains_key(ticket)).or(detached_from(tx, row, tasks)?);
     if let Some(ticket) = ticket {
         // Deleted with its ticket, it comes back with it; deleted alone, it's gone.
         let ticket_deleted = tasks.get(&ticket).is_some_and(|task| task.deleted);
-        return Ok((!row.deleted || ticket_deleted).then_some(ReviewOn::Ticket { ticket }));
+        return Ok((!row.deleted || ticket_deleted).then_some(PullRequestOn::Ticket { ticket }));
     }
     if row.deleted {
         return Ok(None);
     }
     if let Some(thread) = row.requester() {
-        return Ok(Some(ReviewOn::Thread { thread }));
+        return Ok(Some(PullRequestOn::Thread { thread }));
     }
     // Asked for outside any thread and on no ticket: a ticket of its own, as old as it.
     let id = TaskId(*next_task);
@@ -559,7 +564,7 @@ fn on(
     };
     tx.put(&ticket);
     tasks.insert(id, ticket);
-    Ok(Some(ReviewOn::Ticket { ticket: id }))
+    Ok(Some(PullRequestOn::Ticket { ticket: id }))
 }
 
 /// `id`'s history entries, as they're kept: a review task's held changes
@@ -601,7 +606,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::model::ReviewState;
+    use crate::model::PullRequestState;
 
     /// A review as it was kept before reviews stayed open: one task a round.
     fn old_review(id: u64, status: &str, at: i64, extra: Value) -> ReviewTask {
@@ -654,18 +659,18 @@ mod tests {
     }
 
     /// Where `review` stands, once it's a review record.
-    fn state(review: &ReviewTask) -> ReviewState {
+    fn state(review: &ReviewTask) -> PullRequestState {
         let status = match review.status {
-            Status::Done | Status::Cancelled => ReviewStatus::Closed,
-            _ => ReviewStatus::Open,
+            Status::Done | Status::Cancelled => PullRequestStatus::Closed,
+            _ => PullRequestStatus::Open,
         };
-        CodeReview {
+        PullRequest {
             remote: None,
-            id: ReviewId(1),
+            id: PullRequestId(1),
             title: String::new(),
             repo: None,
-            on: ReviewOn::Ticket { ticket: TaskId(1) },
-            reviewers: vec![crate::review::Reviewer::first(Party::operator())],
+            on: PullRequestOn::Ticket { ticket: TaskId(1) },
+            reviewers: vec![crate::pull_request::Reviewer::first(Party::operator())],
             linked_from: None,
             requester: None,
             merger: false,
@@ -689,7 +694,7 @@ mod tests {
         let review = &reviews[0];
         let request = review.request();
         assert_eq!((review.title.as_str(), review.created, request.summary.as_str()), ("Login fix 2", 10, "Round 2"));
-        assert_eq!(state(review), ReviewState::WaitingOnReviewer);
+        assert_eq!(state(review), PullRequestState::WaitingOnReviewer);
         assert_eq!(request.aliases, [TaskId(2), TaskId(3), TaskId(4)]);
         assert_eq!(review.previous(), None);
         // Its comments are threads: resolved where a later round no longer carried them, outdated otherwise.
@@ -708,7 +713,7 @@ mod tests {
             ]
         );
         // The answers and the follow-ups are its timeline, in order.
-        let changes = |threads: Vec<u64>| ReviewChange::Submitted {
+        let changes = |threads: Vec<u64>| PullRequestChange::Submitted {
             remote: None,
             verdict: Verdict::ChangesRequested,
             comment: None,
@@ -716,14 +721,15 @@ mod tests {
             round: None,
             edited: None,
         };
-        let updated = ReviewChange::Updated { version: None, changed: vec![] };
-        let said = |text: &str| ReviewChange::Comment { remote: None, text: text.into(), edited: None, deleted: false };
-        let timeline: Vec<(i64, ReviewChange)> =
+        let updated = PullRequestChange::Updated { version: None, changed: vec![] };
+        let said =
+            |text: &str| PullRequestChange::Comment { remote: None, text: text.into(), edited: None, deleted: false };
+        let timeline: Vec<(i64, PullRequestChange)> =
             request.timeline.iter().map(|event| (event.at, event.what.clone())).collect();
         assert_eq!(
             timeline,
             [
-                (10, ReviewChange::Requested { version: None }),
+                (10, PullRequestChange::Requested { version: None }),
                 (15, changes(vec![1, 2, 3])),
                 (20, updated.clone()),
                 (20, said("Round 3")),
@@ -746,7 +752,7 @@ mod tests {
         let chain = || chain_of_four().into_iter().take(2).collect::<Vec<_>>();
         let mut reviews = chain();
         merge_chains(&mut reviews, |_| true);
-        assert_eq!(state(&reviews[0]), ReviewState::ChangesRequested);
+        assert_eq!(state(&reviews[0]), PullRequestState::ChangesRequested);
         // The last round's comments are open, not outdated: nothing changed since.
         let last = reviews[0].request().threads.last().unwrap();
         assert_eq!((last.comments[0].text.as_str(), last.resolved, last.outdated), ("And test it", false, false));
@@ -754,7 +760,7 @@ mod tests {
         // On a ticket that's over, it's closed.
         let mut reviews = chain();
         merge_chains(&mut reviews, |_| false);
-        assert_eq!(state(&reviews[0]), ReviewState::Closed);
+        assert_eq!(state(&reviews[0]), PullRequestState::Closed);
     }
 
     #[test]
@@ -763,10 +769,10 @@ mod tests {
         let mut reviews = vec![old_review(2, "done", 10, approved), old_review(3, "to_do", 20, json!({}))];
         let merged = merge_chains(&mut reviews, |_| true);
         assert_eq!((merged.kept, merged.removed), (vec![TaskId(2), TaskId(3)], vec![]));
-        assert_eq!(state(&reviews[0]), ReviewState::Approved);
+        assert_eq!(state(&reviews[0]), PullRequestState::Approved);
         assert_eq!(
             reviews[0].request().timeline[1].what,
-            ReviewChange::Submitted {
+            PullRequestChange::Submitted {
                 remote: None,
                 verdict: Verdict::Approved,
                 comment: Some("Good".into()),

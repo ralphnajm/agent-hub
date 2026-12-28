@@ -322,6 +322,6 @@ pub fn connectors(hub: &Arc<Hub>) -> Vec<Box<dyn Connector>> {
 }
 
 /// The tickets and reviews on screen, whose images are fetched first.
-fn on_screen() -> (Vec<ar_tasks::TaskId>, Vec<ar_tasks::ReviewId>) {
+fn on_screen() -> (Vec<ar_tasks::TaskId>, Vec<ar_tasks::PullRequestId>) {
     (crate::connectors::tasks_on_screen(), crate::connectors::on_screen())
 }

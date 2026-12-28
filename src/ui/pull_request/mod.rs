@@ -7,7 +7,7 @@
 //! it and report the commit, which the git connector checks; work it finds
 //! on its base branch closes its review by itself. Nothing here runs git:
 //! it records what's asked, and follows what the connector found
-//! (`ar_tasks::review_git`). The review is read and answered on its own screen
+//! (`ar_tasks::pull_request_git`). The review is read and answered on its own screen
 //! ([`screen`]), reached from its ticket or the chat that asked for it.
 
 mod screen;
@@ -20,19 +20,19 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme as _, h_flex};
 
-pub use screen::{ReviewScreen, ScreenEvent, ScreenTab};
+pub use screen::{PullRequestScreen, ScreenEvent, ScreenTab};
 
 use super::thread_route::Route;
 use super::workspace::WorkspaceView;
-use crate::reviews::ReviewEvent;
+use crate::pull_requests::PullRequestEvent;
 use crate::runner::ThreadRunner;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_tasks::ReviewHost;
-use ar_tasks::model::{ReviewItem, ReviewState};
-use ar_tasks::review_git::{self, ClaimOutcome, Claimed, MergeClaim, PinAsk, ReviewGitAction};
-use ar_tasks::review_threads::Texts;
-use ar_tasks::{Actor, CodeReview, NewReview, Op, Party, ReviewId, ReviewRef, Role, TaskId, ThreadRef};
+use ar_tasks::PullRequestHost;
+use ar_tasks::model::{PullRequestItem, PullRequestState};
+use ar_tasks::pull_request_git::{self, ClaimOutcome, Claimed, MergeClaim, PinAsk, PullRequestGitAction};
+use ar_tasks::pull_request_threads::Texts;
+use ar_tasks::{Actor, NewPullRequest, Op, Party, PullRequest, PullRequestId, PullRequestRef, Role, TaskId, ThreadRef};
 
 /// What `pull_request_open` answers a new review that names no target, with
 /// the repository's local `branches` (its default first) to choose from.
@@ -49,7 +49,7 @@ fn missing_review_target(branches: &[String]) -> String {
 /// branch asked for now, else the one its last request named. A new review
 /// names it. Older reviews without one follow the repository's default, as
 /// the connector reads it.
-fn pin_target(current: Option<&CodeReview>, asked: Option<&str>) -> Option<String> {
+fn pin_target(current: Option<&PullRequest>, asked: Option<&str>) -> Option<String> {
     let Some(request) = current.map(|review| &review.request) else { return asked.map(str::to_owned) };
     let pinned = request.snapshot.as_ref().filter(|_| !request.unpinned());
     match pinned {
@@ -134,7 +134,7 @@ impl WorkspaceView {
 
     /// The thread that asked for review `id`, with its title, for its screen to open: a bot's own
     /// chat by the bot's name, and none for a bot's worker.
-    fn review_thread(&self, id: ReviewId, cx: &App) -> Option<(ThreadRef, String)> {
+    fn review_thread(&self, id: PullRequestId, cx: &App) -> Option<(ThreadRef, String)> {
         let thread = self.tasks.tasks().requester(id)?;
         let title = match self.thread_route(&thread, cx)? {
             Route::Ticket(_) => return None,
@@ -145,8 +145,8 @@ impl WorkspaceView {
     }
 
     /// Who can review, in words: the operator, the bots and the people.
-    fn review_parties(&self, id: ReviewId) -> Vec<(Party, String)> {
-        let github = self.tasks.tasks().review(id).filter(|review| review.host() == ReviewHost::Github);
+    fn review_parties(&self, id: PullRequestId) -> Vec<(Party, String)> {
+        let github = self.tasks.tasks().review(id).filter(|review| review.host() == PullRequestHost::Github);
         let github_author = github.and_then(|review| review.created_by.party());
         let bots = self.bots.iter().map(|bot| Party::Bot { id: bot.id.clone() });
         let people = self
@@ -170,7 +170,7 @@ impl WorkspaceView {
     }
 
     /// Who said and did things on review `id`, in words.
-    fn review_names(&self, id: ReviewId) -> Vec<(Actor, String)> {
+    fn review_names(&self, id: PullRequestId) -> Vec<(Actor, String)> {
         let Some(request) = self.tasks.tasks().review(id).map(|review| &review.request) else { return Vec::new() };
         let said = request.threads.iter().flat_map(|thread| &thread.comments).map(|comment| &comment.by);
         let mut names: Vec<(Actor, String)> = Vec::new();
@@ -186,13 +186,13 @@ impl WorkspaceView {
     /// branch: its ticket's review (or its thread's, when it works on no
     /// ticket) is opened, or updated when it has one open, and the git
     /// connector pins the branch's head for it once that's recorded (see
-    /// `ar_tasks::review_git`), telling the agent if it can't. What the tool
+    /// `ar_tasks::pull_request_git`), telling the agent if it can't. What the tool
     /// answers, at once.
     pub(crate) fn request_review(
         &mut self,
         role: &Role,
         caller: &ThreadRef,
-        mut new: NewReview,
+        mut new: NewPullRequest,
         target: Option<&str>,
         branch: Option<&str>,
         cx: &mut Context<Self>,
@@ -244,7 +244,7 @@ impl WorkspaceView {
             return Err(missing_review_target(state.as_ref().map_or(&[], |state| &state.branches)));
         }
         for item in &mut new.request.items {
-            if let ReviewItem::File { path, .. } = item {
+            if let PullRequestItem::File { path, .. } = item {
                 *path = relative(&folder, path);
                 ar_repo::files::resolve(&folder, path).map_err(|err| format!("{err:#}"))?;
             }
@@ -259,7 +259,7 @@ impl WorkspaceView {
         let mut uploads = Vec::new();
         let mut slots = vec![&mut new.request.summary];
         slots.extend(new.request.items.iter_mut().filter_map(|item| match item {
-            ReviewItem::Text { text } => Some(text),
+            PullRequestItem::Text { text } => Some(text),
             _ => None,
         }));
         for slot in slots {
@@ -282,7 +282,7 @@ impl WorkspaceView {
         // rebase (the same changes on a newer base) moves the review silently.
         let moved = current
             .zip(target)
-            .and_then(|(review, target)| review_git::moved(review, &folder, named.as_deref(), target));
+            .and_then(|(review, target)| pull_request_git::moved(review, &folder, named.as_deref(), target));
         new.rebase_only = moved.as_ref().is_some_and(|moved| moved.rebase_only);
         let moved = moved.map(|moved| moved.branch).filter(|_| named.is_none());
         new.pin = Some(PinAsk {
@@ -350,12 +350,12 @@ impl WorkspaceView {
         &mut self,
         role: &Role,
         caller: &ThreadRef,
-        review: ReviewRef,
+        review: PullRequestRef,
         commit: &str,
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         let review = ar_tools::tasks::review_named(self.tasks.tasks(), review)?;
-        if review.host() == ReviewHost::Github {
+        if review.host() == PullRequestHost::Github {
             return Err(format!("Merge {} with the Merge button or on GitHub", review.key()));
         }
         let (id, request) = (review.id, &review.request);
@@ -432,7 +432,9 @@ impl WorkspaceView {
             outcome: None,
         };
         let actor = ar_tasks::data::actor(role);
-        crate::data::hub(cx).apply(&actor, &ReviewGitAction::Claim(claim.clone())).map_err(|err| err.to_string())?;
+        crate::data::hub(cx)
+            .apply(&actor, &PullRequestGitAction::Claim(claim.clone()))
+            .map_err(|err| err.to_string())?;
         // The tool answers once it's checked.
         self.claimed = Some(claim.id);
         Ok(())
@@ -445,15 +447,15 @@ impl WorkspaceView {
     }
 
     /// Follows what the git connector found of the reviews' work (see
-    /// `ar_tasks::review_git`): a merge claim it checked is carried out, or its
+    /// `ar_tasks::pull_request_git`): a merge claim it checked is carried out, or its
     /// agent hears why not; work it found on its base branch, whoever merged
     /// it, closes its review as merged. No git here, and no polling: this
     /// runs as the connector's data changes, and at the start, for what was
     /// checked while the app was closed.
-    pub(crate) fn follow_review_git(&mut self, book: &review_git::Book, cx: &mut Context<Self>) {
+    pub(crate) fn follow_review_git(&mut self, book: &pull_request_git::Book, cx: &mut Context<Self>) {
         for claim in book.claims.iter().filter(|claim| claim.outcome.is_some()) {
             let ticket = match &claim.of {
-                Claimed::Review { review } => self.tasks.tasks().review(*review).and_then(CodeReview::ticket),
+                Claimed::Review { review } => self.tasks.tasks().review(*review).and_then(PullRequest::ticket),
                 Claimed::Work { .. } => None,
             };
             // Settled with what it records, in one write: only one pass carries it out.
@@ -494,7 +496,7 @@ impl WorkspaceView {
                 },
             }
         }
-        for (id, landed) in review_git::found_merges(self.tasks.tasks(), book) {
+        for (id, landed) in pull_request_git::found_merges(self.tasks.tasks(), book) {
             tracing::info!("The work of pull request {id} is on its base branch as {}", landed.commit);
             let merged = Op::ReviewMerged { id, commit: landed.commit, subject: landed.subject };
             if let Err(err) = self.apply_task(&Role::App, merged, cx) {
@@ -516,9 +518,9 @@ impl WorkspaceView {
     }
 
     /// The operator answered a review, or said something in one of its threads.
-    pub(crate) fn answer_review(&mut self, event: &ReviewEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn answer_review(&mut self, event: &PullRequestEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            ReviewEvent::Answer { id, answer } => match self.tasks.answer(*id, answer.clone()) {
+            PullRequestEvent::Answer { id, answer } => match self.tasks.answer(*id, answer.clone()) {
                 Ok(applied) => {
                     use ar_tasks::model::Verdict;
                     use gpui_component::{WindowExt as _, notification::Notification};
@@ -552,7 +554,7 @@ impl WorkspaceView {
                     window.push_notification(Notification::error(err.to_string()), cx);
                 }
             },
-            ReviewEvent::Comment { id, thread, text, resolve } => {
+            PullRequestEvent::Comment { id, thread, text, resolve } => {
                 let (thread, text, resolve) = (Some(*thread), text.clone(), *resolve);
                 let comment = Op::ReviewComment { id: *id, thread, text, resolve, path: None, lines: None, code: None };
                 let text = match &comment {
@@ -567,7 +569,7 @@ impl WorkspaceView {
                     }
                 }
             }
-            ReviewEvent::Single { id, comment } => {
+            PullRequestEvent::Single { id, comment } => {
                 let overall = comment.path.is_empty();
                 let op = Op::ReviewComment {
                     id: *id,
@@ -591,7 +593,7 @@ impl WorkspaceView {
                     }
                 }
             }
-            ReviewEvent::EditReview { id, title, summary } => {
+            PullRequestEvent::EditReview { id, title, summary } => {
                 let op = Op::EditReview { id: *id, title: title.clone(), summary: summary.clone() };
                 match self.apply_task(&Role::Operator, op, cx) {
                     Ok(_) => self.keep_review_files(*id, &[summary.as_deref().unwrap_or_default()]),
@@ -601,7 +603,7 @@ impl WorkspaceView {
                     }
                 }
             }
-            ReviewEvent::EditComment { id, comment, text } => {
+            PullRequestEvent::EditComment { id, comment, text } => {
                 let op = Op::EditReviewComment { id: *id, comment: *comment, text: text.clone() };
                 match self.apply_task(&Role::Operator, op, cx) {
                     Ok(_) => self.keep_review_files(*id, &[text.as_deref().unwrap_or_default()]),
@@ -611,14 +613,14 @@ impl WorkspaceView {
                     }
                 }
             }
-            ReviewEvent::OverrideGate { id } => {
+            PullRequestEvent::OverrideGate { id } => {
                 let op = Op::OverrideGate { id: *id, note: String::new(), head: String::new(), reasons: Vec::new() };
                 if let Err(err) = self.apply_task(&Role::Operator, op, cx) {
                     use gpui_component::{WindowExt as _, notification::Notification};
                     window.push_notification(Notification::error(err.to_string()), cx);
                 }
             }
-            ReviewEvent::AddReviewer { id, party } => {
+            PullRequestEvent::AddReviewer { id, party } => {
                 let add = Op::AddReviewer { id: *id, party: party.clone(), note: None };
                 if let Err(err) = self.apply_task(&Role::Operator, add, cx) {
                     use gpui_component::{WindowExt as _, notification::Notification};
@@ -629,7 +631,7 @@ impl WorkspaceView {
     }
 
     /// Keeps the files what `answer` to review `id` says embed with the review.
-    fn keep_answer_files(&self, id: ReviewId, answer: &ar_tasks::model::ReviewAnswer) {
+    fn keep_answer_files(&self, id: PullRequestId, answer: &ar_tasks::model::ReviewAnswer) {
         let comments = answer.line_comments.iter().map(|comment| comment.text.as_str());
         let replies = answer.replies.iter().map(|reply| reply.text.as_str());
         let texts: Vec<&str> = answer.comment.as_deref().into_iter().chain(comments).chain(replies).collect();
@@ -637,7 +639,7 @@ impl WorkspaceView {
     }
 
     /// Keeps the files the posted `texts` of review `id` embed with the review.
-    fn keep_review_files(&self, id: ReviewId, texts: &[&str]) {
+    fn keep_review_files(&self, id: PullRequestId, texts: &[&str]) {
         let Some(review) = self.tasks.tasks().review(id) else { return };
         let store = ar_tasks::FileStore::app();
         if let Err(err) = store.post(&ar_tasks::files::review_draft(id), &store.review_home(review), texts) {
@@ -648,10 +650,10 @@ impl WorkspaceView {
     /// A screen for review `name`, not shown yet; none when there's none such.
     pub(crate) fn new_review_screen(
         &mut self,
-        name: impl Into<ReviewRef>,
+        name: impl Into<PullRequestRef>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Entity<ReviewScreen>> {
+    ) -> Option<Entity<PullRequestScreen>> {
         let tasks = self.tasks.tasks();
         // By its id, or a task id it had when reviews were tasks.
         let review = tasks.review_named(name.into())?;
@@ -659,7 +661,7 @@ impl WorkspaceView {
         let thread = tasks.requester(id);
         let repo = review.repo.clone();
         let folder = match (&thread, repo) {
-            (_, Some(repo)) if review.host() == ReviewHost::Github => repo,
+            (_, Some(repo)) if review.host() == PullRequestHost::Github => repo,
             (Some(thread), _) => self.thread_folder(thread, cx),
             (None, Some(repo)) => repo,
             (None, None) => return None,
@@ -669,7 +671,7 @@ impl WorkspaceView {
         let reviews = self.reviews.clone();
         let (names, parties) = (self.review_names(id), self.review_parties(id));
         Some(cx.new(|cx| {
-            let mut screen = ReviewScreen::new(id, thread, reviews, &folder, window, cx);
+            let mut screen = PullRequestScreen::new(id, thread, reviews, &folder, window, cx);
             screen.set_names(names, parties, cx);
             screen
         }))
@@ -688,7 +690,7 @@ impl WorkspaceView {
 
     /// Opens review `id` on its own screen, in the main area, over what's
     /// shown; Back returns to it.
-    pub(crate) fn open_review(&mut self, name: impl Into<ReviewRef>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_review(&mut self, name: impl Into<PullRequestRef>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(screen) = self.new_review_screen(name, window, cx) else { return };
         self.review_events =
             Some(cx.subscribe_in(&screen, window, |this, _, event: &ScreenEvent, window, cx| match event {
@@ -715,7 +717,7 @@ impl WorkspaceView {
     }
 
     /// The open review of ticket `id`, if any.
-    pub(crate) fn open_review_of(&self, id: TaskId) -> Option<ReviewId> {
+    pub(crate) fn open_review_of(&self, id: TaskId) -> Option<PullRequestId> {
         self.tasks.tasks().open_review_of(id).map(|review| review.id)
     }
 }
@@ -736,14 +738,14 @@ impl WorkspaceView {
         let caller = ThreadRef { repo: repo.clone(), id: id.clone() };
         let mut parts = spec.splitn(3, '|');
         let (title, summary) = (parts.next().unwrap_or("Review"), parts.next().unwrap_or_default());
-        let items: Vec<ReviewItem> = parts
+        let items: Vec<PullRequestItem> = parts
             .next()
             .unwrap_or_default()
             .split(',')
             .filter(|item| !item.is_empty())
             .map(|item| {
                 let (path, line) = item.split_once(':').map_or((item, None), |(p, l)| (p, l.parse().ok()));
-                ReviewItem::File { path: path.to_owned(), line, diff: false, version: None }
+                PullRequestItem::File { path: path.to_owned(), line, diff: false, version: None }
             })
             .collect();
         let role = Role::Agent { thread: caller.clone() };
@@ -752,17 +754,17 @@ impl WorkspaceView {
         let folder = self.thread_folder(&caller, cx);
         let state = crate::data::hub(cx).read(|read| ar_store::git_data::state(read, &folder)).ok().flatten();
         let target = state.and_then(|state| state.branches.into_iter().next()).unwrap_or_else(|| "main".to_owned());
-        let review = || NewReview {
+        let review = || NewPullRequest {
             title: title.to_owned(),
             request: ReviewRequest { summary: summary.to_owned(), items: items.clone(), ..ReviewRequest::default() },
-            ..NewReview::default()
+            ..NewPullRequest::default()
         };
         if std::env::var("AR_TEST_FOLLOW_UP").is_ok_and(|value| value == "1") {
             let Ok(text) = self.request_review(&role, &caller, review(), Some(&target), None, cx) else { return };
-            let named = crate::reviews::review_id(&text).and_then(|name| self.tasks.tasks().review_named(name));
+            let named = crate::pull_requests::review_id(&text).and_then(|name| self.tasks.tasks().review_named(name));
             let Some(first) = named.map(|review| review.id) else { return };
             Self::push_test_review(&runner, &text, cx);
-            if let Some(ReviewItem::File { path, .. }) = items.get(1) {
+            if let Some(PullRequestItem::File { path, .. }) = items.get(1) {
                 self.reviews.update(cx, |reviews, cx| {
                     let pinned = reviews.versions(first).iter().find(|file| &file.path == path);
                     if let Some(file) = pinned {
@@ -771,7 +773,7 @@ impl WorkspaceView {
                 });
             }
             let comment = items.first().and_then(|item| match item {
-                ReviewItem::File { path, line, .. } => Some(LineComment {
+                PullRequestItem::File { path, line, .. } => Some(LineComment {
                     path: path.clone(),
                     line: line.or(Some(1)),
                     end_line: None,
@@ -789,12 +791,12 @@ impl WorkspaceView {
                 line_comments: comment.into_iter().collect(),
                 replies: Vec::new(),
             };
-            self.answer_review(&ReviewEvent::Answer { id: first, answer }, window, cx);
+            self.answer_review(&PullRequestEvent::Answer { id: first, answer }, window, cx);
         }
         match self.request_review(&role, &caller, review(), Some(&target), None, cx) {
             Ok(text) => {
                 Self::push_test_review(&runner, &text, cx);
-                if let Some(id) = crate::reviews::review_id(&text) {
+                if let Some(id) = crate::pull_requests::review_id(&text) {
                     self.open_review(id, window, cx);
                 }
             }
@@ -829,16 +831,16 @@ impl WorkspaceView {
 /// Where `review` stands, as a chip. Only a review waiting on the
 /// operator stands out; one whose author is at work on requested changes,
 /// and those that are over, are quiet.
-pub(crate) fn status_chip(review: &CodeReview, cx: &App) -> impl IntoElement + use<> {
+pub(crate) fn status_chip(review: &PullRequest, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let state = review.state();
     let waits_on_you = review.awaits_operator();
     let glyph = match state {
-        ReviewState::Draft | ReviewState::Open | ReviewState::WaitingOnReviewer => IconName::Eye,
-        ReviewState::ChangesRequested => IconName::MessageSquare,
-        ReviewState::Approved | ReviewState::Chose(_) => IconName::CircleCheck,
-        ReviewState::Merged => IconName::GitMerge,
-        ReviewState::Closed => IconName::CircleX,
+        PullRequestState::Draft | PullRequestState::Open | PullRequestState::WaitingOnReviewer => IconName::Eye,
+        PullRequestState::ChangesRequested => IconName::MessageSquare,
+        PullRequestState::Approved | PullRequestState::Chose(_) => IconName::CircleCheck,
+        PullRequestState::Merged => IconName::GitMerge,
+        PullRequestState::Closed => IconName::CircleX,
     };
     let color: Hsla = if waits_on_you { theme.primary } else { theme.muted_foreground };
     let label: SharedString = review.state_label().into();
@@ -861,25 +863,25 @@ pub(crate) fn status_chip(review: &CodeReview, cx: &App) -> impl IntoElement + u
 
 /// Where a review stands, as the rows that link it show it: one
 /// pull-request icon coloured by its state, the only signal of it.
-pub(crate) fn state_icon(review: &CodeReview, cx: &App) -> (IconName, Hsla) {
+pub(crate) fn state_icon(review: &PullRequest, cx: &App) -> (IconName, Hsla) {
     let theme = cx.theme();
     if review.request.merged.is_some() {
         return (IconName::GitMerge, theme.success);
     }
     match review.state() {
-        ReviewState::Draft => (IconName::GitPullRequest, theme.muted_foreground),
-        ReviewState::Open | ReviewState::WaitingOnReviewer => (IconName::GitPullRequest, theme.info),
-        ReviewState::ChangesRequested => (IconName::GitPullRequestArrow, theme.warning),
-        ReviewState::Approved | ReviewState::Chose(_) => (IconName::GitPullRequest, theme.success),
-        ReviewState::Merged => (IconName::GitMerge, theme.success),
-        ReviewState::Closed => (IconName::GitPullRequestClosed, theme.muted_foreground),
+        PullRequestState::Draft => (IconName::GitPullRequest, theme.muted_foreground),
+        PullRequestState::Open | PullRequestState::WaitingOnReviewer => (IconName::GitPullRequest, theme.info),
+        PullRequestState::ChangesRequested => (IconName::GitPullRequestArrow, theme.warning),
+        PullRequestState::Approved | PullRequestState::Chose(_) => (IconName::GitPullRequest, theme.success),
+        PullRequestState::Merged => (IconName::GitMerge, theme.success),
+        PullRequestState::Closed => (IconName::GitPullRequestClosed, theme.muted_foreground),
     }
 }
 
 /// Where a review stands, in a word or two: waiting on you, when it does.
-pub(crate) fn state_words(review: &CodeReview) -> String {
+pub(crate) fn state_words(review: &PullRequest) -> String {
     if review.request.merged.is_some() {
-        ReviewState::Merged.label()
+        PullRequestState::Merged.label()
     } else if review.is_open() && review.request.pin_error().is_some() {
         "Couldn't pin the diff".to_owned()
     } else if review.is_open() && review.request.unpinned() {
@@ -893,7 +895,7 @@ pub(crate) fn state_words(review: &CodeReview) -> String {
 
 /// A review in a few words, beside where it stands: its open threads and
 /// when something last happened to it.
-pub(crate) fn facts(review: &CodeReview, now: i64) -> String {
+pub(crate) fn facts(review: &PullRequest, now: i64) -> String {
     let request = &review.request;
     let mut facts = Vec::new();
     // A finished review says how it ended rather than what stayed open in it.
@@ -909,7 +911,7 @@ pub(crate) fn facts(review: &CodeReview, now: i64) -> String {
 }
 
 /// What an agent hears once its merge of `review` is in.
-fn merged_answer(review: ReviewId, short: &str, subject: &str, ticket: Option<TaskId>) -> String {
+fn merged_answer(review: PullRequestId, short: &str, subject: &str, ticket: Option<TaskId>) -> String {
     let done = ticket.map_or_default(|ticket| format!(" {ticket} is done."));
     format!("Pull request {review} is merged as {short}: {subject}.{done}")
 }
@@ -925,7 +927,7 @@ fn relative(folder: &Path, path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ar_tasks::ReviewOn;
+    use ar_tasks::PullRequestOn;
 
     #[test]
     fn a_review_names_its_head_by_repo_and_branch_in_plain_errors() {
@@ -969,7 +971,7 @@ mod tests {
 
     #[test]
     fn a_request_pins_against_the_target_asked_for_until_its_review_is_pinned() {
-        use ar_tasks::model::{PinState, ReviewSnapshot};
+        use ar_tasks::model::{PinState, PullRequestSnapshot};
         let mut review = review(Party::operator());
         // New: the one asked for.
         assert_eq!(pin_target(None, Some("release")).as_deref(), Some("release"));
@@ -985,10 +987,10 @@ mod tests {
         assert_eq!(pin_target(Some(&review), Some("release")).as_deref(), Some("release"));
         assert_eq!(pin_target(Some(&review), None).as_deref(), Some("nowhere"));
         // Even with what an older request pinned kept (or a legacy pin to the default branch).
-        let snapshot = ReviewSnapshot {
+        let snapshot = PullRequestSnapshot {
             branch: Some("work".into()),
             base_branch: Some("main".into()),
-            ..ReviewSnapshot::default()
+            ..PullRequestSnapshot::default()
         };
         review.request.snapshot = Some(snapshot);
         assert_eq!(pin_target(Some(&review), Some("release")).as_deref(), Some("release"));
@@ -1000,19 +1002,19 @@ mod tests {
         assert_eq!(pin_target(Some(&review), None).as_deref(), Some("main"));
     }
 
-    fn review(reviewer: Party) -> CodeReview {
-        CodeReview {
+    fn review(reviewer: Party) -> PullRequest {
+        PullRequest {
             remote: None,
-            id: ReviewId(4),
+            id: PullRequestId(4),
             title: "Check the greeting".to_owned(),
             repo: None,
-            on: ReviewOn::Ticket { ticket: TaskId(1) },
+            on: PullRequestOn::Ticket { ticket: TaskId(1) },
             reviewers: vec![ar_tasks::Reviewer::first(reviewer)],
             linked_from: None,
             requester: None,
             merger: false,
             created_by: Actor::Operator,
-            status: ar_tasks::ReviewStatus::Open,
+            status: ar_tasks::PullRequestStatus::Open,
             request: ar_tasks::model::ReviewRequest::default(),
             created: 1_000,
             updated: 1_000,
@@ -1027,7 +1029,7 @@ mod tests {
         let bots = review(Party::Bot { id: "hubie".to_owned() });
         assert_eq!(state_words(&bots), "Review requested");
         let mut merged = mine;
-        merged.status = ar_tasks::ReviewStatus::Closed;
+        merged.status = ar_tasks::PullRequestStatus::Closed;
         merged.request.merged =
             Some(ar_tasks::model::MergeCommit { commit: "abc1234def".to_owned(), subject: String::new(), at: 1_000 });
         assert_eq!(state_words(&merged), "Merged");

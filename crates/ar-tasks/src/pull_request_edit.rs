@@ -11,8 +11,8 @@
 use std::fmt;
 use std::str::FromStr;
 
-use crate::model::{Actor, ReviewChange, ReviewEvent, ReviewRequest};
-use crate::review::CodeReview;
+use crate::model::{Actor, PullRequestChange, PullRequestEvent, ReviewRequest};
+use crate::pull_request::PullRequest;
 use crate::tasks::Refused;
 
 /// Which comment of a review.
@@ -71,15 +71,19 @@ impl FromStr for CommentRef {
 
 /// Whether `what` is the kind of event [`CommentRef`] counts, for conversation comments
 /// (`answer: false`) or answers.
-fn counted(what: &ReviewChange, answer: bool) -> bool {
-    if answer { matches!(what, ReviewChange::Submitted { .. }) } else { matches!(what, ReviewChange::Comment { .. }) }
+fn counted(what: &PullRequestChange, answer: bool) -> bool {
+    if answer {
+        matches!(what, PullRequestChange::Submitted { .. })
+    } else {
+        matches!(what, PullRequestChange::Comment { .. })
+    }
 }
 
 impl ReviewRequest {
     /// What names the conversation comment or answer at `index` of the timeline.
     pub fn event_ref(&self, index: usize) -> Option<CommentRef> {
         let event = self.timeline.get(index)?;
-        let answer = matches!(event.what, ReviewChange::Submitted { .. });
+        let answer = matches!(event.what, PullRequestChange::Submitted { .. });
         if !counted(&event.what, answer) {
             return None;
         }
@@ -119,7 +123,9 @@ impl ReviewRequest {
                 self.thread(thread).and_then(|thread| thread.comments.get(index)).is_some_and(|c| c.remote.is_none())
             }
             _ => self.event_index(comment).and_then(|i| self.timeline.get(i)).is_some_and(|event| match &event.what {
-                ReviewChange::Comment { remote, .. } | ReviewChange::Submitted { remote, .. } => remote.is_none(),
+                PullRequestChange::Comment { remote, .. } | PullRequestChange::Submitted { remote, .. } => {
+                    remote.is_none()
+                }
                 _ => false,
             }),
         }
@@ -140,7 +146,7 @@ pub enum Rewrote {
 
 /// Rewrites `comment` of `review` to `text` at `now`, or (`None`) deletes it.
 pub(crate) fn rewrite(
-    review: &mut CodeReview,
+    review: &mut PullRequest,
     comment: CommentRef,
     text: Option<&str>,
     now: i64,
@@ -186,7 +192,7 @@ pub(crate) fn rewrite(
             let at = request.event_index(comment).ok_or_else(gone)?;
             let event = &mut request.timeline[at];
             match &mut event.what {
-                ReviewChange::Comment { text: said, edited, deleted, .. } => {
+                PullRequestChange::Comment { text: said, edited, deleted, .. } => {
                     if *deleted {
                         return Err(Refused::Invalid(format!("Comment {comment} is already deleted")));
                     }
@@ -204,7 +210,7 @@ pub(crate) fn rewrite(
                         }
                     }
                 }
-                ReviewChange::Submitted { comment: note, edited, .. } => match (note.as_deref(), text) {
+                PullRequestChange::Submitted { comment: note, edited, .. } => match (note.as_deref(), text) {
                     (None, _) => Err(Refused::Invalid(format!("{comment} has no note: only a note can be rewritten"))),
                     (Some(old), Some(text)) if old == text => Ok(Rewrote::Nothing),
                     (Some(_), Some(text)) => {
@@ -228,12 +234,12 @@ fn forget_thread(request: &mut ReviewRequest, number: u64) {
     request.timeline.retain(|event| {
         !matches!(
             event.what,
-            ReviewChange::Commented { thread } | ReviewChange::Resolved { thread } | ReviewChange::Reopened { thread }
+            PullRequestChange::Commented { thread } | PullRequestChange::Resolved { thread } | PullRequestChange::Reopened { thread }
                 if thread == number
         )
     });
-    for ReviewEvent { what, .. } in &mut request.timeline {
-        if let ReviewChange::Submitted { threads, round, .. } = what {
+    for PullRequestEvent { what, .. } in &mut request.timeline {
+        if let PullRequestChange::Submitted { threads, round, .. } = what {
             threads.retain(|thread| *thread != number);
             if let Some(round) = round {
                 round.retain(|comment| comment.thread != number);

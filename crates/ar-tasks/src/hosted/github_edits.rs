@@ -14,12 +14,12 @@ use ar_data::{Action, Actor as DataActor, Error, Reader, Refused, Tx};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::ReviewHost;
+use crate::PullRequestHost;
 use crate::connection::{Connection, connection, repo_sync_off};
 use crate::data::invalid;
-use crate::model::{CommentThread, ReviewChange, ThreadComment, Verdict};
+use crate::model::{CommentThread, PullRequestChange, ThreadComment, Verdict};
+use crate::pull_request::{PullRequest, PullRequestId};
 use crate::remote::{Host, RemoteId};
-use crate::review::{CodeReview, ReviewId};
 use crate::tasks::{Op, Tasks};
 
 /// The connector, and so the outbox's name for GitHub.
@@ -61,7 +61,7 @@ pub fn split_marker(text: &str) -> (String, Option<String>) {
 /// Where on GitHub a push goes: the pull request, as it was when the change was made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Target {
-    pub review: ReviewId,
+    pub review: PullRequestId,
     /// The pull request's node id.
     pub pr: String,
     /// `owner/name`.
@@ -194,21 +194,21 @@ pub fn sent_to_host(actor: &crate::Actor, for_operator: bool) -> bool {
 }
 
 /// The field a pull request's title (`title`) or description (`summary`) is kept in.
-pub(super) fn text_field(review: ReviewId, field: &str) -> RemoteField {
-    RemoteField::new::<CodeReview>(review.key(), field)
+pub(super) fn text_field(review: PullRequestId, field: &str) -> RemoteField {
+    RemoteField::new::<PullRequest>(review.key(), field)
 }
 
 /// The field the text of comment `node` on GitHub is kept in.
-pub(super) fn body_field(review: ReviewId, node: &str) -> RemoteField {
-    RemoteField::new::<CodeReview>(review.key(), format!("comment.{node}.body"))
+pub(super) fn body_field(review: PullRequestId, node: &str) -> RemoteField {
+    RemoteField::new::<PullRequest>(review.key(), format!("comment.{node}.body"))
 }
 
-pub(super) fn state_field(review: ReviewId, thread: u64) -> RemoteField {
-    RemoteField::new::<CodeReview>(review.key(), format!("thread.{thread}.resolved"))
+pub(super) fn state_field(review: PullRequestId, thread: u64) -> RemoteField {
+    RemoteField::new::<PullRequest>(review.key(), format!("thread.{thread}.resolved"))
 }
 
 /// The connection a review on GitHub syncs through, if it's on for its repo.
-pub fn linked(read: &Reader<'_>, review: &CodeReview) -> Result<Option<Connection>, Error> {
+pub fn linked(read: &Reader<'_>, review: &PullRequest) -> Result<Option<Connection>, Error> {
     let Some(remote) = review.remote.as_ref().filter(|remote| remote.host == Host::Github && remote.id.is_some())
     else {
         return Ok(None);
@@ -219,11 +219,11 @@ pub fn linked(read: &Reader<'_>, review: &CodeReview) -> Result<Option<Connectio
     }))
 }
 
-pub fn connection_on(read: &Reader<'_>, review: &CodeReview) -> Result<bool, Error> {
+pub fn connection_on(read: &Reader<'_>, review: &PullRequest) -> Result<bool, Error> {
     Ok(linked(read, review)?.is_some())
 }
 
-fn require_connection(read: &Reader<'_>, review: &CodeReview) -> Result<(), Refused> {
+fn require_connection(read: &Reader<'_>, review: &PullRequest) -> Result<(), Refused> {
     linked(read, review).map_err(invalid)?.map(|_| ()).ok_or_else(|| {
         Refused::NotAllowed(
             "Turn on GitHub for this repo in Settings → Integrations to act on its pull requests".into(),
@@ -231,7 +231,7 @@ fn require_connection(read: &Reader<'_>, review: &CodeReview) -> Result<(), Refu
     })
 }
 
-fn target(review: &CodeReview) -> Result<Target, Refused> {
+fn target(review: &PullRequest) -> Result<Target, Refused> {
     let remote = review.remote.as_ref();
     Ok(Target {
         review: review.id,
@@ -266,16 +266,16 @@ struct Added<'a> {
     flips: Vec<(u64, bool, bool)>,
 }
 
-fn added<'a>(before: &CodeReview, after: &'a CodeReview) -> Added<'a> {
-    let said = |review: &CodeReview| {
-        review.request.timeline.iter().filter(|event| matches!(event.what, ReviewChange::Comment { .. })).count()
+fn added<'a>(before: &PullRequest, after: &'a PullRequest) -> Added<'a> {
+    let said = |review: &PullRequest| {
+        review.request.timeline.iter().filter(|event| matches!(event.what, PullRequestChange::Comment { .. })).count()
     };
     let comments = after
         .request
         .timeline
         .iter()
         .filter_map(|event| match &event.what {
-            ReviewChange::Comment { text, .. } => Some((event.at, text.as_str())),
+            PullRequestChange::Comment { text, .. } => Some((event.at, text.as_str())),
             _ => None,
         })
         .skip(said(before))
@@ -320,7 +320,7 @@ pub(crate) fn queue(
     let for_operator = matches!(op, Op::ForOperator(_));
     match op.unwrapped() {
         Op::AddReviewer { id, party, .. } => {
-            let Some(review) = after.review(*id).filter(|r| r.host() == ReviewHost::Github) else { return Ok(()) };
+            let Some(review) = after.review(*id).filter(|r| r.host() == PullRequestHost::Github) else { return Ok(()) };
             return queue_reviewer(tx, review, party, sent_to_host(actor, for_operator));
         }
         Op::EditReview { id, .. } => {
@@ -335,7 +335,7 @@ pub(crate) fn queue(
     }
     let (Op::ReviewComment { id, .. } | Op::Answer { id, .. }) = op.unwrapped() else { return Ok(()) };
     let (Some(old), Some(new)) = (before.review(*id), after.review(*id)) else { return Ok(()) };
-    if new.host() != ReviewHost::Github {
+    if new.host() != PullRequestHost::Github {
         return Ok(());
     }
     let new_added = added(old, new);
@@ -356,7 +356,7 @@ pub(crate) fn queue(
     match op.unwrapped() {
         Op::Answer { .. } => {
             let Some(event) = new.request.timeline.iter().rev().find_map(|event| match &event.what {
-                ReviewChange::Submitted { verdict, comment, remote: None, .. } => {
+                PullRequestChange::Submitted { verdict, comment, remote: None, .. } => {
                     Some((event.at, verdict, comment.clone().unwrap_or_default()))
                 }
                 _ => None,
@@ -419,8 +419,8 @@ pub(crate) fn queue(
 }
 
 /// Queues the new title and description of a pull request from GitHub, each as the field edit it is.
-fn queue_edit(tx: &mut Tx<'_>, old: &CodeReview, new: &CodeReview, sent: bool) -> Result<(), Refused> {
-    if new.host() != ReviewHost::Github || !sent {
+fn queue_edit(tx: &mut Tx<'_>, old: &PullRequest, new: &PullRequest, sent: bool) -> Result<(), Refused> {
+    if new.host() != PullRequestHost::Github || !sent {
         return Ok(());
     }
     let changes = [("title", &old.title, &new.title), ("summary", &old.request.summary, &new.request.summary)];
@@ -446,13 +446,13 @@ fn queue_edit(tx: &mut Tx<'_>, old: &CodeReview, new: &CodeReview, sent: bool) -
 /// stays here (a bot's, say), and one still being sent can't be rewritten until it's there.
 fn queue_comment_edit(
     tx: &mut Tx<'_>,
-    old: &CodeReview,
-    new: &CodeReview,
-    comment: crate::review_edit::CommentRef,
+    old: &PullRequest,
+    new: &PullRequest,
+    comment: crate::pull_request_edit::CommentRef,
     sent: bool,
 ) -> Result<(), Refused> {
-    use crate::review_edit::CommentRef;
-    if new.host() != ReviewHost::Github {
+    use crate::pull_request_edit::CommentRef;
+    if new.host() != PullRequestHost::Github {
         return Ok(());
     }
     // What the comment was, and what it says now: none for a comment deleted or a thread gone.
@@ -470,23 +470,23 @@ fn queue_comment_edit(
             )
         }
         CommentRef::Overview { .. } | CommentRef::Answer { .. } => {
-            let event = |review: &CodeReview| {
+            let event = |review: &PullRequest| {
                 let request = &review.request;
                 (0..request.timeline.len())
                     .find(|&i| request.event_ref(i) == Some(comment))
                     .map(|i| request.timeline[i].what.clone())
             };
             match (event(old), event(new)) {
-                (Some(ReviewChange::Comment { text, remote, .. }), Some(now)) => {
+                (Some(PullRequestChange::Comment { text, remote, .. }), Some(now)) => {
                     let now = match now {
-                        ReviewChange::Comment { text, deleted: false, .. } => Some(text),
+                        PullRequestChange::Comment { text, deleted: false, .. } => Some(text),
                         _ => None,
                     };
                     (CommentKind::Issue, remote, text, now)
                 }
                 (
-                    Some(ReviewChange::Submitted { comment: was, remote, .. }),
-                    Some(ReviewChange::Submitted { comment: now, .. }),
+                    Some(PullRequestChange::Submitted { comment: was, remote, .. }),
+                    Some(PullRequestChange::Submitted { comment: now, .. }),
                 ) => (CommentKind::Round, remote, was.unwrap_or_default(), Some(now.unwrap_or_default())),
                 _ => return Ok(()),
             }
@@ -532,7 +532,7 @@ fn queue_comment_edit(
     Ok(())
 }
 
-fn queue_reviewer(tx: &mut Tx<'_>, review: &CodeReview, party: &crate::Party, sent: bool) -> Result<(), Refused> {
+fn queue_reviewer(tx: &mut Tx<'_>, review: &PullRequest, party: &crate::Party, sent: bool) -> Result<(), Refused> {
     let crate::Party::Person { id } = party else { return Ok(()) };
     if !sent {
         return Err(Refused::NotAllowed(
@@ -591,7 +591,7 @@ pub enum Mark {
 }
 
 impl Outgoing {
-    pub fn of(read: &Reader<'_>, review: ReviewId) -> Result<Self, Error> {
+    pub fn of(read: &Reader<'_>, review: PullRequestId) -> Result<Self, Error> {
         let key = review.key();
         let rows = read
             .unsent(GITHUB)?
@@ -664,8 +664,8 @@ impl Outgoing {
 }
 
 /// What waits to go out of every review, by review.
-pub fn all_outgoing(read: &Reader<'_>) -> Result<std::collections::BTreeMap<ReviewId, Outgoing>, Error> {
-    let mut all = std::collections::BTreeMap::<ReviewId, Outgoing>::new();
+pub fn all_outgoing(read: &Reader<'_>) -> Result<std::collections::BTreeMap<PullRequestId, Outgoing>, Error> {
+    let mut all = std::collections::BTreeMap::<PullRequestId, Outgoing>::new();
     for Unsent { effect, error, failed, running } in read.unsent(GITHUB)? {
         let Some(review) = effect.payload["target"]["review"].as_str().and_then(|key| key.parse().ok()) else {
             continue;
@@ -686,7 +686,7 @@ pub fn all_outgoing(read: &Reader<'_>) -> Result<std::collections::BTreeMap<Revi
 pub const KINDS: &[&str] = &[Unsent::KIND];
 
 /// Where thread `n` of `review` is on GitHub, read when a push is sent.
-pub fn thread_remote(review: &CodeReview, n: u64) -> Option<String> {
+pub fn thread_remote(review: &PullRequest, n: u64) -> Option<String> {
     review.request.thread(n)?.remote.as_ref()?.id.clone()
 }
 
@@ -715,10 +715,10 @@ pub enum GithubEditAction {
     },
     /// Merges the pull request of `review` on GitHub (the operator's alone).
     Merge {
-        review: ReviewId,
+        review: PullRequestId,
     },
     Close {
-        review: ReviewId,
+        review: PullRequestId,
     },
     CommentSent {
         push: CommentPush,
@@ -741,14 +741,14 @@ pub enum GithubEditAction {
     },
     /// A merge or a close went out; the next pull is what changes the review.
     Landed {
-        review: ReviewId,
+        review: PullRequestId,
     },
     ReviewerRequested {
-        review: ReviewId,
+        review: PullRequestId,
     },
     /// A title, a description or a comment was rewritten or deleted on GitHub; the next pull reads it back.
     Rewritten {
-        review: ReviewId,
+        review: PullRequestId,
     },
 }
 
@@ -784,7 +784,7 @@ impl Action for GithubEditAction {
             _ => None,
         };
         if let Some(review) = sent {
-            tx.put(&super::reviews::RefreshReview { review, at: tx.now() });
+            tx.put(&super::pull_requests::RefreshPullRequest { review, at: tx.now() });
         }
         match self {
             Self::Retry { id } => tx.retry_unsent(GITHUB, id),
@@ -793,7 +793,7 @@ impl Action for GithubEditAction {
             Self::Close { review } => land(tx, *review, CLOSE),
             Self::CommentSent { push, remote } => edit(tx, push.target.review, |review| {
                 for event in &mut review.request.timeline {
-                    if let ReviewChange::Comment { text, remote: saved @ None, .. } = &mut event.what
+                    if let PullRequestChange::Comment { text, remote: saved @ None, .. } = &mut event.what
                         && event.at == push.at
                         && *text == push.body
                     {
@@ -809,7 +809,7 @@ impl Action for GithubEditAction {
             Self::ReviewSent { push, round, threads, replies } => edit(tx, push.target.review, |review| {
                 let mut changed = false;
                 for event in &mut review.request.timeline {
-                    if let ReviewChange::Submitted { remote: saved @ None, .. } = &mut event.what
+                    if let PullRequestChange::Submitted { remote: saved @ None, .. } = &mut event.what
                         && event.at == push.at
                     {
                         *saved = Some(round.clone());
@@ -839,7 +839,7 @@ impl Action for GithubEditAction {
     }
 }
 
-fn reply_sent(review: &mut CodeReview, thread: u64, body: &str, remote: &RemoteId) -> bool {
+fn reply_sent(review: &mut PullRequest, thread: u64, body: &str, remote: &RemoteId) -> bool {
     let Some(thread) = review.request.threads.iter_mut().find(|candidate| candidate.id == thread) else {
         return false;
     };
@@ -852,7 +852,7 @@ fn reply_sent(review: &mut CodeReview, thread: u64, body: &str, remote: &RemoteI
 }
 
 /// Changes review `id` in place when `change` says it did, and keeps it.
-fn edit(tx: &mut Tx<'_>, id: ReviewId, change: impl FnOnce(&mut CodeReview) -> bool) -> Result<(), Refused> {
+fn edit(tx: &mut Tx<'_>, id: PullRequestId, change: impl FnOnce(&mut PullRequest) -> bool) -> Result<(), Refused> {
     let Some(mut review) = crate::data::review(&tx.read(), id).map_err(invalid)? else { return Ok(()) };
     if change(&mut review) {
         tx.put(&review);
@@ -860,11 +860,11 @@ fn edit(tx: &mut Tx<'_>, id: ReviewId, change: impl FnOnce(&mut CodeReview) -> b
     Ok(())
 }
 
-fn land(tx: &mut Tx<'_>, id: ReviewId, kind: &str) -> Result<(), Refused> {
+fn land(tx: &mut Tx<'_>, id: PullRequestId, kind: &str) -> Result<(), Refused> {
     let review = crate::data::review(&tx.read(), id)
         .map_err(invalid)?
         .ok_or_else(|| Refused::NotFound("This pull request is gone".into()))?;
-    if review.host() != ReviewHost::Github {
+    if review.host() != PullRequestHost::Github {
         return Err(Refused::Invalid(format!("{} isn't a pull request on GitHub", review.key())));
     }
     if !review.is_open() {
@@ -876,9 +876,9 @@ fn land(tx: &mut Tx<'_>, id: ReviewId, kind: &str) -> Result<(), Refused> {
         return Err(Refused::NotAllowed(format!("{} is already being merged or closed", review.key())));
     }
     if kind == MERGE {
-        let reasons = crate::review_checks::hosted_reasons(&tx.read(), &review).map_err(invalid)?;
+        let reasons = crate::pull_request_checks::hosted_reasons(&tx.read(), &review).map_err(invalid)?;
         if !reasons.is_empty() {
-            return Err(Refused::Invalid(crate::review_checks::hosted_refusal(id, &reasons)));
+            return Err(Refused::Invalid(crate::pull_request_checks::hosted_refusal(id, &reasons)));
         }
     }
     let push =

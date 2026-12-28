@@ -32,7 +32,7 @@ use serde_json::Value;
 use ar_data::data_migrations::{Run, Script};
 use ar_data::{Action, Entity, Error, Refused, Tx};
 use ar_tasks::data::HistoryEntry;
-use ar_tasks::{CodeReview, ReviewId, Task, TaskId};
+use ar_tasks::{PullRequest, PullRequestId, Task, TaskId};
 
 pub const SCRIPT: Script = Script { name: "2026_12_10_ticket_and_review_keys", run };
 
@@ -90,14 +90,14 @@ row!(EntryRow, HistoryEntry::KIND, |row| format!(
     row["task"].as_str().unwrap_or_default(),
     row["n"].as_u64().unwrap_or_default()
 ));
-row!(ReviewRow, CodeReview::KIND, |row| row["id"].as_str().unwrap_or_default().to_owned());
+row!(ReviewRow, PullRequest::KIND, |row| row["id"].as_str().unwrap_or_default().to_owned());
 
 /// What the old names named: the tickets there are (in the trash too), and
 /// each review by its id and by the task ids it had.
 #[derive(Default)]
 struct Names {
     tickets: HashSet<TaskId>,
-    reviews: HashMap<String, ReviewId>,
+    reviews: HashMap<String, PullRequestId>,
 }
 
 impl Names {
@@ -118,7 +118,7 @@ impl Names {
         let mut names = Self { tickets, reviews: HashMap::new() };
         for row in reviews {
             let Ok(review) = serde_json::from_value::<Named>(row.0) else { continue };
-            let Ok(id) = review.id.parse::<ReviewId>() else { continue };
+            let Ok(id) = review.id.parse::<PullRequestId>() else { continue };
             names.reviews.insert(id.key(), id);
             for alias in review.request.aliases {
                 names.reviews.insert(alias, id);
@@ -384,8 +384,12 @@ mod tests {
     fn names() -> Names {
         Names {
             tickets: [TaskId(12), TaskId(155)].into(),
-            reviews: [("r9".to_owned(), ReviewId(9)), ("t71".to_owned(), ReviewId(9)), ("r3".to_owned(), ReviewId(3))]
-                .into(),
+            reviews: [
+                ("r9".to_owned(), PullRequestId(9)),
+                ("t71".to_owned(), PullRequestId(9)),
+                ("r3".to_owned(), PullRequestId(3)),
+            ]
+            .into(),
         }
     }
 
@@ -507,10 +511,10 @@ mod tests {
             })
             .collect();
         assert_eq!(comments, ["Waits on AH-2", "In `t2`"]);
-        let review = tasks.review(ReviewId(1)).unwrap();
+        let review = tasks.review(PullRequestId(1)).unwrap();
         let request = &review.request;
         assert_eq!(request.summary, "Fixes AH-1; see `t1` and src/t1/main.rs");
-        assert_eq!(request.items[0], ar_tasks::model::ReviewItem::Text { text: "Like CR-1".into() });
+        assert_eq!(request.items[0], ar_tasks::model::PullRequestItem::Text { text: "Like CR-1".into() });
         let said: Vec<&str> = request.threads[0].comments.iter().map(|comment| comment.text.as_str()).collect();
         assert_eq!(said, ["Why not AH-2?", "WW-9512 has it"]);
         let events = serde_json::to_value(&request.timeline).unwrap();

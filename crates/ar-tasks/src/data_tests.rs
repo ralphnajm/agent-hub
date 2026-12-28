@@ -15,11 +15,11 @@ use ar_store::threads::{ThreadMeta, ThreadState};
 use crate::data::{self, Counter, TaskAction};
 use crate::history::Change;
 use crate::model::{
-    Assignee, Party, ReviewAnswer, ReviewItem, ReviewRequest, Status, Task, TaskId, ThreadRef, Verdict,
+    Assignee, Party, PullRequestItem, ReviewAnswer, ReviewRequest, Status, Task, TaskId, ThreadRef, Verdict,
 };
 use crate::permissions::Role;
+use crate::pull_request::{NewPullRequest, PullRequestId, PullRequestRef};
 use crate::query::{AssigneeFilter, Filter};
-use crate::review::{NewReview, ReviewId, ReviewRef};
 use crate::reviews::{self, ReviewAction};
 use crate::sync::{self, Effect};
 use crate::tasks::{Applied, NewTask, Op};
@@ -260,12 +260,12 @@ fn delete_forever_removes_reviews_and_preserves_conversations_and_other_tasks() 
     .unwrap();
     hub.apply(&DataActor::App, &ThreadAction::Create { repo: worker.repo.clone(), meta }).unwrap();
     apply(&hub, &Role::Operator, Op::Attach { id, thread: worker.clone(), executing: false }).unwrap();
-    let new = NewReview {
+    let new = NewPullRequest {
         title: "Review".into(),
         ticket: Some(id),
         thread: Some(worker.clone()),
         request: ReviewRequest { summary: "Review the work".into(), ..ReviewRequest::default() },
-        ..NewReview::default()
+        ..NewPullRequest::default()
     };
     let op = Op::RequestReview { review: new, texts: std::collections::BTreeMap::new() };
     let review = apply(&hub, &Role::App, op).unwrap().0.review.unwrap();
@@ -277,7 +277,10 @@ fn delete_forever_removes_reviews_and_preserves_conversations_and_other_tasks() 
     assert_eq!(load(&hub).get(child).unwrap().parent, None);
     // Deleted with its ticket, the review is kept to come back with it.
     assert_eq!(load(&hub).review(review), None);
-    assert_eq!(load(&hub).review_records().map(super::review::CodeReview::ticket).collect::<Vec<_>>(), [Some(id)]);
+    assert_eq!(
+        load(&hub).review_records().map(super::pull_request::PullRequest::ticket).collect::<Vec<_>>(),
+        [Some(id)]
+    );
     assert!(load(&hub).links_thread(&worker));
     let next = load(&hub).next_number();
     trash::delete_forever(&hub, &files, id).unwrap();
@@ -428,10 +431,10 @@ fn answering_a_review_delivers_it_and_forgets_its_draft() {
     let agent = Role::Agent { thread: asker.clone() };
     let request = ReviewRequest {
         summary: "Check the parser".into(),
-        items: vec![ReviewItem::File { path: "src/parse.rs".into(), line: None, diff: true, version: None }],
+        items: vec![PullRequestItem::File { path: "src/parse.rs".into(), line: None, diff: true, version: None }],
         ..ReviewRequest::default()
     };
-    let new = NewReview { title: "Review the parser".into(), request, ..NewReview::default() };
+    let new = NewPullRequest { title: "Review the parser".into(), request, ..NewPullRequest::default() };
     let op = Op::RequestReview { review: new, texts: std::collections::BTreeMap::new() };
     let review = apply(&hub, &agent, op).unwrap().0.review.unwrap();
     let draft = serde_json::json!({ "comments": [], "resolved": [] });
@@ -451,7 +454,7 @@ fn answering_a_review_delivers_it_and_forgets_its_draft() {
     let action = ReviewAction::answer(review, answer.clone());
     hub.apply(&DataActor::Operator, &action).unwrap();
     let (applied, tasks) = action.take().unwrap();
-    assert_eq!(tasks.review(review).unwrap().status, crate::ReviewStatus::Closed);
+    assert_eq!(tasks.review(review).unwrap().status, crate::PullRequestStatus::Closed);
     assert!(hub.read(reviews::drafts).unwrap().is_empty());
     let delivered = sync::effects(&tasks, &applied).into_iter().any(|effect| {
         matches!(effect, Effect::ReviewRound { thread, text, .. } if thread == asker && text == "Pull request PR-1: approved\n\nGood")
@@ -580,7 +583,7 @@ fn a_v2_folder_brings_deleted_tasks_restore_data_and_the_latest_logs() {
     assert_eq!(hub.read(crate::legacy_reviews::left).unwrap(), 1);
     hub.apply(&DataActor::App, &crate::legacy_reviews::ReviewsAsEntities).unwrap();
     let tasks = load(&hub);
-    let review = tasks.review_named(ReviewRef::Task(TaskId(5))).expect("t5 names its review");
+    let review = tasks.review_named(PullRequestRef::Task(TaskId(5))).expect("t5 names its review");
     // Its answer's comments are its threads now.
     assert_eq!(review.request.threads[1].comments[0].text, "Why unwrap?");
     assert_eq!(tasks.get_including_deleted(TaskId(5)), None);
@@ -679,7 +682,7 @@ fn reviewed_marks_and_drafts_are_imported_once_and_left_as_they_were() {
     hub.apply(&DataActor::App, &Put(review)).unwrap();
     hub.apply(&DataActor::App, &crate::legacy_reviews::ReviewsAsEntities).unwrap();
     let drafts = hub.read(reviews::drafts).unwrap();
-    assert_eq!(drafts[0].review, ReviewId(1));
+    assert_eq!(drafts[0].review, PullRequestId(1));
     assert_eq!(drafts[0].draft["comments"][0]["text"], "And here?");
     assert_eq!(snapshot(&dir), before);
     let backup = backups(data.path());
@@ -761,9 +764,9 @@ mod routing_evidence {
         hub.read(|read| routing_history::for_task(read, id)).unwrap()
     }
 
-    fn ask(hub: &Hub, id: TaskId, worker: &ThreadRef) -> ReviewId {
+    fn ask(hub: &Hub, id: TaskId, worker: &ThreadRef) -> PullRequestId {
         let role = Role::Agent { thread: worker.clone() };
-        let review = NewReview { title: "Check it".into(), ticket: Some(id), ..NewReview::default() };
+        let review = NewPullRequest { title: "Check it".into(), ticket: Some(id), ..NewPullRequest::default() };
         apply(hub, &role, Op::RequestReview { review, texts: std::collections::BTreeMap::new() })
             .unwrap()
             .0
@@ -771,7 +774,7 @@ mod routing_evidence {
             .unwrap()
     }
 
-    fn answer(hub: &Hub, review: ReviewId, verdict: Verdict) {
+    fn answer(hub: &Hub, review: PullRequestId, verdict: Verdict) {
         let answer = ReviewAnswer { verdict, comment: None, line_comments: vec![], replies: Vec::new() };
         hub.apply(&DataActor::Operator, &ReviewAction::answer(review, answer)).unwrap();
     }

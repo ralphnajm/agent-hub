@@ -11,16 +11,16 @@ use ar_store::automation_events::{
 use ar_store::automation_pending::{awaited, raise};
 
 use super::{Known, NEWS_FOR, party, review_keys, who};
-use crate::ReviewHost;
+use crate::PullRequestHost;
 use crate::data::invalid;
-use crate::model::{ReviewChange, ReviewState, Verdict};
+use crate::model::{PullRequestChange, PullRequestState, Verdict};
+use crate::pull_request::PullRequest;
 use crate::remote::RemoteId;
-use crate::review::CodeReview;
 use crate::{Actor, Party, Task, Tasks};
 
 /// Raises the events of the reviews among `touched`, if any automation waits for one.
 pub(super) fn observe(tx: &mut Tx<'_>, touched: &[Touched]) -> Result<(), Refused> {
-    let mut touched = touched.iter().filter(|touched| touched.kind == CodeReview::KIND).peekable();
+    let mut touched = touched.iter().filter(|touched| touched.kind == PullRequest::KIND).peekable();
     if touched.peek().is_none() || !awaited(&tx.read(), REVIEW_EVENTS).map_err(invalid)? {
         return Ok(());
     }
@@ -29,13 +29,13 @@ pub(super) fn observe(tx: &mut Tx<'_>, touched: &[Touched]) -> Result<(), Refuse
     let mut happened = Vec::new();
     for touched in touched {
         // One that's gone, as its ticket was purged, is no news.
-        let Some(after) = tx.read().get::<CodeReview>(&touched.id).map_err(invalid)? else { continue };
+        let Some(after) = tx.read().get::<PullRequest>(&touched.id).map_err(invalid)? else { continue };
         let ticket = match after.ticket() {
             Some(ticket) => tx.read().get::<Task>(&ticket.key()).map_err(invalid)?,
             None => None,
         };
         // A deleted ticket's review isn't there to see.
-        if after.host() == ReviewHost::Local
+        if after.host() == PullRequestHost::Local
             && after.ticket().is_some()
             && ticket.as_ref().is_none_or(|ticket| ticket.deleted)
         {
@@ -93,18 +93,18 @@ struct Item<'a> {
     event: Option<usize>,
 }
 
-fn items(review: &CodeReview) -> Vec<Item<'_>> {
+fn items(review: &PullRequest) -> Vec<Item<'_>> {
     fn id(remote: Option<&RemoteId>) -> Option<&str> {
         remote.and_then(|remote| remote.id.as_deref())
     }
     let timeline = review.request.timeline.iter().enumerate().filter_map(|(n, event)| {
         let (what, text, remote) = match &event.what {
-            ReviewChange::Comment { text, remote, .. } => (What::Comment, text.as_str(), id(remote.as_ref())),
-            ReviewChange::Submitted { verdict, comment, remote, .. } => {
+            PullRequestChange::Comment { text, remote, .. } => (What::Comment, text.as_str(), id(remote.as_ref())),
+            PullRequestChange::Submitted { verdict, comment, remote, .. } => {
                 (What::Round(verdict), comment.as_deref().unwrap_or_default(), id(remote.as_ref()))
             }
-            ReviewChange::Updated { .. } => (What::Update, "", None),
-            ReviewChange::ReviewerAdded { party, note } => {
+            PullRequestChange::Updated { .. } => (What::Update, "", None),
+            PullRequestChange::ReviewerAdded { party, note } => {
                 (What::Added(party), note.as_deref().unwrap_or_default(), None)
             }
             _ => return None,
@@ -127,7 +127,7 @@ fn items(review: &CodeReview) -> Vec<Item<'_>> {
 /// The items of `after` that `before` didn't have. One on the host is known by its id there. One that's only here
 /// is by who said it when, as its text can be edited; and one new from the host is known when the same was only
 /// here and now isn't: it was sent, and comes back as the operator's whoever wrote it.
-fn new_items<'a>(before: Option<&'a CodeReview>, after: &'a CodeReview) -> Vec<Item<'a>> {
+fn new_items<'a>(before: Option<&'a PullRequest>, after: &'a PullRequest) -> Vec<Item<'a>> {
     let before = before.map_or_default(items);
     let on_host: BTreeSet<&str> = before.iter().filter_map(|item| item.remote).collect();
     let mut only_here: Vec<Item<'_>> = before.iter().filter(|item| item.remote.is_none()).copied().collect();
@@ -158,7 +158,7 @@ fn new_items<'a>(before: Option<&'a CodeReview>, after: &'a CodeReview) -> Vec<I
 
 impl Known<'_> {
     /// An event about `review`, done by `actor`.
-    fn review(&self, name: &str, at: i64, actor: Option<&Actor>, review: &CodeReview) -> Event {
+    fn review(&self, name: &str, at: i64, actor: Option<&Actor>, review: &PullRequest) -> Event {
         let on = self.event(name, at, actor, review.ticket().and_then(|ticket| self.tasks.get(ticket)));
         Event {
             item: format!("pull_request:{}", review.id),
@@ -175,7 +175,7 @@ impl Known<'_> {
     }
 
     /// What happened to a review from `before` (none: it's new here) to `after`, oldest first, as of `now`.
-    pub(super) fn review_events(&self, before: Option<&CodeReview>, after: &CodeReview, now: i64) -> Vec<Event> {
+    pub(super) fn review_events(&self, before: Option<&PullRequest>, after: &PullRequest, now: i64) -> Vec<Event> {
         let new = new_items(before, after);
         let mut events = self.standing(before, after);
         events.extend(self.said(after, &new, before.is_none_or(|before| before.request.merged.is_none())));
@@ -187,7 +187,7 @@ impl Known<'_> {
     }
 
     /// Whether it was opened, got new commits on its host, was merged or closed.
-    fn standing(&self, before: Option<&CodeReview>, after: &CodeReview) -> Vec<Event> {
+    fn standing(&self, before: Option<&PullRequest>, after: &PullRequest) -> Vec<Event> {
         let of = review_named(after);
         let host = after.host().remote().map(|host| Actor::Host { host });
         let event =
@@ -195,7 +195,7 @@ impl Known<'_> {
         let mut events = Vec::new();
         // A local review whose branch gets a pull request is opened there.
         let was_there =
-            before.filter(|before| before.host() == ReviewHost::Github || after.host() == ReviewHost::Local);
+            before.filter(|before| before.host() == PullRequestHost::Github || after.host() == PullRequestHost::Local);
         match was_there {
             None => {
                 let by = &after.created_by;
@@ -207,7 +207,7 @@ impl Known<'_> {
             }
             Some(_) => {}
         }
-        let head = |review: &CodeReview| review.request.snapshot.as_ref().map(|snapshot| snapshot.head.clone());
+        let head = |review: &PullRequest| review.request.snapshot.as_ref().map(|snapshot| snapshot.head.clone());
         // GitHub says neither who pushed nor whether it was only a rebase.
         if let Some(before) = was_there.filter(|_| host.is_some() && after.is_open())
             && let (Some(old), Some(new)) = (head(before), head(after))
@@ -215,11 +215,13 @@ impl Known<'_> {
         {
             events.push(event(REVIEW_UPDATED, after.updated, host.as_ref(), format!("{of} has new commits.")));
         }
-        let last = |is: fn(&ReviewChange) -> bool| after.request.timeline.iter().rev().find(|event| is(&event.what));
+        let last =
+            |is: fn(&PullRequestChange) -> bool| after.request.timeline.iter().rev().find(|event| is(&event.what));
         if let Some(merged) = &after.request.merged
             && before.is_none_or(|before| before.request.merged.is_none())
         {
-            let by = last(|what| matches!(what, ReviewChange::Merged { .. })).map(|event| &event.by).or(host.as_ref());
+            let by =
+                last(|what| matches!(what, PullRequestChange::Merged { .. })).map(|event| &event.by).or(host.as_ref());
             let text = match by {
                 // Found on the base branch.
                 None | Some(Actor::App | Actor::Host { .. }) => format!("{of} was merged."),
@@ -227,10 +229,13 @@ impl Known<'_> {
             };
             events.push(event(REVIEW_MERGED, merged.at, by, text));
         }
-        let ended = |review: &CodeReview| review.state() == ReviewState::Closed;
+        let ended = |review: &PullRequest| review.state() == PullRequestState::Closed;
         if ended(after) && before.is_some_and(|before| !ended(before)) {
             let by = last(|what| {
-                matches!(what, ReviewChange::Cancelled | ReviewChange::Submitted { verdict: Verdict::Closed, .. })
+                matches!(
+                    what,
+                    PullRequestChange::Cancelled | PullRequestChange::Submitted { verdict: Verdict::Closed, .. }
+                )
             });
             let text = match by {
                 Some(by) => format!("{} closed {of} without merging it.", capitalised(&self.name(&by.by))),
@@ -244,7 +249,7 @@ impl Known<'_> {
 
     /// The updates, answers and comments among `new`, the new items of `review`; `unmerged` when it wasn't merged
     /// before. Each comment is told once: those of an answer with it.
-    fn said(&self, review: &CodeReview, new: &[Item<'_>], unmerged: bool) -> Vec<Event> {
+    fn said(&self, review: &PullRequest, new: &[Item<'_>], unmerged: bool) -> Vec<Event> {
         let of = review_named(review);
         let place = |thread: u64| {
             review.request.thread(thread).map_or_else(|| "the review".into(), |thread| one_line(&thread.place(), 200))
@@ -320,7 +325,7 @@ impl Known<'_> {
     }
 
     /// One for each it started waiting on.
-    fn waiting(&self, before: Option<&CodeReview>, after: &CodeReview, new: &[Item<'_>], now: i64) -> Vec<Event> {
+    fn waiting(&self, before: Option<&PullRequest>, after: &PullRequest, new: &[Item<'_>], now: i64) -> Vec<Event> {
         let mut parties: Vec<Party> = after.reviewers.iter().map(|reviewer| reviewer.party.clone()).collect();
         parties.extend(after.created_by.party().filter(|author| !parties.contains(author)));
         parties.retain(|party| after.awaits(party) && !before.is_some_and(|before| before.awaits(party)));
@@ -330,7 +335,7 @@ impl Known<'_> {
             .map(|on| {
                 let last = |is: &dyn Fn(&What<'_>) -> bool| new.iter().rev().find(|item| is(&item.what));
                 let cause = last(&|what| matches!(what, What::Added(party) if *party == on)).or_else(|| {
-                    if after.state() == ReviewState::ChangesRequested {
+                    if after.state() == PullRequestState::ChangesRequested {
                         last(&|what| *what == What::Round(&Verdict::ChangesRequested))
                     } else {
                         last(&|what| *what == What::Update)
@@ -354,12 +359,12 @@ impl Known<'_> {
 }
 
 /// The comments in threads the answer `what` brought, as (thread, index).
-fn in_round(what: &ReviewChange) -> BTreeSet<(u64, usize)> {
+fn in_round(what: &PullRequestChange) -> BTreeSet<(u64, usize)> {
     match what {
-        ReviewChange::Submitted { round: Some(round), .. } => {
+        PullRequestChange::Submitted { round: Some(round), .. } => {
             round.iter().map(|said| (said.thread, said.index)).collect()
         }
-        ReviewChange::Submitted { threads, .. } => threads.iter().map(|thread| (*thread, 0)).collect(),
+        PullRequestChange::Submitted { threads, .. } => threads.iter().map(|thread| (*thread, 0)).collect(),
         _ => BTreeSet::new(),
     }
 }
@@ -376,7 +381,7 @@ fn answered(by: &str, verdict: &Verdict, of: &str) -> String {
 }
 
 /// A review by its key, with the id the review tools take when that differs.
-fn review_named(review: &CodeReview) -> String {
+fn review_named(review: &PullRequest) -> String {
     let (key, id) = (review.key(), review.id.to_string());
     // A host's own is named by its key alone; a local one that got a pull request there, by both.
     let id = if key == id || review.id.is_hosted() { String::new() } else { format!("pull request {id}, ") };
@@ -400,11 +405,15 @@ mod tests {
     use crate::connection::{ConnectionAction, HostedRepo, PullRequests};
     use crate::hosted::PulledPerson;
     use crate::hosted::github_edits::{CommentPush, GithubEditAction};
-    use crate::hosted::reviews::{PulledReview, PulledReviewComment, PulledReviews, PulledRound, PulledThread};
+    use crate::hosted::pull_requests::{
+        PulledPullRequest, PulledPullRequestComment, PulledPullRequests, PulledRound, PulledThread,
+    };
     use crate::model::{Assignee, LineComment, MergeCommit, ReviewAnswer, ReviewReply};
-    use crate::review::ReviewChecks;
-    use crate::review_edit::CommentRef;
-    use crate::{Account, Host, HostedAction, NewReview, NewTask, Op, ReviewId, Role, Status, TaskAction, TaskId};
+    use crate::pull_request::PullRequestChecks;
+    use crate::pull_request_edit::CommentRef;
+    use crate::{
+        Account, Host, HostedAction, NewPullRequest, NewTask, Op, PullRequestId, Role, Status, TaskAction, TaskId,
+    };
 
     type DataActor = ar_data::Actor;
 
@@ -500,19 +509,19 @@ mod tests {
             self.apply(Role::Operator, Op::Create(new)).created.unwrap()
         }
 
-        fn ask(&self, role: Role, ticket: TaskId, summary: &str) -> ReviewId {
-            let mut review = NewReview { title: "Look".into(), ticket: Some(ticket), ..NewReview::default() };
+        fn ask(&self, role: Role, ticket: TaskId, summary: &str) -> PullRequestId {
+            let mut review = NewPullRequest { title: "Look".into(), ticket: Some(ticket), ..NewPullRequest::default() };
             review.request.summary = summary.into();
             self.apply(role, Op::RequestReview { review, texts: BTreeMap::new() }).review.unwrap()
         }
 
-        fn comment(&self, role: Role, id: ReviewId, thread: Option<u64>, on: Option<&str>, text: &str) {
+        fn comment(&self, role: Role, id: PullRequestId, thread: Option<u64>, on: Option<&str>, text: &str) {
             self.apply(role, comment(id, thread, on, text));
         }
 
         /// Ivan's pull request `number`, asking Ada (the operator), as a pull sees it now.
-        fn pr(&self, number: u64) -> PulledReview {
-            PulledReview {
+        fn pr(&self, number: u64) -> PulledPullRequest {
+            PulledPullRequest {
                 id: format!("node{number}"),
                 number,
                 url: format!("https://github.com/o/demo/pull/{number}"),
@@ -532,7 +541,7 @@ mod tests {
                 approved: false,
                 reviewer_answers: BTreeMap::new(),
                 involves_viewer: true,
-                checks: ReviewChecks::None,
+                checks: PullRequestChecks::None,
                 check_runs: Vec::new(),
                 checks_unreported: false,
                 checks_truncated: false,
@@ -543,8 +552,8 @@ mod tests {
             }
         }
 
-        fn pull_as(&self, backfill: bool, reviews: Vec<PulledReview>) {
-            let page = PulledReviews {
+        fn pull_as(&self, backfill: bool, reviews: Vec<PulledPullRequest>) {
+            let page = PulledPullRequests {
                 repo: "/demo".into(),
                 scope: "o/demo".into(),
                 selection: PullRequests::InvolvingMe,
@@ -558,12 +567,12 @@ mod tests {
             self.hub.apply(&connector(), &HostedAction::StoreReviews(Box::new(page))).unwrap();
         }
 
-        fn pull(&self, review: &PulledReview) {
+        fn pull(&self, review: &PulledPullRequest) {
             self.pull_as(false, vec![review.clone()]);
         }
 
-        fn review(&self, key: &str) -> CodeReview {
-            let all = self.hub.read(|read| read.all::<CodeReview>()).unwrap();
+        fn review(&self, key: &str) -> PullRequest {
+            let all = self.hub.read(|read| read.all::<PullRequest>()).unwrap();
             all.into_iter().find(|review| review.key() == key).unwrap()
         }
     }
@@ -576,8 +585,8 @@ mod tests {
         RemoteId { id: Some(id.into()), url: None }
     }
 
-    fn said(id: &str, by: &str, at: i64, body: &str, round: Option<&str>) -> PulledReviewComment {
-        PulledReviewComment {
+    fn said(id: &str, by: &str, at: i64, body: &str, round: Option<&str>) -> PulledPullRequestComment {
+        PulledPullRequestComment {
             remote: node(id),
             by: Some(by.into()),
             at,
@@ -591,7 +600,7 @@ mod tests {
         PulledRound { remote: node(id), by: Some(by.into()), at, verdict, body: body.into(), edited: None }
     }
 
-    fn on_a_line(id: &str, comments: Vec<PulledReviewComment>) -> PulledThread {
+    fn on_a_line(id: &str, comments: Vec<PulledPullRequestComment>) -> PulledThread {
         PulledThread {
             id: id.into(),
             path: "src/a.rs".into(),
@@ -610,7 +619,7 @@ mod tests {
     }
 
     /// `text` said in `thread`, or on the file `on`, or on the conversation.
-    fn comment(id: ReviewId, thread: Option<u64>, on: Option<&str>, text: &str) -> Op {
+    fn comment(id: PullRequestId, thread: Option<u64>, on: Option<&str>, text: &str) -> Op {
         Op::ReviewComment {
             id,
             thread,
@@ -677,7 +686,7 @@ mod tests {
         );
         // Editing, deleting and resolving say nothing.
         let at = bench.review("PR-1").request.timeline.iter().rev().find_map(|event| match event.what {
-            ReviewChange::Comment { .. } => Some(event.at),
+            PullRequestChange::Comment { .. } => Some(event.at),
             _ => None,
         });
         let comment = CommentRef::Overview { at: at.unwrap(), n: 0 };
@@ -738,13 +747,13 @@ mod tests {
     fn a_local_review_that_gets_a_pull_request_is_opened_there_and_nothing_else() {
         let bench = Bench::new();
         let ticket = bench.ticket(Assignee::operator());
-        let mut review = NewReview {
+        let mut review = NewPullRequest {
             title: "Look".into(),
             ticket: Some(ticket),
             repo: Some("/demo".into()),
-            ..NewReview::default()
+            ..NewPullRequest::default()
         };
-        review.request.snapshot = Some(crate::model::ReviewSnapshot {
+        review.request.snapshot = Some(crate::model::PullRequestSnapshot {
             base: "base".into(),
             head: "older".into(),
             branch: Some("work7".into()),
@@ -820,7 +829,7 @@ mod tests {
         pr.comments[0].body = "Ready now?".into();
         pr.comments[0].edited = Some(at + 2);
         pr.threads[0].resolved = true;
-        pr.checks = ReviewChecks::Failing;
+        pr.checks = PullRequestChecks::Failing;
         bench.pull(&pr);
         assert_eq!(bench.told(), NONE);
         pr.rounds.push(round("r2", "ivan", at + 3, Verdict::Commented, ""));
@@ -883,7 +892,7 @@ mod tests {
         let bench = Bench::new();
         let pull = |asked: bool, changes_requested: bool| {
             let reviewers = if asked { vec!["ada".into()] } else { Vec::new() };
-            bench.pull(&PulledReview { reviewers, changes_requested, ..bench.pr(1) });
+            bench.pull(&PulledPullRequest { reviewers, changes_requested, ..bench.pr(1) });
             let on_operator = |event: &Event| event.waiting_on.as_deref() == Some("operator");
             bench.events().iter().filter(|event| on_operator(event)).count()
         };
@@ -973,7 +982,7 @@ mod tests {
         let bench = Bench::new();
         bench.pull(&bench.pr(19));
         bench.events();
-        let page = PulledReviews {
+        let page = PulledPullRequests {
             repo: "/demo".into(),
             scope: "o/demo".into(),
             selection: PullRequests::InvolvingMe,

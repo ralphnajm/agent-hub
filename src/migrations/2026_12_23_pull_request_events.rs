@@ -5,7 +5,7 @@
 
 use ar_data::data_migrations::{Run, Script};
 use ar_data::{Action, Entity, Error, Refused, Tx};
-use ar_tasks::ReviewId;
+use ar_tasks::PullRequestId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -44,7 +44,7 @@ fn renamed(old: &str) -> Option<String> {
 
 /// `key` as a local pull request is keyed now; a host's key stays.
 fn key(key: &str) -> String {
-    key.parse::<ReviewId>().ok().filter(|id| !id.is_hosted()).map_or_else(|| key.to_owned(), |id| id.to_string())
+    key.parse::<PullRequestId>().ok().filter(|id| !id.is_hosted()).map_or_else(|| key.to_owned(), |id| id.to_string())
 }
 
 /// Renames the string at `value`, if `new` has a name for it.

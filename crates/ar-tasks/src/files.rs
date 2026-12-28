@@ -118,7 +118,7 @@ impl FileStore {
     /// The folder the texts of review `id` link their files from: its ticket's
     /// own, which a review on a ticket shares with it, else one of the
     /// review's (`reviews/<review>`), kept next to the tasks'.
-    pub fn review_home(&self, review: &crate::CodeReview) -> PathBuf {
+    pub fn review_home(&self, review: &crate::PullRequest) -> PathBuf {
         match review.ticket() {
             Some(ticket) => self.task_dir(ticket),
             None => self.root.join("reviews").join(review.id.key()),
@@ -278,7 +278,7 @@ pub fn split_link(link: &str) -> Option<(&str, &str)> {
 
 /// The draft the files of what's being written on review `id` wait in: its
 /// line comments, replies and other texts share it until each is posted.
-pub fn review_draft(id: crate::ReviewId) -> String {
+pub fn review_draft(id: crate::PullRequestId) -> String {
     format!("{}-review", id.key())
 }
 
@@ -643,7 +643,7 @@ fn is_local(target: &str) -> bool {
             && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
     });
     let ticket = TaskId::named(target).is_some()
-        || crate::ReviewId::strip_prefix(target).and_then(crate::model::number).is_some();
+        || crate::PullRequestId::strip_prefix(target).and_then(crate::model::number).is_some();
     !(scheme || ticket || target.starts_with(['#', '?']) || split_link(target).is_some())
 }
 
@@ -776,7 +776,7 @@ mod tests {
     fn a_reviews_files_wait_until_their_text_is_posted_or_dropped() {
         let dir = tempfile::tempdir().unwrap();
         let store = FileStore::new(dir.path());
-        let draft = review_draft(crate::ReviewId(3));
+        let draft = review_draft(crate::PullRequestId(3));
         let home = store.root().join("reviews").join("r3");
         let line = store.stage_bytes(&draft, "line.png", b"one").unwrap();
         let reply = store.stage_bytes(&draft, "reply.png", b"two").unwrap();

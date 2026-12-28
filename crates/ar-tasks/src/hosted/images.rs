@@ -17,17 +17,17 @@ use ar_data::{Action, Effect, Error, Reader, Refused, Tx};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::ReviewHost;
+use crate::PullRequestHost;
 use crate::connection::connection;
 use crate::data::{HistoryEntry, invalid};
 use crate::files;
 use crate::history::Change;
 use crate::hosted::files::{HostedFile, HostedFileAction};
-use crate::model::{ReviewChange, Task, TaskId};
+use crate::model::{PullRequestChange, Task, TaskId};
 use crate::project_updates::ProjectUpdate;
 use crate::projects::Project;
+use crate::pull_request::{PullRequest, PullRequestId};
 use crate::remote::Host;
-use crate::review::{CodeReview, ReviewId};
 
 /// The largest image or video kept.
 pub const MAX_BYTES: u64 = 25 * 1024 * 1024;
@@ -204,14 +204,14 @@ pub(crate) fn want<'a>(tx: &mut Tx<'_>, texts: impl IntoIterator<Item = &'a str>
 }
 
 /// What's said on `review`: its summary, conversation and threads.
-pub(crate) fn review_texts(review: &CodeReview) -> Vec<&str> {
+pub(crate) fn review_texts(review: &PullRequest) -> Vec<&str> {
     let request = &review.request;
     let mut texts = vec![request.summary.as_str()];
     for event in &request.timeline {
         match &event.what {
-            ReviewChange::Comment { text, .. }
-            | ReviewChange::Submitted { comment: Some(text), .. }
-            | ReviewChange::ReviewerAdded { note: Some(text), .. } => texts.push(text),
+            PullRequestChange::Comment { text, .. }
+            | PullRequestChange::Submitted { comment: Some(text), .. }
+            | PullRequestChange::ReviewerAdded { note: Some(text), .. } => texts.push(text),
             _ => {}
         }
     }
@@ -237,8 +237,8 @@ pub(crate) fn open_texts(read: &Reader<'_>) -> Result<Vec<String>, Error> {
             texts.extend(task_texts(read, &task)?);
         }
     }
-    for review in read.all::<CodeReview>()? {
-        if review.host() == ReviewHost::Github && review.is_open() {
+    for review in read.all::<PullRequest>()? {
+        if review.host() == PullRequestHost::Github && review.is_open() {
             texts.extend(review_texts(&review).into_iter().map(str::to_owned));
         }
     }
@@ -300,7 +300,7 @@ pub enum Missed {
 type Download = Box<dyn Fn(&str, &dyn Fn() -> bool) -> Result<Vec<u8>, Missed> + Send>;
 type Status = Box<dyn Fn() -> ConnectorStatus + Send>;
 /// The tickets and reviews on screen.
-pub type OnScreen = Box<dyn Fn() -> (Vec<TaskId>, Vec<ReviewId>) + Send>;
+pub type OnScreen = Box<dyn Fn() -> (Vec<TaskId>, Vec<PullRequestId>) + Send>;
 
 /// Fetches one host's wanted images, as a connector of its own, so a big file holds up no
 /// sync.

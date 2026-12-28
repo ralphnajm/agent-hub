@@ -109,7 +109,7 @@ pub(super) struct Worked {
     /// the conversation is what keeps it open, as it stays while the run grows.
     pub range: Range<usize>,
     /// The pull request being answered, for a quiet turn.
-    review: Option<ar_tasks::ReviewId>,
+    review: Option<ar_tasks::PullRequestId>,
     /// How many tools it called.
     pub tools: usize,
     /// Whether the turn still runs and nothing came after the run yet: its
@@ -125,7 +125,14 @@ pub(super) struct Worked {
 impl Worked {
     pub fn review(turn: ReviewTurn) -> Self {
         let ReviewTurn { range, review, live } = turn;
-        Self { latest: range.start, range, review: Some(ar_tasks::ReviewId(review)), live, tools: 0, seconds: None }
+        Self {
+            latest: range.start,
+            range,
+            review: Some(ar_tasks::PullRequestId(review)),
+            live,
+            tools: 0,
+            seconds: None,
+        }
     }
 
     /// The row's words: "Worked for 40s · 3 tools", "Working… · 3 tools".
@@ -287,8 +294,13 @@ fn render_header(worked: &Worked, open: bool, view: &Entity<ChatView>, cx: &App)
     let (view, range) = (view.clone(), worked.range.clone());
     let (label, title, link) = if let Some(id) = worked.review {
         let title = if worked.live { "Answering your comment on" } else { "Answered your comment on" };
-        let key =
-            view.read(cx).thread(cx).reviews.read(cx).get(id).map_or_else(|| id.to_string(), ar_tasks::CodeReview::key);
+        let key = view
+            .read(cx)
+            .thread(cx)
+            .reviews
+            .read(cx)
+            .get(id)
+            .map_or_else(|| id.to_string(), ar_tasks::PullRequest::key);
         let label = format!("{title} {key}");
         let chat = view.clone();
         let link = div()

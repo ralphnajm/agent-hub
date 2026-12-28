@@ -13,10 +13,12 @@ use ar_tasks::connection::{ConnectionAction, HostedRepo, PullRequests};
 use ar_tasks::hosted::PulledPerson;
 use ar_tasks::hosted::files::HostedFiles;
 use ar_tasks::hosted::github_edits::{GithubEditAction, with_marker};
-use ar_tasks::hosted::reviews::{PulledReview, PulledReviewComment, PulledReviews, PulledRound, PulledThread};
-use ar_tasks::model::{ReviewAnswer, ReviewChange, Verdict};
-use ar_tasks::review::ReviewChecks;
-use ar_tasks::{Account, CodeReview, FileStore, Host, HostedAction, Op, RemoteId, ReviewId, Role, TaskAction};
+use ar_tasks::hosted::pull_requests::{
+    PulledPullRequest, PulledPullRequestComment, PulledPullRequests, PulledRound, PulledThread,
+};
+use ar_tasks::model::{PullRequestChange, ReviewAnswer, Verdict};
+use ar_tasks::pull_request::PullRequestChecks;
+use ar_tasks::{Account, FileStore, Host, HostedAction, Op, PullRequest, PullRequestId, RemoteId, Role, TaskAction};
 
 use super::*;
 
@@ -74,8 +76,8 @@ fn viewer() -> PulledPerson {
     }
 }
 
-fn comment(id: &str, by: &str, at: i64, body: &str) -> PulledReviewComment {
-    PulledReviewComment {
+fn comment(id: &str, by: &str, at: i64, body: &str) -> PulledPullRequestComment {
+    PulledPullRequestComment {
         remote: RemoteId { id: Some(id.into()), url: None },
         by: Some(by.into()),
         at,
@@ -85,8 +87,8 @@ fn comment(id: &str, by: &str, at: i64, body: &str) -> PulledReviewComment {
     }
 }
 
-fn pulled() -> PulledReview {
-    PulledReview {
+fn pulled() -> PulledPullRequest {
+    PulledPullRequest {
         id: "PR_demo_17".into(),
         number: 17,
         url: "https://github.com/fixture/demo/pull/17".into(),
@@ -106,7 +108,7 @@ fn pulled() -> PulledReview {
         approved: false,
         reviewer_answers: BTreeMap::new(),
         involves_viewer: true,
-        checks: ReviewChecks::Passing,
+        checks: PullRequestChecks::Passing,
         check_runs: Vec::new(),
         checks_unreported: false,
         checks_truncated: false,
@@ -131,7 +133,7 @@ struct World {
     hub: Arc<Hub>,
     engine: Option<Engine>,
     dir: tempfile::TempDir,
-    review: ReviewId,
+    review: PullRequestId,
     /// The repo folders the connector finds, for a test that reads.
     repos: Vec<PathBuf>,
 }
@@ -168,7 +170,7 @@ impl World {
             },
         )
         .unwrap();
-        let page = PulledReviews {
+        let page = PulledPullRequests {
             repo,
             scope: "fixture/demo".into(),
             selection: PullRequests::InvolvingMe,
@@ -180,7 +182,7 @@ impl World {
             asked_at: 3,
         };
         hub.apply(&connector_actor(), &HostedAction::StoreReviews(Box::new(page))).unwrap();
-        let review = hub.read(|read| Ok(read.all::<CodeReview>()?[0].id)).unwrap();
+        let review = hub.read(|read| Ok(read.all::<PullRequest>()?[0].id)).unwrap();
         Self { hub, engine: None, dir, review, repos: Vec::new() }
     }
 
@@ -214,7 +216,7 @@ impl World {
         self.hub.apply(&actor, &TaskAction::new(role, op)).unwrap();
     }
 
-    fn review(&self) -> CodeReview {
+    fn review(&self) -> PullRequest {
         self.hub.read(|read| ar_tasks::data::review(read, self.review)).unwrap().unwrap()
     }
 
@@ -251,7 +253,7 @@ impl Drop for World {
     }
 }
 
-fn comment_op(id: ReviewId, thread: Option<u64>, text: &str) -> Op {
+fn comment_op(id: PullRequestId, thread: Option<u64>, text: &str) -> Op {
     Op::ReviewComment { id, thread, text: Some(text.into()), resolve: None, path: None, lines: None, code: None }
 }
 
@@ -277,7 +279,7 @@ fn a_comment_is_sent_with_its_marker_and_the_ids_come_back_and_the_token_never_d
         .timeline
         .iter()
         .find_map(|event| match &event.what {
-            ReviewChange::Comment { text, remote, .. } if text == "Looks good" => remote.clone(),
+            PullRequestChange::Comment { text, remote, .. } if text == "Looks good" => remote.clone(),
             _ => None,
         })
         .expect("its id is stored");
@@ -298,7 +300,7 @@ fn a_comment_that_went_out_before_its_answer_was_written_is_found_by_its_marker_
     assert_eq!(world.drained().len(), 0);
     assert_eq!(mutations(&world.ops()), ["FindComment"], "found, not sent again");
     let id = world.review().request.timeline.iter().find_map(|event| match &event.what {
-        ReviewChange::Comment { text, remote, .. } if text == "Looks good" => remote.clone()?.id,
+        PullRequestChange::Comment { text, remote, .. } if text == "Looks good" => remote.clone()?.id,
         _ => None,
     });
     assert_eq!(id.as_deref(), Some("IC_sent"));
@@ -359,7 +361,7 @@ fn a_review_with_a_thread_and_a_reply_is_one_review_and_the_ids_are_stored() {
     let reply = &mine.request.threads[0].comments.last().unwrap();
     assert_eq!(reply.remote.as_ref().and_then(|remote| remote.id.as_deref()), Some("PRRC_reply2"));
     let round = mine.request.timeline.iter().find_map(|event| match &event.what {
-        ReviewChange::Submitted { remote, .. } => remote.clone(),
+        PullRequestChange::Submitted { remote, .. } => remote.clone(),
         _ => None,
     });
     assert_eq!(round.and_then(|round| round.id).as_deref(), Some("PRR_new"));
@@ -401,7 +403,7 @@ fn a_half_sent_review_of_ours_is_deleted_and_sent_again_and_a_submitted_one_is_n
     assert_eq!(sent.drained().len(), 0);
     assert_eq!(mutations(&sent.ops()), ["FindReview"]);
     let round = sent.review().request.timeline.iter().find_map(|event| match &event.what {
-        ReviewChange::Submitted { remote, .. } => remote.clone()?.id,
+        PullRequestChange::Submitted { remote, .. } => remote.clone()?.id,
         _ => None,
     });
     assert_eq!(round.as_deref(), Some("PRR_new"));
@@ -515,11 +517,11 @@ fn a_refusal_of_the_token_needs_sign_in_and_is_not_a_failure_of_the_change() {
 
 impl World {
     /// Pulls the pull request again with `edit` made to what GitHub has.
-    fn pull_with(&self, edit: impl FnOnce(&mut PulledReview)) {
+    fn pull_with(&self, edit: impl FnOnce(&mut PulledPullRequest)) {
         let mut review = pulled();
         review.updated = 9;
         edit(&mut review);
-        let page = PulledReviews {
+        let page = PulledPullRequests {
             repo: PathBuf::from("/demo"),
             scope: "fixture/demo".into(),
             selection: PullRequests::InvolvingMe,
@@ -618,7 +620,7 @@ fn a_stored_pull_request_waiting_on_its_author_is_read_again_and_a_re_request_co
     stale.reviewers = Vec::new();
     stale.changes_requested = true;
     stale.threads = Vec::new();
-    let page = PulledReviews {
+    let page = PulledPullRequests {
         repo: "/demo".into(),
         scope: "fixture/demo".into(),
         selection: PullRequests::InvolvingMe,
@@ -632,7 +634,7 @@ fn a_stored_pull_request_waiting_on_its_author_is_read_again_and_a_re_request_co
     world.hub.apply(&connector_actor(), &HostedAction::StoreReviews(Box::new(page))).unwrap();
     let id = world
         .hub
-        .read(|read| Ok(read.all::<CodeReview>()?.into_iter().find(|review| review.key() == "demo#19").unwrap().id))
+        .read(|read| Ok(read.all::<PullRequest>()?.into_iter().find(|review| review.key() == "demo#19").unwrap().id))
         .unwrap();
     world.review = id;
     assert!(!world.review().awaits_operator());
@@ -686,7 +688,7 @@ impl World {
     fn comments(&self) -> Vec<String> {
         let review = self.review();
         let texts = review.request.timeline.iter().filter_map(|event| match &event.what {
-            ReviewChange::Comment { text, .. } => Some(text.clone()),
+            PullRequestChange::Comment { text, .. } => Some(text.clone()),
             _ => None,
         });
         texts.collect()

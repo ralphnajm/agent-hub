@@ -19,7 +19,7 @@ use ar_tasks::people::{self, Person};
 use ar_tasks::project_updates::{self, Health, ProjectUpdate, ProjectUpdateAction, ProjectUpdateId};
 use ar_tasks::projects::{self, Project, ProjectAction, ProjectId};
 use ar_tasks::reviews::ReviewAction;
-use ar_tasks::{Applied, Op, ProjectMilestone, ReviewId, Role, TaskId, Tasks};
+use ar_tasks::{Applied, Op, ProjectMilestone, PullRequestId, Role, TaskId, Tasks};
 
 /// Every task as last committed, and the people they can be for, with the
 /// change log's position it was read at.
@@ -214,7 +214,7 @@ impl TaskBook {
     }
 
     /// Answers review `id` as the operator, forgetting what was drafted on it.
-    pub fn answer(&mut self, id: ReviewId, answer: ReviewAnswer) -> Result<Applied, TaskError> {
+    pub fn answer(&mut self, id: PullRequestId, answer: ReviewAnswer) -> Result<Applied, TaskError> {
         let action = ReviewAction::answer(id, answer);
         let committed = self.hub.apply(&ar_data::Actor::Operator, &action)?;
         self.done(committed.changes.seq, action.take())
@@ -222,8 +222,8 @@ impl TaskBook {
 
     /// Follows checked merge claim `id` as the app: what it verified is
     /// recorded in the write that settles it. Refused once it's settled.
-    pub fn settle_claim(&mut self, id: &str) -> Result<ar_tasks::review_git::Settlement, TaskError> {
-        let action = ar_tasks::review_git::SettleClaim::new(id.to_owned());
+    pub fn settle_claim(&mut self, id: &str) -> Result<ar_tasks::pull_request_git::Settlement, TaskError> {
+        let action = ar_tasks::pull_request_git::SettleClaim::new(id.to_owned());
         let committed = self.hub.apply(&ar_data::Actor::App, &action)?;
         let settled = action.take().ok_or_else(|| TaskError::Data("the claim wasn't settled".into()))?;
         if let Ok((_, tasks)) = &settled.result {

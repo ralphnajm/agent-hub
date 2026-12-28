@@ -41,7 +41,7 @@ use ar_tasks::data::HistoryEntry;
 use ar_tasks::history::Change;
 use ar_tasks::hosted::linear_edits::{LinearEditAction, can_edit_comment};
 use ar_tasks::{
-    Actor, Assignee, CodeReview, Edit, FileStore, NewTask, Op, ReviewRef, Role, Status, Task, TaskId, ThreadRef,
+    Actor, Assignee, Edit, FileStore, NewTask, Op, PullRequest, PullRequestRef, Role, Status, Task, TaskId, ThreadRef,
 };
 
 /// The page's text column, at most this wide.
@@ -219,7 +219,7 @@ impl WorkspaceView {
     pub(super) fn open_review_at(
         &mut self,
         host: PageHost,
-        id: ar_tasks::ReviewId,
+        id: ar_tasks::PullRequestId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1006,12 +1006,12 @@ impl WorkspaceView {
 
     /// A review as a row that opens it, alike whatever its state: its
     /// state shows once, in the colour of its icon and in a few muted words.
-    fn review_row(host: PageHost, review: &CodeReview, now: i64, cx: &mut Context<Self>) -> AnyElement {
+    fn review_row(host: PageHost, review: &PullRequest, now: i64, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = review.id;
-        let (glyph, color) = crate::ui::review::state_icon(review, cx);
-        let state = crate::ui::review::state_words(review);
-        let facts = crate::ui::review::facts(review, now);
+        let (glyph, color) = crate::ui::pull_request::state_icon(review, cx);
+        let state = crate::ui::pull_request::state_words(review);
+        let facts = crate::ui::pull_request::facts(review, now);
         h_flex()
             .id(SharedString::from(format!("review-{id}")))
             .role(gpui::accesskit::Role::Link)
@@ -1386,7 +1386,7 @@ impl WorkspaceView {
                 let id: TaskId = found.as_str().parse().ok()?;
                 let target = match tasks.get(id) {
                     Some(_) => Link::Ticket(id),
-                    None => Link::Review(tasks.review_named(ReviewRef::Task(id))?.id.into()),
+                    None => Link::Review(tasks.review_named(PullRequestRef::Task(id))?.id.into()),
                 };
                 Some((found.range(), target))
             })

@@ -5,13 +5,13 @@ use ar_data::data_migrations::{Run, Script};
 use ar_data::{Action, Error, Refused, Tx};
 use ar_store::thread_data::{StoredThread, repo_key};
 use ar_store::threads::ThreadState;
-use ar_tasks::{CodeReview, ReviewOn, ReviewStatus, Task};
+use ar_tasks::{PullRequest, PullRequestOn, PullRequestStatus, Task};
 
 pub const SCRIPT: Script = Script { name: "2026_12_27_open_approved_pull_requests", run: reopen };
 
 fn reopen(run: &mut Run<'_>) -> Result<usize, Error> {
     let rows = run.read(|read| {
-        let candidates = read.filter::<CodeReview>(
+        let candidates = read.filter::<PullRequest>(
             "body ->> 'status' = 'closed' AND body ->> 'remote' IS NULL
              AND body ->> '$.request.merged' IS NULL
              AND body ->> '$.request.answer.verdict.type' IN ('approved', 'merge')
@@ -21,21 +21,21 @@ fn reopen(run: &mut Run<'_>) -> Result<usize, Error> {
         if candidates.is_empty() {
             return Ok(Vec::new());
         }
-        let reviews = read.all::<CodeReview>()?;
+        let reviews = read.all::<PullRequest>()?;
         let mut open = Vec::new();
         for mut review in candidates {
             if reviews.iter().any(|other| other.on == review.on && (other.is_open() || other.id > review.id)) {
                 continue;
             }
             let active = match &review.on {
-                ReviewOn::Ticket { ticket } => read.get::<Task>(&ticket.key())?.is_some_and(|task| task.is_open()),
-                ReviewOn::Thread { thread } => read.get::<StoredThread>(&thread.id)?.is_some_and(|stored| {
+                PullRequestOn::Ticket { ticket } => read.get::<Task>(&ticket.key())?.is_some_and(|task| task.is_open()),
+                PullRequestOn::Thread { thread } => read.get::<StoredThread>(&thread.id)?.is_some_and(|stored| {
                     stored.repo_key == repo_key(&thread.repo) && stored.meta.state != ThreadState::Done
                 }),
-                ReviewOn::Unlinked => false,
+                PullRequestOn::Unlinked => false,
             };
             if active {
-                review.status = ReviewStatus::Open;
+                review.status = PullRequestStatus::Open;
                 open.push(review);
             }
         }
@@ -47,7 +47,7 @@ fn reopen(run: &mut Run<'_>) -> Result<usize, Error> {
     Ok(rows.len())
 }
 
-struct Reopen<'a>(&'a [CodeReview]);
+struct Reopen<'a>(&'a [PullRequest]);
 
 impl Action for Reopen<'_> {
     fn name(&self) -> &'static str {
@@ -79,7 +79,7 @@ mod tests {
         let (_, tasks) = ticket.take().unwrap();
         let ticket = tasks.all().next().unwrap().id.key();
         let row = |n, ticket: &str| {
-            serde_json::from_value::<CodeReview>(json!({
+            serde_json::from_value::<PullRequest>(json!({
             "id": format!("r{n}"), "title": "Work", "created": 1, "updated": 2,
             "status": "closed", "on": {"type": "ticket", "ticket": ticket}, "created_by": {"type": "operator"},
             "request": {"answer": {"verdict": {"type": "approved"}},
@@ -89,7 +89,7 @@ mod tests {
         hub.apply(&Actor::App, &Reopen(&[row(1, &ticket), row(2, "t2")])).unwrap();
         assert_eq!(super::super::run_one(&hub, SCRIPT), 1);
         hub.read(|read| {
-            let reviews = read.all::<CodeReview>()?;
+            let reviews = read.all::<PullRequest>()?;
             assert!(reviews[0].awaits_agent_merge());
             assert!(!reviews[1].is_open());
             Ok(())

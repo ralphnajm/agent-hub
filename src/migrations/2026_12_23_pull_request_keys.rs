@@ -23,7 +23,7 @@ use serde_json::Value;
 use ar_data::data_migrations::{Run, Script};
 use ar_data::{Action, Entity, Error, Refused, Tx};
 use ar_tasks::data::HistoryEntry;
-use ar_tasks::{CodeReview, ReviewId, Task};
+use ar_tasks::{PullRequest, PullRequestId, Task};
 
 pub const SCRIPT: Script = Script { name: "2026_12_23_pull_request_keys", run };
 
@@ -83,7 +83,7 @@ row!(EntryRow, HistoryEntry::KIND, |row| format!(
     row["task"].as_str().unwrap_or_default(),
     row["n"].as_u64().unwrap_or_default()
 ));
-row!(ReviewRow, CodeReview::KIND, |row| row["id"].as_str().unwrap_or_default().to_owned());
+row!(ReviewRow, PullRequest::KIND, |row| row["id"].as_str().unwrap_or_default().to_owned());
 
 /// The local pull requests there are, by number, and the task ids they had.
 #[derive(Default)]
@@ -97,7 +97,7 @@ impl Names {
         let reviews = run.read(|read| read.filter::<ReviewRow>("1", &[]))?;
         let mut names = Self::default();
         for row in reviews {
-            let Some(id) = row.0["id"].as_str().and_then(|id| id.parse::<ReviewId>().ok()) else { continue };
+            let Some(id) = row.0["id"].as_str().and_then(|id| id.parse::<PullRequestId>().ok()) else { continue };
             if id.is_hosted() {
                 continue;
             }
@@ -452,10 +452,10 @@ mod tests {
         };
         assert_eq!(comment_of(1).as_deref(), Some("Waits on PR-1"));
         assert_eq!(comment_of(2).as_deref(), Some("Waits on CR-1"));
-        let local = &tasks.review(ReviewId(1)).unwrap().request;
+        let local = &tasks.review(PullRequestId(1)).unwrap().request;
         assert_eq!(local.summary, "Follows PR-1");
         assert_eq!(local.threads[0].comments[0].text, "See agent-hub://pull-request/PR-1");
-        let theirs = &tasks.review(ReviewId::hosted(1)).unwrap().request;
+        let theirs = &tasks.review(PullRequestId::hosted(1)).unwrap().request;
         assert_eq!(theirs.summary, "Follows CR-1");
     }
 }

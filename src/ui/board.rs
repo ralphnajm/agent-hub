@@ -41,7 +41,8 @@ use ar_data::app_usage::{Command, How};
 use ar_store::threads::ThreadState;
 use ar_store::ui_state::Pane;
 use ar_tasks::{
-    Assignee, CodeReview, NewTask, Op, Priority, Project, ProjectId, ReviewRef, Role, Status, Task, TaskId, ThreadRef,
+    Assignee, NewTask, Op, Priority, Project, ProjectId, PullRequest, PullRequestRef, Role, Status, Task, TaskId,
+    ThreadRef,
 };
 
 /// The list's groups, in order; Cancelled shows only when asked for. To do comes before Backlog, as
@@ -534,7 +535,7 @@ impl WorkspaceView {
         // A review that was a task is named by the id it had.
         let tasks = self.tasks.tasks();
         if tasks.get_including_deleted(id).is_none()
-            && let Some(review) = tasks.review_named(ReviewRef::Task(id)).map(|review| review.id)
+            && let Some(review) = tasks.review_named(PullRequestRef::Task(id)).map(|review| review.id)
         {
             self.show_review(review, window, cx);
             return;
@@ -560,7 +561,7 @@ impl WorkspaceView {
 
     /// Opens review `name` on its own screen, over its ticket's page (or, for
     /// a review on no ticket, over what's shown).
-    pub(super) fn show_review(&mut self, name: impl Into<ReviewRef>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_review(&mut self, name: impl Into<PullRequestRef>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_overlays(window, cx);
         let Some(review) = self.tasks.tasks().review_named(name.into()) else { return };
         let (id, ticket) = (review.id, review.ticket());
@@ -1928,11 +1929,11 @@ impl ListColumns {
 /// icon and its id, which open the review. Only one that waits on the
 /// operator stands out; one whose author is at work on requested changes is
 /// quiet. The state's words are in the tooltip.
-fn review_mark(review: &CodeReview, cx: &mut Context<WorkspaceView>) -> impl IntoElement + use<> {
+fn review_mark(review: &PullRequest, cx: &mut Context<WorkspaceView>) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let color = if review.awaits_operator() { theme.primary } else { theme.muted_foreground };
-    let (glyph, glyph_color) = crate::ui::review::state_icon(review, cx);
-    let words = crate::ui::review::state_words(review);
+    let (glyph, glyph_color) = crate::ui::pull_request::state_icon(review, cx);
+    let words = crate::ui::pull_request::state_words(review);
     let key = review.key();
     let review = review.id;
     let label = SharedString::from(format!("Pull request {key} · {words} · Open the pull request"));

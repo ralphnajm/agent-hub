@@ -14,7 +14,7 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use crate::ui::host_mark::host_mark;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_tasks::{CodeReview, Host, ReviewId, Tasks, review_activity};
+use ar_tasks::{Host, PullRequest, PullRequestId, Tasks, review_activity};
 
 /// Which section of the Reviews screen a review belongs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,8 +25,8 @@ pub enum Section {
 
 /// What a row shows of a review.
 #[derive(Debug, Clone)]
-pub struct ReviewRow {
-    pub id: ReviewId,
+pub struct PullRequestRow {
+    pub id: PullRequestId,
     /// What shows as its key: `CR-9`, or its key on its host (`agent-review#123`).
     pub key: String,
     pub title: String,
@@ -44,8 +44,8 @@ pub struct ReviewRow {
     pub activity: i64,
 }
 
-impl ReviewRow {
-    pub fn new(review: &CodeReview, tasks: &Tasks, requester: Option<String>) -> Self {
+impl PullRequestRow {
+    pub fn new(review: &PullRequest, tasks: &Tasks, requester: Option<String>) -> Self {
         Self {
             id: review.id,
             key: review.key(),
@@ -148,16 +148,16 @@ fn folder_name(path: &Path) -> String {
 mod tests {
     use super::*;
 
-    fn row(repo: Option<&str>, ticket: Option<&str>, requester: Option<&str>) -> ReviewRow {
-        ReviewRow {
-            id: ReviewId(21),
+    fn row(repo: Option<&str>, ticket: Option<&str>, requester: Option<&str>) -> PullRequestRow {
+        PullRequestRow {
+            id: PullRequestId(21),
             key: "PR-21".into(),
             title: "Review list rows".into(),
             host: None,
             repo: repo.map(Into::into),
             ticket_key: ticket.map(Into::into),
             requester: requester.map(Into::into),
-            state_label: ar_tasks::model::ReviewState::WaitingOnReviewer.label(),
+            state_label: ar_tasks::model::PullRequestState::WaitingOnReviewer.label(),
             open_threads: 0,
             activity: 0,
         }
@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn second_line_leads_with_key_and_time() {
-        let state = ar_tasks::model::ReviewState::WaitingOnReviewer.label();
+        let state = ar_tasks::model::PullRequestState::WaitingOnReviewer.label();
         let full = row(Some("wg"), Some("AH-291"), Some("Do you have linear access?"));
         assert_eq!(
             full.meta("now".into()),

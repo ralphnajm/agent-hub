@@ -7,7 +7,7 @@
 //! a `git_content_request`) and reads it once the connector has answered (the
 //! request is gone, or says why it failed). What the views list and count (a
 //! review's files, commits and branches) is in `hub.db` instead
-//! (`ar_tasks::review_git`).
+//! (`ar_tasks::pull_request_git`).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};

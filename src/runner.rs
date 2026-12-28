@@ -20,7 +20,7 @@ use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task, We
 
 use crate::agents;
 use crate::clock::{now, now_millis};
-use crate::reviews::Reviews;
+use crate::pull_requests::PullRequests;
 use crate::ui::files::Folder;
 use crate::ui::workspace::Catalog;
 use ar_agents::decision::{Decision, Reply};
@@ -122,7 +122,7 @@ pub struct SharedContext {
     pub app_requests: Option<async_channel::Sender<ipc::Incoming>>,
     pub store: ThreadStore,
     pub policies: PolicyStore,
-    pub reviews: Entity<Reviews>,
+    pub reviews: Entity<PullRequests>,
 }
 
 /// A thread to run: a new one, or one from an earlier run.
@@ -199,7 +199,7 @@ pub struct ThreadRunner {
     session_mode: Option<PermissionMode>,
     pub catalog: Entity<Catalog>,
     /// The reviews agents asked for, the thread's among them.
-    pub reviews: Entity<Reviews>,
+    pub reviews: Entity<PullRequests>,
     app_socket: Option<PathBuf>,
     app_requests: Option<async_channel::Sender<ipc::Incoming>>,
     /// The tools of the thread's session: a bot's, its worker's or an agent's.
@@ -2974,20 +2974,19 @@ impl ThreadRunner {
     /// Read the committed review, not the agent's claim that it replied or
     /// merely tried the tool. A comment on another review cannot count.
     fn own_review_comments(&self, review: u64) -> Option<usize> {
-        use ar_tasks::model::{Actor, ReviewChange, ThreadRef};
+        use ar_tasks::model::{Actor, PullRequestChange, ThreadRef};
         let author = self.bot.as_ref().map_or_else(
             || Actor::Agent { thread: ThreadRef { repo: self.cwd.clone(), id: self.id.clone() } },
             |bot| Actor::Bot { id: bot.id.clone() },
         );
         let review = crate::data::database()
-            .read(|read| ar_tasks::data::review(read, ar_tasks::ReviewId(review)))
+            .read(|read| ar_tasks::data::review(read, ar_tasks::PullRequestId(review)))
             .ok()
             .flatten()?;
         let request = &review.request;
-        let overall = request
-            .timeline
-            .iter()
-            .filter(|event| event.by == author && matches!(event.what, ReviewChange::Comment { deleted: false, .. }));
+        let overall = request.timeline.iter().filter(|event| {
+            event.by == author && matches!(event.what, PullRequestChange::Comment { deleted: false, .. })
+        });
         let inline = request
             .threads
             .iter()
@@ -3036,7 +3035,7 @@ impl ThreadRunner {
         }
         text.push_str(&unheard.before(&message.text));
         self.review_comment_baseline = if let Origin::ReviewComment { review, .. } = message.origin {
-            let id = ar_tasks::ReviewId(review);
+            let id = ar_tasks::PullRequestId(review);
             let _ = write!(
                 text,
                 "\n\nIf this needs an answer, use pull_request_comment on {id}, naming no thread. \
@@ -5600,7 +5599,7 @@ mod handoff_tests {
                     app_requests: None,
                     store: ThreadStore::new(dir.path().join("threads")),
                     policies: PolicyStore::new(hub),
-                    reviews: cx.new(Reviews::new),
+                    reviews: cx.new(PullRequests::new),
                 };
                 let folder = cx.new(|cx| Folder::new(&home, cx));
                 let link = BotLink { store: bots.clone(), id: bot.id.clone() };
@@ -6472,7 +6471,7 @@ mod continue_tests {
                     app_requests: None,
                     store: ThreadStore::new(dir.path().join("threads")),
                     policies: PolicyStore::new(hub),
-                    reviews: cx.new(Reviews::new),
+                    reviews: cx.new(PullRequests::new),
                 };
                 let folder = cx.new(|cx| Folder::new(&works_in, cx));
                 let init = ThreadInit::new(ar_store::threads::new_thread_id(now_millis()));
@@ -6503,7 +6502,7 @@ mod continue_tests {
                     app_requests: None,
                     store,
                     policies: PolicyStore::new(Arc::new(ar_data::Hub::in_memory().unwrap())),
-                    reviews: cx.new(Reviews::new),
+                    reviews: cx.new(PullRequests::new),
                 };
                 let folder = cx.new(|cx| Folder::new(&folder, cx));
                 let init = ThreadInit { id, meta: Some(meta), items, offset: 0, bot: None, planner: false };
@@ -7407,7 +7406,7 @@ mod continue_tests {
                 app_requests: None,
                 store: ThreadStore::new(dir.path().join("threads")),
                 policies: PolicyStore::new(hub),
-                reviews: cx.new(Reviews::new),
+                reviews: cx.new(PullRequests::new),
             };
             let folder = cx.new(|cx| Folder::new(&own, cx));
             cx.new(|cx| ThreadRunner::new(app, no_repo.clone(), ThreadInit::new(id), folder, ToolPolicy::default(), cx))

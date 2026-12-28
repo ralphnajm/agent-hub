@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use gpui::{App, Context, EntityId, Window};
 
 use super::board::{Rail, Showing};
-use super::review::{ReviewScreen, ScreenTab};
+use super::pull_request::{PullRequestScreen, ScreenTab};
 use super::tickets_sidebar::TicketsPage;
 use super::tickets_view::TicketScope;
 use super::workspace::{WorkspaceView, show_shortcuts};
@@ -16,7 +16,7 @@ use crate::app_usage::{ran, record};
 use ar_data::app_usage::{Command, Count, How, Place};
 use ar_store::settings::schema::Tab;
 use ar_store::ui_state::{ProjectTab, RepoTab, ViewLayout};
-use ar_tasks::ReviewId;
+use ar_tasks::PullRequestId;
 
 /// How an action came about: by its keys, or from a button that dispatches it.
 pub(super) fn dispatched(window: &Window) -> How {
@@ -48,7 +48,7 @@ impl Shown {
     }
 }
 
-fn review_tab(screen: &ReviewScreen) -> Place {
+fn review_tab(screen: &PullRequestScreen) -> Place {
     match screen.tab {
         ScreenTab::Overview => Place::PullRequestOverview,
         ScreenTab::Files => Place::PullRequestFiles,
@@ -183,7 +183,7 @@ impl WorkspaceView {
             Rail::Tasks => Place::ProjectOverview,
             Rail::Reviews if self.review_history_showing() => Place::PullRequestHistory,
             Rail::Reviews => {
-                let open = self.sidebar.review.and_then(|id| self.reviews_page.screen(ReviewId(id)));
+                let open = self.sidebar.review.and_then(|id| self.reviews_page.screen(PullRequestId(id)));
                 open.map_or(Place::PullRequests, |screen| review_tab(screen.read(cx)))
             }
             Rail::Repos => match &self.sidebar.repo_page {

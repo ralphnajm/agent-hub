@@ -26,7 +26,7 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_repo::refs::{Refs, Worktree};
 use ar_store::threads::{ThreadMeta, ThreadState};
 use ar_tasks::participants::bot_of;
-use ar_tasks::{CodeReview, Task, Tasks, ThreadRef};
+use ar_tasks::{PullRequest, Task, Tasks, ThreadRef};
 
 /// A pull request, ticket or thread a branch, worktree or commit belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,7 +40,7 @@ pub struct Link {
 }
 
 impl Link {
-    fn of_review(review: &CodeReview) -> Self {
+    fn of_review(review: &PullRequest) -> Self {
         Self {
             target: Target::Review(review.id.into()),
             key: Some(review.key()),
@@ -169,7 +169,7 @@ pub fn links<'a>(
     let mut branches: HashMap<String, Vec<Found>> = HashMap::new();
     let mut folders: HashMap<PathBuf, Vec<Found>> = HashMap::new();
     let mut merged: HashMap<String, Vec<Found>> = HashMap::new();
-    let found = |review: &CodeReview| Found { link: Link::of_review(review), updated: review.updated };
+    let found = |review: &PullRequest| Found { link: Link::of_review(review), updated: review.updated };
     for review in tasks.reviews().filter(|review| review.repo.as_deref().is_some_and(ours)) {
         if let Some((branch, _)) = review.request.merges() {
             branches.entry(branch.to_owned()).or_default().push(found(review));

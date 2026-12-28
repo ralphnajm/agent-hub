@@ -8,12 +8,14 @@ use std::path::PathBuf;
 use ar_agents::AgentKind;
 
 use crate::model::{
-    Actor, AgentSpec, Assignee, LineComment, LineRange, Party, ReviewAnswer, ReviewChange, ReviewFile, ReviewRequest,
-    ReviewSnapshot, ReviewState, Status, Task, TaskId, ThreadRef, Verdict,
+    Actor, AgentSpec, Assignee, LineComment, LineRange, Party, PullRequestChange, PullRequestFile, PullRequestSnapshot,
+    PullRequestState, ReviewAnswer, ReviewRequest, Status, Task, TaskId, ThreadRef, Verdict,
 };
 use crate::permissions::Role;
-use crate::review::{CodeReview, NewReview, ReviewId, ReviewOn, ReviewRef, ReviewStatus, Reviewer};
-use crate::review_threads::Texts;
+use crate::pull_request::{
+    NewPullRequest, PullRequest, PullRequestId, PullRequestOn, PullRequestRef, PullRequestStatus, Reviewer,
+};
+use crate::pull_request_threads::Texts;
 use crate::tasks::{NewTask, Op, Refused, Tasks};
 use ar_store::threads::{Participant, Participants, ThreadMeta};
 
@@ -45,23 +47,26 @@ fn ticket_for(tasks: &mut Tasks, assignee: Assignee) -> TaskId {
 }
 
 /// What the work on the branch `fix` shows at `head`: `files` as (path, blob).
-fn snapshot(head: &str, files: &[(&str, &str)]) -> ReviewSnapshot {
-    ReviewSnapshot {
+fn snapshot(head: &str, files: &[(&str, &str)]) -> PullRequestSnapshot {
+    PullRequestSnapshot {
         base: "base0".into(),
         head: head.into(),
         branch: Some("fix".into()),
         base_branch: Some("main".into()),
-        files: files.iter().map(|(path, blob)| ReviewFile { path: (*path).into(), blob: (*blob).into() }).collect(),
+        files: files
+            .iter()
+            .map(|(path, blob)| PullRequestFile { path: (*path).into(), blob: (*blob).into() })
+            .collect(),
         commits: Vec::new(),
         at: 0,
     }
 }
 
-fn request(summary: &str, snapshot: Option<ReviewSnapshot>) -> NewReview {
-    NewReview {
+fn request(summary: &str, snapshot: Option<PullRequestSnapshot>) -> NewPullRequest {
+    NewPullRequest {
         title: "Login fix".into(),
         request: ReviewRequest { summary: summary.into(), snapshot, ..ReviewRequest::default() },
-        ..NewReview::default()
+        ..NewPullRequest::default()
     }
 }
 
@@ -69,10 +74,10 @@ fn ask_as(
     tasks: &mut Tasks,
     role: &Role,
     summary: &str,
-    snapshot: Option<ReviewSnapshot>,
+    snapshot: Option<PullRequestSnapshot>,
     texts: &[(&str, &str)],
     at: i64,
-) -> ReviewId {
+) -> PullRequestId {
     let texts: Texts = texts.iter().map(|(path, text)| ((*path).to_owned(), (*text).to_owned())).collect();
     let op = Op::RequestReview { review: request(summary, snapshot), texts };
     tasks.apply(role, op, at).unwrap().review.expect("a review")
@@ -81,10 +86,10 @@ fn ask_as(
 fn ask(
     tasks: &mut Tasks,
     summary: &str,
-    snapshot: Option<ReviewSnapshot>,
+    snapshot: Option<PullRequestSnapshot>,
     texts: &[(&str, &str)],
     at: i64,
-) -> ReviewId {
+) -> PullRequestId {
     ask_as(tasks, &worker(), summary, snapshot, texts, at)
 }
 
@@ -95,10 +100,10 @@ fn ask_work_as(
     role: &Role,
     work: TaskId,
     summary: &str,
-    snapshot: Option<ReviewSnapshot>,
+    snapshot: Option<PullRequestSnapshot>,
     at: i64,
-) -> ReviewId {
-    let new = NewReview { ticket: Some(work), ..request(summary, snapshot) };
+) -> PullRequestId {
+    let new = NewPullRequest { ticket: Some(work), ..request(summary, snapshot) };
     tasks.apply(role, Op::RequestReview { review: new, texts: Texts::new() }, at).unwrap().review.expect("a review")
 }
 
@@ -119,23 +124,23 @@ fn answer(verdict: Verdict, comment: Option<&str>, line_comments: Vec<LineCommen
     ReviewAnswer { verdict, comment: comment.map(str::to_owned), line_comments, replies: Vec::new() }
 }
 
-fn the(tasks: &Tasks, id: ReviewId) -> &CodeReview {
+fn the(tasks: &Tasks, id: PullRequestId) -> &PullRequest {
     tasks.review(id).unwrap()
 }
 
-fn review(tasks: &Tasks, id: ReviewId) -> &ReviewRequest {
+fn review(tasks: &Tasks, id: PullRequestId) -> &ReviewRequest {
     &the(tasks, id).request
 }
 
-fn state(tasks: &Tasks, id: ReviewId) -> ReviewState {
+fn state(tasks: &Tasks, id: PullRequestId) -> PullRequestState {
     the(tasks, id).state()
 }
 
-fn say(id: ReviewId, thread: Option<u64>, text: Option<&str>, resolve: Option<bool>) -> Op {
+fn say(id: PullRequestId, thread: Option<u64>, text: Option<&str>, resolve: Option<bool>) -> Op {
     Op::ReviewComment { id, thread, text: text.map(str::to_owned), resolve, path: None, lines: None, code: None }
 }
 
-fn events(tasks: &Tasks, id: ReviewId) -> Vec<&ReviewChange> {
+fn events(tasks: &Tasks, id: PullRequestId) -> Vec<&PullRequestChange> {
     review(tasks, id).timeline.iter().map(|event| &event.what).collect()
 }
 
@@ -145,10 +150,10 @@ fn a_review_is_its_own_record_on_its_ticket_never_a_task() {
     let work = ticket(&mut tasks);
     assert_eq!(tasks.get(work).unwrap().status, Status::InDevelopment);
     let id = ask(&mut tasks, "Fixed the redirect", None, &[], 3);
-    assert_eq!(id, ReviewId(1));
+    assert_eq!(id, PullRequestId(1));
     assert_eq!(id.to_string(), "PR-1");
     let review = the(&tasks, id);
-    assert_eq!(review.on, ReviewOn::Ticket { ticket: work });
+    assert_eq!(review.on, PullRequestOn::Ticket { ticket: work });
     assert_eq!(
         (review.requester.clone(), review.reviewers.clone()),
         (Some(thread("a")), vec![Reviewer::first(Party::operator())])
@@ -171,13 +176,13 @@ fn requesting_changes_keeps_the_review_open_and_the_next_request_updates_it() {
     let mut tasks = Tasks::default();
     let work = ticket(&mut tasks);
     let id = ask(&mut tasks, "Fixed the redirect", None, &[], 3);
-    assert_eq!(state(&tasks, id), ReviewState::WaitingOnReviewer);
+    assert_eq!(state(&tasks, id), PullRequestState::WaitingOnReviewer);
     assert!(the(&tasks, id).awaits_reviewer());
 
     let changes = answer(Verdict::ChangesRequested, Some("Nearly"), vec![on_line("a.rs", 2, "two", "Why?")]);
     tasks.apply(&Role::Operator, Op::Answer { id, answer: changes }, 4).unwrap();
-    assert_eq!(state(&tasks, id), ReviewState::ChangesRequested);
-    assert_eq!(the(&tasks, id).status, ReviewStatus::Open);
+    assert_eq!(state(&tasks, id), PullRequestState::ChangesRequested);
+    assert_eq!(the(&tasks, id).status, PullRequestStatus::Open);
     assert!(!the(&tasks, id).awaits_reviewer());
     // Changes requested: the ticket is back in development.
     assert_eq!(tasks.get(work).unwrap().status, Status::InDevelopment);
@@ -187,13 +192,13 @@ fn requesting_changes_keeps_the_review_open_and_the_next_request_updates_it() {
     let again = ask(&mut tasks, "Explained it", None, &[], 5);
     assert_eq!(again, id);
     assert_eq!(tasks.reviews_of(work).len(), 1, "one open review a ticket");
-    assert_eq!(state(&tasks, id), ReviewState::WaitingOnReviewer);
+    assert_eq!(state(&tasks, id), PullRequestState::WaitingOnReviewer);
     assert_eq!(tasks.get(work).unwrap().status, Status::InReview);
     assert_eq!(
         events(&tasks, id),
         [
-            &ReviewChange::Requested { version: None },
-            &ReviewChange::Submitted {
+            &PullRequestChange::Requested { version: None },
+            &PullRequestChange::Submitted {
                 remote: None,
                 verdict: Verdict::ChangesRequested,
                 comment: Some("Nearly".into()),
@@ -201,8 +206,8 @@ fn requesting_changes_keeps_the_review_open_and_the_next_request_updates_it() {
                 round: Some(vec![crate::model::SubmittedComment { thread: 1, index: 0 }]),
                 edited: None
             },
-            &ReviewChange::Updated { version: None, changed: vec![] },
-            &ReviewChange::Comment { remote: None, text: "Explained it".into(), edited: None, deleted: false },
+            &PullRequestChange::Updated { version: None, changed: vec![] },
+            &PullRequestChange::Comment { remote: None, text: "Explained it".into(), edited: None, deleted: false },
         ]
     );
     // What it first said stays its summary.
@@ -210,7 +215,7 @@ fn requesting_changes_keeps_the_review_open_and_the_next_request_updates_it() {
     // A submitted comment answers their request without ending the pull request.
     let note = answer(Verdict::Commented, Some("One more thing"), vec![]);
     tasks.apply(&Role::Operator, Op::Answer { id, answer: note }, 6).unwrap();
-    assert_eq!(state(&tasks, id), ReviewState::Open);
+    assert_eq!(state(&tasks, id), PullRequestState::Open);
     assert!(!the(&tasks, id).awaits_operator());
     let nothing = answer(Verdict::Commented, None, vec![]);
     assert!(tasks.apply(&Role::Operator, Op::Answer { id, answer: nothing }, 6).is_err());
@@ -227,7 +232,7 @@ fn a_thread_shows_the_review_it_asked_for_open_or_last() {
     // Answered, it's still the one it had, with its own state.
     tasks.apply(&Role::Operator, Op::Answer { id, answer: answer(Verdict::Approved, None, vec![]) }, 4).unwrap();
     let shown = tasks.review_asked_by(&thread("a")).unwrap();
-    assert_eq!((shown.id, shown.state()), (id, ReviewState::Approved));
+    assert_eq!((shown.id, shown.state()), (id, PullRequestState::Approved));
 }
 
 #[test]
@@ -238,8 +243,8 @@ fn approving_and_closing_end_the_review() {
     tasks
         .apply(&Role::Operator, Op::Answer { id, answer: answer(Verdict::Approved, Some("Good"), vec![]) }, 4)
         .unwrap();
-    assert_eq!(state(&tasks, id), ReviewState::Approved);
-    assert_eq!(the(&tasks, id).status, ReviewStatus::Closed);
+    assert_eq!(state(&tasks, id), PullRequestState::Approved);
+    assert_eq!(the(&tasks, id).status, PullRequestStatus::Closed);
     assert_eq!(tasks.get(work).unwrap().status, Status::Done, "no branch of its own: approved is done");
     // It takes no more threads on its files from agents; the operator still posts theirs.
     let on_file = Op::ReviewComment {
@@ -257,13 +262,13 @@ fn approving_and_closing_end_the_review() {
     tasks.apply(&Role::Operator, on_file, 5).unwrap();
     tasks.apply(&Role::Operator, say(id, Some(1), Some("And this"), None), 5).unwrap();
     assert_eq!(review(&tasks, id).threads[0].comments.len(), 2);
-    assert_eq!(state(&tasks, id), ReviewState::Approved, "posting doesn't open it again");
+    assert_eq!(state(&tasks, id), PullRequestState::Approved, "posting doesn't open it again");
 
     let mut tasks = Tasks::default();
     let work = ticket(&mut tasks);
     let id = ask(&mut tasks, "Fixed", None, &[], 3);
     tasks.apply(&Role::Operator, Op::Answer { id, answer: answer(Verdict::Closed, None, vec![]) }, 4).unwrap();
-    assert_eq!(state(&tasks, id), ReviewState::Closed);
+    assert_eq!(state(&tasks, id), PullRequestState::Closed);
     assert!(
         tasks.apply(&Role::Operator, Op::Answer { id, answer: answer(Verdict::Approved, None, vec![]) }, 5).is_err()
     );
@@ -280,8 +285,8 @@ fn cancelling_the_ticket_cancels_its_open_review_and_deleting_it_hides_it() {
     let work = ticket(&mut tasks);
     let id = ask(&mut tasks, "Fixed", None, &[], 3);
     tasks.apply(&Role::Operator, Op::SetStatus { id: work, status: Status::Cancelled, comment: None }, 4).unwrap();
-    assert_eq!(state(&tasks, id), ReviewState::Closed);
-    assert_eq!(events(&tasks, id).last(), Some(&&ReviewChange::Cancelled));
+    assert_eq!(state(&tasks, id), PullRequestState::Closed);
+    assert_eq!(events(&tasks, id).last(), Some(&&PullRequestChange::Cancelled));
 
     let mut tasks = Tasks::default();
     let work = ticket(&mut tasks);
@@ -299,7 +304,7 @@ fn a_review_of_work_on_no_ticket_is_on_the_thread_that_asked() {
     let chat = Role::Agent { thread: thread("chat") };
     let id = ask_as(&mut tasks, &chat, "Tidied the docs", None, &[], 3);
     let review = the(&tasks, id);
-    assert_eq!(review.on, ReviewOn::Thread { thread: thread("chat") });
+    assert_eq!(review.on, PullRequestOn::Thread { thread: thread("chat") });
     assert_eq!((review.ticket(), review.repo.clone()), (None, Some(repo())));
     // No ticket is made for it; it waits on the operator by itself.
     assert_eq!(tasks.all().count(), 0);
@@ -310,12 +315,12 @@ fn a_review_of_work_on_no_ticket_is_on_the_thread_that_asked() {
     // Changes requested, the thread asks again: the same review.
     let changes = answer(Verdict::ChangesRequested, Some("Shorter"), vec![]);
     tasks.apply(&Role::Operator, Op::Answer { id, answer: changes }, 4).unwrap();
-    assert_eq!(tasks.thread_reviews_waiting_on_operator(), Vec::<&CodeReview>::new());
+    assert_eq!(tasks.thread_reviews_waiting_on_operator(), Vec::<&PullRequest>::new());
     assert_eq!(ask_as(&mut tasks, &chat, "Shortened", None, &[], 5), id);
     tasks.apply(&Role::Operator, Op::Answer { id, answer: answer(Verdict::Approved, None, vec![]) }, 6).unwrap();
-    assert_eq!((state(&tasks, id), the(&tasks, id).status), (ReviewState::Approved, ReviewStatus::Closed));
+    assert_eq!((state(&tasks, id), the(&tasks, id).status), (PullRequestState::Approved, PullRequestStatus::Closed));
     // Over, another request from the thread opens another.
-    assert_eq!(ask_as(&mut tasks, &chat, "More docs", None, &[], 7), ReviewId(2));
+    assert_eq!(ask_as(&mut tasks, &chat, "More docs", None, &[], 7), PullRequestId(2));
 
     // Asked for by no thread on no ticket, it isn't anywhere: refused.
     let nowhere = Op::RequestReview { review: request("Look", None), texts: Texts::new() };
@@ -330,12 +335,12 @@ fn the_task_ids_a_review_had_still_name_it() {
     // As the migration that made reviews records left them: its task ids are aliases.
     tasks.review_records_mut().get_mut(&id).unwrap().request.aliases = vec![TaskId(71), TaskId(57)];
     for name in ["r1", "t71", "t57"] {
-        let name: ReviewRef = name.parse().unwrap();
+        let name: PullRequestRef = name.parse().unwrap();
         assert_eq!(tasks.review_named(name).map(|review| review.id), Some(id), "{name}");
     }
     assert_eq!(tasks.review_named("t2".parse().unwrap()), None);
     assert_eq!(tasks.review_named("r9".parse().unwrap()), None);
-    assert!("x1".parse::<ReviewRef>().is_err());
+    assert!("x1".parse::<PullRequestRef>().is_err());
 }
 
 #[test]
@@ -378,10 +383,15 @@ fn threads_take_replies_and_are_resolved_by_either_side_and_reopened_by_a_reply(
     assert_eq!(
         events(&tasks, id)[2..],
         [
-            &ReviewChange::Resolved { thread: 1 },
-            &ReviewChange::Reopened { thread: 1 },
-            &ReviewChange::Comment { remote: None, text: "Should I split this?".into(), edited: None, deleted: false },
-            &ReviewChange::Commented { thread: 2 },
+            &PullRequestChange::Resolved { thread: 1 },
+            &PullRequestChange::Reopened { thread: 1 },
+            &PullRequestChange::Comment {
+                remote: None,
+                text: "Should I split this?".into(),
+                edited: None,
+                deleted: false
+            },
+            &PullRequestChange::Commented { thread: 2 },
         ]
     );
     // Nothing to say and nothing to do, or a thread that isn't there, is refused.
@@ -389,7 +399,10 @@ fn threads_take_replies_and_are_resolved_by_either_side_and_reopened_by_a_reply(
     assert!(tasks.apply(&worker(), say(id, Some(9), Some("?"), None), 8).is_err());
     assert!(tasks.apply(&worker(), say(id, None, None, Some(true)), 8).is_err());
     // A review that isn't there is refused.
-    assert!(matches!(tasks.apply(&worker(), say(ReviewId(9), None, Some("?"), None), 8), Err(Refused::NoReview(_))));
+    assert!(matches!(
+        tasks.apply(&worker(), say(PullRequestId(9), None, Some("?"), None), 8),
+        Err(Refused::NoReview(_))
+    ));
 }
 
 #[test]
@@ -420,7 +433,7 @@ fn a_thread_whose_lines_changed_in_an_update_is_outdated() {
     assert!(!threads[2].outdated, "its file didn't change");
     assert!(threads[3].outdated, "its file changed, and what it was on isn't known");
     assert!(!threads[4].outdated, "a thread on a whole file stays");
-    let ReviewChange::Updated { changed, .. } = events(&tasks, id)[2] else { panic!("an update") };
+    let PullRequestChange::Updated { changed, .. } = events(&tasks, id)[2] else { panic!("an update") };
     assert_eq!(changed, &["a.rs".to_owned(), "c.rs".to_owned()]);
     assert_eq!(review(&tasks, id).snapshot.as_ref().unwrap().head, "h2", "it shows the new head");
     // Outdated, it still takes replies and is resolved.
@@ -465,26 +478,26 @@ fn approving_work_on_a_branch_waits_for_its_merge_which_finishes_the_ticket() {
     let id = ask(&mut tasks, "Fixed", Some(snapshot("h1", &[("a.rs", "a1")])), &[], 3);
     assert_eq!(review(&tasks, id).merges(), Some(("fix", "main")));
     tasks.apply(&Role::Operator, Op::Answer { id, answer: answer(Verdict::Approved, None, vec![]) }, 4).unwrap();
-    assert_eq!(state(&tasks, id), ReviewState::Approved);
+    assert_eq!(state(&tasks, id), PullRequestState::Approved);
     assert!(review(&tasks, id).awaits_merge());
     assert_eq!(tasks.get(work).unwrap().status, Status::InReview, "done once the merge lands");
 
     // The squash didn't apply: the agent rebased and asks again, and the approval is void.
     let rebased = ask(&mut tasks, "Rebased on main", Some(snapshot("h2", &[("a.rs", "a2")])), &[], 5);
     assert_eq!(rebased, id);
-    assert_eq!(state(&tasks, id), ReviewState::WaitingOnReviewer);
+    assert_eq!(state(&tasks, id), PullRequestState::WaitingOnReviewer);
     assert_eq!(review(&tasks, id).answer, None);
     tasks.apply(&Role::Operator, Op::Answer { id, answer: answer(Verdict::Approved, None, vec![]) }, 6).unwrap();
 
     let merged = Op::ReviewMerged { id, commit: "0123456789abcdef".into(), subject: "Fix the login redirect".into() };
     tasks.apply(&worker(), merged.clone(), 7).unwrap();
     assert_eq!(tasks.get(work).unwrap().status, Status::Done);
-    assert_eq!(state(&tasks, id), ReviewState::Merged);
+    assert_eq!(state(&tasks, id), PullRequestState::Merged);
     let merge = review(&tasks, id).merged.as_ref().unwrap();
     assert_eq!((merge.short_id(), merge.subject.as_str()), ("0123456", "Fix the login redirect"));
     let last = review(&tasks, id).timeline.last().unwrap();
     assert_eq!(last.by, Actor::Agent { thread: thread("a") });
-    assert!(matches!(&last.what, ReviewChange::Merged { commit, .. } if commit == "0123456789abcdef"));
+    assert!(matches!(&last.what, PullRequestChange::Merged { commit, .. } if commit == "0123456789abcdef"));
     // Once.
     assert!(matches!(tasks.apply(&worker(), merged, 8), Err(Refused::Invalid(_))));
     // What it showed stays pinned.
@@ -499,7 +512,7 @@ fn an_open_approval_takes_comments_and_is_withdrawn_by_a_request_for_changes() {
     for (at, first) in [(4, true), (5, false)] {
         let op = Op::Answer { id, answer: answer(Verdict::Approved, None, vec![]) };
         let applied = tasks.apply(&Role::Operator, op, at).unwrap();
-        assert!(matches!(applied.reviews[0].2, crate::review::ReviewNews::Answered {
+        assert!(matches!(applied.reviews[0].2, crate::pull_request::PullRequestNews::Answered {
             verdict: Verdict::Approved, ask_to_merge,
         } if ask_to_merge == first));
     }
@@ -508,7 +521,7 @@ fn an_open_approval_takes_comments_and_is_withdrawn_by_a_request_for_changes() {
     tasks.apply(&Role::Operator, say(id, None, Some("One more thing"), None), 6).unwrap();
     let changes = answer(Verdict::ChangesRequested, Some("Don't merge yet"), vec![]);
     tasks.apply(&Role::Operator, Op::Answer { id, answer: changes }, 7).unwrap();
-    assert_eq!(state(&tasks, id), ReviewState::ChangesRequested);
+    assert_eq!(state(&tasks, id), PullRequestState::ChangesRequested);
     assert!(!the(&tasks, id).awaits_agent_merge());
     assert_eq!(tasks.get(work).unwrap().status, Status::InDevelopment);
 }
@@ -552,17 +565,20 @@ fn work_merged_without_an_answer_closes_its_review_as_merged() {
     );
     let merged = |id| Op::ReviewMerged { id, commit: "abcdef0123".into(), subject: "Fix".into() };
     tasks.apply(&worker(), merged(id), 5).unwrap();
-    assert_eq!((state(&tasks, id), tasks.get(work).unwrap().status), (ReviewState::Merged, Status::Done));
+    assert_eq!((state(&tasks, id), tasks.get(work).unwrap().status), (PullRequestState::Merged, Status::Done));
 
     // The app finds an open review's work on the base branch: the review follows the branch.
     let mut tasks = Tasks::default();
     let work = ticket(&mut tasks);
     let id = ask(&mut tasks, "Fixed", Some(snapshot("h1", &[("a.rs", "a1")])), &[], 3);
     tasks.apply(&Role::App, merged(id), 4).unwrap();
-    assert_eq!((state(&tasks, id), tasks.get(work).unwrap().status), (ReviewState::Merged, Status::Done));
-    assert_eq!(the(&tasks, id).status, ReviewStatus::Closed);
+    assert_eq!((state(&tasks, id), tasks.get(work).unwrap().status), (PullRequestState::Merged, Status::Done));
+    assert_eq!(the(&tasks, id).status, PullRequestStatus::Closed);
     // Nobody asked for the merge in the app: the timeline only says it was merged.
-    assert_eq!(events(&tasks, id)[1..], [&ReviewChange::Merged { commit: "abcdef0123".into(), subject: "Fix".into() }]);
+    assert_eq!(
+        events(&tasks, id)[1..],
+        [&PullRequestChange::Merged { commit: "abcdef0123".into(), subject: "Fix".into() }]
+    );
     assert!(review(&tasks, id).snapshot.is_some(), "its diff is still there to show");
 
     // A review of work with no branch of its own has nothing to merge.
@@ -585,14 +601,14 @@ fn an_agent_records_the_answer_the_user_gave_in_its_conversation() {
 
     let said = answer(Verdict::Approved, Some("\"Ok you can commit to main\""), vec![]);
     tasks.apply(&worker(), Op::Answer { id, answer: said }, 5).unwrap();
-    assert_eq!(state(&tasks, id), ReviewState::Approved);
+    assert_eq!(state(&tasks, id), PullRequestState::Approved);
     assert_eq!(tasks.get(work).unwrap().status, Status::Done);
     let last = review(&tasks, id).timeline.last().unwrap();
     // The timeline says who recorded it, and what the user said.
     assert_eq!(last.by, Actor::Agent { thread: thread("a") });
     assert_eq!(
         last.what,
-        ReviewChange::Submitted {
+        PullRequestChange::Submitted {
             remote: None,
             verdict: Verdict::Approved,
             comment: Some("\"Ok you can commit to main\"".into()),
@@ -608,7 +624,7 @@ fn an_agent_records_the_answer_the_user_gave_in_its_conversation() {
     let id = ask(&mut tasks, "Fixed", Some(snapshot("h1", &[("a.rs", "a1")])), &[], 3);
     let closed = answer(Verdict::Closed, Some("\"Drop it, t9 replaces this\""), vec![]);
     tasks.apply(&worker(), Op::Answer { id, answer: closed }, 4).unwrap();
-    assert_eq!(state(&tasks, id), ReviewState::Closed);
+    assert_eq!(state(&tasks, id), PullRequestState::Closed);
     assert!(!review(&tasks, id).awaits_merge());
     assert_eq!(tasks.get(work).unwrap().status, Status::InReview);
 }
@@ -683,7 +699,7 @@ fn thread_started_by(id: &str, starter: Participant) -> ThreadMeta {
     meta
 }
 
-fn add_reviewer(id: ReviewId, party: Party, note: Option<&str>) -> Op {
+fn add_reviewer(id: PullRequestId, party: Party, note: Option<&str>) -> Op {
     Op::AddReviewer { id, party, note: note.map(str::to_owned) }
 }
 
@@ -709,7 +725,7 @@ fn a_review_of_a_bots_ticket_asked_by_another_bot_waits_on_the_bot_until_it_adds
     assert_eq!(added.added_by, Some(Actor::Bot { id: "hubie".into() }));
     assert_eq!(added.note.as_deref(), Some("Your call on the API"));
     let note = Some("Your call on the API".to_owned());
-    assert_eq!(events(&tasks, id).last(), Some(&&ReviewChange::ReviewerAdded { party: Party::operator(), note }));
+    assert_eq!(events(&tasks, id).last(), Some(&&PullRequestChange::ReviewerAdded { party: Party::operator(), note }));
     assert_eq!(tasks.waiting_on_operator(|_| false).iter().map(|task| task.id).collect::<Vec<_>>(), [work]);
     // Once is enough.
     assert!(matches!(tasks.apply(&bot, add_reviewer(id, Party::operator(), None), 5), Err(Refused::Invalid(_))));
@@ -727,7 +743,7 @@ fn the_author_cant_add_reviewers_to_its_own_review() {
     let mut own_tasks = Tasks::default();
     let bot = Role::Bot { id: "planner".into() };
     let work = ticket_for(&mut own_tasks, Assignee::Bot { id: "planner".into() });
-    let own = NewReview { ticket: Some(work), ..request("Mine", None) };
+    let own = NewPullRequest { ticket: Some(work), ..request("Mine", None) };
     let asked = Op::RequestReview { review: own, texts: Texts::new() };
     let own = own_tasks.apply(&bot, asked, 5).unwrap().review.unwrap();
     assert!(own_tasks.apply(&bot, add_reviewer(own, Party::Bot { id: "x".into() }, None), 6).is_err());
@@ -749,7 +765,7 @@ fn a_review_waits_on_whom_the_work_is_for_never_on_whom_its_author_picks() {
     // A bot asking about its own ticket's work: whom the bot works for, the operator.
     let mut tasks = Tasks::default();
     let work = ticket_for(&mut tasks, Assignee::Bot { id: "hubie".into() });
-    let own = NewReview { ticket: Some(work), ..request("Mine", None) };
+    let own = NewPullRequest { ticket: Some(work), ..request("Mine", None) };
     let bot = Role::Bot { id: "hubie".into() };
     let id = tasks.apply(&bot, Op::RequestReview { review: own, texts: Texts::new() }, 3).unwrap().review.unwrap();
     assert_eq!(the(&tasks, id).reviewers, [Reviewer::first(Party::operator())]);
@@ -764,7 +780,7 @@ fn a_review_waits_on_whom_the_work_is_for_never_on_whom_its_author_picks() {
         let op = Op::RequestReview { review: request("Look", None), texts: Texts::new() };
         let meta = |_: &ThreadRef| Ok(Some(thread_started_by("chat", starter.clone())));
         let id = tasks.apply_with_threads(&chat, op, 3, None, meta).unwrap().review.unwrap();
-        assert_eq!(the(&tasks, id).on, ReviewOn::Thread { thread: thread("chat") });
+        assert_eq!(the(&tasks, id).on, PullRequestOn::Thread { thread: thread("chat") });
         assert_eq!(the(&tasks, id).reviewers, [Reviewer::first(party)]);
     }
 }
@@ -783,7 +799,7 @@ fn a_reply_to_a_resolved_thread_unresolves_it_whoever_sends_it() {
         tasks.apply(who, say(id, Some(1), Some("One more thing"), None), at + 1).unwrap();
         assert!(!review(&tasks, id).thread(1).unwrap().resolved, "{who:?}");
         let last = review(&tasks, id).timeline.last().unwrap().clone();
-        assert_eq!((last.what, last.at), (ReviewChange::Reopened { thread: 1 }, at + 1));
+        assert_eq!((last.what, last.at), (PullRequestChange::Reopened { thread: 1 }, at + 1));
     }
     // A reply that resolves it as well leaves it resolved, and a reply to an open thread is just a reply.
     tasks.apply(&worker(), say(id, Some(1), Some("Done"), Some(true)), 11).unwrap();
@@ -808,11 +824,16 @@ fn a_comment_on_the_conversation_is_posted_at_once_and_is_no_thread_to_resolve()
     assert_eq!((posted.at, &posted.by), (4, &Actor::Operator));
     assert_eq!(
         posted.what,
-        ReviewChange::Comment { remote: None, text: "Looks close, one question".into(), edited: None, deleted: false }
+        PullRequestChange::Comment {
+            remote: None,
+            text: "Looks close, one question".into(),
+            edited: None,
+            deleted: false
+        }
     );
     assert_eq!(request.last_activity(), Some(4));
     // It changes nothing about where the review stands.
-    assert_eq!(state(&tasks, id), ReviewState::WaitingOnReviewer);
+    assert_eq!(state(&tasks, id), PullRequestState::WaitingOnReviewer);
     assert_eq!(request.answer, None);
     // It has no number: there's nothing to resolve or reply in.
     assert!(tasks.apply(&Role::Operator, say(id, Some(1), None, Some(true)), 5).is_err());
@@ -820,7 +841,7 @@ fn a_comment_on_the_conversation_is_posted_at_once_and_is_no_thread_to_resolve()
     tasks.apply(&worker(), say(id, None, Some("Ask away"), None), 5).unwrap();
     assert_eq!(
         events(&tasks, id).last(),
-        Some(&&ReviewChange::Comment { remote: None, text: "Ask away".into(), edited: None, deleted: false })
+        Some(&&PullRequestChange::Comment { remote: None, text: "Ask away".into(), edited: None, deleted: false })
     );
     assert_eq!(review(&tasks, id).threads, Vec::new());
     // Nothing to say is refused.
@@ -830,7 +851,7 @@ fn a_comment_on_the_conversation_is_posted_at_once_and_is_no_thread_to_resolve()
     tasks.apply(&worker(), say(id, None, Some("Thanks"), None), 7).unwrap();
     assert_eq!(
         events(&tasks, id).last(),
-        Some(&&ReviewChange::Comment { remote: None, text: "Thanks".into(), edited: None, deleted: false })
+        Some(&&PullRequestChange::Comment { remote: None, text: "Thanks".into(), edited: None, deleted: false })
     );
 }
 
@@ -859,7 +880,7 @@ fn the_review_inbox_sorts_reviews_by_who_they_wait_on() {
 }
 
 /// A new thread on `a.rs` that says `text`.
-fn say_on_file(id: ReviewId, text: &str) -> Op {
+fn say_on_file(id: PullRequestId, text: &str) -> Op {
     Op::ReviewComment {
         id,
         thread: None,
@@ -871,7 +892,7 @@ fn say_on_file(id: ReviewId, text: &str) -> Op {
     }
 }
 
-fn edit_text(id: ReviewId, comment: &str, text: Option<&str>) -> Op {
+fn edit_text(id: PullRequestId, comment: &str, text: Option<&str>) -> Op {
     Op::EditReviewComment { id, comment: comment.parse().unwrap(), text: text.map(str::to_owned) }
 }
 
@@ -883,7 +904,7 @@ fn an_author_rewrites_a_reviews_title_and_summary_and_the_timeline_says_so() {
     let op = Op::EditReview { id, title: Some("  New title ".into()), summary: Some("New design".into()) };
     tasks.apply(&worker(), op, 4).unwrap();
     assert_eq!((the(&tasks, id).title.as_str(), review(&tasks, id).summary.as_str()), ("New title", "New design"));
-    assert_eq!(events(&tasks, id).last(), Some(&&ReviewChange::Edited { title: true, summary: true }));
+    assert_eq!(events(&tasks, id).last(), Some(&&PullRequestChange::Edited { title: true, summary: true }));
     // The same words again change nothing and say nothing.
     let count = events(&tasks, id).len();
     let again = Op::EditReview { id, title: Some("New title".into()), summary: Some("New design".into()) };
@@ -913,7 +934,7 @@ fn a_bot_rewrites_the_review_it_opened() {
     let op = Op::EditReview { id, title: None, summary: Some("Final".into()) };
     tasks.apply(&bot, op, 4).unwrap();
     assert_eq!(review(&tasks, id).summary, "Final");
-    assert_eq!(events(&tasks, id).last(), Some(&&ReviewChange::Edited { title: false, summary: true }));
+    assert_eq!(events(&tasks, id).last(), Some(&&PullRequestChange::Edited { title: false, summary: true }));
 }
 
 #[test]
@@ -933,7 +954,7 @@ fn only_its_writer_edits_or_deletes_a_comment() {
     assert_eq!(thread.comments[1].edited, None);
     assert!(matches!(
         events(&tasks, id).last().unwrap(),
-        ReviewChange::Comment { text, edited: Some(111), .. } if text == "Fine overall"
+        PullRequestChange::Comment { text, edited: Some(111), .. } if text == "Fine overall"
     ));
     assert!(matches!(
         tasks.apply(&Role::Operator, edit_text(id, "t1.1", Some("Hm")), 112),
@@ -962,7 +983,7 @@ fn deleting_leaves_a_tombstone_unless_it_was_a_threads_only_comment() {
     // A thread's lone comment takes the thread with it, and what refers to it.
     tasks.apply(&Role::Operator, edit_text(id, "t1.0", None), 110).unwrap();
     assert!(review(&tasks, id).thread(1).is_none());
-    assert!(!events(&tasks, id).contains(&&ReviewChange::Commented { thread: 1 }));
+    assert!(!events(&tasks, id).contains(&&PullRequestChange::Commented { thread: 1 }));
     // With a reply, the first comment shows "deleted" in place.
     tasks.apply(&Role::Operator, edit_text(id, "t2.0", None), 111).unwrap();
     let thread = review(&tasks, id).thread(2).unwrap();
@@ -975,8 +996,8 @@ fn deleting_leaves_a_tombstone_unless_it_was_a_threads_only_comment() {
     tasks.apply(&Role::Operator, say(id, None, Some("Second"), None), 103).unwrap();
     tasks.apply(&Role::Operator, edit_text(id, "c103", None), 114).unwrap();
     assert!(matches!(
-        events(&tasks, id).iter().find(|what| matches!(what, ReviewChange::Comment { .. })).unwrap(),
-        ReviewChange::Comment { deleted: true, text, .. } if text.is_empty()
+        events(&tasks, id).iter().find(|what| matches!(what, PullRequestChange::Comment { .. })).unwrap(),
+        PullRequestChange::Comment { deleted: true, text, .. } if text.is_empty()
     ));
     tasks.apply(&Role::Operator, edit_text(id, "c103.1", Some("Second, edited")), 115).unwrap();
 }
@@ -991,10 +1012,10 @@ fn an_answers_note_can_be_rewritten_and_cleared() {
     tasks.apply(&Role::Operator, edit_text(id, "a100", Some("Almost")), 101).unwrap();
     assert!(matches!(
         events(&tasks, id).last().unwrap(),
-        ReviewChange::Submitted { comment: Some(note), edited: Some(101), .. } if note == "Almost"
+        PullRequestChange::Submitted { comment: Some(note), edited: Some(101), .. } if note == "Almost"
     ));
     tasks.apply(&Role::Operator, edit_text(id, "a100", None), 102).unwrap();
-    assert!(matches!(events(&tasks, id).last().unwrap(), ReviewChange::Submitted { comment: None, .. }));
+    assert!(matches!(events(&tasks, id).last().unwrap(), PullRequestChange::Submitted { comment: None, .. }));
 }
 
 #[test]
@@ -1010,14 +1031,14 @@ fn a_cancelled_review_is_not_rewritten() {
 }
 
 /// A review of the branch at `h1`, answered `verdict` (none: still waiting), then asked again at `h2`.
-fn asked_again(verdict: Option<Verdict>, rebase_only: bool) -> (Tasks, ReviewId, Op) {
+fn asked_again(verdict: Option<Verdict>, rebase_only: bool) -> (Tasks, PullRequestId, Op) {
     let mut tasks = Tasks::default();
     ticket(&mut tasks);
     let id = ask(&mut tasks, "Fixed", Some(snapshot("h1", &[("a.rs", "a1")])), &[], 3);
     if let Some(verdict) = verdict {
         tasks.apply(&Role::Operator, Op::Answer { id, answer: answer(verdict, None, vec![]) }, 4).unwrap();
     }
-    let new = NewReview { rebase_only, ..request("Rebased onto main", Some(snapshot("h2", &[("a.rs", "a1")]))) };
+    let new = NewPullRequest { rebase_only, ..request("Rebased onto main", Some(snapshot("h2", &[("a.rs", "a1")]))) };
     (tasks, id, Op::RequestReview { review: new, texts: Texts::new() })
 }
 
@@ -1037,9 +1058,9 @@ fn a_clean_rebase_moves_the_review_without_asking_anybody_again() {
         assert_eq!(after.request.waiting_on, before.request.waiting_on);
         assert_eq!(after.ticket().map(|ticket| tasks.get(ticket).unwrap().status), ticket);
         let kinds: Vec<_> = events(&tasks, id)[before.request.timeline.len()..].to_vec();
-        assert!(matches!(kinds[0], ReviewChange::Comment { text, .. } if text == "Rebased onto main"));
+        assert!(matches!(kinds[0], PullRequestChange::Comment { text, .. } if text == "Rebased onto main"));
         assert_eq!(kinds.len(), 1, "no event but the author's note");
-        assert!(!events(&tasks, id).iter().any(|event| matches!(event, ReviewChange::Updated { .. })));
+        assert!(!events(&tasks, id).iter().any(|event| matches!(event, PullRequestChange::Updated { .. })));
         assert_eq!(after.request.snapshot.as_ref().unwrap().head, "h2", "it shows the new head");
         assert_eq!(after.request.pin, before.request.pin, "no connector to pin it here");
     }
@@ -1050,8 +1071,8 @@ fn a_rebase_that_changed_something_asks_again_as_before() {
     let (mut tasks, id, op) = asked_again(Some(Verdict::Approved), false);
     let applied = tasks.apply(&worker(), op, 5).unwrap();
     assert_eq!(applied.reviews.len(), 1);
-    assert!(matches!(applied.reviews[0].2, crate::review::ReviewNews::Updated));
+    assert!(matches!(applied.reviews[0].2, crate::pull_request::PullRequestNews::Updated));
     assert_eq!(the(&tasks, id).request.answer, None, "the approval is void");
-    assert_eq!(the(&tasks, id).status, ReviewStatus::Open);
-    assert!(events(&tasks, id).iter().any(|event| matches!(event, ReviewChange::Updated { .. })));
+    assert_eq!(the(&tasks, id).status, PullRequestStatus::Open);
+    assert!(events(&tasks, id).iter().any(|event| matches!(event, PullRequestChange::Updated { .. })));
 }

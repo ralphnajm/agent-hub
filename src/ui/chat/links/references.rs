@@ -14,14 +14,14 @@ use super::Link;
 use crate::ui::documents::Documents;
 use ar_tasks::documents::DocId;
 use ar_tasks::hosted_keys::{HostedKeys, HostedTarget};
-use ar_tasks::{ReviewId, ReviewRef, TaskId, Tasks};
+use ar_tasks::{PullRequestId, PullRequestRef, TaskId, Tasks};
 
 const SCHEME: &str = "agent-hub:";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Reference {
     Ticket(TaskId),
-    Review(ReviewRef),
+    Review(PullRequestRef),
     Document(DocId),
 }
 
@@ -36,14 +36,16 @@ impl Reference {
             "ticket" if digits(TaskId::PREFIX) || digits("t") => Some(Self::Ticket(id.parse().ok()?)),
             "document" if digits(DocId::PREFIX) => Some(Self::Document(id.parse().ok()?)),
             "review" | "pull-request"
-                if ReviewId::PREFIXES.iter().any(|prefix| digits(prefix)) || digits("r") || digits("t") =>
+                if PullRequestId::PREFIXES.iter().any(|prefix| digits(prefix)) || digits("r") || digits("t") =>
             {
                 Some(Self::Review(id.parse().ok()?))
             }
             // A key on a host, as the ticket or review it names.
             "ticket" | "review" | "pull-request" => match (kind, keys.get(id)?) {
                 ("ticket", HostedTarget::Ticket(task)) => Some(Self::Ticket(task)),
-                ("review" | "pull-request", HostedTarget::Review(review)) => Some(Self::Review(ReviewRef::Id(review))),
+                ("review" | "pull-request", HostedTarget::Review(review)) => {
+                    Some(Self::Review(PullRequestRef::Id(review)))
+                }
                 _ => None,
             },
             _ => None,
@@ -108,15 +110,15 @@ pub(super) fn find<'a>(text: &'a str, keys: &'a HostedKeys) -> impl Iterator<Ite
             let (prefix, _) = key.as_str().rsplit_once('-')?;
             match prefix {
                 "AH" => Reference::Ticket(key.as_str().parse().ok()?),
-                "CR" => Reference::Review(ReviewRef::Id(key.as_str().parse().ok()?)),
+                "CR" => Reference::Review(PullRequestRef::Id(key.as_str().parse().ok()?)),
                 // A Linear team can be keyed `PR`: its ticket links where no local pull request is numbered so.
                 "PR" => {
-                    let id: ReviewId = key.as_str().parse().ok()?;
+                    let id: PullRequestId = key.as_str().parse().ok()?;
                     match hosted(key.as_str(), keys) {
                         Some(url) if !keys.has_local(id.number()) => {
                             return Some(Link { range: whole.range(), url });
                         }
-                        _ => Reference::Review(ReviewRef::Id(id)),
+                        _ => Reference::Review(PullRequestRef::Id(id)),
                     }
                 }
                 "DOC" => Reference::Document(key.as_str().parse().ok()?),
@@ -144,7 +146,7 @@ mod tests {
     fn known() -> HostedKeys {
         HostedKeys::of([
             ("WW-9512", HostedTarget::Ticket(TaskId::hosted(1))),
-            ("agent-review#123", HostedTarget::Review(ReviewId::hosted(1))),
+            ("agent-review#123", HostedTarget::Review(PullRequestId::hosted(1))),
         ])
     }
 
@@ -161,8 +163,8 @@ mod tests {
             found(text),
             [
                 ("AH-155", Some(Reference::Ticket(TaskId(155)))),
-                ("CR-9", Some(Reference::Review(ReviewRef::Id(ReviewId(9))))),
-                ("Review CR-10", Some(Reference::Review(ReviewRef::Id(ReviewId(10))))),
+                ("CR-9", Some(Reference::Review(PullRequestRef::Id(PullRequestId(9))))),
+                ("Review CR-10", Some(Reference::Review(PullRequestRef::Id(PullRequestId(10))))),
                 ("AH-11", Some(Reference::Ticket(TaskId(11)))),
                 ("AH-12", Some(Reference::Ticket(TaskId(12)))),
                 ("AH-13", Some(Reference::Ticket(TaskId(13)))),
@@ -191,10 +193,10 @@ mod tests {
             found(text),
             [
                 ("t59", Some(Reference::Ticket(TaskId(59)))),
-                ("Review r3", Some(Reference::Review(ReviewRef::Id(ReviewId(3))))),
+                ("Review r3", Some(Reference::Review(PullRequestRef::Id(PullRequestId(3))))),
                 // The id a review had as a task still names it.
-                ("Review t12", Some(Reference::Review(ReviewRef::Task(TaskId(12))))),
-                ("review:t13", Some(Reference::Review(ReviewRef::Task(TaskId(13)))))
+                ("Review t12", Some(Reference::Review(PullRequestRef::Task(TaskId(12))))),
+                ("review:t13", Some(Reference::Review(PullRequestRef::Task(TaskId(13)))))
             ]
         );
     }
@@ -204,18 +206,22 @@ mod tests {
         let keys = HostedKeys::default();
         for text in ["PR-9", "CR-9", "Review PR-9", "review:PR-9", "Pull request PR-9", "pull request r9"] {
             let links: Vec<_> = find(text, &keys).map(|link| Reference::from_url(&link.url, &keys)).collect();
-            assert_eq!(links, [Some(Reference::Review(ReviewRef::Id(ReviewId(9))))], "{text}");
+            assert_eq!(links, [Some(Reference::Review(PullRequestRef::Id(PullRequestId(9))))], "{text}");
             assert_eq!(find(text, &keys).next().map(|link| &text[link.range]), Some(text), "linked whole");
         }
         for url in ["PR-9", "CR-9", "r9"]
             .iter()
             .flat_map(|id| [format!("agent-hub://pull-request/{id}"), format!("agent-hub://review/{id}")])
         {
-            assert_eq!(Reference::from_url(&url, &keys), Some(Reference::Review(ReviewRef::Id(ReviewId(9)))), "{url}");
+            assert_eq!(
+                Reference::from_url(&url, &keys),
+                Some(Reference::Review(PullRequestRef::Id(PullRequestId(9)))),
+                "{url}"
+            );
         }
         assert_eq!(
             Reference::from_url("agent-hub://pull-request/agent-review#123", &known()),
-            Some(Reference::Review(ReviewRef::Id(ReviewId::hosted(1))))
+            Some(Reference::Review(PullRequestRef::Id(PullRequestId::hosted(1))))
         );
         assert_eq!(find("pr-9 X-PR-9", &keys).count(), 0);
     }
@@ -227,11 +233,11 @@ mod tests {
         let linear = HostedKeys::of([
             ("PR-12", HostedTarget::Ticket(TaskId::hosted(1))),
             ("PR-13", HostedTarget::Ticket(TaskId::hosted(2))),
-            ("app#123", HostedTarget::Review(ReviewId::hosted(1))),
+            ("app#123", HostedTarget::Review(PullRequestId::hosted(1))),
         ])
         .with_local([12]);
         let links: Vec<String> = find("PR-12 PR-13 PR-123", &linear).map(|link| link.url).collect();
-        let local = |id: u64| Reference::Review(ReviewRef::Id(ReviewId(id))).url();
+        let local = |id: u64| Reference::Review(PullRequestRef::Id(PullRequestId(id))).url();
         assert_eq!(links, [local(12), "agent-hub://ticket/PR-13".to_owned(), local(123)]);
         assert_eq!(
             Reference::from_url("agent-hub://ticket/PR-12", &linear),
@@ -248,7 +254,7 @@ mod tests {
         );
         assert_eq!(
             Reference::from_url("agent-hub://review/CR-12", &HostedKeys::default()),
-            Some(Reference::Review(ReviewRef::Id(ReviewId(12))))
+            Some(Reference::Review(PullRequestRef::Id(PullRequestId(12))))
         );
         assert_eq!(
             Reference::from_url("agent-hub://document/DOC-4", &HostedKeys::default()),
@@ -261,11 +267,11 @@ mod tests {
         );
         assert_eq!(
             Reference::from_url("agent-hub://review/r12", &HostedKeys::default()),
-            Some(Reference::Review(ReviewRef::Id(ReviewId(12))))
+            Some(Reference::Review(PullRequestRef::Id(PullRequestId(12))))
         );
         assert_eq!(
             Reference::from_url("agent-hub://review/t12", &HostedKeys::default()),
-            Some(Reference::Review(ReviewRef::Task(TaskId(12))))
+            Some(Reference::Review(PullRequestRef::Task(TaskId(12))))
         );
         for url in [
             "agent-hub://review/t12?query",
@@ -308,7 +314,7 @@ mod tests {
         );
         assert_eq!(
             Reference::from_url("agent-hub://review/agent-review#123", &keys),
-            Some(Reference::Review(ReviewRef::Id(ReviewId::hosted(1))))
+            Some(Reference::Review(PullRequestRef::Id(PullRequestId::hosted(1))))
         );
         // The kind in the link has to be what the key is.
         assert_eq!(Reference::from_url("agent-hub://review/WW-9512", &keys), None);

@@ -247,7 +247,7 @@ fn references(tasks: &Tasks) -> Vec<Reference> {
 /// each best match first, then in their order.
 fn matching_references(query: &str, references: &[Reference]) -> Vec<Reference> {
     let found = ranked_references(query, references);
-    match ar_tasks::ReviewId::current_query(query) {
+    match ar_tasks::PullRequestId::current_query(query) {
         Some(current) if found.is_empty() => ranked_references(&current, references),
         _ => found,
     }

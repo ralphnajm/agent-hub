@@ -496,13 +496,14 @@ mod tests {
         assert_eq!(whose(&hub, "planner").as_deref(), Some("hubie"));
         app(Op::Start { id, thread: thread("worker") });
         // Its review was asked for in one thread, and is merged by a new one.
-        let review = crate::NewReview {
+        let review = crate::NewPullRequest {
             title: "Work".into(),
             ticket: Some(id),
             thread: Some(thread("asker")),
-            ..crate::NewReview::default()
+            ..crate::NewPullRequest::default()
         };
-        let review = app(Op::RequestReview { review, texts: crate::review_threads::Texts::new() }).review.unwrap();
+        let review =
+            app(Op::RequestReview { review, texts: crate::pull_request_threads::Texts::new() }).review.unwrap();
         app(Op::ReviewRequester { id: review, thread: thread("merger") });
         for id in ["worker", "merger"] {
             assert_eq!(whose(&hub, id).as_deref(), Some("hubie"), "{id}");

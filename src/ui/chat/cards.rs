@@ -211,14 +211,14 @@ impl Cards<'_> {
         let bound = item.bind(tasks);
         let (glyph, color) = match (bound.task, bound.review, bound.missing) {
             (_, _, true) => (IconName::CircleDashed, theme.muted_foreground),
-            (_, Some(review), false) => crate::ui::review::state_icon(review, cx),
+            (_, Some(review), false) => crate::ui::pull_request::state_icon(review, cx),
             (Some(task), None, false) => crate::ui::board::status_icon(task.status, cx),
             (None, None, false) => (IconName::Minus, theme.muted_foreground),
         };
         // What the row opens: its ticket, or else its review.
         // A row with a review leads with the review.
         let opens = match (bound.task, bound.review) {
-            (_, Some(review)) => Some(Open::Review(widgets::ReviewOf::Named(review.id.into()))),
+            (_, Some(review)) => Some(Open::Review(widgets::PullRequestOf::Named(review.id.into()))),
             (Some(task), None) => Some(Open::Ticket(task.id)),
             (None, None) => None,
         };
@@ -230,7 +230,7 @@ impl Cards<'_> {
         }
         label.push_str(&bound.title);
         if let Some(review) = bound.review {
-            let _ = write!(label, " · {}", crate::ui::review::state_words(review));
+            let _ = write!(label, " · {}", crate::ui::pull_request::state_words(review));
             if let (Some(id), Some(task)) = (item.ticket, bound.task) {
                 let _ = write!(label, " · Ticket {} {}", tasks.known_key(id), task.status.label());
             }
@@ -308,7 +308,7 @@ impl Cards<'_> {
                                 .flex_none()
                                 .text(Text::Xs, cx)
                                 .text_color(theme.muted_foreground)
-                                .child(SharedString::from(crate::ui::review::state_words(review))),
+                                .child(SharedString::from(crate::ui::pull_request::state_words(review))),
                         )
                         .when_some(item.ticket, |this, id| this.child(self.ticket_chip(id, tasks, number, cx)))
                     })

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use ar_data::data_migrations::{Run, Script};
 use ar_data::{Action, Error, Refused, Tx};
 use ar_repo::git::Repo;
-use ar_tasks::{CodeReview, ReviewId};
+use ar_tasks::{PullRequest, PullRequestId};
 
 pub const SCRIPT: Script = Script { name: "2026_12_09_reviews_merge_into_local_branches", run };
 
@@ -21,8 +21,8 @@ pub const SCRIPT: Script = Script { name: "2026_12_09_reviews_merge_into_local_b
 const SLASHED_BASES: &str = "json_extract(body, '$.request.snapshot.base_branch') LIKE '%/%'";
 
 fn run(run: &mut Run<'_>) -> Result<usize, Error> {
-    let reviews = run.read(|read| read.filter::<CodeReview>(SLASHED_BASES, &[]))?;
-    let local: BTreeMap<ReviewId, (String, String)> = reviews
+    let reviews = run.read(|read| read.filter::<PullRequest>(SLASHED_BASES, &[]))?;
+    let local: BTreeMap<PullRequestId, (String, String)> = reviews
         .iter()
         .filter_map(|review| {
             let stored = review.request.snapshot.as_ref()?.base_branch.clone()?;
@@ -41,7 +41,7 @@ fn run(run: &mut Run<'_>) -> Result<usize, Error> {
 
 /// Each review's stored base and the local branch it becomes.
 #[derive(Debug)]
-struct MergeIntoLocal(BTreeMap<ReviewId, (String, String)>);
+struct MergeIntoLocal(BTreeMap<PullRequestId, (String, String)>);
 
 impl Action for MergeIntoLocal {
     fn name(&self) -> &'static str {
@@ -50,7 +50,7 @@ impl Action for MergeIntoLocal {
 
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
         let invalid = |err: Error| Refused::Invalid(err.to_string());
-        for mut review in tx.read().filter::<CodeReview>(SLASHED_BASES, &[]).map_err(invalid)? {
+        for mut review in tx.read().filter::<PullRequest>(SLASHED_BASES, &[]).map_err(invalid)? {
             let Some((stored, local)) = self.0.get(&review.id) else { continue };
             let Some(snapshot) = review.request.snapshot.as_mut() else { continue };
             if snapshot.base_branch.as_ref() == Some(stored) {
@@ -69,8 +69,8 @@ mod tests {
 
     use ar_data::{Actor as DataActor, Hub};
     use ar_tasks::data::load;
-    use ar_tasks::model::{Actor, ReviewRequest, ReviewSnapshot};
-    use ar_tasks::{ReviewOn, TaskId};
+    use ar_tasks::model::{Actor, PullRequestSnapshot, ReviewRequest};
+    use ar_tasks::{PullRequestOn, TaskId};
 
     use super::*;
 
@@ -85,21 +85,24 @@ mod tests {
         assert!(output.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
     }
 
-    fn review(id: u64, project: &Path, base: &str) -> CodeReview {
-        let snapshot =
-            ReviewSnapshot { branch: Some("work".into()), base_branch: Some(base.into()), ..ReviewSnapshot::default() };
-        CodeReview {
+    fn review(id: u64, project: &Path, base: &str) -> PullRequest {
+        let snapshot = PullRequestSnapshot {
+            branch: Some("work".into()),
+            base_branch: Some(base.into()),
+            ..PullRequestSnapshot::default()
+        };
+        PullRequest {
             remote: None,
-            id: ReviewId(id),
+            id: PullRequestId(id),
             title: format!("Review {id}"),
             repo: Some(project.to_path_buf()),
-            on: ReviewOn::Ticket { ticket: TaskId(id) },
+            on: PullRequestOn::Ticket { ticket: TaskId(id) },
             reviewers: Vec::new(),
             linked_from: None,
             requester: None,
             merger: false,
             created_by: Actor::Operator,
-            status: ar_tasks::ReviewStatus::Open,
+            status: ar_tasks::PullRequestStatus::Open,
             request: ReviewRequest { snapshot: Some(snapshot), ..ReviewRequest::default() },
             created: 1,
             updated: 2,
@@ -107,7 +110,7 @@ mod tests {
     }
 
     #[derive(Debug)]
-    struct Before(Vec<CodeReview>);
+    struct Before(Vec<PullRequest>);
 
     impl Action for Before {
         fn name(&self) -> &'static str {

@@ -18,7 +18,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::ReviewHost;
+use crate::PullRequestHost;
 use crate::connection::connection;
 use crate::data::{HistoryEntry, invalid};
 use crate::files::{self, Embed, FileStore, Media};
@@ -26,8 +26,8 @@ use crate::hosted::images::{self, Fetch};
 use crate::model::{Task, TaskId};
 use crate::project_updates::ProjectUpdate;
 use crate::projects::{Project, ProjectId};
+use crate::pull_request::{PullRequest, PullRequestId};
 use crate::remote::Host;
-use crate::review::{CodeReview, ReviewId};
 
 const MB: u64 = 1024 * 1024;
 /// The most GitHub takes of an image, and of a video.
@@ -229,11 +229,11 @@ pub fn as_hosted(read: &Reader<'_>, host: Host, scope: &str, text: &str) -> Resu
 }
 
 /// [`as_hosted`] for a pull request's text.
-pub(crate) fn review_text(read: &Reader<'_>, review: &CodeReview, text: &str) -> Result<String, Error> {
+pub(crate) fn review_text(read: &Reader<'_>, review: &PullRequest, text: &str) -> Result<String, Error> {
     match review
         .remote
         .as_ref()
-        .filter(|_| review.host() == ReviewHost::Github)
+        .filter(|_| review.host() == PullRequestHost::Github)
         .and_then(|remote| remote.scope.as_deref())
     {
         Some(scope) => as_hosted(read, Host::Github, scope, text),
@@ -380,8 +380,8 @@ pub fn no_write(scope: &str) -> String {
 
 /// Why the file `name` of `size` bytes can't go on `review`'s host, as far as is known before
 /// it's sent; none for a review that isn't on GitHub.
-pub fn review_refusal(read: &Reader<'_>, review: &CodeReview, name: &str, size: u64) -> Result<Option<String>, Error> {
-    let remote = review.remote.as_ref().filter(|_| review.host() == ReviewHost::Github);
+pub fn review_refusal(read: &Reader<'_>, review: &PullRequest, name: &str, size: u64) -> Result<Option<String>, Error> {
+    let remote = review.remote.as_ref().filter(|_| review.host() == PullRequestHost::Github);
     let Some(scope) = remote.and_then(|remote| remote.scope.as_deref()) else { return Ok(None) };
     let can_write = connection(read, Host::Github)?
         .and_then(|conn| conn.repos.into_iter().find(|repo| repo.name == scope))
@@ -471,7 +471,7 @@ fn destination(
 ) -> Result<Option<(Host, String, PathBuf)>, Error> {
     let payload = &effect.payload;
     if effect.kind.starts_with("pr.") {
-        let Some(id) = field::<ReviewId>(&payload["target"], "review") else { return Ok(None) };
+        let Some(id) = field::<PullRequestId>(&payload["target"], "review") else { return Ok(None) };
         let scope = payload["target"]["scope"].as_str().unwrap_or_default().to_owned();
         return Ok(crate::data::review(read, id)?.map(|review| (Host::Github, scope, store.review_home(&review))));
     }
@@ -638,8 +638,8 @@ fn relink_kept(
 ) -> Result<(), Refused> {
     let key = |name: &str| field::<TaskId>(payload, name).map(TaskId::key);
     if kind.starts_with("pr.") {
-        if let Some(id) = field::<ReviewId>(&payload["target"], "review") {
-            relink_entity::<CodeReview>(tx, &id.key(), links, host)?;
+        if let Some(id) = field::<PullRequestId>(&payload["target"], "review") {
+            relink_entity::<PullRequest>(tx, &id.key(), links, host)?;
         }
     } else if kind.starts_with("comment.") {
         if let Some(id) = payload["entry"].as_str() {

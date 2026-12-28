@@ -19,7 +19,7 @@ pub mod linear_projects;
 pub mod linear_relations;
 mod projects;
 pub use projects::{open_milestone_ids, open_project_ids, project_by_remote};
-pub mod reviews;
+pub mod pull_requests;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -303,7 +303,7 @@ pub enum HostedAction {
     /// Upsert one page (its connector alone); made with [`HostedAction::store`].
     Store(Box<Pulled>),
     /// Upsert pull requests as reviews.
-    StoreReviews(Box<reviews::PulledReviews>),
+    StoreReviews(Box<pull_requests::PulledPullRequests>),
     /// Ask for hosted ticket `task` to be read again now (the user, or the app).
     Refresh { task: TaskId },
 }
@@ -325,7 +325,7 @@ impl Action for HostedAction {
 
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
         match self {
-            Self::StoreReviews(pulled) => reviews::store(tx, pulled),
+            Self::StoreReviews(pulled) => pull_requests::store(tx, pulled),
             Self::Store(pulled) => {
                 let host = pulled.host;
                 let connector = matches!(tx.actor(), DataActor::Connector { name } if name == host.key());

@@ -25,7 +25,7 @@ use serde_json::Value;
 
 use crate::hosted_keys::{HostedKeys, HostedTarget};
 use crate::model::{Status, Task, TaskId};
-use crate::review::{CodeReview, ReviewRef};
+use crate::pull_request::{PullRequest, PullRequestRef};
 use crate::tasks::Tasks;
 
 /// The language of a widget's fenced block.
@@ -72,7 +72,7 @@ pub struct WorkItems {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkItem {
     pub ticket: Option<TaskId>,
-    pub review: Option<ReviewRef>,
+    pub review: Option<PullRequestRef>,
     /// What the agent called a ticket or review on a host (`WW-9514`), whose id says nothing to people.
     pub ticket_key: Option<String>,
     pub review_key: Option<String>,
@@ -121,7 +121,7 @@ pub enum ActionKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Open {
     Ticket(TaskId),
-    Review(ReviewOf),
+    Review(PullRequestOf),
     /// A thread, by its id.
     Thread(String),
     /// A web page.
@@ -130,13 +130,13 @@ pub enum Open {
 
 /// The review an action is on: one named, or a ticket's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReviewOf {
-    Named(ReviewRef),
+pub enum PullRequestOf {
+    Named(PullRequestRef),
     Ticket(TaskId),
 }
 
-impl ReviewOf {
-    pub fn review(self, tasks: &Tasks) -> Option<&CodeReview> {
+impl PullRequestOf {
+    pub fn review(self, tasks: &Tasks) -> Option<&PullRequest> {
         match self {
             Self::Named(name) => tasks.review_named(name),
             Self::Ticket(id) => tasks.review_of(id),
@@ -195,10 +195,10 @@ impl ActionKind {
     }
 }
 
-fn review_key(of: ReviewOf) -> String {
+fn review_key(of: PullRequestOf) -> String {
     match of {
-        ReviewOf::Named(name) => name.to_string(),
-        ReviewOf::Ticket(id) => format!("review of {id}"),
+        PullRequestOf::Named(name) => name.to_string(),
+        PullRequestOf::Ticket(id) => format!("review of {id}"),
     }
 }
 
@@ -213,7 +213,7 @@ pub struct Bound<'a> {
     /// The ticket, when it's there (not deleted).
     pub task: Option<&'a Task>,
     /// The review: the one named, or else the ticket's.
-    pub review: Option<&'a CodeReview>,
+    pub review: Option<&'a PullRequest>,
     /// What it's called: the ticket's title, the review's, or the agent's.
     pub title: String,
     /// It names a ticket or review that isn't there.
@@ -433,7 +433,7 @@ fn work_item(raw: RawItem, keys: &HostedKeys) -> Result<WorkItem, String> {
         .filter_map(Result::transpose)
         .collect::<Result<_, _>>()?;
     let ticket_key = text(raw.ticket).filter(|_| ticket.is_some_and(TaskId::is_hosted));
-    let review_key = text(raw.review).filter(|_| matches!(review, Some(ReviewRef::Id(id)) if id.is_hosted()));
+    let review_key = text(raw.review).filter(|_| matches!(review, Some(PullRequestRef::Id(id)) if id.is_hosted()));
     Ok(WorkItem { ticket, review, ticket_key, review_key, title, facts, note: text(raw.note), actions })
 }
 
@@ -441,7 +441,7 @@ fn work_item(raw: RawItem, keys: &HostedKeys) -> Result<WorkItem, String> {
 fn action_of(
     raw: RawAction,
     ticket: Option<TaskId>,
-    review: Option<ReviewRef>,
+    review: Option<PullRequestRef>,
     keys: &HostedKeys,
 ) -> Result<Option<Action>, String> {
     let own_ticket = raw.ticket.as_deref().map(|text| ticket_id(text, keys)).transpose()?;
@@ -458,11 +458,11 @@ fn action_of(
             } else if let Some(thread) = text(raw.thread) {
                 ActionKind::Open(Open::Thread(thread))
             } else if let Some(name) = own_review {
-                ActionKind::Open(Open::Review(ReviewOf::Named(name)))
+                ActionKind::Open(Open::Review(PullRequestOf::Named(name)))
             } else if let Some(id) = own_ticket.or(ticket) {
                 ActionKind::Open(Open::Ticket(id))
             } else if let Some(name) = review {
-                ActionKind::Open(Open::Review(ReviewOf::Named(name)))
+                ActionKind::Open(Open::Review(PullRequestOf::Named(name)))
             } else {
                 return Err("open needs a ticket, review, thread or url".to_owned());
             }
@@ -496,7 +496,7 @@ fn ticket_id(text: &str, keys: &HostedKeys) -> Result<TaskId, String> {
 }
 
 /// The review `text` names: `PR-12`, or its key on its host (`agent-review#123`).
-fn review_name(text: &str, keys: &HostedKeys) -> Result<ReviewRef, String> {
+fn review_name(text: &str, keys: &HostedKeys) -> Result<PullRequestRef, String> {
     text.parse().or_else(|err| match keys.get(text.trim()) {
         Some(HostedTarget::Review(id)) => Ok(id.into()),
         _ => Err(err),
@@ -615,12 +615,12 @@ mod tests {
             ))
         };
         assert_eq!(card("pull_request"), card("review"));
-        assert_eq!(list(card("pull_request")).items[0].review, Some(ReviewRef::Id(crate::ReviewId(12))));
+        assert_eq!(list(card("pull_request")).items[0].review, Some(PullRequestRef::Id(crate::PullRequestId(12))));
     }
 
     #[test]
     fn a_card_names_a_ticket_and_a_pull_request_by_their_hosts_keys() {
-        let (ticket, review) = (TaskId::hosted(7), crate::ReviewId::hosted(3));
+        let (ticket, review) = (TaskId::hosted(7), crate::PullRequestId::hosted(3));
         let keys = HostedKeys::of([
             ("WW-9674", HostedTarget::Ticket(ticket)),
             ("agent-review#123", HostedTarget::Review(review)),
@@ -632,9 +632,9 @@ mod tests {
         assert_eq!(block.fallback(body, None), "- WW-9674 · PR-62\n- agent-review#123");
         let list = list(block);
         assert_eq!(list.items[0].ticket, Some(ticket));
-        assert_eq!(list.items[0].review, Some(ReviewRef::Id(crate::ReviewId(62))));
+        assert_eq!(list.items[0].review, Some(PullRequestRef::Id(crate::PullRequestId(62))));
         assert_eq!(list.items[0].actions[0].kind, ActionKind::Start(ticket));
-        assert_eq!(list.items[1].review, Some(ReviewRef::Id(review)));
+        assert_eq!(list.items[1].review, Some(PullRequestRef::Id(review)));
         assert_eq!(list.items[1].actions[0].kind, ActionKind::Open(Open::Ticket(ticket)));
         // One Agent Hub doesn't have, or that names the other kind.
         for wrong in [r#"{"ticket": "WW-1"}"#, r#"{"ticket": "agent-review#123"}"#, r#"{"review": "WW-9674"}"#] {
@@ -650,7 +650,7 @@ mod tests {
         assert_eq!(list.items.len(), 3);
         let first = &list.items[0];
         assert_eq!(first.ticket, Some(TaskId(1)));
-        assert_eq!(first.review, Some(ReviewRef::Id(crate::ReviewId(12))));
+        assert_eq!(first.review, Some(PullRequestRef::Id(crate::PullRequestId(12))));
         assert_eq!(first.facts[0].link(), Some("https://t1.example.com"));
         // An item's actions are on its ticket and review unless they name their own.
         // The saved approve is dropped quietly, leaving the rest of the card.

@@ -20,7 +20,8 @@ use ar_store::threads::new_thread_id;
 use ar_tasks::events::InThread;
 use ar_tasks::sync::{self, Effect, Notice, ThreadEvent};
 use ar_tasks::{
-    Actor, AgentChange, Applied, FileStore, Op, ReviewId, Role, Status, TaskId, ThreadRef, participants::task_party,
+    Actor, AgentChange, Applied, FileStore, Op, PullRequestId, Role, Status, TaskId, ThreadRef,
+    participants::task_party,
 };
 use ar_tools::tasks::{self as task_tools, Call};
 
@@ -316,7 +317,7 @@ impl WorkspaceView {
                         .tasks
                         .tasks()
                         .review(review)
-                        .and_then(ar_tasks::CodeReview::ticket)
+                        .and_then(ar_tasks::PullRequest::ticket)
                         .map_or_else(|| review.to_string(), |task| self.tasks.tasks().known_key(task));
                     self.queue_bot_notice(
                         &id,
@@ -459,7 +460,7 @@ impl WorkspaceView {
     }
 
     /// `text` about review `id` with its files linked by their paths, which agents open them by.
-    fn review_paths(&self, id: ReviewId, text: &str) -> String {
+    fn review_paths(&self, id: PullRequestId, text: &str) -> String {
         let store = FileStore::app();
         match self.tasks.tasks().review(id) {
             Some(review) => readable(text, &store.review_home(review), &store, self.tasks.tasks().hosted_files()),
@@ -473,7 +474,7 @@ impl WorkspaceView {
     pub(super) fn deliver_review(
         &mut self,
         thread: &ThreadRef,
-        review: ReviewId,
+        review: PullRequestId,
         text: String,
         cx: &mut Context<Self>,
     ) {
@@ -491,7 +492,7 @@ impl WorkspaceView {
     /// (or else the default model), in the
     /// review's repo. It's the
     /// review's requester from then on, and works for whom its ticket does.
-    fn merging_thread(&mut self, id: ReviewId, cx: &mut Context<Self>) -> Option<Entity<ThreadRunner>> {
+    fn merging_thread(&mut self, id: PullRequestId, cx: &mut Context<Self>) -> Option<Entity<ThreadRunner>> {
         let tasks = self.tasks.tasks();
         let review = tasks.review(id)?;
         if !review.awaits_agent_merge() {
@@ -521,7 +522,7 @@ impl WorkspaceView {
     }
 
     /// The card a message about review `id` shows as in its thread.
-    pub(super) fn review_card(&self, id: ReviewId, text: String) -> MessageCard {
+    pub(super) fn review_card(&self, id: PullRequestId, text: String) -> MessageCard {
         let review = self.tasks.tasks().review(id);
         let title = review
             .map_or_else(|| format!("Pull request {id}"), |review| format!("Pull request {id} · {}", review.title));
@@ -819,9 +820,10 @@ impl WorkspaceView {
         }
         let name = arguments.get("id").and_then(serde_json::Value::as_str).and_then(|id| id.parse().ok());
         let tasks = self.tasks.tasks();
-        let review = name.and_then(|name: ar_tasks::ReviewRef| tasks.review_named(name));
-        let book = self.tasks.hub().read(ar_tasks::review_checks::book).ok();
-        match review.zip(book).and_then(|(review, book)| ar_tasks::review_checks::describe(review, &book, now())) {
+        let review = name.and_then(|name: ar_tasks::PullRequestRef| tasks.review_named(name));
+        let book = self.tasks.hub().read(ar_tasks::pull_request_checks::book).ok();
+        match review.zip(book).and_then(|(review, book)| ar_tasks::pull_request_checks::describe(review, &book, now()))
+        {
             Some(checks) => format!("{answer}\n\n{checks}"),
             None => answer,
         }

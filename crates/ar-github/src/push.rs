@@ -13,7 +13,7 @@ use ar_tasks::hosted::github_edits::{
     CommentEditPush, CommentKind, CommentPush, EditPush, GithubEditAction, Land, ReplyPush, ReviewPush, ReviewerPush,
     StatePush, Target, linked, merge_method, split_marker, thread_remote, with_marker,
 };
-use ar_tasks::{CodeReview, RemoteId};
+use ar_tasks::{PullRequest, RemoteId};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -182,7 +182,7 @@ impl Sender<'_> {
 
     /// The review as it is now, if it's still the pull request the push was made for and the
     /// connection is on.
-    fn review(&self, target: &Target) -> Result<CodeReview, Stop> {
+    fn review(&self, target: &Target) -> Result<PullRequest, Stop> {
         let found = self.ctx.read(|read| {
             let Some(review) = ar_tasks::data::review(read, target.review)? else { return Ok(None) };
             let same = review.remote.as_ref().and_then(|remote| remote.id.as_deref()) == Some(target.pr.as_str());
@@ -329,7 +329,7 @@ impl Sender<'_> {
     }
 
     /// Adds what the pending review `id` still lacks and submits it.
-    fn fill_review(&self, push: &ReviewPush, review: &CodeReview, id: &str) -> Result<(), Stop> {
+    fn fill_review(&self, push: &ReviewPush, review: &PullRequest, id: &str) -> Result<(), Stop> {
         for thread in push.threads.iter().filter(|thread| thread.line.is_none()) {
             let input = json!({
                 "pullRequestReviewId": id, "path": thread.path, "body": thread.body, "subjectType": "FILE",
@@ -349,7 +349,7 @@ impl Sender<'_> {
         Ok(())
     }
 
-    fn ack_review(&self, push: &ReviewPush, review: &CodeReview, found: Found) -> Result<(), Stop> {
+    fn ack_review(&self, push: &ReviewPush, review: &PullRequest, found: Found) -> Result<(), Stop> {
         let mut used = vec![false; found.comments.len()];
         let mut threads = Vec::new();
         for thread in &push.threads {

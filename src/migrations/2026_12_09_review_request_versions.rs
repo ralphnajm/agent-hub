@@ -3,7 +3,7 @@
 
 use ar_data::data_migrations::{Run, Script};
 use ar_data::{Action, Error, Refused, Tx};
-use ar_tasks::CodeReview;
+use ar_tasks::PullRequest;
 
 pub const SCRIPT: Script = Script { name: "2026_12_09_review_request_versions", run };
 
@@ -14,7 +14,7 @@ const WITHOUT_VERSION: &str = "
 ";
 
 fn run(run: &mut Run<'_>) -> Result<usize, Error> {
-    let count = run.read(|read| Ok(read.filter::<CodeReview>(WITHOUT_VERSION, &[])?.len()))?;
+    let count = run.read(|read| Ok(read.filter::<PullRequest>(WITHOUT_VERSION, &[])?.len()))?;
     if count > 0 {
         run.apply(&RecordMissingVersions)?;
     }
@@ -33,7 +33,7 @@ impl Action for RecordMissingVersions {
         // Deserializing these events leaves version at None, serialized as null.
         for review in tx
             .read()
-            .filter::<CodeReview>(WITHOUT_VERSION, &[])
+            .filter::<PullRequest>(WITHOUT_VERSION, &[])
             .map_err(|err: Error| Refused::Invalid(err.to_string()))?
         {
             tx.put(&review);
@@ -56,7 +56,7 @@ mod tests {
         struct OldReview(Value);
 
         impl Entity for OldReview {
-            const KIND: &'static str = CodeReview::KIND;
+            const KIND: &'static str = PullRequest::KIND;
 
             fn id(&self) -> String {
                 "r1".to_owned()
@@ -92,7 +92,7 @@ mod tests {
         hub.apply(&Actor::App, &Seed).unwrap();
         assert_eq!(super::super::run_one(&hub, SCRIPT), 1);
         assert_eq!(super::super::run_one(&hub, SCRIPT), 0);
-        let review = hub.read(|read| read.get::<CodeReview>("r1")).unwrap().unwrap();
+        let review = hub.read(|read| read.get::<PullRequest>("r1")).unwrap().unwrap();
         let events = &review.request.timeline;
         assert!(events[0].version().is_none());
         assert!(events[1].version().is_none());

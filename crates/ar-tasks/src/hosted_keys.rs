@@ -5,14 +5,14 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::model::TaskId;
-use crate::review::ReviewId;
+use crate::pull_request::PullRequestId;
 use crate::tasks::Tasks;
 
 /// What a hosted key names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostedTarget {
     Ticket(TaskId),
-    Review(ReviewId),
+    Review(PullRequestId),
 }
 
 /// Every key of a hosted ticket (and the keys it had before) and of a hosted
@@ -77,8 +77,8 @@ impl HostedKeys {
 #[cfg(test)]
 mod tests {
     use crate::model::Task;
+    use crate::pull_request::PullRequest;
     use crate::remote::{Host, Remote};
-    use crate::review::CodeReview;
 
     use super::*;
 
@@ -93,8 +93,8 @@ mod tests {
         task
     }
 
-    fn review(id: &str, key: &str) -> CodeReview {
-        let mut review: CodeReview = serde_json::from_value(serde_json::json!({
+    fn review(id: &str, key: &str) -> PullRequest {
+        let mut review: PullRequest = serde_json::from_value(serde_json::json!({
             "id": id, "title": "Pull request", "on": {"type": "ticket", "ticket": "h1"},
             "created_by": {"type": "app"}, "created": 1, "updated": 1,
         }))
@@ -111,7 +111,7 @@ mod tests {
         assert_eq!(keys.get("WW-9514"), Some(HostedTarget::Ticket(TaskId::hosted(1))));
         assert_eq!(keys.get("ww-9514"), Some(HostedTarget::Ticket(TaskId::hosted(1))));
         assert_eq!(keys.get("OPS-7"), Some(HostedTarget::Ticket(TaskId::hosted(1))), "a key it had");
-        assert_eq!(keys.get("agent-review#123"), Some(HostedTarget::Review(ReviewId::hosted(1))));
+        assert_eq!(keys.get("agent-review#123"), Some(HostedTarget::Review(PullRequestId::hosted(1))));
         assert_eq!(keys.get("WW-1"), None, "a deleted ticket");
         assert_eq!(keys.get("ISO-9001"), None);
         assert!(HostedKeys::default().get("WW-9514").is_none());

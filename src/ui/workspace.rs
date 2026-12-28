@@ -19,7 +19,7 @@ use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use crate::agents;
 use crate::clock::now_millis;
 use crate::data::{self, Live};
-use crate::reviews::{ReviewEvent, Reviews};
+use crate::pull_requests::{PullRequestEvent, PullRequests};
 use crate::runner::{
     BotLink, ItemsChanged, MoveWorkspace, PassOn, SaveThread, SharedContext, TRANSCRIPT_PAGE, ThreadInit, ThreadRunner,
 };
@@ -173,7 +173,7 @@ pub struct WorkspaceView {
     /// The tickets assigned to bots as last seen, to tell a bot of those newly assigned to it.
     pub(super) bot_assignments: BTreeMap<ar_tasks::TaskId, String>,
     /// The reviews on no ticket waiting on the operator, as last told.
-    pub(super) operator_reviews: BTreeSet<ar_tasks::ReviewId>,
+    pub(super) operator_reviews: BTreeSet<ar_tasks::PullRequestId>,
     /// The change log's position the threads were last read at, or changed here.
     threads_seq: i64,
     _threads: Entity<Live<ThreadsSnapshot>>,
@@ -191,10 +191,10 @@ pub struct WorkspaceView {
     /// The row of a bot's Upcoming whose details are open, as `<bot>/<automation>`.
     pub(super) upcoming_popover: Option<String>,
     /// The reviews among them, as the chats show them.
-    pub(super) reviews: Entity<Reviews>,
+    pub(super) reviews: Entity<PullRequests>,
     _review_feedback: Entity<Live<Vec<ar_tasks::review_delivery::Incoming>>>,
     /// What the git connector found of the reviews' work, which merges follow.
-    review_git: Entity<Live<ar_tasks::review_git::Book>>,
+    review_git: Entity<Live<ar_tasks::pull_request_git::Book>>,
     /// The merge claim the tool call being answered made (its id), if it made one.
     pub(super) claimed: Option<String>,
     /// The answers of tool calls that claimed a merge, waiting on the git
@@ -313,7 +313,7 @@ pub struct WorkspaceView {
     /// The global search, over every screen while open.
     pub(super) quick_open: Entity<super::quick_open::QuickOpen>,
     /// The review open on its own screen, over the rest of the main area.
-    pub(super) review_screen: Option<Entity<crate::ui::review::ReviewScreen>>,
+    pub(super) review_screen: Option<Entity<crate::ui::pull_request::PullRequestScreen>>,
     /// The bot's thread read over the page it was opened from, as a review is;
     /// not kept across restarts.
     pub(super) worker_view: Option<super::worker_view::WorkerView>,
@@ -321,7 +321,7 @@ pub struct WorkspaceView {
     pub(super) unavailable_told: HashSet<String>,
     pub(super) review_events: Option<Subscription>,
     /// The Reviews screen's screens and keys.
-    pub(super) reviews_page: super::reviews_page::ReviewsPage,
+    pub(super) reviews_page: super::pull_requests_page::PullRequestsPage,
     pub(super) projects_page: super::projects_page::ProjectsPage,
     /// What was on screen as the window last drew, to count what's opened.
     pub(super) shown: Option<Shown>,
@@ -384,7 +384,7 @@ impl WorkspaceView {
             workspace.select(&repo);
         }
         let catalog = Catalog::follow(cx);
-        let reviews = cx.new(Reviews::new);
+        let reviews = cx.new(PullRequests::new);
         let tasks = TaskBook::new(cx);
         // The threads of every repo, as the data layer has them; the sidebar reads them.
         let threads = Live::new(thread_data::KINDS, threads_snapshot, cx);
@@ -477,7 +477,7 @@ impl WorkspaceView {
             }
         })
         .detach();
-        cx.subscribe_in(&reviews, window, |this: &mut Self, _, event: &ReviewEvent, window, cx| {
+        cx.subscribe_in(&reviews, window, |this: &mut Self, _, event: &PullRequestEvent, window, cx| {
             this.answer_review(event, window, cx);
         })
         .detach();
@@ -490,7 +490,7 @@ impl WorkspaceView {
             ar_tasks::review_delivery::incoming,
             cx,
         );
-        let review_git = Live::new(ar_tasks::review_git::KINDS, ar_tasks::review_git::book, cx);
+        let review_git = Live::new(ar_tasks::pull_request_git::KINDS, ar_tasks::pull_request_git::book, cx);
         cx.observe(&review_git, |this: &mut Self, book, cx| {
             let book = book.read(cx).get().clone();
             this.follow_review_git(&book, cx);
@@ -646,7 +646,7 @@ impl WorkspaceView {
             worker_view: None,
             unavailable_told: HashSet::new(),
             review_events: None,
-            reviews_page: super::reviews_page::ReviewsPage::new(&review_history_query, window, cx),
+            reviews_page: super::pull_requests_page::PullRequestsPage::new(&review_history_query, window, cx),
             projects_page: super::projects_page::ProjectsPage::new(),
             shown: None,
         };

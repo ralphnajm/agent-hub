@@ -32,7 +32,7 @@ mod tests {
     use ar_tasks::history::{Cause, Change};
     use ar_tasks::legacy_reviews::ReviewRow;
     use ar_tasks::reviews::ReviewDraft;
-    use ar_tasks::{ReviewId, ReviewOn, ReviewRef, ReviewStatus, Status, TaskId, ThreadRef};
+    use ar_tasks::{PullRequestId, PullRequestOn, PullRequestRef, PullRequestStatus, Status, TaskId, ThreadRef};
 
     use super::super::split_task_assignments::CombinedAssignment;
     use super::*;
@@ -157,18 +157,18 @@ mod tests {
         let on_ticket = tasks.reviews_of(TaskId(1));
         assert_eq!(on_ticket.len(), 1);
         let chain = on_ticket[0];
-        assert_eq!(chain.id, ReviewId(1));
-        assert_eq!(chain.status, ReviewStatus::Open);
+        assert_eq!(chain.id, PullRequestId(1));
+        assert_eq!(chain.status, PullRequestStatus::Open);
         assert_eq!(chain.request.aliases, [TaskId(5), TaskId(2), TaskId(3), TaskId(4)]);
         assert_ne!(chain.request.timeline, Vec::new());
         assert_eq!(chain.requester, Some(ThreadRef { repo: PROJECT.into(), id: "a".into() }));
         for old in 2..=5 {
-            assert_eq!(tasks.review_named(ReviewRef::Task(TaskId(old))).map(|review| review.id), Some(chain.id));
+            assert_eq!(tasks.review_named(PullRequestRef::Task(TaskId(old))).map(|review| review.id), Some(chain.id));
         }
 
         // Asked for in a thread on no ticket, it's on the thread.
         let on_thread = tasks.review_named("t6".parse().unwrap()).unwrap();
-        assert_eq!(on_thread.on, ReviewOn::Thread { thread: ThreadRef { repo: PROJECT.into(), id: "b".into() } });
+        assert_eq!(on_thread.on, PullRequestOn::Thread { thread: ThreadRef { repo: PROJECT.into(), id: "b".into() } });
         assert_eq!(on_thread.ticket(), None);
 
         // Asked for outside any thread, it's on a ticket of its own, in review.
@@ -191,14 +191,14 @@ mod tests {
                 other => panic!("{other:?}"),
             })
             .collect();
-        assert_eq!(causes, [Some(Cause::Reviewed { review: ReviewId(1) }), None]);
+        assert_eq!(causes, [Some(Cause::Reviewed { review: PullRequestId(1) }), None]);
         assert_eq!(hub.read(|read| history(read, TaskId(5))).unwrap(), Vec::new());
         #[allow(
             clippy::redundant_closure_for_method_calls,
             reason = "the method path is not general enough over the reader's lifetime"
         )]
         let drafts = hub.read(|read| read.all::<ReviewDraft>()).unwrap();
-        assert_eq!(drafts, [ReviewDraft { review: ReviewId(1), draft: json!({"comment": "Nearly"}) }]);
+        assert_eq!(drafts, [ReviewDraft { review: PullRequestId(1), draft: json!({"comment": "Nearly"}) }]);
 
         // Nothing is left to convert: no second backup.
         assert_eq!(super::super::run_one(&hub, SCRIPT), 0);
@@ -237,7 +237,7 @@ mod tests {
         assert_eq!(super::super::run_one(&hub, SCRIPT), 2);
         let tasks = hub.read(load).unwrap();
         let statuses: Vec<_> = tasks.reviews_of(TaskId(1)).iter().map(|review| review.status).collect();
-        assert_eq!(statuses, [ReviewStatus::Closed, ReviewStatus::Open]);
-        assert_eq!(tasks.open_review_of(TaskId(1)).map(|review| review.id), Some(ReviewId(2)));
+        assert_eq!(statuses, [PullRequestStatus::Closed, PullRequestStatus::Open]);
+        assert_eq!(tasks.open_review_of(TaskId(1)).map(|review| review.id), Some(PullRequestId(2)));
     }
 }

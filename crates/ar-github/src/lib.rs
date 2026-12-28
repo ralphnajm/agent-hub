@@ -20,7 +20,7 @@ use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, Sync
 use ar_data::{Action, Effect, Entity};
 use ar_http::pace::{Paced, Pacer};
 use ar_http::{Http, Request, Response};
-use ar_tasks::{Account, ConnectionAction, FileStore, Host, ReviewId};
+use ar_tasks::{Account, ConnectionAction, FileStore, Host, PullRequestId};
 
 pub use images::images;
 
@@ -74,7 +74,7 @@ pub struct GithubConnector {
     pacer: Pacer,
     /// What the CLI said last, and when.
     cli: Mutex<Option<(Instant, Option<String>)>>,
-    on_screen: Arc<dyn Fn() -> Vec<ReviewId> + Send + Sync>,
+    on_screen: Arc<dyn Fn() -> Vec<PullRequestId> + Send + Sync>,
     list_due: Cell<Option<Instant>>,
     screen_due: Cell<Option<Instant>>,
     more_pages: Cell<bool>,
@@ -115,7 +115,7 @@ impl GithubConnector {
     }
 
     #[must_use]
-    pub fn with_on_screen(mut self, on_screen: Arc<dyn Fn() -> Vec<ReviewId> + Send + Sync>) -> Self {
+    pub fn with_on_screen(mut self, on_screen: Arc<dyn Fn() -> Vec<PullRequestId> + Send + Sync>) -> Self {
         self.on_screen = on_screen;
         self
     }
@@ -235,7 +235,7 @@ impl Connector for GithubConnector {
                 Trigger::Action("connection.disconnect"),
                 Trigger::Action("connection.set_repo"),
                 Trigger::Action("connection.set_pull_requests"),
-                Trigger::Change(ar_tasks::hosted::reviews::RefreshReview::KIND),
+                Trigger::Change(ar_tasks::hosted::pull_requests::RefreshPullRequest::KIND),
             ],
             ..Schedule::default()
         }

@@ -46,7 +46,7 @@ Read on `gpui-rewrite` at `718636d3`.
 | The app's tools | [`ar-tools`](../crates/ar-tools/src/tasks.rs): `definitions(role)`, the role lists; over IPC as `Request::Task` ([`ipc.rs`](../crates/ar-tools/src/ipc.rs)), dispatched by prefix in `task_tool` ([`src/ui/tasks.rs`](../src/ui/tasks.rs)) | A tool answers text only (`text_content`, `Response::Text`); the tool server waits 10 s |
 | A child process the app owns | `process_*`, [`ar_store::processes`](../crates/ar-store/src/processes.rs), `ar-pty`, the `processes` connector | Used. A process records the local address it showed |
 | Permission requests and always-allow rules | `PermissionRequest`, `ToolStatus::Asking`, [`ui/requests.rs`](../src/ui/requests.rs), `thread_permit`; `AllowRule { tool, content }` in a repo's `Policy` ([`ar_store::policy`](../crates/ar-store/src/policy.rs)) | Used. Every request comes from the agent's CLI today; the app's own tools are all in `allowed_tools` and never ask |
-| Reviews | `CodeReview` ([`review.rs`](../crates/ar-tasks/src/review.rs)); `ReviewRequest`, `CommentThread`, `LineComment`, `ReviewAnswer` ([`model.rs`](../crates/ar-tasks/src/model.rs)); the draft (`review_draft`, `Draft` in [`src/reviews.rs`](../src/reviews.rs)) | A thread is on a file and lines. A request's `items` can hold a `link`, which is only listed |
+| Reviews | `PullRequest` ([`pull_request.rs`](../crates/ar-tasks/src/pull_request.rs)); `ReviewRequest`, `CommentThread`, `LineComment`, `ReviewAnswer` ([`model.rs`](../crates/ar-tasks/src/model.rs)); the draft (`review_draft`, `Draft` in [`src/pull_requests.rs`](../src/pull_requests.rs)) | A thread is on a file and lines. A request's `items` can hold a `link`, which is only listed |
 | A round reaching its author | `answer_message` in [`sync.rs`](../crates/ar-tasks/src/sync.rs), the `review.feedback` effect, `Queued` ([`delivery.rs`](../crates/ar-agents/src/delivery.rs)) | Plain text. `Queued.images` already carries image files to the agent |
 | Files beside the database | `tasks/<key>/files/`, a thread's `.scratch/attachments/` (named by the hash of their bytes) | Used |
 | check-ui | [`check-ui.sh`](../scripts/check-ui.sh), [`interact.py`](../scripts/interact.py), [`mcp-call.py`](../scripts/mcp-call.py) | Xvfb per case, a fixture `HOME` and XDG folders. Not run in CI |
@@ -326,7 +326,7 @@ pub struct PageComment {
 `Draft` and `ReviewAnswer` each gain `page_comments: Vec<PageComment>`, and `Draft::written`
 counts them.
 
-- **A target, not a new kind of pull request.** `CodeReview` stays one entity with one id, one answer
+- **A target, not a new kind of pull request.** `PullRequest` stays one entity with one id, one answer
   and one timeline. A pull request can have a diff, pages, or both: `snapshot` was already optional, and
   `pages` is empty for every pull request there is.
 - **A field on the thread, not an enum.** A thread is "on" something through optional fields

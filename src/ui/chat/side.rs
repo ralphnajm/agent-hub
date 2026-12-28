@@ -12,7 +12,7 @@ use super::ChatView;
 use crate::ui::board::PageHost;
 use crate::ui::documents::DocPane;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::review::{ReviewScreen, ScreenEvent};
+use crate::ui::pull_request::{PullRequestScreen, ScreenEvent};
 use crate::ui::sizes::IconSize;
 use crate::ui::workspace::WorkspaceView;
 use ar_tasks::TaskId;
@@ -21,7 +21,7 @@ use ar_tasks::documents::DocId;
 /// What's read beside a chat.
 pub(super) enum Side {
     /// A review, and its events.
-    Review { screen: Entity<ReviewScreen>, _events: Subscription },
+    Review { screen: Entity<PullRequestScreen>, _events: Subscription },
     /// A ticket's page, its state kept by the workspace under this chat.
     Ticket(Entity<TicketSide>),
     /// A document, edited in place.
@@ -101,7 +101,7 @@ impl ChatView {
     }
 
     /// The review shown beside the chat, if any.
-    pub fn review(&self) -> Option<&Entity<ReviewScreen>> {
+    pub fn review(&self) -> Option<&Entity<PullRequestScreen>> {
         match &self.side {
             Some(Side::Review { screen, .. }) => Some(screen),
             _ => None,
@@ -110,7 +110,12 @@ impl ChatView {
 
     /// Opens review `name` beside the chat, where it's read while the chat
     /// goes on; another review opened meanwhile takes its place.
-    pub fn open_review(this: &Entity<Self>, name: impl Into<ar_tasks::ReviewRef>, window: &mut Window, cx: &mut App) {
+    pub fn open_review(
+        this: &Entity<Self>,
+        name: impl Into<ar_tasks::PullRequestRef>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let Some(workspace) = this.read(cx).workspace.as_ref().and_then(WeakEntity::upgrade) else { return };
         let Some(screen) = workspace.update(cx, |workspace, cx| workspace.new_review_screen(name, window, cx)) else {
             return;
@@ -120,7 +125,7 @@ impl ChatView {
             shown.update(cx, |shown, cx| shown.focus(window, cx));
             return;
         }
-        screen.update(cx, ReviewScreen::set_pane);
+        screen.update(cx, PullRequestScreen::set_pane);
         this.update(cx, |chat, cx| {
             let events = cx.subscribe_in(&screen, window, |chat, _, event: &ScreenEvent, window, cx| {
                 chat.review_event(event, window, cx);

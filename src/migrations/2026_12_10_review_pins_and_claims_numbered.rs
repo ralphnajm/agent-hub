@@ -16,9 +16,9 @@ use serde_json::Value;
 
 use ar_data::data_migrations::{Run, Script};
 use ar_data::{Action, Entity, Error, Refused, Tx};
-use ar_tasks::CodeReview;
+use ar_tasks::PullRequest;
 use ar_tasks::model::PinState;
-use ar_tasks::review_git::{Claimed, MergeClaim, ReviewGit, ReviewGitRequest};
+use ar_tasks::pull_request_git::{Claimed, MergeClaim, PullRequestGit, PullRequestGitRequest};
 
 pub const SCRIPT: Script = Script { name: "2026_12_10_review_pins_and_claims_numbered", run };
 
@@ -31,7 +31,7 @@ const CLAIMS_WITHOUT_ID: &str = "json_type(body, '$.id') IS NULL";
 
 fn run(run: &mut Run<'_>) -> Result<usize, Error> {
     let found = run.read(|read| {
-        Ok(read.count_where::<ReviewGitRequest>(UNNUMBERED_PINS, &[])?
+        Ok(read.count_where::<PullRequestGitRequest>(UNNUMBERED_PINS, &[])?
             + failed_pins(read)?.len()
             + read.count_where::<OldClaim>(CLAIMS_WITHOUT_ID, &[])?)
     })?;
@@ -43,12 +43,15 @@ fn run(run: &mut Run<'_>) -> Result<usize, Error> {
 
 /// The reviews without a snapshot or a pin's state whose pin failed: the
 /// connector's read of them holds an error, and no pin is queued.
-fn failed_pins(read: &ar_data::Reader<'_>) -> Result<Vec<(CodeReview, String)>, Error> {
+fn failed_pins(read: &ar_data::Reader<'_>) -> Result<Vec<(PullRequest, String)>, Error> {
     let mut failed = Vec::new();
-    for git in read.filter::<ReviewGit>(FAILED_READS, &[])? {
+    for git in read.filter::<PullRequestGit>(FAILED_READS, &[])? {
         let Some(review) = ar_tasks::data::review(read, git.review)? else { continue };
         let request = &review.request;
-        if request.snapshot.is_some() || request.pin.is_some() || read.get::<ReviewGitRequest>(&git.id())?.is_some() {
+        if request.snapshot.is_some()
+            || request.pin.is_some()
+            || read.get::<PullRequestGitRequest>(&git.id())?.is_some()
+        {
             continue;
         }
         failed.push((review, git.error.unwrap_or_default()));
@@ -83,7 +86,7 @@ impl Action for Convert {
 
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
         let invalid = |err: Error| Refused::Invalid(err.to_string());
-        for mut asked in tx.read().filter::<ReviewGitRequest>(UNNUMBERED_PINS, &[]).map_err(invalid)? {
+        for mut asked in tx.read().filter::<PullRequestGitRequest>(UNNUMBERED_PINS, &[]).map_err(invalid)? {
             let Some(pin) = asked.pin.as_mut() else { continue };
             let Some(mut review) = ar_tasks::data::review(&tx.read(), asked.review).map_err(invalid)? else {
                 continue;
@@ -118,7 +121,7 @@ impl Action for Convert {
 #[cfg(test)]
 mod tests {
     use ar_data::{Actor, Hub};
-    use ar_tasks::ReviewId;
+    use ar_tasks::PullRequestId;
     use serde_json::json;
 
     use super::*;
@@ -134,7 +137,7 @@ mod tests {
         fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
             let by = json!({"type": "agent", "thread": {"project": "/p", "id": "w"}});
             let review = |id: &str| {
-                serde_json::from_value::<CodeReview>(json!({
+                serde_json::from_value::<PullRequest>(json!({
                     "id": id, "title": "Review", "on": {"type": "ticket", "ticket": "t1"},
                     "created_by": by, "created": 1, "updated": 1,
                     "reviewers": [{"party": {"type": "person", "id": "operator"}}],
@@ -147,9 +150,10 @@ mod tests {
                 tx.put(&review(id));
             }
             let pin = json!({"folder": "/p/wt", "target": "release", "threads": 0});
-            let asked: ReviewGitRequest = serde_json::from_value(json!({"review": "r1", "at": 1, "pin": pin})).unwrap();
+            let asked: PullRequestGitRequest =
+                serde_json::from_value(json!({"review": "r1", "at": 1, "pin": pin})).unwrap();
             tx.put(&asked);
-            let mut failed = ReviewGit::new(ReviewId(2), 1);
+            let mut failed = PullRequestGit::new(PullRequestId(2), 1);
             failed.error = Some("No branch named nowhere".into());
             tx.put(&failed);
             tx.put(&OldClaim(json!({
@@ -166,18 +170,18 @@ mod tests {
         hub.apply(&Actor::App, &Before).unwrap();
         assert_eq!(super::super::run_one(&hub, SCRIPT), 3);
         assert_eq!(super::super::run_one(&hub, SCRIPT), 0);
-        let review = |id: u64| hub.read(|read| ar_tasks::data::review(read, ReviewId(id))).unwrap().unwrap();
+        let review = |id: u64| hub.read(|read| ar_tasks::data::review(read, PullRequestId(id))).unwrap().unwrap();
         let waiting = review(1).request.pin.unwrap();
         assert_eq!((waiting.ask, waiting.target.as_deref(), waiting.pinned), (1, Some("release"), false));
-        let asked = hub.read(ar_tasks::review_git::requests).unwrap();
+        let asked = hub.read(ar_tasks::pull_request_git::requests).unwrap();
         assert_eq!(asked[0].pin.as_ref().map(|pin| pin.ask), Some(1));
         let failed = review(2).request;
         assert!(failed.unpinned());
         assert_eq!(failed.pin_error(), Some("No branch named nowhere"));
         assert_eq!(review(3).request.pin, None);
-        let claims = hub.read(ar_tasks::review_git::claims).unwrap();
+        let claims = hub.read(ar_tasks::pull_request_git::claims).unwrap();
         assert_eq!(claims.len(), 1);
         assert_ne!(claims[0].id, "");
-        assert_eq!(claims[0].of, Claimed::Review { review: ReviewId(1) });
+        assert_eq!(claims[0].of, Claimed::Review { review: PullRequestId(1) });
     }
 }

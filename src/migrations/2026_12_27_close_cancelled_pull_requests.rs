@@ -48,7 +48,7 @@ impl Action for Close<'_> {
 #[cfg(test)]
 mod tests {
     use ar_data::{Actor, Hub};
-    use ar_tasks::CodeReview;
+    use ar_tasks::PullRequest;
 
     use super::*;
 
@@ -65,7 +65,7 @@ mod tests {
         };
         hub.apply(&Actor::App, &Close(&[row])).unwrap();
         assert_eq!(super::super::run_one(&hub, SCRIPT), 1);
-        let review = hub.read(|read| read.get::<CodeReview>("r1")).unwrap().unwrap();
+        let review = hub.read(|read| read.get::<PullRequest>("r1")).unwrap().unwrap();
         assert!(review.closed_with_ticket());
         assert_eq!(super::super::run_one(&hub, SCRIPT), 0);
     }

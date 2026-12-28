@@ -39,8 +39,8 @@ use ar_agents::AgentKind;
 use ar_repo::files::FileChange;
 use ar_store::threads::{ThreadState, relative_time};
 use ar_tasks::documents::DocId;
-use ar_tasks::model::ReviewState;
-use ar_tasks::{AgentSpec, Assignee, Party, Priority, ReviewOn, ReviewRef, Status, TaskId, Tasks, ThreadRef};
+use ar_tasks::model::PullRequestState;
+use ar_tasks::{AgentSpec, Assignee, Party, Priority, PullRequestOn, PullRequestRef, Status, TaskId, Tasks, ThreadRef};
 
 /// How long the pointer rests on a link before its card opens.
 pub const OPEN_DELAY: Duration = Duration::from_millis(350);
@@ -60,7 +60,7 @@ const EXCERPT_MOST: usize = 220;
 pub enum Target {
     Ticket(TaskId),
     /// A review, by its id or a task id it had when reviews were tasks.
-    Review(ReviewRef),
+    Review(PullRequestRef),
     /// A document of the library.
     Document(DocId),
     Thread(ThreadRef),
@@ -604,13 +604,13 @@ pub fn ticket_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, now: i64) -> Ca
 
 /// What a review card shows beyond the review itself, from the stores of the workspace.
 #[derive(Debug, Clone, Default)]
-pub struct ReviewFacts {
+pub struct PullRequestFacts {
     /// The agent of the thread that asked for it.
     pub requester: Option<String>,
 }
 
 /// The card of review `name`: by its id, or a task id it had when reviews were tasks.
-pub fn review_card(name: ReviewRef, tasks: &Tasks, names: &Names<'_>, facts: &ReviewFacts, now: i64) -> Card {
+pub fn review_card(name: PullRequestRef, tasks: &Tasks, names: &Names<'_>, facts: &PullRequestFacts, now: i64) -> Card {
     let Some(review) = tasks.review_named(name) else {
         // Gone with its deleted ticket.
         let gone = tasks.review_records().find(|review| review.is_named(name));
@@ -622,11 +622,11 @@ pub fn review_card(name: ReviewRef, tasks: &Tasks, names: &Names<'_>, facts: &Re
     let (label, tone) = (review_state.label(), if review.awaits_operator() { Tone::Accent } else { Tone::Muted });
     let mut lines = Vec::new();
     match &review.on {
-        ReviewOn::Ticket { ticket } => {
+        PullRequestOn::Ticket { ticket } => {
             let title = tasks.get(*ticket).map_or("Deleted", |ticket| ticket.title.as_str());
             lines.push(fact("Ticket", format!("{} {title}", tasks.key_of(*ticket))));
         }
-        ReviewOn::Thread { .. } | ReviewOn::Unlinked => {}
+        PullRequestOn::Thread { .. } | PullRequestOn::Unlinked => {}
     }
     let files = request.changed_files().len();
     if files > 0 {
@@ -644,7 +644,7 @@ pub fn review_card(name: ReviewRef, tasks: &Tasks, names: &Names<'_>, facts: &Re
                 parties.iter().map(|party| (names.assignee)(&Assignee::from(party.clone()))).collect();
             Some(fact("Waiting on", whom.join(", ")).naming(parties))
         }
-        ReviewState::ChangesRequested => facts.requester.clone().map(|requester| fact("Waiting on", requester)),
+        PullRequestState::ChangesRequested => facts.requester.clone().map(|requester| fact("Waiting on", requester)),
         _ => None,
     };
     lines.extend(waiting);
@@ -809,7 +809,7 @@ impl WorkspaceView {
                 let requester = requester
                     .and_then(|thread| self.workspace.thread(&thread.repo, &thread.id))
                     .map(|meta| meta.agent.name().to_owned());
-                review_card(*name, tasks, &names, &ReviewFacts { requester }, now)
+                review_card(*name, tasks, &names, &PullRequestFacts { requester }, now)
             }
             Target::Document(key) => {
                 let found = self.documents.read(cx).summary(*key);
@@ -979,7 +979,7 @@ mod tests {
     use ar_repo::changes::ChangeKind;
     use ar_tasks::model::ReviewRequest;
     use ar_tasks::permissions::Role;
-    use ar_tasks::{NewReview, NewTask, Op};
+    use ar_tasks::{NewPullRequest, NewTask, Op};
 
     fn names() -> (impl Fn(&Assignee) -> String, impl Fn(&AgentSpec) -> String) {
         let assignee = |assignee: &Assignee| match assignee {
@@ -1062,26 +1062,26 @@ mod tests {
         let ticket = create(&mut tasks, work("Greet by name"));
         let request = ReviewRequest {
             summary: "Greets by name now.".into(),
-            snapshot: Some(ar_tasks::model::ReviewSnapshot {
+            snapshot: Some(ar_tasks::model::PullRequestSnapshot {
                 files: vec![
-                    ar_tasks::model::ReviewFile { path: "src/main.rs".into(), blob: "first".into() },
-                    ar_tasks::model::ReviewFile { path: "README.md".into(), blob: "second".into() },
+                    ar_tasks::model::PullRequestFile { path: "src/main.rs".into(), blob: "first".into() },
+                    ar_tasks::model::PullRequestFile { path: "README.md".into(), blob: "second".into() },
                 ],
-                ..ar_tasks::model::ReviewSnapshot::default()
+                ..ar_tasks::model::PullRequestSnapshot::default()
             }),
             ..ReviewRequest::default()
         };
-        let new = NewReview {
+        let new = NewPullRequest {
             title: "Check the greeting".into(),
             ticket: Some(ticket),
             thread: Some(ThreadRef { repo: PathBuf::from("/work/app"), id: "a".into() }),
             request,
-            ..NewReview::default()
+            ..NewPullRequest::default()
         };
-        let op = Op::RequestReview { review: new, texts: ar_tasks::review_threads::Texts::new() };
+        let op = Op::RequestReview { review: new, texts: ar_tasks::pull_request_threads::Texts::new() };
         let review = tasks.apply(&Role::App, op, 1_000).unwrap().review.unwrap();
         let (assignee, agent) = names();
-        let facts = ReviewFacts { requester: Some("Claude Code".into()) };
+        let facts = PullRequestFacts { requester: Some("Claude Code".into()) };
         let card = review_card(review.into(), &tasks, &Names { assignee: &assignee, agent: &agent }, &facts, 1_060);
         assert_eq!(card.kind, Kind::Review);
         assert_eq!((card.id.as_deref(), card.title.as_str()), (Some("PR-1"), "Check the greeting"));
@@ -1129,7 +1129,7 @@ mod tests {
         );
         // A ticket's id doesn't name a review; a task id the review had does.
         let names = Names { assignee: &assignee, agent: &agent };
-        let by_ticket = review_card(ReviewRef::Task(ticket), &tasks, &names, &facts, 1_060);
+        let by_ticket = review_card(PullRequestRef::Task(ticket), &tasks, &names, &facts, 1_060);
         assert_eq!(by_ticket.state, Some(state("Deleted", Tone::Muted)));
         // As the migration that made reviews records left one that was t71.
         let mut kept: Vec<_> = tasks.review_records().cloned().collect();

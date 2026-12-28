@@ -11,16 +11,16 @@ use gpui::{
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::ui::icons::{IconName, icon};
-use crate::ui::review::status_chip;
+use crate::ui::pull_request::status_chip;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_tasks::ReviewRef;
+use ar_tasks::PullRequestRef;
 
 /// The corner radius of a card.
 const CARD_RADIUS: f32 = 10.;
 
 /// The card of review `name`: by its id, or (in conversations from before
 /// reviews had their own) the task id it had.
-pub(super) fn render(name: ReviewRef, index: usize, cx: &App, view: &Entity<ChatView>) -> AnyElement {
+pub(super) fn render(name: PullRequestRef, index: usize, cx: &App, view: &Entity<ChatView>) -> AnyElement {
     let theme = cx.theme();
     let chat = view.read(cx);
     let reviews = chat.runner.read(cx).reviews.read(cx);

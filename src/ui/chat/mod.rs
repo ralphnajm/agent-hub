@@ -16,10 +16,10 @@ mod links;
 mod marks;
 mod mention;
 mod picker;
+mod pull_request_card;
 mod questions;
 mod queue;
 mod read_only;
-mod review_card;
 mod side;
 mod subagent;
 mod tool;
@@ -592,8 +592,13 @@ impl ChatView {
         cx.notify();
     }
 
-    fn review_event(&mut self, event: &crate::ui::review::ScreenEvent, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::ui::review::ScreenEvent;
+    fn review_event(
+        &mut self,
+        event: &crate::ui::pull_request::ScreenEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::ui::pull_request::ScreenEvent;
         let Some(side::Side::Review { screen, .. }) = self.side.take() else { return };
         let id = screen.read(cx).id;
         let workspace = self.workspace.as_ref().and_then(gpui::WeakEntity::upgrade);

@@ -771,7 +771,9 @@ impl WorkspaceView {
             Rail::Reviews => self
                 .sidebar
                 .review
-                .and_then(|id| self.tasks.tasks().review_named(ar_tasks::ReviewRef::Id(ar_tasks::ReviewId(id))))
+                .and_then(|id| {
+                    self.tasks.tasks().review_named(ar_tasks::PullRequestRef::Id(ar_tasks::PullRequestId(id)))
+                })
                 .and_then(|review| review.repo.clone()),
             _ => None,
         };
@@ -837,7 +839,9 @@ impl WorkspaceView {
         let inbox = tasks.review_inbox();
         let reviews = [&inbox.waiting_on_you, &inbox.waiting_on_others, &inbox.done]
             .into_iter()
-            .flat_map(|reviews| reviews.iter().map(|review| super::review_row::ReviewRow::new(review, tasks, None)))
+            .flat_map(|reviews| {
+                reviews.iter().map(|review| super::pull_request_row::PullRequestRow::new(review, tasks, None))
+            })
             .map(|review| {
                 let mut row = Row::new(Target::Review(review.id), review.title.clone())
                     .key(review.key.clone())

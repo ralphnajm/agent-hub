@@ -18,13 +18,13 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::ReviewHost;
+use crate::PullRequestHost;
 use crate::files::FileStore;
 use crate::history::{Cause, Change, Entry, Field, PlanEvent};
 use crate::hosted::files::{HostedFiles, readable};
-use crate::model::{Actor, Assignee, Priority, ReviewChange, Status, Task, TaskId, ThreadRef, Verdict};
+use crate::model::{Actor, Assignee, Priority, PullRequestChange, Status, Task, TaskId, ThreadRef, Verdict};
 use crate::plan::PlanVersion;
-use crate::review::{ReviewId, ReviewNews};
+use crate::pull_request::{PullRequestId, PullRequestNews};
 use crate::tasks::{Applied, Op, Tasks};
 
 /// Where a thread stands, as the app follows it.
@@ -84,18 +84,18 @@ pub enum Effect {
     Plan(TaskId),
     /// Send a message about a review to the agent of the thread that asked
     /// for it, as soon as it can take it.
-    ReviewDeliver { review: ReviewId, thread: ThreadRef, text: String },
+    ReviewDeliver { review: PullRequestId, thread: ThreadRef, text: String },
     /// The same, for what the operator wrote in the review themselves: the
     /// author's chat doesn't show it.
-    ReviewDeliverQuiet { review: ReviewId, thread: ThreadRef, text: String },
+    ReviewDeliverQuiet { review: PullRequestId, thread: ThreadRef, text: String },
     /// A submitted round starts a turn of its own.
-    ReviewRound { review: ReviewId, thread: ThreadRef, text: String },
+    ReviewRound { review: PullRequestId, thread: ThreadRef, text: String },
     /// A tool comment joins other reviewer feedback before waking the author.
-    ReviewBatch { review: ReviewId, thread: ThreadRef, text: String },
+    ReviewBatch { review: PullRequestId, thread: ThreadRef, text: String },
     /// Tell `to` (one of the review's reviewers: the operator, or a bot; or
     /// the agent of a thread) about a review. For the operator, `text` is
     /// the notification's line.
-    ReviewNotify { review: ReviewId, to: Actor, text: String },
+    ReviewNotify { review: PullRequestId, to: Actor, text: String },
 }
 
 /// What a watcher hears about a task.
@@ -453,19 +453,19 @@ fn plan_changed(task: &Task, written: &PlanVersion, executing: Option<ThreadRef>
 
 /// The bot that requested this review and the bot's own requesting thread
 /// are one recipient. A separate worker and its bot are not.
-struct ReviewAudience<'a> {
+struct PullRequestAudience<'a> {
     requester: Option<&'a ThreadRef>,
     bot: Option<&'a Actor>,
 }
 
-impl<'a> ReviewAudience<'a> {
-    fn of(review: &'a crate::review::CodeReview) -> Self {
+impl<'a> PullRequestAudience<'a> {
+    fn of(review: &'a crate::pull_request::PullRequest) -> Self {
         let bot = review
             .request
             .timeline
             .iter()
             .rev()
-            .find(|event| matches!(event.what, ReviewChange::Requested { .. } | ReviewChange::Updated { .. }))
+            .find(|event| matches!(event.what, PullRequestChange::Requested { .. } | PullRequestChange::Updated { .. }))
             .map(|event| &event.by)
             .filter(|actor| matches!(actor, Actor::Bot { .. }));
         Self { requester: review.requester.as_ref().filter(|_| !review.merger), bot }
@@ -484,12 +484,12 @@ impl<'a> ReviewAudience<'a> {
 /// and that it was updated, and a bot that it waits on them, with what
 /// whoever added them said. A comment on its conversation reaches everyone
 /// it concerns ([`commented`]). Resolving a thread wakes nobody.
-pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(ReviewId) -> usize) -> Vec<Effect> {
+pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(PullRequestId) -> usize) -> Vec<Effect> {
     let mut effects = Vec::new();
     for (id, actor, news) in &applied.reviews {
         let Some(review) = tasks.review_records().find(|review| review.id == *id) else { continue };
         let requester = tasks.requester(*id);
-        let audience = ReviewAudience::of(review);
+        let audience = PullRequestAudience::of(review);
         // An agent hears what it did itself as its tool's reply.
         let working = review.ticket().and_then(|id| tasks.get(id)).and_then(|task| task.threads.executing.as_ref());
         let from_author = *actor != Actor::Operator
@@ -502,7 +502,7 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(R
         let bots = || reviewers.iter().filter(|to| matches!(to, Actor::Bot { .. }));
         let request = &review.request;
         match news {
-            ReviewNews::Answered { verdict, ask_to_merge } => {
+            PullRequestNews::Answered { verdict, ask_to_merge } => {
                 effects.extend(outcome(tasks, review, &audience, actor, requester.as_ref(), verdict));
                 if let Some(thread) = to_requester {
                     effects.push(Effect::ReviewRound {
@@ -512,7 +512,7 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(R
                     });
                 }
             }
-            ReviewNews::Said { thread: number, new } => {
+            PullRequestNews::Said { thread: number, new } => {
                 let said = request.thread(*number);
                 let Some((thread, said)) = said.and_then(|thread| Some((thread, thread.comments.last()?))) else {
                     continue;
@@ -539,21 +539,22 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(R
                     });
                 }
             }
-            ReviewNews::Commented => {
-                let Some(ReviewChange::Comment { text, .. }) = request.timeline.last().map(|event| &event.what) else {
+            PullRequestNews::Commented => {
+                let Some(PullRequestChange::Comment { text, .. }) = request.timeline.last().map(|event| &event.what)
+                else {
                     continue;
                 };
                 effects.extend(commented(tasks, review, &audience, actor, to_requester, text));
             }
             // A bot asked to review hears of it; the operator sees it waiting on them.
-            ReviewNews::Opened => {
+            PullRequestNews::Opened => {
                 let text =
                     format!("Pull request {id} ({}) is ready for you. Use pull_request_get to read it.", review.title);
                 for to in bots() {
                     effects.push(Effect::ReviewNotify { review: *id, to: to.clone(), text: text.clone() });
                 }
             }
-            ReviewNews::ReviewerAdded { party, note } => {
+            PullRequestNews::ReviewerAdded { party, note } => {
                 let Some(to) = party.actor().filter(|to| matches!(to, Actor::Bot { .. }) && !audience.same(to, actor))
                 else {
                     continue;
@@ -567,10 +568,10 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(R
                 effects.push(Effect::ReviewNotify { review: *id, to, text });
             }
             // The operator hears of it as the review waiting on them again.
-            ReviewNews::Updated => {
+            PullRequestNews::Updated => {
                 // What its author said of it is the comment right after it.
                 let summary = match &request.timeline.last().map(|event| &event.what) {
-                    Some(ReviewChange::Comment { text, .. }) => Some(text.clone()),
+                    Some(PullRequestChange::Comment { text, .. }) => Some(text.clone()),
                     _ => None,
                 };
                 let said = summary.map_or_default(|summary| format!(": {summary}"));
@@ -580,7 +581,7 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(R
                 }
             }
             // A requester needs to know that the answer they asked for won't come.
-            ReviewNews::Cancelled => {
+            PullRequestNews::Cancelled => {
                 if let Some(thread) = to_requester {
                     let text = format!("Pull request {id} ({}) closed with its ticket", review.title);
                     effects.push(Effect::ReviewNotify { review: *id, to: Actor::Agent { thread }, text });
@@ -599,8 +600,8 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(R
 /// notification.
 fn commented(
     tasks: &Tasks,
-    review: &crate::review::CodeReview,
-    audience: &ReviewAudience<'_>,
+    review: &crate::pull_request::PullRequest,
+    audience: &PullRequestAudience<'_>,
     actor: &Actor,
     requester: Option<ThreadRef>,
     text: &str,
@@ -638,8 +639,8 @@ fn commented(
 /// the operator.
 fn outcome(
     tasks: &Tasks,
-    review: &crate::review::CodeReview,
-    audience: &ReviewAudience<'_>,
+    review: &crate::pull_request::PullRequest,
+    audience: &PullRequestAudience<'_>,
     actor: &Actor,
     requester: Option<&ThreadRef>,
     verdict: &Verdict,
@@ -1057,10 +1058,12 @@ fn comment_date(at: i64) -> String {
 /// The reviewer's last answer to review `id`, as its requester reads it:
 /// the verdict, what was said on the whole, then each thread it started with
 /// its number, file and line, and what to do next.
-pub fn answer_message(review: &crate::review::CodeReview, behind: usize, ask_to_merge: bool) -> String {
+pub fn answer_message(review: &crate::pull_request::PullRequest, behind: usize, ask_to_merge: bool) -> String {
     let (id, request, repo) = (review.key(), &review.request, review.repo.as_deref());
     let answer = request.timeline.iter().rev().find_map(|event| match &event.what {
-        ReviewChange::Submitted { verdict, comment, threads, round, .. } => Some((verdict, comment, threads, round)),
+        PullRequestChange::Submitted { verdict, comment, threads, round, .. } => {
+            Some((verdict, comment, threads, round))
+        }
         _ => None,
     });
     let Some((verdict, comment, threads, round)) = answer else {
@@ -1102,7 +1105,7 @@ pub fn answer_message(review: &crate::review::CodeReview, behind: usize, ask_to_
         .timeline
         .iter()
         .rev()
-        .find(|event| matches!(event.what, ReviewChange::Requested { .. } | ReviewChange::Updated { .. }))
+        .find(|event| matches!(event.what, PullRequestChange::Requested { .. } | PullRequestChange::Updated { .. }))
         .is_some_and(|event| matches!(event.by, Actor::Bot { .. }));
     if by_bot {
         let _ = write!(text, "\n\n{BOT_LEARNS}");
@@ -1125,7 +1128,7 @@ pub fn answer_message(review: &crate::review::CodeReview, behind: usize, ask_to_
             );
         }
         text.push_str(&merge_instructions(review.id, branch, base, merge_repo));
-    } else if verdict == &Verdict::ChangesRequested && review.host() == ReviewHost::Github {
+    } else if verdict == &Verdict::ChangesRequested && review.host() == PullRequestHost::Github {
         text.push_str("\n\nWhen the changes are ready, ask for another review on GitHub.");
     } else if verdict == &Verdict::ChangesRequested && by_bot {
         let _ = write!(
@@ -1149,7 +1152,7 @@ const BOT_LEARNS: &str = "Note in your memory anything this shows about how they
                           needs doing to your worker.";
 
 /// How the agent merges the approved work of review `id`: `branch` into `base`, as one commit.
-pub fn merge_instructions(id: ReviewId, branch: &str, base: &str, repo: Option<&Path>) -> String {
+pub fn merge_instructions(id: PullRequestId, branch: &str, base: &str, repo: Option<&Path>) -> String {
     let in_repo = repo.map_or_else(String::new, |repo| format!("In {}: ", repo.display()));
     format!(
         "{in_repo}Squash-merge {branch} into {base} as one commit. Before running `git merge --squash {branch}` and `git commit`, \
@@ -1174,10 +1177,10 @@ mod tests {
 
     use super::*;
     use crate::model::{
-        AgentSpec, Assignee, LineComment, LineRange, Party, ReviewAnswer, ReviewRequest, ReviewSnapshot, Verdict,
+        AgentSpec, Assignee, LineComment, LineRange, Party, PullRequestSnapshot, ReviewAnswer, ReviewRequest, Verdict,
     };
     use crate::permissions::Role;
-    use crate::review::{NewReview, ReviewId};
+    use crate::pull_request::{NewPullRequest, PullRequestId};
     use crate::tasks::{AgentChange, NewTask};
 
     fn thread(id: &str) -> ThreadRef {
@@ -1902,18 +1905,18 @@ mod tests {
 
     fn review(title: &str) -> Op {
         let request = ReviewRequest { summary: "See the diff".into(), ..ReviewRequest::default() };
-        let review = NewReview { title: title.into(), request, ..NewReview::default() };
-        Op::RequestReview { review, texts: crate::review_threads::Texts::default() }
+        let review = NewPullRequest { title: title.into(), request, ..NewPullRequest::default() };
+        Op::RequestReview { review, texts: crate::pull_request_threads::Texts::default() }
     }
 
     /// A review of work on the branch `fix`, left from `main`.
     fn review_of_branch(title: &str) -> Op {
-        let snapshot = ReviewSnapshot {
+        let snapshot = PullRequestSnapshot {
             base: "b0".into(),
             head: "h1".into(),
             branch: Some("fix".into()),
             base_branch: Some("main".into()),
-            ..ReviewSnapshot::default()
+            ..PullRequestSnapshot::default()
         };
         let mut op = review(title);
         let Op::RequestReview { review, .. } = &mut op else { unreachable!() };
@@ -1937,7 +1940,7 @@ mod tests {
         let agent = Role::Agent { thread: thread("a") };
         let applied = tasks.apply(&agent, review("Login fix"), 3).unwrap();
         let id = applied.review.unwrap();
-        assert_eq!(id, ReviewId(1));
+        assert_eq!(id, PullRequestId(1));
         // The agent hears nothing of its own request; its task waits for the
         // answer, which the operator, watching it, hears.
         assert_eq!(
@@ -2389,7 +2392,7 @@ mod tests {
 
     #[test]
     fn merge_instructions_name_the_repo_of_a_review_of_a_named_branch() {
-        let id = ReviewId(1);
+        let id = PullRequestId(1);
         let plain = merge_instructions(id, "polish", "main", None);
         assert!(plain.starts_with("Squash-merge polish into main as one commit"), "{plain}");
         let named = merge_instructions(id, "polish", "main", Some(Path::new("/work/wg")));

@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use ar_data::{Action, Actor, Entity, Error, Hub, Refused, Tx};
 use serde::{Deserialize, Serialize};
 
-use crate::ReviewHost;
+use crate::PullRequestHost;
 use crate::data::{self, HistoryEntry, invalid};
 use crate::reviews::ReviewDraft;
-use crate::{CodeReview, FileStore, Task, TaskId, routing_history};
+use crate::{FileStore, PullRequest, Task, TaskId, routing_history};
 
 pub use ar_store::bots::TRASH_DAYS;
 
@@ -74,19 +74,19 @@ impl Action for Purge {
         // The reviews belong to the purged tickets even when they were left
         // open in the trash period: they go with them, with the refs that
         // keep what they showed (by their ids, and by the task ids they had).
-        let reviews: Vec<CodeReview> = tasks
+        let reviews: Vec<PullRequest> = tasks
             .review_records()
             .filter(|review| review.ticket().is_some_and(|ticket| remove.contains(&ticket)))
             .cloned()
             .collect();
         for mut review in reviews {
-            if review.host() == ReviewHost::Github {
-                review.on = crate::ReviewOn::Unlinked;
+            if review.host() == PullRequestHost::Github {
+                review.on = crate::PullRequestOn::Unlinked;
                 tx.put(&review);
                 continue;
             }
             tasks.review_records_mut().remove(&review.id);
-            tx.delete::<CodeReview>(&review.id.key());
+            tx.delete::<PullRequest>(&review.id.key());
             tx.delete::<ReviewDraft>(&review.id.key());
             if let Some(repo) = review.repo.clone() {
                 let refs = std::iter::once(review.id.key());

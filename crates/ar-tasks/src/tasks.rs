@@ -5,7 +5,7 @@
 //! its assignee. What a task waits for is for whoever plans the work to read:
 //! it never moves a task by itself.
 //!
-//! The code reviews ([`CodeReview`]) are kept here too, beside the tasks
+//! The pull requests ([`PullRequest`]) are kept here too, beside the tasks
 //! rather than among them, so a review and the ticket it drives change
 //! together. A ticket has one open review at a time, as a pull request:
 //! asking for it moves the ticket into review, asking again updates it,
@@ -19,7 +19,7 @@
 //! An op is checked whole before anything changes ([`crate::permissions`],
 //! then its own checks), so a refused op changes nothing. What changed comes
 //! back as history [`Entry`]s, per task, for the store to append, and as
-//! [`ReviewNews`] for the reviews.
+//! [`PullRequestNews`] for the reviews.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -29,20 +29,23 @@ use serde_json::Value;
 
 use ar_store::threads::{Participant, ThreadMeta, ThreadState};
 
-use crate::ReviewHost;
+use crate::PullRequestHost;
 use crate::history::{Cause, Change, Entry, Field, PlanEvent};
 use crate::milestones::MilestoneId;
 use crate::model::{
-    Actor, AgentSpec, Assignee, CommentThread, LineRange, MergeCommit, Party, PinState, Priority, ReviewAnswer,
-    ReviewChange, ReviewEvent, ReviewRequest, ReviewSnapshot, Status, SubmittedComment, Task, TaskFile, TaskId,
-    TaskThreads, ThreadComment, ThreadRef, Verdict, WaitingOn,
+    Actor, AgentSpec, Assignee, CommentThread, LineRange, MergeCommit, Party, PinState, Priority, PullRequestChange,
+    PullRequestEvent, PullRequestSnapshot, ReviewAnswer, ReviewRequest, Status, SubmittedComment, Task, TaskFile,
+    TaskId, TaskThreads, ThreadComment, ThreadRef, Verdict, WaitingOn,
 };
 use crate::permissions::{self, Role};
 use crate::plan::Plan;
 use crate::projects::ProjectId;
+use crate::pull_request::{
+    NewPullRequest, PullRequest, PullRequestId, PullRequestNews, PullRequestOn, PullRequestRef, PullRequestStatus,
+    Reviewer,
+};
+use crate::pull_request_threads::{self, Texts};
 use crate::remote::{Host, Remote};
-use crate::review::{CodeReview, NewReview, ReviewId, ReviewNews, ReviewOn, ReviewRef, ReviewStatus, Reviewer};
-use crate::review_threads::{self, Texts};
 
 /// A new task, as its creator describes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -238,24 +241,24 @@ pub enum Op {
     /// the files with threads on their lines as they are now, to tell which
     /// threads are outdated.
     RequestReview {
-        review: NewReview,
+        review: NewPullRequest,
         texts: Texts,
     },
     /// Asks `party` to review `id` too, telling them `note`: it then waits
     /// on them as well, and they hear of it. Its author can't.
     AddReviewer {
-        id: ReviewId,
+        id: PullRequestId,
         party: Party,
         note: Option<String>,
     },
     /// Pins what review `id` shows, when it has no snapshot yet: a review
     /// from before they were pinned (the app, once it found what it showed).
     PinReview {
-        id: ReviewId,
-        snapshot: ReviewSnapshot,
+        id: PullRequestId,
+        snapshot: PullRequestSnapshot,
     },
     /// The git connector pinned what review `id` shows, as its last request
-    /// asked (`NewReview::pin`): its snapshot is `snapshot` from now on, and
+    /// asked (`NewPullRequest::pin`): its snapshot is `snapshot` from now on, and
     /// the threads whose lines changed are outdated (`texts` has the files
     /// with threads on their lines as they are at its head). Threads after
     /// `threads` (the last when it was asked) were started on the work as
@@ -264,17 +267,17 @@ pub enum Op {
     /// ([`crate::model::PinState::ask`]): a result for an earlier one is stale
     /// and changes nothing.
     ReviewPinned {
-        id: ReviewId,
+        id: PullRequestId,
         ask: u64,
-        snapshot: ReviewSnapshot,
-        version: crate::model::ReviewVersion,
+        snapshot: PullRequestSnapshot,
+        version: crate::model::PullRequestVersion,
         texts: Texts,
         threads: u64,
     },
     /// The git connector couldn't pin what request `ask` of review `id`
     /// asked for, for `error`: it stays unpinned until its author asks again.
     ReviewPinFailed {
-        id: ReviewId,
+        id: PullRequestId,
         ask: u64,
         error: String,
     },
@@ -282,20 +285,20 @@ pub enum Op {
     /// asked for it, which is gone: it hears its answer (the app, as a new
     /// thread merges its work).
     ReviewRequester {
-        id: ReviewId,
+        id: PullRequestId,
         thread: ThreadRef,
     },
     /// The work of review `id` was merged into its base branch as the one
     /// commit `commit`: the review is over and its ticket done.
     ReviewMerged {
-        id: ReviewId,
+        id: PullRequestId,
         commit: String,
         subject: String,
     },
     /// The operator lets review `id` through the merge gate at its head `head`
     /// anyway: `reasons` is what stopped it (the app fills it in), `note` the operator's why.
     OverrideGate {
-        id: ReviewId,
+        id: PullRequestId,
         note: String,
         head: String,
         reasons: Vec<String>,
@@ -308,7 +311,7 @@ pub enum Op {
     /// Sends the reviewer's comments on a review, with a verdict or
     /// without: approving ends it, requesting changes keeps it open.
     Answer {
-        id: ReviewId,
+        id: PullRequestId,
         answer: ReviewAnswer,
     },
     /// Says `text` in thread `thread` of review `id`, starts a thread with
@@ -318,7 +321,7 @@ pub enum Op {
     /// `resolve: true` resolves the thread. A reply to a resolved thread
     /// opens it again, whoever sends it.
     ReviewComment {
-        id: ReviewId,
+        id: PullRequestId,
         thread: Option<u64>,
         text: Option<String>,
         resolve: Option<bool>,
@@ -329,14 +332,14 @@ pub enum Op {
     /// Rewrites review `id`'s title or summary (what is left out stays). Its author, the operator
     /// and the app may; the timeline says it was edited, with no diff.
     EditReview {
-        id: ReviewId,
+        id: PullRequestId,
         title: Option<String>,
         summary: Option<String>,
     },
     /// Rewrites `comment` of review `id` to `text`, or deletes it (`None`). Only whoever wrote it may.
     EditReviewComment {
-        id: ReviewId,
-        comment: crate::review_edit::CommentRef,
+        id: PullRequestId,
+        comment: crate::pull_request_edit::CommentRef,
         text: Option<String>,
     },
     /// `op`, a [`Self::ReviewComment`], [`Self::EditReview`], [`Self::EditReviewComment`] or [`Self::Answer`], that a bot or agent posts to the
@@ -435,7 +438,7 @@ impl Op {
     }
 
     /// The review the op is about, if it's about one already there.
-    pub fn review(&self) -> Option<ReviewId> {
+    pub fn review(&self) -> Option<PullRequestId> {
         match self {
             Self::ForOperator(op) => op.review(),
             Self::ReviewComment { id, .. }
@@ -460,16 +463,16 @@ struct ReviewAnchor {
     code: Option<String>,
 }
 
-fn reply_state(thread: u64, resolved: bool, at: i64, by: Actor) -> ReviewEvent {
-    let what = if resolved { ReviewChange::Resolved { thread } } else { ReviewChange::Reopened { thread } };
-    ReviewEvent { at, by, what }
+fn reply_state(thread: u64, resolved: bool, at: i64, by: Actor) -> PullRequestEvent {
+    let what = if resolved { PullRequestChange::Resolved { thread } } else { PullRequestChange::Reopened { thread } };
+    PullRequestEvent { at, by, what }
 }
 
 /// Why an op changed nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
     NotFound(TaskId),
-    NoReview(ReviewRef),
+    NoReview(PullRequestRef),
     NotAllowed(String),
     Invalid(String),
 }
@@ -501,11 +504,11 @@ pub struct Applied {
     /// their planner is done.
     pub planning_ended: Vec<TaskId>,
     /// The review it opened or updated, for a review request.
-    pub review: Option<ReviewId>,
+    pub review: Option<PullRequestId>,
     /// Whether that review is new rather than updated.
     pub review_opened: bool,
     /// What happened to reviews, in order: by whom, and what.
-    pub reviews: Vec<(ReviewId, Actor, ReviewNews)>,
+    pub reviews: Vec<(PullRequestId, Actor, PullRequestNews)>,
     /// Blocked tasks a comment answered, by whom: their owners hear it.
     pub answered: Vec<(TaskId, Party)>,
 }
@@ -523,13 +526,13 @@ impl Applied {
     }
 }
 
-/// Every task, by id, every code review, and the tasks' Plans.
+/// Every task, by id, every pull request, and the tasks' Plans.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tasks {
     tasks: BTreeMap<TaskId, Task>,
     /// The number the next task gets.
     next: u64,
-    reviews: BTreeMap<ReviewId, CodeReview>,
+    reviews: BTreeMap<PullRequestId, PullRequest>,
     /// The number the next review gets.
     next_review: u64,
     plans: BTreeMap<TaskId, Plan>,
@@ -650,7 +653,7 @@ impl Tasks {
 
     /// These tasks with `reviews`, new ones numbered from `next` (or past the highest there).
     #[must_use]
-    pub fn with_reviews(mut self, reviews: impl IntoIterator<Item = CodeReview>, next: u64) -> Self {
+    pub fn with_reviews(mut self, reviews: impl IntoIterator<Item = PullRequest>, next: u64) -> Self {
         self.reviews = reviews.into_iter().map(|review| (review.id, review)).collect();
         let past_highest = self.reviews.keys().rfind(|id| !id.is_hosted()).map_or(1, |id| id.0 + 1);
         self.next_review = next.max(past_highest);
@@ -669,8 +672,8 @@ impl Tasks {
     }
 
     /// What shows of review `id`: its key on its host if it's a pull request, else `CR-N`.
-    pub fn review_key_of(&self, id: ReviewId) -> String {
-        self.review(id).map_or_else(|| id.to_string(), CodeReview::key)
+    pub fn review_key_of(&self, id: PullRequestId) -> String {
+        self.review(id).map_or_else(|| id.to_string(), PullRequest::key)
     }
 
     pub fn get(&self, id: TaskId) -> Option<&Task> {
@@ -797,35 +800,35 @@ impl Tasks {
 
     /// Every review there is to see, oldest first. Hosted reviews remain visible
     /// while a linked ticket is in the trash.
-    pub fn reviews(&self) -> impl Iterator<Item = &CodeReview> {
+    pub fn reviews(&self) -> impl Iterator<Item = &PullRequest> {
         self.reviews.values().filter(|review| self.review_visible(review))
     }
 
     /// Every review kept, those of deleted tickets too.
-    pub fn review_records(&self) -> impl Iterator<Item = &CodeReview> {
+    pub fn review_records(&self) -> impl Iterator<Item = &PullRequest> {
         self.reviews.values()
     }
 
     /// The reviews kept, to rewrite in a migration or purge.
-    pub(crate) fn review_records_mut(&mut self) -> &mut BTreeMap<ReviewId, CodeReview> {
+    pub(crate) fn review_records_mut(&mut self) -> &mut BTreeMap<PullRequestId, PullRequest> {
         &mut self.reviews
     }
 
     /// Review `id`, if there's one to see.
-    pub fn review(&self, id: ReviewId) -> Option<&CodeReview> {
+    pub fn review(&self, id: PullRequestId) -> Option<&PullRequest> {
         self.reviews.get(&id).filter(|review| self.review_visible(review))
     }
 
-    fn review_visible(&self, review: &CodeReview) -> bool {
-        review.host() == ReviewHost::Github || review.ticket().is_none_or(|ticket| self.get(ticket).is_some())
+    fn review_visible(&self, review: &PullRequest) -> bool {
+        review.host() == PullRequestHost::Github || review.ticket().is_none_or(|ticket| self.get(ticket).is_some())
     }
 
     /// The review `name` names: by its id, or by the task id it had when
     /// reviews were tasks.
-    pub fn review_named(&self, name: ReviewRef) -> Option<&CodeReview> {
+    pub fn review_named(&self, name: PullRequestRef) -> Option<&PullRequest> {
         match name {
-            ReviewRef::Id(id) => self.review(id),
-            ReviewRef::Task(_) => self.reviews().find(|review| review.is_named(name)),
+            PullRequestRef::Id(id) => self.review(id),
+            PullRequestRef::Task(_) => self.reviews().find(|review| review.is_named(name)),
         }
     }
 
@@ -836,17 +839,17 @@ impl Tasks {
 
     /// The reviews of ticket `id`, oldest first (one, unless it had some
     /// before a ticket's review stayed open through updates).
-    pub fn reviews_of(&self, id: TaskId) -> Vec<&CodeReview> {
+    pub fn reviews_of(&self, id: TaskId) -> Vec<&PullRequest> {
         self.reviews().filter(|review| review.ticket() == Some(id)).collect()
     }
 
     /// The open review of ticket `id`: a ticket has one at a time.
-    pub fn open_review_of(&self, id: TaskId) -> Option<&CodeReview> {
+    pub fn open_review_of(&self, id: TaskId) -> Option<&PullRequest> {
         self.reviews_of(id).into_iter().rfind(|review| review.is_open())
     }
 
     /// The review of ticket `id` to show: the open one, or else the last it had.
-    pub fn review_of(&self, id: TaskId) -> Option<&CodeReview> {
+    pub fn review_of(&self, id: TaskId) -> Option<&PullRequest> {
         self.open_review_of(id).or_else(|| self.reviews_of(id).pop())
     }
 
@@ -868,7 +871,7 @@ impl Tasks {
     }
 
     /// The reviews ticket `id` had before [`Self::review_of`], newest first.
-    pub fn earlier_reviews_of(&self, id: TaskId) -> Vec<&CodeReview> {
+    pub fn earlier_reviews_of(&self, id: TaskId) -> Vec<&PullRequest> {
         let shown = self.review_of(id).map(|review| review.id);
         let mut reviews = self.reviews_of(id);
         reviews.retain(|review| Some(review.id) != shown);
@@ -877,33 +880,40 @@ impl Tasks {
     }
 
     /// The reviews on `on` (a ticket or a thread), oldest first.
-    fn reviews_on<'a>(&'a self, on: &'a ReviewOn) -> impl Iterator<Item = &'a CodeReview> {
+    fn reviews_on<'a>(&'a self, on: &'a PullRequestOn) -> impl Iterator<Item = &'a PullRequest> {
         self.reviews().filter(move |review| review.on == *on)
     }
 
     /// The work a request names: the explicit ticket, then the thread's current ticket, then
     /// its own pull request. Linking a thread's pull request to a ticket doesn't change which
     /// pull request it updates. Asking for a named ticket's work doesn't give the thread that link.
-    pub fn review_request_on(&self, ticket: Option<TaskId>, thread: Option<&ThreadRef>) -> Result<ReviewOn, Refused> {
+    pub fn review_request_on(
+        &self,
+        ticket: Option<TaskId>,
+        thread: Option<&ThreadRef>,
+    ) -> Result<PullRequestOn, Refused> {
         if let Some(ticket) = ticket {
             self.get(ticket).ok_or(Refused::NotFound(ticket))?;
-            return Ok(ReviewOn::Ticket { ticket });
+            return Ok(PullRequestOn::Ticket { ticket });
         }
         let thread = thread.ok_or_else(|| Refused::Invalid("Name the ticket whose work to review".into()))?;
         let ticket = self.executed_by(thread).map(|task| task.id).or_else(|| {
             self.reviews()
                 .filter(|review| review.is_open() && review.linked_from.as_ref() == Some(thread))
-                .filter_map(CodeReview::ticket)
+                .filter_map(PullRequest::ticket)
                 .last()
         });
-        Ok(ticket.map_or_else(|| ReviewOn::Thread { thread: thread.clone() }, |ticket| ReviewOn::Ticket { ticket }))
+        Ok(ticket.map_or_else(
+            || PullRequestOn::Thread { thread: thread.clone() },
+            |ticket| PullRequestOn::Ticket { ticket },
+        ))
     }
 
     /// Which local pull request a request updates. A linked open GitHub pull request
     /// owns that slot, but only GitHub can update its comparison or request another review.
-    pub fn review_for_request<'a>(&'a self, on: &'a ReviewOn) -> Result<Option<&'a CodeReview>, Refused> {
+    pub fn review_for_request<'a>(&'a self, on: &'a PullRequestOn) -> Result<Option<&'a PullRequest>, Refused> {
         let current = self.reviews_on(on).filter(|review| review.is_open()).last();
-        if let Some(review) = current.filter(|review| review.host() == ReviewHost::Github) {
+        if let Some(review) = current.filter(|review| review.host() == PullRequestHost::Github) {
             return Err(Refused::NotAllowed(format!("Update {} or ask for another review on GitHub", review.key())));
         }
         Ok(current)
@@ -911,12 +921,12 @@ impl Tasks {
 
     /// The thread whose agent asked for review `id`, which gets the answer:
     /// the one that asked, or else the one working on the ticket it reviews.
-    pub fn requester(&self, id: ReviewId) -> Option<ThreadRef> {
+    pub fn requester(&self, id: PullRequestId) -> Option<ThreadRef> {
         let review = self.reviews.get(&id)?;
         review.requester.clone().or_else(|| match &review.on {
-            ReviewOn::Thread { thread } => Some(thread.clone()),
-            ReviewOn::Unlinked => None,
-            ReviewOn::Ticket { ticket } => self.get(*ticket).and_then(|ticket| ticket.threads.executing.clone()),
+            PullRequestOn::Thread { thread } => Some(thread.clone()),
+            PullRequestOn::Unlinked => None,
+            PullRequestOn::Ticket { ticket } => self.get(*ticket).and_then(|ticket| ticket.threads.executing.clone()),
         })
     }
 
@@ -964,8 +974,8 @@ impl Tasks {
 
     /// The review `thread`'s agent asked for, to show with the thread: its
     /// open one, or else the last it had.
-    pub fn review_asked_by(&self, thread: &ThreadRef) -> Option<&CodeReview> {
-        let asked: Vec<&CodeReview> =
+    pub fn review_asked_by(&self, thread: &ThreadRef) -> Option<&PullRequest> {
+        let asked: Vec<&PullRequest> =
             self.reviews().filter(|review| self.requester(review.id).as_ref() == Some(thread)).collect();
         asked.iter().rfind(|review| review.is_open()).or_else(|| asked.last()).copied()
     }
@@ -1001,10 +1011,10 @@ impl Tasks {
 
     /// Notes on review `id`'s timeline that its work was merged though the
     /// merge gate wasn't satisfied (`reasons`), as the app found it.
-    pub(crate) fn record_gate_breach(&mut self, id: ReviewId, reasons: Vec<String>, at: i64) {
+    pub(crate) fn record_gate_breach(&mut self, id: PullRequestId, reasons: Vec<String>, at: i64) {
         if let Some(review) = self.reviews.get_mut(&id) {
-            let what = ReviewChange::MergedWithoutGate { reasons };
-            review.request.timeline.push(ReviewEvent { at, by: Actor::App, what });
+            let what = PullRequestChange::MergedWithoutGate { reasons };
+            review.request.timeline.push(PullRequestEvent { at, by: Actor::App, what });
         }
     }
 
@@ -1510,7 +1520,7 @@ impl Run<'_> {
     }
 
     /// The ticket review `id` is of waits for its reviewer.
-    fn awaits_review(&mut self, id: ReviewId) {
+    fn awaits_review(&mut self, id: PullRequestId) {
         if let Some(ticket) = self.tasks.reviews[&id].ticket()
             && self.tasks.get(ticket).is_some_and(|task| task.status == Status::InDevelopment)
         {
@@ -1524,7 +1534,7 @@ impl Run<'_> {
     /// asking thread works on, or else on that thread.
     fn request_review(
         &mut self,
-        mut new: NewReview,
+        mut new: NewPullRequest,
         texts: &Texts,
         thread_meta: &impl Fn(&ThreadRef) -> Result<Option<ThreadMeta>, Refused>,
     ) -> Result<(), Refused> {
@@ -1561,8 +1571,8 @@ impl Run<'_> {
             return Ok(());
         }
         let reviewer = self.first_reviewer(ticket, thread.as_ref(), thread_meta)?;
-        let what = ReviewChange::Requested { version: new.version };
-        let asked = ReviewEvent { at: self.now, by: self.actor.clone(), what };
+        let what = PullRequestChange::Requested { version: new.version };
+        let asked = PullRequestEvent { at: self.now, by: self.actor.clone(), what };
         let request = ReviewRequest {
             summary: std::mem::take(&mut new.request.summary),
             items: std::mem::take(&mut new.request.items),
@@ -1572,10 +1582,10 @@ impl Run<'_> {
             pin: pin.map(|pin| PinState { ask: 1, target: pin.target, branch: pin.branch, ..PinState::default() }),
             ..ReviewRequest::default()
         };
-        let id = ReviewId(self.tasks.next_review);
+        let id = PullRequestId(self.tasks.next_review);
         self.tasks.next_review += 1;
         let repo = new.repo.or_else(|| ticket.and_then(|ticket| self.tasks.get(ticket)?.repo.clone()));
-        let review = CodeReview {
+        let review = PullRequest {
             remote: None,
             id,
             title,
@@ -1586,7 +1596,7 @@ impl Run<'_> {
             requester: thread,
             merger: false,
             created_by: self.actor.clone(),
-            status: ReviewStatus::Open,
+            status: PullRequestStatus::Open,
             request,
             created: self.now,
             updated: self.now,
@@ -1594,7 +1604,7 @@ impl Run<'_> {
         self.tasks.reviews.insert(id, review);
         self.applied.review = Some(id);
         self.applied.review_opened = true;
-        self.tell(id, ReviewNews::Opened);
+        self.tell(id, PullRequestNews::Opened);
         self.awaits_review(id);
         Ok(())
     }
@@ -1626,7 +1636,7 @@ impl Run<'_> {
 
     /// Asks `party` to review `id` too: its author can't, and the review
     /// must still be open. It then waits on them as well, and they hear of it.
-    fn add_reviewer(&mut self, id: ReviewId, party: Party, note: Option<String>) -> Result<(), Refused> {
+    fn add_reviewer(&mut self, id: PullRequestId, party: Party, note: Option<String>) -> Result<(), Refused> {
         let review = self.review_ref(id)?;
         let working = review.ticket().and_then(|ticket| self.tasks.get(ticket)?.threads.executing.as_ref());
         if !matches!(self.actor, Actor::Operator | Actor::App) && review.is_author(&self.actor, working) {
@@ -1640,7 +1650,7 @@ impl Run<'_> {
         if review.has_reviewer(&party) {
             return Err(Refused::Invalid(format!("They already review {}", review.key())));
         }
-        if review.host() == ReviewHost::Github && review.created_by.party().as_ref() == Some(&party) {
+        if review.host() == PullRequestHost::Github && review.created_by.party().as_ref() == Some(&party) {
             return Err(Refused::Invalid("A pull request's author can't review it on GitHub".into()));
         }
         let note = note.map(|note| note.trim().to_owned()).filter(|note| !note.is_empty());
@@ -1652,9 +1662,9 @@ impl Run<'_> {
             added_by: Some(by.clone()),
             note: note.clone(),
         });
-        let what = ReviewChange::ReviewerAdded { party: party.clone(), note: note.clone() };
-        review.request.timeline.push(ReviewEvent { at, by, what });
-        self.tell(id, ReviewNews::ReviewerAdded { party, note });
+        let what = PullRequestChange::ReviewerAdded { party: party.clone(), note: note.clone() };
+        review.request.timeline.push(PullRequestEvent { at, by, what });
+        self.tell(id, PullRequestNews::ReviewerAdded { party, note });
         Ok(())
     }
 
@@ -1665,16 +1675,16 @@ impl Run<'_> {
     /// until then it's unpinned.
     fn update_review(
         &mut self,
-        id: ReviewId,
+        id: PullRequestId,
         update: ReviewRequest,
-        version: Option<crate::model::ReviewVersion>,
-        pin: Option<&crate::review_git::PinAsk>,
+        version: Option<crate::model::PullRequestVersion>,
+        pin: Option<&crate::pull_request_git::PinAsk>,
         asker: Option<ThreadRef>,
         texts: &Texts,
     ) {
         let (at, by) = (self.now, self.actor.clone());
         let review = self.tasks.reviews.get_mut(&id).expect("the pull request was found");
-        review.status = ReviewStatus::Open;
+        review.status = PullRequestStatus::Open;
         for reviewer in &mut review.reviewers {
             reviewer.answer = None;
         }
@@ -1692,9 +1702,9 @@ impl Run<'_> {
         }
         let mut changed = Vec::new();
         if let Some(snapshot) = update.snapshot {
-            changed = review_threads::changed_paths(request.changed_files(), &snapshot.files);
+            changed = pull_request_threads::changed_paths(request.changed_files(), &snapshot.files);
             for thread in &mut request.threads {
-                review_threads::follow(thread, &snapshot.files, texts, &changed);
+                pull_request_threads::follow(thread, &snapshot.files, texts, &changed);
             }
             request.snapshot = Some(snapshot);
         }
@@ -1702,17 +1712,26 @@ impl Run<'_> {
             request.items = update.items;
         }
         request.waiting_on = WaitingOn::Reviewer;
-        request.timeline.push(ReviewEvent { at, by: by.clone(), what: ReviewChange::Updated { changed, version } });
+        request.timeline.push(PullRequestEvent {
+            at,
+            by: by.clone(),
+            what: PullRequestChange::Updated { changed, version },
+        });
         // What the author says of the update is a comment of its own, when they say something.
         let summary = update.summary.trim();
         if !summary.is_empty() {
-            request.timeline.push(ReviewEvent {
+            request.timeline.push(PullRequestEvent {
                 at,
                 by,
-                what: ReviewChange::Comment { remote: None, text: summary.to_owned(), edited: None, deleted: false },
+                what: PullRequestChange::Comment {
+                    remote: None,
+                    text: summary.to_owned(),
+                    edited: None,
+                    deleted: false,
+                },
             });
         }
-        self.tell(id, ReviewNews::Updated);
+        self.tell(id, PullRequestNews::Updated);
         self.applied.review = Some(id);
         self.awaits_review(id);
     }
@@ -1725,9 +1744,9 @@ impl Run<'_> {
     /// its author said as a comment after it.
     fn rebase_review(
         &mut self,
-        id: ReviewId,
+        id: PullRequestId,
         update: ReviewRequest,
-        pin: Option<&crate::review_git::PinAsk>,
+        pin: Option<&crate::pull_request_git::PinAsk>,
         texts: &Texts,
     ) {
         let (at, by) = (self.now, self.actor.clone());
@@ -1740,18 +1759,23 @@ impl Run<'_> {
                 Some(PinState { ask, target: pin.target.clone(), branch: pin.branch.clone(), ..PinState::default() });
         }
         if let Some(snapshot) = update.snapshot {
-            let changed = review_threads::changed_paths(request.changed_files(), &snapshot.files);
+            let changed = pull_request_threads::changed_paths(request.changed_files(), &snapshot.files);
             for thread in &mut request.threads {
-                review_threads::follow(thread, &snapshot.files, texts, &changed);
+                pull_request_threads::follow(thread, &snapshot.files, texts, &changed);
             }
             request.snapshot = Some(snapshot);
         }
         let summary = update.summary.trim();
         if !summary.is_empty() {
-            request.timeline.push(ReviewEvent {
+            request.timeline.push(PullRequestEvent {
                 at,
                 by,
-                what: ReviewChange::Comment { remote: None, text: summary.to_owned(), edited: None, deleted: false },
+                what: PullRequestChange::Comment {
+                    remote: None,
+                    text: summary.to_owned(),
+                    edited: None,
+                    deleted: false,
+                },
             });
         }
         self.applied.review = Some(id);
@@ -1764,10 +1788,10 @@ impl Run<'_> {
     /// the pin of its newer request: this one is stale.
     fn review_pinned(
         &mut self,
-        id: ReviewId,
+        id: PullRequestId,
         ask: u64,
-        snapshot: ReviewSnapshot,
-        version: crate::model::ReviewVersion,
+        snapshot: PullRequestSnapshot,
+        version: crate::model::PullRequestVersion,
         texts: &Texts,
         threads: u64,
     ) -> Result<(), Refused> {
@@ -1779,24 +1803,22 @@ impl Run<'_> {
             return Ok(());
         }
         let changed = request.snapshot.as_ref().map(|before| {
-            let changed = review_threads::changed_paths(&before.files, &snapshot.files);
+            let changed = pull_request_threads::changed_paths(&before.files, &snapshot.files);
             // Threads started since the request were written on the work as it's pinned now.
             for thread in request.threads.iter_mut().filter(|thread| thread.id <= threads) {
-                review_threads::follow(thread, &snapshot.files, texts, &changed);
+                pull_request_threads::follow(thread, &snapshot.files, texts, &changed);
             }
             changed
         });
         // The request this pin answers: what it compared, and for an update, what changed.
-        let asked = request
-            .timeline
-            .iter_mut()
-            .rev()
-            .find(|event| matches!(event.what, ReviewChange::Requested { .. } | ReviewChange::Updated { .. }));
+        let asked = request.timeline.iter_mut().rev().find(|event| {
+            matches!(event.what, PullRequestChange::Requested { .. } | PullRequestChange::Updated { .. })
+        });
         match asked.map(|event| &mut event.what) {
-            Some(ReviewChange::Requested { version: asked }) => {
+            Some(PullRequestChange::Requested { version: asked }) => {
                 asked.get_or_insert(version);
             }
-            Some(ReviewChange::Updated { changed: said, version: asked }) => {
+            Some(PullRequestChange::Updated { changed: said, version: asked }) => {
                 // A quiet rebase's pin finds the last request already filled: it leaves it be.
                 let first = asked.is_none();
                 asked.get_or_insert(version);
@@ -1813,10 +1835,10 @@ impl Run<'_> {
     /// The work of review `id` is in its base branch as one commit: the
     /// review is over (ended as a merge without review, if it was open) and
     /// its ticket done.
-    fn review_merged(&mut self, id: ReviewId, commit: &str, subject: &str) -> Result<(), Refused> {
+    fn review_merged(&mut self, id: PullRequestId, commit: &str, subject: &str) -> Result<(), Refused> {
         let (at, by) = (self.now, self.actor.clone());
         let review = self.review_ref(id)?;
-        if review.host() == ReviewHost::Github {
+        if review.host() == PullRequestHost::Github {
             return Err(Refused::Invalid(format!("Merge {} on GitHub", review.key())));
         }
         if let Some(merged) = &review.request.merged {
@@ -1831,7 +1853,7 @@ impl Run<'_> {
         let commit = non_empty(commit, "Say which commit it was merged as")?;
         let (merge_asked, ticket) = (review.request.awaits_merge(), review.ticket());
         let review = self.review_mut(id)?;
-        review.status = ReviewStatus::Closed;
+        review.status = PullRequestStatus::Closed;
         let request = &mut review.request;
         if !merge_asked {
             let verdict = Verdict::Merge;
@@ -1843,7 +1865,7 @@ impl Run<'_> {
             });
             // Found on the base branch by the app, nobody asked for it here.
             if by != Actor::App {
-                let what = ReviewChange::Submitted {
+                let what = PullRequestChange::Submitted {
                     remote: None,
                     verdict,
                     comment: None,
@@ -1851,20 +1873,26 @@ impl Run<'_> {
                     round: None,
                     edited: None,
                 };
-                request.timeline.push(ReviewEvent { at, by: by.clone(), what });
+                request.timeline.push(PullRequestEvent { at, by: by.clone(), what });
             }
         }
         request.merged = Some(MergeCommit { commit: commit.clone(), subject: subject.trim().to_owned(), at });
-        let what = ReviewChange::Merged { commit: commit.clone(), subject: subject.trim().to_owned() };
-        request.timeline.push(ReviewEvent { at, by, what });
-        self.tell(id, ReviewNews::Merged { commit });
+        let what = PullRequestChange::Merged { commit: commit.clone(), subject: subject.trim().to_owned() };
+        request.timeline.push(PullRequestEvent { at, by, what });
+        self.tell(id, PullRequestNews::Merged { commit });
         if let Some(ticket) = ticket.filter(|ticket| self.tasks.get(*ticket).is_some_and(Task::is_open)) {
             self.finish_merged_ticket(ticket, Cause::Reviewed { review: id }, None);
         }
         Ok(())
     }
 
-    fn override_gate(&mut self, id: ReviewId, note: &str, head: String, reasons: Vec<String>) -> Result<(), Refused> {
+    fn override_gate(
+        &mut self,
+        id: PullRequestId,
+        note: &str,
+        head: String,
+        reasons: Vec<String>,
+    ) -> Result<(), Refused> {
         let (at, by) = (self.now, self.actor.clone());
         let review = self.open_review(id)?;
         if head.is_empty() || review.snapshot.as_ref().is_none_or(|snapshot| snapshot.head != head) {
@@ -1874,8 +1902,8 @@ impl Run<'_> {
             return Err(Refused::Invalid(format!("Nothing stops pull request {id} at the merge gate")));
         }
         review.gate_override = Some(head);
-        let what = ReviewChange::GateOverridden { reasons, note: note.trim().to_owned() };
-        review.timeline.push(ReviewEvent { at, by, what });
+        let what = PullRequestChange::GateOverridden { reasons, note: note.trim().to_owned() };
+        review.timeline.push(PullRequestEvent { at, by, what });
         Ok(())
     }
 
@@ -1900,18 +1928,18 @@ impl Run<'_> {
     }
 
     /// Review `id`, if there's one to see.
-    fn review_ref(&self, id: ReviewId) -> Result<&CodeReview, Refused> {
-        self.tasks.review(id).ok_or(Refused::NoReview(ReviewRef::Id(id)))
+    fn review_ref(&self, id: PullRequestId) -> Result<&PullRequest, Refused> {
+        self.tasks.review(id).ok_or(Refused::NoReview(PullRequestRef::Id(id)))
     }
 
     /// Review `id`, to change.
-    fn review_mut(&mut self, id: ReviewId) -> Result<&mut CodeReview, Refused> {
+    fn review_mut(&mut self, id: PullRequestId) -> Result<&mut PullRequest, Refused> {
         self.review_ref(id)?;
         Ok(self.tasks.reviews.get_mut(&id).expect("the pull request was found"))
     }
 
     /// The open review `id`, to change.
-    fn open_review(&mut self, id: ReviewId) -> Result<&mut ReviewRequest, Refused> {
+    fn open_review(&mut self, id: PullRequestId) -> Result<&mut ReviewRequest, Refused> {
         let review = self.review_ref(id)?;
         if !review.is_open() {
             return Err(Refused::Invalid(format!("Pull request {id} is {}", review.state_label().to_lowercase())));
@@ -1921,7 +1949,7 @@ impl Run<'_> {
 
     fn review_comment(
         &mut self,
-        id: ReviewId,
+        id: PullRequestId,
         thread: Option<u64>,
         text: Option<String>,
         resolve: Option<bool>,
@@ -1945,8 +1973,8 @@ impl Run<'_> {
             let path = path.unwrap_or_default();
             let said = ThreadComment::new(by.clone(), at, text);
             request.threads.push(CommentThread::start(number, path, lines, code, said));
-            request.timeline.push(ReviewEvent { at, by, what: ReviewChange::Commented { thread: number } });
-            self.tell(id, ReviewNews::Said { thread: number, new: true });
+            request.timeline.push(PullRequestEvent { at, by, what: PullRequestChange::Commented { thread: number } });
+            self.tell(id, PullRequestNews::Said { thread: number, new: true });
             return Ok(());
         };
         // Only a reply opens a thread again: resolving is the one thing done without one.
@@ -1965,16 +1993,21 @@ impl Run<'_> {
             request.timeline.push(reply_state(number, resolved, at, by));
         }
         if replied {
-            self.tell(id, ReviewNews::Said { thread: number, new: false });
+            self.tell(id, PullRequestNews::Said { thread: number, new: false });
         }
         if let Some(resolved) = resolved {
-            self.tell(id, ReviewNews::Resolved { thread: number, resolved });
+            self.tell(id, PullRequestNews::Resolved { thread: number, resolved });
         }
         Ok(())
     }
 
     /// Rewrites review `id`'s title and summary.
-    fn edit_review(&mut self, id: ReviewId, title: Option<String>, summary: Option<String>) -> Result<(), Refused> {
+    fn edit_review(
+        &mut self,
+        id: PullRequestId,
+        title: Option<String>,
+        summary: Option<String>,
+    ) -> Result<(), Refused> {
         let (at, by) = (self.now, self.actor.clone());
         let title = title.map(|title| non_empty(&title, "A pull request needs a title")).transpose()?;
         let summary = summary.map(|summary| summary.trim().to_owned());
@@ -1998,10 +2031,10 @@ impl Run<'_> {
             review.request.summary = summary;
         }
         review.updated = at;
-        review.request.timeline.push(ReviewEvent {
+        review.request.timeline.push(PullRequestEvent {
             at,
             by,
-            what: ReviewChange::Edited { title: title_edited, summary: summary_edited },
+            what: PullRequestChange::Edited { title: title_edited, summary: summary_edited },
         });
         Ok(())
     }
@@ -2009,13 +2042,13 @@ impl Run<'_> {
     /// Rewrites or deletes one comment of review `id`.
     fn edit_review_comment(
         &mut self,
-        id: ReviewId,
-        comment: crate::review_edit::CommentRef,
+        id: PullRequestId,
+        comment: crate::pull_request_edit::CommentRef,
         text: Option<&str>,
     ) -> Result<(), Refused> {
         let at = self.now;
         let review = self.review_mut(id)?;
-        if crate::review_edit::rewrite(review, comment, text, at)? != crate::review_edit::Rewrote::Nothing {
+        if crate::pull_request_edit::rewrite(review, comment, text, at)? != crate::pull_request_edit::Rewrote::Nothing {
             review.updated = at;
         }
         Ok(())
@@ -2023,24 +2056,24 @@ impl Run<'_> {
 
     /// Posts `text` on review `id`'s conversation, as on a pull request's:
     /// at once, on an open review or one that's over (not a cancelled one).
-    fn comment_on_review(&mut self, id: ReviewId, text: Option<String>) -> Result<(), Refused> {
+    fn comment_on_review(&mut self, id: PullRequestId, text: Option<String>) -> Result<(), Refused> {
         let (at, by) = (self.now, self.actor.clone());
         let text = text.ok_or_else(|| Refused::Invalid("Say what to comment, or which thread to reply in".into()))?;
         let review = self.review_mut(id)?;
         if review.closed_with_ticket() {
             return Err(Refused::Invalid(format!("Pull request {id} closed with its ticket")));
         }
-        review.request.timeline.push(ReviewEvent {
+        review.request.timeline.push(PullRequestEvent {
             at,
             by,
-            what: ReviewChange::Comment { remote: None, text, edited: None, deleted: false },
+            what: PullRequestChange::Comment { remote: None, text, edited: None, deleted: false },
         });
-        self.tell(id, ReviewNews::Commented);
+        self.tell(id, PullRequestNews::Commented);
         Ok(())
     }
 
     /// Notes what happened to review `id`, now.
-    fn tell(&mut self, id: ReviewId, news: ReviewNews) {
+    fn tell(&mut self, id: PullRequestId, news: PullRequestNews) {
         if let Some(review) = self.tasks.reviews.get_mut(&id) {
             review.updated = self.now;
         }
@@ -2048,13 +2081,13 @@ impl Run<'_> {
     }
 
     /// Cancels review `id`, as its ticket was.
-    fn cancel_review(&mut self, id: ReviewId) {
+    fn cancel_review(&mut self, id: PullRequestId) {
         let (at, by) = (self.now, self.actor.clone());
         let Some(review) = self.tasks.reviews.get_mut(&id) else { return };
-        review.status = ReviewStatus::Closed;
+        review.status = PullRequestStatus::Closed;
         review.request.answer = None;
-        review.request.timeline.push(ReviewEvent { at, by, what: ReviewChange::Cancelled });
-        self.tell(id, ReviewNews::Cancelled);
+        review.request.timeline.push(PullRequestEvent { at, by, what: PullRequestChange::Cancelled });
+        self.tell(id, PullRequestNews::Cancelled);
     }
 
     /// Who `watch` subscribes: the acting bot, among the watchers, or the
@@ -2441,13 +2474,13 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn answer(&mut self, id: ReviewId, answer: ReviewAnswer) -> Result<(), Refused> {
+    fn answer(&mut self, id: PullRequestId, answer: ReviewAnswer) -> Result<(), Refused> {
         let (at, by) = (self.now, self.actor.clone());
         let review = self.review_ref(id)?;
         let ticket = review.ticket();
         let merge_already_asked = review.awaits_agent_merge();
         // A pull request stays open until it's merged or closed on GitHub, which its own buttons ask for.
-        let github = review.host() == ReviewHost::Github;
+        let github = review.host() == PullRequestHost::Github;
         if github && matches!(answer.verdict, Verdict::Merge | Verdict::Closed | Verdict::Chose(_)) {
             return Err(Refused::Invalid(format!(
                 "{id} is a pull request on GitHub: it's merged or closed there, by the operator"
@@ -2505,7 +2538,7 @@ impl Run<'_> {
         // Work on a branch of its own is done once it's merged, not when it's approved.
         let awaits_merge = verdict.merges() && request.merges().is_some();
         let ask_to_merge = awaits_merge && !github && !merge_already_asked;
-        let what = ReviewChange::Submitted {
+        let what = PullRequestChange::Submitted {
             remote: None,
             verdict: verdict.clone(),
             comment: comment.clone(),
@@ -2513,7 +2546,7 @@ impl Run<'_> {
             round: Some(round),
             edited: None,
         };
-        request.timeline.push(ReviewEvent { at, by: by.clone(), what });
+        request.timeline.push(PullRequestEvent { at, by: by.clone(), what });
         request.timeline.extend(thread_events);
         match &verdict {
             Verdict::ChangesRequested => {
@@ -2533,13 +2566,13 @@ impl Run<'_> {
             Verdict::Commented => {}
         }
         if verdict.ends() && !github && !awaits_merge {
-            self.review_mut(id)?.status = ReviewStatus::Closed;
+            self.review_mut(id)?.status = PullRequestStatus::Closed;
         }
         // The host confirms people's reviews on GitHub; bots keep their own answer here.
         if !github || matches!(by, Actor::Bot { .. }) {
             self.review_mut(id)?.record_reviewer_answer(&by, &verdict);
         }
-        self.tell(id, ReviewNews::Answered { verdict: verdict.clone(), ask_to_merge });
+        self.tell(id, PullRequestNews::Answered { verdict: verdict.clone(), ask_to_merge });
         // The review decides where the ticket's work goes.
         let Some(ticket) = ticket else { return Ok(()) };
         let Some(status) = self.tasks.get(ticket).map(|task| task.status) else { return Ok(()) };
@@ -2623,7 +2656,7 @@ impl Run<'_> {
             }
             // Its review won't be answered.
             if let Some(review) =
-                self.tasks.open_review_of(id).filter(|r| r.host() == ReviewHost::Local).map(|review| review.id)
+                self.tasks.open_review_of(id).filter(|r| r.host() == PullRequestHost::Local).map(|review| review.id)
             {
                 self.cancel_review(review);
             }

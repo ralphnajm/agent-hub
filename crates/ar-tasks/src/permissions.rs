@@ -17,9 +17,9 @@
 //! The operator and the app can purge trash, and bots and threads can watch
 //! tasks.
 
-use crate::ReviewHost;
+use crate::PullRequestHost;
 use crate::model::{Actor, TaskId, ThreadRef, Verdict};
-use crate::review::{NewReview, ReviewRef};
+use crate::pull_request::{NewPullRequest, PullRequestRef};
 use crate::tasks::{NewTask, Op, Refused, Tasks};
 
 /// Who is acting on the tasks.
@@ -80,8 +80,8 @@ fn admit_for(tasks: &Tasks, role: &Role, op: Op, for_operator: bool) -> Result<O
         tasks.get(id).ok_or(Refused::NotFound(id))?;
     }
     if let Some(id) = op.review() {
-        let review = tasks.review(id).ok_or(Refused::NoReview(ReviewRef::Id(id)))?;
-        if review.host() == ReviewHost::Github {
+        let review = tasks.review(id).ok_or(Refused::NoReview(PullRequestRef::Id(id)))?;
+        if review.host() == PullRequestHost::Github {
             admit_github_review(review, &op)?;
         }
         admit_review_edit(review, role, &op, for_operator)?;
@@ -123,7 +123,7 @@ fn admit_for(tasks: &Tasks, role: &Role, op: Op, for_operator: bool) -> Result<O
 }
 
 /// Local git is never asked to pin, reassign or merge a GitHub pull request.
-fn admit_github_review(review: &crate::CodeReview, op: &Op) -> Result<(), Refused> {
+fn admit_github_review(review: &crate::PullRequest, op: &Op) -> Result<(), Refused> {
     match op {
         Op::ReviewComment { .. }
         | Op::Answer { .. }
@@ -142,7 +142,7 @@ fn admit_github_review(review: &crate::CodeReview, op: &Op) -> Result<(), Refuse
 /// the operator's, so a bot or agent edits them only for the operator: a pull would take back
 /// what stayed here.
 fn admit_review_edit(
-    review: &crate::review::CodeReview,
+    review: &crate::pull_request::PullRequest,
     role: &Role,
     op: &Op,
     for_operator: bool,
@@ -158,7 +158,8 @@ fn admit_review_edit(
                     review.key()
                 )));
             }
-            if review.host() == ReviewHost::Github && !(for_operator || matches!(role, Role::Operator | Role::App)) {
+            if review.host() == PullRequestHost::Github && !(for_operator || matches!(role, Role::Operator | Role::App))
+            {
                 return Err(Refused::NotAllowed(format!(
                     "{} is a pull request on GitHub: its title and summary go there as the operator's, so set \
                      for_operator, or leave it to the operator",
@@ -168,11 +169,11 @@ fn admit_review_edit(
             Ok(())
         }
         Op::EditReviewComment { comment, .. } => {
-            let wrote = crate::review_edit::wrote(
+            let wrote = crate::pull_request_edit::wrote(
                 &review.request,
                 *comment,
                 &actor,
-                for_operator && review.host() == ReviewHost::Github,
+                for_operator && review.host() == PullRequestHost::Github,
             );
             if review.request.comment_author(*comment).is_some() && !wrote {
                 return Err(Refused::NotAllowed(format!("Only whoever wrote {comment} edits or deletes it")));
@@ -243,7 +244,7 @@ fn agents_task(tasks: &Tasks, thread: &ThreadRef, mut new: NewTask) -> NewTask {
 
 /// An agent's review: asked by its own thread, in the repo it names, else its ticket's (the one
 /// it names or works on), else its own.
-fn agents_review(tasks: &Tasks, thread: &ThreadRef, mut new: NewReview) -> NewReview {
+fn agents_review(tasks: &Tasks, thread: &ThreadRef, mut new: NewPullRequest) -> NewPullRequest {
     if new.repo.is_none() {
         let ticket = new.ticket.or_else(|| tasks.executed_by(thread).map(|task| task.id));
         new.repo = ticket.and_then(|ticket| tasks.get(ticket)?.repo.clone());

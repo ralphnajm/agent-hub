@@ -10,7 +10,7 @@ use ar_data::{Entity, Error, Reader, Tx};
 
 use crate::documents::Document;
 use crate::model::{Task, TaskId};
-use crate::review::{CodeReview, ReviewId};
+use crate::pull_request::{PullRequest, PullRequestId};
 
 /// The number the next hosted ticket gets (`h42`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,11 +27,11 @@ impl Entity for HostedCounter {
 
 /// The number the next hosted review gets (`q42`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HostedReviewCounter {
+pub struct HostedPullRequestCounter {
     pub next: u64,
 }
 
-impl Entity for HostedReviewCounter {
+impl Entity for HostedPullRequestCounter {
     const KIND: &'static str = "hosted_review_counter";
     fn id(&self) -> String {
         "next".into()
@@ -46,10 +46,10 @@ pub fn next_hosted_task(tx: &mut Tx<'_>) -> Result<TaskId, Error> {
 }
 
 /// Takes the next hosted review id. Local numbers (`CR-N`) are untouched.
-pub fn next_hosted_review(tx: &mut Tx<'_>) -> Result<ReviewId, Error> {
-    let next = tx.read().get::<HostedReviewCounter>("next")?.map_or(1, |counter| counter.next);
-    tx.put(&HostedReviewCounter { next: next + 1 });
-    Ok(ReviewId::hosted(next))
+pub fn next_hosted_review(tx: &mut Tx<'_>) -> Result<PullRequestId, Error> {
+    let next = tx.read().get::<HostedPullRequestCounter>("next")?.map_or(1, |counter| counter.next);
+    tx.put(&HostedPullRequestCounter { next: next + 1 });
+    Ok(PullRequestId::hosted(next))
 }
 
 /// The entities of kind `T` whose remote key is `key` (case as written, then
@@ -83,14 +83,14 @@ pub fn resolve_task(read: &Reader<'_>, word: &str) -> Result<Option<TaskId>, Err
 
 /// The review `word` names: `CR-9` (or `r9`, `q3`) when it's kept, else its key on its host
 /// (`agent-review#123`).
-pub fn resolve_review(read: &Reader<'_>, word: &str) -> Result<Option<ReviewId>, Error> {
+pub fn resolve_review(read: &Reader<'_>, word: &str) -> Result<Option<PullRequestId>, Error> {
     let word = word.trim();
-    if let Ok(id) = ReviewId::from_str(word)
-        && read.get::<CodeReview>(&id.key())?.is_some()
+    if let Ok(id) = PullRequestId::from_str(word)
+        && read.get::<PullRequest>(&id.key())?.is_some()
     {
         return Ok(Some(id));
     }
-    Ok(by_remote_key::<CodeReview>(read, word)?.into_iter().next().map(|review| review.id))
+    Ok(by_remote_key::<PullRequest>(read, word)?.into_iter().next().map(|review| review.id))
 }
 
 /// The document whose remote key is `key`, for those hosts that give one.
@@ -124,7 +124,7 @@ mod tests {
             task.aliases = vec!["WW-12".into(), "AH-155".into()];
             tx.put(&task);
             let id = next_hosted_review(tx).unwrap();
-            let mut review: CodeReview = serde_json::from_value(serde_json::json!({
+            let mut review: PullRequest = serde_json::from_value(serde_json::json!({
                 "id": id.key(), "title": "Pull request", "on": {"type": "ticket", "ticket": "h1"},
                 "created_by": {"type": "app"}, "created": 1, "updated": 1,
             }))
@@ -163,7 +163,7 @@ mod tests {
         let tasks = hub.read(crate::data::load).unwrap();
         assert_eq!((tasks.next_number(), tasks.next_review_number()), (1, 1));
         assert_eq!(tasks.key_of(TaskId::hosted(1)), "WW-9514");
-        assert_eq!(tasks.review_key_of(ReviewId::hosted(1)), "agent-review#123");
+        assert_eq!(tasks.review_key_of(PullRequestId::hosted(1)), "agent-review#123");
         assert_eq!(tasks.key_of(TaskId(5)), "AH-5", "a ticket not kept shows as its id");
     }
 

@@ -23,9 +23,9 @@ use ar_data::{Action, Entity, Error, Reader, Refused, Tx};
 use ar_repo::checks::{self, ChecksFile};
 use ar_store::git_data::CONNECTOR as GIT;
 
-use crate::ReviewHost;
+use crate::PullRequestHost;
 use crate::model::Verdict;
-use crate::review::{CodeReview, ReviewChecks, ReviewId};
+use crate::pull_request::{PullRequest, PullRequestChecks, PullRequestId};
 
 /// The connector's name.
 pub const CONNECTOR: &str = "checks";
@@ -96,7 +96,7 @@ impl CheckState {
 /// One check of a review's head.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckRun {
-    pub review: ReviewId,
+    pub review: PullRequestId,
     /// The head commit it's about: it counts for that head alone.
     pub head: String,
     pub name: String,
@@ -135,14 +135,14 @@ impl Entity for CheckRun {
 }
 
 /// The id of the run of check `name` on `head` of review `review`.
-pub fn run_id(review: ReviewId, head: &str, name: &str) -> String {
+pub fn run_id(review: PullRequestId, head: &str, name: &str) -> String {
     format!("{}:{head}:{name}", review.key())
 }
 
 /// What the connector read of a review's repo checks for its pinned head.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoChecks {
-    pub review: ReviewId,
+    pub review: PullRequestId,
     /// The head commit this was read for.
     pub head: String,
     /// The base branch the work merges into, as a person names it.
@@ -188,12 +188,12 @@ pub struct Book {
 }
 
 impl Book {
-    pub fn of(&self, review: ReviewId) -> Option<&RepoChecks> {
+    pub fn of(&self, review: PullRequestId) -> Option<&RepoChecks> {
         self.checks.iter().find(|checks| checks.review == review)
     }
 
     /// The runs of `review`'s head `head`, in the file's order, then hosted ones.
-    pub fn runs_of(&self, review: ReviewId, head: &str) -> Vec<&CheckRun> {
+    pub fn runs_of(&self, review: PullRequestId, head: &str) -> Vec<&CheckRun> {
         let mut runs: Vec<&CheckRun> =
             self.runs.iter().filter(|run| run.review == review && run.head == head).collect();
         let order = |run: &CheckRun| {
@@ -233,8 +233,8 @@ impl Gate {
 
 /// How many commits of its base `review`'s branch lacks, as the git connector
 /// or the checks connector (for this head) last read it: 0 when neither says so.
-pub fn behind(read: &Reader<'_>, review: &CodeReview) -> Result<usize, Error> {
-    let git = crate::review_git::of(read, review.id)?.and_then(|git| git.behind_target).map_or(0, |b| b.commits);
+pub fn behind(read: &Reader<'_>, review: &PullRequest) -> Result<usize, Error> {
+    let git = crate::pull_request_git::of(read, review.id)?.and_then(|git| git.behind_target).map_or(0, |b| b.commits);
     let head = review.request.snapshot.as_ref().map(|snapshot| snapshot.head.as_str());
     let checks = read.get::<RepoChecks>(&review.id.key())?;
     let checked = checks.filter(|checks| Some(checks.head.as_str()) == head).map_or(0, |checks| checks.behind);
@@ -246,7 +246,7 @@ pub fn behind(read: &Reader<'_>, review: &CodeReview) -> Result<usize, Error> {
 ///
 /// With `now` none, how long ago the base was fetched isn't judged (a merge
 /// already made can't be asked to fetch first).
-pub fn reasons(read: &Reader<'_>, review: &CodeReview, to: Gate, now: Option<i64>) -> Result<Vec<String>, Error> {
+pub fn reasons(read: &Reader<'_>, review: &PullRequest, to: Gate, now: Option<i64>) -> Result<Vec<String>, Error> {
     let Some(snapshot) = review.request.snapshot.as_ref() else { return Ok(Vec::new()) };
     let Some(checks) = read.get::<RepoChecks>(&review.id.key())? else { return Ok(Vec::new()) };
     let key = review.id.key();
@@ -259,7 +259,7 @@ pub fn reasons(read: &Reader<'_>, review: &CodeReview, to: Gate, now: Option<i64
 
 /// [`reasons`] for what was read already.
 pub fn gate<R: std::borrow::Borrow<CheckRun>>(
-    review: &CodeReview,
+    review: &PullRequest,
     checks: Option<&RepoChecks>,
     runs: &[R],
     to: Gate,
@@ -268,7 +268,7 @@ pub fn gate<R: std::borrow::Borrow<CheckRun>>(
     let request = &review.request;
     let Some(snapshot) = request.snapshot.as_ref() else { return Vec::new() };
     // Hosted pull requests merge on their host; a review with no branch of its own has nothing to merge.
-    if review.host() != ReviewHost::Local || request.merges().is_none() {
+    if review.host() != PullRequestHost::Local || request.merges().is_none() {
         return Vec::new();
     }
     if request.gate_override.as_deref() == Some(snapshot.head.as_str()) {
@@ -282,8 +282,8 @@ pub fn gate<R: std::borrow::Borrow<CheckRun>>(
 /// What stops a merge of a pull request on GitHub, from the checks GitHub reports: nothing when
 /// it isn't one or isn't open. Optional checks never stop it, as on GitHub; a required one does
 /// until it passes. Approving isn't gated (as on GitHub), only the merge.
-pub fn hosted_reasons(read: &Reader<'_>, review: &CodeReview) -> Result<Vec<String>, Error> {
-    if review.host() != ReviewHost::Github || !review.is_open() {
+pub fn hosted_reasons(read: &Reader<'_>, review: &PullRequest) -> Result<Vec<String>, Error> {
+    if review.host() != PullRequestHost::Github || !review.is_open() {
         return Ok(Vec::new());
     }
     let Some(snapshot) = review.request.snapshot.as_ref() else { return Ok(Vec::new()) };
@@ -295,11 +295,11 @@ pub fn hosted_reasons(read: &Reader<'_>, review: &CodeReview) -> Result<Vec<Stri
 }
 
 /// [`hosted_reasons`] for what was read already.
-pub fn hosted_gate<R: std::borrow::Borrow<CheckRun>>(review: &CodeReview, runs: &[R]) -> Vec<String> {
+pub fn hosted_gate<R: std::borrow::Borrow<CheckRun>>(review: &PullRequest, runs: &[R]) -> Vec<String> {
     let (Some(snapshot), Some(hosted)) = (review.request.snapshot.as_ref(), review.request.hosted.as_ref()) else {
         return Vec::new();
     };
-    if review.host() != ReviewHost::Github || !review.is_open() {
+    if review.host() != PullRequestHost::Github || !review.is_open() {
         return Vec::new();
     }
     if hosted.checks_head.as_deref() != Some(snapshot.head.as_str()) {
@@ -324,7 +324,7 @@ pub fn hosted_gate<R: std::borrow::Borrow<CheckRun>>(review: &CodeReview, runs: 
     if reasons.is_empty() && hosted.checks_unreported {
         reasons.push("GitHub waits for required checks that haven't reported yet".into());
     }
-    if hosted.checks_truncated && hosted.checks != ReviewChecks::Passing {
+    if hosted.checks_truncated && hosted.checks != PullRequestChecks::Passing {
         reasons.push(format!("GitHub has more checks than Agent Hub reads ({HOSTED_LIMIT})"));
     }
     reasons
@@ -382,11 +382,11 @@ pub fn evaluate<R: std::borrow::Borrow<CheckRun>>(
 
 /// What `pull_request_get` says of a review's checks: each run of its current head, and what the merge
 /// gate stops it on; none when the repo's checks file asks nothing of it and GitHub has none read.
-pub fn describe(review: &CodeReview, book: &Book, now: i64) -> Option<String> {
+pub fn describe(review: &PullRequest, book: &Book, now: i64) -> Option<String> {
     let head = &review.request.snapshot.as_ref()?.head;
     let checks = book.of(review.id).filter(|checks| checks.gated());
     let runs = book.runs_of(review.id, head);
-    let hosted = review.host() == ReviewHost::Github && runs.iter().any(|run| run.source == CheckSource::Github);
+    let hosted = review.host() == PullRequestHost::Github && runs.iter().any(|run| run.source == CheckSource::Github);
     if checks.is_none() && !hosted {
         return None;
     }
@@ -418,7 +418,7 @@ pub fn describe(review: &CodeReview, book: &Book, now: i64) -> Option<String> {
 }
 
 /// The refusal of a merge on GitHub for `reasons` (never empty).
-pub fn hosted_refusal(id: ReviewId, reasons: &[String]) -> String {
+pub fn hosted_refusal(id: PullRequestId, reasons: &[String]) -> String {
     format!(
         "GitHub's required checks stop merging pull request {id}: {}. Ask again once they pass.",
         reasons.join("; ")
@@ -426,7 +426,7 @@ pub fn hosted_refusal(id: ReviewId, reasons: &[String]) -> String {
 }
 
 /// The refusal for `reasons` (never empty), for an agent or a tooltip.
-pub fn refusal(id: ReviewId, reasons: &[String]) -> String {
+pub fn refusal(id: PullRequestId, reasons: &[String]) -> String {
     format!(
         "The merge gate refuses pull request {id}: {}. Fix that and ask again; only the operator can merge anyway.",
         reasons.join("; ")
@@ -444,9 +444,9 @@ pub enum ChecksAction {
     Progress(Box<CheckRun>),
     /// Asks for a review's checks on its current head to run again: all of
     /// them, or one by name.
-    Rerun { review: ReviewId, name: Option<String> },
+    Rerun { review: PullRequestId, name: Option<String> },
     /// A review that isn't followed any more: its checks and runs go.
-    Forget { review: ReviewId },
+    Forget { review: PullRequestId },
 }
 
 impl Action for ChecksAction {
@@ -529,7 +529,7 @@ impl Action for ChecksAction {
 
 const REVIEW: &str = "json_extract(body, '$.review') = ?2";
 
-fn review_key(id: ReviewId) -> String {
+fn review_key(id: PullRequestId) -> String {
     id.key()
 }
 
@@ -550,8 +550,8 @@ mod tests {
     use super::*;
     use ar_repo::checks::parse;
 
-    fn id() -> ReviewId {
-        ReviewId(1)
+    fn id() -> PullRequestId {
+        PullRequestId(1)
     }
 
     fn read(file: &str, behind: usize, fetched: Option<i64>) -> RepoChecks {
@@ -668,8 +668,8 @@ mod tests {
 
     #[test]
     fn review_get_lists_the_runs_and_what_stops_the_gate() {
-        use crate::model::{ReviewRequest, ReviewSnapshot};
-        let snapshot = ReviewSnapshot {
+        use crate::model::{PullRequestSnapshot, ReviewRequest};
+        let snapshot = PullRequestSnapshot {
             base: "b".into(),
             head: "h1".into(),
             branch: Some("work".into()),
@@ -679,7 +679,7 @@ mod tests {
             at: 0,
         };
         let request = ReviewRequest { snapshot: Some(snapshot), ..ReviewRequest::default() };
-        let mut review: CodeReview = serde_json::from_value(serde_json::json!({
+        let mut review: PullRequest = serde_json::from_value(serde_json::json!({
             "id": "r1", "title": "Work", "on": {"type": "ticket", "ticket": "t1"},
             "created_by": {"type": "app"}, "created": 1, "updated": 1,
         }))
@@ -703,11 +703,11 @@ mod tests {
         assert_ne!(stale.id(), run("tests", CheckState::Passed).id());
     }
 
-    fn hosted(head: &str, checks: ReviewChecks, truncated: bool) -> CodeReview {
-        use crate::model::{ReviewRequest, ReviewSnapshot};
+    fn hosted(head: &str, checks: PullRequestChecks, truncated: bool) -> PullRequest {
+        use crate::model::{PullRequestSnapshot, ReviewRequest};
         use crate::remote::{Host, Remote};
         let request = ReviewRequest {
-            snapshot: Some(ReviewSnapshot {
+            snapshot: Some(PullRequestSnapshot {
                 base: "b".into(),
                 head: "h1".into(),
                 branch: None,
@@ -716,28 +716,28 @@ mod tests {
                 commits: Vec::new(),
                 at: 0,
             }),
-            hosted: Some(crate::review::HostedReview {
+            hosted: Some(crate::pull_request::HostedPullRequest {
                 number: 1,
                 draft: false,
                 checks,
                 checks_head: Some(head.into()),
-                checks_unreported: checks == ReviewChecks::Running,
+                checks_unreported: checks == PullRequestChecks::Running,
                 checks_truncated: truncated,
                 in_scope: true,
             }),
             ..ReviewRequest::default()
         };
-        CodeReview {
+        PullRequest {
             id: id(),
             title: "t".into(),
             repo: None,
-            on: crate::review::ReviewOn::Unlinked,
+            on: crate::pull_request::PullRequestOn::Unlinked,
             reviewers: Vec::new(),
             linked_from: None,
             requester: None,
             merger: false,
             created_by: crate::model::Actor::App,
-            status: crate::review::ReviewStatus::Open,
+            status: crate::pull_request::PullRequestStatus::Open,
             request,
             created: 0,
             updated: 0,
@@ -760,7 +760,7 @@ mod tests {
 
     #[test]
     fn github_gate_waits_on_required_checks_only() {
-        let review = hosted("h1", ReviewChecks::Failing, false);
+        let review = hosted("h1", PullRequestChecks::Failing, false);
         let runs = [
             github("CI / tests", CheckState::Failed, true),
             github("lint", CheckState::Failed, false),
@@ -788,20 +788,20 @@ mod tests {
 
     #[test]
     fn github_gate_covers_unread_heads_unreported_and_truncated_checks() {
-        let unread = hosted("older", ReviewChecks::Passing, false);
+        let unread = hosted("older", PullRequestChecks::Passing, false);
         assert!(hosted_gate(&unread, &[] as &[CheckRun])[0].contains("haven't been read for the current head"));
-        let expected = hosted("h1", ReviewChecks::Running, false);
+        let expected = hosted("h1", PullRequestChecks::Running, false);
         assert!(hosted_gate(&expected, &[github("lint", CheckState::Passed, false)])[0].contains("haven't reported"));
-        let many = hosted("h1", ReviewChecks::Failing, true);
+        let many = hosted("h1", PullRequestChecks::Failing, true);
         assert!(hosted_gate(&many, &[] as &[CheckRun])[0].contains("more checks than Agent Hub reads"));
-        let many_passing = hosted("h1", ReviewChecks::Passing, true);
+        let many_passing = hosted("h1", PullRequestChecks::Passing, true);
         let passing = hosted_gate(&many_passing, &[] as &[CheckRun]);
         assert_eq!(passing.len(), 0, "{passing:?}");
     }
 
     #[test]
     fn describe_lists_github_checks_and_the_gate() {
-        let review = hosted("h1", ReviewChecks::Failing, false);
+        let review = hosted("h1", PullRequestChecks::Failing, false);
         let book = Book { checks: Vec::new(), runs: vec![github("CI / tests", CheckState::Failed, true)] };
         let text = describe(&review, &book, 0).unwrap();
         assert!(text.starts_with("Checks (GitHub's):"), "{text}");

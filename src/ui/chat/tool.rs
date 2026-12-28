@@ -7,7 +7,7 @@ use super::find::{self, Part};
 use super::items::activity_orb;
 use super::links::{self, linked_text};
 use super::{ChatView, TOOL_RADIUS};
-use super::{review_card, subagent, tool_diff};
+use super::{pull_request_card, subagent, tool_diff};
 use gpui_base::SelectableText;
 use std::path::Path;
 
@@ -20,7 +20,7 @@ use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use serde_json::Value;
 
 use crate::agents;
-use crate::reviews::review_id;
+use crate::pull_requests::review_id;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -90,7 +90,7 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
         && tool.status == ToolStatus::Done
         && let Some(id) = tool.output.as_deref().and_then(review_id)
     {
-        return review_card::render(id, index, cx, view);
+        return pull_request_card::render(id, index, cx, view);
     }
     // What a bot's thread asks waits on the bot.
     let bot = view.read(cx).asks_whom(cx).map(|bot| SharedString::from(format!("Waiting on {bot}")));

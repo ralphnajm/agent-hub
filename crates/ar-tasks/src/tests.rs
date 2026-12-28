@@ -9,9 +9,9 @@ use crate::AgentSpec;
 use crate::history::{Cause, Change};
 use crate::model::{Actor, Assignee, Party, Priority, ReviewAnswer, ReviewRequest, Status, TaskId, ThreadRef, Verdict};
 use crate::permissions::Role;
+use crate::pull_request::{NewPullRequest, PullRequestId};
+use crate::pull_request_threads::Texts;
 use crate::query::{AssigneeFilter, BOARD_KEEPS_CLOSED, Filter};
-use crate::review::{NewReview, ReviewId};
-use crate::review_threads::Texts;
 use crate::tasks::{AgentChange, Edit, NewTask, Op, Refused, Tasks};
 
 fn repo() -> PathBuf {
@@ -393,12 +393,12 @@ fn answering_a_review_of_finished_work_moves_the_work() {
     let work = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Fix login") });
     tasks.apply(&Role::Operator, Op::Start { id: work, thread: thread("a") }, 1).unwrap();
     tasks.apply(&agent_role, Op::Complete { id: work, outcome: "Fixed".into() }, 2).unwrap();
-    let ask = |summary: &str| NewReview {
+    let ask = |summary: &str| NewPullRequest {
         title: "Review t1".into(),
         ticket: Some(work),
         thread: Some(thread("a")),
         request: ReviewRequest { summary: summary.into(), ..ReviewRequest::default() },
-        ..NewReview::default()
+        ..NewPullRequest::default()
     };
     let asked = tasks.apply(&Role::App, Op::RequestReview { review: ask("Fixed"), texts: Texts::new() }, 2).unwrap();
     let review = asked.review.unwrap();
@@ -430,10 +430,10 @@ fn answering_a_review_of_finished_work_moves_the_work() {
 fn a_question_is_answered_with_one_of_its_choices() {
     let mut tasks = Tasks::default();
     let request = ReviewRequest { choices: vec!["Postgres".into(), "SQLite".into()], ..ReviewRequest::default() };
-    let question = NewReview { title: "Which database?".into(), request, ..NewReview::default() };
+    let question = NewPullRequest { title: "Which database?".into(), request, ..NewPullRequest::default() };
     let asking = Role::Agent { thread: thread("q") };
     let op = Op::RequestReview { review: question, texts: Texts::new() };
-    let id: ReviewId = tasks.apply(&asking, op, 1).unwrap().review.unwrap();
+    let id: PullRequestId = tasks.apply(&asking, op, 1).unwrap().review.unwrap();
     let wrong = ReviewAnswer {
         verdict: Verdict::Chose("Mongo".into()),
         comment: None,
@@ -658,11 +658,11 @@ fn a_bots_work_can_have_a_code_review_for_the_operator() {
     let work = create(&mut tasks, &bot(), NewTask { assignee: planner, agent: Some(agent()), ..new("Work") });
     assert!(tasks.get(work).unwrap().goes_to_assignee());
     tasks.apply(&bot(), Op::Start { id: work, thread: thread("w") }, 1).unwrap();
-    let ask = NewReview { title: "Look at it".into(), ..NewReview::default() };
+    let ask = NewPullRequest { title: "Look at it".into(), ..NewPullRequest::default() };
     let asked = Op::RequestReview { review: ask.clone(), texts: Texts::new() };
     let refused = tasks.apply(&Role::Agent { thread: thread("w") }, asked, 2);
     assert!(matches!(refused, Err(Refused::NotAllowed(_))), "{refused:?}");
-    let ask = NewReview { ticket: Some(work), ..ask };
+    let ask = NewPullRequest { ticket: Some(work), ..ask };
     let asked = Op::RequestReview { review: ask, texts: Texts::new() };
     let review = tasks.apply(&bot(), asked, 3).unwrap().review.unwrap();
     assert!(tasks.review(review).unwrap().awaits_operator());
@@ -1016,12 +1016,12 @@ fn to_review_is_what_waits_for_the_operators_review_and_no_more() {
     tasks.apply(&agent_role, Op::Complete { id: work, outcome: "Fixed".into() }, 2).unwrap();
     assert_eq!(to_review(&tasks), [work]);
     // A review asked for waits on them.
-    let ask = NewReview {
+    let ask = NewPullRequest {
         title: "Review t1".into(),
         ticket: Some(work),
         thread: Some(thread("a")),
         request: ReviewRequest { summary: "Fixed".into(), ..ReviewRequest::default() },
-        ..NewReview::default()
+        ..NewPullRequest::default()
     };
     let review =
         tasks.apply(&Role::App, Op::RequestReview { review: ask, texts: Texts::new() }, 3).unwrap().review.unwrap();

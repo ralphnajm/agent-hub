@@ -4,9 +4,9 @@
 
 mod documents;
 mod projects;
+mod pull_requests;
 #[cfg(test)]
 mod rest_tests;
-mod reviews;
 mod sign_ins;
 mod tickets;
 
@@ -25,8 +25,8 @@ use crate::model::Verdict;
 use crate::people::Person;
 use crate::project_updates::ProjectUpdate;
 use crate::projects::{Project, ProjectId};
+use crate::pull_request::PullRequest;
 use crate::remote::Remote;
-use crate::review::CodeReview;
 use crate::{Actor, Party, Status, Task, Tasks, ThreadRef};
 
 /// Something that happened longer ago than this isn't news when it's first seen, such as what an old pull request
@@ -35,14 +35,14 @@ const NEWS_FOR: i64 = 24 * 3600;
 
 /// What [`observe`] reads the events from.
 const OBSERVED: &[&str] =
-    &[HistoryEntry::KIND, CodeReview::KIND, ProjectUpdate::KIND, DocVersion::KIND, Connection::KIND, McpState::KIND];
+    &[HistoryEntry::KIND, PullRequest::KIND, ProjectUpdate::KIND, DocVersion::KIND, Connection::KIND, McpState::KIND];
 
 /// Has every change to `hub`, whoever makes it, raise its events with it. Once, after what converts or imports
 /// data from before: none of that is news.
 pub fn observe(hub: &Hub) {
     hub.observe(OBSERVED, |tx, touched| {
         tickets::observe(tx, touched)?;
-        reviews::observe(tx, touched)?;
+        pull_requests::observe(tx, touched)?;
         projects::observe(tx, touched)?;
         documents::observe(tx, touched)?;
         sign_ins::observe(tx, touched)
@@ -119,7 +119,7 @@ fn ticket_keys(task: &Task) -> Vec<String> {
 
 /// The keys a `review:` filter finds it by, besides the one it shows: its id, and the key a local
 /// one had before it was `PR-3`, which automations still name.
-fn review_keys(review: &CodeReview) -> Vec<String> {
+fn review_keys(review: &PullRequest) -> Vec<String> {
     let former = (!review.id.is_hosted()).then(|| format!("PR-{}", review.id.number()));
     std::iter::once(review.id.to_string()).chain(former).collect()
 }
@@ -229,7 +229,7 @@ pub fn resolve(trigger: Trigger, known: Known<'_>, projects: &[Project]) -> Resu
                 .tasks
                 .reviews()
                 .find(|review| is_one_of(value, &review.key(), &review_keys(review)))
-                .map(CodeReview::key)
+                .map(PullRequest::key)
                 .ok_or_else(|| format!("There's no pull request {value}: give its key, such as PR-3 or demo#19"))?,
             _ => continue,
         };

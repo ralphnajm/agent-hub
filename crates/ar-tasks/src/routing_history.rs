@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::data::invalid;
 use crate::history::{Change, Field};
 use crate::model::Verdict;
-use crate::review::ReviewNews;
-use crate::{AgentSpec, Applied, CodeReview, Ran, Status, Task, TaskId, Tasks, ThreadRef};
+use crate::pull_request::PullRequestNews;
+use crate::{AgentSpec, Applied, PullRequest, Ran, Status, Task, TaskId, Tasks, ThreadRef};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Route {
@@ -177,7 +177,7 @@ pub(crate) fn follow_task(
                         work.review_rounds += 1;
                     } else {
                         let review_cancelled = applied.reviews.iter().any(|(review, _, news)| {
-                            *news == ReviewNews::Cancelled
+                            *news == PullRequestNews::Cancelled
                                 && tasks.review_records().any(|r| r.id == *review && r.ticket() == Some(*id))
                         });
                         if *to == Status::Cancelled
@@ -214,17 +214,22 @@ pub(crate) fn follow_task(
 }
 
 /// Follows what happened to `review` (`news`) on the routing record of its ticket.
-fn follow_review(tx: &mut Tx<'_>, review: &CodeReview, applied: &Applied, news: &ReviewNews) -> Result<(), Refused> {
+fn follow_review(
+    tx: &mut Tx<'_>,
+    review: &PullRequest,
+    applied: &Applied,
+    news: &PullRequestNews,
+) -> Result<(), Refused> {
     let Some(ticket) = review.ticket() else { return Ok(()) };
     let (round, result) = match news {
-        ReviewNews::Opened | ReviewNews::Updated => (true, None),
-        ReviewNews::Answered { verdict: Verdict::Approved | Verdict::Merge, .. } => {
+        PullRequestNews::Opened | PullRequestNews::Updated => (true, None),
+        PullRequestNews::Answered { verdict: Verdict::Approved | Verdict::Merge, .. } => {
             (false, Some(ReviewResult::Approved))
         }
-        ReviewNews::Answered { verdict: Verdict::ChangesRequested, .. } => {
+        PullRequestNews::Answered { verdict: Verdict::ChangesRequested, .. } => {
             (false, Some(ReviewResult::ChangesRequested))
         }
-        ReviewNews::Answered { verdict: Verdict::Closed, .. } | ReviewNews::Cancelled => {
+        PullRequestNews::Answered { verdict: Verdict::Closed, .. } | PullRequestNews::Cancelled => {
             (false, Some(ReviewResult::Cancelled))
         }
         _ => return Ok(()),

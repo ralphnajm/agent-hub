@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 
 use ar_data::sync::{OverrideNote, Unsent};
 use ar_data::{Actor, Effect, Entity as _};
-use ar_tasks::CodeReview;
-use ar_tasks::ReviewId;
+use ar_tasks::PullRequest;
+use ar_tasks::PullRequestId;
 use ar_tasks::hosted::github_edits::{self, GITHUB, GithubEditAction};
 use gpui::{App, AppContext as _, Context, SharedString};
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -48,7 +48,7 @@ pub(super) fn apply(action: GithubEditAction, cx: &mut App) {
 }
 
 /// Merges (`merge`) or closes the pull request of `review` on GitHub: queued here, sent by the connector.
-pub(super) fn land(review: ReviewId, merge: bool, cx: &mut App) {
+pub(super) fn land(review: PullRequestId, merge: bool, cx: &mut App) {
     apply(if merge { GithubEditAction::Merge { review } } else { GithubEditAction::Close { review } }, cx);
 }
 
@@ -120,11 +120,11 @@ pub(super) fn watch(cx: &mut Context<WorkspaceView>) -> gpui::Task<()> {
                                         let review = note
                                             .target
                                             .entity_id
-                                            .parse::<ReviewId>()
+                                            .parse::<PullRequestId>()
                                             .ok()
                                             .and_then(|id| ar_tasks::data::review(read, id).ok().flatten());
                                         let key =
-                                            review.as_ref().map_or_else(|| "a pull request".into(), CodeReview::key);
+                                            review.as_ref().map_or_else(|| "a pull request".into(), PullRequest::key);
                                         notices.push(Read::Override(key));
                                     }
                                 }

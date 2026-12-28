@@ -3,7 +3,7 @@
 //! reads git for reviews, and the views (the review screen, its ticket's
 //! Review row, hover cards) and the review tools read what it wrote.
 //!
-//! - **What a review shows** ([`ReviewGit`], one per review): its head and
+//! - **What a review shows** ([`PullRequestGit`], one per review): its head and
 //!   base branches with their commits, how far the branch is behind the
 //!   target's newest tip, the range shown (the merge-base and the head of
 //!   an open review, the merged commit of a merged one), the files it changes
@@ -12,7 +12,7 @@
 //!   diff itself and the files' text stay out of `hub.db`: they're cached by
 //!   commit and blob id (`ar_store::git_content`), and fetched when a view
 //!   asks for them.
-//! - **Reading it again** ([`ReviewGitRequest`]): asked when the review
+//! - **Reading it again** ([`PullRequestGitRequest`]): asked when the review
 //!   screen opens; the connector also reads every followed review again when
 //!   a folder of its repository is read (the watcher saw its refs move) and
 //!   once a minute, comparing two commit ids first.
@@ -26,7 +26,7 @@
 //!   its claim, under an id of its own, which the connector checks against
 //!   the pinned branches ([`check`]); the app follows the outcome
 //!   ([`SettleClaim`], which records the merge in the same write), as it
-//!   follows [`ReviewGit::landed`] (work found on its base branch, whoever
+//!   follows [`PullRequestGit::landed`] (work found on its base branch, whoever
 //!   merged it) with `ReviewMerged`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,12 +41,15 @@ use ar_repo::pinned::{self, PinError};
 use ar_store::git_content;
 use ar_store::git_data::CONNECTOR;
 
-use crate::ReviewHost;
-use crate::hosted::reviews::RefreshReview;
-use crate::model::{Actor, CommentThread, ReviewCommit, ReviewFile, ReviewSnapshot, ReviewVersion, TaskId, ThreadRef};
+use crate::PullRequestHost;
+use crate::hosted::pull_requests::RefreshPullRequest;
+use crate::model::{
+    Actor, CommentThread, PullRequestCommit, PullRequestFile, PullRequestSnapshot, PullRequestVersion, TaskId,
+    ThreadRef,
+};
 use crate::permissions::Role;
-use crate::review::{CodeReview, ReviewId};
-use crate::review_threads::{self, Texts};
+use crate::pull_request::{PullRequest, PullRequestId};
+use crate::pull_request_threads::{self, Texts};
 use crate::tasks::{Op, Tasks};
 
 /// The most commits a review lists.
@@ -145,8 +148,8 @@ impl BehindTarget {
 
 /// What the git connector last read of review `review`'s work.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewGit {
-    pub review: ReviewId,
+pub struct PullRequestGit {
+    pub review: PullRequestId,
     /// The repository's top folder; none outside one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<PathBuf>,
@@ -173,7 +176,7 @@ pub struct ReviewGit {
     pub files: Vec<ChangedPath>,
     /// The commits of `range`, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub commits: Vec<ReviewCommit>,
+    pub commits: Vec<PullRequestCommit>,
     /// Where its threads on lines are in `range`, when that isn't what the
     /// review was last asked for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -188,16 +191,16 @@ pub struct ReviewGit {
     pub at: i64,
 }
 
-impl Entity for ReviewGit {
+impl Entity for PullRequestGit {
     const KIND: &'static str = "review_git";
     fn id(&self) -> String {
         self.review.key()
     }
 }
 
-impl ReviewGit {
+impl PullRequestGit {
     /// Nothing read of review `review` yet.
-    pub fn new(review: ReviewId, at: i64) -> Self {
+    pub fn new(review: PullRequestId, at: i64) -> Self {
         Self {
             review,
             root: None,
@@ -261,8 +264,8 @@ pub struct PinAsk {
 
 /// A review to read again (or pin), until the connector has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReviewGitRequest {
-    pub review: ReviewId,
+pub struct PullRequestGitRequest {
+    pub review: PullRequestId,
     /// When it was asked (Unix seconds); a read started before it doesn't count.
     pub at: i64,
     /// What to pin, when it was asked for again.
@@ -270,7 +273,7 @@ pub struct ReviewGitRequest {
     pub pin: Option<PinAsk>,
 }
 
-impl Entity for ReviewGitRequest {
+impl Entity for PullRequestGitRequest {
     const KIND: &'static str = "review_git_request";
     fn id(&self) -> String {
         self.review.key()
@@ -282,7 +285,7 @@ impl Entity for ReviewGitRequest {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Claimed {
     /// The work of a review.
-    Review { review: ReviewId },
+    Review { review: PullRequestId },
     /// A ticket's work, merged without a review from the worktree its thread works in.
     Work { task: TaskId },
 }
@@ -326,21 +329,21 @@ impl Entity for MergeClaim {
 }
 
 /// The kinds the views of reviews follow, beside the reviews.
-pub const KINDS: &[&str] = &[ReviewGit::KIND, ReviewGitRequest::KIND, MergeClaim::KIND];
+pub const KINDS: &[&str] = &[PullRequestGit::KIND, PullRequestGitRequest::KIND, MergeClaim::KIND];
 
 /// What the connector last read of review `id`.
-pub fn of(read: &Reader<'_>, id: ReviewId) -> Result<Option<ReviewGit>, Error> {
-    read.get::<ReviewGit>(&id.key())
+pub fn of(read: &Reader<'_>, id: PullRequestId) -> Result<Option<PullRequestGit>, Error> {
+    read.get::<PullRequestGit>(&id.key())
 }
 
 /// What the connector last read of every review.
-pub fn all(read: &Reader<'_>) -> Result<Vec<ReviewGit>, Error> {
-    read.all::<ReviewGit>()
+pub fn all(read: &Reader<'_>) -> Result<Vec<PullRequestGit>, Error> {
+    read.all::<PullRequestGit>()
 }
 
 /// The reviews waiting to be read or pinned.
-pub fn requests(read: &Reader<'_>) -> Result<Vec<ReviewGitRequest>, Error> {
-    read.all::<ReviewGitRequest>()
+pub fn requests(read: &Reader<'_>) -> Result<Vec<PullRequestGitRequest>, Error> {
+    read.all::<PullRequestGitRequest>()
 }
 
 /// The merge claims the app hasn't followed.
@@ -351,18 +354,18 @@ pub fn claims(read: &Reader<'_>) -> Result<Vec<MergeClaim>, Error> {
 /// What the views read of reviews' git: each review's, and those being read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Book {
-    pub reviews: BTreeMap<ReviewId, ReviewGit>,
+    pub reviews: BTreeMap<PullRequestId, PullRequestGit>,
     /// The reviews the connector is reading or pinning now.
-    pub updating: BTreeSet<ReviewId>,
+    pub updating: BTreeSet<PullRequestId>,
     pub claims: Vec<MergeClaim>,
 }
 
 impl Book {
-    pub fn get(&self, id: ReviewId) -> Option<&ReviewGit> {
+    pub fn get(&self, id: PullRequestId) -> Option<&PullRequestGit> {
         self.reviews.get(&id)
     }
 
-    pub fn is_updating(&self, id: ReviewId) -> bool {
+    pub fn is_updating(&self, id: PullRequestId) -> bool {
         self.updating.contains(&id)
     }
 }
@@ -378,30 +381,30 @@ pub fn book(read: &Reader<'_>) -> Result<Book, Error> {
 
 /// Whether the connector follows `review`'s branches as they move: it has
 /// them, isn't merged, and is open or approved and waiting to be merged.
-pub fn follows(review: &CodeReview) -> bool {
+pub fn follows(review: &PullRequest) -> bool {
     let request = &review.request;
     request.branches().is_some()
         && review.repo.is_some()
-        && (review.host() == ReviewHost::Github || (review.is_open() && request.merged.is_none()))
+        && (review.host() == PullRequestHost::Github || (review.is_open() && request.merged.is_none()))
 }
 
 /// The reviews the connector follows.
-pub fn followed(tasks: &Tasks) -> Vec<&CodeReview> {
+pub fn followed(tasks: &Tasks) -> Vec<&PullRequest> {
     tasks.reviews().filter(|review| follows(review)).collect()
 }
 
 /// The reviews whose work git found on their base branch and that aren't
 /// merged yet, with the commit: the app applies `ReviewMerged` for each, as
 /// the data says (not while an agent's claim about one waits).
-pub fn found_merges(tasks: &Tasks, book: &Book) -> Vec<(ReviewId, Landed)> {
-    let claimed = |id: ReviewId| book.claims.iter().any(|claim| claim.of == Claimed::Review { review: id });
+pub fn found_merges(tasks: &Tasks, book: &Book) -> Vec<(PullRequestId, Landed)> {
+    let claimed = |id: PullRequestId| book.claims.iter().any(|claim| claim.of == Claimed::Review { review: id });
     book.reviews
         .values()
         .filter_map(|git| {
             let review = tasks.review(git.review)?;
             // Not while it waits on a pin: then it's merged as the pinned branches say.
             let landed = git.landed.clone().filter(|_| {
-                review.host() == ReviewHost::Local
+                review.host() == PullRequestHost::Local
                     && follows(review)
                     && !review.request.unpinned()
                     && !claimed(review.id)
@@ -413,46 +416,51 @@ pub fn found_merges(tasks: &Tasks, book: &Book) -> Vec<(ReviewId, Landed)> {
 
 /// Asks for review `id` to be pinned as `pin` says, in the request's action,
 /// for the request it recorded last.
-pub(crate) fn ask_pin(tx: &mut Tx<'_>, review: &CodeReview, pin: &PinAsk) {
+pub(crate) fn ask_pin(tx: &mut Tx<'_>, review: &PullRequest, pin: &PinAsk) {
     let threads = review.request.threads.iter().map(|thread| thread.id).max().unwrap_or_default();
     let ask = review.request.pin.as_ref().map_or(0, |pin| pin.ask);
     let pin = PinAsk { threads, ask, ..pin.clone() };
-    tx.put(&ReviewGitRequest { review: review.id, at: tx.now(), pin: Some(pin) });
+    tx.put(&PullRequestGitRequest { review: review.id, at: tx.now(), pin: Some(pin) });
 }
 
 /// Whether a pin result for request `ask` of review `id` is still wanted:
 /// it's that review's last request, and isn't pinned yet.
-fn pin_wanted(tx: &Tx<'_>, id: ReviewId, ask: u64) -> Result<bool, Refused> {
+fn pin_wanted(tx: &Tx<'_>, id: PullRequestId, ask: u64) -> Result<bool, Refused> {
     let review = crate::data::review(&tx.read(), id).map_err(invalid)?;
     Ok(review.and_then(|review| review.request.pin).is_some_and(|pin| pin.ask == ask && !pin.pinned))
 }
 
 /// The changes to what's read of reviews' git.
 #[derive(Debug, Clone)]
-pub enum ReviewGitAction {
+pub enum PullRequestGitAction {
     /// Asks for review `review` to be read again (its screen opened).
-    Ask { review: ReviewId },
+    Ask { review: PullRequestId },
     /// An agent says it squash-merged the work: the connector checks.
     Claim(MergeClaim),
     /// What the connector read of a review, for a read started at `asked_at`.
-    Read { git: Box<ReviewGit>, asked_at: i64 },
+    Read { git: Box<PullRequestGit>, asked_at: i64 },
     /// A hosted read, valid only for the comparison it was fetched for.
-    ReadHosted { git: Box<ReviewGit>, snapshot: Box<ReviewSnapshot>, asked_at: i64 },
+    ReadHosted { git: Box<PullRequestGit>, snapshot: Box<PullRequestSnapshot>, asked_at: i64 },
     /// The connector pinned what review `git.review` shows as its request
     /// `ask` asked: its snapshot and its threads' files. Stale, for a
     /// request asked again since, it's dropped.
-    Pinned { git: Box<ReviewGit>, snapshot: Box<(ReviewSnapshot, ReviewVersion)>, texts: Texts, ask: u64 },
+    Pinned {
+        git: Box<PullRequestGit>,
+        snapshot: Box<(PullRequestSnapshot, PullRequestVersion)>,
+        texts: Texts,
+        ask: u64,
+    },
     /// The connector couldn't pin review `review` as its request `ask` asked,
     /// for `error`: its agent hears why, unless it's asked again since.
-    PinFailed { review: ReviewId, error: String, ask: u64 },
+    PinFailed { review: PullRequestId, error: String, ask: u64 },
     /// What the connector found of claim `claim`.
     Checked { claim: String, outcome: ClaimOutcome },
 }
 
-impl ReviewGitAction {
-    pub fn read(review: &CodeReview, git: ReviewGit, asked_at: i64) -> Self {
+impl PullRequestGitAction {
+    pub fn read(review: &PullRequest, git: PullRequestGit, asked_at: i64) -> Self {
         let git = Box::new(git);
-        if review.host() == ReviewHost::Github
+        if review.host() == PullRequestHost::Github
             && let Some(snapshot) = &review.request.snapshot
         {
             return Self::ReadHosted { git, snapshot: Box::new(snapshot.clone()), asked_at };
@@ -461,7 +469,7 @@ impl ReviewGitAction {
     }
 }
 
-impl Action for ReviewGitAction {
+impl Action for PullRequestGitAction {
     fn name(&self) -> &'static str {
         match self {
             Self::Ask { .. } => "review_git.ask",
@@ -482,13 +490,13 @@ impl Action for ReviewGitAction {
                     return Err(Refused::NotAllowed("Only the app asks for a pull request to be read".into()));
                 }
                 let id = review.key();
-                let pin = tx.read().get::<ReviewGitRequest>(&id).map_err(invalid)?.and_then(|asked| asked.pin);
-                tx.put(&ReviewGitRequest { review: *review, at: tx.now(), pin });
+                let pin = tx.read().get::<PullRequestGitRequest>(&id).map_err(invalid)?.and_then(|asked| asked.pin);
+                tx.put(&PullRequestGitRequest { review: *review, at: tx.now(), pin });
                 if crate::data::review(&tx.read(), *review)
                     .map_err(invalid)?
-                    .is_some_and(|r| r.host() == ReviewHost::Github)
+                    .is_some_and(|r| r.host() == PullRequestHost::Github)
                 {
-                    tx.put(&RefreshReview { review: *review, at: tx.now() });
+                    tx.put(&RefreshPullRequest { review: *review, at: tx.now() });
                 }
             }
             Self::Claim(claim) => {
@@ -506,7 +514,7 @@ impl Action for ReviewGitAction {
                 }
                 if crate::data::review(&tx.read(), git.review)
                     .map_err(invalid)?
-                    .is_none_or(|r| r.host() == ReviewHost::Local)
+                    .is_none_or(|r| r.host() == PullRequestHost::Local)
                 {
                     keep_and_tell(tx, git)?;
                     retire(tx, git.review, *asked_at)?;
@@ -517,7 +525,7 @@ impl Action for ReviewGitAction {
                     return Err(only_git());
                 }
                 if crate::data::review(&tx.read(), git.review).map_err(invalid)?.is_some_and(|r| {
-                    r.host() == ReviewHost::Github && r.request.snapshot.as_ref() == Some(snapshot.as_ref())
+                    r.host() == PullRequestHost::Github && r.request.snapshot.as_ref() == Some(snapshot.as_ref())
                 }) {
                     keep(tx, git)?;
                     retire(tx, git.review, *asked_at)?;
@@ -533,7 +541,7 @@ impl Action for ReviewGitAction {
                     return retire_pin(tx, id, *ask);
                 }
                 keep_and_tell(tx, git)?;
-                let asked = tx.read().get::<ReviewGitRequest>(&id.key()).map_err(invalid)?;
+                let asked = tx.read().get::<PullRequestGitRequest>(&id.key()).map_err(invalid)?;
                 let threads = asked.and_then(|asked| asked.pin).map_or(u64::MAX, |pin| pin.threads);
                 let (snapshot, version) = snapshot.as_ref().clone();
                 let pinned = Op::ReviewPinned { id, ask: *ask, snapshot, version, texts: texts.clone(), threads };
@@ -547,7 +555,8 @@ impl Action for ReviewGitAction {
                 if !pin_wanted(tx, *review, *ask)? {
                     return retire_pin(tx, *review, *ask);
                 }
-                let mut git = of(&tx.read(), *review).map_err(invalid)?.unwrap_or_else(|| ReviewGit::new(*review, 0));
+                let mut git =
+                    of(&tx.read(), *review).map_err(invalid)?.unwrap_or_else(|| PullRequestGit::new(*review, 0));
                 git.error = Some(error.clone());
                 git.at = tx.now();
                 tx.put(&git);
@@ -665,7 +674,7 @@ fn invalid(err: Error) -> Refused {
 
 /// Writes `git` unless what's kept says the same: no change for the views
 /// to read again.
-fn keep(tx: &mut Tx<'_>, git: &ReviewGit) -> Result<(), Refused> {
+fn keep(tx: &mut Tx<'_>, git: &PullRequestGit) -> Result<(), Refused> {
     let kept = of(&tx.read(), git.review).map_err(invalid)?;
     if !kept.is_some_and(|kept| kept.same(git)) {
         tx.put(git);
@@ -678,7 +687,7 @@ fn keep(tx: &mut Tx<'_>, git: &ReviewGit) -> Result<(), Refused> {
 /// told about yet sends one message, and what's kept says it was. Nothing
 /// is sent for a review that's no longer open, and being up to date again
 /// forgets what was told, so the next move tells again.
-fn keep_and_tell(tx: &mut Tx<'_>, git: &ReviewGit) -> Result<(), Refused> {
+fn keep_and_tell(tx: &mut Tx<'_>, git: &PullRequestGit) -> Result<(), Refused> {
     let kept = of(&tx.read(), git.review).map_err(invalid)?;
     let told = kept.as_ref().and_then(|kept| kept.behind_notified.clone());
     let mut git = git.clone();
@@ -688,7 +697,7 @@ fn keep_and_tell(tx: &mut Tx<'_>, git: &ReviewGit) -> Result<(), Refused> {
         None => git.behind_notified = None,
         Some(behind) if told.as_deref() != Some(behind.tip.as_str()) => {
             let review = crate::data::review(&tx.read(), git.review).map_err(invalid)?;
-            if let Some(review) = review.filter(CodeReview::is_open) {
+            if let Some(review) = review.filter(PullRequest::is_open) {
                 git.behind_notified = Some(behind.tip.clone());
                 let tasks = crate::data::load(&tx.read()).map_err(invalid)?;
                 if let Some(thread) = tasks.requester(git.review) {
@@ -712,22 +721,22 @@ fn keep_and_tell(tx: &mut Tx<'_>, git: &ReviewGit) -> Result<(), Refused> {
 
 /// Retires review `id`'s request once a read started at `asked_at` answered
 /// it: not one asked again since, nor one asking for a pin.
-fn retire(tx: &mut Tx<'_>, id: ReviewId, asked_at: i64) -> Result<(), Refused> {
+fn retire(tx: &mut Tx<'_>, id: PullRequestId, asked_at: i64) -> Result<(), Refused> {
     let key = id.key();
-    let request = tx.read().get::<ReviewGitRequest>(&key).map_err(invalid)?;
+    let request = tx.read().get::<PullRequestGitRequest>(&key).map_err(invalid)?;
     if request.is_some_and(|request| request.at <= asked_at && request.pin.is_none()) {
-        tx.delete::<ReviewGitRequest>(&key);
+        tx.delete::<PullRequestGitRequest>(&key);
     }
     Ok(())
 }
 
 /// Retires review `id`'s request once the pin of its request `ask` is
 /// done with: not a newer request's.
-fn retire_pin(tx: &mut Tx<'_>, id: ReviewId, ask: u64) -> Result<(), Refused> {
+fn retire_pin(tx: &mut Tx<'_>, id: PullRequestId, ask: u64) -> Result<(), Refused> {
     let key = id.key();
-    let request = tx.read().get::<ReviewGitRequest>(&key).map_err(invalid)?;
+    let request = tx.read().get::<PullRequestGitRequest>(&key).map_err(invalid)?;
     if request.is_some_and(|request| request.pin.is_some_and(|pin| pin.ask == ask)) {
-        tx.delete::<ReviewGitRequest>(&key);
+        tx.delete::<PullRequestGitRequest>(&key);
     }
     Ok(())
 }
@@ -737,8 +746,8 @@ fn retire_pin(tx: &mut Tx<'_>, id: ReviewId, ask: u64) -> Result<(), Refused> {
 /// The two commits whose moving makes `review`'s read stale: its branch's
 /// head and the newest tip of its base branch ([`Repo::review_target`]); none when it isn't followed or they can't be
 /// read. Cheap: two lookups.
-pub fn tips(review: &CodeReview) -> Option<(String, String)> {
-    if review.host() == ReviewHost::Github {
+pub fn tips(review: &PullRequest) -> Option<(String, String)> {
+    if review.host() == PullRequestHost::Github {
         let snapshot = review.request.snapshot.as_ref()?;
         return Some((snapshot.head.clone(), snapshot.base.clone()));
     }
@@ -749,7 +758,7 @@ pub fn tips(review: &CodeReview) -> Option<(String, String)> {
 }
 
 /// Whether `kept` was read at `tips`: then reading `review` again would say the same.
-pub fn current(kept: &ReviewGit, tips: Option<&(String, String)>) -> bool {
+pub fn current(kept: &PullRequestGit, tips: Option<&(String, String)>) -> bool {
     let read = kept.head.as_ref().zip(kept.base.as_ref()).map(|(head, base)| (&head.commit, &base.commit));
     kept.error.is_none() && tips.is_some_and(|(head, base)| read == Some((head, base)))
 }
@@ -766,9 +775,9 @@ pub struct Moved {
 /// has other commits in the repository of `folder` than those pinned, read
 /// from its ref and never from what a folder has checked out. None when it
 /// hasn't moved, is gone, or is the `target` itself.
-pub fn moved(review: &CodeReview, folder: &Path, named: Option<&str>, target: &str) -> Option<Moved> {
+pub fn moved(review: &PullRequest, folder: &Path, named: Option<&str>, target: &str) -> Option<Moved> {
     let request = &review.request;
-    if review.host() == ReviewHost::Github || request.merged.is_some() {
+    if review.host() == PullRequestHost::Github || request.merged.is_some() {
         return None;
     }
     let snapshot = request.snapshot.as_ref()?;
@@ -785,8 +794,8 @@ pub fn moved(review: &CodeReview, folder: &Path, named: Option<&str>, target: &s
 /// Reads `review`'s work as git has it now, caching its diff in `cache`;
 /// `kept` is what was read before, which stays (with the error) when git
 /// can't be read.
-pub fn read(review: &CodeReview, kept: Option<&ReviewGit>, cache: &Path, now: i64) -> ReviewGit {
-    let mut git = ReviewGit::new(review.id, now);
+pub fn read(review: &PullRequest, kept: Option<&PullRequestGit>, cache: &Path, now: i64) -> PullRequestGit {
+    let mut git = PullRequestGit::new(review.id, now);
     let Some(snapshot) = review.request.snapshot.as_ref() else { return git };
     let Some(repo) = review.repo.as_deref() else { return git };
     let read = Repo::discover(repo).and_then(|repo| {
@@ -806,14 +815,14 @@ pub fn read(review: &CodeReview, kept: Option<&ReviewGit>, cache: &Path, now: i6
 
 fn read_into(
     repo: &Repo,
-    review: &CodeReview,
-    snapshot: &ReviewSnapshot,
+    review: &PullRequest,
+    snapshot: &PullRequestSnapshot,
     cache: &Path,
-    git: &mut ReviewGit,
+    git: &mut PullRequestGit,
 ) -> anyhow::Result<()> {
     let request = &review.request;
     let requested = Range { base: snapshot.base.clone(), head: snapshot.head.clone() };
-    let range = if review.host() == ReviewHost::Github {
+    let range = if review.host() == PullRequestHost::Github {
         let (head_branch, base_branch) =
             request.branches().ok_or_else(|| anyhow::anyhow!("Pull request has no branches"))?;
         pinned::fetch_review(repo, &review.id.key(), &snapshot.head, &snapshot.base)?;
@@ -864,10 +873,10 @@ fn read_into(
         .collect();
     git.commits = repo.commits_between(&range.base, &range.head, MAX_COMMITS)?.into_iter().map(commit).collect();
     // The work moved since it was asked for: where its threads are now.
-    if range != requested && request.merged.is_none() && review.host() == ReviewHost::Local {
-        let files: Vec<ReviewFile> =
-            diff.blobs.iter().map(|(path, blob)| ReviewFile { path: path.clone(), blob: blob.clone() }).collect();
-        let changed = review_threads::changed_paths(&snapshot.files, &files);
+    if range != requested && request.merged.is_none() && review.host() == PullRequestHost::Local {
+        let files: Vec<PullRequestFile> =
+            diff.blobs.iter().map(|(path, blob)| PullRequestFile { path: path.clone(), blob: blob.clone() }).collect();
+        let changed = pull_request_threads::changed_paths(&snapshot.files, &files);
         let texts = texts(&repo.root, &range.head, request.threads.iter());
         git.threads = request
             .threads
@@ -875,7 +884,7 @@ fn read_into(
             .filter(|thread| thread.path.is_some())
             .map(|thread| {
                 let mut thread = thread.clone();
-                review_threads::follow(&mut thread, &files, &texts, &changed);
+                pull_request_threads::follow(&mut thread, &files, &texts, &changed);
                 ThreadPlace::of(&thread)
             })
             .collect();
@@ -900,8 +909,8 @@ fn texts<'a>(root: &Path, head: &str, threads: impl Iterator<Item = &'a CommentT
     texts
 }
 
-fn commit(commit: Commit) -> ReviewCommit {
-    ReviewCommit {
+fn commit(commit: Commit) -> PullRequestCommit {
+    PullRequestCommit {
         id: commit.id,
         subject: commit.subject,
         time: commit.time,
@@ -912,9 +921,9 @@ fn commit(commit: Commit) -> ReviewCommit {
 
 /// What the connector pinned for a review.
 pub struct Pinned {
-    pub git: ReviewGit,
+    pub git: PullRequestGit,
     /// What the review shows from now on, and what its request compared.
-    pub snapshot: (ReviewSnapshot, ReviewVersion),
+    pub snapshot: (PullRequestSnapshot, PullRequestVersion),
     pub texts: Texts,
 }
 
@@ -923,7 +932,7 @@ pub struct Pinned {
 /// into, kept alive at `refs/agent-hub/reviews/<id>/head`, with its threads'
 /// files as they are there. With no target (a review from before they were
 /// asked for), the repository's default branch. Why it can't, otherwise.
-pub fn pin(review: &CodeReview, pin: &PinAsk, cache: &Path, now: i64) -> Result<Pinned, String> {
+pub fn pin(review: &PullRequest, pin: &PinAsk, cache: &Path, now: i64) -> Result<Pinned, String> {
     let info = WorkspaceInfo::of(&pin.folder);
     let root = info.root.clone().ok_or_else(|| PinError::NoCommits.to_string())?;
     let target = match &pin.target {
@@ -942,14 +951,17 @@ pub fn pin(review: &CodeReview, pin: &PinAsk, cache: &Path, now: i64) -> Result<
     if let Err(err) = pinned::keep(&root, &pinned::head_ref(&review.id.key()), &pinned.head) {
         tracing::warn!("Couldn't keep the head of pull request {}: {err:#}", review.id);
     }
-    let version =
-        ReviewVersion { target_tip: pinned.target_tip, merge_base: pinned.base.clone(), head: pinned.head.clone() };
-    let snapshot = ReviewSnapshot {
+    let version = PullRequestVersion {
+        target_tip: pinned.target_tip,
+        merge_base: pinned.base.clone(),
+        head: pinned.head.clone(),
+    };
+    let snapshot = PullRequestSnapshot {
         base: pinned.base,
         head: pinned.head,
         branch: pinned.branch,
         base_branch: pinned.base_branch,
-        files: pinned.files.into_iter().map(|(path, blob)| ReviewFile { path, blob }).collect(),
+        files: pinned.files.into_iter().map(|(path, blob)| PullRequestFile { path, blob }).collect(),
         commits: pinned.commits.into_iter().map(commit).collect(),
         at: now,
     };
@@ -963,7 +975,7 @@ pub fn pin(review: &CodeReview, pin: &PinAsk, cache: &Path, now: i64) -> Result<
 
 /// `review` as it is once the pin of its request `ask` shows `snapshot`;
 /// none when that result is stale (it was asked for again since).
-pub fn pinned_as(review: &CodeReview, ask: u64, snapshot: &ReviewSnapshot) -> Option<CodeReview> {
+pub fn pinned_as(review: &PullRequest, ask: u64, snapshot: &PullRequestSnapshot) -> Option<PullRequest> {
     let pin = review.request.pin.as_ref().filter(|pin| pin.ask == ask && !pin.pinned)?;
     let mut pinned = review.clone();
     pinned.request.pin = Some(crate::model::PinState { pinned: true, error: None, ..pin.clone() });
@@ -978,8 +990,8 @@ pub fn pinned_as(review: &CodeReview, ask: u64, snapshot: &ReviewSnapshot) -> Op
 /// branch there. `review` is the review it's about, if it's about one. None
 /// while that review's last request is being pinned: the claim waits too, to
 /// be checked against the branches pinned. A pin that failed rejects it.
-pub fn check(claim: &MergeClaim, review: Option<&CodeReview>) -> Option<ClaimOutcome> {
-    let pinning = |review: &CodeReview| review.request.unpinned() && review.request.pin_error().is_none();
+pub fn check(claim: &MergeClaim, review: Option<&PullRequest>) -> Option<ClaimOutcome> {
+    let pinning = |review: &PullRequest| review.request.unpinned() && review.request.pin_error().is_none();
     if matches!(claim.of, Claimed::Review { .. }) && review.is_some_and(pinning) {
         return None;
     }
@@ -989,7 +1001,7 @@ pub fn check(claim: &MergeClaim, review: Option<&CodeReview>) -> Option<ClaimOut
     })
 }
 
-fn verify(claim: &MergeClaim, review: Option<&CodeReview>) -> Result<ClaimOutcome, String> {
+fn verify(claim: &MergeClaim, review: Option<&PullRequest>) -> Result<ClaimOutcome, String> {
     let commit = claim.commit.as_str();
     match &claim.of {
         Claimed::Review { review: id } => {
@@ -1059,5 +1071,5 @@ fn verified_merge(repo: &Repo, commit: &str, base: Option<&str>) -> Result<Commi
 }
 
 #[cfg(test)]
-#[path = "review_git_tests.rs"]
+#[path = "pull_request_git_tests.rs"]
 mod tests;

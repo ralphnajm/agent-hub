@@ -3,14 +3,14 @@
 
 use ar_data::data_migrations::{Run, Script};
 use ar_data::{Action, Error, Refused, Tx};
-use ar_tasks::CodeReview;
-use ar_tasks::model::ReviewChange;
+use ar_tasks::PullRequest;
+use ar_tasks::model::PullRequestChange;
 
 pub const SCRIPT: Script = Script { name: "2026_12_28_pull_request_reviewer_answers", run };
 
 fn run(run: &mut Run<'_>) -> Result<usize, Error> {
     let rows = run.read(|read| {
-        read.filter::<CodeReview>(
+        read.filter::<PullRequest>(
             "body ->> 'remote' IS NULL AND EXISTS (
                 SELECT 1 FROM json_each(body, '$.request.timeline') WHERE value ->> 'event' = 'submitted'
             )",
@@ -24,14 +24,14 @@ fn run(run: &mut Run<'_>) -> Result<usize, Error> {
     Ok(changed.len())
 }
 
-fn backfill(mut review: CodeReview) -> Option<CodeReview> {
+fn backfill(mut review: PullRequest) -> Option<PullRequest> {
     let before = review.reviewers.clone();
     let timeline = std::mem::take(&mut review.request.timeline);
-    let round = timeline.iter().rposition(|event| matches!(event.what, ReviewChange::Updated { .. })).unwrap_or(0);
+    let round = timeline.iter().rposition(|event| matches!(event.what, PullRequestChange::Updated { .. })).unwrap_or(0);
     for event in &timeline[round..] {
         match &event.what {
-            ReviewChange::Submitted { verdict, .. } => review.record_reviewer_answer(&event.by, verdict),
-            ReviewChange::ReviewerAdded { party, .. } => {
+            PullRequestChange::Submitted { verdict, .. } => review.record_reviewer_answer(&event.by, verdict),
+            PullRequestChange::ReviewerAdded { party, .. } => {
                 // An earlier answer didn't answer a request the reviewer hadn't received yet.
                 if let Some(reviewer) = review.reviewers.iter_mut().find(|r| r.party == *party) {
                     reviewer.answer = None;
@@ -44,7 +44,7 @@ fn backfill(mut review: CodeReview) -> Option<CodeReview> {
     (before != review.reviewers).then_some(review)
 }
 
-struct Keep<'a>(&'a [CodeReview]);
+struct Keep<'a>(&'a [PullRequest]);
 
 impl Action for Keep<'_> {
     fn name(&self) -> &'static str {
@@ -71,7 +71,7 @@ mod tests {
     #[test]
     fn backfills_only_answers_to_the_current_round_once() {
         let hub = Hub::in_memory().unwrap();
-        let review: CodeReview = serde_json::from_value(json!({
+        let review: PullRequest = serde_json::from_value(json!({
             "id": "r1", "title": "Work", "created": 1, "updated": 5,
             "on": {"type": "ticket", "ticket": "t1"}, "created_by": {"type": "app"},
             "request": {"timeline": [
@@ -82,10 +82,11 @@ mod tests {
         }))
         .unwrap();
         let bot = Party::Bot { id: "helper".into() };
-        let review = CodeReview { reviewers: vec![Reviewer::first(Party::operator()), Reviewer::first(bot)], ..review };
+        let review =
+            PullRequest { reviewers: vec![Reviewer::first(Party::operator()), Reviewer::first(bot)], ..review };
         hub.apply(&Actor::App, &Keep(&[review])).unwrap();
         assert_eq!(super::super::run_one(&hub, SCRIPT), 1);
-        let saved = hub.read(|read| read.get::<CodeReview>("r1")).unwrap().unwrap();
+        let saved = hub.read(|read| read.get::<PullRequest>("r1")).unwrap().unwrap();
         assert_eq!(saved.reviewers[0].answer, None);
         assert_eq!(saved.reviewers[1].answer, Some(Verdict::Approved));
         assert_eq!(super::super::run_one(&hub, SCRIPT), 0);

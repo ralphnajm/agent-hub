@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use ar_data::data_migrations::{Run, Script};
 use ar_data::{Action, Entity, Error, Refused, Tx};
-use ar_tasks::CodeReview;
+use ar_tasks::PullRequest;
 
 pub const SCRIPT: Script = Script { name: "2026_12_09_update_summaries_as_comments", run };
 
@@ -20,7 +20,7 @@ pub const SCRIPT: Script = Script { name: "2026_12_09_update_summaries_as_commen
 struct ReviewRow(Value);
 
 impl Entity for ReviewRow {
-    const KIND: &'static str = CodeReview::KIND;
+    const KIND: &'static str = PullRequest::KIND;
 
     fn id(&self) -> String {
         self.0["id"].as_str().unwrap_or_default().to_owned()
@@ -73,7 +73,7 @@ impl Action for SummariesAsComments {
                 events.extend(comment);
             }
             review["request"]["timeline"] = Value::Array(events);
-            let review: CodeReview = serde_json::from_value(review)
+            let review: PullRequest = serde_json::from_value(review)
                 .map_err(|err| Refused::Invalid(format!("Could not migrate review {id}: {err}")))?;
             tx.put(&review);
         }
@@ -84,9 +84,9 @@ impl Action for SummariesAsComments {
 #[cfg(test)]
 mod tests {
     use ar_data::{Actor as DataActor, Hub};
-    use ar_tasks::ReviewId;
+    use ar_tasks::PullRequestId;
     use ar_tasks::data::load;
-    use ar_tasks::model::{Actor, ReviewChange, ReviewEvent, ThreadRef};
+    use ar_tasks::model::{Actor, PullRequestChange, PullRequestEvent, ThreadRef};
 
     use super::*;
 
@@ -135,10 +135,10 @@ mod tests {
         assert_eq!(super::super::run_one(&hub, SCRIPT), 0, "once");
         let tasks = hub.read(load).unwrap();
         let timeline = |id| {
-            let review = tasks.review_records().find(|review| review.id == ReviewId(id)).unwrap();
+            let review = tasks.review_records().find(|review| review.id == PullRequestId(id)).unwrap();
             review.request.timeline.iter().map(|event| (event.at, event.what.clone())).collect::<Vec<_>>()
         };
-        let updated = |changed: &[&str]| ReviewChange::Updated {
+        let updated = |changed: &[&str]| PullRequestChange::Updated {
             version: None,
             changed: changed.iter().map(|&p| p.into()).collect(),
         };
@@ -147,19 +147,32 @@ mod tests {
             r1[2..],
             [
                 (7, updated(&["a.rs"])),
-                (7, ReviewChange::Comment { remote: None, text: "Renamed it".into(), edited: None, deleted: false }),
+                (
+                    7,
+                    PullRequestChange::Comment {
+                        remote: None,
+                        text: "Renamed it".into(),
+                        edited: None,
+                        deleted: false
+                    }
+                ),
                 (8, updated(&[])),
                 (9, updated(&[])),
             ]
         );
         let agent = Actor::Agent { thread: ThreadRef { repo: "/p".into(), id: "a".into() } };
-        let review = tasks.review_records().find(|review| review.id == ReviewId(1)).unwrap();
+        let review = tasks.review_records().find(|review| review.id == PullRequestId(1)).unwrap();
         assert_eq!(
             review.request.timeline[3],
-            ReviewEvent {
+            PullRequestEvent {
                 at: 7,
                 by: agent,
-                what: ReviewChange::Comment { remote: None, text: "Renamed it".into(), edited: None, deleted: false }
+                what: PullRequestChange::Comment {
+                    remote: None,
+                    text: "Renamed it".into(),
+                    edited: None,
+                    deleted: false
+                }
             }
         );
         assert_eq!(timeline(2).len(), 2);

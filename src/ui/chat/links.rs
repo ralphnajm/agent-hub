@@ -701,7 +701,7 @@ pub(super) fn linked_text(
 #[cfg(test)]
 mod tests {
     use ar_tasks::hosted_keys::HostedTarget;
-    use ar_tasks::{ReviewId, TaskId};
+    use ar_tasks::{PullRequestId, TaskId};
 
     use super::*;
 
@@ -820,7 +820,7 @@ mod tests {
         );
         let keys = HostedKeys::of([
             ("WW-9512", HostedTarget::Ticket(TaskId::hosted(1))),
-            ("agent-review#123", HostedTarget::Review(ReviewId::hosted(1))),
+            ("agent-review#123", HostedTarget::Review(PullRequestId::hosted(1))),
         ]);
         assert_eq!(
             link_markdown(text, Path::new("/w"), is_file, &keys),

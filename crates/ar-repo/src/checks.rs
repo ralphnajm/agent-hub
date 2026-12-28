@@ -324,11 +324,12 @@ impl Repo {
         if remotes.iter().any(|remote| remote == "origin") { Some("origin".into()) } else { remotes.into_iter().next() }
     }
 
-    /// Fetches `branch` from `remote`, updating its remote-tracking branch.
+    /// Fetches `branch` from `remote`, updating its remote-tracking branch. `FETCH_HEAD` stays, which
+    /// says when all of them were fetched.
     pub fn fetch_branch(&self, remote: &str, branch: &str) -> Result<()> {
         let output = self
             .command()
-            .args(["fetch", "--quiet", "--no-tags", "--end-of-options", remote, branch])
+            .args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--end-of-options", remote, branch])
             .output()
             .context("Could not run git")?;
         if !output.status.success() {

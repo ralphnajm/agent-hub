@@ -27,6 +27,8 @@ use ar_data::Actor;
 use ar_data::Entity as _;
 use ar_data::catalog::{Asked, CatalogAction, RepoSetup, repo_id};
 use ar_repo::checks::{self, Check, ChecksFile};
+use ar_store::git_fetch::{AutoFetch, FetchAction, Fetches, fetchable};
+use ar_store::git_refs::{self, GitRefs};
 use ar_store::worktree_sweep::{self, SweepAction, SweepRequest, WorktreeSummary};
 use ar_tasks::connection::{Connection, RepoSync, repo_sync_off};
 use ar_tasks::{ConnectionAction, Host};
@@ -52,6 +54,8 @@ pub struct RepoSettingsView {
     setup: Option<Entity<Live<Option<RepoSetup>>>>,
     /// The GitHub connection and what the repo's own setting says, followed.
     pulls: Entity<Live<Pulls>>,
+    /// Whether it's fetched by itself; none without a remote to fetch.
+    fetched: Entity<Live<Option<bool>>>,
     /// Whether its origin is on github.com, once asked.
     on_github: Option<bool>,
     /// Drawn inside another page, which scrolls it.
@@ -86,6 +90,16 @@ impl RepoSettingsView {
         );
         cx.observe(&pulls, |_, _, cx| cx.notify()).detach();
         let path = repo.clone();
+        let fetched = Live::new(
+            &[AutoFetch::KIND, GitRefs::KIND],
+            move |read| {
+                let can = git_refs::refs(read, &path)?.is_some_and(|kept| fetchable(&kept.refs).next().is_some());
+                Ok(if can { Some(Fetches::of(read, &path)?.auto) } else { None })
+            },
+            cx,
+        );
+        cx.observe(&fetched, |_, _, cx| cx.notify()).detach();
+        let path = repo.clone();
         let hosted = cx.background_spawn(async move { ar_profiles::github_repository(&path).is_some() });
         cx.spawn(async move |this, cx| {
             let hosted = hosted.await;
@@ -103,6 +117,7 @@ impl RepoSettingsView {
             config: None,
             setup: None,
             pulls,
+            fetched,
             on_github: None,
             embedded: false,
             checks,
@@ -377,6 +392,27 @@ impl RepoSettingsView {
             .into_any_element()
     }
 
+    /// Whether the repo's remotes are fetched by themselves; nothing without one that can be.
+    fn fetch_section(&self, cx: &App) -> Option<AnyElement> {
+        const LABEL: &str = "Fetch while its history is open";
+        let on = (*self.fetched.read(cx).get())?;
+        let repo = self.repo.clone();
+        let control =
+            Switch::new("repo-auto-fetch").checked(on).accessibility_label(LABEL).on_click(move |on: &bool, _, cx| {
+                data::apply(Actor::Operator, FetchAction::SetAuto { root: repo.clone(), on: *on }, cx);
+            });
+        let rows = std::iter::once(
+            row(cx).child(name(LABEL)).child(div().flex_1().min_w_0()).child(control).into_any_element(),
+        );
+        Some(
+            v_flex()
+                .gap_2()
+                .child(div().text(Text::Base, cx).font_weight(FontWeight::SEMIBOLD).child("Remotes"))
+                .child(list(false, rows, cx))
+                .into_any_element(),
+        )
+    }
+
     /// Whether the repo's pull requests sync from GitHub, for a repo whose origin is there. Nothing
     /// for the others; where GitHub isn't enabled, a pointer to enabling it.
     fn github_section(&self, cx: &App) -> Option<AnyElement> {
@@ -511,6 +547,7 @@ impl Render for RepoSettingsView {
             .gap_8()
             .text(Text::Sm, cx)
             .child(self.worktrees_section(cx))
+            .children(self.fetch_section(cx))
             .children(self.github_section(cx))
             .child(self.checks_section(cx))
             .children(setup.unwrap_or_default());

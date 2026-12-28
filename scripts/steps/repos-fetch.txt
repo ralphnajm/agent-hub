@@ -1,0 +1,52 @@
+# A repo's remotes are fetched from the button over its graph: what others pushed shows as behind,
+# a branch deleted there is folded away and nothing here is deleted. The bar says how long ago that
+# was, and why a fetch didn't work, without the address. (Opening the graph fetches once by itself.)
+# setup: cd "$REPO" && git init -q --bare -b main ../origin.git && git remote add origin ../origin.git && git push -q -u origin main && git push -q origin main:old main:mine && git clone -q ../origin.git ../other && git -C ../other config remote.origin.url "$REPO/../origin.git"
+click Repos
+click demo · main
+text main · up to date with origin/main
+within 15 text Fetched just now
+# Pushed and deleted from elsewhere.
+sh cd "$REPO/../other" && git commit -q --allow-empty -m 'From another clone' && git push -q origin main && git push -q origin :old && git tag theirs && git push -q origin theirs
+click Fetch
+within 15 text main · 1 behind origin/main
+text From another clone
+text Remote branch origin/mine
+notext Remote branch origin/old
+text Fetched just now
+settled
+shot fetched
+click Show files of demo
+click Branches of demo
+text origin (2)
+click No longer on origin (1)
+text old
+sh cd "$REPO" && git show-ref --verify -q refs/remotes/origin/old && ! git show-ref --verify -q refs/tags/theirs && test ! -e .git/FETCH_HEAD && test "$(git rev-parse main)" = "$(git rev-list --max-parents=0 main)"
+settled
+shot gone
+# While a slow one runs, the graph can be used.
+sh cd "$REPO" && git config remote.origin.uploadpack 'sleep 4; git-upload-pack'
+click Fetch
+text Fetching…
+click Start the demo
+text Commit Start the demo
+shot fetching
+within 30 text Fetched just now
+# One that can't be reached, then one that can.
+sh cd "$REPO" && git config --unset remote.origin.uploadpack && git remote set-url origin https://ada:secret@example.com/demo.git
+click Fetch
+within 15 textmatch Couldn't fetch origin: .*
+sh cd "$REPO" && git remote set-url origin ../nowhere.git
+click Fetch
+within 15 text Couldn't reach origin
+text main · 1 behind origin/main
+settled
+shot failed
+sql SELECT count(*) FROM entities WHERE body LIKE '%ada:secret%' => 0
+sh ! grep -rq 'ada:secret' "$XDG/state/agent-hub/logs"
+sh cd "$REPO" && git remote set-url origin ../origin.git
+click Fetch
+within 15 text Fetched just now
+# The button is counted, the fetch on opening isn't.
+restart
+sql SELECT sum(count) FROM app_usage WHERE name = 'fetch' => 5

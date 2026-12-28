@@ -11,6 +11,7 @@ pub mod bots;
 pub mod durable;
 pub mod git_content;
 pub mod git_data;
+pub mod git_fetch;
 pub mod git_graph;
 pub mod git_history;
 pub mod git_refs;

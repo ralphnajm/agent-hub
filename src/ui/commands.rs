@@ -110,7 +110,8 @@ impl WorkspaceView {
             | Command::TicketAssignee
             | Command::TicketModel
             | Command::TicketProject
-            | Command::TicketMilestone => {}
+            | Command::TicketMilestone
+            | Command::Fetch => {}
         }
     }
 

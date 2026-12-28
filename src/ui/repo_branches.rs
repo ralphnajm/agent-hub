@@ -18,7 +18,8 @@ use super::sidebar::chevron;
 use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_repo::refs::{Refs, Upstream};
+use ar_repo::refs::{Refs, RemoteBranch, Upstream};
+use ar_store::git_fetch::Fetches;
 use ar_store::ui_state::SidebarGroup;
 
 /// How many rows of a section show at first, and how many Show more adds.
@@ -102,7 +103,7 @@ struct Section {
     more: usize,
 }
 
-fn sections(repo: &Path, refs: &Refs) -> Vec<Section> {
+fn sections(repo: &Path, refs: &Refs, fetches: &Fetches) -> Vec<Section> {
     let counted = |title: &str, count: usize| format!("{title} ({count})");
     let local = refs.branches.iter().map(|branch| Item {
         upstream: Some(branch.upstream.clone()),
@@ -116,16 +117,27 @@ fn sections(repo: &Path, refs: &Refs) -> Vec<Section> {
         items: local.collect(),
         more: refs.more_branches,
     }];
-    sections.extend(refs.remotes.iter().map(|remote| {
-        let items = remote.branches.iter().map(|branch| Item::new(IconName::Globe, &branch.name, &branch.commit));
-        Section {
+    for remote in &refs.remotes {
+        let (gone, there): (Vec<_>, Vec<_>) =
+            remote.branches.iter().partition(|branch| fetches.is_gone(&remote.name, branch));
+        let item = |branch: &RemoteBranch| Item::new(IconName::Globe, &branch.name, &branch.commit);
+        sections.push(Section {
             key: format!("remote:{}", remote.name),
-            title: counted(&remote.name, remote.branches.len() + remote.more),
+            title: counted(&remote.name, there.len() + remote.more),
             open: false,
-            items: items.collect(),
+            items: there.into_iter().map(item).collect(),
             more: remote.more,
+        });
+        if !gone.is_empty() {
+            sections.push(Section {
+                key: format!("gone:{}", remote.name),
+                title: counted(&format!("No longer on {}", remote.name), gone.len()),
+                open: false,
+                items: gone.into_iter().map(item).collect(),
+                more: 0,
+            });
         }
-    }));
+    }
     let tags = refs.tags.iter().map(|tag| Item::new(IconName::Tag, &tag.name, &tag.commit));
     let worktrees = refs.worktrees.iter().map(|worktree| {
         let inside = worktree.folder.strip_prefix(repo).ok().filter(|_| !worktree.main);
@@ -230,7 +242,8 @@ impl WorkspaceView {
     /// `repo`'s branches, remotes, tags, worktrees and stashes.
     pub(super) fn render_repo_branches(&self, repo: &Path, cx: &mut Context<Self>) -> AnyElement {
         let Some(graph) = self.repo_graphs.get(repo).cloned() else { return div().into_any_element() };
-        let sections = graph.read(cx).refs(cx).map_or_default(|refs| sections(repo, refs));
+        let followed = graph.read(cx);
+        let sections = followed.refs(cx).map_or_default(|refs| sections(repo, refs, followed.fetches(cx)));
         let theme = cx.theme().clone();
         let toggled = self.sidebar.repo_views.get(repo).map_or_default(|view| view.toggled.clone());
         let mut list = v_flex().mx_1().text(Text::Sm, cx);

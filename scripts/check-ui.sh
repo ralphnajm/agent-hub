@@ -74,6 +74,11 @@ if [ "${1:-}" = --run-held ]; then
     email = demo@example.com
 [init]
     defaultBranch = main
+# No check reaches a remote on the network, such as when Repos fetches an example one.
+[protocol]
+    allow = never
+[protocol "file"]
+    allow = always
 GITCONFIG
         repo="$dir/demo"
         mkdir -p "$repo/src"

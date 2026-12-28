@@ -5,6 +5,7 @@ pub mod align;
 pub mod changes;
 pub mod checks;
 pub mod diff;
+pub mod fetch;
 pub mod files;
 pub mod fuzzy;
 pub mod git;

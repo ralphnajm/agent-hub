@@ -24,6 +24,7 @@ use ar_pi::account::Account as _;
 use ar_repo::worktree::NotRemoved;
 use ar_store::git_content::{self, ContentRequest, GitContentAction};
 use ar_store::git_data::{self, GitAction, GitRequest, GitState};
+use ar_store::git_fetch::{self, FetchAction, FetchRequest};
 use ar_store::git_graph::{self, GraphAction, GraphRequest};
 use ar_store::git_history::{self, GitHistoryAction, HistoryRequest};
 use ar_store::git_refs::ReadRefs;
@@ -387,6 +388,7 @@ pub fn app_connectors() -> Vec<Box<dyn Connector>> {
     vec![
         Box::new(GitConnector::new(git_content::cache_dir())),
         Box::new(GraphConnector::new(git_content::cache_dir())),
+        Box::new(FetchConnector),
         Box::new(crate::update::UpdatesConnector::new(crate::data::database().clone())),
         Box::new(ar_tasks::review_delivery::DeliveryConnector),
         Box::new(WorktreeConnector::default()),
@@ -857,6 +859,84 @@ impl Connector for GraphConnector {
     }
 }
 
+/// How many remotes are fetched at a time.
+const FETCHES: usize = 8;
+
+/// Fetches the remotes Repos asks for (`ar_store::git_fetch`). Apart from the other git
+/// connectors, and each remote on a thread of its own, so one that hangs holds up nothing.
+pub struct FetchConnector;
+
+impl Connector for FetchConnector {
+    fn name(&self) -> &str {
+        git_fetch::CONNECTOR
+    }
+
+    /// An interval, for the pull it starts with: a request left from the last
+    /// run triggers nothing.
+    fn schedule(&self) -> Schedule {
+        Schedule {
+            interval: Some(Duration::from_hours(1)),
+            triggers: vec![Trigger::Change(FetchRequest::KIND)],
+            ..Schedule::default()
+        }
+    }
+
+    /// Git is there to ask; whether a remote answers is each fetch's to say.
+    fn status(&self) -> ConnectorStatus {
+        ConnectorStatus::Synced { at: 0 }
+    }
+
+    /// Goes on until nothing waits, starting what's asked for meanwhile.
+    fn pull(&self, ctx: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
+        let ctx = &*ctx;
+        std::thread::scope(|scope| {
+            let mut running = HashMap::new();
+            loop {
+                let ended: Vec<_> = running
+                    .extract_if(|_, fetch: &mut std::thread::ScopedJoinHandle<'_, _>| fetch.is_finished())
+                    .collect();
+                for (_, fetch) in ended {
+                    fetch.join().unwrap_or_else(|_| Err(SyncError::Failed("A fetch panicked".into())))?;
+                }
+                let requests = if ctx.is_stopping() { Vec::new() } else { ctx.read(git_fetch::requests)? };
+                for FetchRequest { root, remotes } in requests {
+                    for remote in remotes {
+                        let of = (root.clone(), remote);
+                        if running.len() < FETCHES && !running.contains_key(&of) {
+                            let (root, remote) = of.clone();
+                            running.insert(of, scope.spawn(move || fetch(root, remote, ctx)));
+                        }
+                    }
+                }
+                if running.is_empty() {
+                    return Ok(Vec::new());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        })
+    }
+
+    fn push(&self, effect: &Effect, _ctx: &Context<'_>) -> Result<Outcome, SyncError> {
+        Ok(Outcome::Rejected { message: format!("Fetching doesn't do {}", effect.kind) })
+    }
+}
+
+/// Fetches `remote` of the repo at `root` and records how it went; nothing when the app quits
+/// first, which leaves the request for the next start.
+fn fetch(root: PathBuf, remote: String, ctx: &Context<'_>) -> Result<(), SyncError> {
+    let started = Instant::now();
+    let Some(result) = git_fetch::fetch(&root, &remote, git_fetch::LIMIT, &|| ctx.is_stopping()) else {
+        return Ok(());
+    };
+    match &result {
+        Ok(_) => tracing::debug!(root = %root.display(), remote, took = ?started.elapsed(), "Fetched"),
+        // In our words: git's can hold the address, with a password in it.
+        Err(why) => tracing::info!(root = %root.display(), remote, "Didn't fetch: {why}"),
+    }
+    ctx.apply(&FetchAction::Fetched { root, remote, result })?;
+    Ok(())
+}
+
 /// Whether thread `thread`'s ticket is done or cancelled: its work is settled.
 fn settled(tasks: &ar_tasks::Tasks, thread: &str) -> bool {
     closed(tasks, thread).is_some()
@@ -1046,6 +1126,7 @@ mod tests {
                 "src/ui/repo_graph.rs",
                 "src/ui/repo_branches.rs",
                 "src/ui/repo_commit.rs",
+                "src/ui/repo_fetch.rs",
                 "src/ui/repo_tabs.rs",
                 "src/ui/repos.rs",
                 "crates/ar-tasks/src/data.rs",
@@ -1072,6 +1153,7 @@ mod tests {
             "git_content::range",
             "git_history::read(",
             "git_graph::read(",
+            "git_fetch::fetch(",
             "refs::read",
             "all_worktrees(",
             "review_git::read(",
@@ -1103,6 +1185,7 @@ mod tests {
                         "git_content::fetch(",
                         "git_history::read(",
                         "git_graph::read(",
+                        "git_fetch::fetch(",
                         "refs::read",
                     ] {
                         assert!(!text.contains(call), "{} calls {call}", path.display());

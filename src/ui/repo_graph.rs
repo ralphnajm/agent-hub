@@ -4,12 +4,13 @@
 //! at a time as the list scrolls, and only the pages near what shows are kept
 //! in memory. Nothing here runs git: it follows what the connectors read
 //! (`ar_store::git_refs`, `git_graph`) and asks for more, only while it's on
-//! screen.
+//! screen. Fetching what it follows is `ui::repo_fetch`'s.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, AppContext as _, Bounds, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
@@ -32,6 +33,7 @@ use ar_data::{Actor, Entity as _};
 use ar_repo::graph::{Edge, GraphRow};
 use ar_repo::refs::Refs;
 use ar_store::git_content;
+use ar_store::git_fetch::Fetches;
 use ar_store::git_graph::{self, GitGraph, GraphAction, GraphRequest, LIMIT, PAGE, Page};
 use ar_store::git_refs::{self, GitRefs};
 use ar_store::threads::relative_time;
@@ -50,6 +52,8 @@ const WITH_AUTHOR: f32 = 540.;
 const AHEAD: usize = 150;
 /// How many pages on either side of those showing stay in memory.
 const NEAR: usize = 2;
+/// How often it's drawn again while on screen, for how long ago things were and a fetch that's due.
+const TICK: Duration = Duration::from_secs(30);
 
 /// What a name on a commit is of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -88,8 +92,8 @@ impl Label {
     }
 }
 
-/// The names on each commit, the ones that matter most first.
-fn labels(refs: &Refs) -> HashMap<String, Vec<Label>> {
+/// The names on each commit, the ones that matter most first; none for a branch gone from its remote.
+fn labels(refs: &Refs, fetches: &Fetches) -> HashMap<String, Vec<Label>> {
     let mut labels: HashMap<String, Vec<Label>> = HashMap::new();
     let mut add = |commit: &str, mark, name: String| {
         labels.entry(commit.to_owned()).or_default().push(Label { mark, name, on: Vec::new() });
@@ -110,7 +114,7 @@ fn labels(refs: &Refs) -> HashMap<String, Vec<Label>> {
         add(&tag.commit, Mark::Tag, tag.name.clone());
     }
     for remote in &refs.remotes {
-        for branch in &remote.branches {
+        for branch in remote.branches.iter().filter(|branch| !fetches.is_gone(&remote.name, branch)) {
             let here = labels.entry(branch.commit.clone()).or_default();
             // A local branch and its copy on a remote, at the same commit, share one label.
             let local = here
@@ -150,8 +154,12 @@ struct Ready {
 
 /// The commit graph of one repo.
 pub struct RepoGraph {
-    root: PathBuf,
+    pub(super) root: PathBuf,
     refs: Entity<Live<Option<GitRefs>>>,
+    fetches: Entity<Live<Fetches>>,
+    /// When a fetch that was due was last asked for (Unix seconds).
+    pub(super) asked_fetch_at: Option<i64>,
+    ticking: Task<()>,
     graph: Entity<Live<Option<GitGraph>>>,
     request: Entity<Live<Option<GraphRequest>>>,
     labels: HashMap<String, Vec<Label>>,
@@ -185,13 +193,19 @@ impl RepoGraph {
         let graph = Live::new(&[GitGraph::KIND], move |read| git_graph::graph(read, &at), cx);
         let at = root.clone();
         let request = Live::new(&[GraphRequest::KIND], move |read| git_graph::request(read, &at), cx);
+        let at = root.clone();
+        let fetches = Live::new(Fetches::KINDS, move |read| Fetches::of(read, &at), cx);
         cx.observe(&refs, |this, _, cx| this.refs_moved(cx)).detach();
+        cx.observe(&fetches, |this, _, cx| this.name_commits(cx)).detach();
         cx.observe(&graph, |this, _, cx| this.graph_read(cx)).detach();
         // An answer that changed nothing, or a failure.
         cx.observe(&request, |_, _, cx| cx.notify()).detach();
         let mut this = Self {
             root,
             refs,
+            fetches,
+            asked_fetch_at: None,
+            ticking: Task::ready(()),
             graph,
             request,
             labels: HashMap::new(),
@@ -218,6 +232,10 @@ impl RepoGraph {
         self.refs.read(cx).get().as_ref().map(|read| &read.refs)
     }
 
+    pub fn fetches<'a>(&'a self, cx: &'a gpui::App) -> &'a Fetches {
+        self.fetches.read(cx).get()
+    }
+
     pub fn listed(&self, section: &str) -> usize {
         self.listed.get(section).copied().unwrap_or(super::repo_branches::LISTED)
     }
@@ -235,6 +253,16 @@ impl RepoGraph {
             // What failed before is tried again.
             self.asked = None;
             self.follow(cx);
+            self.ticking = cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(TICK).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
+                }
+            });
+        } else if !on_screen {
+            self.ticking = Task::ready(());
         }
         self.on_screen = on_screen;
     }
@@ -264,8 +292,12 @@ impl RepoGraph {
     }
 
     fn refs_moved(&mut self, cx: &mut Context<Self>) {
-        self.labels = self.refs(cx).map_or_default(labels);
         self.follow(cx);
+        self.name_commits(cx);
+    }
+
+    fn name_commits(&mut self, cx: &mut Context<Self>) {
+        self.labels = self.refs(cx).map_or_default(|refs| labels(refs, self.fetches(cx)));
         cx.notify();
     }
 
@@ -456,9 +488,8 @@ impl RepoGraph {
         Some(stash.map_or(picked, |stash| &stash.parent).clone())
     }
 
-    /// Where the branch checked out stands.
-    fn render_head(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let theme = cx.theme();
+    /// Where the branch checked out stands, and when the remotes were fetched.
+    fn render_head(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let refs = self.refs(cx)?;
         let branch = refs.head.branch.as_ref();
         let name = match (branch, &refs.head.commit) {
@@ -469,20 +500,27 @@ impl RepoGraph {
         let found = branch.and_then(|name| refs.branches.iter().find(|branch| branch.name == *name));
         let upstream = found.map(|branch| &branch.upstream);
         let words = upstream.map_or_else(|| name.clone(), |upstream| format!("{name} · {}", upstream_words(upstream)));
+        let head = h_flex()
+            .id("graph-head")
+            .role(gpui::Role::Label)
+            .aria_value(SharedString::from(words.clone()))
+            .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
+            .min_w(px(96.))
+            .gap_2()
+            .child(icon(IconName::GitBranch, IconSize::Sm).text_color(cx.theme().primary))
+            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
+            .children(upstream.map(|upstream| upstream_mark(upstream, cx)));
         Some(
             h_flex()
-                .id("graph-head")
-                .role(gpui::Role::Label)
-                .aria_value(SharedString::from(words.clone()))
-                .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
                 .flex_none()
                 .h(px(36.))
-                .px_3()
+                .pl_3()
+                .pr_2()
                 .gap_2()
                 .text(Text::Sm, cx)
-                .child(icon(IconName::GitBranch, IconSize::Sm).text_color(theme.primary))
-                .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
-                .children(upstream.map(|upstream| upstream_mark(upstream, cx)))
+                .child(head)
+                .child(div().flex_1())
+                .children(self.render_fetch(cx).into_iter().flatten())
                 .into_any_element(),
         )
     }
@@ -695,6 +733,7 @@ fn lanes(row: &GraphRow, look: &Look, head: bool) -> impl IntoElement + use<> {
 
 impl Render for RepoGraph {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.fetch_due(window, cx);
         let width = f32::from(graph_width(window, cx));
         let narrow = width < NARROW;
         let lanes = self.width.min(if narrow { 5 } else { 10 });
@@ -779,20 +818,18 @@ mod tests {
             head: Head { branch: Some("main".into()), commit: Some("b".into()) },
             branches: vec![branch("fix", "b"), branch("main", "b")],
             remotes: vec![Remote {
-                name: "origin".into(),
-                url: None,
                 branches: vec![there("fix", "a"), there("main", "b")],
-                more: 0,
+                ..Remote::new("origin", None)
             }],
             tags: vec![Tag { name: "v1".into(), commit: "a".into() }],
             ..Refs::default()
         };
-        let labels = labels(&refs);
+        let labels = labels(&refs, &Fetches::default());
         let words = |commit: &str| labels[commit].iter().map(Label::words).collect::<Vec<_>>();
         assert_eq!(words("b"), ["Current branch main, also on origin", "Branch fix"]);
         assert_eq!(words("a"), ["Remote branch origin/fix", "Tag v1"]);
         // On no branch, what's checked out has a label of its own.
         let detached = Refs { head: Head { branch: None, commit: Some("b".into()) }, ..refs };
-        assert_eq!(super::labels(&detached)["b"][0].words(), "HEAD");
+        assert_eq!(super::labels(&detached, &Fetches::default())["b"][0].words(), "HEAD");
     }
 }

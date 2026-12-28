@@ -92,7 +92,7 @@ named! {
 }
 
 named! {
-    /// Something the user has the app do that has a shortcut.
+    /// Something the user has the app do that has a shortcut, or is worth knowing the use of.
     Command {
         NewChat = "new_chat",
         FocusMessage = "focus_message",
@@ -116,6 +116,8 @@ named! {
         TicketMilestone = "ticket_milestone",
         ToggleSidebar = "toggle_sidebar",
         ToggleTerminal = "toggle_terminal",
+        /// Fetching a repo's remotes, not those fetched by themselves.
+        Fetch = "fetch",
         Shortcuts = "shortcuts",
         Settings = "settings",
     }

@@ -52,6 +52,7 @@ mod quick_open;
 mod repo_branches;
 mod repo_commit;
 mod repo_diff;
+mod repo_fetch;
 mod repo_graph;
 mod repo_history;
 mod repo_init;

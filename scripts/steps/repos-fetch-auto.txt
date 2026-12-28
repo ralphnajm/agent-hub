@@ -1,0 +1,35 @@
+# While a repo's graph is on screen its remotes are fetched by themselves, unless that's off in the
+# repo's settings. A mirror, whose branches would overwrite the local ones, is never fetched.
+# setup: cd "$REPO" && git init -q --bare -b main ../origin.git && git remote add origin ../origin.git && git push -q -u origin main && git clone -q ../origin.git ../other && git -C ../other commit -q --allow-empty -m 'From another clone' && git -C ../other push -q origin main
+click Repos
+settled
+rclick 124 96
+click Settings
+text Clean up now
+click Fetch while its history is open
+within 10 entity auto_fetch on=false
+settled
+shot settings
+click History
+text Not fetched yet
+# Nothing says a fetch isn't coming: it would be done by then.
+wait 3000
+text Not fetched yet
+noentity remote_fetch remote=origin
+text main · up to date with origin/main
+# On again, it comes with the graph.
+click Settings of demo
+click Fetch while its history is open
+within 10 entity auto_fetch on=true
+noentity remote_fetch remote=origin
+click History
+within 15 text main · 1 behind origin/main
+text From another clone
+text Fetched just now
+# A mirror instead.
+sh cd "$REPO" && git remote remove origin && git remote add --mirror=fetch copy ../origin.git
+within 15 text copy is a mirror
+settled
+shot mirror
+sh cd "$REPO" && test "$(git rev-parse main)" != "$(git -C ../origin.git rev-parse main)"
+noentity remote_fetch remote=copy

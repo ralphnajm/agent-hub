@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::fetch::{self, Tracking};
 use crate::git::Repo;
 use crate::hash::Fnv64;
 use crate::worktree;
@@ -67,6 +68,20 @@ pub struct Remote {
     pub branches: Vec<RemoteBranch>,
     /// How many branches aren't listed.
     pub more: usize,
+    /// Whether they can be fetched.
+    #[serde(default)]
+    pub tracking: Tracking,
+    /// When git last fetched them all here, as `FETCH_HEAD` says (Unix seconds); the app's own
+    /// fetches don't write it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<i64>,
+}
+
+impl Remote {
+    pub fn new(name: &str, url: Option<String>) -> Self {
+        let name = name.to_owned();
+        Self { name, url, branches: Vec::new(), more: 0, tracking: Tracking::None, fetched_at: None }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,6 +241,30 @@ fn remote_urls(repo: &Repo) -> BTreeMap<String, Option<String>> {
     remotes
 }
 
+/// `url` as `FETCH_HEAD` has it: with no user, and without the `.git` at its end.
+fn plain_address(url: &str) -> String {
+    let url = without_credentials(url);
+    let host = match url.split_once('@') {
+        Some((user, rest)) if !url.contains("://") && !user.contains('/') && rest.contains(':') => rest,
+        _ => &url,
+    };
+    let host = host.trim_end_matches('/');
+    host.strip_suffix(".git").unwrap_or(host).trim_end_matches('/').to_owned()
+}
+
+/// When git last fetched into `repo` (Unix seconds), and where each branch it got came from.
+fn fetch_head(repo: &Repo) -> Option<(i64, Vec<String>)> {
+    let path = repo.git_dir.join("FETCH_HEAD");
+    let written = std::fs::metadata(&path).ok()?.modified().ok()?;
+    let at = written.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let text = String::from_utf8_lossy(&std::fs::read(&path).ok()?).into_owned();
+    let from = text.lines().filter_map(|line| {
+        let (_, url) = line.rsplit('\t').next()?.strip_prefix("branch '")?.split_once("' of ")?;
+        Some(plain_address(url))
+    });
+    Some((i64::try_from(at).ok()?, from.collect()))
+}
+
 /// Keeps the [`MOST`] newest of `items`, in their order: how many went.
 fn cap<T>(items: &mut Vec<T>, time: impl Fn(&T) -> i64) -> usize {
     let more = items.len().saturating_sub(MOST);
@@ -315,10 +354,8 @@ pub fn read(repo: &Repo) -> Result<Refs> {
     let (worktrees, stashes) = (worktrees(repo), stashes(repo));
     let tips = tips(repo, &raw, head.commit.as_deref(), &worktrees, &stashes).hash;
 
-    let mut remotes: BTreeMap<String, Remote> = remote_urls(repo)
-        .into_iter()
-        .map(|(name, url)| (name.clone(), Remote { name, url, branches: Vec::new(), more: 0 }))
-        .collect();
+    let mut remotes: BTreeMap<String, Remote> =
+        remote_urls(repo).into_iter().map(|(name, url)| (name.clone(), Remote::new(&name, url))).collect();
     let (mut branches, mut tags) = (Vec::new(), Vec::new());
     for Raw { name, commit, time, upstream: follows, track } in raw {
         if let Some(name) = name.strip_prefix("refs/heads/") {
@@ -331,13 +368,23 @@ pub fn read(repo: &Repo) -> Result<Refs> {
             let remote = known.max_by_key(|remote| remote.len()).cloned();
             let Some(remote) = remote.or_else(|| Some(name.split_once('/')?.0.to_owned())) else { continue };
             let branch = name[remote.len() + 1..].to_owned();
-            let remote = remotes.entry(remote.clone()).or_insert_with(|| Remote {
-                name: remote,
-                url: None,
-                branches: Vec::new(),
-                more: 0,
-            });
+            let remote = remotes.entry(remote.clone()).or_insert_with(|| Remote::new(&remote, None));
             remote.branches.push(RemoteBranch { name: branch, commit, time });
+        }
+    }
+    for (name, tracking) in fetch::tracking(repo) {
+        if let Some(remote) = remotes.get_mut(&name) {
+            remote.tracking = tracking;
+        }
+    }
+    if let Some((at, from)) = fetch_head(repo) {
+        for remote in remotes.values_mut() {
+            let Some(url) = remote.url.as_deref().map(plain_address) else { continue };
+            // One branch of several, as `git fetch origin main` gets, isn't all of them.
+            let listed = from.iter().filter(|from| **from == url).count();
+            if listed > 1 || (listed == 1 && remote.branches.len() <= 1) {
+                remote.fetched_at = Some(at);
+            }
         }
     }
     let more_branches = cap(&mut branches, |branch| branch.time);
@@ -479,6 +526,40 @@ mod tests {
             ("/srv/git/demo", "/srv/git/demo"),
         ] {
             assert_eq!(without_credentials(url), shown);
+        }
+    }
+
+    #[test]
+    fn a_fetch_in_a_terminal_counts_when_it_got_every_branch() {
+        let (there, _) = repo();
+        commit(there.path(), "Start");
+        git(there.path(), &["branch", "other"]);
+        let (dir, repo) = repo();
+        let root = dir.path();
+        let url = format!("{}/", there.path().display());
+        git(root, &["remote", "add", "origin", &url]);
+        git(root, &["remote", "add", "elsewhere", "git@example.com:a/b.git"]);
+        let fetched = |remote: &str| {
+            let refs = read(&repo).unwrap();
+            refs.remotes.iter().find(|found| found.name == remote).unwrap().fetched_at
+        };
+        assert_eq!(fetched("origin"), None);
+        git(root, &["fetch", "-q", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
+        assert!(fetched("origin").is_some());
+        assert_eq!(fetched("elsewhere"), None);
+        // One of the two, then the only one.
+        git(root, &["fetch", "-q", "origin", "main"]);
+        assert_eq!(fetched("origin"), None);
+        git(root, &["update-ref", "-d", "refs/remotes/origin/other"]);
+        assert!(fetched("origin").is_some());
+        assert!(read(&repo).unwrap().remotes.iter().all(|remote| remote.tracking == Tracking::Branches));
+
+        for (url, plain) in [
+            ("https://ada:pw@example.com/a/b.git", "https://example.com/a/b"),
+            ("git@example.com:a/b.git", "example.com:a/b"),
+            ("/srv/git/a@b/", "/srv/git/a@b"),
+        ] {
+            assert_eq!(plain_address(url), plain);
         }
     }
 

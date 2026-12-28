@@ -30,19 +30,31 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use title::TitleRequest;
 
-/// A subscription the user signs in to from the app.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Subscription {
-    ChatGpt,
+/// Whose models an agent runs, on the user's plan with them: what the user
+/// signs in to, and what usage and limits are of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
     /// Claude Code's sign-in.
     Claude,
+    ChatGpt,
 }
 
-impl Subscription {
+impl Provider {
+    pub const ALL: [Self; 2] = [Self::Claude, Self::ChatGpt];
+
     pub fn name(self) -> &'static str {
         match self {
-            Self::ChatGpt => "ChatGPT",
             Self::Claude => "Claude",
+            Self::ChatGpt => "ChatGPT",
+        }
+    }
+
+    /// Its id, as it's stored and as tools name it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::ChatGpt => "chatgpt",
         }
     }
 }
@@ -60,15 +72,15 @@ pub enum AgentKind {
 impl AgentKind {
     pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::Hub];
 
-    /// Whose usage record a thread on `model` reads: the plan its turns count
-    /// against. The others, their own. Agent Hub's own agent has the one of its
-    /// model's: its own record, the `ChatGPT` plan's, on GPT (its default);
-    /// Claude Code's on Claude, the same sign-in; none on another.
-    pub fn plan(self, model: Option<&str>) -> Option<Self> {
-        match model {
-            Some(model) if self == Self::Hub && model.starts_with("claude-code/") => Some(Self::Claude),
-            Some(model) if self == Self::Hub && !model.starts_with("openai-codex/") => None,
-            _ => Some(self),
+    /// Whose plan the turns of a thread on `model` count against. Agent Hub's
+    /// own agent goes by its model, GPT when none is known (its default); a
+    /// model of neither provider is on no plan.
+    pub fn plan(self, model: Option<&str>) -> Option<Provider> {
+        match (self, model) {
+            (Self::Claude, _) => Some(Provider::Claude),
+            (Self::Codex, _) | (Self::Hub, None) => Some(Provider::ChatGpt),
+            (Self::Hub, Some(model)) if model.starts_with("claude-code/") => Some(Provider::Claude),
+            (Self::Hub, Some(model)) => model.starts_with("openai-codex/").then_some(Provider::ChatGpt),
         }
     }
 
@@ -148,8 +160,8 @@ pub trait Adapter: Send + Sync {
         None
     }
 
-    /// The subscription to sign in to for `error`, when that's what it takes.
-    fn needs_sign_in(&self, _error: &str) -> Option<Subscription> {
+    /// The provider to sign in to for `error`, when that's what it takes.
+    fn needs_sign_in(&self, _error: &str) -> Option<Provider> {
         None
     }
 

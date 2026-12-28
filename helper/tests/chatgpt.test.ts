@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
-import { fromEvent, fromHeaders, fromUsage, redirect, standIn } from "../src/chatgpt.ts";
+import { accountDigest, fromEvent, fromHeaders, fromResets, fromUsage, redirect, standIn } from "../src/chatgpt.ts";
 import type { SignInStep } from "../src/protocol.ts";
 import { ask, folder, HELPER, open, Turn } from "./helper.ts";
 
@@ -43,6 +43,10 @@ function standInFor(does: { websocket?: boolean; limited?: boolean } = {}) {
     /** The one refresh token that still works. */
     refreshToken: "refresh-1",
     seen: [] as { path: string; authorization?: string | null }[],
+    /** The banked resets, when the account has some, and what redeeming one was asked with. */
+    resets: undefined as { credits?: unknown[] } | undefined,
+    redeemed: [] as unknown[],
+    code: "reset",
   };
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -61,7 +65,18 @@ function standInFor(does: { websocket?: boolean; limited?: boolean } = {}) {
       }
       const access = authorization?.replace(/^Bearer /, "") ?? "";
       if (openai.refused.has(access)) return Response.json({ error: { message: "Unauthorized" } }, { status: 401 });
-      if (path === "/backend-api/wham/usage") return new Response(fixture("usage.json"));
+      if (path === "/backend-api/wham/usage") {
+        const count = openai.resets && { rate_limit_reset_credits: { available_count: 2 } };
+        return Response.json({ ...JSON.parse(fixture("usage.json")), ...count });
+      }
+      if (path === "/backend-api/wham/rate-limit-reset-credits") {
+        if (!openai.resets?.credits) return new Response("", { status: 500 });
+        return Response.json({ credits: openai.resets.credits, available_count: 2 });
+      }
+      if (path === "/backend-api/wham/rate-limit-reset-credits/consume") {
+        openai.redeemed.push(await request.json());
+        return Response.json({ code: openai.code, windows_reset: 2 });
+      }
       if (path !== "/backend-api/codex/responses") return new Response("", { status: 404 });
       if (request.headers.get("upgrade")) {
         if (openai.websocket && server.upgrade(request)) return;
@@ -230,6 +245,74 @@ test("the usage is read without the account's details", async () => {
   expect(read.out).not.toContain("example.com");
   openai.refused.add(jwt("first"));
   expect(JSON.parse((await helper(["--usage"], { access: jwt("first") }, openai.env)).out)).toEqual({ refused: true });
+});
+
+const CREDIT = {
+  id: "credit-1",
+  reset_type: "codex_rate_limits",
+  status: "available",
+  granted_at: "2026-06-17T00:00:00Z",
+  expires_at: "2026-07-17T00:00:00Z",
+  title: "Full reset (Weekly + 5 hr)",
+  profile_user_id: "@friend",
+};
+
+test("a limit beside the plan's shows under its name, and never says the plan is used up", () => {
+  const window = { used_percent: 100, limit_window_seconds: 18000, reset_at: 4102444800 };
+  const usage = fromUsage({
+    ...JSON.parse(fixture("usage.json")),
+    additional_rate_limits: [{ limit_name: "GPT-Astra", metered_feature: "astra", rate_limit: { primary_window: window } }],
+  });
+  expect(usage.windows.at(-1)).toEqual({ id: "astra.primary", name: "GPT-Astra", usedPercent: 100, minutes: 300, resetsAt: 4102444800 });
+  expect(usage.windows.length).toBe(3);
+  expect(usage.limited).toBe(false);
+  expect(usage.until).toBeUndefined();
+});
+
+test("the banked resets are read with the usage, which shows without them", async () => {
+  using openai = standInFor();
+  const read = async () => JSON.parse((await helper(["--usage"], { access: jwt("first") }, openai.env)).out);
+  expect((await read()).resets).toBeUndefined();
+  expect(openai.seen.length).toBe(1);
+  openai.resets = { credits: [CREDIT, { ...CREDIT, id: "spent", status: "redeemed" }, { ...CREDIT, id: "other", reset_type: "new", expires_at: null }] };
+  const account = accountDigest(jwt("first"));
+  expect((await read()).resets).toEqual({
+    available: 2,
+    account,
+    credits: [
+      { id: "credit-1", known: true, title: CREDIT.title, expiresAt: 1784246400 },
+      { id: "other", known: false, title: CREDIT.title },
+    ],
+  });
+  expect(account).not.toContain("account-fake");
+  // They can't be listed: the windows and the count show all the same.
+  openai.resets = {};
+  const counted = await read();
+  expect(counted.windows.length).toBe(2);
+  expect(counted.resets).toEqual({ available: 2, account });
+  expect(fromResets({}, undefined, account)).toBeUndefined();
+});
+
+test("a reset is redeemed for the account that offered it, with its key", async () => {
+  using openai = standInFor();
+  const account = accountDigest(jwt("first"));
+  const redeem = async (more = {}) => {
+    const run = await helper(["--reset"], { access: jwt("first"), account, credit: "credit-1", key: "key-1", ...more }, openai.env);
+    return { ...run, said: run.out ? JSON.parse(run.out) : undefined };
+  };
+  expect((await redeem()).said).toEqual({ outcome: "reset" });
+  expect(openai.redeemed).toEqual([{ redeem_request_id: "key-1", credit_id: "credit-1" }]);
+  expect((await redeem({ account: "another" })).said).toEqual({ outcome: "other_account" });
+  expect(openai.redeemed.length).toBe(1);
+  await redeem({ credit: undefined });
+  expect(openai.redeemed.at(-1)).toEqual({ redeem_request_id: "key-1" });
+  openai.code = "something_new";
+  const unknown = await redeem();
+  expect([unknown.code, unknown.said]).toEqual([1, undefined]);
+  openai.refused.add(jwt("first"));
+  const refused = await redeem();
+  expect(refused.said).toEqual({ refused: true });
+  expect(refused.out + refused.err + unknown.err).not.toContain(jwt("first"));
 });
 
 test("a chat is named by a small model", async () => {

@@ -2,7 +2,7 @@
 //! adapter speaks to each [`AgentKind`].
 
 use ar_agents::title::TitleRequest;
-use ar_agents::{Adapter, AgentKind, DetectedAgent, FileEdit};
+use ar_agents::{Adapter, AgentKind, DetectedAgent, FileEdit, Provider};
 use ar_store::settings::Settings;
 
 static CLAUDE: ar_claude::ClaudeAdapter = ar_claude::ClaudeAdapter;
@@ -48,7 +48,13 @@ pub fn edits(name: &str, input: &str) -> Vec<FileEdit> {
     adapters.map(|adapter| adapter.edits(name, input)).find(|edits| !edits.is_empty()).unwrap_or_default()
 }
 
-/// The agents whose plan usage the app reads: the `enabled` ones, and Claude
+/// The agent whose program and sign-in a turn of `kind` on `plan` runs on:
+/// Claude Code for Claude's plan, else `kind` itself.
+pub fn runs_on(kind: AgentKind, plan: Option<Provider>) -> AgentKind {
+    if plan == Some(Provider::Claude) { AgentKind::Claude } else { kind }
+}
+
+/// The agents the plans' usage is read through: the `enabled` ones, and Claude
 /// Code's while Agent Hub's own agent is on, which runs Claude on the same plan.
 pub fn for_usage(enabled: &[DetectedAgent], detected: &[DetectedAgent]) -> Vec<DetectedAgent> {
     let mut agents = enabled.to_vec();

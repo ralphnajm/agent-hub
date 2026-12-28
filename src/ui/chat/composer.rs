@@ -23,7 +23,7 @@ use crate::ui::attachments::{self, Clipped};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sidebar::path_name;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use crate::ui::subscriptions::{self as sign_in, Spot, Subscription};
+use crate::ui::subscriptions::{self as sign_in, Provider, Spot};
 use ar_agents::AgentKind;
 use ar_agents::{Readiness, StepStatus};
 use ar_repo::worktree::{Kept, Landed};
@@ -242,10 +242,10 @@ impl ChatView {
             Readiness::Ready | Readiness::Unknown(_) => return None,
             // Signed in from here; Codex in its own CLI.
             Readiness::SignedOut { .. } if agent.kind != AgentKind::Codex => {
-                let subscriptions: &[Subscription] = if agent.kind == AgentKind::Claude {
-                    &[Subscription::Claude]
+                let subscriptions: &[Provider] = if agent.kind == AgentKind::Claude {
+                    &[Provider::Claude]
                 } else {
-                    &[Subscription::ChatGpt, Subscription::Claude]
+                    &[Provider::ChatGpt, Provider::Claude]
                 };
                 let hub = agent.kind == AgentKind::Hub;
                 for which in subscriptions {

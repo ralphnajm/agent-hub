@@ -1,9 +1,9 @@
-//! Banked resets in the usage popover and Settings: a card per agent that has
+//! Banked resets in the usage popover and Settings: a card per plan that has
 //! some, offering the one that expires soonest.
 
 use std::cell::Cell;
 
-use ar_agents::AgentKind;
+use ar_agents::Provider;
 use ar_agents::usage::{LimitReset, LimitResets, ResetRequest, UsageStatus};
 use ar_data::Actor;
 use ar_data::usage::UsageAction;
@@ -29,8 +29,8 @@ const TWO_DAYS: i64 = 48 * 3600;
 const A_WEEK: i64 = 7 * 86_400;
 const CLAUDE_USAGE_SETTINGS: &str = "https://claude.ai/settings/usage";
 
-/// The card offering `agent`'s banked resets, the one that expires soonest first.
-pub(super) fn section(agent: AgentKind, status: Option<&UsageStatus>, now: i64, cx: &App) -> Option<AnyElement> {
+/// The card offering `provider`'s banked resets, the one that expires soonest first.
+pub(super) fn section(provider: Provider, status: Option<&UsageStatus>, now: i64, cx: &App) -> Option<AnyElement> {
     let book = UsageBook::global(cx)?;
     let state = book.read(cx);
     // Offered only once a limit is reached: before that, applying one wastes it.
@@ -38,12 +38,12 @@ pub(super) fn section(agent: AgentKind, status: Option<&UsageStatus>, now: i64, 
         status.limited.is_some() || status.windows.iter().any(|window| window.used_at(now) >= 100.0)
     });
     let summary = status.filter(|_| at_limit).and_then(|status| status.limit_resets.as_ref());
-    let pending = state.reset_attempt(agent).is_some_and(|attempt| attempt.result.is_none());
+    let pending = state.reset_attempt(provider).is_some_and(|attempt| attempt.result.is_none());
     let count = summary.map_or(0, |summary| summary.remaining(now));
     let theme = cx.theme();
-    let read_failed = state.error(agent).is_some();
+    let read_failed = state.error(provider).is_some();
     let summary = summary.filter(|_| count > 0)?;
-    let expanded = state.resets_expanded(agent);
+    let expanded = state.resets_expanded(provider);
     let apply_disabled = pending || read_failed;
     let mut resets: Vec<_> = summary.available(now).collect();
     resets.sort_by_key(|reset| reset.expires_at.unwrap_or(i64::MAX));
@@ -55,9 +55,9 @@ pub(super) fn section(agent: AgentKind, status: Option<&UsageStatus>, now: i64, 
         if expiry.is_some_and(|at| at.saturating_sub(now) <= TWO_DAYS) { theme.warning } else { theme.muted_foreground }
     };
     // Claude can't apply a reset from here: its card links to its settings instead.
-    let in_app = agent != AgentKind::Claude;
+    let in_app = provider != Provider::Claude;
     let apply = |id: (&'static str, usize), reset: Option<&LimitReset>| {
-        let confirmation = ResetConfirmation::new(agent, summary, reset, now).filter(|_| in_app)?;
+        let confirmation = ResetConfirmation::new(provider, summary, reset, now).filter(|_| in_app)?;
         Some(
             Button::new(id)
                 .small()
@@ -81,17 +81,17 @@ pub(super) fn section(agent: AgentKind, status: Option<&UsageStatus>, now: i64, 
         )
     };
     let see_more = has_more.then(|| {
-        Button::new(("see-more-resets", agent as usize))
+        Button::new(("see-more-resets", provider as usize))
             .small()
             .ghost()
             .label("See more resets")
             .icon(icon(if expanded { IconName::ChevronUp } else { IconName::ChevronDown }, IconSize::Sm))
             .aria_expanded(expanded)
-            .on_click(move |_, _, cx| book.update(cx, |book, cx| book.toggle_resets(agent, cx)))
+            .on_click(move |_, _, cx| book.update(cx, |book, cx| book.toggle_resets(provider, cx)))
     });
     let next = soonest.map_or_else(|| "Usage limits".to_owned(), |reset| describe(reset, now));
     let mut card = v_flex()
-        .id(("limit-reset-card", agent as usize))
+        .id(("limit-reset-card", provider as usize))
         .role(Role::Group)
         .aria_label(title.clone())
         .gap_2()
@@ -109,7 +109,7 @@ pub(super) fn section(agent: AgentKind, status: Option<&UsageStatus>, now: i64, 
                 .when(read_failed, |row| {
                     row.child(
                         div()
-                            .id(("limit-reset-stale", agent as usize))
+                            .id(("limit-reset-stale", provider as usize))
                             .role(Role::Status)
                             .aria_label("Couldn't refresh limit resets.")
                             .tooltip(|window, cx| Tooltip::new("Couldn't refresh limit resets.").build(window, cx))
@@ -208,15 +208,15 @@ fn reset_toast(outcome: &Outcome) -> Notification {
     Notification::from(reset_note(outcome))
 }
 
-/// Waits for the attempt `key` of `agent` to finish; `None` if the book or the window is gone.
-async fn attempt_finished(agent: AgentKind, key: String, cx: &mut AsyncWindowContext) -> Option<Outcome> {
+/// Waits for the attempt `key` of `provider` to finish; `None` if the book or the window is gone.
+async fn attempt_finished(provider: Provider, key: String, cx: &mut AsyncWindowContext) -> Option<Outcome> {
     let (sender, receiver) = async_channel::bounded(1);
     let _watch = cx
         .update(|_, cx| {
             let book = UsageBook::global(cx)?;
             let check = move |book: &UsageBook| {
-                let attempt = book.reset_attempt(agent).filter(|attempt| attempt.idempotency_key == key)?;
-                Some(Outcome { result: attempt.result.clone()?, read_failed: book.error(agent).is_some() })
+                let attempt = book.reset_attempt(provider).filter(|attempt| attempt.idempotency_key == key)?;
+                Some(Outcome { result: attempt.result.clone()?, read_failed: book.error(provider).is_some() })
             };
             // It may have finished already.
             if let Some(outcome) = check(book.read(cx)) {
@@ -234,28 +234,28 @@ async fn attempt_finished(agent: AgentKind, key: String, cx: &mut AsyncWindowCon
 
 #[derive(Clone, Debug)]
 struct ResetConfirmation {
-    agent: AgentKind,
+    provider: Provider,
     account_id: Option<String>,
     credit_id: Option<String>,
     count: u64,
     title: String,
-    /// What the reset clears, as the agent names it.
+    /// What the reset clears, as the provider names it.
     reset: Option<String>,
 }
 
 impl ResetConfirmation {
-    fn new(agent: AgentKind, summary: &LimitResets, reset: Option<&LimitReset>, now: i64) -> Option<Self> {
+    fn new(provider: Provider, summary: &LimitResets, reset: Option<&LimitReset>, now: i64) -> Option<Self> {
         let id = reset.and_then(|reset| reset.id.as_deref());
         let count = summary.remaining(now);
         if count == 0 || !summary.can_apply(id, now) || (reset.is_some() && id.is_none()) {
             return None;
         }
         Some(Self {
-            agent,
+            provider,
             account_id: summary.account_id.clone(),
             credit_id: id.map(str::to_owned),
             count,
-            title: format!("Reset {}'s limits now?", agent.name()),
+            title: format!("Reset {}'s limits now?", provider.name()),
             reset: reset.map(window_name),
         })
     }
@@ -269,7 +269,7 @@ impl ResetConfirmation {
 
     fn confirm(&self, idempotency_key: String) -> UsageAction {
         UsageAction::ApplyReset {
-            agent: self.agent,
+            provider: self.provider,
             expected_count: self.count,
             request: ResetRequest {
                 account_id: self.account_id.clone(),
@@ -296,7 +296,7 @@ fn show_confirmation(confirmation: ResetConfirmation, window: &mut Window, cx: &
             .child(div().text(Text::Sm, cx).child(confirmation.detail()))
             .on_ok(move |_, window, cx| {
                 let key = uuid::Uuid::new_v4().to_string();
-                let agent = selection.agent;
+                let provider = selection.provider;
                 let action = selection.confirm(key.clone());
                 let hub = data::hub(cx);
                 window
@@ -309,7 +309,7 @@ fn show_confirmation(confirmation: ResetConfirmation, window: &mut Window, cx: &
                             return;
                         }
                         // The window that asked says how it went, once, whichever other windows show the card.
-                        let Some(outcome) = attempt_finished(agent, key, cx).await else { return };
+                        let Some(outcome) = attempt_finished(provider, key, cx).await else { return };
                         tracing::info!("Limit reset: {}", reset_note(&outcome).1);
                         let _ = cx.update(|window, cx| window.push_notification(reset_toast(&outcome), cx));
                     })
@@ -390,18 +390,18 @@ mod tests {
             account_id: Some("demo".into()),
             apply_next: false,
         };
-        let confirmation = ResetConfirmation::new(AgentKind::Codex, &summary, Some(&credit), 100).unwrap();
-        assert_eq!(confirmation.title, "Reset Codex's limits now?");
+        let confirmation = ResetConfirmation::new(Provider::ChatGpt, &summary, Some(&credit), 100).unwrap();
+        assert_eq!(confirmation.title, "Reset ChatGPT's limits now?");
         assert_eq!(
             confirmation.detail(),
             "Full reset (Weekly + 5 hr). 1 reset left after this. A reset can't be undone."
         );
-        assert!(ResetConfirmation::new(AgentKind::Codex, &summary, Some(&credit), 200).is_none());
-        assert!(ResetConfirmation::new(AgentKind::Codex, &summary, None, 100).is_none());
+        assert!(ResetConfirmation::new(Provider::ChatGpt, &summary, Some(&credit), 200).is_none());
+        assert!(ResetConfirmation::new(Provider::ChatGpt, &summary, None, 100).is_none());
         assert_eq!(
             confirmation.confirm("attempt-key".into()),
             UsageAction::ApplyReset {
-                agent: AgentKind::Codex,
+                provider: Provider::ChatGpt,
                 expected_count: 2,
                 request: ResetRequest {
                     account_id: Some("demo".into()),

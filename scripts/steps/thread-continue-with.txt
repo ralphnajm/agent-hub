@@ -28,9 +28,9 @@ click 835 795
 type hit the limit
 key Return
 entity thread "title=write the notes" state=paused
-# Codex says until when it's out, and the banner says so; no button offers to go on elsewhere.
-within 20 sql SELECT count(*) FROM entities WHERE kind = 'usage' AND id = 'codex' => 1
-textmatch Codex hit its .*limit \(resets .*\)\.
+# The plan says until when it's out, and the banner says so; no button offers to go on elsewhere.
+within 20 sql SELECT count(*) FROM entities WHERE kind = 'plan_usage' AND id = 'chatgpt' => 1
+textmatch ChatGPT hit its .*limit \(resets .*\)\.
 text Resume now
 notext Continue with
 shot paused
@@ -52,7 +52,7 @@ notext Resume now
 sql SELECT json_extract(body, '$.paused') IS NULL FROM entities WHERE kind = 'thread' => 1
 sh test "$(python3 -c "import os, sqlite3; print(sqlite3.connect('file:' + os.environ['HUB'] + '?mode=ro', uri=True).execute(\"SELECT json_extract(body, '$.session_id') FROM entities WHERE kind = 'thread'\").fetchone()[0])")" != "$(cat "$XDG/codex-session")"
 # One line marks where it changed hands and keeps the handoff; the handoff isn't a message.
-sql SELECT json_extract(body, '$.continued.with') || ' · ' || json_extract(body, '$.continued.reason') FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session' => Claude Haiku · Codex reached its usage limit
+sql SELECT json_extract(body, '$.continued.with') || ' · ' || json_extract(body, '$.continued.reason') FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session' => Claude Haiku · ChatGPT reached its usage limit
 sql SELECT json_extract(body, '$.handoff') LIKE 'Agent Hub: you''re continuing work that Codex started; don''t redo what''s done; verify the current state first.%User: write the notes%Codex: OK: write the notes%User: hit the limit%The folder you work in%Carry on now.' FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session' => 1
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%continuing work that%' => 0
 shot continued

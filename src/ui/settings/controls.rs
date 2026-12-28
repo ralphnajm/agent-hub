@@ -66,7 +66,7 @@ impl SettingsPage {
         // Its logo leads the row.
         let logo = host
             .map(|host| crate::ui::assets::host_icon(host).text_color(theme.foreground))
-            .or_else(|| subscriptions::of(&def.kind).map(subscriptions::logo));
+            .or_else(|| subscriptions::of(&def.kind).map(crate::ui::assets::provider_icon));
         let text = match logo {
             Some(logo) => {
                 h_flex().flex_1().min_w_0().gap_3().child(logo.size(IconSize::Lg.px())).child(text).into_any_element()

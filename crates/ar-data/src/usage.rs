@@ -1,12 +1,12 @@
-//! The agents' plan usage: one entity per agent, written by the agents'
-//! connectors (each turn's updates, the background reads) and read by
-//! everything that shows or uses usage (the status bar, Settings, the
+//! The plans' usage: one entity per provider, whichever agents run on its
+//! plan, written by the plans' connectors (the background reads) and by each
+//! turn's updates, and read by everything that shows or uses usage (the status bar, Settings, the
 //! threads paused by a limit, the app's tools).
 
 use serde::{Deserialize, Serialize};
 
-use ar_agents::AgentKind;
 use ar_agents::usage::{ResetRequest, UsageStatus, UsageUpdate};
+use ar_agents::{AgentKind, Provider};
 
 use crate::{Action, Actor, Entity, Reader, Refused, Tx};
 
@@ -21,36 +21,50 @@ pub struct ResetAttempt {
     pub at: i64,
 }
 
-/// What's known of one agent's usage.
+/// What's known of the usage of one provider's plan.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AgentUsage {
+pub struct PlanUsage {
     pub status: UsageStatus,
     /// Why reading it failed last, until a read works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// Its CLI doesn't answer usage reads (too old or too new).
+    /// The CLI it's read from doesn't answer usage reads (too old or too new).
     #[serde(default)]
     pub unsupported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_attempt: Option<ResetAttempt>,
     /// Until when (Unix seconds) Agent Hub's own agent starts no turn on this
     /// plan, having had a request charged to usage credits. Kept apart from
-    /// the status: a read saying there's room doesn't lift it, and the agent's
-    /// own threads aren't held by it.
+    /// the status: a read saying there's room doesn't lift it, and Claude
+    /// Code's own threads aren't held by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_until: Option<i64>,
 }
 
-impl AgentUsage {
-    pub fn new(agent: AgentKind) -> Self {
-        Self { status: UsageStatus::new(agent), error: None, unsupported: false, reset_attempt: None, held_until: None }
+impl PlanUsage {
+    pub fn new(provider: Provider) -> Self {
+        Self {
+            status: UsageStatus::new(provider),
+            error: None,
+            unsupported: false,
+            reset_attempt: None,
+            held_until: None,
+        }
     }
 }
 
-impl Entity for AgentUsage {
-    const KIND: &'static str = "usage";
+impl Entity for PlanUsage {
+    const KIND: &'static str = "plan_usage";
     fn id(&self) -> String {
-        key(self.status.agent)
+        self.status.provider.id().to_owned()
+    }
+}
+
+/// The name of the connector that reads `provider`'s plan.
+pub fn connector(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Claude => "claude-plan",
+        Provider::ChatGpt => "chatgpt-plan",
     }
 }
 
@@ -76,54 +90,54 @@ impl Entity for Imported {
 /// The changes to usage.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UsageAction {
-    /// What `agent` said about its usage, such as during a turn or a read.
+    /// What was said of the usage of `provider`'s plan, such as during a turn or a read.
     Record {
-        agent: AgentKind,
+        provider: Provider,
         update: UsageUpdate,
     },
-    /// Reading `agent`'s usage failed.
+    /// Reading its usage failed.
     ReadFailed {
-        agent: AgentKind,
+        provider: Provider,
         error: String,
     },
-    /// `agent`'s CLI doesn't answer usage reads.
+    /// The CLI it's read from doesn't answer usage reads.
     Unsupported {
-        agent: AgentKind,
+        provider: Provider,
     },
     /// Usage as `usage.json` kept it, once: none is replaced.
     Import(Vec<UsageStatus>),
-    /// Read this agent's usage again now ([`UsageRefresh`]).
+    /// Read this plan's usage again now ([`UsageRefresh`]).
     Refresh {
-        agent: AgentKind,
+        provider: Provider,
     },
-    /// Holds Agent Hub's own agent off `agent`'s plan until `until` ([`AgentUsage::held_until`]).
+    /// Holds Agent Hub's own agent off `provider`'s plan until `until` ([`PlanUsage::held_until`]).
     Hold {
-        agent: AgentKind,
+        provider: Provider,
         until: i64,
     },
     ApplyReset {
-        agent: AgentKind,
+        provider: Provider,
         request: ResetRequest,
         expected_count: u64,
     },
     ResetFinished {
-        agent: AgentKind,
+        provider: Provider,
         idempotency_key: String,
         result: Result<(), String>,
     },
 }
 
-/// The agent's connector reads its usage again when this counter changes.
+/// The plan's connector reads its usage again when this counter changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageRefresh {
-    pub agent: AgentKind,
+    pub provider: Provider,
     pub generation: u64,
 }
 
 impl Entity for UsageRefresh {
-    const KIND: &'static str = "usage_refresh";
+    const KIND: &'static str = "plan_usage_refresh";
     fn id(&self) -> String {
-        key(self.agent)
+        self.provider.id().to_owned()
     }
 }
 
@@ -142,29 +156,29 @@ impl Action for UsageAction {
     }
 
     fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
-        let current = |tx: &Tx<'_>, agent: AgentKind| {
-            tx.read().get::<AgentUsage>(&key(agent)).ok().flatten().unwrap_or_else(|| AgentUsage::new(agent))
+        let current = |tx: &Tx<'_>, provider: Provider| {
+            tx.read().get::<PlanUsage>(provider.id()).ok().flatten().unwrap_or_else(|| PlanUsage::new(provider))
         };
         match self {
-            Self::Record { agent, update } => {
-                let mut usage = current(tx, *agent);
+            Self::Record { provider, update } => {
+                let mut usage = current(tx, *provider);
                 usage.status.apply(update.clone(), tx.now());
                 usage.error = None;
                 usage.unsupported = false;
                 tx.put(&usage);
             }
-            Self::Hold { agent, until } => {
-                let mut usage = current(tx, *agent);
+            Self::Hold { provider, until } => {
+                let mut usage = current(tx, *provider);
                 usage.held_until = usage.held_until.max(Some(*until));
                 tx.put(&usage);
             }
-            Self::ReadFailed { agent, error } => {
-                let mut usage = current(tx, *agent);
+            Self::ReadFailed { provider, error } => {
+                let mut usage = current(tx, *provider);
                 usage.error = Some(error.clone());
                 tx.put(&usage);
             }
-            Self::Unsupported { agent } => {
-                let mut usage = current(tx, *agent);
+            Self::Unsupported { provider } => {
+                let mut usage = current(tx, *provider);
                 usage.unsupported = true;
                 usage.error = None;
                 usage.status.limit_resets = None;
@@ -175,23 +189,23 @@ impl Action for UsageAction {
                     return Ok(());
                 }
                 for status in statuses {
-                    if tx.read().get::<AgentUsage>(&key(status.agent)).ok().flatten().is_none() {
-                        tx.put(&AgentUsage { status: status.clone(), ..AgentUsage::new(status.agent) });
+                    if tx.read().get::<PlanUsage>(status.provider.id()).ok().flatten().is_none() {
+                        tx.put(&PlanUsage { status: status.clone(), ..PlanUsage::new(status.provider) });
                     }
                 }
                 tx.put(&Imported { domain: "usage".into(), at: tx.now() });
             }
-            Self::Refresh { agent } => {
+            Self::Refresh { provider } => {
                 let previous =
-                    tx.read().get::<UsageRefresh>(&key(*agent)).map_err(|err| Refused::Invalid(err.to_string()))?;
+                    tx.read().get::<UsageRefresh>(provider.id()).map_err(|err| Refused::Invalid(err.to_string()))?;
                 let generation = previous.map_or(1, |refresh| refresh.generation.wrapping_add(1));
-                tx.put(&UsageRefresh { agent: *agent, generation });
+                tx.put(&UsageRefresh { provider: *provider, generation });
             }
-            Self::ApplyReset { agent, request, expected_count } => {
-                if *tx.actor() != Actor::Operator || *agent != AgentKind::Codex {
-                    return Err(Refused::NotAllowed("Only the user can apply a Codex reset.".into()));
+            Self::ApplyReset { provider, request, expected_count } => {
+                if *tx.actor() != Actor::Operator || *provider != Provider::ChatGpt {
+                    return Err(Refused::NotAllowed("Only the user can apply a ChatGPT reset.".into()));
                 }
-                let mut usage = current(tx, *agent);
+                let mut usage = current(tx, *provider);
                 if usage.reset_attempt.as_ref().is_some_and(|attempt| attempt.result.is_none()) {
                     return Err(Refused::Invalid("A limit reset is already in progress.".into()));
                 }
@@ -210,13 +224,13 @@ impl Action for UsageAction {
                 usage.reset_attempt =
                     Some(ResetAttempt { idempotency_key: request.idempotency_key.clone(), result: None, at: tx.now() });
                 tx.put(&usage);
-                tx.effect(&key(*agent), APPLY_RESET, payload);
+                tx.effect(connector(*provider), APPLY_RESET, payload);
             }
-            Self::ResetFinished { agent, idempotency_key, result } => {
-                if !matches!(tx.actor(), Actor::Connector { name } if *name == key(*agent)) {
-                    return Err(Refused::NotAllowed("Only the agent's connector can finish a reset.".into()));
+            Self::ResetFinished { provider, idempotency_key, result } => {
+                if !matches!(tx.actor(), Actor::Connector { name } if *name == connector(*provider)) {
+                    return Err(Refused::NotAllowed("Only the plan's connector can finish a reset.".into()));
                 }
-                let mut usage = current(tx, *agent);
+                let mut usage = current(tx, *provider);
                 if let Some(attempt) = &mut usage.reset_attempt
                     && attempt.idempotency_key == *idempotency_key
                     && attempt.result.is_none()
@@ -231,10 +245,10 @@ impl Action for UsageAction {
     }
 }
 
-/// Every agent's usage, in agent order.
-pub fn all(read: &Reader<'_>) -> Result<Vec<AgentUsage>, crate::Error> {
-    let mut usage = read.all::<AgentUsage>()?;
-    usage.sort_by_key(|usage| usage.status.agent);
+/// Every plan's usage, in the providers' order.
+pub fn all(read: &Reader<'_>) -> Result<Vec<PlanUsage>, crate::Error> {
+    let mut usage = read.all::<PlanUsage>()?;
+    usage.sort_by_key(|usage| usage.status.provider);
     Ok(usage)
 }
 
@@ -264,25 +278,25 @@ mod tests {
         }
     }
 
-    fn claude(read: &Reader<'_>) -> AgentUsage {
-        read.get::<AgentUsage>("claude").unwrap().unwrap()
+    fn claude(read: &Reader<'_>) -> PlanUsage {
+        read.get::<PlanUsage>("claude").unwrap().unwrap()
     }
 
     #[test]
-    fn readings_failures_and_unsupported_clis_are_kept_per_agent() {
+    fn readings_failures_and_unsupported_clis_are_kept_per_plan() {
         let hub = Hub::in_memory().unwrap();
-        let connector = Actor::Connector { name: "claude".into() };
-        hub.apply(&connector, &UsageAction::ReadFailed { agent: AgentKind::Claude, error: "timed out".into() })
+        let connector = Actor::Connector { name: "claude-plan".into() };
+        hub.apply(&connector, &UsageAction::ReadFailed { provider: Provider::Claude, error: "timed out".into() })
             .unwrap();
         assert_eq!(hub.read(|read| Ok(claude(read))).unwrap().error.as_deref(), Some("timed out"));
-        hub.apply(&connector, &UsageAction::Record { agent: AgentKind::Claude, update: update(42.) }).unwrap();
+        hub.apply(&connector, &UsageAction::Record { provider: Provider::Claude, update: update(42.) }).unwrap();
         let usage = hub.read(|read| Ok(claude(read))).unwrap();
         assert_eq!((usage.error, usage.status.windows[0].used_percent), (None, 42.));
-        hub.apply(&connector, &UsageAction::Unsupported { agent: AgentKind::Codex }).unwrap();
+        hub.apply(&connector, &UsageAction::Unsupported { provider: Provider::ChatGpt }).unwrap();
         let all = hub.read(all).unwrap();
         assert_eq!(
-            all.iter().map(|usage| usage.status.agent).collect::<Vec<_>>(),
-            [AgentKind::Claude, AgentKind::Codex]
+            all.iter().map(|usage| usage.status.provider).collect::<Vec<_>>(),
+            [Provider::Claude, Provider::ChatGpt]
         );
         assert!(all[1].unsupported);
     }
@@ -290,18 +304,18 @@ mod tests {
     #[test]
     fn the_import_runs_once_and_keeps_what_was_read_since() {
         let hub = Hub::in_memory().unwrap();
-        let mut old = UsageStatus::new(AgentKind::Claude);
+        let mut old = UsageStatus::new(Provider::Claude);
         old.plan = Some("old".into());
-        let mut codex = UsageStatus::new(AgentKind::Codex);
-        codex.plan = Some("pro".into());
+        let mut chatgpt = UsageStatus::new(Provider::ChatGpt);
+        chatgpt.plan = Some("pro".into());
         hub.apply(
-            &Actor::Connector { name: "claude".into() },
-            &UsageAction::Record { agent: AgentKind::Claude, update: update(10.) },
+            &Actor::Connector { name: "claude-plan".into() },
+            &UsageAction::Record { provider: Provider::Claude, update: update(10.) },
         )
         .unwrap();
-        hub.apply(&Actor::App, &UsageAction::Import(vec![old.clone(), codex])).unwrap();
+        hub.apply(&Actor::App, &UsageAction::Import(vec![old.clone(), chatgpt])).unwrap();
         let all = hub.read(all).unwrap();
-        // The fresher reading stays; the agent it hadn't read comes in.
+        // The fresher reading stays; the plan it hadn't read comes in.
         assert_eq!(all[0].status.plan.as_deref(), Some("team"));
         assert_eq!(all[1].status.plan.as_deref(), Some("pro"));
         assert!(hub.read(imported).unwrap());
@@ -310,7 +324,7 @@ mod tests {
         assert_eq!(applied.changes.changes.len(), 0);
     }
 
-    fn codex_resets() -> UsageUpdate {
+    fn chatgpt_resets() -> UsageUpdate {
         UsageUpdate {
             limit_resets: Some(ar_agents::usage::LimitResets {
                 available_count: 2,
@@ -332,7 +346,7 @@ mod tests {
 
     fn apply(credit: &str, expected_count: u64, key: &str) -> UsageAction {
         UsageAction::ApplyReset {
-            agent: AgentKind::Codex,
+            provider: Provider::ChatGpt,
             request: ResetRequest {
                 account_id: Some("account".into()),
                 credit_id: Some(credit.into()),
@@ -342,41 +356,41 @@ mod tests {
         }
     }
 
-    fn codex(read: &Reader<'_>) -> AgentUsage {
-        read.get::<AgentUsage>("codex").unwrap().unwrap()
+    fn chatgpt(read: &Reader<'_>) -> PlanUsage {
+        read.get::<PlanUsage>("chatgpt").unwrap().unwrap()
     }
 
     #[test]
     fn a_confirmed_reset_goes_out_once_and_its_outcome_is_kept() {
         let hub = Hub::in_memory().unwrap();
-        let connector = Actor::Connector { name: "codex".into() };
-        hub.apply(&connector, &UsageAction::Record { agent: AgentKind::Codex, update: codex_resets() }).unwrap();
-        // Only the user spends a reset, and only one the agent still lists, as many as the dialog said.
+        let connector = Actor::Connector { name: "chatgpt-plan".into() };
+        hub.apply(&connector, &UsageAction::Record { provider: Provider::ChatGpt, update: chatgpt_resets() }).unwrap();
+        // Only the user spends a reset, and only one the plan still lists, as many as the dialog said.
         assert!(hub.apply(&Actor::App, &apply("one", 2, "a")).is_err());
         assert!(hub.apply(&Actor::Operator, &apply("gone", 2, "a")).is_err());
         assert!(hub.apply(&Actor::Operator, &apply("one", 3, "a")).is_err());
-        assert_eq!(hub.pending_effects("codex").unwrap().len(), 0);
+        assert_eq!(hub.pending_effects("chatgpt-plan").unwrap().len(), 0);
         hub.apply(&Actor::Operator, &apply("one", 2, "a")).unwrap();
-        let effects = hub.pending_effects("codex").unwrap();
+        let effects = hub.pending_effects("chatgpt-plan").unwrap();
         assert_eq!(effects.len(), 1);
         assert_eq!(effects[0].kind, APPLY_RESET);
         assert_eq!(effects[0].payload["credit_id"], "one");
         // A second click while it's applying is refused.
         assert!(hub.apply(&Actor::Operator, &apply("two", 2, "b")).is_err());
-        let attempt = hub.read(|read| Ok(codex(read))).unwrap().reset_attempt.unwrap();
+        let attempt = hub.read(|read| Ok(chatgpt(read))).unwrap().reset_attempt.unwrap();
         assert_eq!((attempt.idempotency_key.as_str(), attempt.result), ("a", None));
         // Only the connector finishes it, and only the attempt it took.
         let finished = |key: &str| UsageAction::ResetFinished {
-            agent: AgentKind::Codex,
+            provider: Provider::ChatGpt,
             idempotency_key: key.into(),
-            result: Err("No Codex usage window is eligible for a reset.".into()),
+            result: Err("No ChatGPT usage window is eligible for a reset.".into()),
         };
         assert!(hub.apply(&Actor::Operator, &finished("a")).is_err());
         hub.apply(&connector, &finished("b")).unwrap();
-        assert_eq!(hub.read(|read| Ok(codex(read))).unwrap().reset_attempt.unwrap().result, None);
+        assert_eq!(hub.read(|read| Ok(chatgpt(read))).unwrap().reset_attempt.unwrap().result, None);
         hub.apply(&connector, &finished("a")).unwrap();
-        let attempt = hub.read(|read| Ok(codex(read))).unwrap().reset_attempt.unwrap();
-        assert_eq!(attempt.result, Some(Err("No Codex usage window is eligible for a reset.".into())));
+        let attempt = hub.read(|read| Ok(chatgpt(read))).unwrap().reset_attempt.unwrap();
+        assert_eq!(attempt.result, Some(Err("No ChatGPT usage window is eligible for a reset.".into())));
         // Then another one can go.
         hub.apply(&Actor::Operator, &apply("two", 2, "b")).unwrap();
     }

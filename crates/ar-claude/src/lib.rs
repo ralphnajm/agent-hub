@@ -144,8 +144,8 @@ impl Adapter for ClaudeAdapter {
         session
     }
 
-    fn needs_sign_in(&self, error: &str) -> Option<ar_agents::Subscription> {
-        unsigned(&error.to_lowercase()).then_some(ar_agents::Subscription::Claude)
+    fn needs_sign_in(&self, error: &str) -> Option<ar_agents::Provider> {
+        unsigned(&error.to_lowercase()).then_some(ar_agents::Provider::Claude)
     }
 
     fn transient_error(&self, error: &str) -> bool {

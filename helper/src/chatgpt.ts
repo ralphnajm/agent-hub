@@ -2,7 +2,8 @@
 // and how it says what's left of its limits (the formats the Codex CLI reads).
 // Only what's about the limits is read from an answer: they also carry the
 // account's email and ids, which go nowhere.
-import type { Limits, LimitWindow } from "./protocol.ts";
+import { createHash } from "node:crypto";
+import type { Limits, LimitWindow, Redeemed, Resets } from "./protocol.ts";
 import type { Found, Search } from "./web.ts";
 
 export const PROVIDER = "openai-codex";
@@ -153,23 +154,74 @@ export function fromEvent(data: unknown): Limits | undefined {
 export function fromUsage(body: unknown): Limits {
   const answer = object(body);
   const rate = object(answer?.rate_limit);
-  const read = (slot: LimitWindow["id"]) => {
-    const found = object(rate?.[`${slot}_window`]);
-    const seconds = number(found?.limit_window_seconds);
-    return window(slot, found?.used_percent, seconds ? Math.ceil(seconds / 60) : undefined, found?.reset_at);
-  };
+  const read = (slot: string) => usageWindow(slot, rate?.[`${slot}_window`]);
   const plan = text(answer?.plan_type);
   const paid = object(answer?.credits);
   const read_credits = paid && credits(paid.has_credits, paid.unlimited, paid.balance);
   const allowed = flag(rate?.allowed);
   // Credits don't lift it: Hub holds there rather than spend them.
-  return full({
+  const limits = full({
     windows: present([read("primary"), read("secondary")]),
     complete: true,
     ...(plan ? { plan } : {}),
     ...(read_credits ? { credits: read_credits } : {}),
     ...(allowed === undefined ? {} : { limited: !allowed }),
   });
+  // Only the plan's own windows say whether it's used up.
+  return { ...limits, windows: [...limits.windows, ...beside(answer?.additional_rate_limits)] };
+}
+
+/** The windows of the limits beside the plan's own, such as one model's. */
+function beside(limits: unknown): LimitWindow[] {
+  return (Array.isArray(limits) ? limits : []).flatMap((limit) => {
+    const id = text(object(limit)?.metered_feature);
+    const rate = object(object(limit)?.rate_limit);
+    if (!id) return [];
+    const name = text(object(limit)?.limit_name) ?? id;
+    return present(["primary", "secondary"].map((slot) => {
+      const read = usageWindow(`${id}.${slot}`, rate?.[`${slot}_window`]);
+      return read && { ...read, name };
+    }));
+  });
+}
+
+function usageWindow(id: string, value: unknown): LimitWindow | undefined {
+  const found = object(value);
+  const seconds = number(found?.limit_window_seconds);
+  return window(id, found?.used_percent, seconds ? Math.ceil(seconds / 60) : undefined, found?.reset_at);
+}
+
+/** How many banked resets the answer of `wham/usage` says there are, when it does. */
+export const resetCount = (usage: unknown) =>
+  number(object(object(usage)?.rate_limit_reset_credits)?.available_count);
+
+/** The banked resets, from the answer of `wham/usage` and, when it could be read, `wham/rate-limit-reset-credits`. */
+export function fromResets(usage: unknown, listed: unknown, account: string | undefined): Resets | undefined {
+  const details = object(listed);
+  const credits = Array.isArray(details?.credits) ? details.credits : undefined;
+  const available = (credits && number(details?.available_count)) ?? resetCount(usage);
+  if (available === undefined) return undefined;
+  const listedCredits = credits?.map(object).flatMap((credit) => {
+    const id = text(credit?.id);
+    if (!id || credit?.status !== "available") return [];
+    const title = text(credit.title);
+    const expires = Date.parse(text(credit.expires_at) ?? "");
+    return [{
+      id,
+      known: credit.reset_type === "codex_rate_limits",
+      ...(title ? { title } : {}),
+      ...(Number.isNaN(expires) ? {} : { expiresAt: Math.floor(expires / 1000) }),
+    }];
+  });
+  return { available, ...(account ? { account } : {}), ...(listedCredits ? { credits: listedCredits } : {}) };
+}
+
+/** What came of redeeming a reset; nothing for an answer that doesn't say. */
+export function fromRedeemed(body: unknown): Redeemed | undefined {
+  const code = object(body)?.code;
+  const known = ["reset", "already_redeemed", "nothing_to_reset", "no_credit"] as const;
+  const outcome = known.find((known) => known === code);
+  return outcome && { outcome };
 }
 
 /** Why nothing is sent to ChatGPT at a used-up limit. */
@@ -268,4 +320,10 @@ export function accountId(access: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** The account a token is for, as a digest: enough to know it again, and nothing of whose it is. */
+export function accountDigest(access: string): string | undefined {
+  const id = accountId(access);
+  return id && createHash("sha256").update(id).digest("hex").slice(0, 16);
 }

@@ -71,7 +71,10 @@ pub struct PauseNotice {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LimitOffer {
     pub to: crate::AgentKind,
-    /// Why its agent is out, such as "Claude Code hit its 5-hour limit (resets 14:30)".
+    /// The model that puts it on a plan with room, for an agent that runs on several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Why its agent is out, such as "Claude hit its 5-hour limit (resets 14:30)".
     pub reason: String,
 }
 

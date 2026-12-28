@@ -15,13 +15,13 @@ click 835 444
 type workspace credits briefly
 key Return
 entity thread "title=workspace credits briefly" state=paused
-textmatch Codex hit its 5-hour limit \(resets .*\)\.
+textmatch ChatGPT hit its 5-hour limit \(resets .*\)\.
 notext Your workspace is out of credits.
-sql SELECT json_extract(body, '$.status.limited.reason') LIKE 'Codex hit its 5-hour limit (resets %)' FROM entities WHERE kind = 'usage' AND id = 'codex' => 1
-sql SELECT json_extract(thread.body, '$.paused.until') = json_extract(usage.body, '$.status.windows[0].resets_at') FROM entities AS thread, entities AS usage WHERE thread.kind = 'thread' AND json_extract(thread.body, '$.title') = 'workspace credits briefly' AND usage.kind = 'usage' AND usage.id = 'codex' => 1
+sql SELECT json_extract(body, '$.status.limited.reason') LIKE 'ChatGPT hit its 5-hour limit (resets %)' FROM entities WHERE kind = 'plan_usage' AND id = 'chatgpt' => 1
+sql SELECT json_extract(thread.body, '$.paused.until') = json_extract(usage.body, '$.status.windows[0].resets_at') FROM entities AS thread, entities AS usage WHERE thread.kind = 'thread' AND json_extract(thread.body, '$.title') = 'workspace credits briefly' AND usage.kind = 'plan_usage' AND usage.id = 'chatgpt' => 1
 click Agent usage
 text Weekly
-textmatch Codex hit its 5-hour limit \(resets .*\)
+textmatch ChatGPT hit its 5-hour limit \(resets .*\)
 key Escape
 within 55 item Back at it.
 entity thread "title=workspace credits briefly" state=idle

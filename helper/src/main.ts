@@ -17,12 +17,13 @@ if (mode === "--inert-mcp") {
   process.exit(0);
 } else if (mode === "--version") {
   console.log(`${version} (pi)`);
-} else if (mode === "--sign-in" || mode === "--refresh" || mode === "--usage" || mode === "--title") {
+} else if (mode === "--sign-in" || mode === "--refresh" || mode === "--usage" || mode === "--reset" || mode === "--title") {
   const account = await import("./account.ts");
   try {
     if (mode === "--sign-in") await account.signIn(process.argv[3]);
     else if (mode === "--refresh") await account.refresh();
     else if (mode === "--usage") await account.usage();
+    else if (mode === "--reset") await account.reset();
     else await account.title();
   } catch (error) {
     console.error(account.safe(error));

@@ -13,6 +13,11 @@ as the real one did (helper/tests/fixtures/search-chatgpt.json). Anything else i
 `OK: <message>`. `/notes.html` is a web page to read.
 No websocket: the helper goes on over HTTP.
 
+With `limit` in FOLDER (Unix seconds), the 5-hour window is used up until then. With
+`resets.json` (a list of `{"id", "title", "expires_at"}`, the last in ISO 8601), the account has
+those banked resets: redeeming one takes it off the list and lifts the limit, and is noted as
+`reset <id>` in `requests.log`.
+
 In FOLDER: `secrets`, every token and account detail it gave out, a line each, none of which
 may be in the app's logs; and `requests.log`, what was asked, with which token by name. It
 ends by itself after two minutes without a request.
@@ -61,7 +66,39 @@ def named(authorization):
         return "none"
 
 
-state = {"spending_until": 0, "limited_until": 0, "was_limited": False, "refresh": None, "asked": time.time()}
+state = {"spending_until": 0, "limited_until": 0, "was_limited": False, "refresh": None, "asked": time.time(),
+         "redeemed": set()}
+
+
+def limited_until():
+    """When the plan's limit resets: a message's, or the one `limit` sets up."""
+    path = os.path.join(FOLDER, "limit")
+    return max(state["limited_until"], float(open(path).read()) if os.path.exists(path) else 0)
+
+
+def resets():
+    path = os.path.join(FOLDER, "resets.json")
+    return json.load(open(path)) if os.path.exists(path) else None
+
+
+def redeem(asked):
+    """Spends a reset, as the real one answers it."""
+    known = resets() or []
+    wanted = asked.get("credit_id") or (known[0]["id"] if known else None)
+    if asked["redeem_request_id"] in state["redeemed"]:
+        return "already_redeemed"
+    if not any(reset["id"] == wanted for reset in known):
+        return "no_credit"
+    if time.time() >= limited_until():
+        return "nothing_to_reset"
+    state["redeemed"].add(asked["redeem_request_id"])
+    with open(os.path.join(FOLDER, "resets.json"), "w") as out:
+        json.dump([reset for reset in known if reset["id"] != wanted], out)
+    with open(os.path.join(FOLDER, "limit"), "w") as out:
+        out.write("0")
+    state["limited_until"] = 0
+    note("requests.log", f"reset {wanted}")
+    return "reset"
 
 
 def grant(name, expires_in):
@@ -72,12 +109,14 @@ def grant(name, expires_in):
 
 
 def usage():
-    limited = time.time() < state["limited_until"]
+    limited = time.time() < limited_until()
     spending = time.time() < state["spending_until"]
-    until = state["spending_until"] if spending else state["limited_until"]
+    until = state["spending_until"] if spending else limited_until()
     reset = int(until) if limited or spending else int(time.time()) + 18000
     window = {"used_percent": 100 if limited or spending else 7, "limit_window_seconds": 18000, "reset_at": reset}
+    counted = {} if resets() is None else {"rate_limit_reset_credits": {"available_count": len(resets())}}
     return {
+        **counted,
         "user_id": "user-private",
         "account_id": ACCOUNT,
         "email": EMAIL,
@@ -160,6 +199,10 @@ class OpenAI(BaseHTTPRequestHandler):
         if self.path == "/backend-api/wham/usage":
             note("requests.log", f"usage {named(self.headers.get('authorization', ''))}")
             return self.answer(200, usage())
+        if self.path == "/backend-api/wham/rate-limit-reset-credits":
+            listed = [{**reset, "reset_type": "codex_rate_limits", "status": "available",
+                       "granted_at": "2026-01-01T00:00:00Z", "profile_user_id": EMAIL} for reset in resets() or []]
+            return self.answer(200, {"credits": listed, "available_count": len(listed)})
         if self.path == "/notes.html":
             page = '<title>Release notes</title><h1>Changes</h1><p>The page says <a href="/more">more</a>.</p>'
             return self.answer(200, page, "text/html")
@@ -183,6 +226,8 @@ class OpenAI(BaseHTTPRequestHandler):
                 return self.answer(401, {"error": {"code": "refresh_token_reused"}})
             note("requests.log", "refresh")
             return self.answer(200, grant("second", 3600))
+        if self.path == "/backend-api/wham/rate-limit-reset-credits/consume":
+            return self.answer(200, {"code": redeem(json.loads(body)), "windows_reset": 2})
         if self.path == "/backend-api/codex/alpha/search":
             asked = json.loads(body)
             query = asked["commands"]["search_query"][0]["q"]
@@ -196,12 +241,12 @@ class OpenAI(BaseHTTPRequestHandler):
         note("requests.log", f"responses {named(self.headers.get('authorization', ''))} {text[:40]!r}")
         if text == "hit the limit" and not state["was_limited"]:
             state["was_limited"], state["limited_until"] = True, time.time() + WINDOW
-        if time.time() < state["limited_until"]:
+        if time.time() < limited_until():
             error = {
                 "type": "usage_limit_reached",
                 "message": "The usage limit has been reached",
                 "plan_type": "plus",
-                "resets_at": int(state["limited_until"]),
+                "resets_at": int(limited_until()),
             }
             return self.answer(429, {"error": error})
         # Past the limit, the account's credits pay: a request the app was to hold.

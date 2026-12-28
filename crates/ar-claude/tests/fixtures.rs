@@ -310,7 +310,7 @@ fn a_turn_the_limit_refused_says_until_when() {
         at(&|e| matches!(e, Event::Usage(u) if u.reason.is_some()))
             < at(&|e| matches!(e, Event::TurnFinished { error: Some(_) }))
     );
-    let mut status = UsageStatus::new(ar_agents::AgentKind::Claude);
+    let mut status = UsageStatus::new(ar_agents::Provider::Claude);
     for update in updates {
         status.apply(update, 1_796_130_000);
     }
@@ -335,7 +335,7 @@ fn a_turn_a_members_spend_limit_refused_is_limited_until_its_window_resets() {
     });
     let hint = error.and_then(|error| ar_agents::Adapter::hint(&ar_claude::ClaudeAdapter, &error));
     assert!(hint.is_some_and(|hint| hint.contains("limit is reached")));
-    let mut status = UsageStatus::new(ar_agents::AgentKind::Claude);
+    let mut status = UsageStatus::new(ar_agents::Provider::Claude);
     for update in updates {
         status.apply(update, 1_796_635_000);
     }

@@ -6,7 +6,7 @@ use std::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
 
-use ar_agents::AgentKind;
+use ar_agents::{AgentKind, Provider};
 
 /// The app's mark: an A of three connected nodes, one color. Swap the file to
 /// change it; the window and app icons in `data/icons` draw the same shape.
@@ -180,6 +180,15 @@ pub fn agent_icon(kind: AgentKind) -> gpui_component::Icon {
         Some(color) => gpui::Styled::text_color(icon, color),
         None => icon,
     }
+}
+
+/// The provider's logo, in its brand's color.
+pub fn provider_icon(provider: Provider) -> gpui_component::Icon {
+    agent_icon(match provider {
+        Provider::Claude => AgentKind::Claude,
+        // OpenAI's mark, which is Codex's too.
+        Provider::ChatGpt => AgentKind::Codex,
+    })
 }
 
 /// The host's logo, in the text color (the caller mutes or tints it).

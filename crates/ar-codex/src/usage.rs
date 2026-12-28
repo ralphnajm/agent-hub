@@ -9,11 +9,11 @@ use serde_json::{Value, json};
 use ar_agents::usage::{
     Credits, LimitReset, LimitResets, ResetRequest, UsageUpdate, UsageWindow, clock_time, limit_text, window_label,
 };
-use ar_agents::{AgentKind, Attachment, Decoded, Event, PermissionRequest, Protocol, StartOptions};
+use ar_agents::{Attachment, Decoded, Event, PermissionRequest, Protocol, Provider, StartOptions};
 
 use crate::wire;
 
-/// The limit of Codex itself, whose windows the app names plainly.
+/// The limit of the plan itself, whose windows the app names plainly.
 const CODEX_LIMIT: &str = "codex";
 
 /// The windows of one of the account's limits.
@@ -132,7 +132,7 @@ fn explain_plan_limit(update: &mut UsageUpdate, now: i64) {
         return;
     };
     update.limited_until = window.resets_at;
-    update.reason = Some(limit_text(AgentKind::Codex, &window.label, window.resets_at, |at| clock_time(at, now)));
+    update.reason = Some(limit_text(Provider::ChatGpt, &window.label, window.resets_at, |at| clock_time(at, now)));
 }
 
 /// The limit a failed turn ran into. A workspace credit refusal can be the
@@ -235,7 +235,7 @@ impl Protocol for UsageProbe {
                         );
                     } else {
                         decoded.events.push(Event::LimitResetApplied(Err(
-                            "Couldn't verify the Codex account. Refresh usage and try again.".into(),
+                            "Couldn't verify the ChatGPT account. Refresh usage and try again.".into(),
                         )));
                     }
                 } else {
@@ -248,7 +248,7 @@ impl Protocol for UsageProbe {
                 let outcome = match result.map(|response| response.outcome) {
                     Some(wire::ResetOutcome::Reset | wire::ResetOutcome::AlreadyRedeemed) => Ok(()),
                     Some(wire::ResetOutcome::NothingToReset) => {
-                        Err("No Codex usage window is eligible for a reset.".into())
+                        Err("No ChatGPT usage window is eligible for a reset.".into())
                     }
                     Some(wire::ResetOutcome::NoCredit) => Err("This limit reset is no longer available.".into()),
                     None => Err("Codex couldn't confirm the reset. Check your usage before trying again.".into()),

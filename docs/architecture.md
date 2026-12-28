@@ -917,8 +917,8 @@ ticket's planner where [Plans](#plans) says; a bot runs on it only when the user
 **The helper** ([`helper/`](../helper)) is a TypeScript program on pi's SDK, compiled by Bun into one executable,
 `agent-hub-pi`, which needs neither Node nor Bun. `program_path` finds it only beside the app (or in `target/helper/bin`
 in a checkout), never on `PATH`; without it only this agent is missing. `--version` prints pi's version and `--models`
-what it can run on (`--models openai-codex` adds the ChatGPT plan's, `claude-code` Claude's); `--sign-in`, `--refresh`, `--usage`
-and `--title` are the [account's](#gpt-on-the-chatgpt-plan); anything else is a turn. App and helper exchange one JSON object a line
+what it can run on (`--models openai-codex` adds the ChatGPT plan's, `claude-code` Claude's); `--sign-in`, `--refresh`, `--usage`,
+`--reset` and `--title` are the [account's](#gpt-on-the-chatgpt-plan); anything else is a turn. App and helper exchange one JSON object a line
 ([`protocol.ts`](../helper/src/protocol.ts), [`ar_pi::wire`](../crates/ar-pi/src/wire.rs); change both together):
 
 - App to helper: `open` (folder, model, effort, system prompt, tools, stored entries, the `claude` command and its
@@ -1122,11 +1122,13 @@ and the app share. Secrets go to and from it on stdin and stdout, never in argum
   (`Protocol::traced`).
 - **Models** are what pi knows of the plan, the newest Sol first (a thread's default), with each model's efforts from
   `low` up. Signed out, there are none and the agent's readiness is `SignedOut`.
-- **Usage** is the plan's, shown and acted on as [every agent's](#usage-limits). Usage is kept by agent, and
-  `AgentKind::plan` says whose record a thread reads and writes: Hub's for a GPT model, Claude Code's for a Claude one,
-  none for another. Agent Hub's own agent is never offered to continue another's limited work.
+- **Usage** is the [plan's](#usage-limits), one record with Codex's threads. `--usage` reads `wham/usage`: the plan's
+  windows, those of the limits beside it (`additional_rate_limits`, which never say that the plan is used up) and how
+  many banked resets there are, with `wham/rate-limit-reset-credits` for each one's expiry. When these can't be read, the
+  windows still show. `--reset` redeems one the user confirmed (`…/consume`), with an idempotency key and only for the
+  account that offered it, which is kept as a digest. They're the calls the Codex CLI makes, not a public API.
 - **Usage credits.** Past a limit the account may go on by spending credits it has, by itself, so Hub sends the
-  backend nothing at a used-up one, with or without credits. A report with a window at 100% says the plan is limited
+  backend nothing at a used-up one, with or without credits (`UsageStatus::used_up`, whoever reported it). A report with a window at 100% says the plan is limited
   until it resets, whether it comes from headers, a stream event or the usage answer. The helper then holds every
   further request of the turn, its summaries' and searches' too, on either transport
   (`guard` in [`chatgpt.ts`](../helper/src/chatgpt.ts)); the app gives each new turn what its usage record says
@@ -1154,13 +1156,13 @@ does between two models of one provider. [`claude.ts`](../helper/src/claude.ts) 
 - **Models** are what Claude Code lists, which takes about a second, so only the app's probe asks. The catalog keeps
   the found list (`ModelOption::detail` holds each model's row) and gives it to every turn (`StartOptions::models`). A
   turn asks only when nothing is kept.
-- **Usage** is Claude Code's record, since it's the same login. Each `rate_limit_event` updates it, and it's also read
-  as Claude Code's is while Hub is on and that agent off (`agents::for_usage`). The status bar shows it then once it
+- **Usage** is the Claude [plan's](#usage-limits), one record with Claude Code's threads. Each `rate_limit_event` updates
+  it, and it's read through Claude Code, also while Hub is on and that agent off (`agents::for_usage`). The status bar shows it then once it
   has something to show. A plan limit pauses Claude threads and leaves GPT ones alone.
 - **Usage credits.** The extension's guard fails a turn whose response was charged to usage credits, and no further
   request of that turn is made. It acts after the response, so **that one response can still be charged**; turning
   usage credits off at claude.ai/settings/usage is the only full protection. The app also pauses the thread and holds
-  Hub off Claude until the reset (5 hours when none is told): `held_until` on Claude's usage record
+  Hub off Claude until the reset (5 hours when none is told): `held_until` on the Claude plan's record
   (`UsageAction::Hold`), which a later usage read doesn't lift, survives a restart and applies to every Hub thread on
   Claude. Claude Code's own threads aren't held by it.
 - **A model picked while a turn runs** is the next turn's. What the running one says of usage, its charge, its retry
@@ -1584,7 +1586,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `process_stop` | Stops a process and what it started (SIGTERM, SIGKILL after 5 seconds): an agent its own thread's, a bot any. |
 | `bot_create` | Makes a new bot with its home and thread. Takes `name`, optional `instructions` (saved and sent as a first message from the caller), an optional enabled `agent` (`claude`, `codex` or `hub`; defaults as in New bot) and an optional `model` that agent offers. Answers with JSON fields `id`, `name`, `agent`, `home` and `thread` (for `thread_send`). The bot appears in the sidebar without opening it; a toast names its creator and offers to open it. Every role, including bot scripts through `agent-hub call`. |
 | `bot_settings_get`, `bot_settings_set` | A bot only, and only its own settings: `avatar` reads `default`, `generated` or `image`, and is set to `"default"`, `"shuffle"` (the next generated look) or `{"image": "<path in its home>"}`. The user is told of a change. A picture is read in the background, so the call answers once it's kept. |
-| `usage_status` | Every agent's plan usage from the app's local copy: each window's share used and reset time, whether the agent is limited and until when, credits. Every role has it. |
+| `usage_status` | The usage of each plan (`plans`, by `provider`) from the app's local copy: each window's share used and reset time, whether the plan is limited and until when, credits, banked resets. Every role has it. |
 
 [`ar-tools`](../crates/ar-tools/src/tasks.rs) also defines the
 `automation_*` tools (create, list, update, pause, delete) for its bot role. The
@@ -1927,10 +1929,12 @@ Existing tickets have no plan; nothing was converted.
   default agent, and existing sessions stay with their agent. An agent that isn't offered
   [passes to Hub](#when-a-threads-agent-is-no-longer-offered).
 - At a usage limit the thread pauses and goes on when the limit resets.
-  [`routing::offer`](../crates/ar-tasks/src/routing.rs) checks whether the other
-  enabled agent has room. An alternative is offered when it is below 85% of each
-  plan window and isn't limited. `WorkspaceView::limit_pause` uses the thread's
-  reported limit to describe the pause: "Claude Code hit its 5-hour limit (resets
+  [`routing::offer`](../crates/ar-tasks/src/routing.rs) looks for an enabled agent on
+  another provider's plan with room: below 85% of each plan window and not limited.
+  Hub counts once for each provider whose models it lists, and is offered with the
+  model to name; the thread's own agent comes first, as it keeps the conversation.
+  `WorkspaceView::limit_pause` uses the thread's
+  reported limit to describe the pause: "Claude hit its 5-hour limit (resets
   14:30).", in the thread's banner and the tooltip of the ticket's Work row.
   The ticket's bot receives the same offer with `thread_continue_with`. Continuing
   keeps the folder and uses a handoff containing the ticket, plan, conversation and
@@ -2203,18 +2207,29 @@ the limit resets, as below; someone's pause only when it's resumed (`task_resume
 the thread's Resume, or the user's own message) or its `until` comes, and a usage limit doesn't
 replace it.
 
-Each adapter reads its agent's plan usage from the CLI, never from a web page, as
+**Usage is a provider's plan's**, not an agent's: one
+[`PlanUsage`](../crates/ar-data/src/usage.rs) for Claude and one for ChatGPT
+(`ar_agents::Provider`), whichever agents run on it. `AgentKind::plan` says which one a
+thread's turns count against: Claude Code's Claude's, Codex's ChatGPT's, Hub's its model's
+(none for a model of neither). A thread reads, reports to and is held by that one only, so a
+limit on one plan leaves the other's threads running. Each has a connector of its own
+(`PlanConnector`: `claude-plan`, `chatgpt-plan`), which reads it at the start, every 5 minutes,
+after each turn and just after a window resets, and redeems a banked reset. Claude's is read
+through Claude Code; ChatGPT's through Hub's sign-in, or Codex's CLI while Hub has none.
+Everything that shows it names the provider, with its logo (`assets::provider_icon`).
+
+Each adapter reads its plan's usage from the CLI or the plan's backend, never from a web page, as
 agent-neutral [`UsageUpdate`](../crates/ar-agents/src/usage.rs)s:
 
 | | Whole (`Adapter::usage`, a short process of its own) | During a session (`Event::Usage`) | A refused turn |
 | --- | --- | --- | --- |
 | Claude Code | `get_usage` control request with `skip_behaviors`: 5-hour, weekly and per-model weekly windows (percent, ISO reset), usage credits, the plan | `rate_limit_event` each turn: the 5-hour and weekly windows (fractions, Unix resets) and whether requests are refused | Assistant message with `api_error: usage_limit_reached` and its `rate_limit_info` (which window, when it resets), then an error result |
 | Codex | `account/rateLimits/read` on `codex app-server`: primary and secondary windows per limit (percent, length, Unix reset), credits, the plan, whether ordinary usage is allowed | `account/rateLimits/updated` notifications | `turn/completed` failed with `codexErrorInfo: usageLimitExceeded` (no reset time: the full window's reset tells) |
-| Hub (Claude) | Claude Code's, above | Each `rate_limit_event` of its `claude` runs (the helper's `limits`), into Claude Code's record | The `rate_limit_event` that refuses it, then pi-claude-code's error |
-| Hub (ChatGPT plan) | `GET backend-api/wham/usage` with the sign-in's token, no model call: the primary and secondary windows, credits, the plan, whether usage is allowed | The `x-codex-*` headers of a response, or the `codex.rate_limits` event over a websocket (the helper's `limits`) | 429 or a stream error of type `usage_limit_reached`, with `resets_at` |
+| Hub (Claude) | Through Claude Code, above | Each `rate_limit_event` of its `claude` runs (the helper's `limits`) | The `rate_limit_event` that refuses it, then pi-claude-code's error |
+| Hub (ChatGPT plan) | `GET backend-api/wham/usage` with the sign-in's token, no model call: the primary and secondary windows, other limits' windows, credits, the plan, whether usage is allowed, banked resets | The `x-codex-*` headers of a response, or the `codex.rate_limits` event over a websocket (the helper's `limits`) | 429 or a stream error of type `usage_limit_reached`, with `resets_at` |
 
-Only the limits are read from OpenAI's answers, which also carry the account's email and ids. Codex and Hub have
-separate records, though both may draw on one ChatGPT account: each is paused only by what it was told itself.
+Only the limits are read from OpenAI's answers, which also carry the account's email and ids. Codex and Hub are taken
+to be signed in to one ChatGPT account.
 
 The agents' catalog lives in the data layer too ([`ar_data::catalog`](../crates/ar-data/src/catalog.rs)):
 each agent's readiness, models and defaults (`AgentOffer`), what it offers in a repo (`RepoOffer`:
@@ -2238,7 +2253,7 @@ around it:
   the stored expiry (read only; `None` when unknown, such as the macOS Keychain or a token in the
   environment, which never waits). Within ten minutes of it, a runner's start or turn goes through one at
   a time: the next waits (`ThreadRunner::gated_steps`, the thread showing as working) until the one before
-  reached the API (`Event::from_model`), the expiry moved, or 60 s passed. The agent's usage read also
+  reached the API (`Event::from_model`), the expiry moved, or 60 s passed. The Claude plan's usage read also
   waits for an open gate.
 - **The retry.** `Adapter::transient_error` recognises such a failure; the runner then doesn't fail the
   turn but sets `ThreadMeta::retry` (`ThreadState::Retrying`, a banner with Retry now and Stop) and sends
@@ -2268,11 +2283,11 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/bots/<id>/` | A bot's home: `instructions.md`, `memory/` with `MEMORY.md` as the index its sessions start with, `checkpoint.md` (its last handoff to a fresh session), `avatar/` (the picture chosen for it, if any). Its definition is a `bot` entity in `hub.db` (changed by `BotAction`s); `bot.json` from before the data layer is imported once and no longer written. Its thread works in the bot's home folder. A bot isn't tied to repos: it works in any and keeps the repos it looks after in its memory; the data migration `2026_12_08_bots_without_access` drops the `access` older bots kept | 3 |
 | `~/.local/share/agent-hub/trash/bots/<id>/` | A deleted bot's home, moved here whole; its entity is stamped `deleted` (Unix seconds). Restoring moves it back with its automations paused; it's removed (home and entity) at startup 30 days after its deletion. Its id stays taken meanwhile, so the move back never collides | 3 |
 | `~/.local/share/agent-hub/bots/<id>/automations.json`, `runs.jsonl` | The bot's automations and their run history, as Agent Hub kept them before the data layer: imported once into `hub.db` (`automation` entities changed by `AutomationAction`s, the runs a sequence per bot; the scheduler reads them there; the events waiting for each in `automation_pending`) and no longer written. Triggers from before events had filters are converted as they're read | 1 |
-| `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the agents' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, the threads' records, drafts and waiting messages, their conversations (in `sequences`, a row per item), the always-allow rules, the bots and their automations, the MCP servers (without their secret values), git state, the processes agents start (not their output) and profiles; other domains move in one at a time | [Database migrations](../crates/ar-data/src/migrate.rs), [data migrations](../src/migrations) |
+| `~/.local/share/agent-hub/hub.db` | The data layer (SQLite, WAL): entities by kind and id, the action and change log, the outbox and the connectors' state. Holds the plans' usage, the settings, where the user left the app, the tasks with their history, reviewed marks and review drafts, the threads' records, drafts and waiting messages, their conversations (in `sequences`, a row per item), the always-allow rules, the bots and their automations, the MCP servers (without their secret values), git state, the processes agents start (not their output) and profiles; other domains move in one at a time | [Database migrations](../crates/ar-data/src/migrate.rs), [data migrations](../src/migrations) |
 | `~/.local/share/agent-hub/mcp-secrets.json` | The values of the MCP servers' environment variables and headers, only where there's no system keyring to keep them in; mode 0600 | Unversioned |
 | `$XDG_RUNTIME_DIR/agent-hub/mcp/` (the state folder's `run/` without one) | Each running Claude Code session's MCP configuration, naming variables rather than values; mode 0600, removed with the session and at startup | Unversioned |
 | `~/.local/share/agent-hub/chatgpt-sign-in.new.json`, `chatgpt-sign-in.json` | The [ChatGPT sign-in](#gpt-on-the-chatgpt-plan): one waiting to be kept, and the kept one where there's no system keyring; mode 0600 | 1 |
-| `~/.local/share/agent-hub/usage.json` | Each agent's plan usage, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 1 |
+| `~/.local/share/agent-hub/usage.json` | The plans' usage, as Agent Hub kept it before the data layer (by agent, in version 1): imported once into `hub.db` and no longer written | 2 |
 | `~/.local/share/agent-hub/tasks/<id>/files/<file id>/<name>` | A task's attachments, copied in when added; the task's `files` in `hub.db` record each one's name, size, type, who added it and when, and its description and comments link them as `files/<file id>/<name>`. Kept while the task is deleted, so restoring it brings them back. Files pasted or dropped into a text not saved yet wait in `tasks/drafts/<draft>/files/`. Those of a pull request's text boxes share the draft `<review>-review` and move, as each text is posted, to the pull request's home: its ticket's folder, or `tasks/reviews/<review>/`. A project's descriptions and updates keep theirs in `tasks/projects/<P-n>/`, an update box's waiting in the draft `<project>-update`. A hosted text links an uploaded file by the host's address, and `hosted_file` entities in `hub.db` say which copy here each is ([Hosted items](#hosted-items)) | File-specific |
 | `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 2 |
 | `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task history and record log, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 2 |

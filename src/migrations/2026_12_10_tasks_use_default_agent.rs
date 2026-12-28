@@ -5,7 +5,6 @@
 //! replaced for work that hasn't started.
 
 use ar_data::data_migrations::{Run, Script};
-use ar_data::usage::AgentUsage;
 use ar_data::{Action, Error, Refused, Tx};
 use ar_store::thread_data::{StoredThread, ThreadAction};
 use ar_store::threads::ThreadState;
@@ -17,13 +16,10 @@ pub const SCRIPT: Script = Script { name: "2026_12_10_tasks_use_default_agent", 
 
 const PICKS: &str = "json_type(body, '$.any_agent') IS NOT NULL OR json_type(body, '$.picked_because') IS NOT NULL";
 const WAITS: &str = "json_extract(body, '$.paused.routed') = 1";
-const COOLDOWNS: &str = "json_type(body, '$.cooldown_until') IS NOT NULL";
 
 fn run(run: &mut Run<'_>) -> Result<usize, Error> {
     let count = run.read(|read| {
-        Ok(read.count_where::<CombinedAssignment>(PICKS, &[])?
-            + read.count_where::<StoredThread>(WAITS, &[])?
-            + read.count_where::<AgentUsage>(COOLDOWNS, &[])?)
+        Ok(read.count_where::<CombinedAssignment>(PICKS, &[])? + read.count_where::<StoredThread>(WAITS, &[])?)
     })?;
     if count > 0 {
         run.apply(&UseDefaultAgent)?;
@@ -93,9 +89,6 @@ impl Action for UseDefaultAgent {
                 }
             }
             tx.put(&row);
-        }
-        for usage in tx.read().filter::<AgentUsage>(COOLDOWNS, &[]).map_err(invalid)? {
-            tx.put(&usage);
         }
         Ok(())
     }

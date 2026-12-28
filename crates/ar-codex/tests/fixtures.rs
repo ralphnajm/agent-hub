@@ -214,7 +214,7 @@ fn the_probe_reads_the_accounts_windows() {
     );
     // Ordinary usage isn't allowed and there are no credits: limited until the full window resets.
     assert_eq!(update.limited, Some(true));
-    let status = UsageStatus::from_update(ar_agents::AgentKind::Codex, update, 1_796_131_652);
+    let status = UsageStatus::from_update(ar_agents::Provider::ChatGpt, update, 1_796_131_652);
     assert_eq!(status.limited_until(1_796_131_652), Some(1_796_132_308));
 }
 
@@ -243,14 +243,14 @@ fn workspace_credit_refusal(primary: f64, secondary: f64, full: Option<(&str, i6
         panic!("expected usage before the failed turn: {:?}", decoded.events);
     };
     let reset = full.map(|(_, offset)| now + offset);
-    let status = UsageStatus::from_update(ar_agents::AgentKind::Codex, update.clone(), now);
+    let status = UsageStatus::from_update(ar_agents::Provider::ChatGpt, update.clone(), now);
     assert!(status.is_limited(now));
     assert_eq!(update.limited_until, reset);
     assert_eq!(status.limited_until(now), reset);
     assert_eq!(status.limited.unwrap().reason.as_deref(), Some(error.as_str()));
     if let Some((label, offset)) = full {
         let clock = ar_agents::usage::clock_time(now + offset, now);
-        assert_eq!(error, &format!("Codex hit its {label} limit (resets {clock})"));
+        assert_eq!(error, &format!("ChatGPT hit its {label} limit (resets {clock})"));
     } else {
         assert_eq!(error, CREDITS_ERROR);
     }
@@ -288,7 +288,7 @@ fn workspace_credit_refusal_with_windows_in_the_error_needs_no_read() {
     assert_eq!(decoded.replies, Vec::<String>::new());
     assert_eq!(usage_updates(&decoded.events)[0].limited_until, Some(reset));
     assert!(matches!(decoded.events.last(), Some(Event::TurnFinished { error: Some(reason) })
-            if reason.starts_with("Codex hit its 5-hour limit (resets ")));
+            if reason.starts_with("ChatGPT hit its 5-hour limit (resets ")));
 }
 
 const ACCOUNT: &str = "00000000-0000-4000-8000-000000000001";
@@ -377,7 +377,7 @@ fn applying_a_reset_says_why_codex_refused_it() {
     let mut recorded = lines("reset-consume");
     let consume = recorded.pop().unwrap();
     for (outcome, said) in [
-        ("nothingToReset", Err("No Codex usage window is eligible for a reset.".to_owned())),
+        ("nothingToReset", Err("No ChatGPT usage window is eligible for a reset.".to_owned())),
         ("noCredit", Err("This limit reset is no longer available.".to_owned())),
         ("alreadyRedeemed", Ok(())),
     ] {
@@ -391,5 +391,5 @@ fn applying_a_reset_says_why_codex_refused_it() {
 fn applying_a_reset_on_another_account_spends_nothing() {
     let (replies, events) = redeem(&lines("reset-consume")[..2], "someone-else");
     assert!(!replies.iter().filter_map(|line| method(line)).any(|method| method.contains("consume")));
-    assert_eq!(applied(&events), [Err("Couldn't verify the Codex account. Refresh usage and try again.".to_owned())]);
+    assert_eq!(applied(&events), [Err("Couldn't verify the ChatGPT account. Refresh usage and try again.".to_owned())]);
 }

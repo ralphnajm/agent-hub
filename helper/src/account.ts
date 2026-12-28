@@ -1,5 +1,6 @@
 // What the app asks of the ChatGPT sign-in outside a turn, one process each:
-// signing in, refreshing the token, reading the plan's usage and naming a chat.
+// signing in, refreshing the token, reading the plan's usage, redeeming a banked
+// reset of its limits and naming a chat.
 // Secrets come on stdin and go out on stdout, never in the arguments, the
 // environment or an error.
 import { tmpdir } from "node:os";
@@ -7,10 +8,20 @@ import { createInterface } from "node:readline";
 import type { AuthEvent, AuthPrompt, OAuthCredential } from "@earendil-works/pi-ai";
 import { registerBunOAuthFlows } from "@earendil-works/pi-ai/bun-oauth";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
-import { accountId, BACKEND, fromUsage, redirectFetch, standInCallback } from "./chatgpt.ts";
+import {
+  accountDigest,
+  accountId,
+  BACKEND,
+  fromRedeemed,
+  fromResets,
+  fromUsage,
+  redirectFetch,
+  resetCount,
+  standInCallback,
+} from "./chatgpt.ts";
 import { AppCredentials } from "./credentials.ts";
 import { prepare } from "./environment.ts";
-import type { SignedIn, SignInStep, Token } from "./protocol.ts";
+import type { Redeem, Redeemed, SignedIn, SignInStep, Token } from "./protocol.ts";
 
 const say = (value: unknown) => process.stdout.write(`${JSON.stringify(value)}\n`);
 
@@ -83,18 +94,58 @@ export async function refresh() {
   }
 }
 
+/** A request to the backend about the plan, as the Codex CLI makes them. */
+const ask = (access: string, path: string, within: number, body?: unknown) =>
+  fetch(`${BACKEND}/wham/${path}`, {
+    method: body ? "POST" : "GET",
+    headers: {
+      Authorization: `Bearer ${access}`,
+      "chatgpt-account-id": accountId(access) ?? "",
+      originator: "pi",
+      ...(body ? { "content-type": "application/json" } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+    signal: AbortSignal.timeout(within),
+  });
+
+/** The banked resets there are, each with its expiry; nothing when they can't be read, which the usage doesn't wait for. */
+async function listedResets(access: string): Promise<unknown> {
+  try {
+    const response = await ask(access, "rate-limit-reset-credits", 7_000);
+    return response.ok ? await response.json() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The plan's usage, as `wham/usage` has it now, with no model call. */
 export async function usage() {
   start();
   const { access } = await input<{ access: string }>();
-  const response = await fetch(`${BACKEND}/wham/usage`, {
-    headers: { Authorization: `Bearer ${access}`, "chatgpt-account-id": accountId(access) ?? "", originator: "pi" },
-    signal: AbortSignal.timeout(20_000),
-  });
+  const response = await ask(access, "usage", 20_000);
   if (response.status === 401) return say({ refused: true });
   // The body of a failure isn't repeated: it may name the account.
   if (!response.ok) throw new Error(`ChatGPT's usage answered ${response.status}`);
-  say(fromUsage(await response.json()));
+  const body: unknown = await response.json();
+  const listed = resetCount(body) ? await listedResets(access) : undefined;
+  const resets = fromResets(body, listed, accountDigest(access));
+  say({ ...fromUsage(body), ...(resets ? { resets } : {}) });
+}
+
+/** Redeems one banked reset of the plan's limits, which can't be undone: only ever what the user confirmed. */
+export async function reset() {
+  start();
+  const { access, account, credit, key } = await input<Redeem>();
+  const answer = (redeemed: Redeemed) => say(redeemed);
+  // Another account signed in since: its resets aren't the ones the user saw.
+  if (account && account !== accountDigest(access)) return answer({ outcome: "other_account" });
+  const body = { redeem_request_id: key, ...(credit ? { credit_id: credit } : {}) };
+  const response = await ask(access, "rate-limit-reset-credits/consume", 20_000, body);
+  if (response.status === 401) return answer({ refused: true });
+  if (!response.ok) throw new Error(`ChatGPT's reset answered ${response.status}`);
+  const redeemed = fromRedeemed(await response.json());
+  if (!redeemed) throw new Error("ChatGPT's reset answered in a way Hub doesn't know");
+  answer(redeemed);
 }
 
 /** A title for a chat, from a small model. */

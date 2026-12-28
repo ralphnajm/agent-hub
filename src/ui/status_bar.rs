@@ -1,4 +1,4 @@
-//! The bottom bar shows software updates and the agents' usage.
+//! The bottom bar shows software updates and the plans' usage.
 
 use gpui::{
     Anchor, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -10,10 +10,10 @@ use gpui_component::popover::Popover;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use crate::clock::now;
-use crate::ui::assets::agent_icon;
+use crate::ui::assets::provider_icon;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::usage::{UsageBook, clock_time, span};
-use ar_agents::AgentKind;
+use ar_agents::Provider;
 use ar_agents::usage::{UsageStatus, UsageWindow};
 
 /// The bar's height.
@@ -50,7 +50,7 @@ impl Render for StatusBar {
             .bg(theme.title_bar)
             .children(super::software_updates::SoftwareUpdates::trigger(&self.updates, cx))
             .when_some(
-                book.as_ref().map(|book| book.read(cx)).filter(|book| book.agents().next().is_some()),
+                book.as_ref().map(|book| book.read(cx)).filter(|book| book.plans().next().is_some()),
                 |bar, book| {
                     bar.child(
                         Popover::new("agent-usage-popover")
@@ -64,12 +64,9 @@ impl Render for StatusBar {
                                     .px_2()
                                     .accessibility_label("Agent usage")
                                     .tooltip("Agent usage")
-                                    .child(
-                                        h_flex()
-                                            .gap_3()
-                                            .text(Text::Sm, cx)
-                                            .children(book.agents().map(|kind| summary(kind, book.status(kind), cx))),
-                                    ),
+                                    .child(h_flex().gap_3().text(Text::Sm, cx).children(
+                                        book.plans().map(|provider| summary(provider, book.status(provider), cx)),
+                                    )),
                             )
                             .content(|_, window, cx| {
                                 v_flex()
@@ -80,13 +77,13 @@ impl Render for StatusBar {
                                     .text(Text::Sm, cx)
                                     .children(UsageBook::global(cx).into_iter().flat_map(|book| {
                                         let book = book.read(cx);
-                                        book.agents()
+                                        book.plans()
                                             .enumerate()
-                                            .map(|(index, kind)| {
+                                            .map(|(index, provider)| {
                                                 preview(
-                                                    kind,
-                                                    book.status(kind),
-                                                    book.is_unsupported(kind),
+                                                    provider,
+                                                    book.status(provider),
+                                                    book.is_unsupported(provider),
                                                     index > 0,
                                                     cx,
                                                 )
@@ -101,7 +98,7 @@ impl Render for StatusBar {
 }
 
 /// The share used in the tightest window at the last reading.
-fn summary(kind: AgentKind, status: Option<&UsageStatus>, cx: &App) -> impl IntoElement + use<> {
+fn summary(provider: Provider, status: Option<&UsageStatus>, cx: &App) -> impl IntoElement + use<> {
     let used = status.and_then(|status| {
         if status.is_limited(status.read_at) {
             Some(100.)
@@ -117,7 +114,7 @@ fn summary(kind: AgentKind, status: Option<&UsageStatus>, cx: &App) -> impl Into
     };
     // The number sits against its logo, in a box as wide as "100%" so the
     // chip keeps its width as the values change; the slack falls between pairs.
-    h_flex().gap_1().child(agent_icon(kind).size(IconSize::Sm.px())).child(
+    h_flex().gap_1().child(provider_icon(provider).size(IconSize::Sm.px())).child(
         div()
             .w(rems(2.75))
             .text_left()
@@ -128,7 +125,7 @@ fn summary(kind: AgentKind, status: Option<&UsageStatus>, cx: &App) -> impl Into
 }
 
 fn preview(
-    kind: AgentKind,
+    provider: Provider,
     status: Option<&UsageStatus>,
     unsupported: bool,
     divided: bool,
@@ -138,17 +135,17 @@ fn preview(
     let now = now();
     let windows = status.map_or(&[][..], |status| status.windows.as_slice());
     v_flex()
-        .id(kind.name())
+        .id(provider.name())
         .role(Role::Group)
-        .aria_label(kind.name())
+        .aria_label(provider.name())
         .gap_3()
         .p_3()
         .when(divided, |section| section.border_t_1().border_color(theme.border))
         .child(
             h_flex()
                 .gap_2()
-                .child(agent_icon(kind).size(IconSize::Md.px()))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(kind.name()))
+                .child(provider_icon(provider).size(IconSize::Md.px()))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(provider.name()))
                 .when_some(status.and_then(|status| status.plan.clone()), |header, plan| {
                     header.child(div().text_color(theme.muted_foreground).child(plan))
                 }),
@@ -158,8 +155,11 @@ fn preview(
                 || "Limited until it resets".to_owned(),
                 |until| format!("Limited until {}", clock_time(until, now)),
             );
-            let reason =
-                status.limited.as_ref().and_then(|limit| limit.reason.clone()).filter(|_| kind == AgentKind::Codex);
+            let reason = status
+                .limited
+                .as_ref()
+                .and_then(|limit| limit.reason.clone())
+                .filter(|_| provider == Provider::ChatGpt);
             let reason = reason.unwrap_or(until);
             section.child(
                 div()
@@ -181,7 +181,7 @@ fn preview(
             section.child(div().text_color(theme.muted_foreground).child(empty))
         })
         .children(windows.iter().map(|window| limit_window(window, now, cx)))
-        .children(super::usage_resets::section(kind, status, now, cx))
+        .children(super::usage_resets::section(provider, status, now, cx))
 }
 
 #[expect(clippy::cast_possible_truncation, reason = "the bar's fraction is between zero and one")]

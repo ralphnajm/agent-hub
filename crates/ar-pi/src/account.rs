@@ -1,6 +1,6 @@
 //! The `ChatGPT` sign-in Agent Hub's own agent runs GPT with. The app keeps it
 //! ([`Account`]); what needs OpenAI (signing in, refreshing, reading usage,
-//! naming a chat) is one run of the helper each, with the secrets on its
+//! redeeming a reset, naming a chat) is one run of the helper each, with the secrets on its
 //! standard input and output, never in its arguments or environment.
 
 use std::path::Path;
@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use ar_agents::AccessToken;
+use ar_agents::usage::ResetRequest;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -153,6 +154,30 @@ pub(crate) fn usage(program: &Path, access: &str) -> Result<Option<wire::Limits>
         return Ok(None);
     }
     serde_json::from_str(&out).map(Some).context("Couldn't read the helper's usage")
+}
+
+/// Redeems the reset `request` names; `None` when the token is refused.
+pub(crate) fn reset(program: &Path, access: &str, request: &ResetRequest) -> Result<Option<wire::Redeemed>> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Answer {
+        Redeemed { outcome: wire::Redeemed },
+        Refused { refused: bool },
+    }
+    let input = json!({
+        "access": access,
+        "account": request.account_id,
+        "credit": request.credit_id,
+        "key": request.idempotency_key,
+    });
+    let out = run(program, &["--reset"], &input.to_string(), Duration::from_secs(30))?;
+    match serde_json::from_str(&out).context("Couldn't read the helper's answer to the reset")? {
+        Answer::Redeemed { outcome } => Ok(Some(outcome)),
+        Answer::Refused { refused } => {
+            anyhow::ensure!(refused, "The helper's answer to the reset says nothing");
+            Ok(None)
+        }
+    }
 }
 
 /// What a small model says when asked `prompt`.

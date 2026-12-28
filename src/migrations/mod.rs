@@ -109,6 +109,9 @@ mod tickets_have_people;
 #[path = "2026_12_09_update_summaries_as_comments.rs"]
 mod update_summaries_as_comments;
 
+#[path = "2026_12_28_usage_by_provider.rs"]
+mod usage_by_provider;
+
 #[path = "2026_12_09_blocked_tasks_to_do.rs"]
 mod blocked_tasks_to_do;
 
@@ -192,6 +195,8 @@ pub const SCRIPTS: &[Script] = &[
     pull_request_events::SCRIPT,
     open_approved_pull_requests::SCRIPT,
     pull_request_reviewer_answers::SCRIPT,
+    // Raw usage rows, which nothing else here reads.
+    usage_by_provider::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed.
@@ -328,6 +333,9 @@ mod tests {
         }
         let after = counts(&hub);
         println!("After: {after:?}");
+        for plan in hub.read(ar_data::usage::all).unwrap() {
+            println!("  usage: {plan:?}");
+        }
         let (with_general, to_convert, summaries) = general(&hub);
         println!(
             "  general threads: {to_convert} to make comments, in {with_general} reviews with a thread on no file; \

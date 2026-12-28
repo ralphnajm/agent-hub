@@ -36,4 +36,4 @@ sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '1
 sh python3 scripts/mcp-call.py "plain chat" thread_watch '{"thread": "@Task AH-1: First worker", "events": ["paused"]}' "Watching thread"
 sh python3 scripts/mcp-call.py "hello watcher" thread_send '{"thread": "@Task AH-1: First worker", "message": "Hit the limit.", "reply": false}'
 entity thread "title=Task AH-1: First worker" agent=claude state=paused
-sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'plain chat') AND json_extract(body, '$.origin') = 'thread' AND json_extract(body, '$.text') LIKE '%First worker%is paused%Claude Code%thread_continue_with%' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = (SELECT id FROM entities WHERE kind = 'thread' AND json_extract(body, '$.title') = 'plain chat') AND json_extract(body, '$.origin') = 'thread' AND json_extract(body, '$.text') LIKE '%First worker%is paused: Claude''s usage limit%thread_continue_with%' => 1

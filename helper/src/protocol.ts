@@ -39,8 +39,10 @@ export type SignInStep =
 
 /** One window of a plan's limits. */
 export interface LimitWindow {
-  /** `primary` or `secondary` of ChatGPT's; Claude's by its name, such as `five_hour`. */
+  /** `primary` or `secondary` of ChatGPT's (`<limit>.primary` of one beside the plan's); Claude's by its name, such as `five_hour`. */
   id: string;
+  /** The limit it's of, when that's not the plan's own but one beside it, such as a model's. */
+  name?: string;
   /** What users call it, when `minutes` doesn't say. */
   label?: string;
   usedPercent: number;
@@ -49,6 +51,38 @@ export interface LimitWindow {
   /** Unix seconds. */
   resetsAt?: number;
 }
+
+/** The banked resets of the plan's limits. */
+export interface Resets {
+  available: number;
+  /** A digest of the account they're of, to redeem one only for that account. */
+  account?: string;
+  /** Each one, when they could be listed. */
+  credits?: {
+    id: string;
+    title?: string;
+    /** Unix seconds. */
+    expiresAt?: number;
+    /** It resets the plan's limits, which `--reset` can ask for. */
+    known: boolean;
+  }[];
+}
+
+/** What `--reset` is given on stdin. */
+export interface Redeem {
+  access: string;
+  account?: string;
+  /** The reset to redeem; the next one when left out. */
+  credit?: string;
+  /** Asked again with the same key, a reset is spent once. */
+  key: string;
+}
+
+/** What `--reset` answers. */
+export type Redeemed =
+  | { outcome: "reset" | "already_redeemed" | "nothing_to_reset" | "no_credit" | "other_account" }
+  /** The token was refused. */
+  | { refused: true };
 
 /** What a plan says about its limits: of `--usage`, and of `limits` during a turn. */
 export interface Limits {
@@ -60,6 +94,8 @@ export interface Limits {
   /** Whether the plan refuses work, when it says, and until when (Unix seconds). */
   limited?: boolean;
   until?: number;
+  /** Of `--usage` only, when they could be read. */
+  resets?: Resets;
 }
 
 /** A request charged to usage credits, which the plan's limits were to cover. */

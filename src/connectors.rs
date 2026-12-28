@@ -1,9 +1,9 @@
 //! The agents as the sync engine's connectors (`ar_data::sync`): each agent's
 //! CLI is a service the app pulls from on the engine's worker threads. A pull
-//! reads the agent's plan usage when it's due or asked for
-//! (`ar_data::usage`), and answers what the app asked of the agent
-//! (`ar_data::catalog`): its readiness, models and offer in a repo, from a
-//! short session there, and a repo's setup, from the agent's files.
+//! answers what the app asked of the agent (`ar_data::catalog`): its
+//! readiness, models and offer in a repo, from a short session there, and a
+//! repo's setup, from the agent's files. The usage of a provider's plan
+//! (`ar_data::usage`) has a connector of its own, whichever agents run on it.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
@@ -13,13 +13,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ar_agents::usage::{ResetRequest, UsageStatus};
 use ar_agents::{
-    Adapter, AgentKind, Capabilities, DetectedAgent, Event, ModelOption, Readiness, SlashCommand, StartOptions,
-    Subagent,
+    Adapter, AgentKind, Capabilities, DetectedAgent, Event, ModelOption, Provider, Readiness, SlashCommand,
+    StartOptions, Subagent,
 };
 use ar_data::catalog::{self, Asked, CatalogAction, CatalogRequest};
 use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, SyncError, Trigger};
-use ar_data::usage::{APPLY_RESET, AgentUsage, UsageAction, UsageRefresh, key as usage_key};
+use ar_data::usage::{self, APPLY_RESET, PlanUsage, UsageAction, UsageRefresh, key as agent_key};
 use ar_data::{Action, Effect, Entity as _};
+use ar_pi::account::Account as _;
 use ar_repo::worktree::NotRemoved;
 use ar_store::git_content::{self, ContentRequest, GitContentAction};
 use ar_store::git_data::{self, GitAction, GitRequest, GitState};
@@ -34,11 +35,11 @@ use ar_tasks::{ReviewId, TaskId};
 use crate::agents;
 use crate::clock::now;
 
-/// How often an agent's usage is read again while the app is open.
+/// How often a plan's usage is read again while the app is open.
 const REFRESH: Duration = Duration::from_mins(5);
-/// How often an agent with no plan data (or no answer) is read on schedule.
+/// How often a plan with no data (or no answer) is read on schedule.
 const QUIET: Duration = Duration::from_hours(1);
-/// How long after a window resets its agent is asked again, so the agent has reset it too.
+/// How long after a window resets the plan's usage is read again, so the provider has reset it too.
 const AFTER_RESET: i64 = 15;
 /// How long a session asked what the agent offers has to say it.
 const PROBE: Duration = Duration::from_secs(30);
@@ -53,10 +54,6 @@ pub struct AgentConnector {
     agent: SharedAgent,
     adapter: &'static dyn Adapter,
     name: String,
-    /// When its usage was last read (Unix seconds, as the read started), and
-    /// whether that read had no plan data, so it's read again only hourly.
-    last_read: Cell<Option<(i64, bool)>>,
-    last_refresh: Cell<u64>,
 }
 
 impl AgentConnector {
@@ -67,69 +64,14 @@ impl AgentConnector {
             .filter_map(|agent| {
                 let kind = agent.lock().unwrap_or_else(PoisonError::into_inner).kind;
                 let adapter = agents::adapter(kind)?;
-                let name = usage_key(kind);
-                let (last_read, last_refresh) = (Cell::new(None), Cell::new(0));
-                Some(Box::new(Self { kind, agent, adapter, name, last_read, last_refresh }) as Box<dyn Connector>)
+                let name = agent_key(kind);
+                Some(Box::new(Self { kind, agent, adapter, name }) as Box<dyn Connector>)
             })
             .collect()
     }
 
     fn agent(&self) -> DetectedAgent {
-        self.agent.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
-    fn refresh_generation(&self, ctx: &Context<'_>) -> u64 {
-        ctx.read(|read| read.get::<UsageRefresh>(&self.name)).ok().flatten().map_or(0, |refresh| refresh.generation)
-    }
-
-    /// When its usage is due to be read again (Unix seconds): now, the first time.
-    fn usage_due(&self, refresh: u64, ctx: &Context<'_>) -> i64 {
-        let Some((read_at, quiet)) = self.last_read.get() else { return 0 };
-        if refresh != self.last_refresh.get() {
-            return 0;
-        }
-        let usage = ctx.read(|read| read.get::<AgentUsage>(&self.name)).ok().flatten();
-        usage_due(read_at, quiet, usage.as_ref().map(|usage| &usage.status))
-    }
-
-    fn read_usage(&self) -> UsageAction {
-        let agent = self.kind;
-        self.last_read.set(Some((now(), false)));
-        let read = self.adapter.usage(&self.agent());
-        let quiet = matches!(&read, Ok(None)) || matches!(&read, Ok(Some(update)) if update.windows.is_empty());
-        if let Some((at, _)) = self.last_read.get() {
-            self.last_read.set(Some((at, quiet)));
-        }
-        match read {
-            Ok(Some(update)) => UsageAction::Record { agent, update },
-            // The CLI didn't answer the read: it doesn't support it.
-            Ok(None) => UsageAction::Unsupported { agent },
-            Err(err) => {
-                tracing::warn!("Couldn't read {}'s usage: {err:#}", agent.name());
-                UsageAction::ReadFailed { agent, error: format!("{err:#}") }
-            }
-        }
-    }
-
-    fn apply_reset(&self, effect: &Effect, ctx: &Context<'_>) -> Result<Outcome, SyncError> {
-        let request: ResetRequest = serde_json::from_value(effect.payload.clone())
-            .map_err(|err| SyncError::Failed(format!("Unreadable reset request: {err}")))?;
-        let pending = ctx.read(|read| read.get::<AgentUsage>(&self.name))?.and_then(|usage| usage.reset_attempt);
-        if !pending
-            .is_some_and(|attempt| attempt.idempotency_key == request.idempotency_key && attempt.result.is_none())
-        {
-            return Ok(Outcome::Done);
-        }
-        let result = self.adapter.apply_limit_reset(&self.agent(), &request).map_err(|err| format!("{err:#}"));
-        // The same connector serializes reads and redemption. The refreshed
-        // usage also wakes threads waiting for the limit to go away.
-        ctx.apply(&self.read_usage())?;
-        ctx.apply(&UsageAction::ResetFinished {
-            agent: self.kind,
-            idempotency_key: request.idempotency_key,
-            result: result.clone(),
-        })?;
-        Ok(result.map_or_else(|message| Outcome::Rejected { message }, |()| Outcome::Done))
+        detected(&self.agent)
     }
 
     /// Answers `requests`, asked by `started`.
@@ -237,11 +179,7 @@ impl Connector for AgentConnector {
     }
 
     fn schedule(&self) -> Schedule {
-        Schedule {
-            interval: Some(REFRESH),
-            triggers: vec![Trigger::Change(UsageRefresh::KIND), Trigger::Change(CatalogRequest::KIND)],
-            ..Schedule::default()
-        }
+        Schedule { triggers: vec![Trigger::Change(CatalogRequest::KIND)], ..Schedule::default() }
     }
 
     /// The CLI is local: it's always there to ask.
@@ -251,15 +189,142 @@ impl Connector for AgentConnector {
 
     fn pull(&self, ctx: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
         let started = now();
-        let mut actions: Vec<Box<dyn Action>> = Vec::new();
-        let refresh = self.refresh_generation(ctx);
-        if self.usage_due(refresh, ctx) <= started {
-            self.last_refresh.set(refresh);
-            actions.push(Box::new(self.read_usage()));
-        }
         let requests = ctx.read(|read| catalog::requests(read, self.kind))?;
-        actions.extend(self.answer(requests, started, ctx));
-        Ok(actions)
+        Ok(self.answer(requests, started, ctx))
+    }
+
+    fn push(&self, effect: &Effect, _ctx: &Context<'_>) -> Result<Outcome, SyncError> {
+        Ok(Outcome::Rejected { message: format!("{} doesn't do {}", self.kind.name(), effect.kind) })
+    }
+}
+
+fn detected(agent: &SharedAgent) -> DetectedAgent {
+    agent.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// The usage of one provider's plan, read through an agent that runs on it.
+pub struct PlanConnector {
+    provider: Provider,
+    /// The agents it can be read through, the preferred first.
+    through: Vec<SharedAgent>,
+    /// When it was last read (Unix seconds, as the read started), and whether
+    /// that read had no plan data, so it's read again only hourly.
+    last_read: Cell<Option<(i64, bool)>>,
+    last_refresh: Cell<u64>,
+}
+
+impl PlanConnector {
+    /// The connectors of the plans that `agents` run on.
+    pub fn all(agents: &[SharedAgent]) -> Vec<Box<dyn Connector>> {
+        let connector = |provider| {
+            let kinds: &[AgentKind] = match provider {
+                Provider::Claude => &[AgentKind::Claude],
+                // Codex's CLI has a sign-in of its own, for while Hub has none.
+                Provider::ChatGpt => &[AgentKind::Hub, AgentKind::Codex],
+            };
+            let through: Vec<SharedAgent> = kinds
+                .iter()
+                .filter_map(|kind| agents.iter().find(|agent| detected(agent).kind == *kind).cloned())
+                .collect();
+            let connector = Self { provider, through, last_read: Cell::new(None), last_refresh: Cell::new(0) };
+            (!connector.through.is_empty()).then(|| Box::new(connector) as Box<dyn Connector>)
+        };
+        Provider::ALL.into_iter().filter_map(connector).collect()
+    }
+
+    /// The agent it's read through now, with its adapter.
+    fn agent(&self) -> Option<(DetectedAgent, &'static dyn Adapter)> {
+        let agents: Vec<DetectedAgent> = self.through.iter().map(detected).collect();
+        let agent = reads_through(agents, crate::chatgpt::ACCOUNT.signed_in())?;
+        let adapter = agents::adapter(agent.kind)?;
+        Some((agent, adapter))
+    }
+
+    fn refresh_generation(&self, ctx: &Context<'_>) -> u64 {
+        let refresh = ctx.read(|read| read.get::<UsageRefresh>(self.provider.id()));
+        refresh.ok().flatten().map_or(0, |refresh| refresh.generation)
+    }
+
+    /// When its usage is due to be read again (Unix seconds): now, the first time.
+    fn usage_due(&self, refresh: u64, ctx: &Context<'_>) -> i64 {
+        let Some((read_at, quiet)) = self.last_read.get() else { return 0 };
+        if refresh != self.last_refresh.get() {
+            return 0;
+        }
+        let usage = ctx.read(|read| read.get::<PlanUsage>(self.provider.id())).ok().flatten();
+        usage_due(read_at, quiet, usage.as_ref().map(|usage| &usage.status))
+    }
+
+    fn read_usage(&self) -> UsageAction {
+        let (provider, started) = (self.provider, now());
+        let read = self.agent().map_or(Ok(None), |(agent, adapter)| adapter.usage(&agent));
+        let quiet = matches!(&read, Ok(None)) || matches!(&read, Ok(Some(update)) if update.windows.is_empty());
+        self.last_read.set(Some((started, quiet)));
+        match read {
+            Ok(Some(update)) => UsageAction::Record { provider, update },
+            // The CLI didn't answer the read: it doesn't support it.
+            Ok(None) => UsageAction::Unsupported { provider },
+            Err(err) => {
+                tracing::warn!("Couldn't read the usage of the {} plan: {err:#}", provider.name());
+                UsageAction::ReadFailed { provider, error: format!("{err:#}") }
+            }
+        }
+    }
+
+    fn apply_reset(&self, effect: &Effect, ctx: &Context<'_>) -> Result<Outcome, SyncError> {
+        let request: ResetRequest = serde_json::from_value(effect.payload.clone())
+            .map_err(|err| SyncError::Failed(format!("Unreadable reset request: {err}")))?;
+        let pending = ctx.read(|read| read.get::<PlanUsage>(self.provider.id()))?.and_then(|usage| usage.reset_attempt);
+        if !pending
+            .is_some_and(|attempt| attempt.idempotency_key == request.idempotency_key && attempt.result.is_none())
+        {
+            return Ok(Outcome::Done);
+        }
+        let result = match self.agent() {
+            Some((agent, adapter)) => adapter.apply_limit_reset(&agent, &request).map_err(|err| format!("{err:#}")),
+            None => Err(format!("Nothing is signed in to {}.", self.provider.name())),
+        };
+        // The same connector serializes reads and redemption. The refreshed
+        // usage also wakes threads waiting for the limit to go away.
+        ctx.apply(&self.read_usage())?;
+        ctx.apply(&UsageAction::ResetFinished {
+            provider: self.provider,
+            idempotency_key: request.idempotency_key,
+            result: result.clone(),
+        })?;
+        Ok(result.map_or_else(|message| Outcome::Rejected { message }, |()| Outcome::Done))
+    }
+}
+
+/// Which of `agents` a plan's usage is read through, the first preferred: not
+/// Hub while it's signed out of `ChatGPT`, unless there's no other.
+fn reads_through(agents: Vec<DetectedAgent>, hub_signed_in: bool) -> Option<DetectedAgent> {
+    let reads = |agent: &DetectedAgent| agent.kind != AgentKind::Hub || hub_signed_in;
+    let at = agents.iter().position(reads).unwrap_or(0);
+    agents.into_iter().nth(at)
+}
+
+impl Connector for PlanConnector {
+    fn name(&self) -> &str {
+        usage::connector(self.provider)
+    }
+
+    fn schedule(&self) -> Schedule {
+        Schedule { interval: Some(REFRESH), triggers: vec![Trigger::Change(UsageRefresh::KIND)], ..Schedule::default() }
+    }
+
+    /// What it's read through is local: it's always there to ask.
+    fn status(&self) -> ConnectorStatus {
+        ConnectorStatus::Synced { at: 0 }
+    }
+
+    fn pull(&self, ctx: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
+        let refresh = self.refresh_generation(ctx);
+        if self.usage_due(refresh, ctx) > now() {
+            return Ok(Vec::new());
+        }
+        self.last_refresh.set(refresh);
+        Ok(vec![Box::new(self.read_usage())])
     }
 
     /// When its usage is due: at once on start, then every few minutes
@@ -273,7 +338,7 @@ impl Connector for AgentConnector {
         if effect.kind == APPLY_RESET {
             return self.apply_reset(effect, ctx);
         }
-        Ok(Outcome::Rejected { message: format!("{} doesn't do {}", self.kind.name(), effect.kind) })
+        Ok(Outcome::Rejected { message: format!("The {} plan doesn't do {}", self.provider.name(), effect.kind) })
     }
 }
 
@@ -768,7 +833,7 @@ mod tests {
         let read_at = 1_000_000;
         assert_eq!(usage_due(read_at, false, None), read_at + 300);
         assert_eq!(usage_due(read_at, true, None), read_at + 3600);
-        let mut status = UsageStatus::new(AgentKind::Claude);
+        let mut status = UsageStatus::new(Provider::Claude);
         status.windows.push(UsageWindow {
             id: "five_hour".into(),
             label: "5-hour".into(),
@@ -779,6 +844,29 @@ mod tests {
         // A reset before the read is behind it.
         status.windows[0].resets_at = Some(read_at - 60);
         assert_eq!(usage_due(read_at, false, Some(&status)), read_at + 300);
+    }
+
+    #[test]
+    fn chatgpts_usage_is_read_through_hub_or_codex_while_hub_is_signed_out() {
+        let through = |kinds: &[AgentKind], signed_in| {
+            reads_through(kinds.iter().copied().map(DetectedAgent::missing).collect(), signed_in)
+                .map(|agent| agent.kind)
+        };
+        let both = [AgentKind::Hub, AgentKind::Codex];
+        assert_eq!(through(&both, true), Some(AgentKind::Hub));
+        assert_eq!(through(&both, false), Some(AgentKind::Codex));
+        // Alone and signed out, Hub says there's nothing, which clears what was there.
+        assert_eq!(through(&[AgentKind::Hub], false), Some(AgentKind::Hub));
+        assert_eq!(through(&[AgentKind::Codex], true), Some(AgentKind::Codex));
+        // One connector a plan, whichever agents run on it.
+        let shared = |kinds: &[AgentKind]| -> Vec<SharedAgent> {
+            kinds.iter().map(|kind| Arc::new(DetectedAgent::missing(*kind).into())).collect()
+        };
+        let names = |kinds: &[AgentKind]| -> Vec<String> {
+            PlanConnector::all(&shared(kinds)).iter().map(|connector| connector.name().to_owned()).collect()
+        };
+        assert_eq!(names(&AgentKind::ALL), ["claude-plan", "chatgpt-plan"]);
+        assert_eq!(names(&[AgentKind::Codex]), ["chatgpt-plan"]);
     }
 
     #[test]

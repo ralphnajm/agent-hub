@@ -1,0 +1,56 @@
+# Usage is a plan's, whichever agents run on it: Claude and ChatGPT, one entry each, with Claude Code, Codex and Hub on.
+# ChatGPT is read through Codex until Hub is signed in, then through Hub's sign-in, banked resets included; applying one
+# asks ChatGPT and lifts the limit. An agent asking for the usage gets the two plans. The real helper runs against a stand-in for OpenAI (scripts/fake-chatgpt.py);
+# Codex is scripts/fake-codex.py, whose account says 5% used.
+# setup: ln -s "${BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/agent-hub}" "$HOME/agent-hub"
+# setup: mkdir -p "$HOME/openai" && nohup python3 "$ROOT/scripts/fake-chatgpt.py" "$FREE_PORT" "$HOME/openai" >"$HOME/openai/server.log" 2>&1 &
+# setup: python3 -c "import json, os, time; folder = os.environ['HOME'] + '/openai'; iso = lambda at: time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(at)); now = time.time(); open(folder + '/limit', 'w').write(str(int(now) + 3600)); json.dump([{'id': 'credit-later', 'title': 'Full reset (Weekly + 5 hr)', 'expires_at': iso(now + 20 * 86400)}, {'id': 'credit-soon', 'title': 'Full reset (Weekly + 5 hr)', 'expires_at': iso(now + 30 * 3600)}], open(folder + '/resets.json', 'w'))"
+# setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w')); open(os.environ['XDG'] + '/state/fake-codex-used', 'w').write('5')"
+# env: AGENT_HUB_CHATGPT_URL=http://127.0.0.1:$FREE_PORT
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_SETTINGS=agents
+text Search settings
+# Hub isn't on: Codex's own sign-in reads the plan.
+within 20 sql SELECT json_extract(body, '$.status.windows[0].used_percent') FROM entities WHERE kind = 'plan_usage' AND id = 'chatgpt' => 5.0
+shot codex
+scroll 835 600 40
+settled
+click Enable Hub
+sh AGENT_HUB_CHATGPT_URL="http://127.0.0.1:$FREE_PORT" "$HOME/agent-hub" sign-in chatgpt --device >"$HOME/sign-in.txt" 2>&1
+# Signed in, the same record is what ChatGPT says to Hub: used up, with two resets.
+within 30 sql SELECT json_extract(body, '$.status.windows[0].used_percent') || ' ' || json_extract(body, '$.status.limit_resets.available_count') FROM entities WHERE kind = 'plan_usage' AND id = 'chatgpt' => 100.0 2
+sql SELECT group_concat(id) FROM (SELECT id FROM entities WHERE kind = 'plan_usage' ORDER BY id) => chatgpt,claude
+settled
+shot settings
+# Past Settings, the popover alone names what it shows: the plans, and no agent.
+click 25 66
+settled
+click Agent usage
+textmatch ChatGPT hit its 5-hour limit \(resets .*\)
+text 2 limit resets available
+text Claude
+text ChatGPT
+notext Codex
+notext Hub
+shot popover
+click Apply
+text Reset ChatGPT's limits now?
+click Apply reset
+notext Reset ChatGPT's limits now?
+within 30 sql SELECT json_type(body, '$.reset_attempt.result.Ok') = 'null' FROM entities WHERE kind = 'plan_usage' AND id = 'chatgpt' => 1
+# The one that expires soonest went, once, to ChatGPT rather than to Codex; the limit is gone.
+sh test "$(grep '^reset ' "$HOME/openai/requests.log")" = "reset credit-soon"
+sql SELECT json_extract(body, '$.status.limited') IS NULL AND json_extract(body, '$.status.limit_resets.resets[0].id') = 'credit-later' FROM entities WHERE kind = 'plan_usage' AND id = 'chatgpt' => 1
+within 10 log Limit reset: Limit reset applied
+# An agent hears of the plans.
+click Start a chat
+text Message Claude Code
+click Message Claude Code
+type hello there
+key Return
+item OK: hello there
+sh python3 scripts/mcp-call.py "hello there" usage_status '{}' '"provider": "chatgpt"'
+sh python3 scripts/mcp-call.py "hello there" usage_status '{}' '"name": "Claude"'
+# Whose account it is stays with the sign-in.
+sh ! grep -rIaE 'acct-private-1234|private.person@example.com' "$XDG/data" "$XDG/state" --exclude='chatgpt-sign-in*' -l
+sh pkill -f "fake-chatgpt.py $FREE_PORT " || true

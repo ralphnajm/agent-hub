@@ -1,10 +1,10 @@
-//! How much of their plan's limits the agents have used, and when the limits
-//! reset, in words every agent shares.
+//! How much of their plans' limits are used, and when the limits reset, in
+//! words every agent shares.
 //!
 //! Each adapter reads it from its CLI: as a whole when asked
 //! ([`crate::Adapter::usage`]) and in pieces as a session's turns go
-//! ([`crate::Event::Usage`]). The app keeps one [`UsageStatus`] per agent,
-//! applying each [`UsageUpdate`] to it.
+//! ([`crate::Event::Usage`]). The app keeps one [`UsageStatus`] per provider's
+//! plan, whichever agents run on it, applying each [`UsageUpdate`] to it.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentKind, DetectedAgent, Event, Protocol, Session, StartOptions};
+use crate::{DetectedAgent, Event, Protocol, Provider, Session, StartOptions};
 
 /// When `at` (Unix seconds) is, in the user's time zone, as briefly as
 /// `now` allows: `16:40` today, `Thu 16:40` this week, `Dec 3 16:40` after.
@@ -32,9 +32,9 @@ pub fn clock_time(at: i64, now: i64) -> String {
     stamp.strftime(format).to_string()
 }
 
-/// Describes the usage limit that stopped an agent.
-pub fn limit_text(agent: AgentKind, window: &str, until: Option<i64>, clock: impl Fn(i64) -> String) -> String {
-    let name = agent.name();
+/// Describes the limit of `provider`'s plan that stopped an agent.
+pub fn limit_text(provider: Provider, window: &str, until: Option<i64>, clock: impl Fn(i64) -> String) -> String {
+    let name = provider.name();
     let reset = until.map_or_else(String::new, |until| format!(" (resets {})", clock(until)));
     format!("{name} hit its {window} limit{reset}")
 }
@@ -54,7 +54,17 @@ pub struct UsageWindow {
     pub resets_at: Option<i64>,
 }
 
+/// The windows that limit all of a plan's work: Claude's 5-hour and weekly
+/// ones, `ChatGPT`'s primary and secondary ones.
+const PLAN_WINDOWS: [&str; 4] = ["five_hour", "seven_day", "primary", "secondary"];
+
 impl UsageWindow {
+    /// Whether it limits all of the plan's work, rather than one model's (such
+    /// as Claude's weekly Opus window).
+    pub fn is_plans(&self) -> bool {
+        PLAN_WINDOWS.contains(&self.id.as_str())
+    }
+
     /// How much of it is used at `now`: nothing once it has reset.
     pub fn used_at(&self, now: i64) -> f64 {
         match self.resets_at {
@@ -64,7 +74,7 @@ impl UsageWindow {
     }
 }
 
-/// The agent refuses work until a limit resets.
+/// The plan refuses work until a limit resets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limited {
     /// When it takes work again, in Unix seconds, if known.
@@ -173,10 +183,10 @@ pub struct UsedUp {
     pub until: Option<i64>,
 }
 
-/// An agent's usage, as the app keeps it: the signed-in account's.
+/// How much of a provider's plan is used, as the app keeps it: the signed-in account's.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageStatus {
-    pub agent: AgentKind,
+    pub provider: Provider,
     /// The account's plan, as the agent names it, such as `team`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
@@ -193,14 +203,14 @@ pub struct UsageStatus {
 }
 
 impl UsageStatus {
-    /// Nothing known yet about `agent`'s usage.
-    pub fn new(agent: AgentKind) -> Self {
-        Self { agent, plan: None, windows: Vec::new(), limited: None, credits: None, limit_resets: None, read_at: 0 }
+    /// Nothing known yet about the usage of `provider`'s plan.
+    pub fn new(provider: Provider) -> Self {
+        Self { provider, plan: None, windows: Vec::new(), limited: None, credits: None, limit_resets: None, read_at: 0 }
     }
 
-    /// The status of `agent` that `update` says, read at `now`, on its own.
-    pub fn from_update(agent: AgentKind, update: UsageUpdate, now: i64) -> Self {
-        let mut status = Self::new(agent);
+    /// The status of `provider`'s plan that `update` says, read at `now`, on its own.
+    pub fn from_update(provider: Provider, update: UsageUpdate, now: i64) -> Self {
+        let mut status = Self::new(provider);
         status.apply(update, now);
         status
     }
@@ -256,16 +266,14 @@ impl UsageStatus {
         self.limited.as_ref().filter(|_| self.is_limited(now)).and_then(|limited| limited.until)
     }
 
-    /// The used-up limit that holds the agent at `now`, if one does.
+    /// The plan's used-up limit at `now`, if there's one: a full window of the
+    /// plan's counts even when work could go on past it, on credits.
     pub fn used_up(&self, now: i64) -> Option<UsedUp> {
-        self.is_limited(now).then(|| {
-            let full = self.windows.iter().filter(|window| window.used_at(now) >= 100.0);
-            UsedUp {
-                window: full
-                    .max_by_key(|window| window.resets_at)
-                    .map(|window| (window.id.clone(), window.label.clone())),
-                until: self.limited_until(now),
-            }
+        let full = self.windows.iter().filter(|window| window.is_plans() && window.used_at(now) >= 100.0);
+        let full = full.max_by_key(|window| window.resets_at);
+        (full.is_some() || self.is_limited(now)).then(|| UsedUp {
+            window: full.map(|window| (window.id.clone(), window.label.clone())),
+            until: self.limited_until(now).or_else(|| full.and_then(|window| window.resets_at)),
         })
     }
 
@@ -383,7 +391,7 @@ mod tests {
     #[test]
     fn a_partial_update_changes_only_its_windows() {
         let mut status = UsageStatus::from_update(
-            AgentKind::Claude,
+            Provider::Claude,
             UsageUpdate {
                 windows: vec![window("five_hour", 30.0, 1000), window("seven_day", 40.0, 9000)],
                 complete: true,
@@ -410,7 +418,7 @@ mod tests {
 
     #[test]
     fn a_limit_lasts_until_its_time_or_the_full_windows_reset() {
-        let mut status = UsageStatus::new(AgentKind::Codex);
+        let mut status = UsageStatus::new(Provider::ChatGpt);
         status.apply(
             UsageUpdate {
                 windows: vec![window("primary", 100.0, 500), window("secondary", 26.0, 9000)],
@@ -431,6 +439,12 @@ mod tests {
         let used = status.used_up(20).unwrap();
         assert_eq!((used.window.map(|(id, _)| id), used.until), (Some("primary".to_owned()), Some(500)));
         assert_eq!(status.used_up(500), None);
+        // Full, though credits let work go on: it's used up all the same. One model's window isn't the plan's.
+        let mut paid = status.clone();
+        paid.limited = None;
+        assert_eq!(paid.used_up(20).unwrap().until, Some(500));
+        paid.windows = vec![window("codex_other.primary", 100.0, 500)];
+        assert_eq!(paid.used_up(20), None);
         // A time it gives wins; saying it isn't limited clears it.
         status.apply(UsageUpdate { limited: Some(true), limited_until: Some(700), ..Default::default() }, 30);
         assert_eq!(status.limited_until(30), Some(700));

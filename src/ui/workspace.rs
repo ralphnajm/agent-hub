@@ -50,7 +50,7 @@ use crate::ui::{places, sidebar};
 use crate::update::{self, InstalledVersion};
 use crate::usage::UsageBook;
 use ar_agents::policy::ToolPolicy;
-use ar_agents::{AgentKind, Capabilities, DetectedAgent, ModelOption, Readiness};
+use ar_agents::{AgentKind, Capabilities, DetectedAgent, ModelOption, Provider, Readiness};
 use ar_data::Actor;
 use ar_data::Entity as _;
 use ar_data::catalog::{AgentOffer, Asked, CatalogAction, RepoOffer};
@@ -482,15 +482,16 @@ impl WorkspaceView {
         let sidebar_search = sidebar::search_inputs(&sidebar, window, cx);
         let history = super::conversation_history::History::new(&sidebar.history_query, window, cx);
         let review_history_query = sidebar.review_history_query.clone();
-        // The agents' usage, from disk at once, then read again in the background.
+        // The plans' usage, from disk at once, then read again in the background.
         UsageBook::init(agents::for_usage(&enabled_agents, &detected), cx);
         // Signing in to ChatGPT, or the sign-in running out, changes what Hub offers and reads.
         let sign_in = crate::chatgpt::changes(cx);
-        cx.observe(&sign_in, |this: &mut Self, _, cx| this.ask_again(&[AgentKind::Hub], cx)).detach();
+        cx.observe(&sign_in, |this: &mut Self, _, cx| this.ask_again(Provider::ChatGpt, &[AgentKind::Hub], cx))
+            .detach();
         // Claude Code's sign-in is its own and Hub's.
         let claude_sign_in = super::subscriptions::global(cx);
         cx.subscribe(&claude_sign_in, |this: &mut Self, _, _: &super::subscriptions::SignInChanged, cx| {
-            this.ask_again(&[AgentKind::Claude, AgentKind::Hub], cx);
+            this.ask_again(Provider::Claude, &[AgentKind::Claude, AgentKind::Hub], cx);
         })
         .detach();
         let status_bar = cx.new(StatusBar::new);
@@ -910,14 +911,14 @@ impl WorkspaceView {
         data::apply(Actor::App, CatalogAction::Ask { agent: agent.kind, repo, asked: Asked::Offer }, cx);
     }
 
-    /// Asks the agents of `kinds` again what they offer and how their limits
-    /// stand, after a sign-in changed.
-    fn ask_again(&self, kinds: &[AgentKind], cx: &mut Context<Self>) {
+    /// Asks the agents of `kinds` again what they offer, and how the limits of
+    /// `provider`'s plan stand, after the sign-in to it changed.
+    fn ask_again(&self, provider: Provider, kinds: &[AgentKind], cx: &mut Context<Self>) {
         for agent in self.agents.iter().filter(|agent| kinds.contains(&agent.kind)) {
             self.ask_models_of(agent, cx);
-            if let Some(book) = UsageBook::global(cx) {
-                book.update(cx, |book, cx| book.refresh(agent.kind, cx));
-            }
+        }
+        if let Some(book) = UsageBook::global(cx) {
+            book.update(cx, |book, cx| book.refresh(provider, cx));
         }
     }
 

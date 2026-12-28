@@ -25,12 +25,12 @@ use ar_tasks::{
 use ar_tools::tasks::{self as task_tools, Call};
 
 /// A usage limit pausing a thread ([`WorkspaceView::limit_pause`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LimitPause {
-    /// Why, such as "Claude Code hit its 5-hour limit (resets 14:30)".
+    /// Why, such as "Claude hit its 5-hour limit (resets 14:30)".
     pub reason: String,
-    /// The agent the thread could go on with, if one has room.
-    pub to: Option<AgentKind>,
+    /// What the thread could go on with, if something has room.
+    pub to: Option<ar_tasks::routing::Vendor>,
 }
 
 impl WorkspaceView {
@@ -576,49 +576,45 @@ impl WorkspaceView {
     /// with, for a notice of the pause.
     pub(super) fn limit_offer_notice(&self, thread: &ThreadRef, cx: &gpui::App) -> Option<LimitOffer> {
         let limit = self.limit_pause(thread, cx)?;
-        Some(LimitOffer { to: limit.to?, reason: limit.reason })
+        let to = limit.to?;
+        Some(LimitOffer { to: to.agent, model: to.model, reason: limit.reason })
     }
 
     /// Describes the usage limit pausing the thread and the available agent,
     /// if any, for a manual continuation.
     pub(crate) fn limit_pause(&self, thread: &ThreadRef, cx: &gpui::App) -> Option<LimitPause> {
-        // `plan` is whose limit it is: Claude Code's for Agent Hub's own agent on Claude.
+        // `plan` is whose limit it is, whichever agent runs on it.
         let (pause, from, plan, limit_usage) = if let Some(runner) = self.runners.get(&thread.id) {
             let runner = runner.read(cx);
-            let from = runner.agent_kind()?;
-            (runner.pause().cloned()?, from, runner.usage_plan().unwrap_or(from), runner.limit_usage().cloned())
+            (runner.pause().cloned()?, runner.agent_kind()?, runner.usage_plan()?, runner.limit_usage().cloned())
         } else {
             let meta = self.workspace.thread(&thread.repo, &thread.id)?;
-            (meta.paused.clone()?, meta.agent, meta.agent.plan(meta.model.as_deref()).unwrap_or(meta.agent), None)
+            (meta.paused.clone()?, meta.agent, meta.agent.plan(meta.model.as_deref())?, None)
         };
         if !pause.is_limit() {
             return None;
         }
         let at = now();
-        let mut vendors = crate::usage::vendors(self.agents.iter().map(|agent| agent.kind), self.catalog.read(cx), cx);
-        if !vendors.iter().any(|vendor| vendor.agent == from) {
-            let usage = crate::usage::UsageBook::global(cx).and_then(|book| book.read(cx).status(plan).cloned());
-            vendors.push(ar_tasks::routing::Vendor { agent: from, usage });
+        let book = crate::usage::UsageBook::global(cx);
+        let usage = book.as_ref().and_then(|book| book.read(cx).status(plan).cloned());
+        let mut usage = usage.unwrap_or_else(|| ar_agents::usage::UsageStatus::new(plan));
+        if let Some(update) = limit_usage {
+            usage.apply(update, at);
         }
-        // The pause says the agent is limited, even before its usage book does.
-        if let Some(vendor) = vendors.iter_mut().find(|vendor| vendor.agent == from) {
-            let usage = vendor.usage.get_or_insert_with(|| ar_agents::usage::UsageStatus::new(from));
-            if let Some(update) = limit_usage {
-                usage.apply(update, at);
-            }
-            if !usage.is_limited(at) {
-                usage.limited = Some(ar_agents::usage::Limited { until: pause.until, reason: None });
-            }
+        // The pause says the plan is limited, even before its usage does.
+        if !usage.is_limited(at) {
+            usage.limited = Some(ar_agents::usage::Limited { until: pause.until, reason: None });
         }
-        let out = vendors.iter().find(|vendor| vendor.agent == from)?.limit(at)?;
-        let to = ar_tasks::routing::offer(from, &vendors, at);
+        let limit = ar_tasks::routing::Limit::of(&usage, at)?;
+        let vendors = crate::usage::vendors(self.agents.iter().map(|agent| agent.kind), self.catalog.read(cx), cx);
+        let to = ar_tasks::routing::offer(from, plan, &vendors, at).cloned();
         // Held for a charge to usage credits, which is no limit of the plan's.
-        let held = (from != plan).then(|| crate::usage::UsageBook::global(cx)?.read(cx).held_until(plan)).flatten();
+        let held = (from == AgentKind::Hub).then(|| book?.read(cx).held_until(plan)).flatten();
         let reason = match held {
             Some(until) => {
                 format!("Claude usage credits were charged: Hub starts no Claude turn until {}", clock_time(until, at))
             }
-            None => out.text(plan, |time| clock_time(time, at)),
+            None => limit.text(|time| clock_time(time, at)),
         };
         Some(LimitPause { reason, to })
     }

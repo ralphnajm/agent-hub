@@ -35,7 +35,7 @@ use ar_agents::transcript::{Activity, Continued, Item, Rewind, ToolStatus, Trans
 use ar_agents::usage::{UsageUpdate, UsedUp};
 use ar_agents::{
     AgentKind, AppToolCall, Attachment, BotSession, DetectedAgent, Event, Image, ModelOption, PermissionMode, PlanStep,
-    PromptAnswer, Session, StartOptions, ToolContent,
+    PromptAnswer, Provider, Session, StartOptions, ToolContent,
 };
 use ar_data::Entity as _;
 use ar_pi::account::Account as _;
@@ -326,7 +326,7 @@ pub struct ThreadRunner {
     awaiting_api: Option<AgentKind>,
     /// Whose plan the running turn, or the last one, is on: what it says of
     /// usage is that plan's, whatever model is picked for the next meanwhile.
-    running_plan: Option<AgentKind>,
+    running_plan: Option<Provider>,
     /// Adds the reset note to the bot's batch or the first message released.
     limit_reset_note: bool,
     /// Whether the conversation shows the error of the usage limit that holds
@@ -862,14 +862,14 @@ impl ThreadRunner {
     }
 
     /// Whose usage limits hold the thread, by the model it runs on ([`AgentKind::plan`]).
-    pub fn usage_plan(&self) -> Option<AgentKind> {
+    pub fn usage_plan(&self) -> Option<Provider> {
         let model = self.model_choice.clone().or_else(|| self.reported_model());
         self.agent_kind()?.plan(model.as_deref())
     }
 
     /// [`Self::usage_plan`] for a turn about to start, which the agent may not
     /// have named a model for yet: then the one it starts with.
-    fn turn_plan(&self, cx: &App) -> Option<AgentKind> {
+    fn turn_plan(&self, cx: &App) -> Option<Provider> {
         let kind = self.agent_kind()?;
         let model = self.model_choice.clone().or_else(|| self.reported_model());
         let model = model.or_else(|| {
@@ -884,14 +884,13 @@ impl ThreadRunner {
     /// The adapter whose plan and sign-in the turn runs on: Claude Code's for
     /// Agent Hub's own agent on Claude, else the thread's agent's.
     fn plan_adapter(&self) -> Option<&'static dyn ar_agents::Adapter> {
-        self.running_plan.or_else(|| self.agent_kind()).and_then(agents::adapter)
+        agents::adapter(agents::runs_on(self.agent_kind()?, self.running_plan))
     }
 
     /// Until when Agent Hub's own agent may start no turn on the plan this
     /// thread runs on, a request of its having been charged to usage credits.
     fn credit_hold(&self, cx: &App) -> Option<i64> {
-        let plan =
-            self.turn_plan(cx).filter(|plan| self.agent_kind() == Some(AgentKind::Hub) && *plan != AgentKind::Hub)?;
+        let plan = self.turn_plan(cx).filter(|_| self.agent_kind() == Some(AgentKind::Hub))?;
         UsageBook::global(cx)?.read(cx).held_until(plan)
     }
 
@@ -902,7 +901,7 @@ impl ThreadRunner {
         if self.agent_kind() != Some(AgentKind::Hub) {
             return None;
         }
-        UsageBook::global(cx)?.read(cx).status(AgentKind::Hub)?.used_up(now())
+        UsageBook::global(cx)?.read(cx).status(Provider::ChatGpt)?.used_up(now())
     }
 
     /// The model the agent reported, using its picker id when known.
@@ -1866,8 +1865,8 @@ impl ThreadRunner {
             return;
         }
         let until = until.or_else(|| {
-            let (book, kind) = (UsageBook::global(cx)?, self.running_plan?);
-            book.read(cx).status(kind)?.limited_until(now())
+            let (book, plan) = (UsageBook::global(cx)?, self.running_plan?);
+            book.read(cx).status(plan)?.limited_until(now())
         });
         // A reset time already past says nothing: the agent's usage is read again instead.
         let until = until.filter(|until| *until > now());
@@ -2019,7 +2018,7 @@ impl ThreadRunner {
     /// otherwise, or a read since the pause says the agent takes work again.
     fn limit_gone(&self, pause: &Pause, now: i64, cx: &App) -> bool {
         let status = UsageBook::global(cx)
-            .and_then(|book| self.usage_plan().and_then(|kind| book.read(cx).status(kind).cloned()))
+            .and_then(|book| self.usage_plan().and_then(|plan| book.read(cx).status(plan).cloned()))
             .filter(|status| status.read_at > pause.since);
         let still_limited = status.as_ref().is_some_and(|status| status.is_limited(now));
         let takes_work = status.is_some_and(|status| !status.is_limited(now));
@@ -2183,7 +2182,7 @@ impl ThreadRunner {
             return GoOn::Limited { until: Some(until) };
         }
         let status = UsageBook::global(cx)
-            .and_then(|book| self.usage_plan().and_then(|kind| book.read(cx).status(kind).cloned()))
+            .and_then(|book| self.usage_plan().and_then(|plan| book.read(cx).status(plan).cloned()))
             // What the agent said as the limit stopped it, or since.
             .filter(|status| status.read_at >= pause.since);
         let limited = status
@@ -2201,9 +2200,9 @@ impl ThreadRunner {
     }
 
     /// Has `plan`'s usage read again.
-    fn refresh_usage(plan: Option<AgentKind>, cx: &mut Context<Self>) {
-        if let Some((book, agent)) = UsageBook::global(cx).zip(plan) {
-            book.update(cx, |book, cx| book.refresh(agent, cx));
+    fn refresh_usage(plan: Option<Provider>, cx: &mut Context<Self>) {
+        if let Some((book, plan)) = UsageBook::global(cx).zip(plan) {
+            book.update(cx, |book, cx| book.refresh(plan, cx));
         }
     }
 
@@ -2728,7 +2727,7 @@ impl ThreadRunner {
         let mut asked_gate = false;
         while let Some(step) = steps.pop_front() {
             if matches!(step, Step::Start | Step::Send(_)) && !std::mem::replace(&mut asked_gate, true) {
-                match self.turn_plan(cx).or_else(|| self.agent_kind()) {
+                match self.agent_kind().map(|kind| agents::runs_on(kind, self.turn_plan(cx))) {
                     Some(kind) if !crate::sign_in::admit(kind, cx) => {
                         tracing::info!(thread = %self.id, "Waiting for another Claude run to renew the sign-in");
                         self.gated_steps = std::iter::once(step).chain(steps).collect();
@@ -3383,16 +3382,16 @@ impl ThreadRunner {
                 self.limit_hit = Some(LimitHit { until: update.limited_until });
                 self.limit_usage = Some(update.clone());
             }
-            if let (Some(book), Some(kind)) = (UsageBook::global(cx), self.running_plan) {
+            if let (Some(book), Some(plan)) = (UsageBook::global(cx), self.running_plan) {
                 let update = update.clone();
-                book.update(cx, |book, cx| book.record(kind, update, cx));
+                book.update(cx, |book, cx| book.record(plan, update, cx));
             }
         }
         // Charged past the plan's limits: the turn's end pauses the thread, and no other starts on that plan.
         if let Event::CreditsCharged { until } = &event {
             let until = until.filter(|until| *until > now()).unwrap_or_else(|| now() + CREDITS_HOLD);
-            if let (Some(book), Some(kind)) = (UsageBook::global(cx), self.running_plan) {
-                book.update(cx, |book, cx| book.hold(kind, until, cx));
+            if let (Some(book), Some(plan)) = (UsageBook::global(cx), self.running_plan) {
+                book.update(cx, |book, cx| book.hold(plan, until, cx));
             }
             self.limit_hit = Some(LimitHit { until: Some(until) });
         }
@@ -4053,7 +4052,10 @@ impl ThreadRunner {
         let reason = reason.or_else(|| {
             let agent = previous.map_or("The agent", AgentKind::name);
             match self.state() {
-                ThreadState::Paused => Some(format!("{agent} reached its usage limit")),
+                ThreadState::Paused => {
+                    let plan = self.usage_plan().map_or(agent, Provider::name);
+                    Some(format!("{plan} reached its usage limit"))
+                }
                 ThreadState::Failed => Some(format!("{agent}'s turn failed")),
                 ThreadState::Interrupted => Some(format!("{agent} was interrupted")),
                 _ => None,
@@ -4742,6 +4744,16 @@ fn worker_request_waits(request: &WorkerRequest) -> bool {
         })
 }
 
+/// The threads that one limit paused, until the same time.
+struct PausedTogether<'a> {
+    /// Whose limit it is, whichever agents run on that plan.
+    plan: Option<Provider>,
+    /// The plan's name, or the agent's on neither provider's model.
+    name: &'static str,
+    until: Option<i64>,
+    notices: Vec<&'a PauseNotice>,
+}
+
 /// Resolves pauses from the local thread records, which also cover source
 /// threads that have not been opened since a restart.
 fn render_pause_notices(mut message: Queued) -> Option<Queued> {
@@ -4749,7 +4761,7 @@ fn render_pause_notices(mut message: Queued) -> Option<Queued> {
     message.pauses.sort_by_key(|notice| notice.origin != Origin::Task);
     message.origin = Origin::Thread;
     let prompts = crate::data::database().read(|read| {
-        let mut groups: Vec<(AgentKind, Option<i64>, Vec<&PauseNotice>)> = Vec::new();
+        let mut groups: Vec<PausedTogether<'_>> = Vec::new();
         let mut seen = HashSet::new();
         for notice in &message.pauses {
             let Some(thread) = read.get::<thread_data::StoredThread>(&notice.thread)? else { continue };
@@ -4760,53 +4772,54 @@ fn render_pause_notices(mut message: Queued) -> Option<Queued> {
             if !seen.insert(&notice.thread) {
                 continue;
             }
-            if let Some((_, _, notices)) =
-                groups.iter_mut().find(|(agent, until, _)| *agent == thread.meta.agent && *until == pause.until)
-            {
-                notices.push(notice);
-            } else {
-                groups.push((thread.meta.agent, pause.until, vec![notice]));
+            let plan = thread.meta.agent.plan(thread.meta.model.as_deref());
+            let name = plan.map_or(thread.meta.agent.name(), Provider::name);
+            match groups.iter_mut().find(|group| group.name == name && group.until == pause.until) {
+                Some(group) => group.notices.push(notice),
+                None => groups.push(PausedTogether { plan, name, until: pause.until, notices: vec![notice] }),
             }
         }
         message.cards.clear();
         Ok(groups
             .into_iter()
-            .map(|(agent, until, notices)| {
+            .map(|PausedTogether { plan, name: plan_name, until, notices }| {
                 let when = until
                     .and_then(|until| jiff::Timestamp::from_second(until).ok())
                     .map_or_else(|| "when the limit resets".to_owned(), |until| format!("at {until}"));
-                let reason = (agent == AgentKind::Codex)
-                    .then(|| ar_data::usage::key(agent))
-                    .and_then(|key| read.get::<ar_data::usage::AgentUsage>(&key).ok().flatten())
+                // ChatGPT's says which window; Claude's repeats the heading.
+                let reason = plan
+                    .filter(|plan| *plan == Provider::ChatGpt)
+                    .and_then(|plan| read.get::<ar_data::usage::PlanUsage>(plan.id()).ok().flatten())
                     .and_then(|usage| usage.status.limited)
                     .filter(|limit| limit.until == until)
                     .and_then(|limit| limit.reason);
-                let agent = agent.name();
                 let mut labels: Vec<_> = notices.iter().map(|notice| notice.label.as_str()).collect();
                 let last = labels.pop().expect("each group starts with one notice");
                 let heading = if labels.is_empty() {
-                    format!("{last} is paused: {agent}'s usage limit is reached.")
+                    format!("{last} is paused: {plan_name}'s usage limit is reached.")
                 } else {
-                    format!("{} and {last} are paused: {agent}'s usage limit is reached.", labels.join(", "))
+                    format!("{} and {last} are paused: {plan_name}'s usage limit is reached.", labels.join(", "))
                 };
                 for notice in &notices {
                     let mut card = notice.card.clone();
-                    card.text =
-                        reason.clone().unwrap_or_else(|| format!("{agent}'s usage limit is reached. Resumes {when}."));
+                    card.text = reason
+                        .clone()
+                        .unwrap_or_else(|| format!("{plan_name}'s usage limit is reached. Resumes {when}."));
                     message.cards.push(card);
                 }
                 let resumes = if notices.len() == 1 { "It goes on by itself" } else { "They go on by themselves" };
                 let threads =
                     notices.iter().map(|notice| format!("\"{}\"", notice.thread)).collect::<Vec<_>>().join(", ");
-                // The agent with room as they paused, by routing's rules: offered, not taken.
+                // What had room as they paused, by routing's rules: offered, not taken.
                 let offer = notices.iter().find_map(|notice| notice.offer.as_ref());
                 if let Some(offer) = offer {
+                    let on = offer.to.plan(offer.model.as_deref()).map_or(offer.to.name(), Provider::name);
+                    let model = offer.model.as_ref().map_or_default(|model| format!(" and model \"{model}\""));
                     format!(
-                        "{heading} {}. {resumes} {when}, and nothing moves unless you ask: {} has room, \
+                        "{heading} {}. {resumes} {when}, and nothing moves unless you ask: {on} has room, \
                          so to go on with it now, use thread_continue_with with a thread from {threads} \
-                         and agent \"{}\".",
+                         and agent \"{}\"{model}.",
                         offer.reason,
-                        offer.to.name(),
                         offer.to.id()
                     )
                 } else {
@@ -5375,7 +5388,7 @@ mod tests {
 
         let steps = delivery.observe(&Event::TurnFinished { error: None });
         let [Step::Send(notice)] = steps.as_slice() else { panic!("expected one notice, got {steps:?}") };
-        assert!(notice.text.starts_with("t86, t123, t129 and t131 are paused: Codex's usage limit is reached."));
+        assert!(notice.text.starts_with("t86, t123, t129 and t131 are paused: ChatGPT's usage limit is reached."));
         assert!(notice.text.contains("2026-12-01T17:00:00Z"));
         assert!(notice.text.contains("thread_continue_with") && notice.text.contains("usage_status"));
         assert!(threads.iter().all(|thread| notice.text.contains(thread)));
@@ -5388,6 +5401,21 @@ mod tests {
     }
 
     #[test]
+    fn hub_with_room_on_its_other_plan_is_offered_with_the_model_to_name() {
+        let (mut notice, meta) = pause_source("t210");
+        let repo = PathBuf::from("/test/pause-offers-hub");
+        crate::data::database().apply(&ar_data::Actor::App, &ThreadAction::Create { repo, meta }).unwrap();
+        notice.pauses[0].offer = Some(ar_agents::delivery::LimitOffer {
+            to: AgentKind::Hub,
+            model: Some("claude-code/default".into()),
+            reason: "ChatGPT hit its 5-hour limit (resets 14:30)".into(),
+        });
+        let text = render_pause_notices(notice).unwrap().text;
+        assert!(text.contains("Claude has room"), "{text}");
+        assert!(text.ends_with("and agent \"hub\" and model \"claude-code/default\"."), "{text}");
+    }
+
+    #[test]
     fn the_bot_hears_of_the_agent_with_room_it_may_continue_with() {
         let hub = crate::data::database();
         let mut delivery = busy_bot();
@@ -5397,7 +5425,8 @@ mod tests {
             .unwrap();
         notice.pauses[0].offer = Some(ar_agents::delivery::LimitOffer {
             to: AgentKind::Claude,
-            reason: "Codex hit its 5-hour limit (resets 14:30)".into(),
+            model: None,
+            reason: "ChatGPT hit its 5-hour limit (resets 14:30)".into(),
         });
         assert_eq!(delivery.deliver(notice), []);
 
@@ -5405,13 +5434,13 @@ mod tests {
         let [Step::Send(notice)] = steps.as_slice() else { panic!("expected the notice, got {steps:?}") };
         assert!(
             notice.text.starts_with(
-                "t209 is paused: Codex's usage limit is reached. Codex hit its 5-hour limit (resets 14:30). \
+                "t209 is paused: ChatGPT's usage limit is reached. ChatGPT hit its 5-hour limit (resets 14:30). \
                  It goes on by itself"
             ),
             "{}",
             notice.text
         );
-        assert!(notice.text.contains("nothing moves unless you ask: Claude Code has room"), "{}", notice.text);
+        assert!(notice.text.contains("nothing moves unless you ask: Claude has room"), "{}", notice.text);
         assert!(
             notice.text.contains(&format!("thread_continue_with with a thread from \"{thread}\" and agent \"claude\""))
         );
@@ -6113,12 +6142,12 @@ mod handoff_tests {
         // Finish that write and its notifications before recording newer usage.
         bench.cx.run_until_parked();
         assert!(book.read_with(&bench.cx, |book, _| {
-            book.status(AgentKind::Claude).is_some_and(|status| status.is_limited(now()))
+            book.status(Provider::Claude).is_some_and(|status| status.is_limited(now()))
         }));
         bench.update(|runner, _| runner.pause.as_mut().unwrap().since -= 60);
         // The agent's usage, read again, says it's no longer limited: an hour before the reset it gave.
         let update = UsageUpdate { limited: Some(false), ..Default::default() };
-        book.update(&mut bench.cx, |book, cx| book.record(AgentKind::Claude, update, cx));
+        book.update(&mut bench.cx, |book, cx| book.record(Provider::Claude, update, cx));
         // The usage observation alone clears the pause, without advancing the clock.
         bench.cx.run_until_parked();
         assert!(bench.read(|runner| runner.pause().is_none()), "fresh usage did not clear the pause");
@@ -6512,38 +6541,56 @@ mod continue_tests {
     }
 
     #[test]
-    fn a_limit_of_the_chatgpt_plan_pauses_the_apps_own_agent_and_no_other() {
-        for (paused, other) in [(AgentKind::Hub, AgentKind::Codex), (AgentKind::Codex, AgentKind::Hub)] {
-            let mut bench = Bench::new(paused, "");
+    fn a_limit_of_one_plan_holds_its_threads_and_no_others() {
+        const GPT: &str = "openai-codex/gpt";
+        const SONNET: &str = "claude-code/claude-sonnet-5-5";
+        // The agent and model that hit the limit, with what does it; and one on the other plan.
+        for (paused, says, other) in [
+            ((AgentKind::Hub, Some(GPT)), "hit the limit", SONNET),
+            ((AgentKind::Codex, None), "limit", SONNET),
+            ((AgentKind::Hub, Some(SONNET)), "refused", GPT),
+        ] {
+            let mut bench = Bench::new(paused.0, "");
             let book = bench.cx.update(|cx| {
                 crate::data::use_hub(Arc::new(ar_data::Hub::in_memory().unwrap()), cx);
                 UsageBook::init_without_connectors(cx)
             });
-            if paused == AgentKind::Hub {
-                bench.runner.update(&mut bench.cx, |runner, _| runner.model_choice = Some("openai-codex/gpt".into()));
-            }
-            bench.send(if paused == AgentKind::Hub { "hit the limit" } else { "limit" });
+            let (plan, free) = (paused.0.plan(paused.1).unwrap(), AgentKind::Hub.plan(Some(other)).unwrap());
+            assert_ne!(plan, free);
+            bench.runner.update(&mut bench.cx, |runner, _| runner.model_choice = paused.1.map(str::to_owned));
+            bench.send(says);
             bench.wait("the pause", |runner| runner.pause().is_some_and(Pause::is_limit));
             bench.cx.run_until_parked();
             book.read_with(&bench.cx, |book, _| {
-                assert!(book.status(paused).is_some_and(|status| status.is_limited(now())), "{paused:?}");
-                assert!(!book.status(other).is_some_and(|status| status.is_limited(now())), "{other:?}");
+                assert!(book.status(plan).is_some_and(|status| status.is_limited(now())), "{paused:?}");
+                assert!(!book.status(free).is_some_and(|status| status.is_limited(now())), "{paused:?}");
             });
             // The other plan taking work says nothing of this one.
             bench.runner.update(&mut bench.cx, |runner, _| runner.pause.as_mut().unwrap().since -= 60);
-            let free = || UsageUpdate { limited: Some(false), ..UsageUpdate::default() };
-            book.update(&mut bench.cx, |book, cx| book.record(other, free(), cx));
+            let room = || UsageUpdate { complete: true, limited: Some(false), ..UsageUpdate::default() };
+            book.update(&mut bench.cx, |book, cx| book.record(free, room(), cx));
             bench.cx.run_until_parked();
-            assert!(bench.read(|runner| runner.pause().is_some()), "{other:?} ended {paused:?}'s pause");
-            book.update(&mut bench.cx, |book, cx| book.record(paused, free(), cx));
+            assert!(bench.read(|runner| runner.pause().is_some()), "{free:?} ended {paused:?}'s pause");
+            // A thread on the other plan runs meanwhile.
+            let mut running = Bench::new(AgentKind::Hub, "");
+            running.cx.update(|cx| {
+                crate::data::use_hub(Arc::new(ar_data::Hub::in_memory().unwrap()), cx);
+                let book = UsageBook::init_without_connectors(cx);
+                let limited = UsageUpdate { limited: Some(true), limited_until: Some(now() + 3600), ..room() };
+                book.update(cx, |book, cx| book.record(plan, limited, cx));
+            });
+            running.cx.run_until_parked();
+            running.runner.update(&mut running.cx, |runner, _| runner.model_choice = Some(other.into()));
+            running.send("go on");
+            running.wait("the reply", |runner| answered(runner, "OK: go on"));
+            assert!(running.read(|runner| runner.pause().is_none()));
+            book.update(&mut bench.cx, |book, cx| book.record(plan, room(), cx));
             bench.cx.run_until_parked();
             bench.wait("the thread to go on", |runner| runner.pause().is_none() && !runner.transcript.busy);
         }
-        // On a model that isn't GPT, there's no plan to wait for.
+        // On a model of neither provider, there's no plan to wait for.
         assert_eq!(AgentKind::Hub.plan(Some("fake/echo")), None);
-        assert_eq!(AgentKind::Hub.plan(Some("openai-codex/gpt-6-sol")), Some(AgentKind::Hub));
-        // Claude is Claude Code's plan, the same sign-in.
-        assert_eq!(AgentKind::Hub.plan(Some("claude-code/claude-sonnet-5-5")), Some(AgentKind::Claude));
+        assert_eq!(AgentKind::Hub.plan(None), Some(Provider::ChatGpt));
     }
 
     #[test]
@@ -6560,16 +6607,16 @@ mod continue_tests {
         bench.cx.run_until_parked();
         let until = bench.read(|runner| runner.pause().unwrap().until.unwrap());
         assert!(until > now() + 3000);
-        // Claude Code's record holds Hub off; its own threads aren't limited by it.
+        // Claude's record holds Hub off; Claude Code's own threads aren't limited by it.
         book.read_with(&bench.cx, |book, _| {
-            assert_eq!(book.held_until(AgentKind::Claude), Some(until));
-            assert!(!book.status(AgentKind::Claude).unwrap().is_limited(now()));
-            assert_eq!((book.held_until(AgentKind::Hub), book.held_until(AgentKind::Codex)), (None, None));
+            assert_eq!(book.held_until(Provider::Claude), Some(until));
+            assert!(!book.status(Provider::Claude).unwrap().is_limited(now()));
+            assert_eq!(book.held_until(Provider::ChatGpt), None);
         });
         // A read saying there's room doesn't lift it, nor does asking to go on.
         bench.runner.update(&mut bench.cx, |runner, _| runner.pause.as_mut().unwrap().since -= 60);
         let free = UsageUpdate { limited: Some(false), ..UsageUpdate::default() };
-        book.update(&mut bench.cx, |book, cx| book.record(AgentKind::Claude, free, cx));
+        book.update(&mut bench.cx, |book, cx| book.record(Provider::Claude, free, cx));
         bench.cx.run_until_parked();
         let gone = bench.runner.update(&mut bench.cx, ThreadRunner::go_on_if_free);
         assert_eq!(gone, GoOn::Limited { until: Some(until) });
@@ -6620,8 +6667,8 @@ mod continue_tests {
     fn a_claude_turn_charged_after_gpt_was_picked_still_holds_claude() {
         let (mut bench, book) = claude_turn_with_gpt_picked_meanwhile("charged");
         book.read_with(&bench.cx, |book, _| {
-            assert!(book.held_until(AgentKind::Claude).is_some());
-            assert_eq!(book.held_until(AgentKind::Hub), None);
+            assert!(book.held_until(Provider::Claude).is_some());
+            assert_eq!(book.held_until(Provider::ChatGpt), None);
         });
         let turns = prompts(&bench).len();
         bench.runner.update(&mut bench.cx, |runner, cx| {
@@ -6637,8 +6684,8 @@ mod continue_tests {
     fn a_claude_turn_refused_after_gpt_was_picked_leaves_gpts_usage_alone() {
         let (bench, book) = claude_turn_with_gpt_picked_meanwhile("refused");
         book.read_with(&bench.cx, |book, _| {
-            assert!(book.status(AgentKind::Claude).is_some_and(|status| status.is_limited(now())));
-            assert!(book.status(AgentKind::Hub).is_none_or(|status| !status.is_limited(now())));
+            assert!(book.status(Provider::Claude).is_some_and(|status| status.is_limited(now())));
+            assert!(book.status(Provider::ChatGpt).is_none_or(|status| !status.is_limited(now())));
         });
     }
 
@@ -6660,7 +6707,7 @@ mod continue_tests {
         bench.catalog.update(&mut bench.cx, |catalog, _| {
             catalog.models.insert(AgentKind::Hub, vec![sonnet]);
         });
-        book.update(&mut bench.cx, |book, cx| book.hold(AgentKind::Claude, now() + 3600, cx));
+        book.update(&mut bench.cx, |book, cx| book.hold(Provider::Claude, now() + 3600, cx));
         let sent = bench
             .runner
             .update(&mut bench.cx, |runner, cx| runner.send_user("hello".to_owned(), Vec::new(), Vec::new(), cx));
@@ -7191,7 +7238,7 @@ mod continue_tests {
         assert_eq!(bench.read(ThreadRunner::state), ThreadState::Paused);
 
         let mark = bench.continue_with(&to(AgentKind::Claude), Some("Task t1: Keep the notes")).unwrap();
-        assert_eq!(mark.label(), "Continued with Claude Code · Codex reached its usage limit");
+        assert_eq!(mark.label(), "Continued with Claude Code · ChatGPT reached its usage limit");
         // The pause is over for good: nothing of Codex's goes on by itself later.
         assert!(bench.read(|runner| runner.pause().is_none() && runner.resume_timer.is_none()));
         assert_eq!(bench.read(ThreadRunner::agent_kind), Some(AgentKind::Claude));
@@ -7205,7 +7252,7 @@ mod continue_tests {
         let handoff = bench.handoff();
         assert!(handoff.starts_with("Agent Hub: you're continuing work that Codex started"), "{handoff}");
         for part in [
-            "Codex reached its usage limit",
+            "ChatGPT reached its usage limit",
             "Task t1: Keep the notes",
             "User: write the notes",
             "Codex: OK: write the notes",

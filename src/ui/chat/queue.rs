@@ -146,14 +146,16 @@ impl ChatView {
     pub(super) fn render_paused(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let thread = self.thread(cx);
         let pause = thread.pause()?.clone();
-        let agent = thread.agent_kind().map_or("The agent", |kind| kind.name());
+        // Whose limit it is; an agent on neither provider's model, by its own name.
+        let agent = thread.agent_kind().map_or("The agent", ar_agents::AgentKind::name);
+        let plan = thread.usage_plan().map_or(agent, ar_agents::Provider::name);
         let theme = cx.theme().clone();
         let now = crate::clock::now();
         // When the limit resets: as the pause has it, or as the agent's usage said since.
         let until = pause.until.or_else(|| {
-            let (book, kind) =
+            let (book, plan) =
                 (crate::usage::UsageBook::global(cx).filter(|_| pause.is_limit())?, thread.usage_plan()?);
-            book.read(cx).status(kind)?.limited_until(now)
+            book.read(cx).status(plan)?.limited_until(now)
         });
         let thread_ref = ar_tasks::ThreadRef { repo: self.cwd.clone(), id: self.id.clone() };
         let limit = self
@@ -172,12 +174,12 @@ impl ChatView {
                 format!("by {}{why}{until}", by.name).into()
             }
             (None, Some(until)) => format!(
-                "{agent} is out until {} (in {})",
+                "{plan} is out until {} (in {})",
                 crate::usage::clock_time(until, now),
                 crate::usage::span(until - now)
             )
             .into(),
-            (None, None) => format!("{agent} is out until its usage limit resets").into(),
+            (None, None) => format!("{plan} is out until its usage limit resets").into(),
         };
         Some(
             h_flex()

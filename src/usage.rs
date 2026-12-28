@@ -1,7 +1,7 @@
-//! The agents' plan usage in the app: kept in the data layer
+//! The usage of the providers' plans in the app: kept in the data layer
 //! (`ar_data::usage`), which everything reads (the status bar, Settings, the
 //! threads paused by a limit), and kept up to date by each turn's updates and
-//! by the agents' connectors on the sync engine ([`crate::connectors`]).
+//! by the plans' connectors on the sync engine ([`crate::connectors`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -10,33 +10,33 @@ use std::sync::{Arc, PoisonError};
 use gpui::{App, AppContext as _, Context, Entity, Global};
 
 use crate::clock::now;
-use crate::connectors::{AgentConnector, SharedAgent};
+use crate::connectors::{AgentConnector, PlanConnector, SharedAgent};
 use crate::data::{self, Live};
 use ar_agents::usage::{UsageStatus, UsageUpdate};
-use ar_agents::{AgentKind, DetectedAgent, Readiness};
+use ar_agents::{AgentKind, DetectedAgent, Provider, Readiness};
 use ar_pi::account::Account as _;
 use ar_tasks::routing::Vendor;
 
 use crate::ui::workspace::Catalog;
-use ar_data::usage::{self as stored, AgentUsage, ResetAttempt, UsageAction};
+use ar_data::usage::{self as stored, PlanUsage, ResetAttempt, UsageAction};
 use ar_data::{Actor, Hub};
 use ar_store::settings;
 use ar_store::usage::UsageStore;
 
-/// Every agent's usage, as last known; observe it to follow changes.
+/// Every plan's usage, as last known; observe it to follow changes.
 pub struct UsageBook {
     /// The usage as the data layer has it, copied from its live query as it changes.
-    usage: Vec<AgentUsage>,
+    usage: Vec<PlanUsage>,
     agents: Vec<DetectedAgent>,
     /// The agents as their connectors see them.
     shared: BTreeMap<AgentKind, SharedAgent>,
     /// The live query the copy comes from, kept running.
-    _usage: Entity<Live<Vec<AgentUsage>>>,
+    _usage: Entity<Live<Vec<PlanUsage>>>,
     /// Made-up usage for screenshots, which reads don't change.
     frozen: bool,
     /// Whether the sync engine was started with the agents' connectors.
     engine_started: bool,
-    expanded_resets: BTreeSet<AgentKind>,
+    expanded_resets: BTreeSet<Provider>,
 }
 
 struct GlobalBook(Entity<UsageBook>);
@@ -44,8 +44,8 @@ struct GlobalBook(Entity<UsageBook>);
 impl Global for GlobalBook {}
 
 impl UsageBook {
-    /// Starts keeping the usage of `agents`, from the data layer, and has
-    /// their connectors read it again now.
+    /// Starts keeping the usage of the plans `agents` run on, from the data
+    /// layer, and has their connectors read it again now.
     pub fn init(agents: Vec<DetectedAgent>, cx: &mut App) -> Entity<Self> {
         import(&data::hub(cx), &settings::usage_file(), &settings::data_dir());
         let book = Self::new_global(cx);
@@ -60,7 +60,7 @@ impl UsageBook {
     }
 
     fn new_global(cx: &mut App) -> Entity<Self> {
-        let usage = Live::new(&[<AgentUsage as ar_data::Entity>::KIND], stored::all, cx);
+        let usage = Live::new(&[<PlanUsage as ar_data::Entity>::KIND], stored::all, cx);
         let book = cx.new(|cx| {
             cx.observe(&usage, |this: &mut Self, usage, cx| {
                 if !this.frozen {
@@ -88,80 +88,81 @@ impl UsageBook {
         cx.try_global::<GlobalBook>().map(|global| global.0.clone())
     }
 
-    /// What's known of `agent`'s usage.
-    pub fn status(&self, agent: AgentKind) -> Option<&UsageStatus> {
-        self.usage(agent).map(|usage| &usage.status)
+    /// What's known of the usage of `provider`'s plan.
+    pub fn status(&self, provider: Provider) -> Option<&UsageStatus> {
+        self.usage(provider).map(|usage| &usage.status)
     }
 
-    fn usage(&self, agent: AgentKind) -> Option<&AgentUsage> {
-        self.usage.iter().find(|usage| usage.status.agent == agent)
+    fn usage(&self, provider: Provider) -> Option<&PlanUsage> {
+        self.usage.iter().find(|usage| usage.status.provider == provider)
     }
 
-    /// The agents whose usage the app keeps, in order; Agent Hub's own once
-    /// it's signed in to `ChatGPT`, whose plan it is.
-    /// Claude Code's, when only Hub runs on its plan, once there's something of it.
-    pub fn agents(&self) -> impl Iterator<Item = AgentKind> + '_ {
-        let shown = |kind: &AgentKind| match kind {
-            AgentKind::Hub => crate::chatgpt::ACCOUNT.signed_in(),
-            AgentKind::Claude => {
-                data::settings().read(|settings| settings.agent_enabled(AgentKind::Claude))
-                    || self.status(AgentKind::Claude).is_some_and(|status| !status.windows.is_empty())
+    /// The providers whose plans' usage shows, in order: `ChatGPT` with Codex
+    /// on, or Hub signed in to it; Claude with Claude Code on, or with only Hub
+    /// to run on it, once there's something of it.
+    pub fn plans(&self) -> impl Iterator<Item = Provider> + '_ {
+        let has = |kind| self.agents.iter().any(|agent| agent.kind == kind);
+        let shown = move |provider: &Provider| match provider {
+            Provider::ChatGpt => has(AgentKind::Codex) || (has(AgentKind::Hub) && crate::chatgpt::ACCOUNT.signed_in()),
+            Provider::Claude => {
+                has(AgentKind::Claude)
+                    && (data::settings().read(|settings| settings.agent_enabled(AgentKind::Claude))
+                        || self.status(Provider::Claude).is_some_and(|status| !status.windows.is_empty()))
             }
-            AgentKind::Codex => true,
         };
-        self.agents.iter().map(|agent| agent.kind).filter(shown)
+        Provider::ALL.into_iter().filter(shown)
     }
 
-    /// Until when Agent Hub's own agent starts no turn on `agent`'s plan.
-    pub fn held_until(&self, agent: AgentKind) -> Option<i64> {
-        self.usage(agent).and_then(|usage| usage.held_until).filter(|until| *until > now())
+    /// Until when Agent Hub's own agent starts no turn on `provider`'s plan.
+    pub fn held_until(&self, provider: Provider) -> Option<i64> {
+        self.usage(provider).and_then(|usage| usage.held_until).filter(|until| *until > now())
     }
 
-    /// Holds Agent Hub's own agent off `agent`'s plan until `until`.
-    pub fn hold(&mut self, agent: AgentKind, until: i64, cx: &mut Context<Self>) {
+    /// Holds Agent Hub's own agent off `provider`'s plan until `until`.
+    pub fn hold(&mut self, provider: Provider, until: i64, cx: &mut Context<Self>) {
         // Shown here at once: the next turn may start before the data's copy follows.
-        if let Some(usage) = self.usage.iter_mut().find(|usage| usage.status.agent == agent) {
+        if let Some(usage) = self.usage.iter_mut().find(|usage| usage.status.provider == provider) {
             usage.held_until = usage.held_until.max(Some(until));
         } else {
-            self.usage.push(AgentUsage { held_until: Some(until), ..AgentUsage::new(agent) });
+            self.usage.push(PlanUsage { held_until: Some(until), ..PlanUsage::new(provider) });
         }
-        data::apply(Actor::Connector { name: stored::key(agent) }, UsageAction::Hold { agent, until }, cx);
+        data::apply(connector(provider), UsageAction::Hold { provider, until }, cx);
     }
 
-    /// Whether the agent's CLI doesn't answer usage reads.
-    pub fn is_unsupported(&self, agent: AgentKind) -> bool {
-        self.usage(agent).is_some_and(|usage| usage.unsupported)
+    /// Whether the CLI it's read from doesn't answer usage reads.
+    pub fn is_unsupported(&self, provider: Provider) -> bool {
+        self.usage(provider).is_some_and(|usage| usage.unsupported)
     }
 
-    /// Why reading `agent`'s usage failed last, if it did.
-    pub fn error(&self, agent: AgentKind) -> Option<&str> {
-        self.usage(agent).and_then(|usage| usage.error.as_deref())
+    /// Why reading the usage of `provider`'s plan failed last, if it did.
+    pub fn error(&self, provider: Provider) -> Option<&str> {
+        self.usage(provider).and_then(|usage| usage.error.as_deref())
     }
 
-    pub fn reset_attempt(&self, agent: AgentKind) -> Option<&ResetAttempt> {
-        self.usage(agent).and_then(|usage| usage.reset_attempt.as_ref())
+    pub fn reset_attempt(&self, provider: Provider) -> Option<&ResetAttempt> {
+        self.usage(provider).and_then(|usage| usage.reset_attempt.as_ref())
     }
 
-    pub fn resets_expanded(&self, agent: AgentKind) -> bool {
-        self.expanded_resets.contains(&agent)
+    pub fn resets_expanded(&self, provider: Provider) -> bool {
+        self.expanded_resets.contains(&provider)
     }
 
-    pub fn toggle_resets(&mut self, agent: AgentKind, cx: &mut Context<Self>) {
-        if !self.expanded_resets.remove(&agent) {
-            self.expanded_resets.insert(agent);
+    pub fn toggle_resets(&mut self, provider: Provider, cx: &mut Context<Self>) {
+        if !self.expanded_resets.remove(&provider) {
+            self.expanded_resets.insert(provider);
         }
         cx.notify();
     }
 
-    /// Takes in what `agent` said about its usage, such as during a turn.
-    pub fn record(&mut self, agent: AgentKind, update: UsageUpdate, cx: &mut Context<Self>) {
+    /// Takes in what an agent said of the usage of `provider`'s plan, such as during a turn.
+    pub fn record(&mut self, provider: Provider, update: UsageUpdate, cx: &mut Context<Self>) {
         if !self.frozen {
-            data::apply(Actor::Connector { name: stored::key(agent) }, UsageAction::Record { agent, update }, cx);
+            data::apply(connector(provider), UsageAction::Record { provider, update }, cx);
         }
     }
 
-    /// Keeps the usage of `agents` only, the ones the user has on: the sync
-    /// engine runs their connectors, which read their usage at once.
+    /// Keeps the usage of the plans `agents` run on, the ones the user has on:
+    /// the sync engine runs their connectors, and the plans', which read it at once.
     pub fn set_agents(&mut self, agents: Vec<DetectedAgent>, cx: &mut Context<Self>) {
         let kinds = |agents: &[DetectedAgent]| agents.iter().map(|agent| agent.kind).collect::<Vec<_>>();
         // A running connector sees at once what changed, such as its CLI's version.
@@ -176,31 +177,42 @@ impl UsageBook {
         // The engine runs from the start, with no agents too: the app's own connectors (git) are on it.
         if kinds(&agents) != kinds(&self.agents) || !self.engine_started {
             self.engine_started = true;
-            data::run_connectors(move || AgentConnector::all(shared), cx);
+            data::run_connectors(
+                move || {
+                    let plans = PlanConnector::all(&shared);
+                    AgentConnector::all(shared).into_iter().chain(plans).collect()
+                },
+                cx,
+            );
         }
         self.agents = agents;
         cx.notify();
     }
 
-    /// Asks the connector to read this agent's usage in the background.
-    pub fn refresh(&mut self, agent: AgentKind, cx: &mut Context<Self>) {
-        // The read starts the agent's CLI: not while its sign-in is being renewed by another run.
-        if self.frozen || crate::sign_in::closed(agent, cx) {
+    /// Asks the connector to read the usage of `provider`'s plan in the background.
+    pub fn refresh(&mut self, provider: Provider, cx: &mut Context<Self>) {
+        // Claude's is read through Claude Code: not while its sign-in is being renewed by another run.
+        if self.frozen || (provider == Provider::Claude && crate::sign_in::closed(AgentKind::Claude, cx)) {
             return;
         }
-        data::apply(Actor::App, UsageAction::Refresh { agent }, cx);
+        data::apply(Actor::App, UsageAction::Refresh { provider }, cx);
     }
 
-    /// Shows `update` as `agent`'s usage, without saving it, for screenshots.
+    /// Shows `update` as the usage of `provider`'s plan, without saving it, for screenshots.
     #[cfg(debug_assertions)]
-    fn test_status(&mut self, agent: AgentKind, update: UsageUpdate, cx: &mut Context<Self>) {
-        let mut usage = self.usage(agent).cloned().unwrap_or_else(|| AgentUsage::new(agent));
+    fn test_status(&mut self, provider: Provider, update: UsageUpdate, cx: &mut Context<Self>) {
+        let mut usage = self.usage(provider).cloned().unwrap_or_else(|| PlanUsage::new(provider));
         usage.status.apply(update, now());
-        self.usage.retain(|known| known.status.agent != agent);
+        self.usage.retain(|known| known.status.provider != provider);
         self.usage.push(usage);
-        self.usage.sort_by_key(|usage| usage.status.agent);
+        self.usage.sort_by_key(|usage| usage.status.provider);
         cx.notify();
     }
+}
+
+/// Who writes what's said of `provider`'s plan.
+fn connector(provider: Provider) -> Actor {
+    Actor::Connector { name: stored::connector(provider).to_owned() }
 }
 
 /// Brings in the usage `file` (`usage.json`) kept, once, after copying it to
@@ -221,27 +233,44 @@ fn import(hub: &Hub, file: &Path, data_dir: &Path) {
     }
     let statuses = UsageStore::new(file.to_path_buf()).load().all().to_vec();
     match hub.apply(&Actor::App, &UsageAction::Import(statuses)) {
-        Ok(_) => tracing::info!("Imported the agents' usage into the data layer"),
-        Err(err) => tracing::error!("Could not import the agents' usage: {err}"),
+        Ok(_) => tracing::info!("Imported the plans' usage into the data layer"),
+        Err(err) => tracing::error!("Could not import the plans' usage: {err}"),
     }
 }
 
-/// Enabled agents eligible for a continuation offer, with their last known usage.
-/// Agent Hub's own isn't one: it's never offered in place of another.
+/// What a thread paused at a limit could go on with: the enabled agents, each
+/// on the plan it runs on with its usage. Hub is there once for each provider
+/// whose models it lists.
 pub fn vendors(kinds: impl IntoIterator<Item = AgentKind>, catalog: &Catalog, cx: &App) -> Vec<Vendor> {
     let book = UsageBook::global(cx);
     let book = book.as_ref().map(|book| book.read(cx));
+    let vendor = |agent, model, provider| Vendor {
+        agent,
+        model,
+        provider,
+        usage: book.and_then(|book| book.status(provider)).cloned(),
+    };
     kinds
         .into_iter()
-        .filter(|kind| *kind != AgentKind::Hub)
         .filter(|kind| {
             !matches!(catalog.readiness.get(kind), Some(Readiness::SignedOut { .. } | Readiness::Unsupported { .. }))
         })
-        .map(|agent| Vendor { agent, usage: book.and_then(|book| book.status(agent)).cloned() })
+        .flat_map(|agent| {
+            if agent != AgentKind::Hub {
+                return agent.plan(None).map(|provider| vendor(agent, None, provider)).into_iter().collect();
+            }
+            let models = catalog.models.get(&agent).map_or(&[][..], Vec::as_slice);
+            // The first listed is the provider's newest, or its own default.
+            let first = |provider| models.iter().find(|model| agent.plan(Some(&model.id)) == Some(provider));
+            Provider::ALL
+                .into_iter()
+                .filter_map(|provider| Some(vendor(agent, Some(first(provider)?.id.clone()), provider)))
+                .collect::<Vec<_>>()
+        })
         .collect()
 }
 
-/// Made-up usage for screenshots: Claude Code with room, Codex limited.
+/// Made-up usage for screenshots: Claude with room, `ChatGPT` limited.
 #[cfg(debug_assertions)]
 pub fn test_usage(cx: &mut App) {
     use ar_agents::usage::{Credits, UsageWindow};
@@ -272,19 +301,19 @@ pub fn test_usage(cx: &mut App) {
         }),
         ..UsageUpdate::default()
     };
-    let codex = UsageUpdate {
+    let chatgpt = UsageUpdate {
         plan: Some("team".into()),
         windows: vec![window("primary", "5-hour", 100., 47 * 60), window("secondary", "Weekly", 26., 5 * 86_400)],
         complete: true,
         limited: Some(true),
-        reason: Some(ar_agents::usage::limit_text(AgentKind::Codex, "5-hour", Some(now + 47 * 60), |at| {
+        reason: Some(ar_agents::usage::limit_text(Provider::ChatGpt, "5-hour", Some(now + 47 * 60), |at| {
             clock_time(at, now)
         })),
         ..UsageUpdate::default()
     };
     book.update(cx, |book, cx| {
-        book.test_status(AgentKind::Claude, claude, cx);
-        book.test_status(AgentKind::Codex, codex, cx);
+        book.test_status(Provider::Claude, claude, cx);
+        book.test_status(Provider::ChatGpt, chatgpt, cx);
         book.frozen = true;
     });
 }
@@ -312,7 +341,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("usage.json");
         let mut usage = ar_store::usage::Usage::default();
-        usage.record(AgentKind::Claude, UsageUpdate { plan: Some("team".into()), ..UsageUpdate::default() }, 10);
+        usage.record(Provider::Claude, UsageUpdate { plan: Some("team".into()), ..UsageUpdate::default() }, 10);
         UsageStore::new(file.clone()).save(&usage).unwrap();
         let before = std::fs::read(&file).unwrap();
         let hub = Hub::in_memory().unwrap();

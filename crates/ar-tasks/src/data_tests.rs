@@ -693,6 +693,7 @@ fn reviewed_marks_and_drafts_are_imported_once_and_left_as_they_were() {
 #[test]
 fn start_uses_assignment_then_settings_even_when_another_agent_has_more_usage_left() {
     use ar_agents::AgentKind::{Claude, Codex};
+    use ar_agents::Provider;
     use ar_agents::usage::{UsageUpdate, UsageWindow};
     use ar_data::settings::store::Store;
     use ar_data::usage::UsageAction;
@@ -700,10 +701,10 @@ fn start_uses_assignment_then_settings_even_when_another_agent_has_more_usage_le
     let hub = std::sync::Arc::new(Hub::in_memory().unwrap());
     let settings = Store::new(hub.clone());
     settings.try_update(|settings| settings.agents = vec![Claude, Codex]).unwrap();
-    for (agent, id, used_percent) in [(Claude, "five_hour", 10.0), (Codex, "primary", 90.0)] {
+    for (provider, id, used_percent) in [(Provider::Claude, "five_hour", 10.0), (Provider::ChatGpt, "primary", 90.0)] {
         let window = UsageWindow { id: id.into(), label: "5-hour".into(), used_percent, resets_at: None };
         let update = UsageUpdate { windows: vec![window], ..UsageUpdate::default() };
-        hub.apply(&DataActor::App, &UsageAction::Record { agent, update }).unwrap();
+        hub.apply(&DataActor::App, &UsageAction::Record { provider, update }).unwrap();
     }
 
     let named = crate::AgentSpec { kind: Codex, model: Some("gpt".into()), effort: Some("high".into()) };

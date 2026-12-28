@@ -1,4 +1,5 @@
-# Codex's banked limit resets in the usage popover: a card in Codex's section,
+# ChatGPT's banked limit resets in the usage popover, read and applied through
+# Codex while Hub isn't signed in: a card in ChatGPT's section,
 # "2 limit resets available", with a primary Apply for the reset that expires
 # soonest and that reset's windows and expiry under it, warned within 48 hours.
 # "See more resets" lists the other with its own Apply. Apply confirms first,
@@ -9,7 +10,7 @@
 # setup: python3 -c "import json, os; path = os.environ['XDG'] + '/config/agent-hub/settings.json'; settings = json.load(open(path)); settings['agents'] = ['claude', 'codex']; settings['agent_defaults']['codex'] = {'path': os.environ['ROOT'] + '/scripts/fake-codex.py'}; json.dump(settings, open(path, 'w'))"
 # setup: python3 -c "import json, os, time; state = os.environ['XDG'] + '/state'; now = int(time.time()); open(state + '/fake-codex-limit', 'w').write(str(now + 3600)); json.dump([{'id': 'credit-soon', 'title': 'Full reset (Weekly + 5 hr)', 'expiresAt': now + 30 * 3600}, {'id': 'credit-later', 'title': 'Full reset (Weekly + 5 hr)', 'expiresAt': now + 20 * 86400}], open(state + '/fake-codex-resets.json', 'w'))"
 text Message Claude Code
-within 20 sql SELECT json_extract(body, '$.status.limit_resets.available_count') FROM entities WHERE kind = 'usage' AND id = 'codex' => 2
+within 20 sql SELECT json_extract(body, '$.status.limit_resets.available_count') FROM entities WHERE kind = 'plan_usage' AND id = 'chatgpt' => 2
 click 1255 884
 text 2 limit resets available
 scroll 1120 700 10
@@ -19,17 +20,17 @@ text See more resets
 scroll 1120 700 10
 shot expanded
 click 1012 781
-text Reset Codex's limits now?
+text Reset ChatGPT's limits now?
 shot confirm
 click 808 494
-notext Reset Codex's limits now?
-within 30 sql SELECT json_type(body, '$.reset_attempt.result.Ok') = 'null' FROM entities WHERE kind = 'usage' AND id = 'codex' => 1
+notext Reset ChatGPT's limits now?
+within 30 sql SELECT json_type(body, '$.reset_attempt.result.Ok') = 'null' FROM entities WHERE kind = 'plan_usage' AND id = 'chatgpt' => 1
 # The toast isn't in the accessibility tree: the app logs what it says, and the shot shows it.
 within 10 log Limit reset: Limit reset applied
 shot toast
-sql SELECT json_extract(body, '$.status.limit_resets.available_count') FROM entities WHERE kind = 'usage' AND id = 'codex' => 1
+sql SELECT json_extract(body, '$.status.limit_resets.available_count') FROM entities WHERE kind = 'plan_usage' AND id = 'chatgpt' => 1
 # Apply spent the reset that expires soonest.
-sql SELECT json_extract(body, '$.status.limit_resets.resets[0].id') FROM entities WHERE kind = 'usage' AND id = 'codex' => credit-later
+sql SELECT json_extract(body, '$.status.limit_resets.resets[0].id') FROM entities WHERE kind = 'plan_usage' AND id = 'chatgpt' => credit-later
 # The popover closed with the dialog; opened again, the limit is gone, so the
 # card offers nothing: a reset is only offered at a limit.
 click 1255 884

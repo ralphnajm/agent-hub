@@ -1,6 +1,6 @@
 # Agent Hub's own agent on Claude, by its real helper and pi-claude-code against a stand-in Claude Code
 # (scripts/fake-claude.py, on a plan) and a stand-in OpenAI: one thread goes from GPT to Claude and back, keeping its
-# conversation; it searches there with a claude of its own; Claude's usage is Claude Code's record, read while that agent is off; a reply charged to usage credits
+# conversation; it searches there with a claude of its own; Claude's usage is the plan's, read while Claude Code is off; a reply charged to usage credits
 # pauses the thread and holds Claude turns over a restart, with the guard lifted in the app's environment. No claude
 # process is left behind.
 # setup: ln -s "${BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/debug/agent-hub}" "$HOME/agent-hub"
@@ -60,8 +60,8 @@ within 30 entity thread agent=hub state=idle
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%WebSearch%' AND body LIKE '%Announcing Rust 1.90.0](https://blog.rust-lang.org/%' => 1
 sh grep -q '"search": {"query": "rust release notes"}' "$XDG/state/claude.jsonl"
 shot claude-searched
-# Claude's plan usage is Claude Code's record, read though that agent is off.
-within 30 sql SELECT json_extract(body, '$.status.windows[0].label') FROM entities WHERE kind = 'usage' AND id = 'claude' => 5-hour
+# Claude's plan usage is read though Claude Code is off.
+within 30 sql SELECT json_extract(body, '$.status.windows[0].label') FROM entities WHERE kind = 'plan_usage' AND id = 'claude' => 5-hour
 shot claude
 # And back.
 click Agent and model
@@ -82,11 +82,11 @@ type use credits
 key Return
 within 30 entity thread agent=hub state=paused
 textmatch Claude usage credits were charged: Hub starts no Claude turn until [0-9:]+\.
-sql SELECT json_extract(body, '$.held_until') > unixepoch() FROM entities WHERE kind = 'usage' AND id = 'claude' => 1
+sql SELECT json_extract(body, '$.held_until') > unixepoch() FROM entities WHERE kind = 'plan_usage' AND id = 'claude' => 1
 shot charged
 restart
 entity thread agent=hub state=paused
-sql SELECT json_extract(body, '$.held_until') > unixepoch() FROM entities WHERE kind = 'usage' AND id = 'claude' => 1
+sql SELECT json_extract(body, '$.held_until') > unixepoch() FROM entities WHERE kind = 'plan_usage' AND id = 'claude' => 1
 # The guard's variable never reached Claude Code.
 sh grep -q . "$XDG/state/claude.jsonl" && ! grep -q PI_CLAUDE_CODE_ALLOW "$XDG/state/claude.jsonl"
 shot restarted

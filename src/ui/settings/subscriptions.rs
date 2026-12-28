@@ -8,7 +8,7 @@ use gpui_component::{Theme, h_flex};
 
 use super::page::SettingsPage;
 use super::store;
-use crate::ui::subscriptions::{self, ClaudeAccount, Subscription};
+use crate::ui::subscriptions::{self, ClaudeAccount, Provider};
 use ar_pi::account::Account as _;
 use ar_store::settings::schema::{Def, Kind};
 
@@ -31,18 +31,11 @@ impl Tone {
 }
 
 /// The subscription a row is for.
-pub(super) fn of(kind: &Kind) -> Option<Subscription> {
+pub(super) fn of(kind: &Kind) -> Option<Provider> {
     match kind {
-        Kind::Subscription("chatgpt") => Some(Subscription::ChatGpt),
-        Kind::Subscription("claude") => Some(Subscription::Claude),
+        Kind::Subscription("chatgpt") => Some(Provider::ChatGpt),
+        Kind::Subscription("claude") => Some(Provider::Claude),
         _ => None,
-    }
-}
-
-pub(super) fn logo(which: Subscription) -> gpui_component::Icon {
-    match which {
-        Subscription::ChatGpt => crate::ui::assets::agent_icon(AgentKind::Codex),
-        Subscription::Claude => crate::ui::assets::agent_icon(AgentKind::Claude),
     }
 }
 
@@ -52,13 +45,13 @@ fn hub_is_on() -> bool {
 
 impl SettingsPage {
     /// What the row of `def` says: how the subscription stands.
-    pub(super) fn subscription_line(&self, def: &Def, which: Subscription, cx: &mut App) -> (String, Tone) {
+    pub(super) fn subscription_line(&self, def: &Def, which: Provider, cx: &mut App) -> (String, Tone) {
         let shared = subscriptions::global(cx);
         let this = shared.read(cx);
         let state = this.state(which);
         let plain = |line: &str| (line.to_owned(), Tone::Plain);
         let has_hub = self.detected.iter().any(|agent| agent.kind == AgentKind::Hub);
-        if which == Subscription::ChatGpt && !has_hub {
+        if which == Provider::ChatGpt && !has_hub {
             return plain("This build came without Hub");
         }
         if let Some((line, warn)) = subscriptions::waiting(which, cx) {
@@ -67,7 +60,7 @@ impl SettingsPage {
         if state.signing_out {
             return plain("Signing out…");
         }
-        if which == Subscription::ChatGpt && !hub_is_on() {
+        if which == Provider::ChatGpt && !hub_is_on() {
             return plain("Enable Hub to sign in");
         }
         if state.confirming {
@@ -77,7 +70,7 @@ impl SettingsPage {
         let as_whom =
             |email: Option<&str>| email.map_or_else(|| "Signed in".to_owned(), |email| format!("Signed in as {email}"));
         match which {
-            Subscription::ChatGpt => {
+            Provider::ChatGpt => {
                 let account = &crate::chatgpt::ACCOUNT;
                 if account.signed_in() {
                     return (as_whom(account.email().as_deref()), Tone::Plain);
@@ -87,7 +80,7 @@ impl SettingsPage {
                     (line.to_owned(), Tone::Warning)
                 })
             }
-            Subscription::Claude => match &this.account {
+            Provider::Claude => match &this.account {
                 ClaudeAccount::Unread => plain("Checking…"),
                 ClaudeAccount::Missing => ("Claude Code isn't installed".to_owned(), Tone::Warning),
                 ClaudeAccount::Unknown => ("Error: couldn't ask Claude Code".to_owned(), Tone::Error),
@@ -107,13 +100,8 @@ impl SettingsPage {
         }
     }
 
-    pub(super) fn render_subscription_control(
-        &self,
-        def: &Def,
-        which: Subscription,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let usable = which == Subscription::Claude
+    pub(super) fn render_subscription_control(&self, def: &Def, which: Provider, cx: &mut Context<Self>) -> AnyElement {
+        let usable = which == Provider::Claude
             || (hub_is_on() && self.detected.iter().any(|agent| agent.kind == AgentKind::Hub));
         let place = subscriptions::Spot::Row { id: &def.id, usable };
         h_flex().gap_1().children(subscriptions::buttons(which, place, cx)).into_any_element()

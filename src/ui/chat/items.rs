@@ -29,7 +29,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::lightbox::Picture;
 use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use crate::ui::subscriptions::{self, Spot, Subscription};
+use crate::ui::subscriptions::{self, Provider, Spot};
 use crate::ui::syntax;
 use ar_agents::ToolKind;
 use ar_agents::transcript::{Activity, Item, NO_REPLY, ToolStatus, is_no_reply};
@@ -178,12 +178,7 @@ fn retry_button(index: usize, view: &Entity<ChatView>, cx: &App) -> Option<Butto
 }
 
 /// Sign in, on the thread's last error when that's what it asks for.
-fn sign_in_buttons(
-    error: &str,
-    index: usize,
-    view: &Entity<ChatView>,
-    cx: &App,
-) -> (Option<Subscription>, Vec<Button>) {
+fn sign_in_buttons(error: &str, index: usize, view: &Entity<ChatView>, cx: &App) -> (Option<Provider>, Vec<Button>) {
     let chat = view.read(cx);
     let thread = chat.thread(cx);
     if chat.read_only(cx) || thread.is_done() || index + 1 != thread.transcript.items.len() {
@@ -199,7 +194,7 @@ fn sign_in_buttons(
     };
     // Signed in to ChatGPT since, Retry is all it takes. Claude Code may say
     // it's signed in while what it has doesn't work.
-    if which == Subscription::ChatGpt && !subscriptions::lacks(which, cx) {
+    if which == Provider::ChatGpt && !subscriptions::lacks(which, cx) {
         return (None, Vec::new());
     }
     (Some(which), subscriptions::buttons(which, Spot::Thread { id: "error", named: false }, cx))

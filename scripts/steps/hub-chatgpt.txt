@@ -47,7 +47,7 @@ click Message Hub
 type hit the limit
 key Return
 within 30 entity thread agent=hub state=paused
-textmatch Hub hit its .*limit \(resets .*\)\.
+textmatch ChatGPT hit its .*limit \(resets .*\)\.
 shot paused
 # Still paused after a restart, then on by itself.
 restart
@@ -64,7 +64,7 @@ click Message Hub
 type search how to spend credits
 key Return
 within 30 entity thread "title=Stand-in chat" state=paused
-textmatch Hub hit its 5-hour limit \(resets .*\)\.
+textmatch ChatGPT hit its 5-hour limit \(resets .*\)\.
 shot held
 # A new chat sends nothing either, and isn't named by a model meanwhile.
 click 25 66

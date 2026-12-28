@@ -5,7 +5,7 @@
 use std::net::{Ipv4Addr, TcpListener};
 use std::time::Duration;
 
-pub use ar_agents::Subscription;
+pub use ar_agents::Provider;
 
 use ar_agents::AgentKind;
 use ar_pi::account::{Account as _, CALLBACK_PORT, SignInStep, SignedIn};
@@ -103,17 +103,17 @@ fn port_is_taken() -> bool {
 }
 
 impl Subscriptions {
-    pub fn state(&self, which: Subscription) -> &State {
+    pub fn state(&self, which: Provider) -> &State {
         match which {
-            Subscription::ChatGpt => &self.chatgpt,
-            Subscription::Claude => &self.claude,
+            Provider::ChatGpt => &self.chatgpt,
+            Provider::Claude => &self.claude,
         }
     }
 
-    fn state_mut(&mut self, which: Subscription) -> &mut State {
+    fn state_mut(&mut self, which: Provider) -> &mut State {
         match which {
-            Subscription::ChatGpt => &mut self.chatgpt,
-            Subscription::Claude => &mut self.claude,
+            Provider::ChatGpt => &mut self.chatgpt,
+            Provider::Claude => &mut self.claude,
         }
     }
 
@@ -134,27 +134,27 @@ impl Subscriptions {
         .detach();
     }
 
-    pub fn sign_in(&mut self, which: Subscription, cx: &mut Context<Self>) {
+    pub fn sign_in(&mut self, which: Provider, cx: &mut Context<Self>) {
         if self.state(which).flow.is_some() || self.state(which).signing_out {
             return;
         }
         let state = self.state_mut(which);
         (state.failed, state.confirming) = (None, false);
         match which {
-            Subscription::ChatGpt => self.sign_in_to_chatgpt(cx),
-            Subscription::Claude => self.sign_in_to_claude(cx),
+            Provider::ChatGpt => self.sign_in_to_chatgpt(cx),
+            Provider::Claude => self.sign_in_to_claude(cx),
         }
         cx.notify();
     }
 
     /// Stops the sign-in that's waiting; it says so by going away.
-    pub fn cancel(&self, which: Subscription) {
+    pub fn cancel(&self, which: Provider) {
         if let Some(flow) = &self.state(which).flow {
             flow.control.stop();
         }
     }
 
-    pub fn copy_link(&self, which: Subscription, cx: &mut Context<Self>) {
+    pub fn copy_link(&self, which: Provider, cx: &mut Context<Self>) {
         if let Some(link) = self.state(which).flow.as_ref().and_then(|flow| flow.link.clone()) {
             cx.write_to_clipboard(ClipboardItem::new_string(link));
             toast(Notification::success("Link copied"), cx);
@@ -162,7 +162,7 @@ impl Subscriptions {
     }
 
     /// Gives the waiting sign-in what the user copied from the browser.
-    pub fn paste(&self, which: Subscription, cx: &mut Context<Self>) {
+    pub fn paste(&self, which: Provider, cx: &mut Context<Self>) {
         let Some(flow) = &self.state(which).flow else { return };
         let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
         match copied.trim().lines().next() {
@@ -173,14 +173,14 @@ impl Subscriptions {
         }
     }
 
-    fn fail(&mut self, which: Subscription, why: String, cx: &mut Context<Self>) {
+    fn fail(&mut self, which: Provider, why: String, cx: &mut Context<Self>) {
         tracing::info!("A {} sign-in didn't work", which.name());
         toast(Notification::error(format!("Couldn't sign in to {}: {why}", which.name())), cx);
         self.state_mut(which).failed = Some(why);
     }
 
     fn sign_in_to_chatgpt(&mut self, cx: &mut Context<Self>) {
-        let which = Subscription::ChatGpt;
+        let which = Provider::ChatGpt;
         let Some(helper) = ar_agents::program_path(AgentKind::Hub) else {
             return self.fail(which, "this build came without Hub".to_owned(), cx);
         };
@@ -236,7 +236,7 @@ impl Subscriptions {
     }
 
     fn sign_in_to_claude(&mut self, cx: &mut Context<Self>) {
-        let which = Subscription::Claude;
+        let which = Provider::Claude;
         let Some(claude) = crate::agents::claude_command() else {
             self.account = ClaudeAccount::Missing;
             return self.fail(which, "Claude Code isn't installed".to_owned(), cx);
@@ -294,13 +294,13 @@ impl Subscriptions {
     }
 
     /// Asks to be sure before signing out, or takes that back.
-    pub fn confirm_sign_out(&mut self, which: Subscription, confirming: bool, cx: &mut Context<Self>) {
+    pub fn confirm_sign_out(&mut self, which: Provider, confirming: bool, cx: &mut Context<Self>) {
         self.state_mut(which).confirming = confirming;
         cx.notify();
     }
 
     /// Opens the sign-in page, and keeps its address for the user to copy.
-    fn open(&mut self, which: Subscription, url: String, cx: &mut Context<Self>) {
+    fn open(&mut self, which: Provider, url: String, cx: &mut Context<Self>) {
         if let Err(err) = crate::browser::open(&url) {
             tracing::warn!("Couldn't open a browser to sign in: {err}");
             toast(Notification::error("Couldn't open the browser: copy the link instead"), cx);
@@ -311,14 +311,14 @@ impl Subscriptions {
         cx.notify();
     }
 
-    pub fn sign_out(&mut self, which: Subscription, cx: &mut Context<Self>) {
+    pub fn sign_out(&mut self, which: Provider, cx: &mut Context<Self>) {
         if self.state(which).signing_out || self.state(which).flow.is_some() {
             return;
         }
         let state = self.state_mut(which);
         (state.signing_out, state.failed, state.confirming) = (true, None, false);
         match which {
-            Subscription::ChatGpt => {
+            Provider::ChatGpt => {
                 cx.spawn(async move |this, cx| {
                     cx.background_spawn(async { crate::chatgpt::ACCOUNT.replace(None) }).await;
                     let _ = this.update(cx, |this, cx| {
@@ -329,7 +329,7 @@ impl Subscriptions {
                 })
                 .detach();
             }
-            Subscription::Claude => {
+            Provider::Claude => {
                 let program = crate::agents::claude_command();
                 cx.spawn(async move |this, cx| {
                     let (signed_out, account) = cx
@@ -379,7 +379,7 @@ pub enum Spot<'a> {
 
 /// The buttons that sign in to `which`, or out, as it stands: the same in
 /// Settings and in a thread that needs it.
-pub fn buttons(which: Subscription, spot: Spot, cx: &App) -> Vec<Button> {
+pub fn buttons(which: Provider, spot: Spot, cx: &App) -> Vec<Button> {
     let Some(shared) = cx.try_global::<Shared>().map(|shared| shared.0.clone()) else { return Vec::new() };
     let name = which.name();
     let at = match spot {
@@ -397,7 +397,7 @@ pub fn buttons(which: Subscription, spot: Spot, cx: &App) -> Vec<Button> {
     if let Some(flow) = &state.flow {
         let mut buttons = Vec::new();
         if flow.paste {
-            let what = if which == Subscription::Claude { "code" } else { "address" };
+            let what = if which == Provider::Claude { "code" } else { "address" };
             let shared = shared.clone();
             buttons.push(
                 button("paste", "Paste", format!("Paste {name} {what}"))
@@ -416,7 +416,7 @@ pub fn buttons(which: Subscription, spot: Spot, cx: &App) -> Vec<Button> {
         );
         return buttons;
     }
-    if which == Subscription::Claude && this.account == ClaudeAccount::Missing {
+    if which == Provider::Claude && this.account == ClaudeAccount::Missing {
         return vec![
             button("install", "Install", "Install Claude Code".to_owned())
                 .on_click(|_, _, cx| cx.open_url(INSTALL_CLAUDE)),
@@ -432,8 +432,8 @@ pub fn buttons(which: Subscription, spot: Spot, cx: &App) -> Vec<Button> {
         Spot::Thread { named, .. } => {
             let label = match (named, which) {
                 (false, _) => "Sign in",
-                (true, Subscription::ChatGpt) => "Sign in to ChatGPT",
-                (true, Subscription::Claude) => "Sign in to Claude",
+                (true, Provider::ChatGpt) => "Sign in to ChatGPT",
+                (true, Provider::Claude) => "Sign in to Claude",
             };
             return vec![sign_in(label)];
         }
@@ -441,8 +441,8 @@ pub fn buttons(which: Subscription, spot: Spot, cx: &App) -> Vec<Button> {
     };
     let signing_out = state.signing_out;
     let signed_in = match which {
-        Subscription::ChatGpt => usable && crate::chatgpt::ACCOUNT.signed_in(),
-        Subscription::Claude => matches!(this.account, ClaudeAccount::SignedIn { .. }),
+        Provider::ChatGpt => usable && crate::chatgpt::ACCOUNT.signed_in(),
+        Provider::Claude => matches!(this.account, ClaudeAccount::SignedIn { .. }),
     };
     if state.confirming && signed_in {
         let (keep, out) = (shared.clone(), shared.clone());
@@ -461,7 +461,7 @@ pub fn buttons(which: Subscription, spot: Spot, cx: &App) -> Vec<Button> {
             move |_, _, cx| {
                 shared.update(cx, |this, cx| {
                     // Claude's is Claude Code's, used beyond this app: it says so first.
-                    if which == Subscription::Claude {
+                    if which == Provider::Claude {
                         this.confirm_sign_out(which, true, cx);
                     } else {
                         this.sign_out(which, cx);
@@ -470,30 +470,30 @@ pub fn buttons(which: Subscription, spot: Spot, cx: &App) -> Vec<Button> {
             },
         )];
     }
-    let unread = which == Subscription::Claude && this.account == ClaudeAccount::Unread;
+    let unread = which == Provider::Claude && this.account == ClaudeAccount::Unread;
     vec![sign_in("Sign in").disabled(!usable || unread)]
 }
 
 /// What to do while a sign-in to `which` waits, and whether it needs
 /// attention; none when none waits.
-pub fn waiting(which: Subscription, cx: &App) -> Option<(String, bool)> {
+pub fn waiting(which: Provider, cx: &App) -> Option<(String, bool)> {
     let flow = cx.try_global::<Shared>()?.0.read(cx).state(which).flow.as_ref()?;
     Some(match which {
-        Subscription::ChatGpt if flow.paste => {
+        Provider::ChatGpt if flow.paste => {
             (format!("Port {CALLBACK_PORT} is busy: sign in, then paste the address you land on"), true)
         }
-        Subscription::ChatGpt => ("Waiting for the browser. Didn't open? Copy the link".to_owned(), false),
-        Subscription::Claude => ("No browser? Copy the link, then paste its code".to_owned(), false),
+        Provider::ChatGpt => ("Waiting for the browser. Didn't open? Copy the link".to_owned(), false),
+        Provider::Claude => ("No browser? Copy the link, then paste its code".to_owned(), false),
     })
 }
 
 /// Whether a thread on Hub would still have to sign in to `which`.
-pub fn lacks(which: Subscription, cx: &App) -> bool {
+pub fn lacks(which: Provider, cx: &App) -> bool {
     let Some(shared) = cx.try_global::<Shared>() else { return false };
     let this = shared.0.read(cx);
     this.state(which).flow.is_some()
         || match which {
-            Subscription::ChatGpt => !crate::chatgpt::ACCOUNT.signed_in(),
-            Subscription::Claude => !matches!(this.account, ClaudeAccount::SignedIn { plan: Some(_), .. }),
+            Provider::ChatGpt => !crate::chatgpt::ACCOUNT.signed_in(),
+            Provider::Claude => !matches!(this.account, ClaudeAccount::SignedIn { plan: Some(_), .. }),
         }
 }

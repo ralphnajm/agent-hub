@@ -176,6 +176,39 @@ pub struct Limits {
     /// Whether the plan refuses work, when it says, and until when (Unix seconds).
     pub limited: Option<bool>,
     pub until: Option<i64>,
+    /// The banked resets, of `--usage` only.
+    pub resets: Option<Resets>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Resets {
+    pub available: u64,
+    /// A digest of the account they're of.
+    pub account: Option<String>,
+    /// Each one, when they could be listed.
+    pub credits: Option<Vec<Reset>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reset {
+    pub id: String,
+    pub title: Option<String>,
+    pub expires_at: Option<i64>,
+    /// It resets the plan's limits, which `--reset` can ask for.
+    pub known: bool,
+}
+
+/// What `--reset` answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Redeemed {
+    Reset,
+    AlreadyRedeemed,
+    NothingToReset,
+    NoCredit,
+    /// Another account is signed in than the one that offered it.
+    OtherAccount,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -183,6 +216,8 @@ pub struct Limits {
 pub struct Window {
     /// `primary` or `secondary` of `ChatGPT`'s; Claude's by its name, such as `five_hour`.
     pub id: String,
+    /// The limit it's of, when that's one beside the plan's own.
+    pub name: Option<String>,
     /// What users call it, when `minutes` doesn't say.
     pub label: Option<String>,
     pub used_percent: f64,

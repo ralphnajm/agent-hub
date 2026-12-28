@@ -24,11 +24,13 @@ pub mod wire;
 use account::Account;
 use ar_agents::delivery::Steering;
 use ar_agents::title::TitleRequest;
-use ar_agents::usage::{Credits, UsageUpdate, UsageWindow, clock_time, limit_text, window_label};
+use ar_agents::usage::{
+    Credits, LimitReset, LimitResets, ResetRequest, UsageUpdate, UsageWindow, clock_time, limit_text, window_label,
+};
 use ar_agents::{
     AccessToken, Adapter, AgentKind, AppToolCall, Attachment, BACKGROUND_COMMAND, Choice, Compaction, ContextEntry,
     ContextUsage, Decoded, DetectedAgent, Event, FileEdit, ModelOption, PermissionMode, PermissionRequest, Prompt,
-    PromptAnswer, Protocol, Question, Readiness, Session, StartOptions, Subscription, ToolCall, ToolContent, ToolKind,
+    PromptAnswer, Protocol, Provider, Question, Readiness, Session, StartOptions, ToolCall, ToolContent, ToolKind,
     WorkUsage,
 };
 use wire::FromHelper;
@@ -169,25 +171,48 @@ impl PiAdapter {
     pub const fn new(account: &'static dyn Account, claude: fn() -> Option<PathBuf>) -> Self {
         Self { account, claude }
     }
+
+    /// Asks `ChatGPT` with the sign-in's token, and once more with a new one
+    /// when `ask` says the first was refused (`None`).
+    fn signed_in<T>(
+        &self,
+        agent: &DetectedAgent,
+        ask: impl Fn(&str) -> anyhow::Result<Option<T>>,
+    ) -> anyhow::Result<T> {
+        let fresh = |refused| self.account.fresh(&agent.path, refused).map_err(anyhow::Error::msg);
+        let token = fresh(None)?;
+        if let Some(answer) = ask(token.access.expose())? {
+            return Ok(answer);
+        }
+        let token = fresh(Some(token.expires))?;
+        ask(token.access.expose())?.context("ChatGPT refused the sign-in")
+    }
 }
 
-/// What `plan` says of its limits, as the app keeps usage.
-fn usage_update(plan: AgentKind, limits: wire::Limits, now: i64) -> UsageUpdate {
+/// What `provider`'s plan says of its limits, as the app keeps usage.
+fn usage_update(provider: Provider, limits: wire::Limits, now: i64) -> UsageUpdate {
     let windows: Vec<UsageWindow> = limits
         .windows
         .into_iter()
         .map(|window| UsageWindow {
-            label: window.label.or_else(|| window.minutes.map(window_label)).unwrap_or_else(|| window.id.clone()),
+            label: {
+                let length = window.label.or_else(|| window.minutes.map(window_label));
+                match (window.name, length) {
+                    (Some(name), Some(length)) => format!("{name} {length}"),
+                    (name, length) => name.or(length).unwrap_or_else(|| window.id.clone()),
+                }
+            },
             id: window.id,
             used_percent: window.used_percent,
             resets_at: window.resets_at,
         })
         .collect();
     let reason = (limits.limited == Some(true)).then(|| {
-        let full = windows.iter().filter(|window| window.used_at(now) >= 100.0).max_by_key(|window| window.resets_at);
+        let full = windows.iter().filter(|window| window.is_plans() && window.used_at(now) >= 100.0);
+        let full = full.max_by_key(|window| window.resets_at);
         let label = full.map_or("usage", |window| window.label.as_str());
         let until = limits.until.or_else(|| full.and_then(|window| window.resets_at));
-        limit_text(plan, label, until, |at| clock_time(at, now))
+        limit_text(provider, label, until, |at| clock_time(at, now))
     });
     UsageUpdate {
         plan: limits.plan,
@@ -202,7 +227,29 @@ fn usage_update(plan: AgentKind, limits: wire::Limits, now: i64) -> UsageUpdate 
             balance: credits.balance,
             ..Credits::default()
         }),
-        limit_resets: None,
+        limit_resets: limits.resets.map(limit_resets),
+    }
+}
+
+fn limit_resets(resets: wire::Resets) -> LimitResets {
+    LimitResets {
+        available_count: resets.available,
+        account_id: resets.account,
+        // Only counted, the plan picks which one goes.
+        apply_next: resets.credits.is_none(),
+        resets: resets
+            .credits
+            .into_iter()
+            .flatten()
+            .map(|credit| LimitReset {
+                id: Some(credit.id),
+                // They're titled, such as "Full reset (Weekly + 5 hr)".
+                windows: credit.title.or_else(|| credit.known.then(|| "ChatGPT limits".into())).into_iter().collect(),
+                expires_at: credit.expires_at,
+                count: 1,
+                can_apply: credit.known,
+            })
+            .collect(),
     }
 }
 
@@ -241,7 +288,7 @@ impl Adapter for PiAdapter {
     }
 
     fn hint(&self, error: &str) -> Option<String> {
-        let claude_unsigned = self.needs_sign_in(error) == Some(Subscription::Claude);
+        let claude_unsigned = self.needs_sign_in(error) == Some(Provider::Claude);
         let claude = if claude_unsigned {
             "Sign in to Claude, then send your message again."
         } else if error.contains("charged to Claude usage credits") {
@@ -259,35 +306,45 @@ impl Adapter for PiAdapter {
                  folder."
             ));
         } else {
-            return (self.needs_sign_in(error) == Some(Subscription::ChatGpt))
+            return (self.needs_sign_in(error) == Some(Provider::ChatGpt))
                 .then(|| "Sign in to ChatGPT, then send your message again.".to_owned());
         };
         Some(claude.to_owned())
     }
 
-    fn needs_sign_in(&self, error: &str) -> Option<Subscription> {
+    fn needs_sign_in(&self, error: &str) -> Option<Provider> {
         // With no sign-in at all there's no model to run on; GPT is its default.
         if ["signed in to ChatGPT", "ChatGPT sign-in", "no model to run on"].iter().any(|said| error.contains(said)) {
-            return Some(Subscription::ChatGpt);
+            return Some(Provider::ChatGpt);
         }
         // What Claude Code says of its own sign-in, passed on by the helper.
         let error = error.to_lowercase();
-        ["please run /login", "not logged in"].iter().any(|said| error.contains(said)).then_some(Subscription::Claude)
+        ["please run /login", "not logged in"].iter().any(|said| error.contains(said)).then_some(Provider::Claude)
     }
 
     fn usage(&self, agent: &DetectedAgent) -> anyhow::Result<Option<UsageUpdate>> {
         if !self.account.signed_in() {
             return Ok(Some(UsageUpdate { complete: true, ..UsageUpdate::default() }));
         }
-        let fresh = |refused| self.account.fresh(&agent.path, refused).map_err(anyhow::Error::msg);
-        let token = fresh(None)?;
-        let mut limits = account::usage(&agent.path, token.access.expose())?;
-        if limits.is_none() {
-            let token = fresh(Some(token.expires))?;
-            limits = account::usage(&agent.path, token.access.expose())?;
+        let limits = self.signed_in(agent, |access| account::usage(&agent.path, access))?;
+        Ok(Some(usage_update(Provider::ChatGpt, limits, now())))
+    }
+
+    /// Redeems it with `ChatGPT`, whose resets are the only ones it reads.
+    fn apply_limit_reset(&self, agent: &DetectedAgent, request: &ResetRequest) -> anyhow::Result<()> {
+        // A refused token redeemed nothing, so it's asked again with the next.
+        let redeemed = self.signed_in(agent, |access| account::reset(&agent.path, access, request)).map_err(|err| {
+            tracing::warn!("Couldn't redeem a limit reset: {err:#}");
+            anyhow::anyhow!("ChatGPT couldn't confirm the reset. Check your usage before trying again.")
+        })?;
+        match redeemed {
+            wire::Redeemed::Reset | wire::Redeemed::AlreadyRedeemed => Ok(()),
+            wire::Redeemed::NothingToReset => anyhow::bail!("No ChatGPT usage window is eligible for a reset."),
+            wire::Redeemed::NoCredit => anyhow::bail!("This limit reset is no longer available."),
+            wire::Redeemed::OtherAccount => {
+                anyhow::bail!("Another ChatGPT account is signed in now. Refresh usage and try again.")
+            }
         }
-        let limits = limits.context("ChatGPT refused the sign-in")?;
-        Ok(Some(usage_update(AgentKind::Hub, limits, now())))
     }
 
     fn name_chat(&self, agent: &DetectedAgent, request: &TitleRequest) -> anyhow::Result<Option<String>> {
@@ -698,8 +755,8 @@ impl Protocol for Pi {
                 }
             }
             FromHelper::Limits { limits, provider, charged } => {
-                let plan = if provider.as_deref() == Some(CLAUDE) { AgentKind::Claude } else { AgentKind::Hub };
-                events.push(Event::Usage(usage_update(plan, limits, now())));
+                let provider = if provider.as_deref() == Some(CLAUDE) { Provider::Claude } else { Provider::ChatGpt };
+                events.push(Event::Usage(usage_update(provider, limits, now())));
                 if let Some(wire::Charged { until }) = charged {
                     events.push(Event::CreditsCharged { until });
                 }
@@ -827,10 +884,30 @@ mod tests {
         let [Event::Usage(update)] = &events[..] else { panic!("{events:?}") };
         assert!(update.is_limited() && !update.complete);
         assert_eq!(update.limited_until, Some(4_102_444_800));
-        assert!(update.reason.as_deref().unwrap().starts_with("Hub hit its 5-hour limit (resets "));
+        assert!(update.reason.as_deref().unwrap().starts_with("ChatGPT hit its 5-hour limit (resets "));
         let labels: Vec<&str> = update.windows.iter().map(|window| window.label.as_str()).collect();
         assert_eq!((update.plan.as_deref(), labels), (Some("plus"), vec!["5-hour", "Weekly"]));
         assert!(!update.credits.as_ref().unwrap().enabled);
+    }
+
+    #[test]
+    fn a_plans_banked_resets_and_other_limits_come_with_its_usage() {
+        let limits = json!({"plan": "pro", "complete": true, "limited": true, "until": 500, "windows": [
+            {"id": "primary", "usedPercent": 100, "minutes": 300, "resetsAt": 500},
+            {"id": "astra.primary", "name": "GPT-Astra", "usedPercent": 100, "minutes": 10080, "resetsAt": 900}],
+            "resets": {"available": 3, "account": "digest", "credits": [
+                {"id": "one", "title": "Full reset (Weekly + 5 hr)", "expiresAt": 800, "known": true},
+                {"id": "two", "known": false}]}});
+        let update = usage_update(Provider::ChatGpt, serde_json::from_value(limits).unwrap(), 100);
+        assert_eq!(update.windows[1].label, "GPT-Astra Weekly");
+        assert!(update.reason.unwrap().starts_with("ChatGPT hit its 5-hour limit"));
+        let resets = update.limit_resets.unwrap();
+        assert_eq!((resets.remaining(100), resets.account_id.as_deref()), (3, Some("digest")));
+        assert!(resets.can_apply(Some("one"), 100) && !resets.can_apply(Some("two"), 100));
+        assert!(!resets.can_apply(None, 100), "listed, the user picks one");
+        let counted = json!({"windows": [], "resets": {"available": 1, "account": "digest"}});
+        let update = usage_update(Provider::ChatGpt, serde_json::from_value(counted).unwrap(), 100);
+        assert!(update.limit_resets.unwrap().can_apply(None, 100));
     }
 
     #[test]
@@ -877,7 +954,7 @@ mod tests {
                 {"id": "five_hour", "label": "5-hour", "usedPercent": 100, "resetsAt": 4_102_444_800_i64}]}});
         let events = pi.decode(&limits.to_string()).events;
         let [Event::Usage(update)] = &events[..] else { panic!("{events:?}") };
-        assert!(update.reason.as_deref().unwrap().starts_with("Claude Code hit its 5-hour limit (resets "));
+        assert!(update.reason.as_deref().unwrap().starts_with("Claude hit its 5-hour limit (resets "));
         assert_eq!(update.windows[0].label, "5-hour");
         let charged = json!({"type": "limits", "provider": "claude-code", "limits": {"windows": [], "limited": false},
             "charged": {"until": 4_102_444_800_i64}});
@@ -910,9 +987,9 @@ mod tests {
         let hint = adapter.hint("Hub isn't signed in to ChatGPT").unwrap();
         assert_eq!(hint, "Sign in to ChatGPT, then send your message again.");
         for said in ["Hub has no model to run on yet", "The ChatGPT sign-in ran out"] {
-            assert_eq!(adapter.needs_sign_in(said), Some(Subscription::ChatGpt), "{said}");
+            assert_eq!(adapter.needs_sign_in(said), Some(Provider::ChatGpt), "{said}");
         }
-        assert_eq!(adapter.needs_sign_in("Not logged in · Please run /login"), Some(Subscription::Claude));
+        assert_eq!(adapter.needs_sign_in("Not logged in · Please run /login"), Some(Provider::Claude));
         assert_eq!(adapter.needs_sign_in("The model is overloaded"), None);
         assert_eq!(adapter.hint("The fake model failed"), None);
     }

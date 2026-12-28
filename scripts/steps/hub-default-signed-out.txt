@@ -5,7 +5,7 @@
 # env: AR_TEST_SETTINGS=models
 text Search settings
 within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
-click 25 66
+click Conversations
 settled
 click Tickets
 text Search tickets

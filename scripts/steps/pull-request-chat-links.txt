@@ -40,7 +40,7 @@ click Open full
 notext Close ticket
 text Open pull request
 # A link with custom Markdown text in a message sent from another thread.
-click 25 65
+click Conversations
 click Start a chat
 # A bot's thread has a message box too: wait for the chat to be what's shown.
 sql SELECT IFNULL((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot'), 'none') => none

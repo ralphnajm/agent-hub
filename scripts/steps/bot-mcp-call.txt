@@ -28,7 +28,7 @@ click Add
 entity mcp_server name=gone transport.type=stdio enabled=true
 # The bot's session runs, so its shell has the key.
 click Conversations
-click 25 65
+click Conversations
 text Start a chat
 click Watcher
 text Message Hub

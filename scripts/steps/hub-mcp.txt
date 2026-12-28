@@ -22,7 +22,7 @@ click Add
 entity mcp_server name=notes transport.type=stdio enabled=true
 # The app's check lists its tools, which are kept for the turns.
 within 30 sql SELECT json_array_length(body, '$.tools') FROM entities WHERE kind = 'mcp_tools' => 6
-click 25 66
+click Conversations
 settled
 text Message Hub
 click 835 444

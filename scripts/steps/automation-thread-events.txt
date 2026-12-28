@@ -20,7 +20,7 @@ click 835 795
 type hit the limit
 key Return
 within 30 sql SELECT json_extract(body, '$.output[0]') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a2' => Thread ("run into an error") is paused: its agent reached its usage limit.
-click 25 65
+click Conversations
 text Start a chat
 click Watcher
 text When a thread fails

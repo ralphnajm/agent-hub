@@ -53,7 +53,7 @@ click Storage settings
 text Restore
 click Restore
 sql SELECT count(*) FROM entities WHERE kind = 'bot' AND json_extract(body, '$.deleted') IS NOT NULL => 0
-click 25 66
+click Conversations
 settled
 click Keeper
 text Message Hub

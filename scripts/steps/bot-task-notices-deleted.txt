@@ -1,6 +1,6 @@
 # A task watched by a deleted bot can still change, without waking its old home.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
-click 25 65
+click Conversations
 text Start a chat
 click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
@@ -15,7 +15,7 @@ click Delete
 text Cancel
 click 825 574
 sql SELECT json_extract(body, '$.deleted') IS NOT NULL FROM entities WHERE kind = 'bot' => 1
-click 25 65
+click Conversations
 text Start a chat
 click 835 444
 type my own thread

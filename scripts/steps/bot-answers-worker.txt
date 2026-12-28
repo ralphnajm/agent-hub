@@ -5,7 +5,7 @@
 # their answer on. The user only reads the worker's thread.
 # The bot Watcher comes from files kept before the data layer.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
-click 25 65
+click Conversations
 text Start a chat
 click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
@@ -64,7 +64,7 @@ entity thread "title=hello watcher" state=idle
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Escalate a colour\", \"purpose\": \"Ask a question.\", \"repo\": \"$REPO\", \"assignee\": \"hub\"}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "in_development"}'
 within 28 log Desktop notification: hello watcher: The agent has a question
-click 25 65
+click Conversations
 text Start a chat
 click Watcher
 text Your own answer

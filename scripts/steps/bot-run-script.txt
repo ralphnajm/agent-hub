@@ -5,7 +5,7 @@
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" "$XDG/data/agent-hub/bots/watcher/scripts" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 # setup: printf '#!/bin/sh\necho checking "$1"\nagent-hub notify "codex is back"\n' > "$XDG/data/agent-hub/bots/watcher/scripts/ok.sh" && printf '#!/bin/sh\necho "disk is full"\nexit 3\n' > "$XDG/data/agent-hub/bots/watcher/scripts/bad.sh" && chmod +x "$XDG/data/agent-hub/bots/watcher/scripts/ok.sh" "$XDG/data/agent-hub/bots/watcher/scripts/bad.sh"
 # setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":2,"items":[{"id":"a1","name":"Codex check","trigger":{"type":"every","minutes":1440},"action":{"type":"run_script","script":"ok.sh","args":["two words"]},"created":%s},{"id":"a2","name":"Disk check","trigger":{"type":"every","minutes":1440},"action":{"type":"run_script","script":"scripts/bad.sh","timeout_minutes":5},"created":%s}]}' $((now - 600)) $((now - 600)) > "$XDG/data/agent-hub/bots/watcher/automations.json"
-click 25 65
+click Conversations
 text Start a chat
 click Watcher
 # The session runs, so the bot hears notices.

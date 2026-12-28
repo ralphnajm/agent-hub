@@ -17,7 +17,7 @@ sh AGENT_HUB_CHATGPT_URL="http://127.0.0.1:$FREE_PORT" "$HOME/agent-hub" sign-in
 settled
 shot settings
 within 30 sql SELECT body LIKE '%"readiness":"ready"%' AND body LIKE '%claude-code/claude-sonnet-5-5%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
-click 25 66
+click Conversations
 settled
 click Start a chat
 text Message Hub

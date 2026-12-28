@@ -9,7 +9,7 @@
 # env: AR_TEST_SETTINGS=models
 text Search settings
 within 20 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
-click 25 66
+click Conversations
 settled
 text Message Hub
 click Choose workspace: demo · main

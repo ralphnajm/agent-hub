@@ -1,6 +1,6 @@
 # The Blocked filter shows tickets with open blockers in their own status. It's in
 # the filter menu (no longer a default view), saved as a view of its own here.
-click 25 65
+click Conversations
 text Start a chat
 click 835 444
 type blocker fixture

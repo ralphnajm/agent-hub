@@ -7,7 +7,7 @@
 # env: AR_TEST_SETTINGS=models
 text Search settings
 within 20 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
-click 25 66
+click Conversations
 settled
 text Message Hub
 click 835 444
@@ -26,7 +26,7 @@ within 20 item OK: Agent Hub restarted while you were working.
 entity thread "title=hello there" state=idle
 sh python3 "scripts/check-hub-requests.py" "$REPO/.git/requests.jsonl" recite
 # Killed while its tool runs.
-click 25 66
+click Conversations
 settled
 click 835 795
 type be slow
@@ -39,7 +39,7 @@ sh python3 "scripts/check-hub-requests.py" "$REPO/.git/requests.jsonl" "be slow"
 entity thread "title=hello there" state=idle
 shot resumed
 # Edit, on a new last message, cuts the chat and what the agent was given at the same place.
-click 25 66
+click Conversations
 settled
 click 835 795
 type zebra

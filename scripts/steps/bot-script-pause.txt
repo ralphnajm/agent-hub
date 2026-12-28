@@ -4,7 +4,7 @@
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" "$XDG/data/agent-hub/bots/watcher/scripts" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 # setup: printf '#!/bin/sh\necho started\nsleep 600\n' > "$XDG/data/agent-hub/bots/watcher/scripts/slow.sh" && chmod +x "$XDG/data/agent-hub/bots/watcher/scripts/slow.sh"
 # setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":1,"items":[{"id":"a1","name":"Slow check","trigger":{"type":"every","minutes":1440},"action":{"type":"run_script","script":"slow.sh"},"created":%s}]}' $((now - 600)) > "$XDG/data/agent-hub/bots/watcher/automations.json"
-click 25 65
+click Conversations
 text Start a chat
 click Watcher
 text Message Hub

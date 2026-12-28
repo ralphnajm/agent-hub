@@ -5,7 +5,7 @@
 # stays paused, whatever is sent to it or however its ticket moves, until
 # task_resume, which tells its agent to carry on where it left off.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan the work.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
-click 25 65
+click Conversations
 text Start a chat
 click Hubie
 text Message Hub

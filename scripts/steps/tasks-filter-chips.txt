@@ -34,7 +34,7 @@ click 558 107                 # × on the chip
 sql select coalesce(json_array_length(body, '$.value."tasks.view.kanban".clauses'), 0) from entities where kind = 'ui_state' and id = 'filters' => 0
 text AH-1 Check the filters
 shot removed
-click 25 65                   # Conversations, and back to Tasks
+click Conversations             # and back to Tasks
 text Start a chat
 click Tickets
 text Search tickets

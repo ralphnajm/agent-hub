@@ -36,7 +36,7 @@ settled
 shot waiting
 click Copy ChatGPT sign-in link
 sh for pid in $(pgrep -f -- "[-]-sign-in browser"); do tr '\0' '\n' <"/proc/$pid/environ"; done 2>/dev/null | grep -qx "AGENT_HUB_CHATGPT_CALLBACK=$AGENT_HUB_CHATGPT_CALLBACK"
-click 25 66
+click Conversations
 notext Search settings
 click 25 846                  # Settings
 click Models settings
@@ -71,7 +71,7 @@ sh ! { for pid in $(pgrep -f -- "[-]-sign-in browser"); do tr '\0' '\n' <"/proc/
 sh python3 -c "import socket; socket.socket().bind(('$AGENT_HUB_CHATGPT_CALLBACK', 1455))"
 # A thread on Hub says it needs a sign-in, and offers it: before a turn above the composer, and on a turn that failed.
 sh rm "$HOME/openai/browser-stays"
-click 25 66
+click Conversations
 settled
 click Start a chat
 text Message Hub
@@ -93,7 +93,7 @@ scroll 835 600 10
 settled
 click Sign out of ChatGPT
 within 10 text Sign in to ChatGPT
-click 25 66
+click Conversations
 settled
 click Message Hub
 type and again

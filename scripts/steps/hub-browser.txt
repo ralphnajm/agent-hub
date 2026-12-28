@@ -62,7 +62,7 @@ text Command, or URL
 notext Browser
 click Cancel
 shot added
-click 25 66
+click Conversations
 settled
 text Message Hub
 click 835 444

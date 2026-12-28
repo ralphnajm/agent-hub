@@ -20,7 +20,7 @@ sh AGENT_HUB_CHATGPT_URL="http://127.0.0.1:$FREE_PORT" "$HOME/agent-hub" sign-in
 sh grep -q 'enter the code ABCD-1234' "$HOME/sign-in.txt" && grep -q 'Signed in to ChatGPT' "$HOME/sign-in.txt"
 within 30 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
 file $XDG/data/agent-hub/chatgpt-sign-in.json refresh-private
-click 25 66
+click Conversations
 settled
 click Start a chat
 text Message Hub
@@ -51,7 +51,7 @@ within 120 item OK: Your last turn was cut short
 entity thread agent=hub state=idle
 shot resumed
 # The answer says the window is used up, and credits would pay from here: the turn's search and its next request are held.
-click 25 66
+click Conversations
 settled
 click Stand-in chat
 click Message Hub
@@ -61,7 +61,7 @@ within 30 entity thread "title=Stand-in chat" state=paused
 textmatch ChatGPT hit its 5-hour limit \(resets .*\)\.
 shot held
 # A new chat sends nothing either, and isn't named by a model meanwhile.
-click 25 66
+click Conversations
 settled
 click Start a chat
 text Message Hub

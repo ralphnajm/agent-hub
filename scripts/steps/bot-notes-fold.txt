@@ -4,7 +4,7 @@
 # stays, with the last words before it.
 # The stand-in's narrate turn: two calls, words, one call, words, two calls, the reply.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
-click 25 65
+click Conversations
 text Start a chat
 click Watcher
 text Message Hub

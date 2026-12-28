@@ -8,7 +8,7 @@
 # setup: python3 -c "import sys; print('take your time ' + 'filler ' * 6500, end='')" > "$REPO/big.txt"
 text Search settings
 within 20 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
-click 25 66
+click Conversations
 settled
 text Message Hub
 click 835 444
@@ -35,7 +35,7 @@ file $REPO/.git/requests.jsonl <conversation>
 crash
 within 30 item OK: Agent Hub
 within 20 entity thread "title=read big.txt" agent=hub state=idle
-click 25 66
+click Conversations
 settled
 shot resumed
 sh python3 scripts/check-hub-requests.py "$REPO/.git/requests.jsonl" --summary "and now"

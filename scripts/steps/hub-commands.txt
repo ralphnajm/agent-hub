@@ -6,7 +6,7 @@
 # env: AR_TEST_SETTINGS=models
 text Search settings
 within 20 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
-click 25 66
+click Conversations
 settled
 text Message Hub
 click 835 444
@@ -24,7 +24,7 @@ sh for pid in $(pgrep -x agent-hub-pi); do case $(readlink "/proc/$pid/cwd") in 
 sh "$HOME/bin/leftover" gone killed.running
 sh "$HOME/bin/leftover" gone killed.background
 # Quitting in the middle of a command.
-click 25 66
+click Conversations
 settled
 click 835 795
 type run `~/bin/leftover quit wait`
@@ -36,7 +36,7 @@ sh "$HOME/bin/leftover" gone quit.background
 # The app killed: the next start ends what was left.
 within 20 item Agent Hub restarted while you were working.
 within 20 entity thread "title=run `~/bin/leftover ended`" state=idle
-click 25 66
+click Conversations
 settled
 click 835 795
 type run `~/bin/leftover crashed wait`

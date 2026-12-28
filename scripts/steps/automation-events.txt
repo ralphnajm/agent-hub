@@ -15,7 +15,7 @@ within 30 sql SELECT group_concat(line, ' | ') FROM (SELECT json_extract(body, '
 # The bot did it itself.
 entity automation name=Others runs=0
 sql SELECT count(*) FROM entities WHERE kind = 'automation_pending' AND json_array_length(body, '$.events') > 0 => 0
-click 25 65
+click Conversations
 text Start a chat
 click Watcher
 text When a ticket is done, done by the bot

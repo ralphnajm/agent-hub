@@ -14,7 +14,7 @@ use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, v_flex};
 use super::board::Rail;
 use super::resize_handle::Split;
 use super::workspace::WorkspaceView;
-use super::{OpenSettings, ToggleSidebar};
+use super::{OpenSettings, QuickOpen, ToggleSidebar};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, NAV_BUTTON_SIZE, NAV_RAIL_WIDTH, SizeExt as _, TITLE_BAR_CONTROL_SIZE, Text};
 use ar_store::settings::schema::Tab;
@@ -201,6 +201,18 @@ impl WorkspaceView {
             .border_r_1()
             .border_color(theme.sidebar_border)
             .text_color(theme.sidebar_foreground)
+            // An action, not a section: never selected.
+            .child(
+                Button::new("rail-search")
+                    .ghost()
+                    .with_size(NAV_BUTTON_SIZE)
+                    .size(NAV_BUTTON_SIZE)
+                    .p_0()
+                    .child(icon(IconName::Search, IconSize::Lg))
+                    .accessibility_label("Search")
+                    .tooltip_with_action("Search", &QuickOpen, None)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_quick_open(window, cx))),
+            )
             .child(entry(
                 "rail-conversations",
                 IconName::MessagesSquare,

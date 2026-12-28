@@ -1,7 +1,7 @@
 # Each bot's row shows one mark, no count of its tasks: the most urgent of
 # needing the user, running, paused by a usage limit, or nothing when idle.
 # setup: for bot in asker:Asker:19d0000000a-1-0 busy:Busy:19d0000000b-1-0 held:Held:19d0000000c-1-0 quiet:Quiet:19d0000000d-1-0; do IFS=: read -r id name thread <<< "$bot"; mkdir -p "$XDG/data/agent-hub/bots/$id/memory" && printf '{"version":3,"id":"%s","name":"%s","agent":"hub","access":"all","thread":"%s","created":0}' "$id" "$name" "$thread" > "$XDG/data/agent-hub/bots/$id/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/$id/instructions.md" || exit; done
-click 25 65
+click Conversations
 text Start a chat
 shot start
 # Asker asks the user a question in its own thread.

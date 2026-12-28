@@ -74,7 +74,7 @@ move 650 182                  # the review link
 text Pull request PR-1 Check the demo · Review requested
 shot hover-review
 key Escape
-click 25 105                  # Tasks
+click Tickets
 text Search tickets
 click All tickets
 text AH-1 Check the demo
@@ -101,7 +101,7 @@ sh git -C "$REPO" for-each-ref refs/agent-hub/reviews/r1 | grep -q head
 settled
 shot review
 # The filters name each bot with its face.
-click 25 105                  # back to the ticket
+click Tickets                  # back to the ticket
 text Leave a comment…
 click 421 19                  # Tickets
 text Search tickets
@@ -118,7 +118,7 @@ text Demo day
 settled
 shot projects
 # The New bot form shows the avatar the name would get, beside it.
-click 25 65                   # Conversations
+click Conversations
 click Add a bot
 text Make bot
 settled

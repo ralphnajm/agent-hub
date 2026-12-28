@@ -1,0 +1,38 @@
+# The Search button at the top of the left rail opens the global search with its
+# input focused, and is never selected. Escape closes the search and gives the
+# focus back to what had it, as after Ctrl+P.
+text Message Hub
+click 835 444
+type hello
+settled
+mark
+click Search
+text Search Files
+shot open
+type READ
+text README.md · demo
+key Escape
+notext Search Files
+# The rail is as it was, with nothing more selected.
+move 835 700
+restored 0 42 52 300
+# The composer has the keys again: typing goes on from before.
+type again
+key Return
+item OK: helloagain
+# Over another section, which stays the one shown.
+click Tickets
+text Search tickets
+click Search
+text Search Files
+key Escape
+notext Search Files
+text Search tickets
+# Resting on it shows the tooltip, with the shortcut (see the shot).
+move 835 700
+settled
+mark
+move 25 65
+changed 56 40 160 60
+settled
+shot tooltip

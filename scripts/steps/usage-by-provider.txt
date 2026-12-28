@@ -21,7 +21,7 @@ sql SELECT group_concat(id) FROM (SELECT id FROM entities WHERE kind = 'plan_usa
 settled
 shot settings
 # Past Settings, the popover alone names what it shows: the plans, and no agent.
-click 25 66
+click Conversations
 settled
 click Agent usage
 textmatch ChatGPT hit its 5-hour limit \(resets .*\)

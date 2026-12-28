@@ -28,6 +28,7 @@ use ar_agents::AgentKind;
 use ar_agents::mcp::RemoteKind;
 use ar_data::Actor;
 use ar_store::mcp::{self as store, Health, McpAction, McpServer, McpState, Own, SignInStatus, Transport};
+use ar_tools::gateway::browser;
 
 pub struct McpServersView {
     servers: Entity<Live<Vec<McpServer>>>,
@@ -176,6 +177,19 @@ impl McpServersView {
         ValueRow { name, value }
     }
 
+    /// Fills the form in for the user's own Chrome: all but its token.
+    fn fill_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let token = Self::value_row(browser::TOKEN.to_owned(), false, window, cx);
+        let Some(form) = &mut self.form else { return };
+        let (command, args) = browser::command();
+        form.name.update(cx, |name, cx| name.set_value(browser::NAME, window, cx));
+        let target = join_words(std::iter::once(&command).chain(&args));
+        form.target.update(cx, |input, cx| input.set_value(target, window, cx));
+        token.value.update(cx, |value, cx| value.focus(window, cx));
+        form.values = vec![token];
+        cx.notify();
+    }
+
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(form) = &self.form else { return };
         let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
@@ -185,6 +199,8 @@ impl McpServersView {
             if name.is_empty() && value.is_empty() {
                 continue;
             }
+            // Pasted with its name, as the browser's extension copies it.
+            let value = value.trim().strip_prefix(&format!("{name}=")).map(str::to_owned).unwrap_or(value);
             if !value.is_empty() {
                 values.insert(name.clone(), value);
             }
@@ -375,7 +391,13 @@ impl McpServersView {
     fn render_form(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let form = self.form.as_ref()?;
         let theme = cx.theme().clone();
-        let remote = is_url(form.target.read(cx).value().trim());
+        let target = form.target.read(cx).value().trim().to_owned();
+        let remote = is_url(&target);
+        let in_chrome = browser::is(&split_words(&target));
+        let has_browser = self.servers.read(cx).get().iter().any(|server| match &server.transport {
+            Transport::Stdio { args, .. } => browser::is(args),
+            Transport::Remote { .. } => false,
+        });
         let values = form.values.iter().enumerate().map(|(index, value)| {
             h_flex()
                 .gap_2()
@@ -414,6 +436,21 @@ impl McpServersView {
                 )
                 .when(!remote, |this| this.child(Input::new(&form.folder)))
                 .children(values)
+                .when(in_chrome, |this| {
+                    this.child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("get-extension")
+                                    .icon(icon(IconName::ExternalLink, IconSize::Sm))
+                                    .label("Get the extension")
+                                    .small()
+                                    .on_click(|_, _, cx| cx.open_url(browser::EXTENSION_URL)),
+                            )
+                            .child(muted("Then copy the token from its icon in Chrome".into(), cx)),
+                    )
+                    .child(muted("Agents use your own Chrome, signed in as you".into(), cx))
+                })
                 .when_some(sharing, |this, shared| {
                     this.child(h_flex().child(
                         Switch::new("share-server").label("Share between threads").checked(shared).on_click(
@@ -444,6 +481,17 @@ impl McpServersView {
                                     cx.notify();
                                 })),
                         )
+                        .when(form.original.is_none() && !in_chrome && !has_browser, |this| {
+                            this.child(
+                                Button::new("add-browser")
+                                    .icon(icon(IconName::Globe, IconSize::Sm))
+                                    .label("Browser")
+                                    .ghost()
+                                    .small()
+                                    .tooltip("Your own Chrome")
+                                    .on_click(cx.listener(|this, _, window, cx| this.fill_browser(window, cx))),
+                            )
+                        })
                         .child(div().flex_1())
                         .when(form.original.is_some(), |this| {
                             this.child(
@@ -724,6 +772,17 @@ mod tests {
             }
         );
         assert!(transport_of("", Vec::new(), "", None).is_none());
+    }
+
+    #[test]
+    fn the_browsers_command_reads_back_as_it_was() {
+        let (command, args) = browser::command();
+        let typed = join_words(std::iter::once(&command).chain(&args));
+        let Some(Transport::Stdio { command: read, args: same, .. }) = transport_of(&typed, Vec::new(), "", None)
+        else {
+            panic!("a program")
+        };
+        assert_eq!((read, same), (command, args));
     }
 
     #[test]

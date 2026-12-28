@@ -22,6 +22,8 @@ use serde_json::{Value, json};
 use ar_agents::mcp::{GATEWAY_VARIABLE_PREFIX, PlannedTransport, RemoteKind};
 use ar_agents::supervisor::Supervised;
 
+use super::browser;
+
 /// How long a server has to start and say what it has.
 pub(crate) const CONNECT: Duration = Duration::from_secs(30);
 /// The protocol version the gateway asks for.
@@ -168,6 +170,12 @@ impl Client {
         }
         client.instructions =
             hello["instructions"].as_str().map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
+        if client.instructions.is_none()
+            && let PlannedTransport::Stdio { args, .. } = transport
+            && browser::is(args)
+        {
+            client.instructions = Some(browser::INSTRUCTIONS.to_owned());
+        }
         client.notify("notifications/initialized")?;
         Ok(client)
     }

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use ar_agents::mcp::{Planned, PlannedTransport, RemoteKind};
 use ar_agents::supervisor;
-use ar_tools::gateway::{Answered, Caller, Follow, Pool, PoolServer};
+use ar_tools::gateway::{Answered, Caller, Follow, Owner, Pool, PoolServer, browser};
 use serde_json::{Value, json};
 
 fn script() -> String {
@@ -37,9 +37,13 @@ fn program(name: &str, log: &Path) -> PoolServer {
 }
 
 fn pool(servers: Vec<PoolServer>) -> Pool {
-    let pool = Pool::new("1.2.3");
+    let pool = Pool::new("1.2.3", owner("Agent Hub"));
     pool.set(servers);
     pool
+}
+
+fn owner(name: &str) -> Owner {
+    Owner { name: name.to_owned(), scratch: "/nowhere".into() }
 }
 
 /// Folders for two threads.
@@ -66,9 +70,10 @@ impl Threads {
 
     fn call(&self, pool: &Pool, thread: &str, server: &str, tool: &str, arguments: &Value) -> Result<Answered, String> {
         let folder = self.folder(thread);
+        let owner = owner(thread);
         let cancel = AtomicBool::new(false);
         let follow = Follow { cancel: &cancel, progress: &mut |_| {} };
-        pool.call_for(Caller { thread, folder: &folder }, server, tool, arguments, follow)
+        pool.call_for(Caller { thread, folder: &folder, owner: &owner }, server, tool, arguments, follow)
     }
 
     fn said(&self, pool: &Pool, thread: &str, server: &str, tool: &str, arguments: &Value) -> String {
@@ -160,6 +165,34 @@ fn a_change_to_one_server_leaves_the_others_connections() {
 }
 
 #[test]
+fn the_browser_is_each_threads_own_and_says_how_its_used() {
+    let threads = Threads::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let args = [script(), "--playwright".to_owned()].into_iter().chain(browser::command().1).collect();
+    let pool = Pool::new("1", Owner { name: "Agent Hub".into(), scratch: scratch.path().join("app") });
+    pool.set(vec![server("browser", stdio("python3", args))]);
+    let tabs = |name: &str| {
+        let owner = Owner { name: name.to_owned(), scratch: scratch.path().join(name) };
+        let folder = threads.folder("one");
+        let cancel = AtomicBool::new(false);
+        let follow = Follow { cancel: &cancel, progress: &mut |_| {} };
+        let caller = Caller { thread: name, folder: &folder, owner: &owner };
+        pool.call_for(caller, "browser", "browser_tabs", &json!({}), follow).unwrap()
+    };
+    for name in ["AH-7", "Genie"] {
+        let answered = tabs(name);
+        assert_eq!(text(&answered.result), format!("Tabs of {name}. Token: None. Init page: there."));
+        // Playwright's server says nothing about its use: the app does, once a connection.
+        assert!(answered.connected.unwrap().instructions.unwrap().contains("browser_run_code_unsafe"));
+        assert!(tabs(name).connected.is_none());
+    }
+    // A bot's script has the app's own.
+    let shared = pool.call("browser", "browser_tabs", &json!({})).unwrap();
+    assert_eq!(text(&shared), "Tabs of Agent Hub. Token: None. Init page: there.");
+    pool.close();
+}
+
+#[test]
 fn an_image_and_a_tools_failure_come_back_as_they_are() {
     let threads = Threads::new();
     let pool = pool(vec![program("notes", &threads.log())]);
@@ -176,7 +209,8 @@ fn follows_a_slow_call(threads: &Threads, server: PoolServer) {
     let name = server.planned.name.clone();
     let pool = pool(vec![server]).within(Duration::from_secs(3));
     let folder = threads.folder("one");
-    let caller = Caller { thread: "one", folder: &folder };
+    let owner = owner("one");
+    let caller = Caller { thread: "one", folder: &folder, owner: &owner };
     let cancel = AtomicBool::new(false);
     let mut heard = Vec::new();
     let follow = Follow { cancel: &cancel, progress: &mut |said| heard.push(said) };

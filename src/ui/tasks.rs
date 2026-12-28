@@ -189,6 +189,8 @@ impl WorkspaceView {
             ThreadRef { repo: runner.cwd().into(), id: runner.id().into() }
         };
         let party = self.tasks.tasks().worked_by(&thread).map(|task| task_party(&task.works_for()));
+        let ticket = self.tasks.tasks().ticket_of(&thread).map(ar_tasks::Task::key);
+        runner.update(cx, |runner, _| runner.set_ticket(ticket));
         for request in runner.update(cx, |runner, cx| runner.set_task_party(party, cx)) {
             self.tell_request(runner, &thread, &request, cx);
         }

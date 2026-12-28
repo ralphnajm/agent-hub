@@ -54,7 +54,7 @@ use ar_store::threads::{
     TitleSource, title_from, worktree_name,
 };
 use ar_tasks::sync::ThreadEvent;
-use ar_tools::gateway::{Caller, Follow};
+use ar_tools::gateway::{Caller, Follow, Owner};
 use ar_tools::processes as process_tools;
 use ar_tools::tasks::ToolRole;
 use ar_tools::{ipc, mcp};
@@ -366,6 +366,8 @@ pub struct ThreadRunner {
     /// Who its agent works with: who started it, and the operator once they write in it or answer it.
     participants: Participants,
     task_party: Option<Participant>,
+    /// The key of the ticket the thread is for.
+    ticket: Option<String>,
     /// The requests its agent waits on that went to its bot, by id; the others
     /// wait until the bot can take them. Empty in the operator's threads.
     routed: HashSet<String>,
@@ -731,6 +733,7 @@ impl ThreadRunner {
             naming: false,
             participants: meta.as_ref().map_or_default(|meta| meta.participants.clone()),
             task_party: None,
+            ticket: None,
             routed: HashSet::new(),
         };
         if held || this.restart_message.is_some() {
@@ -786,6 +789,18 @@ impl ThreadRunner {
     /// The thread's private folder for notes, drafts and intermediate files.
     pub fn scratch(&self) -> PathBuf {
         self.store.scratch_dir(&self.cwd, &self.id)
+    }
+
+    /// Notes the ticket the thread is for, by its key.
+    pub fn set_ticket(&mut self, ticket: Option<String>) {
+        self.ticket = ticket;
+    }
+
+    /// The thread as an MCP server started for it may name it.
+    fn owner(&self, cx: &App) -> Owner {
+        let bot = self.bot.as_ref().and_then(|bot| bot.store.get(&bot.id)).map(|bot| bot.name);
+        let name = bot.or_else(|| self.ticket.clone()).or_else(|| self.meta(cx).map(|meta| meta.title));
+        Owner { name: name.unwrap_or_else(|| "Agent Hub".to_owned()), scratch: self.scratch() }
     }
 
     pub fn folder(&self) -> &Entity<Folder> {
@@ -3200,7 +3215,7 @@ impl ThreadRunner {
         // Every MCP server of the user's that's on, as they are now, behind the app's
         // gateway: a change reaches a thread at its next session.
         if !own {
-            crate::mcp::for_thread(&mut options, &crate::data::hub(cx));
+            crate::mcp::for_thread(&mut options, &crate::data::hub(cx), &self.owner(cx));
         }
         let Some(adapter) = agents::adapter(agent.kind) else {
             let changed = self.push_error(format!("Agent Hub can't run {} yet", agent.kind.name()));
@@ -3309,9 +3324,9 @@ impl ThreadRunner {
         let folder = self.folder.read(cx).path().to_path_buf();
         let run: Box<dyn FnOnce() + Send> = if let Some((server, tool)) = self.server_tools.get(&name).cloned() {
             let pool = crate::mcp::pool(&crate::data::hub(cx));
-            let thread = self.id.clone();
+            let (thread, owner) = (self.id.clone(), self.owner(cx));
             Box::new(move || {
-                let caller = Caller { thread: &thread, folder: &folder };
+                let caller = Caller { thread: &thread, folder: &folder, owner: &owner };
                 let mut progress = |text| drop(said.send_blocking(AppCall::Progress(text)));
                 let follow = Follow { cancel: &stopped, progress: &mut progress };
                 let (content, is_error) = match pool.call_for(caller, &server, &tool, &input, follow) {

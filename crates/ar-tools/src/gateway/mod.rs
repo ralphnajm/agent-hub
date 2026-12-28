@@ -17,10 +17,13 @@
 //! servers' secret values are variables of the gateway's process, passed on
 //! to each server by name ([`client`]).
 
+pub mod browser;
 mod client;
+mod owner;
 mod pool;
 
 pub use client::Ask;
+pub use owner::Owner;
 pub use pool::{Answered, Caller, Connected, Follow, Pool, PoolServer};
 
 use std::io::{BufRead as _, Write as _};

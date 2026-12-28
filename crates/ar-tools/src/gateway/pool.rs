@@ -24,10 +24,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use ar_agents::mcp::{Planned, PlannedTransport};
+use ar_agents::mcp::{Planned, PlannedTransport, expand};
 
 use super::client::{Ask, Client, Failure, Watch};
-use super::{CALL, ToolInfo, locked, reason_of};
+use super::{CALL, Owner, ToolInfo, locked, reason_of};
 
 /// One server as a [`Pool`] is to reach it.
 #[derive(Clone)]
@@ -49,6 +49,8 @@ pub struct Caller<'a> {
     pub thread: &'a str,
     /// Where a program of its own connection starts, unless it has a folder.
     pub folder: &'a Path,
+    /// What a program of its own connection may be told of the thread.
+    pub owner: &'a Owner,
 }
 
 /// What follows a call while it runs.
@@ -103,6 +105,8 @@ struct Open {
 /// The user's MCP servers held open for calls.
 pub struct Pool {
     version: String,
+    /// Whom a connection that's no thread's own is for.
+    common: Owner,
     servers: Mutex<Vec<(String, Arc<Server>)>>,
     /// How long a tool has to answer.
     limit: Duration,
@@ -132,9 +136,10 @@ fn lock_unless<'a, T>(mutex: &'a Mutex<T>, cancel: &AtomicBool) -> Option<MutexG
 }
 
 impl Pool {
-    /// An empty pool, as version `version` of the app.
-    pub fn new(version: &str) -> Self {
-        Self { version: version.to_owned(), servers: Mutex::default(), limit: CALL, opened: AtomicU64::new(0) }
+    /// An empty pool, as version `version` of the app, whose shared
+    /// connections are for `common`.
+    pub fn new(version: &str, common: Owner) -> Self {
+        Self { version: version.to_owned(), common, servers: Mutex::default(), limit: CALL, opened: AtomicU64::new(0) }
     }
 
     /// [`Pool::new`], whose tools have `limit` to answer.
@@ -279,10 +284,14 @@ impl Pool {
             }
             if link.is_none() {
                 let mut transport = given.planned.transport.clone();
-                if let PlannedTransport::Stdio { cwd, .. } = &mut transport
-                    && cwd.is_none()
-                {
-                    cwd.clone_from(&folder);
+                if let PlannedTransport::Stdio { args, cwd, .. } = &mut transport {
+                    if cwd.is_none() {
+                        cwd.clone_from(&folder);
+                    }
+                    let owner = own.map_or(&self.common, |caller| caller.owner);
+                    for arg in args {
+                        *arg = expand(arg, &|variable| owner.variable(variable));
+                    }
                 }
                 let values = given.values;
                 let lookup =

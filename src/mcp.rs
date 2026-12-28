@@ -18,7 +18,7 @@ use ar_agents::{AgentKind, AppTool, StartOptions, ToolContent};
 use ar_data::{Actor, Hub};
 use ar_store::mcp::{self as store, Health, McpAction, McpServer, Own, Secrets, Signed, Tokens, Transport};
 use ar_store::settings;
-use ar_tools::gateway::{Answered, Pool, PoolServer};
+use ar_tools::gateway::{Answered, Owner, Pool, PoolServer};
 use serde_json::Value;
 
 use crate::{agents, clock, data, keyring};
@@ -125,7 +125,8 @@ pub fn found() -> Vec<Own> {
 /// whichever agent runs it. The agent sees the gateway's two tools, however
 /// many servers there are (`ar_tools::gateway`). A server the user signed in
 /// to has its token, which the gateway has the app replace when it runs out.
-pub fn for_thread(options: &mut StartOptions, hub: &Hub) {
+/// Their arguments may say whom they're for: `owner`.
+pub fn for_thread(options: &mut StartOptions, hub: &Hub, owner: &Owner) {
     let Some(program) = std::env::current_exe().ok() else {
         tracing::warn!("The app's own program isn't known: the session gets no MCP servers");
         only_the_apps(options);
@@ -144,7 +145,7 @@ pub fn for_thread(options: &mut StartOptions, hub: &Hub) {
         options.mcp_servers.push(ar_agents::mcp::gateway(
             &program,
             &behind,
-            &|name| std::env::var(name).ok(),
+            &|name| owner.variable(name).or_else(|| std::env::var(name).ok()),
             Some(&socket),
         ));
         // Looking is free; a call is asked about as the tool it reaches.
@@ -281,7 +282,9 @@ pub fn reach(server: &McpServer) -> Option<(Reach, ar_tools::gateway::Ask)> {
     if let Bearer::Token(token) = bearer(&id, None) {
         with_token(&mut launch, token.strip_prefix("Bearer ").unwrap_or(&token));
     }
-    let plan = ar_agents::mcp::gateway_plan(&[launch], &|name| std::env::var(name).ok());
+    let common = common();
+    let plan =
+        ar_agents::mcp::gateway_plan(&[launch], &|name| common.variable(name).or_else(|| std::env::var(name).ok()));
     let planned = plan.servers.into_iter().next()?;
     let ask: ar_tools::gateway::Ask = Arc::new(move |rejected: Option<&str>| match bearer(&id, rejected) {
         Bearer::Token(token) => Some(format!("Bearer {token}")),
@@ -297,8 +300,13 @@ const POOL_IDLE: Duration = Duration::from_mins(10);
 /// agent, and for the scripts of its bots (`agent-hub call <server>.<tool>`).
 static POOL: LazyLock<Arc<Pool>> = LazyLock::new(|| {
     keep_pool_tidy();
-    Arc::new(Pool::new(env!("CARGO_PKG_VERSION")))
+    Arc::new(Pool::new(env!("CARGO_PKG_VERSION"), common()))
 });
+
+/// Whom a server is started for when it's no thread's own.
+fn common() -> Owner {
+    Owner { name: "Agent Hub".to_owned(), scratch: settings::state_dir().join("mcp") }
+}
 
 /// The app's pool, with the servers that are on as they are now: one that
 /// changed (itself, its values or its sign-in) is connected to again. Reads
@@ -1060,7 +1068,8 @@ mod tests {
         let every = ["linear-server", "sentry", "thunderbird"];
         // What a thread starts with doesn't depend on where it works, whose it is or which agent runs it.
         let mut options = StartOptions::default();
-        for_thread(&mut options, &hub);
+        let owner = Owner { name: "AH-1".into(), scratch: "/scratch".into() };
+        for_thread(&mut options, &hub, &owner);
         assert_eq!(behind(&options), every);
         assert!(options.without_own_mcp);
         let ar_agents::mcp::Transport::Stdio { env, .. } = &options.mcp_servers[0].transport else { panic!() };

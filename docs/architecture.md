@@ -1105,6 +1105,31 @@ and shown as `WebFetch` (and `WebSearch`) as the other agents' are.
   images and failures come back as they are; a text longer than 100,000 bytes is cut.
 - Local servers are [supervised](#sessions-and-message-delivery) like agents: each in a process group of its own,
   recorded while it runs, ended with the app and reaped after a crash.
+- *Whom a server is for.* A program's arguments may have `${AGENT_HUB_THREAD}` (the ticket's key, the bot's name or
+  the chat's title) and `${AGENT_HUB_SCRATCH}` (the thread's scratch folder), filled in as its connection is made
+  ([`gateway::Owner`](../crates/ar-tools/src/gateway/owner.rs)). The shared connection's are "Agent Hub" and a folder
+  in the app's state. The gateway's servers get the same.
+
+**The browser** is one of those servers, [Playwright's](https://github.com/microsoft/playwright-mcp) in the user's own
+Chrome through Playwright's extension. Settings fills it in ([`gateway::browser`](../crates/ar-tools/src/gateway/browser.rs):
+a pinned version, its options and the name of the token's variable), and from then on it's a server like any other.
+
+- *Tabs are a thread's own.* The extension gives each connection its own tabs and tab group, and it reaches no
+  others. `--session-name` names the group after the thread, and `--resume-session` takes a free group of that name up
+  again, so tabs outlive the 10 idle minutes and a restart. The token (`PLAYWRIGHT_MCP_EXTENSION_TOKEN`) connects
+  without a dialog.
+- *Screenshots bring their tab to the front.* Chrome (157) draws no tab that isn't in front of its window, so with two
+  threads in one window most screenshots timed out. The script given with `--init-page`
+  ([`browser_init.cjs`](../crates/ar-tools/src/gateway/browser_init.cjs)) has each bring its tab forward first and try
+  again when another's came between: up to four threads at once, 200 screenshots, none failed. This rules out `--background`,
+  with which the extension ignores being asked to. Clicks, keys and page scripts work behind.
+- *Files* go to the scratch folder (`--output-dir`): by default the server writes `.playwright-mcp/` where it starts,
+  the thread's repo.
+- *How it's used* is told with the first answer over a connection, since the server says nothing itself: several
+  actions in one `browser_run_code_unsafe` (what Claude in Chrome's `browser_batch` did), and JPEG screenshots at CSS
+  scale, whose pixels are the coordinates to click.
+- To change the pinned version, try it with the extension and the script first, in a Chrome of its own
+  (`--executable-path` with a wrapper that sets `--user-data-dir`), never in the user's.
 
 #### GPT on the ChatGPT plan
 

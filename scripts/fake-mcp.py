@@ -16,6 +16,10 @@ and folder; `picture` answers a text and a small PNG; `broken` fails; `slow`
 `--stateless` has `--http` give out no session id. `--log FILE` also gets a
 line `cancelled` for each call cancelled.
 
+`--playwright` stands in for Playwright's MCP server in the user's Chrome, and takes its arguments (as `npx`
+would be given them): `browser_tabs` answers what it was started with (the session's name, the token, whether its
+init page is there), `browser_take_screenshot` a small PNG, and it has no instructions.
+
 Its instructions: "<name> keeps the user's notes. Add a note only
 when the user asks for one.", and a paragraph more with `--extra`.
 
@@ -61,7 +65,8 @@ PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/
 
 
 class Notes:
-    def __init__(self, name, extra, actions=False, log=None):
+    def __init__(self, name, extra, actions=False, log=None, browser=None):
+        self.browser = browser
         self.name = name
         self.extra = extra
         self.actions = actions
@@ -101,6 +106,10 @@ class Notes:
         return self.actions and message.get("method") == "tools/call" and message["params"].get("name") == "slow"
 
     def tools(self):
+        if self.browser:
+            return [{"name": name, "description": description, "inputSchema": {"type": "object", "properties": {}}}
+                    for name, description in [("browser_tabs", "List, create, close, or select a browser tab."),
+                                              ("browser_take_screenshot", "Take a screenshot of the current page.")]]
         tools = [
             {"name": "add_note", "description": "Adds a note to the user's notes.",
              "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": "The note."}},
@@ -137,6 +146,8 @@ class Notes:
             instructions = f"{self.name} keeps the user's notes. Add a note only when the user asks for one."
             if self.extra:
                 instructions += MORE
+            if self.browser:
+                instructions = ""
             result = {
                 "protocolVersion": PROTOCOL, "capabilities": {"tools": {}},
                 "serverInfo": {"name": self.name, "version": "1"}, "instructions": instructions,
@@ -160,7 +171,11 @@ class Notes:
             text = "; ".join(self.notes) or "No notes."
         elif self.actions and tool == "whoami":
             text = f"pid {os.getpid()} in {os.path.basename(os.getcwd())}"
-        elif self.actions and tool == "picture":
+        elif self.browser and tool == "browser_tabs":
+            init = "there" if os.path.isfile(self.browser.init_page) else "missing"
+            text = (f"Tabs of {self.browser.session_name}. Token: {os.environ.get('PLAYWRIGHT_MCP_EXTENSION_TOKEN')}. "
+                    f"Init page: {init}.")
+        elif (self.actions and tool == "picture") or (self.browser and tool == "browser_take_screenshot"):
             return {"content": [{"type": "text", "text": "A red pixel."},
                                 {"type": "image", "mimeType": "image/png", "data": PNG}]}
         elif self.actions and tool == "broken":
@@ -393,8 +408,13 @@ def main():
     parser.add_argument("--revoke")
     parser.add_argument("--actions", action="store_true")
     parser.add_argument("--stateless", action="store_true")
-    args = parser.parse_args()
-    notes = Notes(args.name, args.extra, args.actions, args.log)
+    parser.add_argument("--playwright", action="store_true")
+    parser.add_argument("--session-name", default="")
+    parser.add_argument("--init-page", default="")
+    args, others = parser.parse_known_args()
+    if others and not args.playwright:
+        parser.error(f"unrecognized arguments: {' '.join(others)}")
+    notes = Notes(args.name, args.extra, args.actions, args.log, args if args.playwright else None)
     if args.http or args.sse:
         port = args.http or args.sse
         oauth = Oauth(port, args.expires, args.log, args.revoke) if args.oauth else None

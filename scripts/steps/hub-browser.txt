@@ -1,0 +1,65 @@
+# The user's own Chrome for Hub: Settings fills in Playwright's MCP server but for the extension's token, which is
+# pasted as the extension copies it, with its name. A thread's connection is its own: its tabs are named after it, the
+# first answer says how the browser is used, and a screenshot reaches the model. Hub's real helper runs on its fake
+# model; `npx` is a stand-in that runs scripts/fake-mcp.py, so nothing is downloaded and no Chrome is touched.
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+# setup: printf '#!/bin/sh\nexec python3 "%s/scripts/fake-mcp.py" --playwright "$@"\n' "$ROOT" > "$XDG/../bin/npx" && chmod +x "$XDG/../bin/npx"
+# env: AGENT_HUB_PI_FAKE_MODEL=1
+# env: AGENT_HUB_PI_FAKE_LOG=$REPO/.git/requests.jsonl
+# env: AR_TEST_SETTINGS=agents
+text Search settings
+scroll 835 600 40
+settled
+click Enable Hub
+within 20 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
+scroll 800 500 30
+click Add
+text Command, or URL
+click Browser
+text Get the extension
+type PLAYWRIGHT_MCP_EXTENSION_TOKEN=tok-chrome-1
+scroll 800 500 30
+settled
+shot form
+click Add
+entity mcp_server name=browser transport.type=stdio transport.command=npx transport.env.0=PLAYWRIGHT_MCP_EXTENSION_TOKEN enabled=true
+sh ! grep -a -q tok-chrome-1 "$HUB"
+within 30 sql SELECT json_array_length(body, '$.tools') FROM entities WHERE kind = 'mcp_tools' => 2
+# There's one: the form no longer offers it.
+scroll 800 500 30
+click Add
+text Command, or URL
+notext Browser
+click Cancel
+shot added
+click 25 66
+settled
+click 1085 484
+settled
+click 966 202
+text Message Hub
+key Escape
+click 835 444
+type call tool_search {"query": "browser tabs screenshot"}
+key Return
+item mcp__browser__browser_tabs
+entity thread agent=hub state=idle
+sh head -1 "$REPO/.git/requests.jsonl" | grep -q 'MCP servers (browser) have tools too'
+sh ! head -1 "$REPO/.git/requests.jsonl" | grep -q 'browser_run_code_unsafe'
+click 835 795
+type call mcp__browser__browser_tabs {}
+key Return
+# Named after the chat, with the token alone.
+item Done: Tabs of call tool_search
+item Token: tok-chrome-1. Init page: there.
+item How the server browser is to be used
+entity thread state=idle
+type call mcp__browser__browser_take_screenshot {}
+key Return
+item Done: A red pixel.
+entity thread state=idle
+sh grep -q '"mimeType":"image/png"' "$REPO/.git/requests.jsonl"
+# What the server writes stays out of the repo.
+sh test -z "$(find "$REPO" -name .playwright-mcp -o -name init.cjs)"
+shot used
+nolog tok-chrome-1

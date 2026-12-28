@@ -1,0 +1,85 @@
+# What isn't committed is the top row of a repo's graph, on a line to the commit checked out. Its
+# panel lists the files staged and not, each opening its diff, and follows what a terminal or an
+# agent does. The index is never written. Off screen, nothing is read.
+# setup: cd "$REPO" && printf 'old\n' > gone.txt && git add -A && git commit -qm 'Add a page' && git checkout -q -b newer && GIT_COMMITTER_DATE="@$(($(date +%s) + 60)) +0000" git commit -q --allow-empty -m 'On another branch' && git checkout -q main
+click Repos
+click demo · main
+text On another branch
+within 10 entity working_tree files=0
+notext Uncommitted changes
+# Edited and staged elsewhere.
+sh cd "$REPO" && printf '# Demo\n\nA repo to look at.\n' > README.md && git add README.md && printf '# Demo\n\nA repo to look at.\nMore of it.\n' > README.md && rm gone.txt && printf 'fn login() {}\n' > src/login.rs
+within 15 text Uncommitted changes
+within 10 entity working_tree files=3
+click Uncommitted changes
+text Uncommitted changes · 3 files
+text Staged (1)
+text Unstaged (3)
+notext Conflicted (1)
+text Unstaged gone.txt
+settled
+sh md5sum < "$REPO/.git/index" > "$XDG/index"
+shot changes
+click Unstaged README.md
+text README.md · Unstaged
+within 10 entity working_diff
+settled
+shot unstaged
+# The diff follows the file.
+mark
+sh printf 'And more.\n' >> "$REPO/README.md"
+within 15 changed 380 120 600 300
+# Once the reader has moved in it, it stays until asked.
+settled
+notext Show the latest
+scroll 640 400 1
+settled
+mark
+sh printf 'And the end.\n' >> "$REPO/README.md"
+within 15 text Show the latest
+settled
+shot latest
+click Show the latest
+notext Show the latest
+within 15 changed 380 120 600 300
+key Escape
+click Staged README.md
+text README.md · Staged
+settled
+shot staged
+key Escape
+click Unstaged src/login.rs
+text login.rs · Unstaged
+sh test "$(ls "$XDG/cache/agent-hub/git" | grep -c '^work-')" = 1
+sh md5sum < "$REPO/.git/index" | cmp - "$XDG/index"
+# Staged elsewhere: nothing of it is unstaged now.
+sh git -C "$REPO" add -A
+within 15 text Nothing is unstaged in this file now
+key Escape
+within 15 text Staged (3)
+notext Unstaged (1)
+# Off screen, nothing is read.
+click Documents
+sh python3 -c "import os, sqlite3; print(sqlite3.connect(os.environ['HUB']).execute(\"SELECT count(*) FROM actions WHERE name = 'git.ask_working'\").fetchone())" > "$XDG/asked"
+sh printf 'x\n' > "$REPO/new.txt"
+# Nothing says it isn't read: the watcher would have reported it by then.
+wait 3000
+sh python3 -c "import os, sqlite3; print(sqlite3.connect(os.environ['HUB']).execute(\"SELECT count(*) FROM actions WHERE name = 'git.ask_working'\").fetchone())" | cmp - "$XDG/asked"
+click Repos
+within 15 text Unstaged (1)
+restart
+text Uncommitted changes · 4 files
+# In conflict.
+sh cd "$REPO" && git add -A && git commit -qm 'All of it' && git checkout -q newer && printf 'theirs\n' > README.md && git commit -qam 'Say it another way' && ! git merge -q main
+within 15 text Conflicted (1)
+click Conflicted README.md
+text README.md · Conflicted
+settled
+shot conflict
+# Committed: the row goes, and its panel says so.
+sh cd "$REPO" && git add -A && git commit -qm 'Settle it'
+key Escape
+within 15 text No uncommitted changes
+within 15 text Settle it
+settled
+shot clean

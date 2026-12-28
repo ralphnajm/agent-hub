@@ -575,6 +575,16 @@ pub struct RepoPage {
     pub file: Option<String>,
 }
 
+/// Where a file that isn't committed stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkArea {
+    Conflicted,
+    Staged,
+    /// Changed since it was staged or committed, or new.
+    Unstaged,
+}
+
 /// A tab of Repos' main area.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -583,6 +593,8 @@ pub enum RepoTab {
     File { path: String },
     /// What one commit changed in a file: its diff against the commit's first parent.
     Commit { commit: String, path: String },
+    /// What isn't committed of a file, in one of its areas.
+    Working { area: WorkArea, path: String },
     /// The repo's settings.
     Settings,
 }
@@ -591,7 +603,7 @@ impl RepoTab {
     /// The file's path, relative to the repo; none for the settings.
     pub fn path(&self) -> Option<&str> {
         match self {
-            Self::File { path } | Self::Commit { path, .. } => Some(path),
+            Self::File { path } | Self::Commit { path, .. } | Self::Working { path, .. } => Some(path),
             Self::Settings => None,
         }
     }
@@ -616,6 +628,8 @@ pub struct RepoView {
     pub toggled: BTreeSet<String>,
     /// The commit picked in its graph.
     pub commit: Option<String>,
+    /// Whether its uncommitted changes were picked there instead.
+    pub uncommitted: bool,
     /// The commit at the top of its graph, when scrolled.
     pub top: Option<String>,
 }
@@ -1124,6 +1138,7 @@ mod tests {
                     branches: true,
                     toggled: ["tags".into()].into(),
                     commit: Some("1a2b3c4d".into()),
+                    uncommitted: true,
                     top: Some("5e6f7a8b".into()),
                 },
             )]
@@ -1134,6 +1149,7 @@ mod tests {
                     tabs: vec![
                         RepoTab::File { path: "src/main.rs".into() },
                         RepoTab::Commit { commit: "1a2b3c4d".into(), path: "src/main.rs".into() },
+                        RepoTab::Working { area: WorkArea::Staged, path: "src/main.rs".into() },
                         RepoTab::Settings,
                     ],
                     active: Some(1),

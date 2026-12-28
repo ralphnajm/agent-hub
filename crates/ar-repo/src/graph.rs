@@ -45,6 +45,10 @@ pub struct GraphRow {
     pub subject: String,
     pub lane: usize,
     pub edges: Vec<Edge>,
+    /// Whether it's `HEAD` or above it: the first lane is then the way from
+    /// the uncommitted changes, over the graph, to `HEAD`, and no edge has it.
+    #[serde(default)]
+    pub to_head: bool,
 }
 
 impl GraphRow {
@@ -61,14 +65,23 @@ impl GraphRow {
 /// The lanes open below the last row laid out: the commit each leads to, or
 /// none for one that's free. A lane stays where it is until its commit comes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Lanes(Vec<Option<String>>);
+pub struct Lanes {
+    open: Vec<Option<String>>,
+    /// Whether the first still leads to `HEAD` from the uncommitted changes.
+    to_head: bool,
+}
 
 impl Lanes {
+    /// Those over the first row: the first is kept for the way to `head`.
+    pub fn over(head: Option<&str>) -> Self {
+        Self { open: head.map_or_default(|head| vec![Some(head.to_owned())]), to_head: head.is_some() }
+    }
+
     /// The first free lane, made if there's none.
     fn free(&mut self) -> usize {
-        self.0.iter().position(Option::is_none).unwrap_or_else(|| {
-            self.0.push(None);
-            self.0.len() - 1
+        self.open.iter().position(Option::is_none).unwrap_or_else(|| {
+            self.open.push(None);
+            self.open.len() - 1
         })
     }
 
@@ -76,16 +89,19 @@ impl Lanes {
     pub fn place(&mut self, id: &str, parents: &[String]) -> (usize, Vec<Edge>) {
         let leads_here = |lane: &Option<String>| lane.as_deref() == Some(id);
         let mut edges = Vec::new();
-        for (index, lane) in self.0.iter().enumerate() {
+        for (index, lane) in self.open.iter().enumerate().skip(usize::from(self.to_head)) {
             match lane {
                 Some(_) if leads_here(lane) => edges.push(Edge::In(index)),
                 Some(_) => edges.push(Edge::Pass(index)),
                 None => {}
             }
         }
-        let own = self.0.iter().position(leads_here).unwrap_or_else(|| self.free());
-        for lane in self.0.iter_mut().filter(|lane| leads_here(lane)) {
+        let own = self.open.iter().position(leads_here).unwrap_or_else(|| self.free());
+        for lane in self.open.iter_mut().filter(|lane| leads_here(lane)) {
             *lane = None;
+        }
+        if own == 0 {
+            self.to_head = false;
         }
         // Its first parent goes on in its lane; the others join the lane that leads to them
         // already, or open one.
@@ -93,16 +109,17 @@ impl Lanes {
             let lane = if index == 0 {
                 own
             } else {
-                let open = self.0.iter().position(|lane| lane.as_ref() == Some(parent));
+                let open = self.open.iter().enumerate().skip(usize::from(self.to_head));
+                let open = open.filter(|(_, lane)| lane.as_ref() == Some(parent)).map(|(lane, _)| lane).next();
                 open.unwrap_or_else(|| self.free())
             };
-            self.0[lane] = Some(parent.clone());
+            self.open[lane] = Some(parent.clone());
             if !edges.contains(&Edge::Out(lane)) {
                 edges.push(Edge::Out(lane));
             }
         }
-        while self.0.last().is_some_and(Option::is_none) {
-            self.0.pop();
+        while self.open.last().is_some_and(Option::is_none) {
+            self.open.pop();
         }
         (own, edges)
     }
@@ -146,6 +163,7 @@ pub fn read(
             record.pop();
         }
         let Some(mut row) = parse(&record) else { continue };
+        row.to_head = lanes.to_head;
         (row.lane, row.edges) = lanes.place(&row.id, &row.parents);
         if each(row, lanes).is_break() {
             let _ = child.kill();
@@ -179,6 +197,7 @@ fn parse(record: &[u8]) -> Option<GraphRow> {
         subject: subject.to_owned(),
         lane: 0,
         edges: Vec::new(),
+        to_head: false,
     })
 }
 
@@ -231,9 +250,28 @@ mod tests {
         assert_eq!(rows[4], (1, vec![In(1)]));
     }
 
+    #[test]
+    fn the_first_lane_leads_to_head_past_what_is_newer() {
+        use Edge::{In, Out, Pass};
+        // `new` is on another branch, on top of `head`, and `side` parts from it.
+        let mut lanes = Lanes::over(Some("head"));
+        let mut row = |id: &str, parents: &[&str]| {
+            let to_head = lanes.to_head;
+            let (lane, edges) = lanes.place(id, &parents.iter().map(|&parent| parent.to_owned()).collect::<Vec<_>>());
+            (to_head, lane, edges)
+        };
+        assert_eq!(row("new", &["head"]), (true, 1, vec![Out(1)]));
+        assert_eq!(row("side", &["root", "head"]), (true, 2, vec![Pass(1), Out(2), Out(1)]));
+        assert_eq!(row("head", &["root"]), (true, 0, vec![In(1), Pass(2), Out(0)]));
+        assert_eq!(row("root", &[]), (false, 0, vec![In(0), In(2)]));
+        assert_eq!(lanes, Lanes::default());
+        assert_eq!(Lanes::over(None), Lanes::default());
+    }
+
     fn all(repo: &Repo) -> Vec<GraphRow> {
         let mut rows = Vec::new();
-        read(repo, &read_tips(repo).unwrap(), 0, &mut Lanes::default(), |row, _| {
+        let tips = read_tips(repo).unwrap();
+        read(repo, &tips, 0, &mut Lanes::over(tips.head.as_deref()), |row, _| {
             rows.push(row);
             ControlFlow::Continue(())
         })
@@ -268,9 +306,9 @@ mod tests {
 
         // Read in two parts, the second going on from the first's lanes: the same.
         for cut in 1..rows.len() {
-            let mut lanes = Lanes::default();
             let mut parts = Vec::new();
             let tips = read_tips(&repo).unwrap();
+            let mut lanes = Lanes::over(tips.head.as_deref());
             read(&repo, &tips, 0, &mut lanes, |row, _| {
                 parts.push(row);
                 if parts.len() == cut { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }

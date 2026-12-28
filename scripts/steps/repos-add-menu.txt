@@ -14,7 +14,8 @@ click Initialize
 file $REPO/../plain/.git/HEAD ref: refs/heads/main
 sql SELECT count(*) FROM entities WHERE kind = 'settings' AND id = 'repos' AND body LIKE '%/plain"%' => 1
 text plain · main · Uncommitted changes
-text No commits yet
+# Its file isn't committed: that's the graph's one row.
+text Uncommitted changes
 shot added
 rclick plain · main · Uncommitted changes
 text New chat in this repo

@@ -4,6 +4,7 @@
 pub mod align;
 pub mod changes;
 pub mod checks;
+pub mod commit;
 pub mod diff;
 pub mod fetch;
 pub mod files;
@@ -18,6 +19,7 @@ pub mod refs;
 pub mod review;
 pub mod split;
 pub mod watcher;
+pub mod working;
 pub mod worktree;
 
 #[cfg(test)]

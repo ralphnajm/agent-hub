@@ -18,6 +18,15 @@ within 15 sql SELECT count(*) FROM entities g JOIN entities r ON r.kind = 'git_r
 settled
 unchanged 380 120 600 700
 notext Just now
+# Nor does the row of what isn't committed, as it comes and goes.
+sh printf 'x\n' > "$REPO/new.txt"
+within 15 entity working_tree files=1
+settled
+unchanged 420 120 560 700
+sh rm "$REPO/new.txt"
+within 15 entity working_tree files=0
+settled
+unchanged 420 120 560 700
 restart
 settled
 shot restored

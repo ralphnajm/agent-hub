@@ -140,7 +140,7 @@ pub fn read(
     let tips = refs::read_tips(&repo)?;
     let hash = tips.hash.clone();
     let mut graph = GitGraph { root: request.root.clone(), tips: hash.clone(), pages: 0, commits: 0, more: false, at };
-    let mut lanes = Lanes::default();
+    let mut lanes = Lanes::over(tips.head.as_deref());
     let mut found = request.until.is_none();
     if let Some(kept) = kept.filter(|kept| kept.tips == hash) {
         let there = |page: &usize| key(&hash, *page).is_some_and(|key| dir.join(key).is_file());

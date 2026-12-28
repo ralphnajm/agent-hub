@@ -41,6 +41,7 @@ impl WorkspaceView {
         let repos = self.workspace.repos().to_vec();
         self.repo_files.retain(|repo, _| repos.contains(repo));
         self.repo_graphs.retain(|repo, _| repos.contains(repo));
+        self.repo_workings.retain(|repo, _| repos.contains(repo));
         if self.sidebar.repo_page.as_ref().is_some_and(|page| !repos.contains(&page.repo)) {
             self.sidebar.repo_page = None;
         }
@@ -49,6 +50,7 @@ impl WorkspaceView {
             let on_screen = on_screen.as_ref() == Some(repo);
             graph.update(cx, |graph, cx| graph.set_on_screen(on_screen, cx));
         }
+        self.show_workings(cx);
         if self.rail() != Rail::Repos {
             return;
         }

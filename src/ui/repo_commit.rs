@@ -1,27 +1,31 @@
-//! The commit picked in a repo's graph, in the panel beside it: what it says
-//! and the files it changed, each opening its diff in a tab. It reads the
-//! commit's diff from the content cache (`ar_store::git_content`) and asks the
-//! git connector for it when it isn't there; nothing here runs git.
+//! The commit picked in a repo's graph, in the panel beside it: its message,
+//! who made it, its parents, each a link, and the files it changed with how
+//! much, each opening its diff in a tab. It reads the commit from the content
+//! cache (`ar_store::git_content`) and asks the git connector for it when it
+//! isn't there; nothing here runs git.
 
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Task, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
-use super::files::split_path;
-use super::repo_history::{HistoryEvent, note};
+use super::files::{kind_badge, line_counts, split_path};
+use super::repo_history::note;
 use crate::clock::now;
 use crate::data::Live;
-use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{SizeExt as _, Text};
 use ar_data::Entity as _;
-use ar_repo::files::FileChange;
+use ar_repo::commit::{CommitInfo, FileStat, Listed};
 use ar_store::git_content::{self, Content, ContentRequest, GitContentAction};
 use ar_store::threads::relative_time;
+
+/// The most of the panel a message takes before it scrolls.
+const MESSAGE: f32 = 260.;
 
 /// A commit picked, with what's known of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,22 +35,30 @@ pub struct Picked {
     pub subject: Option<String>,
     /// Who made it (or which stash it is), and when.
     pub about: Option<(String, i64)>,
+    /// Whether it's a stash, whose parents are git's own bookkeeping but for the first.
+    pub stash: bool,
 }
 
-impl Picked {
-    fn short_id(&self) -> &str {
-        self.id.get(..7).unwrap_or(&self.id)
-    }
+fn short(id: &str) -> &str {
+    id.get(..7).unwrap_or(id)
 }
 
-/// How far reading its files got.
+/// What the panel tells whoever shows it.
+pub enum CommitEvent {
+    /// The user picked what `commit` changed in `path`.
+    Open { commit: String, path: String },
+    /// The user picked one of its parents.
+    Go { commit: String },
+}
+
+/// How far reading the commit got.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Files {
-    /// Being read; whether the connector was asked for them.
+enum Info {
+    /// Being read; whether the connector was asked for it.
     Reading {
         asked: bool,
     },
-    Read(Vec<FileChange>),
+    Read(Box<CommitInfo>),
     Failed(String),
 }
 
@@ -54,35 +66,37 @@ enum Files {
 pub struct RepoCommit {
     root: PathBuf,
     picked: Option<Picked>,
-    files: Files,
+    info: Info,
     content: Entity<Live<Vec<ContentRequest>>>,
     scroll: UniformListScrollHandle,
+    message: ScrollHandle,
     reading: Task<()>,
 }
 
-impl EventEmitter<HistoryEvent> for RepoCommit {}
+impl EventEmitter<CommitEvent> for RepoCommit {}
 
 impl RepoCommit {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let content = Live::new(&[ContentRequest::KIND], git_content::all_requests, cx);
-        // The files came, or couldn't.
+        // It came, or couldn't.
         cx.observe(&content, |this: &mut Self, _, cx| {
-            if this.files == (Files::Reading { asked: true }) {
-                this.read_files(cx);
+            if this.info == (Info::Reading { asked: true }) {
+                this.read(cx);
             }
         })
         .detach();
         Self {
             root,
             picked: None,
-            files: Files::Reading { asked: false },
+            info: Info::Reading { asked: false },
             content,
             scroll: UniformListScrollHandle::new(),
+            message: ScrollHandle::new(),
             reading: Task::ready(()),
         }
     }
 
-    /// Shows `picked`, reading its files unless it's the one shown.
+    /// Shows `picked`, reading it unless it's the one shown.
     pub fn show(&mut self, picked: Option<Picked>, cx: &mut Context<Self>) {
         if self.picked == picked {
             return;
@@ -93,34 +107,34 @@ impl RepoCommit {
             self.picked = picked;
         }
         if !same {
-            self.files = Files::Reading { asked: false };
+            self.info = Info::Reading { asked: false };
             self.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
-            self.read_files(cx);
+            self.message.set_offset(gpui::Point::default());
+            self.read(cx);
         }
         cx.notify();
     }
 
-    fn read_files(&mut self, cx: &mut Context<Self>) {
+    fn read(&mut self, cx: &mut Context<Self>) {
         let Some(commit) = self.picked.as_ref().map(|picked| picked.id.clone()) else { return };
-        let content = Content::Commit { commit: commit.clone() };
+        let content = Content::Info { commit: commit.clone() };
         let cache = git_content::cache_dir();
-        let wanted = content.clone();
-        let read = cx.background_spawn(async move { git_content::diff(&cache, &wanted).map(|diff| diff.files()) });
+        let read = cx.background_spawn(async move { git_content::info(&cache, &commit) });
         let failed = self.content.read(cx).get().iter().find(|request| request.content == content);
         let failed = failed.and_then(|request| request.failed.clone());
         let root = self.root.clone();
         self.reading = cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |this, cx| {
-                match (read, &this.files) {
-                    (Some(files), _) => this.files = Files::Read(files),
-                    (None, Files::Reading { asked: false }) => {
-                        this.files = Files::Reading { asked: true };
+                match (read, &this.info) {
+                    (Some(info), _) => this.info = Info::Read(Box::new(info)),
+                    (None, Info::Reading { asked: false }) => {
+                        this.info = Info::Reading { asked: true };
                         crate::data::apply(ar_data::Actor::App, GitContentAction::Ask { root, content }, cx);
                     }
                     (None, _) => {
                         if let Some(failed) = failed {
-                            this.files = Files::Failed(failed);
+                            this.info = Info::Failed(failed);
                         }
                     }
                 }
@@ -129,57 +143,71 @@ impl RepoCommit {
         });
     }
 
-    fn render_file(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let (Files::Read(files), Some(picked)) = (&self.files, &self.picked) else {
-            return div().into_any_element();
-        };
-        let theme = cx.theme().clone();
-        let (commit, path) = (picked.id.clone(), files[index].path.clone());
-        let (dir, name) = split_path(&path);
-        h_flex()
-            .id(("commit-file", index))
-            .role(gpui::Role::ListItem)
-            .aria_label(SharedString::from(path.clone()))
-            .w_full()
-            .h_7()
-            .px_3()
-            .gap_2()
-            .text(Text::Sm, cx)
-            .tab_index(0)
-            .cursor_pointer()
-            .hover(|row| row.bg(theme.list_hover))
+    fn render_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Info::Read(info) = &self.info else { return div().into_any_element() };
+        let Some(file) = info.changed.files.get(index) else { return more_row(info.changed.more, cx) };
+        let (commit, path) = (info.id.clone(), file.path.clone());
+        file_row(("commit-file", index), file, None, cx)
             .on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(HistoryEvent::Open { commit: commit.clone(), path: path.clone() });
+                cx.emit(CommitEvent::Open { commit: commit.clone(), path: path.clone() });
             }))
-            .child(icon(IconName::File, IconSize::Sm).text_color(theme.muted_foreground))
-            .child(div().flex_none().max_w_full().truncate().child(SharedString::from(name)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text(Text::Xs, cx)
-                    .text_color(theme.muted_foreground)
-                    .child(SharedString::from(dir)),
-            )
             .into_any_element()
     }
-}
 
-impl Render for RepoCommit {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Its parents, each a link to it, and what a merge is compared with.
+    fn render_parents(info: &CommitInfo, stash: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
-        let Some(picked) = &self.picked else {
-            return v_flex().size_full().child(note("Pick a commit to see its files".to_owned(), cx));
+        let parents = if stash { info.parents.get(..1)? } else { &info.parents[..] };
+        let word = match parents.len() {
+            0 => return None,
+            1 => "Parent",
+            _ => "Parents",
         };
-        let subject = SharedString::from(picked.subject.clone().unwrap_or_else(|| picked.short_id().to_owned()));
-        let about = picked.about.iter().flat_map(|(who, time)| [who.clone(), relative_time(now(), *time)]);
-        let about = about.chain([picked.short_id().to_owned()]).collect::<Vec<_>>().join(" · ");
-        let count = match &self.files {
-            Files::Read(files) => files.len(),
-            _ => 0,
+        let merge = parents.len() > 1;
+        let links = parents.iter().enumerate().map(|(index, parent)| {
+            let to = parent.clone();
+            div()
+                .id(("commit-parent", index))
+                .role(gpui::Role::Link)
+                .aria_label(if merge { SharedString::from(format!("Parent {}", index + 1)) } else { "Parent".into() })
+                .aria_value(SharedString::from(short(parent).to_owned()))
+                .flex_none()
+                .tab_index(0)
+                .cursor_pointer()
+                .font_family(theme.mono_font_family.clone())
+                .text(Text::Xs, cx)
+                .text_color(theme.link)
+                .hover(gpui::Styled::underline)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(CommitEvent::Go { commit: to.clone() })))
+                .child(SharedString::from(short(parent).to_owned()))
+                .into_any_element()
+        });
+        let line = h_flex()
+            .flex_wrap()
+            .gap_x_2()
+            .text_color(theme.muted_foreground)
+            .child(word)
+            .children(links.collect::<Vec<_>>());
+        let compared = merge.then(|| words("commit-merge", "Merge, compared with its first parent", cx));
+        Some(v_flex().gap_1().child(line).children(compared).into_any_element())
+    }
+
+    fn render_header(&self, picked: &Picked, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let info = match &self.info {
+            Info::Read(info) => Some(info.as_ref()),
+            _ => None,
         };
-        let header = v_flex()
+        let subject = picked.subject.clone().or_else(|| info.map(|info| info.subject.clone()));
+        let subject = SharedString::from(subject.unwrap_or_else(|| short(&picked.id).to_owned()));
+        let made = picked.about.clone().or_else(|| info.map(|info| (info.author.name.clone(), info.committer.time)));
+        let about = made.iter().flat_map(|(who, time)| [who.clone(), relative_time(now(), *time)]);
+        let about = about.chain([short(&picked.id).to_owned()]).collect::<Vec<_>>().join(" · ");
+        let committer = info.filter(|info| {
+            !picked.stash && (&info.author.name, &info.author.email) != (&info.committer.name, &info.committer.email)
+        });
+        let body = info.map(|info| info.body.clone()).filter(|body| !body.is_empty());
+        v_flex()
             .flex_none()
             .px_3()
             .py_2p5()
@@ -196,31 +224,150 @@ impl Render for RepoCommit {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(subject),
             )
-            .child(
-                div()
-                    .id("commit-about")
-                    .role(gpui::Role::Label)
-                    .aria_value(SharedString::from(about.clone()))
-                    .truncate()
-                    .text_color(theme.muted_foreground)
-                    .child(SharedString::from(about)),
-            );
-        let body = match &self.files {
-            Files::Reading { .. } => div().into_any_element(),
-            Files::Failed(error) => note(format!("Couldn't read this commit: {error}"), cx),
-            Files::Read(files) if files.is_empty() => note("It changed no files".to_owned(), cx),
-            Files::Read(_) => uniform_list(
-                "commit-files",
-                count,
-                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                    range.map(|index| this.render_file(index, cx)).collect()
-                }),
+            .child(words("commit-about", &about, cx))
+            .children(
+                committer.map(|info| words("commit-committer", &format!("Committed by {}", info.committer.name), cx)),
             )
-            .track_scroll(&self.scroll)
-            .py(px(4.))
-            .size_full()
-            .into_any_element(),
+            .children(info.and_then(|info| Self::render_parents(info, picked.stash, cx)))
+            .children(body.map(|body| {
+                let body = SharedString::from(body);
+                div()
+                    .id("commit-message")
+                    .role(gpui::Role::Label)
+                    .aria_value(body.clone())
+                    .mt_1()
+                    .max_h(px(MESSAGE))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.message)
+                    .child(body)
+            }))
+            .into_any_element()
+    }
+}
+
+/// A muted line of the panel.
+fn words(id: &'static str, text: &str, cx: &App) -> AnyElement {
+    let text = SharedString::from(text.to_owned());
+    div()
+        .id(id)
+        .role(gpui::Role::Label)
+        .aria_value(text.clone())
+        .truncate()
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
+        .into_any_element()
+}
+
+pub(super) fn files_words(count: usize) -> String {
+    if count == 1 { "1 file".to_owned() } else { format!("{count} files") }
+}
+
+/// How many files changed, and the lines in all of them.
+pub(super) fn totals(count: usize, listed: &[&Listed], cx: &App) -> AnyElement {
+    let lines = listed.iter().map(|listed| listed.lines());
+    let lines = lines.fold((0_u32, 0_u32), |(a, b), (c, d)| (a.saturating_add(c), b.saturating_add(d)));
+    // Where not all are listed, these would be of some of them.
+    let lines = listed.iter().all(|listed| listed.more == 0).then_some(lines);
+    let said = lines.map_or_default(|(added, removed)| format!(" · +{added} -{removed}"));
+    h_flex()
+        .id("changed-totals")
+        .role(gpui::Role::Label)
+        .aria_value(SharedString::from(format!("{}{said}", files_words(count))))
+        .flex_none()
+        .h_8()
+        .px_3()
+        .gap_2()
+        .text(Text::Sm, cx)
+        .text_color(cx.theme().muted_foreground)
+        .child(div().flex_1().child(files_words(count)))
+        .children(lines.map(|(added, removed)| line_counts(added, removed, cx)))
+        .into_any_element()
+}
+
+/// The row that ends a list too long to show.
+pub(super) fn more_row(more: usize, cx: &App) -> AnyElement {
+    let text = SharedString::from(format!("And {more} more"));
+    div()
+        .id("more-files")
+        .role(gpui::Role::Label)
+        .aria_value(text.clone())
+        .h_7()
+        .px_3()
+        .text(Text::Sm, cx)
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
+        .into_any_element()
+}
+
+/// The row of a file that changed, `of` saying in which list where there are several: the caller's to click.
+pub(super) fn file_row(
+    id: impl Into<gpui::ElementId>,
+    file: &FileStat,
+    of: Option<&str>,
+    cx: &App,
+) -> Stateful<gpui::Div> {
+    let theme = cx.theme().clone();
+    let (dir, name) = split_path(&file.path);
+    let full = match &file.from {
+        Some(from) => format!("{from} → {}", file.path),
+        None => file.path.clone(),
+    };
+    let lines = file.lines.map(|(added, removed)| format!("+{added} -{removed}"));
+    let details = [Some(file.kind.label().to_owned()), lines];
+    h_flex()
+        .id(id)
+        .role(gpui::Role::ListItem)
+        .aria_label(SharedString::from(of.map_or_else(|| file.path.clone(), |of| format!("{of} {}", file.path))))
+        .aria_value(SharedString::from(details.into_iter().flatten().collect::<Vec<_>>().join(" · ")))
+        .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+        .w_full()
+        .h_7()
+        .px_3()
+        .gap_2()
+        .text(Text::Sm, cx)
+        .tab_index(0)
+        .cursor_pointer()
+        .hover(|row| row.bg(theme.list_hover))
+        .child(kind_badge(file.kind, cx))
+        .child(div().flex_none().max_w_3_4().truncate().child(SharedString::from(name)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text(Text::Xs, cx)
+                .text_color(theme.muted_foreground)
+                .child(SharedString::from(dir)),
+        )
+        .when_some(file.lines, |row, (added, removed)| row.child(line_counts(added, removed, cx)))
+}
+
+impl Render for RepoCommit {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(picked) = self.picked.clone() else {
+            return v_flex().size_full().child(note("Pick a commit to see its files".to_owned(), cx));
         };
-        v_flex().size_full().child(header).child(div().flex_1().min_h_0().child(body))
+        let header = self.render_header(&picked, cx);
+        let (count, body) = match &self.info {
+            Info::Reading { .. } => (None, div().into_any_element()),
+            Info::Failed(error) => (None, note(format!("Couldn't read this commit: {error}"), cx)),
+            Info::Read(info) if info.changed.count() == 0 => (None, note("It changed no files".to_owned(), cx)),
+            Info::Read(info) => {
+                let rows = info.changed.files.len() + usize::from(info.changed.more > 0);
+                let list = uniform_list(
+                    "commit-files",
+                    rows,
+                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                        range.map(|index| this.render_row(index, cx)).collect()
+                    }),
+                )
+                .track_scroll(&self.scroll)
+                .pb(px(4.))
+                .size_full()
+                .into_any_element();
+                (Some(totals(info.changed.count(), &[&info.changed], cx)), list)
+            }
+        };
+        v_flex().size_full().child(header).children(count).child(div().flex_1().min_h_0().child(body))
     }
 }

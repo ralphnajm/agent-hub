@@ -139,8 +139,10 @@ pub struct Refs {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tips {
     pub commits: BTreeSet<String>,
-    /// The same for the same commits (and the same history cut off by a
-    /// shallow clone), so it names their graph.
+    /// The commit checked out, which the graph's first lane leads to.
+    pub head: Option<String>,
+    /// The same for the same commits and `HEAD` (and the same history cut off
+    /// by a shallow clone), so it names their graph.
     pub hash: String,
 }
 
@@ -330,6 +332,8 @@ fn tips(repo: &Repo, refs: &[Raw], head: Option<&str>, worktrees: &[Worktree], s
     for commit in &commits {
         hasher.write(commit.as_bytes());
     }
+    hasher.write(b"head");
+    hasher.write(head.unwrap_or_default().as_bytes());
     // Deepening a shallow clone gives the same commits more history.
     let shallow = repo.command().args(["rev-parse", "--path-format=absolute", "--git-path", "shallow"]).output();
     if let Ok(output) = shallow
@@ -338,7 +342,7 @@ fn tips(repo: &Repo, refs: &[Raw], head: Option<&str>, worktrees: &[Worktree], s
         hasher.write(b"shallow");
         hasher.write(&cut);
     }
-    Tips { commits, hash: hasher.hex() }
+    Tips { commits, head: head.map(str::to_owned), hash: hasher.hex() }
 }
 
 /// The commits the graph of `repo` starts from now.

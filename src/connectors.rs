@@ -28,6 +28,7 @@ use ar_store::git_fetch::{self, FetchAction, FetchRequest};
 use ar_store::git_graph::{self, GraphAction, GraphRequest};
 use ar_store::git_history::{self, GitHistoryAction, HistoryRequest};
 use ar_store::git_refs::ReadRefs;
+use ar_store::git_working::{self, WorkingAction, WorkingRequest};
 use ar_store::processes;
 use ar_store::thread_data;
 use ar_store::worktree_sweep::{self, SweepRequest};
@@ -388,6 +389,7 @@ pub fn app_connectors() -> Vec<Box<dyn Connector>> {
     vec![
         Box::new(GitConnector::new(git_content::cache_dir())),
         Box::new(GraphConnector::new(git_content::cache_dir())),
+        Box::new(WorkingConnector::new(git_content::cache_dir())),
         Box::new(FetchConnector),
         Box::new(crate::update::UpdatesConnector::new(crate::data::database().clone())),
         Box::new(ar_tasks::review_delivery::DeliveryConnector),
@@ -859,6 +861,98 @@ impl Connector for GraphConnector {
     }
 }
 
+/// How long after what isn't committed in a repo was read the next read is, at
+/// least: longer where reading it takes long, so it's a small part of the time.
+const WORKING_EVERY: Duration = Duration::from_secs(2);
+const WORKING_REST: u32 = 10;
+const WORKING_AT_MOST: Duration = Duration::from_mins(1);
+
+/// What isn't committed in the repos (`ar_store::git_working`), read while Repos
+/// shows it. Apart from the other git connectors: it's read as often as agents
+/// write files, and a large repo can take git a while.
+pub struct WorkingConnector {
+    /// Where the diff of the file open goes, with the rest of git's content.
+    cache: PathBuf,
+    /// When each repo may be read again, and the file whose diff was read last.
+    read: RefCell<HashMap<PathBuf, (Instant, Option<git_working::OpenFile>)>>,
+    /// When the next one put off is due.
+    due: Cell<Option<Instant>>,
+}
+
+impl WorkingConnector {
+    pub fn new(cache: PathBuf) -> Self {
+        Self { cache, read: RefCell::default(), due: Cell::new(None) }
+    }
+
+    fn answer(&self, request: WorkingRequest, ctx: &Context<'_>) -> Result<(), SyncError> {
+        let now = Instant::now();
+        let last = self.read.borrow().get(&request.root).cloned();
+        let rest = last.as_ref().map(|(until, _)| *until).filter(|until| *until > now);
+        // A file just opened doesn't wait.
+        let opened = last.is_none_or(|(_, file)| file != request.file);
+        if let Some(file) = request.file.as_ref().filter(|_| opened || rest.is_none()) {
+            let kept = ctx.read(|read| git_working::diff(read, &request.root))?;
+            let result = git_working::read_diff(&self.cache, &request.root, file, kept.as_ref());
+            ctx.apply(&WorkingAction::Diff { root: request.root.clone(), file: file.clone(), result })?;
+        }
+        if let Some(until) = rest {
+            self.read.borrow_mut().insert(request.root, (until, request.file));
+            self.due.set(Some(self.due.get().map_or(until, |other| other.min(until))));
+            return Ok(());
+        }
+        let result = git_working::read(&request.root).map_err(|err| {
+            tracing::warn!("Couldn't read what isn't committed in {}: {err:#}", request.root.display());
+            format!("{err:#}")
+        });
+        let took = now.elapsed();
+        tracing::debug!(root = %request.root.display(), ?took, "Read what isn't committed");
+        let until = Instant::now() + (took * WORKING_REST).clamp(WORKING_EVERY, WORKING_AT_MOST);
+        self.read.borrow_mut().insert(request.root.clone(), (until, request.file.clone()));
+        ctx.apply(&WorkingAction::Read { request, result })?;
+        Ok(())
+    }
+}
+
+impl Connector for WorkingConnector {
+    fn name(&self) -> &str {
+        git_working::CONNECTOR
+    }
+
+    /// An interval, for the pull it starts with: a request left from the last
+    /// run triggers nothing.
+    fn schedule(&self) -> Schedule {
+        Schedule {
+            interval: Some(Duration::from_hours(1)),
+            triggers: vec![Trigger::Change(WorkingRequest::KIND)],
+            ..Schedule::default()
+        }
+    }
+
+    fn next_pull(&self, _: &Context<'_>) -> Option<Instant> {
+        self.due.get()
+    }
+
+    /// Git is local: it's always there to ask.
+    fn status(&self) -> ConnectorStatus {
+        ConnectorStatus::Synced { at: 0 }
+    }
+
+    fn pull(&self, ctx: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
+        self.due.set(None);
+        for request in ctx.read(git_working::requests)? {
+            if ctx.is_stopping() {
+                break;
+            }
+            self.answer(request, ctx)?;
+        }
+        Ok(Vec::new())
+    }
+
+    fn push(&self, effect: &Effect, _ctx: &Context<'_>) -> Result<Outcome, SyncError> {
+        Ok(Outcome::Rejected { message: format!("Uncommitted changes don't do {}", effect.kind) })
+    }
+}
+
 /// How many remotes are fetched at a time.
 const FETCHES: usize = 8;
 
@@ -1126,6 +1220,8 @@ mod tests {
                 "src/ui/repo_graph.rs",
                 "src/ui/repo_branches.rs",
                 "src/ui/repo_commit.rs",
+                "src/ui/repo_diff.rs",
+                "src/ui/repo_working.rs",
                 "src/ui/repo_fetch.rs",
                 "src/ui/repo_tabs.rs",
                 "src/ui/repos.rs",
@@ -1153,6 +1249,7 @@ mod tests {
             "git_content::range",
             "git_history::read(",
             "git_graph::read(",
+            "git_working::read",
             "git_fetch::fetch(",
             "refs::read",
             "all_worktrees(",
@@ -1185,6 +1282,7 @@ mod tests {
                         "git_content::fetch(",
                         "git_history::read(",
                         "git_graph::read(",
+                        "git_working::read",
                         "git_fetch::fetch(",
                         "refs::read",
                     ] {

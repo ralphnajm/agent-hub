@@ -235,6 +235,8 @@ pub struct WorkspaceView {
     pub(super) repo_graphs: HashMap<PathBuf, Entity<super::repo_graph::RepoGraph>>,
     /// The commit picked in each, shown beside it.
     pub(super) repo_commits: HashMap<PathBuf, Entity<super::repo_commit::RepoCommit>>,
+    /// What isn't committed in each, shown beside it.
+    pub(super) repo_workings: HashMap<PathBuf, Entity<super::repo_working::RepoWorking>>,
     /// The document library: its tree in the sidebar and the document open.
     pub(super) documents: Entity<super::documents::Documents>,
     /// The ticket pages open beside chats, by chat.
@@ -594,6 +596,7 @@ impl WorkspaceView {
             repo_settings_tabs: HashMap::new(),
             repo_graphs: HashMap::new(),
             repo_commits: HashMap::new(),
+            repo_workings: HashMap::new(),
             documents,
             side_pages: HashMap::new(),
             no_page: super::board::TaskPage::default(),
@@ -1665,6 +1668,7 @@ impl WorkspaceView {
         self.repo_settings_tabs.remove(repo);
         self.repo_graphs.remove(repo);
         self.repo_commits.remove(repo);
+        self.repo_workings.remove(repo);
         self.sidebar.repo_tabs.remove(repo);
         self.sidebar.repo_views.remove(repo);
         // Release the cache's ownership; any other view using it keeps it alive.

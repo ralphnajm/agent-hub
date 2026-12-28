@@ -1,5 +1,6 @@
 //! The git content the views show but `hub.db` doesn't keep: a comparison's
-//! diff, what one commit changed, and file versions. Each is named by commit
+//! diff, what one commit changed (in all its files, or in one), what a commit
+//! says and the files it changed, and file versions. Each is named by commit
 //! or blob ids, so it never changes once read: the git connector reads it
 //! (read-only) into a cache folder, one file each, and the views read that
 //! file. A view that finds it missing asks for it ([`GitContentAction::Ask`],
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use ar_data::{Action, Actor, Entity, Error, Reader, Refused, Tx};
 use ar_repo::changes::ChangedFile;
+use ar_repo::commit::{self, CommitInfo, FilePatch};
 use ar_repo::files::FileChange;
 use ar_repo::git::Repo;
 
@@ -30,6 +32,10 @@ pub enum Content {
     Range { base: String, head: String },
     /// What commit `commit` changed on its own, against its parent.
     Commit { commit: String },
+    /// What commit `commit` says, its parents and the files it changed.
+    Info { commit: String },
+    /// What commit `commit` changed in the file at `path`, against its first parent.
+    File { commit: String, path: String },
     /// A version of a file, by its blob id.
     Blob { blob: String },
 }
@@ -40,7 +46,7 @@ impl Content {
     pub fn key(&self) -> Option<String> {
         let ids = match self {
             Self::Range { base, head } => vec![base, head],
-            Self::Commit { commit } => vec![commit],
+            Self::Commit { commit } | Self::Info { commit } | Self::File { commit, .. } => vec![commit],
             Self::Blob { blob } => vec![blob],
         };
         if !ids.iter().all(|id| is_id(id)) {
@@ -49,6 +55,8 @@ impl Content {
         Some(match self {
             Self::Range { base, head } => format!("range-{base}-{head}"),
             Self::Commit { commit } => format!("commit-{commit}"),
+            Self::Info { commit } => format!("info-{commit}"),
+            Self::File { commit, path } => format!("file-{commit}-{}", ar_repo::hash::hex(path.as_bytes())),
             Self::Blob { blob } => format!("blob-{blob}"),
         })
     }
@@ -107,6 +115,20 @@ pub fn diff(dir: &Path, content: &Content) -> Option<CachedDiff> {
     serde_json::from_slice(&bytes).ok()
 }
 
+/// What commit `commit` says and the files it changed, if `dir` has it.
+pub fn info(dir: &Path, commit: &str) -> Option<CommitInfo> {
+    let bytes = std::fs::read(dir.join(Content::Info { commit: commit.to_owned() }.key()?)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// What commit `commit` changed in the file at `path`, if `dir` has it.
+pub fn file(dir: &Path, commit: &str, path: &str) -> Option<FilePatch> {
+    let content = Content::File { commit: commit.to_owned(), path: path.to_owned() };
+    let bytes = std::fs::read(dir.join(content.key()?)).ok()?;
+    // Another path can have the same hash.
+    serde_json::from_slice::<FilePatch>(&bytes).ok().filter(|file| file.path == path)
+}
+
 /// The file version `blob`, if `dir` has it.
 pub fn blob(dir: &Path, blob: &str) -> Option<Vec<u8>> {
     std::fs::read(dir.join(Content::Blob { blob: blob.to_owned() }.key()?)).ok()
@@ -116,13 +138,19 @@ pub fn blob(dir: &Path, blob: &str) -> Option<Vec<u8>> {
 /// there already: the git connector's alone.
 pub fn fetch(dir: &Path, root: &Path, content: &Content) -> Result<()> {
     let key = content.key().context("Not a commit or blob id")?;
-    if dir.join(&key).is_file() {
+    let there = match content {
+        Content::File { commit, path } => file(dir, commit, path).is_some(),
+        _ => dir.join(&key).is_file(),
+    };
+    if there {
         return Ok(());
     }
     let repo = Repo::discover(root)?;
     let bytes = match content {
         Content::Range { base, head } => serde_json::to_vec(&read_diff(&repo, base, head)?)?,
         Content::Commit { commit } => serde_json::to_vec(&read_diff(&repo, &repo.parent_or_empty(commit), commit)?)?,
+        Content::Info { commit } => serde_json::to_vec(&commit::info(&repo, commit)?)?,
+        Content::File { commit, path } => serde_json::to_vec(&read_file(&repo, commit, path)?)?,
         Content::Blob { blob } => repo.blob(blob)?,
     };
     write(dir, &key, &bytes)
@@ -138,6 +166,16 @@ pub fn range(dir: &Path, root: &Path, base: &str, head: &str) -> Result<CachedDi
     let read = read_diff(&Repo::discover(root)?, base, head)?;
     if let Some(key) = content.key() {
         write(dir, &key, &serde_json::to_vec(&read)?)?;
+    }
+    Ok(read)
+}
+
+fn read_file(repo: &Repo, commit: &str, path: &str) -> Result<FilePatch> {
+    let read = commit::file(repo, commit, path)?;
+    if read.patch.is_empty() && path.starts_with('"') && path.ends_with('"') {
+        // Tabs saved by earlier versions may still have Git's quotes.
+        let unquoted = commit::file(repo, commit, &ar_repo::diff::unquote_git_path(path))?;
+        return Ok(FilePatch { path: path.to_owned(), ..unquoted });
     }
     Ok(read)
 }
@@ -330,6 +368,39 @@ mod tests {
         hub.apply(&connector, &failed).unwrap();
         assert_eq!(hub.read(requests).unwrap(), []);
         assert_eq!(hub.read(|read| request(read, &missing)).unwrap().unwrap().failed.as_deref(), Some("gone"));
+    }
+
+    #[test]
+    fn a_commit_and_one_file_of_it_are_read_apart() {
+        let repo = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let (root, dir) = (repo.path(), cache.path());
+        git(root, &["init", "-q", "-b", "main"]);
+        let odd = "caf\u{e9} \"notes\".txt";
+        std::fs::write(root.join(odd), "one\n").unwrap();
+        std::fs::write(root.join("b.txt"), "b\n").unwrap();
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-qm", "One", "-m", "Why."]);
+        let commit = git(root, &["rev-parse", "HEAD"]);
+
+        assert_eq!(info(dir, &commit), None);
+        fetch(dir, root, &Content::Info { commit: commit.clone() }).unwrap();
+        let read = info(dir, &commit).unwrap();
+        assert_eq!((read.body.as_str(), read.changed.count()), ("Why.", 2));
+        let of = |path: &str| Content::File { commit: commit.clone(), path: path.into() };
+        fetch(dir, root, &of(odd)).unwrap();
+        let patch = file(dir, &commit, odd).unwrap().patch;
+        assert!(patch.contains("+one") && !patch.contains("b.txt"), "{patch}");
+        // As a tab of an earlier version has it.
+        let quoted = r#""caf\303\251 \"notes\".txt""#;
+        fetch(dir, root, &of(quoted)).unwrap();
+        assert_eq!(file(dir, &commit, quoted).unwrap().patch, patch);
+        // What's there for another path with the same hash isn't taken for it.
+        std::fs::copy(dir.join(of(odd).key().unwrap()), dir.join(of("b.txt").key().unwrap())).unwrap();
+        assert_eq!(file(dir, &commit, "b.txt"), None);
+        fetch(dir, root, &of("b.txt")).unwrap();
+        assert!(file(dir, &commit, "b.txt").unwrap().patch.contains("+b"));
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 4);
     }
 
     fn range_of(dir: &Path, root: &Path, base: &str, head: &str) -> CachedDiff {

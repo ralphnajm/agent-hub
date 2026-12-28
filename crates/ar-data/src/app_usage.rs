@@ -77,6 +77,8 @@ named! {
         RepoBranches = "repo.branches",
         RepoFile = "repo.file",
         RepoCommit = "repo.commit",
+        /// What isn't committed of a file.
+        RepoUncommitted = "repo.uncommitted",
         RepoSettings = "repo.settings",
         Documents = "documents",
         SettingsGeneral = "settings.general",

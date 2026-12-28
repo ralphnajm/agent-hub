@@ -58,6 +58,7 @@ mod repo_history;
 mod repo_init;
 mod repo_settings;
 mod repo_tabs;
+mod repo_working;
 mod repos;
 mod requests;
 mod resize_handle;

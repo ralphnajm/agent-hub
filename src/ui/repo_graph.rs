@@ -1,9 +1,10 @@
 //! A repo's commit graph, Repos' main view of it: every commit its branches,
 //! remotes, tags and worktrees reach, newest first, on lanes that show how
-//! they relate, each with the names that are on it. The rows are read a page
+//! they relate, each with the names that are on it. What isn't committed is
+//! the row over them, on a line to the commit checked out. The rows are read a page
 //! at a time as the list scrolls, and only the pages near what shows are kept
 //! in memory. Nothing here runs git: it follows what the connectors read
-//! (`ar_store::git_refs`, `git_graph`) and asks for more, only while it's on
+//! (`ar_store::git_refs`, `git_graph`, `git_working`) and asks for more, only while it's on
 //! screen. Fetching what it follows is `ui::repo_fetch`'s.
 
 use std::collections::{BTreeMap, HashMap};
@@ -22,7 +23,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::repo_branches::{upstream_mark, upstream_words};
-use super::repo_commit::Picked;
+use super::repo_commit::{Picked, files_words};
 use super::repo_tabs::graph_width;
 use crate::clock::now;
 use crate::data::Live;
@@ -36,6 +37,7 @@ use ar_store::git_content;
 use ar_store::git_fetch::Fetches;
 use ar_store::git_graph::{self, GitGraph, GraphAction, GraphRequest, LIMIT, PAGE, Page};
 use ar_store::git_refs::{self, GitRefs};
+use ar_store::git_working::{self, WorkingTree};
 use ar_store::threads::relative_time;
 use ar_store::ui_state::RepoView;
 
@@ -136,6 +138,14 @@ fn labels(refs: &Refs, fetches: &Fetches) -> HashMap<String, Vec<Label>> {
     labels
 }
 
+/// What's picked in the graph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Pick {
+    /// A row's commit, or a stash's.
+    Commit(String),
+    Uncommitted,
+}
+
 /// What was last asked of the connector.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Asked {
@@ -169,8 +179,10 @@ pub struct RepoGraph {
     loading: HashMap<usize, Task<()>>,
     /// The lanes the rows seen so far reach.
     width: usize,
-    /// The commit picked: a row's, or a stash's.
-    picked: Option<String>,
+    picked: Option<Pick>,
+    working: Entity<Live<Option<WorkingTree>>>,
+    /// How many rows are over the commits': the uncommitted changes' one, while there are any.
+    lead: usize,
     /// The commit to scroll to once its row is known, and whether to its place at the top.
     going: Option<(String, ScrollStrategy)>,
     seeking: Task<()>,
@@ -195,6 +207,9 @@ impl RepoGraph {
         let request = Live::new(&[GraphRequest::KIND], move |read| git_graph::request(read, &at), cx);
         let at = root.clone();
         let fetches = Live::new(Fetches::KINDS, move |read| Fetches::of(read, &at), cx);
+        let at = root.clone();
+        let working = Live::new(&[WorkingTree::KIND], move |read| git_working::tree(read, &at), cx);
+        cx.observe(&working, |this, _, cx| this.working_read(cx)).detach();
         cx.observe(&refs, |this, _, cx| this.refs_moved(cx)).detach();
         cx.observe(&fetches, |this, _, cx| this.name_commits(cx)).detach();
         cx.observe(&graph, |this, _, cx| this.graph_read(cx)).detach();
@@ -213,7 +228,9 @@ impl RepoGraph {
             pages: BTreeMap::new(),
             loading: HashMap::new(),
             width: 1,
-            picked: view.commit.clone(),
+            picked: if view.uncommitted { Some(Pick::Uncommitted) } else { view.commit.clone().map(Pick::Commit) },
+            lead: usize::from(uncommitted(working.read(cx).get().as_ref()) > 0),
+            working,
             going: view.top.clone().map(|top| (top, ScrollStrategy::Top)),
             seeking: Task::ready(()),
             asked: None,
@@ -269,7 +286,11 @@ impl RepoGraph {
 
     /// Where it's left, for the next start.
     pub fn note(&self, view: &mut RepoView) {
-        view.commit.clone_from(&self.picked);
+        (view.commit, view.uncommitted) = match &self.picked {
+            Some(Pick::Commit(commit)) => (Some(commit.clone()), false),
+            Some(Pick::Uncommitted) => (None, true),
+            None => (None, false),
+        };
         view.top = match &self.going {
             Some((top, ScrollStrategy::Top)) => Some(top.clone()),
             _ => self.top().filter(|(row, _)| *row > 0).map(|(_, id)| id),
@@ -280,15 +301,34 @@ impl RepoGraph {
         self.scroll.0.borrow().base_handle.offset().y
     }
 
-    /// The first row showing, and its commit.
+    /// The first commit showing, and its place among them.
     fn top(&self) -> Option<(usize, String)> {
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a row's number, from 0")]
-        let row = (f32::from(-self.offset()) / ROW).max(0.) as usize;
+        let row = ((f32::from(-self.offset()) / ROW).max(0.) as usize).saturating_sub(self.lead);
         Some((row, self.row(row)?.id.clone()))
     }
 
     fn row(&self, index: usize) -> Option<&GraphRow> {
         self.pages.get(&(index / PAGE))?.rows.get(index % PAGE)
+    }
+
+    /// What isn't committed was read: its row comes or goes, and what's being read stays where it is.
+    fn working_read(&mut self, cx: &mut Context<Self>) {
+        let lead = usize::from(uncommitted(self.working.read(cx).get().as_ref()) > 0);
+        if lead != self.lead {
+            let handle = self.scroll.0.borrow().base_handle.clone();
+            let mut offset = handle.offset();
+            if offset.y < px(0.) {
+                offset.y = (offset.y + px(if lead > self.lead { -ROW } else { ROW })).min(px(0.));
+                handle.set_offset(offset);
+            }
+            self.lead = lead;
+        }
+        cx.notify();
+    }
+
+    pub fn uncommitted_picked(&self) -> bool {
+        self.picked == Some(Pick::Uncommitted)
     }
 
     fn refs_moved(&mut self, cx: &mut Context<Self>) {
@@ -390,7 +430,7 @@ impl RepoGraph {
             let _ = this.update(cx, |this, cx| {
                 if let Some(row) = row {
                     this.going = None;
-                    this.scroll.scroll_to_item_strict(row, strategy);
+                    this.scroll.scroll_to_item_strict(row + this.lead, strategy);
                     cx.notify();
                 } else if this.refs(cx).is_some_and(|refs| refs.tips != graph.tips) {
                     // The graph that has it is being read.
@@ -407,25 +447,26 @@ impl RepoGraph {
     /// Picks `commit` and goes to it, or for a stash to `at`, the commit it was made on.
     pub fn go(&mut self, commit: String, at: Option<String>, cx: &mut Context<Self>) {
         self.going = Some((at.unwrap_or_else(|| commit.clone()), ScrollStrategy::Center));
-        self.picked = Some(commit);
+        self.picked = Some(Pick::Commit(commit));
         self.seek(cx);
         cx.notify();
     }
 
     /// The commit picked, as far as it's known: its row, or its stash.
     pub fn picked(&self, cx: &gpui::App) -> Option<Picked> {
-        let id = self.picked.clone()?;
+        let Some(Pick::Commit(id)) = self.picked.clone() else { return None };
         let row = self.pages.values().flat_map(|page| &page.rows).find(|row| row.id == id);
         if let Some(row) = row {
             let about = Some((row.author.clone(), row.time));
-            return Some(Picked { id, subject: Some(row.subject.clone()), about });
+            return Some(Picked { id, subject: Some(row.subject.clone()), about, stash: false });
         }
         let stash = self.refs(cx).and_then(|refs| refs.stashes.iter().find(|stash| stash.commit == id));
         Some(match stash {
             Some(stash) => {
-                Picked { id, subject: Some(stash.subject.clone()), about: Some((stash.name.clone(), stash.time)) }
+                let about = Some((stash.name.clone(), stash.time));
+                Picked { id, subject: Some(stash.subject.clone()), about, stash: true }
             }
-            None => Picked { id, subject: None, about: None },
+            None => Picked { id, subject: None, about: None, stash: false },
         })
     }
 
@@ -483,7 +524,7 @@ impl RepoGraph {
 
     /// The commit whose row is marked: the one picked, or the one a stash picked was made on.
     fn marked(&self, cx: &gpui::App) -> Option<String> {
-        let picked = self.picked.as_ref()?;
+        let Some(Pick::Commit(picked)) = &self.picked else { return None };
         let stash = self.refs(cx).and_then(|refs| refs.stashes.iter().find(|stash| stash.commit == *picked));
         Some(stash.map_or(picked, |stash| &stash.parent).clone())
     }
@@ -523,6 +564,45 @@ impl RepoGraph {
                 .children(self.render_fetch(cx).into_iter().flatten())
                 .into_any_element(),
         )
+    }
+
+    /// The row of what isn't committed, over the commits.
+    fn render_uncommitted(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let count = uncommitted(self.working.read(cx).get().as_ref());
+        let files = files_words(count);
+        h_flex()
+            .id("graph-uncommitted")
+            .role(gpui::Role::ListItem)
+            .aria_label("Uncommitted changes")
+            .aria_value(SharedString::from(files.clone()))
+            .w_full()
+            .h(px(ROW))
+            .pl_2()
+            .pr_3()
+            .gap_2()
+            .text(Text::Sm, cx)
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(|row| row.bg(theme.list_hover))
+            .when(self.uncommitted_picked(), |row| row.bg(theme.list_active))
+            .on_click(cx.listener(|this, _, _, cx| this.pick(Pick::Uncommitted, cx)))
+            .child(lanes(&Dot::Uncommitted { joined: look.head.is_some() }, look))
+            .child(div().flex_1().min_w_0().truncate().child("Uncommitted changes"))
+            .child(
+                div()
+                    .flex_none()
+                    .text(Text::Xs, cx)
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(files)),
+            )
+            .into_any_element()
+    }
+
+    fn pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
+        self.picked = Some(pick);
+        super::resize_handle::show_pane(ar_store::ui_state::Pane::RepoHistory);
+        cx.notify();
     }
 
     fn render_row(&self, index: usize, look: &Look, cx: &mut Context<Self>) -> AnyElement {
@@ -569,11 +649,9 @@ impl RepoGraph {
             .hover(|row| row.bg(theme.list_hover))
             .when(marked, |row| row.bg(theme.list_active))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.picked = Some(picked.clone());
-                super::resize_handle::show_pane(ar_store::ui_state::Pane::RepoHistory);
-                cx.notify();
+                this.pick(Pick::Commit(picked.clone()), cx);
             }))
-            .child(lanes(row, look, look.head.as_ref() == Some(&row.id)))
+            .child(lanes(&Dot::Commit { row, head: look.head.as_ref() == Some(&row.id) }, look))
             .children(render_labels(index, labels, look.narrow, cx))
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(row.subject.clone())))
             .when(look.author, |line| line.child(muted(104.).child(SharedString::from(row.author.clone()))))
@@ -600,6 +678,25 @@ struct Look {
     background: Hsla,
     marked: Option<String>,
     head: Option<String>,
+    /// Whether there are uncommitted changes, whose line leads to the commit checked out.
+    uncommitted: bool,
+}
+
+/// How many files aren't committed.
+fn uncommitted(tree: Option<&WorkingTree>) -> usize {
+    tree.map_or(0, |tree| tree.working.files)
+}
+
+/// What a row's dot is of.
+enum Dot<'a> {
+    Commit {
+        row: &'a GraphRow,
+        head: bool,
+    },
+    /// What isn't committed, `joined` to the commit checked out, if there's one.
+    Uncommitted {
+        joined: bool,
+    },
 }
 
 /// The names on a commit: at most two (one where it's narrow), and how many more.
@@ -654,12 +751,24 @@ fn render_labels(row: usize, labels: &[Label], narrow: bool, cx: &gpui::App) -> 
     chips
 }
 
-/// The lines through a commit's row, and its dot.
-fn lanes(row: &GraphRow, look: &Look, head: bool) -> impl IntoElement + use<> {
+/// The lines through a row, and its dot.
+fn lanes(dot: &Dot<'_>, look: &Look) -> impl IntoElement + use<> {
     let last = look.lanes - 1;
+    let (lane, through, ring) = match dot {
+        Dot::Commit { row, head } => (row.lane, &row.edges[..], *head),
+        Dot::Uncommitted { .. } => (0, &[][..], true),
+    };
+    // From the uncommitted changes, down the first lane to the commit checked out.
+    let to_head = match dot {
+        Dot::Commit { row, .. } if !row.to_head || !look.uncommitted => None,
+        Dot::Commit { row, .. } if row.lane == 0 => Some(Edge::In(0)),
+        Dot::Commit { .. } => Some(Edge::Pass(0)),
+        Dot::Uncommitted { joined } => joined.then_some(Edge::Out(0)),
+    };
     // Lanes past the last column are drawn in it, once each way, dotted.
-    let mut edges: Vec<(Edge, bool)> = Vec::with_capacity(row.edges.len());
-    for edge in &row.edges {
+    let mut edges: Vec<(Edge, bool)> = Vec::with_capacity(through.len() + 1);
+    edges.extend(to_head.map(|edge| (edge, true)));
+    for edge in through {
         let beyond = edge.lane() > last;
         let drawn = match edge {
             Edge::Pass(lane) => Edge::Pass((*lane).min(last)),
@@ -670,7 +779,7 @@ fn lanes(row: &GraphRow, look: &Look, head: bool) -> impl IntoElement + use<> {
             edges.push((drawn, beyond));
         }
     }
-    let (lane, colors, background) = (row.lane.min(last), look.colors, look.background);
+    let (lane, colors, background) = (lane.min(last), look.colors, look.background);
     canvas(
         |_, _, _| {},
         move |bounds, (), window, _| {
@@ -715,9 +824,9 @@ fn lanes(row: &GraphRow, look: &Look, head: bool) -> impl IntoElement + use<> {
                     Bounds::new(point(dot - px(radius), middle - px(radius)), size(px(2. * radius), px(2. * radius)));
                 window.paint_quad(fill(around, color).corner_radii(px(radius)));
             };
-            // The commit checked out is a ring.
-            circle(if head { DOT + 1. } else { DOT }, color(lane));
-            if head {
+            // The commit checked out is a ring, and so is what isn't committed.
+            circle(if ring { DOT + 1. } else { DOT }, color(lane));
+            if ring {
                 circle(DOT - 1., background);
             }
         },
@@ -749,7 +858,9 @@ impl Render for RepoGraph {
             background: theme.background,
             marked: self.marked(cx),
             head: self.refs(cx).and_then(|refs| refs.head.commit.clone()),
+            uncommitted: self.lead > 0,
         };
+        let lead = self.lead;
         let failed = self.request.read(cx).get().as_ref().and_then(|request| request.failed.clone());
         let body = match &self.shown {
             None => {
@@ -769,7 +880,7 @@ impl Render for RepoGraph {
                     .child(SharedString::from(text))
                     .into_any_element()
             }
-            Some(graph) if graph.commits == 0 => div()
+            Some(graph) if graph.commits + lead == 0 => div()
                 .id("graph-state")
                 .role(gpui::Role::Status)
                 .aria_label("No commits yet")
@@ -778,16 +889,20 @@ impl Render for RepoGraph {
                 .into_any_element(),
             Some(graph) => {
                 let ended = usize::from(graph.more && graph.commits >= LIMIT);
-                let only = graph.commits == 1;
+                let rows = lead + graph.commits + ended;
                 uniform_list(
                     "graph-rows",
-                    graph.commits + ended,
+                    rows,
                     cx.processor(move |this, range: Range<usize>, _, cx| {
                         // The list measures its first row each frame, wherever it's scrolled to.
-                        if range != (0..1) || only {
-                            this.showing(&range, cx);
+                        if range != (0..1) || rows == 1 {
+                            this.showing(&(range.start.saturating_sub(lead)..range.end.saturating_sub(lead)), cx);
                         }
-                        range.map(|index| this.render_row(index, &look, cx)).collect()
+                        let row = |index: usize| match index.checked_sub(lead) {
+                            Some(commit) => this.render_row(commit, &look, cx),
+                            None => this.render_uncommitted(&look, cx),
+                        };
+                        range.map(row).collect()
                     }),
                 )
                 .track_scroll(&self.scroll)

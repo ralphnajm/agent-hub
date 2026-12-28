@@ -191,6 +191,7 @@ impl WorkspaceView {
                     None => Place::RepoGraph,
                     Some(RepoTab::File { .. }) => Place::RepoFile,
                     Some(RepoTab::Commit { .. }) => Place::RepoCommit,
+                    Some(RepoTab::Working { .. }) => Place::RepoUncommitted,
                     Some(RepoTab::Settings) => Place::RepoSettings,
                 },
             },

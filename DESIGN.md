@@ -210,6 +210,7 @@ icon stands only where no particular bot is meant.
   where it's narrow; the ones beyond share the last, dotted), the names on the commit as chips (two at
   most, then "+3"), its subject, author, time and short id. The author goes first as the room narrows,
   then the id. The commit checked out is a ring, and the branch checked out an accent chip.
+  Uncommitted changes are the top row, a ring too, with a dotted line down the first lane to the commit checked out.
 - **Conversations list**: a muted 12px heading per section, **Bots** then **Chats**. A bot row is
   its avatar, name, an orb while it works and a "Needs you" badge, all of its own chat: the threads
   of its workers aren't listed, and links to them open their tickets. A chat row is its state mark (an orb while running), title, the repo (and

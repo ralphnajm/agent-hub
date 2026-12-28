@@ -1,9 +1,10 @@
 //! The tabs of Repos' main area: the repo's commit graph, always the first,
 //! then the files opened from a repo's tree, and the
-//! diffs of what a commit changed in a file ("repos.rs @ 1a2b3c4"), left to
+//! diffs of what a commit changed in a file ("repos.rs @ 1a2b3c4") or what
+//! isn't committed of one ("repos.rs · Staged"), left to
 //! right with the one showing highlighted. They're kept per repo in the
 //! sidebar's state, so they come back with the app. The panel
-//! beside them shows the commit picked in the graph, or the history of the
+//! beside them shows the commit (or the uncommitted changes) picked in the graph, or the history of the
 //! file open.
 
 use std::path::{Path, PathBuf};
@@ -21,11 +22,12 @@ use super::board::Rail;
 use super::empty::empty_state;
 use super::files::split_path;
 use super::icons::{IconName, icon};
-use super::repo_commit::RepoCommit;
-use super::repo_diff::RepoDiff;
+use super::repo_commit::{CommitEvent, RepoCommit};
+use super::repo_diff::{DiffOf, RepoDiff};
 use super::repo_graph::RepoGraph;
 use super::repo_history::{HistoryEvent, RepoHistory};
 use super::repo_settings::RepoSettingsView;
+use super::repo_working::{OpenWorking, RepoWorking, Showing, area_name};
 use super::resize_handle::{Split, pane_visible, workspace_width};
 use super::sidebar::path_name;
 use super::sizes::{IconSize, SizeExt as _, Text};
@@ -39,6 +41,7 @@ fn label(tab: &RepoTab) -> String {
         RepoTab::Commit { commit, path } => {
             format!("{} @ {}", split_path(path).1, commit.get(..7).unwrap_or(commit))
         }
+        RepoTab::Working { area, path } => format!("{} · {}", split_path(path).1, area_name(*area)),
         RepoTab::Settings => "Settings".to_owned(),
     }
 }
@@ -181,7 +184,7 @@ impl WorkspaceView {
         }
         match self.active_tab(repo) {
             None => Some("commit"),
-            Some(RepoTab::File { .. } | RepoTab::Commit { .. }) => Some("history"),
+            Some(RepoTab::File { .. } | RepoTab::Commit { .. } | RepoTab::Working { .. }) => Some("history"),
             Some(RepoTab::Settings) => None,
         }
     }
@@ -200,10 +203,50 @@ impl WorkspaceView {
             let picked = graph.read(cx).picked(cx);
             self.repo_commit(&repo, cx).update(cx, |commit, cx| commit.show(picked, cx));
         }
-        if let Some(RepoTab::Commit { commit, path }) = active {
-            let diff = self.repo_diff(&repo, cx);
-            diff.update(cx, |diff, cx| diff.show(&commit, &path, cx));
+        let of = match active {
+            Some(RepoTab::Commit { commit, path }) => DiffOf::Commit { commit, path },
+            Some(RepoTab::Working { area, path }) => DiffOf::Working((area, path)),
+            _ => return,
+        };
+        self.repo_diff(&repo, cx).update(cx, |diff, cx| diff.show(of, cx));
+    }
+
+    /// Says to each repo's uncommitted changes what's on screen of them, making those of the repo shown.
+    pub(super) fn show_workings(&mut self, cx: &mut Context<Self>) {
+        let page = self.sidebar.repo_page.as_ref().map(|page| page.repo.clone());
+        let on_screen = page.filter(|_| self.rail() == Rail::Repos && self.review_screen.is_none());
+        let on_screen = on_screen.filter(|repo| !self.outside_git(repo, cx)).and_then(|repo| {
+            let showing = match self.active_tab(&repo) {
+                None => Showing::Graph,
+                Some(RepoTab::Working { area, path }) => Showing::Diff((area, path)),
+                Some(_) => return None,
+            };
+            Some((repo, showing))
+        });
+        if let Some((repo, _)) = &on_screen {
+            self.repo_working(repo, cx);
         }
+        for (repo, working) in &self.repo_workings {
+            let shown = on_screen.as_ref().filter(|(shown, _)| shown == repo);
+            let showing = shown.map_or_default(|(_, showing)| showing.clone());
+            working.update(cx, |working, cx| working.set_showing(showing, cx));
+        }
+    }
+
+    fn repo_working(&mut self, repo: &Path, cx: &mut Context<Self>) -> Entity<RepoWorking> {
+        if let Some(working) = self.repo_workings.get(repo) {
+            return working.clone();
+        }
+        let folder = self.folder(repo, cx);
+        let working = cx.new(|cx| RepoWorking::new(repo.to_path_buf(), &folder, cx));
+        let at = repo.to_path_buf();
+        cx.subscribe(&working, move |this, _, event: &OpenWorking, cx| {
+            let OpenWorking(area, path) = event;
+            this.show_tab(&at, RepoTab::Working { area: *area, path: path.clone() }, cx);
+        })
+        .detach();
+        self.repo_workings.insert(repo.to_path_buf(), working.clone());
+        working
     }
 
     fn repo_history(&mut self, repo: &Path, cx: &mut Context<Self>) -> Entity<RepoHistory> {
@@ -244,9 +287,11 @@ impl WorkspaceView {
         }
         let commit = cx.new(|cx| RepoCommit::new(repo.to_path_buf(), cx));
         let at = repo.to_path_buf();
-        cx.subscribe(&commit, move |this, _, event: &HistoryEvent, cx| {
-            let HistoryEvent::Open { commit, path } = event;
-            this.open_commit_tab(&at, commit, path, cx);
+        cx.subscribe(&commit, move |this, _, event: &CommitEvent, cx| match event {
+            CommitEvent::Open { commit, path } => this.open_commit_tab(&at, commit, path, cx),
+            CommitEvent::Go { commit } => {
+                this.repo_graph(&at, cx).update(cx, |graph, cx| graph.go(commit.clone(), None, cx));
+            }
         })
         .detach();
         self.repo_commits.insert(repo.to_path_buf(), commit.clone());
@@ -274,6 +319,7 @@ impl WorkspaceView {
             let glyph = match tab {
                 RepoTab::File { .. } => IconName::File,
                 RepoTab::Commit { .. } => IconName::GitCommitVertical,
+                RepoTab::Working { .. } => IconName::FileDiff,
                 RepoTab::Settings => IconName::Settings,
             };
             let (select, middle, close) = (repo.to_path_buf(), repo.to_path_buf(), repo.to_path_buf());
@@ -362,8 +408,8 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// A commit's diff tab: the file and the commit over the diff.
-    fn render_commit_tab(&mut self, repo: &Path, commit: &str, path: &str, cx: &mut Context<Self>) -> AnyElement {
+    /// A diff's tab: the file, and `of` which commit or area, over the diff.
+    fn render_diff_tab(&mut self, repo: &Path, of: &str, path: &str, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let (dir, name) = split_path(path);
         let diff = self.repo_diff(repo, cx);
@@ -392,7 +438,7 @@ impl WorkspaceView {
                             .flex_none()
                             .text(Text::Sm, cx)
                             .text_color(theme.muted_foreground)
-                            .child(SharedString::from(commit.get(..7).unwrap_or(commit).to_owned())),
+                            .child(SharedString::from(of.to_owned())),
                     ),
             )
             .child(div().flex_1().min_h_0().child(diff))
@@ -489,7 +535,10 @@ impl WorkspaceView {
     /// with none), and the panel beside, while it's shown.
     pub(super) fn render_repo_tabs(&mut self, repo: &Path, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let body = match self.active_tab(repo) {
-            Some(RepoTab::Commit { commit, path }) => Some(self.render_commit_tab(repo, &commit, &path, cx)),
+            Some(RepoTab::Commit { commit, path }) => {
+                Some(self.render_diff_tab(repo, commit.get(..7).unwrap_or(&commit), &path, cx))
+            }
+            Some(RepoTab::Working { area, path }) => Some(self.render_diff_tab(repo, area_name(area), &path, cx)),
             Some(RepoTab::Settings) => Some(self.render_settings_tab(repo, cx)),
             Some(RepoTab::File { .. }) => {
                 let panel = self.repo_files.get(repo).cloned();
@@ -518,7 +567,9 @@ impl WorkspaceView {
             return main.into_any_element();
         }
         let split = beside_split(window, cx);
-        let beside = if on_graph {
+        let beside = if on_graph && self.repo_graph(repo, cx).read(cx).uncommitted_picked() {
+            self.repo_working(repo, cx).into_any_element()
+        } else if on_graph {
             self.repo_commit(repo, cx).into_any_element()
         } else {
             self.repo_history(repo, cx).into_any_element()

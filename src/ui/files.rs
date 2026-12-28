@@ -124,6 +124,11 @@ struct Listing {
 
 struct ListingReady;
 
+/// Its files, or its repository's index or refs, may have changed.
+pub struct Touched;
+
+impl gpui::EventEmitter<Touched> for Folder {}
+
 impl gpui::EventEmitter<ListingReady> for Folder {}
 
 impl Folder {
@@ -209,6 +214,7 @@ impl Folder {
             return;
         }
         crate::data::apply(Actor::App, GitAction::Ask { folder: self.info.folder.clone() }, cx);
+        cx.emit(Touched);
     }
 
     fn files_changed(&mut self, cx: &mut Context<Self>) {

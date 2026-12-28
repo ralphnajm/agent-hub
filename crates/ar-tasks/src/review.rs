@@ -375,6 +375,19 @@ impl CodeReview {
         }
     }
 
+    /// Whether `actor`'s approval stands: their last verdict here, and nobody asked them again since.
+    pub fn approved_by(&self, actor: &Actor) -> bool {
+        let last = self.request.timeline.iter().rev().find_map(|event| match &event.what {
+            ReviewChange::Submitted { verdict, .. } if event.by == *actor && *verdict != Verdict::Commented => {
+                Some(verdict)
+            }
+            _ => None,
+        });
+        let asked_again =
+            || actor.party().and_then(|party| self.reviewer(&party)).is_some_and(|reviewer| reviewer.answer.is_none());
+        last == Some(&Verdict::Approved) && !asked_again()
+    }
+
     /// Whether `party` is one of its reviewers.
     pub fn has_reviewer(&self, party: &Party) -> bool {
         self.reviewers.iter().any(|reviewer| reviewer.party == *party)

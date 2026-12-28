@@ -46,6 +46,9 @@ within 30 entity review remote.key=demo#17 status=open request.answer.verdict.ty
 sql SELECT count(*) FROM entities WHERE kind = 'thread' => 0
 click demo#17 Import the demo patch
 text Approved
+# The button says so too, and can't be pressed again.
+disabled Approved
+notext Approve
 # Both reviewers stay listed. Only Pat is still asked for a review.
 entity review remote.key=demo#17 reviewers.0.party.id=operator reviewers.0.answer.type=approved
 text Reviewer You

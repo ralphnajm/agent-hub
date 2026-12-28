@@ -1644,7 +1644,10 @@ impl ReviewScreen {
         let verdict =
             if self.reviews.read(cx).pending(self.id) == 0 { Verdict::Approved } else { Verdict::ChangesRequested };
         if verdict == Verdict::Approved
-            && self.reviews.read(cx).get(self.id).is_some_and(CodeReview::awaits_agent_merge)
+            && self.reviews.read(cx).get(self.id).is_some_and(|review| {
+                review.awaits_agent_merge()
+                    || (review.host() == ReviewHost::Github && review.approved_by(&Actor::Operator))
+            })
         {
             return;
         }
@@ -1971,9 +1974,14 @@ impl ReviewScreen {
             };
             SharedString::from(format!("{who} is merging it"))
         });
-        let approved = agent_merging.is_some()
-            && task.as_ref().is_some_and(|r| r.state() == ar_tasks::model::ReviewState::Approved);
-        let unapprovable = unapprovable.or_else(|| agent_merging.clone().filter(|_| pending == 0));
+        // On GitHub it stays open once approved, for whoever merges it.
+        let approved_here = github && task.as_ref().is_some_and(|r| r.approved_by(&Actor::Operator));
+        let approved = approved_here
+            || (agent_merging.is_some()
+                && task.as_ref().is_some_and(|r| r.state() == ar_tasks::model::ReviewState::Approved));
+        let unapprovable = unapprovable
+            .or_else(|| agent_merging.clone().filter(|_| pending == 0))
+            .or_else(|| (approved_here && pending == 0).then(|| "You approved it".into()));
         // GitHub's own required checks, which Merge waits on (approving doesn't).
         let github_gate = if github { self.hosted_reasons(cx) } else { Vec::new() };
         let outgoing = reviews.outgoing(self.id);

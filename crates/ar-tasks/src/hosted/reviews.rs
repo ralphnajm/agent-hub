@@ -1235,6 +1235,51 @@ mod tests {
         assert_eq!(reviewers.iter().find(|r| r.party == operator).unwrap().answer, None, "asked again");
     }
 
+    #[test]
+    fn an_approval_stands_until_its_giver_answers_otherwise_or_is_asked_again() {
+        let said = |by: &Actor, verdict| ReviewEvent {
+            at: 1,
+            by: by.clone(),
+            what: ReviewChange::Submitted {
+                verdict,
+                comment: None,
+                threads: Vec::new(),
+                round: None,
+                remote: None,
+                edited: None,
+            },
+        };
+        let me = Actor::Operator;
+        let pat = Actor::Person { id: "pat".into() };
+        let mut review = CodeReview {
+            id: ReviewId(1),
+            title: "Work".into(),
+            repo: None,
+            on: ReviewOn::Unlinked,
+            reviewers: Vec::new(),
+            linked_from: None,
+            requester: None,
+            merger: false,
+            created_by: Actor::App,
+            status: ReviewStatus::Open,
+            request: ReviewRequest::default(),
+            created: 1,
+            updated: 1,
+            remote: None,
+        };
+        review.request.timeline.push(said(&pat, Verdict::Approved));
+        assert!(!review.approved_by(&me), "someone else's");
+        review.request.timeline.push(said(&me, Verdict::Approved));
+        review.request.timeline.push(said(&me, Verdict::Commented));
+        assert!(review.approved_by(&me), "though they were never asked, and commented since");
+        review.reviewers = vec![Reviewer::first(crate::Party::operator())];
+        assert!(!review.approved_by(&me), "asked again");
+        review.reviewers[0].answer = Some(Verdict::Approved);
+        assert!(review.approved_by(&me));
+        review.request.timeline.push(said(&me, Verdict::ChangesRequested));
+        assert!(!review.approved_by(&me));
+    }
+
     fn linked(hub: &Hub, remote: &str) -> Option<TaskId> {
         hub.read(|read| Ok(by_remote(read, remote)?.unwrap().ticket())).unwrap()
     }

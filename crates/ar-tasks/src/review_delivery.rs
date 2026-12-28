@@ -19,7 +19,7 @@ const CONNECTOR: &str = "review-delivery";
 pub enum Kind {
     Round,
     Immediate,
-    /// Immediate, with no card in the chat: the operator wrote it themselves.
+    /// An operator comment, answered on the pull request in a quiet turn.
     Quiet,
     Batched,
 }

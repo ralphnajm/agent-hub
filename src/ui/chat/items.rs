@@ -223,7 +223,7 @@ pub(super) fn hidden(item: &Item) -> bool {
 
 /// Whether a bot's words are its way of saying nothing, or, while they still
 /// come in (`streaming`), may become that.
-fn unsaid(text: &str, streaming: bool) -> bool {
+pub(super) fn unsaid(text: &str, streaming: bool) -> bool {
     let text = text.trim();
     is_no_reply(text) || (streaming && !text.is_empty() && NO_REPLY.starts_with(text))
 }
@@ -336,6 +336,9 @@ pub(super) fn render_item(
 ) -> gpui::AnyElement {
     // In a bot's chat, the replies the user hasn't answered fold into one row above the newest.
     let chat = view.read(cx);
+    if let Some(turn) = chat.transcript(cx).review_turn_at(index) {
+        return worked::render(item, index, &worked::Worked::review(turn), cwd, cx, view);
+    }
     let Some(earlier) = chat.earlier_at(index, cx) else {
         return render_content(item, index, cwd, cx, view);
     };
@@ -382,7 +385,10 @@ fn render_content(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity
     }
     match item {
         // What the user wrote elsewhere, such as a comment on a review: the agent has it, the chat doesn't show it.
-        Item::User { origin: ar_agents::delivery::Origin::Quiet, .. } => div().into_any_element(),
+        Item::User {
+            origin: ar_agents::delivery::Origin::Quiet | ar_agents::delivery::Origin::ReviewComment { .. },
+            ..
+        } => div().into_any_element(),
         // What the app told the agent for the user, to go on: a line, not a message.
         Item::User { text, origin, at, .. } if AppPrompt::of(text, *origin).is_some() => {
             let prompt = AppPrompt::of(text, *origin).expect("matched above");

@@ -23,7 +23,7 @@ use super::tool::{Place, place, render_tool};
 use super::{COLUMN, ChatView};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_agents::transcript::{Item, ToolStatus, in_silent_turn, is_no_reply};
+use ar_agents::transcript::{Item, ReviewTurn, ToolStatus, in_silent_turn, is_no_reply};
 
 /// The space between the steps of an open row.
 const STEP_GAP: f32 = 12.;
@@ -108,6 +108,8 @@ pub(super) struct Worked {
     /// Its items, from its first step to its last. Its first item's place in
     /// the conversation is what keeps it open, as it stays while the run grows.
     pub range: Range<usize>,
+    /// The pull request being answered, for a quiet turn.
+    review: Option<ar_tasks::ReviewId>,
     /// How many tools it called.
     pub tools: usize,
     /// Whether the turn still runs and nothing came after the run yet: its
@@ -121,6 +123,11 @@ pub(super) struct Worked {
 }
 
 impl Worked {
+    pub fn review(turn: ReviewTurn) -> Self {
+        let ReviewTurn { range, review, live } = turn;
+        Self { latest: range.start, range, review: Some(ar_tasks::ReviewId(review)), live, tools: 0, seconds: None }
+    }
+
     /// The row's words: "Worked for 40s · 3 tools", "Working… · 3 tools".
     pub fn label(&self) -> String {
         let tools = match self.tools {
@@ -164,7 +171,7 @@ pub(super) fn worked_at(items: &[Item], index: usize, busy: bool, ended: Option<
         _ => None,
     };
     let seconds = before.zip(after).and_then(|(before, after)| u64::try_from(after - before).ok());
-    Some(Worked { range, tools, live: busy && end == items.len(), latest, seconds })
+    Some(Worked { range, review: None, tools, live: busy && end == items.len(), latest, seconds })
 }
 
 /// Whether the work or thought at `index` comes right before the agent's
@@ -195,7 +202,10 @@ impl ChatView {
     /// The run of work the item at `index` is in here ([`worked_at`]).
     pub(super) fn worked_at(&self, index: usize, cx: &App) -> Option<Worked> {
         let transcript = self.transcript(cx);
-        worked_at(&transcript.items, index, transcript.busy, self.ended(cx))
+        transcript
+            .review_turn_at(index)
+            .map(Worked::review)
+            .or_else(|| worked_at(&transcript.items, index, transcript.busy, self.ended(cx)))
     }
 
     /// The places in the conversation of the items in `range` the user opened
@@ -207,7 +217,10 @@ impl ChatView {
 
     /// Whether the user opened the run of work, or find shows a match in it.
     pub(super) fn worked_is_open(&self, worked: &Worked, cx: &App) -> bool {
-        !self.opened_in(&worked.range, cx).is_empty()
+        let waiting = worked.review.is_some() && self.transcript(cx).items[worked.range.clone()].iter()
+            .any(|item| matches!(item, Item::Tool(tool) if matches!(tool.status, ToolStatus::Asking(_) | ToolStatus::Held(_))));
+        waiting
+            || !self.opened_in(&worked.range, cx).is_empty()
             || self.find_item().is_some_and(|item| worked.range.contains(&item))
     }
 
@@ -227,7 +240,7 @@ impl ChatView {
         let scroller = self.scroller.read(cx);
         let top = scroller.logical_scroll_top().item_ix;
         let reading = !scroller.is_following_tail() && (from..count).contains(&top);
-        if let Some(worked) = self.worked_at(top, cx).filter(|_| reading)
+        if let Some(worked) = self.worked_at(top, cx).filter(|worked| reading && worked.review.is_none())
             && !self.worked_is_open(&worked, cx)
             && folds_notes(&self.transcript(cx).items, &worked, ended - offset)
         {
@@ -272,10 +285,33 @@ impl ChatView {
 fn render_header(worked: &Worked, open: bool, view: &Entity<ChatView>, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let (view, range) = (view.clone(), worked.range.clone());
+    let (label, title, link) = if let Some(id) = worked.review {
+        let title = if worked.live { "Answering your comment on" } else { "Answered your comment on" };
+        let key =
+            view.read(cx).thread(cx).reviews.read(cx).get(id).map_or_else(|| id.to_string(), ar_tasks::CodeReview::key);
+        let label = format!("{title} {key}");
+        let chat = view.clone();
+        let link = div()
+            .id("pull-request")
+            .role(Role::Link)
+            .aria_label(SharedString::from(key.clone()))
+            .cursor_pointer()
+            .text_color(theme.link)
+            .hover(gpui::Styled::underline)
+            .child(key)
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                ChatView::open_review(&chat, id, window, cx);
+            });
+        (label, title.to_owned(), Some(link))
+    } else {
+        let label = worked.label();
+        (label.clone(), label, None)
+    };
     h_flex()
         .id(("worked", worked.range.start))
         .role(Role::Button)
-        .aria_label(SharedString::from(worked.label()))
+        .aria_label(SharedString::from(label))
         .gap_1p5()
         .min_h(px(28.))
         .cursor_pointer()
@@ -283,7 +319,8 @@ fn render_header(worked: &Worked, open: bool, view: &Entity<ChatView>, cx: &App)
         .text_color(theme.muted_foreground)
         .hover(|style| style.text_color(theme.foreground))
         .child(icon(IconName::ListTree, IconSize::Sm))
-        .child(SharedString::from(worked.label()))
+        .child(SharedString::from(title))
+        .children(link)
         .child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm))
         .on_click(move |_, _, cx| view.update(cx, |this, cx| this.toggle_worked(range.clone(), cx)))
 }
@@ -301,7 +338,7 @@ pub(super) fn render(
 ) -> gpui::AnyElement {
     let open = view.read(cx).worked_is_open(worked, cx);
     let first = index == worked.range.start;
-    let shows_latest = !open && worked.live && index == worked.latest;
+    let shows_latest = !open && worked.review.is_none() && worked.live && index == worked.latest;
     if !open && !first && !shows_latest {
         return div().into_any_element();
     }
@@ -313,7 +350,7 @@ pub(super) fn render(
             Item::Tool(tool) if place(tool) == Place::Hidden && view.read(cx).find_item() != Some(index) => None,
             Item::Tool(tool) => super::items::render_call(tool, index, cwd, cx, view),
             Item::Thinking { text, seconds } => Some(render_thinking(text, *seconds, index, cx, view)),
-            Item::Agent { text, .. } if !is_no_reply(text) => {
+            Item::Agent { text, .. } if !super::items::unsaid(text, worked.live) => {
                 Some(super::items::render_agent(text, index, true, view, cx))
             }
             Item::Compacted { manual, tokens_before, tokens_after } => {
@@ -330,7 +367,11 @@ pub(super) fn render(
     } else {
         None
     };
-    let last = if open { index + 1 == worked.range.end } else { !worked.live || index == worked.latest };
+    let last = if open {
+        index + 1 == worked.range.end
+    } else {
+        worked.review.is_some() || !worked.live || index == worked.latest
+    };
     if content.is_none() && !first && !last {
         return div().into_any_element();
     }

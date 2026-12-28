@@ -1,0 +1,55 @@
+# The bot that opened its ticket's pull request is also its assignee and watcher.
+# The comment goes to its same session once, and its chat shows only a quiet row.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO"
+click 25 65
+text Start a chat
+click Watcher
+text Message Claude Code
+click 835 444
+type hello watcher PR-1
+key Return
+item OK: hello watcher PR-1
+sh python3 scripts/mcp-call.py "hello watcher PR-1" task_create "{\"title\":\"Check the demo\",\"repo\":\"$REPO\",\"assignee\":\"bot:watcher\",\"watch\":true}"
+sh python3 scripts/mcp-call.py "hello watcher PR-1" pull_request_open "{\"ticket\":\"t1\",\"repo\":\"$REPO\",\"branch\":\"work\",\"target\":\"main\",\"title\":\"Check the demo\",\"summary\":\"Adds a line to the demo.\"}" "Pull request PR-1 is open for the operator"
+entity review id=r1 requester.id=19d0000000a-1-0
+click last PR-1
+text Add a comment…
+click Add a comment…
+type Quiet review answer
+key ctrl+Return
+text You commented: Quiet review answer
+click Close pull request
+item I am checking the work on AH-1.
+# The agent's link is accessible when the Markdown reply is actually rendered.
+text Answering your comment on PR-1
+notext AH-1
+shot answering
+click Answering your comment on PR-1
+text AH-1
+click Answering your comment on PR-1
+notext AH-1
+# Let it finish out of sight, where a chat reply would mark the bot unread.
+click Conversations
+sh touch "$XDG/data/finish-quiet-review"
+item I posted the answer on pull request PR-1.
+entity thread "title=hello watcher PR-1" state=idle
+sql SELECT count(*) FROM entities, json_each(entities.body, '$.value') AS repo, json_each(repo.value) AS unread WHERE entities.kind = 'ui_state' AND entities.id = 'unread_threads' AND unread.value = '19d0000000a-1-0' => 0
+click Watcher
+text Answered your comment on PR-1
+notext pull request PR-1
+shot answered
+click last PR-1
+text Watcher commented: The answer belongs here.
+click Add a comment…
+type Quiet review fallback
+key ctrl+Return
+text You commented: Quiet review fallback
+click Close pull request
+item I couldn't post an answer on Review PR-1.
+text Review PR-1
+textcount 2 Answered your comment on PR-1
+notext AH-1
+# No duplicate was queued for the same bot, even as a notice waiting to batch.
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND body LIKE '%Quiet review%' => 0
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%Quiet review%' => 2

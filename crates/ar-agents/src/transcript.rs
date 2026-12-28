@@ -1,10 +1,12 @@
 //! A conversation as the chat shows it, built from a session's [`Event`]s.
 
+use std::ops::Range;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use crate::decision::Reply;
+use crate::delivery::Origin;
 use crate::{
     Answer, Capabilities, ContextUsage, Event, ModelOption, PermissionRequest, PlanStep, Prompt, PromptAnswer,
     Question, ToolKind,
@@ -18,8 +20,8 @@ fn now() -> Option<i64> {
 
 // Serde's `skip_serializing_if` takes a reference.
 #[allow(clippy::trivially_copy_pass_by_ref)]
-fn is_typed(origin: &crate::delivery::Origin) -> bool {
-    *origin == crate::delivery::Origin::User
+fn is_typed(origin: &Origin) -> bool {
+    *origin == Origin::User
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,7 +40,7 @@ pub enum Item {
         rewind: Option<Rewind>,
         /// Who it's from: the user, or the app for them (a task, a worker's report).
         #[serde(default, skip_serializing_if = "is_typed")]
-        origin: crate::delivery::Origin,
+        origin: Origin,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cards: Vec<crate::delivery::MessageCard>,
         /// When it was sent, in Unix seconds; `None` in threads saved before
@@ -349,6 +351,55 @@ impl Transcript {
         self.turn.filter(|_| self.busy).map(|turn| turn.saturating_sub(self.offset))
     }
 
+    /// The pull request being answered in the running turn, if it started with a comment.
+    pub fn answering_review(&self) -> Option<u64> {
+        let Item::User { origin: Origin::ReviewComment { review, .. }, .. } = self.items.get(self.turn_start()?)?
+        else {
+            return None;
+        };
+        Some(*review)
+    }
+
+    /// Finalizes the quiet row before the next turn can start. Keep a last
+    /// message outside the row if nothing was posted and the agent had words
+    /// for the user. On failure, the error or stop notice is added separately.
+    pub fn settle_review_turn(&mut self, posted: bool, finished: bool) -> Option<usize> {
+        let start = self.turn_start()?;
+        let (_, None) = review_comment(self.items.get(start)?)? else { return None };
+        let work = &self.items[start + 1..];
+        let end = if let Some(operator) = work.iter().position(from_operator) {
+            start + 1 + operator
+        } else if finished
+            && !posted
+            && let Some(last) = work.iter().rposition(|item| words(item).is_some())
+            && words(&work[last]).is_some_and(|text| !is_no_reply(text))
+        {
+            // Consecutive text blocks at the end make up the final message.
+            let first = work[..last].iter().rposition(|item| !matches!(item, Item::Agent { .. }));
+            start + 1 + first.map_or(0, |at| at + 1)
+        } else {
+            self.items.len()
+        };
+        if let Item::User { origin: Origin::ReviewComment { folded, .. }, .. } = &mut self.items[start] {
+            *folded = Some(end - start);
+        }
+        Some(start)
+    }
+
+    /// A comment's folding row at `index`, either streaming or kept with history.
+    pub fn review_turn_at(&self, index: usize) -> Option<ReviewTurn> {
+        if let Some(start) = self.turn_start().filter(|&start| start <= index)
+            && let Some((review, None)) = self.items.get(start).and_then(review_comment)
+            && index < self.items.len()
+        {
+            let end = review_fold_end(&self.items, start, None);
+            if index < end {
+                return Some(ReviewTurn { review, range: start..end, live: end == self.items.len() });
+            }
+        }
+        saved_review_turn(&self.items, index)
+    }
+
     /// Notes that a turn starts with the next item, unless one already runs.
     fn start_turn(&mut self) {
         if !self.busy || self.turn.is_none() {
@@ -431,7 +482,6 @@ impl Transcript {
     /// The last message of the user's own, which updates sent with it
     /// (shown as an item right after it) don't take the place of.
     pub fn last_message_index(&self) -> Option<usize> {
-        use crate::delivery::Origin;
         let last = self.items.iter().rposition(|item| matches!(item, Item::User { .. }))?;
         let own = |index: usize| matches!(self.items.get(index), Some(Item::User { origin: Origin::User, .. }));
         Some(if !own(last) && last > 0 && own(last - 1) { last - 1 } else { last })
@@ -442,7 +492,7 @@ impl Transcript {
         text: String,
         attachments: Vec<String>,
         images: Vec<PathBuf>,
-        origin: crate::delivery::Origin,
+        origin: Origin,
         cards: Vec<crate::delivery::MessageCard>,
     ) {
         let replied = self.offset > 0 || self.items.iter().any(|item| !matches!(item, Item::User { .. }));
@@ -465,7 +515,7 @@ impl Transcript {
         text: String,
         attachments: Vec<String>,
         images: Vec<PathBuf>,
-        origin: crate::delivery::Origin,
+        origin: Origin,
         cards: Vec<crate::delivery::MessageCard>,
     ) {
         self.end_thinking();
@@ -728,10 +778,9 @@ impl Transcript {
 
     /// The agent's last reply among the items at hand.
     pub fn last_reply(&self) -> Option<&str> {
-        self.items.iter().rev().find_map(|item| match item {
-            Item::Agent { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
-            _ => None,
-        })
+        let (index, text) =
+            self.items.iter().enumerate().rev().find_map(|(index, item)| Some((index, words(item)?)))?;
+        self.review_turn_at(index).is_none().then_some(text)
     }
 
     /// Whether the agent's session started with what it wrote for itself at
@@ -969,15 +1018,60 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
+/// The one quiet row of work on a pull request comment.
+pub struct ReviewTurn {
+    pub review: u64,
+    pub range: Range<usize>,
+    pub live: bool,
+}
+
+fn review_comment(item: &Item) -> Option<(u64, Option<usize>)> {
+    match item {
+        Item::User { origin: Origin::ReviewComment { review, folded }, .. } => Some((*review, *folded)),
+        _ => None,
+    }
+}
+
+/// A stored count marks the exact boundary. Without one (live, or cut
+/// short by a restart), a later message, failure or new session ends the row.
+fn review_fold_end(items: &[Item], start: usize, folded: Option<usize>) -> usize {
+    folded.map_or_else(
+        || {
+            items[start + 1..]
+                .iter()
+                .position(|item| {
+                    matches!(
+                        item,
+                        Item::User { .. } | Item::FreshSession { .. } | Item::Notice { .. } | Item::Error { .. }
+                    )
+                })
+                .map_or(items.len(), |next| start + 1 + next)
+        },
+        |folded| start.saturating_add(folded).min(items.len()),
+    )
+}
+
+fn saved_review_turn(items: &[Item], index: usize) -> Option<ReviewTurn> {
+    let (start, (review, folded)) = items
+        .get(..=index)?
+        .iter()
+        .enumerate()
+        .rev()
+        .take_while(|(_, item)| !from_operator(item))
+        .find_map(|(start, item)| review_comment(item).map(|comment| (start, comment)))?;
+    let end = review_fold_end(items, start, folded);
+    (index < end).then_some(ReviewTurn { review, range: start..end, live: false })
+}
+
 /// Whether the item is a message the operator wrote (typed, or a review
-/// answer). A `Quiet` message isn't one: it doesn't show in the chat.
+/// answer). A comment answered on a pull request does not break the run.
 fn from_operator(item: &Item) -> bool {
     matches!(item, Item::User { origin, .. } if origin.is_user())
 }
 
 /// Where the run of a bot's replies the operator hasn't answered starts and
 /// ends around `index`: after the operator message before it, up to the next.
-pub fn unanswered_run(items: &[Item], index: usize) -> Option<std::ops::Range<usize>> {
+pub fn unanswered_run(items: &[Item], index: usize) -> Option<Range<usize>> {
     if items.get(index).is_none_or(from_operator) {
         return None;
     }
@@ -1005,7 +1099,8 @@ fn words(item: &Item) -> Option<&str> {
 /// Whether a finished turn of these items left nothing to read: its last words
 /// are [`NO_REPLY`], or it has none.
 pub fn ends_silently(turn: &[Item]) -> bool {
-    turn.iter().rev().find_map(words).is_none_or(is_no_reply)
+    let folded = turn.first().and_then(review_comment).and_then(|(_, folded)| folded).unwrap_or(0);
+    turn.get(folded..).unwrap_or_default().iter().rev().find_map(words).is_none_or(is_no_reply)
 }
 
 /// Whether the item at `index` is in a turn that ended with [`NO_REPLY`] and
@@ -1033,20 +1128,26 @@ pub fn in_silent_turn(items: &[Item], index: usize) -> bool {
 /// of a turn aren't replies, and a turn still running (`busy`) has none yet.
 /// Nor does a turn that ended with [`NO_REPLY`] ([`in_silent_turn`]).
 /// A segment starts after the previous one's reply.
-pub fn reply_segments(items: &[Item], busy: bool) -> Vec<std::ops::Range<usize>> {
+pub fn reply_segments(items: &[Item], busy: bool) -> Vec<Range<usize>> {
     segments_in(items, 0..items.len(), busy)
 }
 
 /// [`reply_segments`] of `run`, as ranges of `items`.
-fn segments_in(items: &[Item], run: std::ops::Range<usize>, busy: bool) -> Vec<std::ops::Range<usize>> {
+fn segments_in(items: &[Item], run: Range<usize>, busy: bool) -> Vec<Range<usize>> {
     let mut segments = Vec::new();
     let (mut start, mut reply) = (run.start, None);
     for at in run {
+        if at < start {
+            continue;
+        }
         match &items[at] {
             Item::User { .. } | Item::FreshSession { .. } => {
                 if let Some(end) = reply.take() {
                     segments.push(start..end + 1);
                     start = end + 1;
+                }
+                if let Some((_, folded)) = review_comment(&items[at]) {
+                    start = review_fold_end(items, at, folded);
                 }
             }
             item if words(item).is_some_and(|text| !is_no_reply(text)) && !in_silent_turn(items, at) => {
@@ -1064,7 +1165,7 @@ fn segments_in(items: &[Item], run: std::ops::Range<usize>, busy: bool) -> Vec<s
 /// The segments of `run` ([`unanswered_run`]) that replace each other, as
 /// ranges of `items`: its replies ([`reply_segments`]) except the first one
 /// after an operator's message, which answers it and stays.
-pub fn updates_in(items: &[Item], run: std::ops::Range<usize>, busy: bool) -> Vec<std::ops::Range<usize>> {
+pub fn updates_in(items: &[Item], run: Range<usize>, busy: bool) -> Vec<Range<usize>> {
     let answered = run.start > 0 && from_operator(&items[run.start - 1]);
     segments_in(items, run, busy).into_iter().skip(usize::from(answered)).collect()
 }
@@ -1143,7 +1244,7 @@ mod tests {
     #[test]
     fn thinking_is_timed_and_ends_with_what_comes_next() {
         let mut chat = Transcript::default();
-        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        chat.push_user("hi".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
         assert_eq!(chat.apply(Event::ThinkingStarted), Some(1));
         assert_eq!(chat.apply(Event::ThinkingDelta("Let me see".into())), Some(1));
         assert_eq!(chat.activity(), Some(Activity::Thinking));
@@ -1161,7 +1262,7 @@ mod tests {
     #[test]
     fn a_subagents_calls_go_under_the_call_that_started_it() {
         let mut chat = Transcript::default();
-        chat.push_user("count".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        chat.push_user("count".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
         let call = |id: &str, name: &str| crate::ToolCall {
             id: id.into(),
             name: name.into(),
@@ -1213,7 +1314,7 @@ mod tests {
     #[test]
     fn a_stopped_turn_ends_with_a_notice() {
         let mut chat = Transcript::default();
-        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        chat.push_user("hi".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
         chat.apply(tool_call());
         let notice = chat.stopped();
         assert!(!chat.busy);
@@ -1225,7 +1326,7 @@ mod tests {
     #[test]
     fn restored_and_exited_turns_interrupt_running_tools() {
         let mut chat = Transcript::default();
-        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        chat.push_user("hi".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
         chat.apply(tool_call());
         let restored = Transcript::restore(chat.items.clone());
         assert!(!restored.busy);
@@ -1259,7 +1360,7 @@ mod tests {
     fn follows_what_the_agent_is_doing() {
         let mut chat = Transcript::default();
         assert_eq!(chat.activity(), None);
-        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        chat.push_user("hi".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
         assert_eq!(chat.activity(), Some(Activity::Starting));
         chat.apply(tool_call());
         assert_eq!(chat.activity(), Some(Activity::Tool(ToolKind::Run)));
@@ -1283,20 +1384,20 @@ mod tests {
         transcript.prepend(vec![agent("b"), agent("c")]);
         assert_eq!((transcript.offset, transcript.items[0].clone()), (1, agent("b")));
         // Earlier items mean the agent has replied: a new message can't start over.
-        transcript.push_user("more".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        transcript.push_user("more".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
         assert!(matches!(transcript.items.last(), Some(Item::User { rewind: None, .. })));
     }
 
     #[test]
     fn takes_a_message_back_to_the_agents_reply_before_it() {
         let mut chat = Transcript::default();
-        chat.push_user("first".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        chat.push_user("first".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
         chat.apply(Event::Started { id: "s1".into(), model: None, folder: None });
         chat.apply(Event::TextStarted);
         chat.apply(Event::TextDelta("OK".into()));
         chat.apply(Event::Checkpoint { id: "a1".into() });
         chat.apply(Event::TurnFinished { error: None });
-        chat.push_user("second".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        chat.push_user("second".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
         chat.apply(Event::Checkpoint { id: "a2".into() });
         assert_eq!(chat.rewind(2), Some(Rewind::After("a1".into())));
         assert_eq!(chat.items.len(), 2);
@@ -1312,7 +1413,7 @@ mod tests {
     #[test]
     fn a_message_from_before_a_fresh_session_stays() {
         let mut chat = Transcript::default();
-        chat.push_user("first".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        chat.push_user("first".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
         chat.apply(Event::TextDelta("OK".into()));
         chat.apply(Event::TurnFinished { error: None });
         assert_eq!(chat.last_reply(), Some("OK"));
@@ -1364,7 +1465,7 @@ mod tests {
     #[test]
     fn an_agent_that_goes_on_by_itself_is_busy_until_its_turn_ends() {
         let mut chat = Transcript::default();
-        chat.push_user("check it".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        chat.push_user("check it".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
         chat.apply(Event::BackgroundWork { running: 1 });
         chat.apply(Event::TurnFinished { error: None });
         assert!(!chat.busy);
@@ -1384,7 +1485,7 @@ mod tests {
     #[test]
     fn streams_text_into_one_reply_per_block() {
         let mut chat = Transcript::default();
-        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        chat.push_user("hi".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
         assert!(chat.busy);
         chat.apply(Event::TextStarted);
         chat.apply(Event::TextDelta("Hel".into()));
@@ -1410,7 +1511,7 @@ mod tests {
                     attachments: Vec::new(),
                     images: Vec::new(),
                     rewind: Some(Rewind::Start),
-                    origin: crate::delivery::Origin::User,
+                    origin: Origin::User,
                     cards: Vec::new(),
                     at: Some(*at),
                 },
@@ -1422,7 +1523,6 @@ mod tests {
 
     #[test]
     fn the_last_message_is_the_users_even_with_updates_sent_along() {
-        use crate::delivery::Origin;
         let mut chat = Transcript::default();
         assert_eq!(chat.last_message_index(), None);
         chat.push_user("hello".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
@@ -1576,7 +1676,7 @@ mod tests {
     #[test]
     fn ends_with_the_reason_the_agent_stopped() {
         let mut chat = Transcript::default();
-        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        chat.push_user("hi".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
         chat.apply(Event::Exited { error: Some("Not logged in".into()) });
         assert!(!chat.busy);
         assert_eq!(chat.items.last(), Some(&Item::Error { text: "Not logged in".into(), hint: None }));
@@ -1584,7 +1684,6 @@ mod tests {
 
     #[test]
     fn a_bots_unanswered_replies_split_into_segments_until_the_operator_writes() {
-        use crate::delivery::Origin;
         let user = |origin| Item::User {
             text: String::new(),
             attachments: Vec::new(),
@@ -1616,7 +1715,7 @@ mod tests {
         assert_eq!(unanswered_reply(&items), Some(("still nothing", Some(5))));
         let mut more = items.clone();
         more.push(user(Origin::User));
-        assert_eq!(updates_in(&more, 11..11, false), Vec::<std::ops::Range<usize>>::new());
+        assert_eq!(updates_in(&more, 11..11, false), Vec::<Range<usize>>::new());
         assert_eq!(unanswered_reply(&more), None);
         assert_eq!(unanswered_reply(&items[..2]), None);
         assert_eq!(unanswered_run(&items, 4), Some(1..10));
@@ -1624,7 +1723,7 @@ mod tests {
         assert_eq!(unanswered_run(&more, 10), None);
         // A running turn's own words aren't a reply.
         let running = vec![user(Origin::App), agent("working on it")];
-        assert_eq!(updates_in(&running, 0..2, true), Vec::<std::ops::Range<usize>>::new());
+        assert_eq!(updates_in(&running, 0..2, true), Vec::<Range<usize>>::new());
         // A fresh session's first turn has no message in the chat: its reply is one of its own.
         let fresh = Item::FreshSession { bot: "Ada".into(), handoff: Some("Go on".into()), at: None, continued: None };
         let handed_over = vec![user(Origin::App), agent("two reviews wait"), fresh, agent("three reviews wait")];
@@ -1632,13 +1731,88 @@ mod tests {
         assert_eq!(unanswered_reply(&handed_over[..3]), Some(("two reviews wait", Some(5))));
     }
 
+    fn review_turn() -> Transcript {
+        let mut chat = Transcript::default();
+        chat.push_user("Why?".into(), vec![], vec![], Origin::ReviewComment { review: 58, folded: None }, vec![]);
+        chat.apply(Event::TextDelta("Checking now.".into()));
+        chat.apply(tool_call());
+        chat
+    }
+
+    #[test]
+    fn a_review_comment_folds_from_its_start_and_does_not_replace_the_latest_reply() {
+        let mut chat = review_turn();
+        chat.items.insert(0, Item::Agent { text: "Earlier update".into(), at: None, ends_turn: true });
+        chat.turn = Some(1);
+        for index in 1..4 {
+            let row = chat.review_turn_at(index).unwrap();
+            assert_eq!((row.review, row.range, row.live), (58, 1..4, true));
+        }
+        assert_eq!(unanswered_run(&chat.items, 2), Some(0..4));
+        assert_eq!(reply_segments(&chat.items, true).as_slice(), std::slice::from_ref(&(0..1)));
+        // It posted on the review; even a chatty sign-off is not a reply.
+        chat.apply(Event::TextDelta("I posted it.".into()));
+        assert_eq!(chat.settle_review_turn(true, true), Some(1));
+        chat.apply(Event::TurnFinished { error: None });
+        assert!(ends_silently(&chat.items[1..]));
+        assert_eq!(unanswered_reply(&chat.items), Some(("Earlier update", None)));
+        // The fold survives reopening; an autonomous turn after it stays outside it.
+        let mut saved =
+            Transcript::restore(serde_json::from_str(&serde_json::to_string(&chat.items).unwrap()).unwrap());
+        saved.apply(Event::TextDelta("Later.".into()));
+        let row = saved.review_turn_at(4).unwrap();
+        assert_eq!((row.range, row.live), (1..5, false));
+        assert!(saved.review_turn_at(5).is_none());
+    }
+
+    #[test]
+    fn a_review_turn_without_a_comment_keeps_its_final_words_except_no_reply() {
+        for (text, silent) in [("I couldn't post it.", false), (NO_REPLY, true)] {
+            let mut chat = review_turn();
+            chat.apply(Event::TextDelta(text.into()));
+            chat.settle_review_turn(false, true);
+            chat.apply(Event::TurnFinished { error: None });
+            assert_eq!(ends_silently(&chat.items), silent);
+            assert_eq!(chat.review_turn_at(3).is_some(), silent);
+            assert_eq!(unanswered_reply(&chat.items).map(|(text, _)| text), (!silent).then_some(text));
+        }
+    }
+
+    #[test]
+    fn a_review_turn_is_normal_after_a_chat_message_and_errors_stay_outside_the_fold() {
+        let mut chat = review_turn();
+        chat.push_steered("One more thing".into(), vec![], vec![], Origin::User, vec![]);
+        chat.apply(Event::TextDelta("Here's the answer in chat.".into()));
+        let row = chat.review_turn_at(2).unwrap();
+        assert_eq!((row.range, row.live), (0..3, false));
+        assert!(chat.review_turn_at(4).is_none());
+        assert_eq!(reply_segments(&chat.items, true), Vec::<Range<usize>>::new());
+        chat.settle_review_turn(true, true);
+        chat.apply(Event::TurnFinished { error: None });
+        assert!(!ends_silently(&chat.items));
+        assert_eq!(reply_segments(&chat.items, false).as_slice(), std::slice::from_ref(&(3..5)));
+
+        for stopped in [false, true] {
+            let mut chat = review_turn();
+            chat.settle_review_turn(false, false);
+            let at = if stopped {
+                chat.stopped()
+            } else {
+                chat.apply(Event::TurnFinished { error: Some("Failed".into()) });
+                chat.items.len() - 1
+            };
+            assert!(chat.review_turn_at(at).is_none());
+            assert!(matches!(chat.items[at], Item::Error { .. } | Item::Notice { .. }));
+        }
+    }
+
     #[test]
     fn a_running_turn_starts_with_its_message_or_its_first_work() {
         let mut chat = Transcript::default();
         assert_eq!(chat.turn_start(), None);
-        chat.push_user("hi".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        chat.push_user("hi".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
         chat.apply(Event::TextDelta("Looking.".into()));
-        chat.push_steered("also".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        chat.push_steered("also".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
         assert_eq!(chat.turn_start(), Some(0));
         chat.apply(Event::TurnFinished { error: None });
         assert_eq!(chat.turn_start(), None);
@@ -1648,7 +1822,7 @@ mod tests {
         // Places at hand move as earlier items come.
         chat.offset = 2;
         chat.apply(Event::TurnFinished { error: None });
-        chat.push_user("again".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        chat.push_user("again".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
         assert_eq!(chat.turn_start(), Some(4));
     }
 
@@ -1658,7 +1832,7 @@ mod tests {
             chat.items.iter().map(|item| matches!(item, Item::Agent { ends_turn: true, .. })).collect::<Vec<_>>()
         };
         let mut chat = Transcript::default();
-        chat.push_user("run it".into(), Vec::new(), Vec::new(), crate::delivery::Origin::User, Vec::new());
+        chat.push_user("run it".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
         chat.apply(Event::TextDelta("Started.".into()));
         assert_eq!(chat.apply(Event::TurnFinished { error: None }), Some(1));
         // Going on by itself, even with no new text block, it doesn't write into the ended turn's message.
@@ -1678,7 +1852,6 @@ mod tests {
 
     #[test]
     fn a_turn_that_ends_with_no_reply_has_none() {
-        use crate::delivery::Origin;
         let user = |origin| Item::User {
             text: String::new(),
             attachments: Vec::new(),

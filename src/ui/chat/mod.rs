@@ -970,6 +970,9 @@ impl Render for ChatView {
                         None if view.read(cx).runner.read(cx).is_interrupted() => render_carry_on(&view, cx),
                         None => {
                             let runner = view.read(cx).runner.read(cx);
+                            if runner.transcript.review_turn_at(index.saturating_sub(1)).is_some_and(|turn| turn.live) {
+                                return div().into_any_element();
+                            }
                             let shown = items::running_row_shown(&runner.transcript.items);
                             render_activity(runner.activity(), view.read(cx).asks_whom(cx), shown, cx)
                         }

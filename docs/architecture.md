@@ -1213,7 +1213,7 @@ not asked again, since a later turn or restart no longer holds exactly the first
 In a bot's own thread with the operator, the replies the operator hasn't answered replace each other. The rule
 is one pure function in `ar_agents::transcript` (`unanswered_run`, `updates_in`, `unanswered_reply`), used
 by the runner and the chat: a *run* is the items between two messages the operator wrote (`Origin::User` or
-`Review`; a `Quiet` one doesn't count, it isn't shown), and a *reply* is the agent's last words before the next
+`Review`; a pull request comment doesn't reset the run), and a *reply* is the agent's last words before the next
 message that isn't theirs, before its session gives way to a fresh one, or before the end once the turn is
 over. Words in the middle of a turn, and a turn still running, aren't replies. The first reply after the
 operator's message answers it: it always shows, and only the ones after it (*updates*) replace each other.
@@ -1233,6 +1233,13 @@ operator's message answers it: it always shows, and only the ones after it (*upd
   word never shows in a bot's chat, even as it streams in, and `thread_read`, handoffs, find and export leave it
   out. Such a turn leaves no unread mark (`ThreadRunner::quiet_end`; an earlier mark stays) and passes no reply
   to a thread watching or waiting for the bot.
+- **Pull request comments stay on the pull request.** An operator's comment reaches the author in the same
+  thread, with instructions to reply there and end with `NO_REPLY`. The chat starts a closed "Answering your
+  comment on PR-…" row for the turn; opening it shows the work. Once done, the chat keeps the folded range
+  with the comment's review id. Its words are not replies and it leaves no unread mark. If the agent didn't
+  post a comment there and left final words other than `NO_REPLY`, those words still show as a chat reply.
+  A message steered in from the operator returns the chat to normal from that message on, and a failure or
+  stop still shows its error or notice.
 - **The operator is always answered.** The runner notes that their message started or joined a turn
   (`answer_owed`; a slash command doesn't count). If a turn then finishes with nothing to read, the chat is
   marked unread and the bot is asked once for the answer, a message of the app's that shows as a line ("Asked

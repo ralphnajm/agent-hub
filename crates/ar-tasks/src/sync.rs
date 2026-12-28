@@ -451,6 +451,32 @@ fn plan_changed(task: &Task, written: &PlanVersion, executing: Option<ThreadRef>
     vec![Effect::Deliver { task: task.id, thread, text }]
 }
 
+/// The bot that requested this review and the bot's own requesting thread
+/// are one recipient. A separate worker and its bot are not.
+struct ReviewAudience<'a> {
+    requester: Option<&'a ThreadRef>,
+    bot: Option<&'a Actor>,
+}
+
+impl<'a> ReviewAudience<'a> {
+    fn of(review: &'a crate::review::CodeReview) -> Self {
+        let bot = review
+            .request
+            .timeline
+            .iter()
+            .rev()
+            .find(|event| matches!(event.what, ReviewChange::Requested { .. } | ReviewChange::Updated { .. }))
+            .map(|event| &event.by)
+            .filter(|actor| matches!(actor, Actor::Bot { .. }));
+        Self { requester: review.requester.as_ref().filter(|_| !review.merger), bot }
+    }
+
+    fn same(&self, a: &Actor, b: &Actor) -> bool {
+        let is_home = |actor: &Actor| matches!(actor, Actor::Agent { thread } if Some(thread) == self.requester);
+        a == b || (self.bot == Some(a) && is_home(b)) || (self.bot == Some(b) && is_home(a))
+    }
+}
+
 /// What follows on threads from what happened to reviews in `applied`: its
 /// requester hears the reviewer's answer and what they say in its threads,
 /// and that it was cancelled; who follows its ticket hears that it was
@@ -463,18 +489,21 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(R
     for (id, actor, news) in &applied.reviews {
         let Some(review) = tasks.review_records().find(|review| review.id == *id) else { continue };
         let requester = tasks.requester(*id);
-        let asked = requester.clone();
+        let audience = ReviewAudience::of(review);
         // An agent hears what it did itself as its tool's reply.
         let working = review.ticket().and_then(|id| tasks.get(id)).and_then(|task| task.threads.executing.as_ref());
-        let from_author = *actor != Actor::Operator && review.is_author(actor, working);
-        let to_requester = requester.filter(|_| !from_author);
+        let from_author = *actor != Actor::Operator
+            && (review.is_author(actor, working)
+                || requester.as_ref().is_some_and(|thread| audience.same(actor, &agent_of(thread))));
+        let to_requester = requester.as_ref().filter(|_| !from_author).cloned();
         // Each of its reviewers but whoever did it.
-        let reviewers: Vec<Actor> = review.reviewer_actors().into_iter().filter(|to| to != actor).collect();
+        let reviewers: Vec<Actor> =
+            review.reviewer_actors().into_iter().filter(|to| !audience.same(to, actor)).collect();
         let bots = || reviewers.iter().filter(|to| matches!(to, Actor::Bot { .. }));
         let request = &review.request;
         match news {
             ReviewNews::Answered { verdict, ask_to_merge } => {
-                effects.extend(outcome(tasks, review, actor, asked, verdict));
+                effects.extend(outcome(tasks, review, &audience, actor, requester.as_ref(), verdict));
                 if let Some(thread) = to_requester {
                     effects.push(Effect::ReviewRound {
                         review: *id,
@@ -514,7 +543,7 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(R
                 let Some(ReviewChange::Comment { text, .. }) = request.timeline.last().map(|event| &event.what) else {
                     continue;
                 };
-                effects.extend(commented(tasks, review, actor, to_requester, text));
+                effects.extend(commented(tasks, review, &audience, actor, to_requester, text));
             }
             // A bot asked to review hears of it; the operator sees it waiting on them.
             ReviewNews::Opened => {
@@ -525,7 +554,8 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(R
                 }
             }
             ReviewNews::ReviewerAdded { party, note } => {
-                let Some(to) = party.actor().filter(|to| matches!(to, Actor::Bot { .. }) && to != actor) else {
+                let Some(to) = party.actor().filter(|to| matches!(to, Actor::Bot { .. }) && !audience.same(to, actor))
+                else {
                     continue;
                 };
                 let said = note.as_ref().map_or_default(|note| format!(": {note}"));
@@ -570,6 +600,7 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(R
 fn commented(
     tasks: &Tasks,
     review: &crate::review::CodeReview,
+    audience: &ReviewAudience<'_>,
     actor: &Actor,
     requester: Option<ThreadRef>,
     text: &str,
@@ -579,10 +610,10 @@ fn commented(
     let mut effects = Vec::new();
     let author = requester.map(|thread| Actor::Agent { thread });
     if let Some(Actor::Agent { thread }) = &author {
-        let text = format!("{said}\n\nAnswer with pull_request_comment, naming no thread, if it needs an answer.");
         effects.push(if *actor == Actor::Operator {
-            Effect::ReviewDeliverQuiet { review: id, thread: thread.clone(), text }
+            Effect::ReviewDeliverQuiet { review: id, thread: thread.clone(), text: said.clone() }
         } else {
+            let text = format!("{said}\n\nAnswer with pull_request_comment, naming no thread, if it needs an answer.");
             Effect::ReviewBatch { review: id, thread: thread.clone(), text }
         });
     }
@@ -591,7 +622,7 @@ fn commented(
     let watching = ticket.map_or_default(|ticket| watchers(tasks, ticket, actor));
     let mut told: Vec<Actor> = author.into_iter().collect();
     for to in review.reviewer_actors().into_iter().chain(assignee).chain(watching) {
-        if to == *actor || told.contains(&to) {
+        if audience.same(&to, actor) || told.iter().any(|other| audience.same(&to, other)) {
             continue;
         }
         told.push(to.clone());
@@ -608,8 +639,9 @@ fn commented(
 fn outcome(
     tasks: &Tasks,
     review: &crate::review::CodeReview,
+    audience: &ReviewAudience<'_>,
     actor: &Actor,
-    requester: Option<ThreadRef>,
+    requester: Option<&ThreadRef>,
     verdict: &Verdict,
 ) -> Vec<Effect> {
     let Some(ticket) = review.ticket().and_then(|ticket| tasks.get(ticket)) else { return Vec::new() };
@@ -621,15 +653,18 @@ fn outcome(
         ticket.known_key(),
         verdict.label()
     );
-    // A bot that asked has its own thread as the requester: that's the same one.
-    let asking_bot = review.request.timeline.iter().rev().find_map(|event| {
-        let asks = matches!(event.what, ReviewChange::Requested { .. } | ReviewChange::Updated { .. });
-        (asks && matches!(event.by, Actor::Bot { .. } | Actor::Agent { .. })).then(|| event.by.clone())
-    });
-    let told: Vec<Actor> = requester.map(|thread| Actor::Agent { thread }).into_iter().chain(asking_bot).collect();
+    let requester = requester.map(agent_of);
+    let mut told = vec![actor.clone()];
+    told.extend(requester);
     watchers(tasks, ticket, actor)
         .into_iter()
-        .filter(|to| *to != Actor::Operator && !told.contains(to))
+        .filter(|to| {
+            if *to == Actor::Operator || told.iter().any(|other| audience.same(to, other)) {
+                return false;
+            }
+            told.push(to.clone());
+            true
+        })
         .map(|to| Effect::ReviewNotify { review: id, to, text: text.clone() })
         .collect()
 }
@@ -2063,9 +2098,7 @@ mod tests {
                 Effect::ReviewDeliverQuiet {
                     review: id,
                     thread: thread("a"),
-                    text: "The operator commented on pull request PR-1 (Login fix): Why a new table?\n\n\
-                           Answer with pull_request_comment, naming no thread, if it needs an answer."
-                        .into()
+                    text: "The operator commented on pull request PR-1 (Login fix): Why a new table?".into()
                 },
                 to_hubie("The operator commented on pull request PR-1 (Login fix): Why a new table?"),
             ]
@@ -2090,6 +2123,45 @@ mod tests {
             ] if *to == thread("a")),
             "{effects:?}"
         );
+    }
+
+    #[test]
+    fn a_comment_reaches_the_bot_that_opened_the_review_once_but_a_worker_is_separate() {
+        for opened_by_bot in [true, false] {
+            let mut tasks = Tasks::default();
+            let assignee = if opened_by_bot { Assignee::Bot { id: "hubie".into() } } else { Assignee::operator() };
+            let work = started(&mut tasks, &Role::Operator, NewTask { assignee, ..new("Fix login") }, "worker");
+            let bot = Role::Bot { id: "hubie".into() };
+            let worker = Role::Agent { thread: thread("worker") };
+            let home = thread("hubie");
+            tasks.apply(&bot, Op::SetWatch { id: work, watch: true }, 2).unwrap();
+            let (author, requester) = if opened_by_bot { (&bot, home) } else { (&worker, thread("worker")) };
+            let mut ask = review("Login fix");
+            let Op::RequestReview { review, .. } = &mut ask else { unreachable!() };
+            review.ticket = Some(work);
+            review.thread = Some(requester.clone());
+            let id = tasks.apply(author, ask, 3).unwrap().review.unwrap();
+            // A worker can have opened it before the ticket moved to the bot.
+            if !opened_by_bot {
+                tasks.apply(&Role::Operator, assign(work, "hubie"), 4).unwrap();
+            }
+            let comment = Op::ReviewComment {
+                id,
+                thread: None,
+                text: Some("Why?".into()),
+                resolve: None,
+                path: None,
+                lines: None,
+                code: None,
+            };
+            let applied = tasks.apply(&Role::Operator, comment, 5).unwrap();
+            let effects = effects_of(&tasks, &applied);
+            assert!(matches!(effects.first(), Some(Effect::ReviewDeliverQuiet { thread, .. }) if *thread == requester));
+            assert_eq!(effects.len(), if opened_by_bot { 1 } else { 2 }, "{effects:?}");
+            if !opened_by_bot {
+                assert!(matches!(&effects[1], Effect::ReviewNotify { to: Actor::Bot { id }, .. } if id == "hubie"));
+            }
+        }
     }
 
     #[test]

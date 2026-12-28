@@ -284,8 +284,10 @@ pub struct ThreadRunner {
     handoff_put_off: bool,
     /// The user wrote and no finished turn has settled it yet.
     answer_owed: bool,
-    /// The last finished turn was a bot's with nothing to read ([`Self::quiet_end`]).
+    /// The last finished turn was a bot or review turn with nothing to read.
     quiet_end: bool,
+    /// Visible comments by this agent when its quiet review turn began.
+    review_comment_baseline: Option<usize>,
     /// Set by the agent saying its usage limit refused the running turn.
     limit_hit: Option<LimitHit>,
     /// What the agent said about its usage as its limit last refused a turn,
@@ -693,6 +695,7 @@ impl ThreadRunner {
             handoff_put_off: false,
             answer_owed: false,
             quiet_end: false,
+            review_comment_baseline: None,
             limit_hit: None,
             limit_usage: None,
             background_work: 0,
@@ -932,7 +935,7 @@ impl ThreadRunner {
         self.session.as_ref().is_some_and(|session| session.steering() != Steering::BetweenTurns)
     }
 
-    /// Whether the last turn was a bot's that ended with nothing to read, so
+    /// Whether the last bot or review turn ended with nothing to read, so
     /// it leaves no unread mark.
     pub fn quiet_end(&self) -> bool {
         self.quiet_end
@@ -2540,7 +2543,7 @@ impl ThreadRunner {
                 images: Vec::new(),
                 origin: match feedback.kind {
                     Kind::Round => Origin::ReviewRound,
-                    Kind::Quiet => Origin::Quiet,
+                    Kind::Quiet => Origin::ReviewComment { review: feedback.review.0, folded: None },
                     _ => Origin::Task,
                 },
                 cards: if feedback.kind == Kind::Quiet { Vec::new() } else { vec![card] },
@@ -2879,6 +2882,31 @@ impl ThreadRunner {
         }
     }
 
+    /// Read the committed review, not the agent's claim that it replied or
+    /// merely tried the tool. A comment on another review cannot count.
+    fn own_review_comments(&self, review: u64) -> Option<usize> {
+        use ar_tasks::model::{Actor, ReviewChange, ThreadRef};
+        let author = self.bot.as_ref().map_or_else(
+            || Actor::Agent { thread: ThreadRef { repo: self.cwd.clone(), id: self.id.clone() } },
+            |bot| Actor::Bot { id: bot.id.clone() },
+        );
+        let review = crate::data::database()
+            .read(|read| ar_tasks::data::review(read, ar_tasks::ReviewId(review)))
+            .ok()
+            .flatten()?;
+        let request = &review.request;
+        let overall = request
+            .timeline
+            .iter()
+            .filter(|event| event.by == author && matches!(event.what, ReviewChange::Comment { deleted: false, .. }));
+        let inline = request
+            .threads
+            .iter()
+            .flat_map(|thread| &thread.comments)
+            .filter(|comment| comment.by == author && !comment.deleted);
+        Some(overall.count() + inline.count())
+    }
+
     fn send_now(&mut self, message: &Queued, cx: &mut Context<Self>) -> bool {
         self.follow_permission_mode();
         if self.session.is_none() {
@@ -2918,6 +2946,17 @@ impl ThreadRunner {
             text.push_str("\n\n");
         }
         text.push_str(&unheard.before(&message.text));
+        self.review_comment_baseline = if let Origin::ReviewComment { review, .. } = message.origin {
+            let id = ar_tasks::ReviewId(review);
+            let _ = write!(
+                text,
+                "\n\nIf this needs an answer, use pull_request_comment on {id}, naming no thread. \
+                The user reads your answer on the pull request, not in this chat. End the turn with exactly NO_REPLY."
+            );
+            self.own_review_comments(review)
+        } else {
+            None
+        };
         let sent = session.send(&text, &attachments);
         if note_reset && sent.is_ok() {
             self.limit_reset_note = false;
@@ -2955,6 +2994,7 @@ impl ThreadRunner {
                 cx.emit(running_event(message.origin));
             }
             Err(err) => {
+                self.transcript.settle_review_turn(false, false);
                 self.transcript.busy = false;
                 changed = changed.min(self.push_error(format!("{err:#}")));
                 // The turn never started: hold what waits, as after a failed turn.
@@ -3444,6 +3484,21 @@ impl ThreadRunner {
                 self.answer_owed = false;
             }
         }
+        let settled_review = if matches!(event, Event::TurnFinished { .. } | Event::Exited { .. }) {
+            let baseline = self.review_comment_baseline.take();
+            let review = self.transcript.answering_review();
+            let posted = finished
+                && baseline
+                    .zip(review.and_then(|id| self.own_review_comments(id)))
+                    .is_some_and(|(before, after)| after > before);
+            let start = self.transcript.settle_review_turn(posted, finished);
+            if finished && let Some(start) = start {
+                self.quiet_end = ar_agents::transcript::ends_silently(&self.transcript.items[start..]);
+            }
+            start
+        } else {
+            None
+        };
         if finished && self.bot.is_some() {
             // Where the turn began: what it did by itself, or its message.
             let start = self.transcript.turn_start().unwrap_or_else(|| {
@@ -3534,7 +3589,7 @@ impl ThreadRunner {
             None => changed,
         };
         // What the agent is doing comes after the items, and changes with every event.
-        let changed = changed.unwrap_or(self.transcript.items.len());
+        let changed = changed.into_iter().chain(settled_review).min().unwrap_or(self.transcript.items.len());
         if only_words && was_busy {
             self.wrote(changed, cx);
         } else {
@@ -4210,7 +4265,7 @@ impl ThreadRunner {
 
     /// The agent's last reply in the conversation.
     fn last_reply(&self) -> Option<String> {
-        // A bot that ended its turn without a reply said nothing to pass on.
+        // A quiet turn said nothing to pass on.
         if self.quiet_end {
             return None;
         }

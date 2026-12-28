@@ -131,9 +131,21 @@ pub enum Origin {
     /// Something the user wrote elsewhere (a comment on a review): the
     /// agent hears it, the conversation doesn't show it.
     Quiet,
+    /// A comment on a pull request. The transcript records how many items
+    /// folded under it once its turn ended; a queued message has no count.
+    ReviewComment {
+        review: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folded: Option<usize>,
+    },
 }
 
 impl Origin {
+    /// These messages start their own turn rather than joining one already running.
+    fn starts_turn(self) -> bool {
+        matches!(self, Self::ReviewRound | Self::ReviewComment { .. })
+    }
+
     /// Whether the user wrote it: typed it, or answered a review.
     pub fn is_user(self) -> bool {
         matches!(self, Self::User | Self::Review)
@@ -237,6 +249,9 @@ pub struct Delivery {
     /// The agent refused a message during this turn, or the turn is one
     /// message's alone ([`Self::deliver_alone`]): the rest waits for the turn to finish.
     refused: bool,
+    /// A pull request comment is answered there. Only the operator's own
+    /// message can bring the running turn back to the chat.
+    review_comment_turn: bool,
     /// The caller has the session for a turn of its own: nothing is sent until it gives it back.
     reserved: bool,
     /// The running turn is being stopped ([`Self::stopped`]): nothing more goes into it, and its
@@ -261,6 +276,7 @@ impl Default for Delivery {
             sent: Vec::new(),
             paused: false,
             refused: false,
+            review_comment_turn: false,
             reserved: false,
             stopping: false,
             alone: false,
@@ -424,6 +440,7 @@ impl Delivery {
         match event {
             Event::TurnFinished { error } => {
                 self.refused = false;
+                self.review_comment_turn = false;
                 // A stopped turn ends with an error; released meanwhile, what waits goes on.
                 let released = std::mem::take(&mut self.stopping) && !self.paused;
                 self.session = if self.sent.is_empty() { Session::Idle } else { Session::Carried };
@@ -466,6 +483,7 @@ impl Delivery {
     pub fn ended(&mut self) {
         self.session = Session::None;
         self.refused = false;
+        self.review_comment_turn = false;
         self.reserved = false;
         self.stopping = false;
         for sent in std::mem::take(&mut self.sent).into_iter().rev() {
@@ -693,6 +711,7 @@ impl Delivery {
                 steps.push(Step::Start);
             }
             self.refused |= next.origin == Origin::ReviewRound || std::mem::take(&mut self.alone);
+            self.review_comment_turn = matches!(next.origin, Origin::ReviewComment { .. });
             steps.push(Step::Send(next));
             self.session = Session::Busy;
         }
@@ -706,7 +725,11 @@ impl Delivery {
         {
             // Pause notices must be checked when they can go in, rather than left with
             // an adapter that may hold a steered message until its next point.
-            while self.queue.front().is_some_and(|next| next.pauses.is_empty() && next.origin != Origin::ReviewRound) {
+            while self.queue.front().is_some_and(|next| {
+                next.pauses.is_empty()
+                    && !next.origin.starts_turn()
+                    && (!self.review_comment_turn || next.origin.is_user())
+            }) {
                 let next = self.queue.pop_front().expect("checked the head of the queue");
                 let notices = if next.origin.is_user() {
                     self.render_notices().map(|(batch, rendered)| SteeredNotices {
@@ -1019,6 +1042,21 @@ mod tests {
         assert!(!delivery.is_paused());
         let go = from("go again", Origin::App);
         assert_eq!(delivery.deliver_alone(go.clone()), [Step::Start, Step::Send(go)]);
+    }
+
+    #[test]
+    fn review_comments_wait_for_their_own_turn_but_the_user_can_join() {
+        let mut delivery = Delivery::default();
+        delivery.set_steering(Steering::NextPoint);
+        delivery.deliver(message("a"));
+        let review = from("review", Origin::ReviewComment { review: 58, folded: None });
+        assert_eq!(delivery.deliver(review.clone()), []);
+        assert_eq!(delivery.observe(&finished(None)), [Step::Send(review)]);
+        assert_eq!(delivery.deliver(message("b")), [Step::Steer(message("b"))]);
+        assert_eq!(delivery.observe(&steered("b", true)), [Step::Taken(message("b"))]);
+        let task = from("work", Origin::Task);
+        assert_eq!(delivery.deliver(task.clone()), []);
+        assert_eq!(delivery.observe(&finished(None)), [Step::Send(task)]);
     }
 
     #[test]

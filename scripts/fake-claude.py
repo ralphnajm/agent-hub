@@ -769,6 +769,29 @@ class Session:
         if re.match(r"Pull request (?:PR-|r)\d+: (?:changes requested|comments)\n\n", text):
             # Match fixture keywords in the review feedback, without the app's instructions at the end.
             lowered = text.rsplit("\n\n", 1)[0].lower()
+        quiet = re.match(r"The operator commented on pull request (PR-\d+) \(.*?\): Quiet review (answer|fallback)", asked)
+        if quiet:
+            review, mode = quiet.groups()
+            assert "The user reads your answer on the pull request, not in this chat." in asked
+            assert asked.endswith("End the turn with exactly NO_REPLY.")
+            self.say("I am checking the work on AH-1.")
+            if mode == "fallback":
+                return self.reply([f"I couldn't post an answer on Review {review}."], 0.01, work=(0.01,))
+            # Keep the turn open while the test looks at the chat and opens the row.
+            gate = Path(os.environ["XDG_DATA_HOME"], "finish-quiet-review")
+            until = time.monotonic() + 40
+            while not gate.exists() and time.monotonic() < until:
+                if self.interrupted(0.1):
+                    return self.end()
+            tool_id = f"toolu_{uuid.uuid4().hex}"
+            tool = "pull_request_comment"
+            arguments = {"pull_request": review, "text": "The answer belongs here."}
+            self.tool_use(tool_id, "mcp__agent-hub__" + tool, arguments)
+            result = self.call_tool(tool, arguments)
+            self.tool_result(tool_id, result)
+            assert f"Commented on pull request {review}" in result, result
+            # Even if the agent forgets NO_REPLY, the answer was posted.
+            return self.reply([f"I posted the answer on pull request {review}."], 0.01)
         if "spend limit" in lowered or self.spend_until > time.time():
             return self.replay("spend-limit")
         sign_in = "sign-in error" in lowered

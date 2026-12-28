@@ -192,6 +192,7 @@ impl ChatView {
                 match content {
                     // Nothing shows of them to find.
                     content if super::items::hidden(content) => {}
+                    Item::User { origin: ar_agents::delivery::Origin::ReviewComment { .. }, .. } => {}
                     // A line saying when the app had the agent go on shows none of the message.
                     Item::User { text, origin, .. } if AppPrompt::of(text, *origin).is_some() => {}
                     Item::Agent { .. } => {

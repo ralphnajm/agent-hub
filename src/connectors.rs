@@ -178,8 +178,14 @@ impl Connector for AgentConnector {
         &self.name
     }
 
+    /// An interval, for the pull it starts with: what was asked before the
+    /// connector ran (as its agent was turned on) triggers nothing.
     fn schedule(&self) -> Schedule {
-        Schedule { triggers: vec![Trigger::Change(CatalogRequest::KIND)], ..Schedule::default() }
+        Schedule {
+            interval: Some(REFRESH),
+            triggers: vec![Trigger::Change(CatalogRequest::KIND)],
+            ..Schedule::default()
+        }
     }
 
     /// The CLI is local: it's always there to ask.

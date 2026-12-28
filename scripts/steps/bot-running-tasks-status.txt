@@ -85,7 +85,7 @@ textmatch Work: (Running|Working)
 enabled Pause work
 click Back to tickets
 click AH-3 Limited task 3
-textmatch Work: Paused.* · Codex .+
+textmatch Work: Paused.* · ChatGPT .+
 enabled Resume work
 click Back to tickets
 click AH-6 Quick task 6

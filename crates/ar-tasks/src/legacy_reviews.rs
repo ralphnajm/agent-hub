@@ -664,7 +664,7 @@ mod tests {
             title: String::new(),
             repo: None,
             on: ReviewOn::Ticket { ticket: TaskId(1) },
-            reviewers: Vec::new(),
+            reviewers: vec![crate::review::Reviewer::first(Party::operator())],
             requester: None,
             merger: false,
             created_by: Actor::Operator,

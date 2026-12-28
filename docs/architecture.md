@@ -512,6 +512,12 @@ pull request, as it does every ticket.
   the pull request as a whole that were such comments (started by `review_comment`, or by an Overview
   comment sent as an answer without a verdict that carried nothing else) comments, one for each
   thing said in them.
+- **Reviewers.** The list keeps each reviewer and their latest answer to the current request.
+  A fresh request clears the answers locally; a quiet rebase does not. Only reviewers with
+  no answer are waiting, except that requested changes send the pull request back to its author.
+  For GitHub, requested reviewers and reviewers who submitted an answer both come from the pull.
+  Adding a person queues `pr.request_reviewer`, which adds to GitHub's current requests; adding
+  a bot stays here, including when a later pull refreshes the other reviewers.
 - **Answers.** The thread that asked hears an answer with what to do next. The ticket's bot
   assignee and its watching bots and threads hear who answered, which pull request and ticket, and the
   verdict, never whoever answered; a bot that asked hears it only in its thread. The operator gets

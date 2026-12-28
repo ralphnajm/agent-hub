@@ -98,6 +98,7 @@ pub struct PullRequest {
     assignees: Option<Nodes<Person>>,
     review_requests: Option<Nodes<Requested>>,
     latest_opinionated_reviews: Option<Nodes<Opinion>>,
+    latest_reviews: Option<Nodes<LatestReview>>,
     reviews: Option<Nodes<Round>>,
     review_threads: Option<Nodes<Thread>>,
     comments: Option<Nodes<Comment>>,
@@ -113,6 +114,12 @@ struct Opinion {
 #[derive(Debug, Deserialize)]
 struct Login {
     login: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct LatestReview {
+    state: String,
+    author: Option<Person>,
 }
 
 /// The status checks of the head commit.
@@ -429,10 +436,12 @@ impl PullRequest {
         let reviewers: Vec<_> = requested.into_iter().map(|person| people.add(person)).collect();
         let assigned = nodes(self.assignees).map(|person| people.add(person)).collect::<Vec<_>>();
         let rounds: Vec<_> = nodes(self.reviews).filter_map(|round| round.pulled(&mut people)).collect();
+        let reviewer_answers = reviewer_answers(&mut people, author.as_ref(), &rounds, self.latest_reviews, latest);
         let threads: Vec<_> = nodes(self.review_threads).map(|thread| thread.pulled(&mut people)).collect();
         let comments: Vec<_> = nodes(self.comments).map(|comment| comment.pulled(&mut people)).collect();
         let involves_viewer = author.as_ref() == Some(&viewer.id)
             || reviewers.contains(&viewer.id)
+            || reviewer_answers.contains_key(&viewer.id)
             || assigned.contains(&viewer.id)
             || viewer.login.as_deref().is_some_and(|login| {
                 std::iter::once(self.body.as_str())
@@ -462,6 +471,7 @@ impl PullRequest {
             body: self.body,
             author,
             reviewers,
+            reviewer_answers,
             branch: self.head_ref_name,
             head: self.head_ref_oid,
             base_branch: self.base_ref_name,
@@ -484,6 +494,50 @@ impl PullRequest {
         };
         (review, people.others.into_values().collect())
     }
+}
+
+/// Keep submitted reviewers alongside the requests, using the latest opinion if a
+/// reviewer followed it with a comment-only review.
+fn reviewer_answers(
+    people: &mut People<'_>,
+    author: Option<&String>,
+    rounds: &[PulledRound],
+    latest_reviews: Option<Nodes<LatestReview>>,
+    latest: Vec<Opinion>,
+) -> BTreeMap<String, Verdict> {
+    let mut reviewer_answers = BTreeMap::new();
+    let mut by_time: Vec<_> = rounds.iter().collect();
+    by_time.sort_by_key(|round| round.at);
+    for round in by_time {
+        let Some(id) = round.by.as_ref().filter(|id| Some(*id) != author) else { continue };
+        reviewer_answers.insert(id.clone(), round.verdict.clone());
+    }
+    for latest in nodes(latest_reviews) {
+        let Some((person, verdict)) = latest.author.zip(review_verdict(&latest.state)) else { continue };
+        let id = people.add(person);
+        if Some(&id) != author {
+            reviewer_answers.insert(id, verdict);
+        }
+    }
+    // A later review with only comments doesn't take back a standing opinion.
+    for opinion in latest {
+        if let Some((reviewer, verdict)) = opinion.author.zip(review_verdict(&opinion.state)) {
+            let id = if people.viewer.login.as_deref().is_some_and(|login| login.eq_ignore_ascii_case(&reviewer.login))
+            {
+                Some(&people.viewer.id)
+            } else {
+                people
+                    .others
+                    .values()
+                    .find(|p| p.login.as_deref().is_some_and(|login| login.eq_ignore_ascii_case(&reviewer.login)))
+                    .map(|p| &p.id)
+            };
+            if let Some(id) = id.filter(|id| Some(*id) != author) {
+                reviewer_answers.insert(id.clone(), verdict);
+            }
+        }
+    }
+    reviewer_answers
 }
 
 /// Whether a request for changes still makes the pull request wait on its author.
@@ -517,14 +571,18 @@ fn mentions(body: &str, login: &str) -> bool {
     })
 }
 
+fn review_verdict(state: &str) -> Option<Verdict> {
+    match state {
+        "APPROVED" => Some(Verdict::Approved),
+        "CHANGES_REQUESTED" => Some(Verdict::ChangesRequested),
+        "COMMENTED" | "DISMISSED" => Some(Verdict::Commented),
+        _ => None,
+    }
+}
+
 impl Round {
     fn pulled(self, people: &mut People<'_>) -> Option<PulledRound> {
-        let verdict = match self.state.as_str() {
-            "APPROVED" => Verdict::Approved,
-            "CHANGES_REQUESTED" => Verdict::ChangesRequested,
-            "COMMENTED" | "DISMISSED" => Verdict::Commented,
-            _ => return None,
-        };
+        let verdict = review_verdict(&self.state)?;
         Some(PulledRound {
             remote: remote(self.id, self.url),
             by: self.author.map(|person| people.add(person)),

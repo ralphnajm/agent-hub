@@ -207,10 +207,11 @@ fn requesting_changes_keeps_the_review_open_and_the_next_request_updates_it() {
     );
     // What it first said stays its summary.
     assert_eq!(review(&tasks, id).summary, "Fixed the redirect");
-    // Comments without a verdict leave it as it stands.
+    // A submitted comment answers their request without ending the pull request.
     let note = answer(Verdict::Commented, Some("One more thing"), vec![]);
     tasks.apply(&Role::Operator, Op::Answer { id, answer: note }, 6).unwrap();
-    assert_eq!(state(&tasks, id), ReviewState::WaitingOnReviewer);
+    assert_eq!(state(&tasks, id), ReviewState::Open);
+    assert!(!the(&tasks, id).awaits_operator());
     let nothing = answer(Verdict::Commented, None, vec![]);
     assert!(tasks.apply(&Role::Operator, Op::Answer { id, answer: nothing }, 6).is_err());
 }
@@ -510,6 +511,28 @@ fn an_open_approval_takes_comments_and_is_withdrawn_by_a_request_for_changes() {
     assert_eq!(state(&tasks, id), ReviewState::ChangesRequested);
     assert!(!the(&tasks, id).awaits_agent_merge());
     assert_eq!(tasks.get(work).unwrap().status, Status::InDevelopment);
+}
+
+#[test]
+fn a_pull_request_only_waits_on_reviewers_who_havent_answered() {
+    let mut tasks = Tasks::default();
+    ticket(&mut tasks);
+    let id = ask(&mut tasks, "Fixed", Some(snapshot("h1", &[("a.rs", "a1")])), &[], 3);
+    let party = Party::Bot { id: "helper".into() };
+    tasks.apply(&Role::Operator, add_reviewer(id, party.clone(), None), 4).unwrap();
+    let approval = answer(Verdict::Approved, None, vec![]);
+    tasks.apply(&Role::Operator, Op::Answer { id, answer: approval }, 5).unwrap();
+    let approved = the(&tasks, id);
+    assert_eq!(approved.reviewer(&Party::operator()).unwrap().answer, Some(Verdict::Approved));
+    assert!(!approved.awaits_operator());
+    assert!(approved.awaits(&party));
+    let round = answer(Verdict::Commented, Some("A follow-up"), vec![]);
+    tasks.apply(&Role::Bot { id: "helper".into() }, Op::Answer { id, answer: round }, 6).unwrap();
+    assert_eq!(the(&tasks, id).reviewer(&party).unwrap().answer, Some(Verdict::Commented));
+    assert!(!the(&tasks, id).awaits_reviewer());
+    ask(&mut tasks, "Fixed again", Some(snapshot("h2", &[("a.rs", "a2")])), &[], 7);
+    assert!(the(&tasks, id).awaits(&party));
+    assert!(the(&tasks, id).awaits_operator());
 }
 
 #[test]

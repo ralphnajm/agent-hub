@@ -277,6 +277,7 @@ pub enum Call {
         review: ReviewRef,
         party: Party,
         note: Option<String>,
+        for_operator: bool,
     },
     /// The work of a review was merged into its base branch as `commit`,
     /// which the app looks up.
@@ -787,11 +788,21 @@ fn answer(
             done?;
             Ok(format!("{} comment {comment} of pull request {id}{host}", if deleted { "Deleted" } else { "Edited" }))
         }
-        Call::ReviewAddReviewer { review, party, note } => {
+        Call::ReviewAddReviewer { review, party, note, for_operator } => {
             let id = review_named(base.tasks(), review)?.id;
-            base.apply(role, Op::AddReviewer { id, party: party.clone(), note })?;
+            let op = Op::AddReviewer { id, party, note };
+            base.apply(role, if for_operator { Op::ForOperator(Box::new(op)) } else { op })?;
             let review = base.tasks().review(id).ok_or("The pull request is gone")?;
-            Ok(format!("Pull request {id} now waits on {}", reviewer_names(review)))
+            let waiting = review
+                .reviewers
+                .iter()
+                .map(|r| &r.party)
+                .chain(review.created_by.party().as_ref())
+                .filter(|party| review.awaits(party))
+                .map(party_name)
+                .collect::<std::collections::BTreeSet<_>>();
+            let names = waiting.into_iter().collect::<Vec<_>>().join(", ");
+            Ok(format!("Pull request {id} now waits on {}", if names.is_empty() { "nobody" } else { &names }))
         }
         Call::ReviewAnswer { review, mut answer, for_operator } => {
             let id = review_named(base.tasks(), review)?.id;
@@ -1524,6 +1535,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 .and_then(|reviewer| reviewer.party())
                 .context("reviewer is operator, bot:<id> or person:<id>")?,
             note: args.text("note").map(str::to_owned),
+            for_operator: args.flag("for_operator").unwrap_or(false),
         },
         "pull_request_review" => {
             let review = args.review("pull_request")?;
@@ -2047,7 +2059,7 @@ fn full_review(review: &CodeReview) -> String {
     }
     text.push_str("\nReviewers:");
     for reviewer in &review.reviewers {
-        let _ = write!(text, "\n- {}", party_name(&reviewer.party));
+        let _ = write!(text, "\n- {} · {}", party_name(&reviewer.party), reviewer.answer_label());
         if let Some(by) = &reviewer.added_by {
             let _ = write!(text, ", added by {}", actor_name(by));
         }
@@ -2741,13 +2753,14 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "pull_request_add_reviewer",
-        "description": "Asks someone else to review a pull request too, adding them as a reviewer: it then waits on them as well, and they hear of it with your note (the operator finds it among what needs them). A pull request starts out waiting on whom its work is for. Use it when they want another look, such as a bot deciding the operator should review its worker's work. Its author can't add reviewers to its own pull request. Anyone can still read, comment on and review any pull request.",
+        "description": "Asks someone else to review a pull request too, adding them as a reviewer: it then waits on them as well, and they hear of it with your note (the operator finds it among what needs them). A pull request starts out waiting on whom its work is for. Use it when they want another look, such as a bot deciding the operator should review its worker's work. Its author can't add reviewers to its own pull request. Anyone can still read, comment on and review any pull request. On GitHub, adding a person sends a review request; adding a bot stays here.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "pull_request": id("The pull request's key: PR-12, or repo#123 for one on GitHub."),
                 "reviewer": id("Whom to add: operator, bot:<id> (or its name) or person:<id>."),
-                "note": id("What to tell them: why they should look, and at what."),
+                "note": id("What to tell them here: why they should look, and at what."),
+                "for_operator": { "type": "boolean", "description": "Set only when the operator asked you to send a review request to a person on GitHub. Not needed when adding a bot." },
             },
             "required": ["pull_request", "reviewer"],
         },

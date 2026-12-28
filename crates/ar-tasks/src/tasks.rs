@@ -1629,12 +1629,20 @@ impl Run<'_> {
             return Err(Refused::Invalid(format!("Pull request {id} is {}", review.state().label().to_lowercase())));
         }
         if review.has_reviewer(&party) {
-            return Err(Refused::Invalid(format!("They already pull request {id}")));
+            return Err(Refused::Invalid(format!("They already review {}", review.key())));
+        }
+        if review.on_github() && review.created_by.party().as_ref() == Some(&party) {
+            return Err(Refused::Invalid("A pull request's author can't review it on GitHub".into()));
         }
         let note = note.map(|note| note.trim().to_owned()).filter(|note| !note.is_empty());
         let (at, by) = (self.now, self.actor.clone());
         let review = self.review_mut(id)?;
-        review.reviewers.push(Reviewer { party: party.clone(), added_by: Some(by.clone()), note: note.clone() });
+        review.reviewers.push(Reviewer {
+            party: party.clone(),
+            answer: None,
+            added_by: Some(by.clone()),
+            note: note.clone(),
+        });
         let what = ReviewChange::ReviewerAdded { party: party.clone(), note: note.clone() };
         review.request.timeline.push(ReviewEvent { at, by, what });
         self.tell(id, ReviewNews::ReviewerAdded { party, note });
@@ -1658,6 +1666,9 @@ impl Run<'_> {
         let (at, by) = (self.now, self.actor.clone());
         let review = self.tasks.reviews.get_mut(&id).expect("the pull request was found");
         review.status = ReviewStatus::Open;
+        for reviewer in &mut review.reviewers {
+            reviewer.answer = None;
+        }
         // Whoever asks again hears the answers from now on.
         if asker.is_some() {
             review.merger &= review.requester == asker;
@@ -2493,7 +2504,7 @@ impl Run<'_> {
             round: Some(round),
             edited: None,
         };
-        request.timeline.push(ReviewEvent { at, by, what });
+        request.timeline.push(ReviewEvent { at, by: by.clone(), what });
         request.timeline.extend(thread_events);
         match &verdict {
             Verdict::ChangesRequested => {
@@ -2514,6 +2525,10 @@ impl Run<'_> {
         }
         if verdict.ends() && !github && !awaits_merge {
             self.review_mut(id)?.status = ReviewStatus::Closed;
+        }
+        // The host confirms people's reviews on GitHub; bots keep their own answer here.
+        if !github || matches!(by, Actor::Bot { .. }) {
+            self.review_mut(id)?.record_reviewer_answer(&by, &verdict);
         }
         self.tell(id, ReviewNews::Answered { verdict: verdict.clone(), ask_to_merge });
         // The review decides where the ticket's work goes.

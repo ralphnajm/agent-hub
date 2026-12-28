@@ -45,6 +45,8 @@ notes of its GitHub release.
 
 ### Changed
 
+- Pull requests keep every reviewer's answer and wait only on reviewers who haven't responded. Add reviewer sends requests to people on GitHub; bots still review in Agent Hub.
+
 - Approved pull requests stay open until merged, on both Local and GitHub. You can still comment or request changes while an approved local branch waits to merge. A local pull request closed by ticket cancellation says so in its timeline.
 
 - With Hub on, turning Claude Code or Codex off (or uninstalling it) no longer strands its threads. They read in full as before, and writing in one carries it on in Hub, in the same thread and folder. Unfinished work, tickets and messages move to Hub by themselves only when the permission mode is Full access; otherwise they wait until you write or press Resume. A ticket that named that agent starts on Hub. Without Hub, a thread whose agent is off now says "Codex is off".

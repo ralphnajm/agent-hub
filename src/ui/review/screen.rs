@@ -3093,6 +3093,7 @@ impl ReviewScreen {
     /// Add reviewer, offering whoever isn't one yet.
     fn render_reviewers(&self, review: &CodeReview, cx: &App) -> AnyElement {
         let theme = cx.theme().clone();
+        let outgoing = self.reviews.read(cx).outgoing(self.id);
         let rows = review.reviewers.iter().enumerate().map(|(index, reviewer)| {
             let name = self.party_name(&reviewer.party);
             let added = reviewer.added_by.as_ref().map(|by| format!("added by {}", self.name(by)));
@@ -3112,6 +3113,26 @@ impl ReviewScreen {
                         .text_color(theme.muted_foreground)
                         .child(SharedString::from(added))
                 }))
+                .child({
+                    let party = serde_json::to_value(&reviewer.party).unwrap_or_default();
+                    let waiting = outgoing
+                        .rows
+                        .iter()
+                        .find(|row| row.kind == github_edits::REQUEST_REVIEWER && row.payload["party"] == party);
+                    let status = waiting.map_or_else(
+                        || {
+                            if !review.is_open() && reviewer.answer.is_none() {
+                                "No review".into()
+                            } else {
+                                reviewer.answer_label()
+                            }
+                        },
+                        |row| {
+                            if row.failed { "Not sent".into() } else { "Sending…".into() }
+                        },
+                    );
+                    div().flex_none().ml_auto().text(Text::Xs, cx).text_color(theme.muted_foreground).child(status)
+                })
         });
         let candidates: Vec<(Party, String)> =
             self.parties.iter().filter(|(party, _)| !review.has_reviewer(party)).cloned().collect();

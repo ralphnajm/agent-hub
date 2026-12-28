@@ -325,7 +325,7 @@ impl Known<'_> {
             .map(|on| {
                 let last = |is: &dyn Fn(&What<'_>) -> bool| new.iter().rev().find(|item| is(&item.what));
                 let cause = last(&|what| matches!(what, What::Added(party) if *party == on)).or_else(|| {
-                    if after.created_by.party().as_ref() == Some(on) && !after.has_reviewer(on) {
+                    if after.state() == ReviewState::ChangesRequested {
                         last(&|what| *what == What::Round(&Verdict::ChangesRequested))
                     } else {
                         last(&|what| *what == What::Update)
@@ -525,6 +525,7 @@ mod tests {
                 draft: false,
                 changes_requested: false,
                 approved: false,
+                reviewer_answers: Default::default(),
                 involves_viewer: true,
                 checks: ReviewChecks::None,
                 check_runs: Vec::new(),
@@ -938,6 +939,8 @@ mod tests {
         assert_eq!(bench.told().len(), 1);
         let push = pushed(&bench).into_iter().find(|push| push["threads"][0]["body"] == "Why?").unwrap();
         pr.updated += 1;
+        pr.reviewers.clear();
+        pr.reviewer_answers.insert("ada".into(), Verdict::Commented);
         pr.rounds.push(round("r1", "ada", bench.now, Verdict::Commented, &marked(&push, "")));
         pr.threads.push(on_a_line("t1", vec![said("l1", "ada", bench.now, "Why?", Some("r1"))]));
         bench.pull(&pr);
@@ -948,6 +951,8 @@ mod tests {
         assert_eq!(bench.told().len(), 2);
         let push = pushed(&bench).into_iter().find(|push| push["event"] == "APPROVE").unwrap();
         pr.updated += 1;
+        pr.approved = true;
+        pr.reviewer_answers.insert("ada".into(), Verdict::Approved);
         pr.rounds.push(round("r2", "ada", bench.now, Verdict::Approved, &marked(&push, "Ship it")));
         bench.pull(&pr);
         assert_eq!(bench.told(), NONE);

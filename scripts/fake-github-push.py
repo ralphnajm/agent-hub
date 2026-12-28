@@ -82,6 +82,16 @@ def node(c):
 
 def answer(op, variables, data, config):
     inp = variables.get("input", {})
+    if op == "ReviewerAccount":
+        login = variables["login"]
+        return {"data": {"user": {"id": f"U_{login}"}}}
+    if op == "RequestReviewer":
+        assert inp["union"], "adding a reviewer must keep existing requests"
+        requested = data.setdefault("requested", [])
+        for user in inp["userIds"]:
+            if user not in requested:
+                requested.append(user)
+        return {"data": {"requestReviews": {"pullRequest": {"id": "PR_demo_17"}}}}
     if op == "FindComment":
         nodes = [{"id": "IC_first", "url": URL + "#c", "body": "Ready for a second look."}] + [node(c) for c in data["comments"]]
         return {"data": {"node": {"comments": {"nodes": nodes}}}}
@@ -189,6 +199,11 @@ def overlay(name):
     if any(r["state"] != "PENDING" for r in data["reviews"]):
         requested = pr["reviewRequests"]["nodes"]
         requested[:] = [r for r in requested if r["requestedReviewer"].get("login") != "ada"]
+    for user in data.get("requested", []):
+        login = user.removeprefix("U_")
+        person = {"id": user, "login": login, "name": "Pat Contributor" if login == "pat" else login,
+                  "url": f"https://github.com/{login}", "__typename": "User"}
+        pr["reviewRequests"]["nodes"].append({"requestedReviewer": person})
     states = {r["id"]: r["state"] for r in data["reviews"]}
 
     def comment(c):
@@ -243,7 +258,7 @@ op, variables = body.get("operationName", ""), body.get("variables", {})
 data = load()
 result = answer(op, variables, data, config)
 save(data)
-if not op.startswith("Find") and op not in ("ThreadState", "PullState"):
+if not op.startswith("Find") and op not in ("ThreadState", "PullState", "ReviewerAccount"):
     with open(os.path.join(state_dir, "fake-github.ops"), "a") as ops:
         ops.write(f"mutation {op}\n")
     with open(os.path.join(state_dir, "github-mutations.jsonl"), "a") as log:

@@ -291,7 +291,8 @@ impl CodeReview {
             Some(Verdict::Approved) => ReviewState::Approved,
             Some(Verdict::Merge) => ReviewState::Open,
             _ if self.request.waiting_on == WaitingOn::Author => ReviewState::ChangesRequested,
-            _ => ReviewState::WaitingOnReviewer,
+            _ if self.reviewers.iter().any(|reviewer| reviewer.answer.is_none()) => ReviewState::WaitingOnReviewer,
+            _ => ReviewState::Open,
         }
     }
 
@@ -311,7 +312,9 @@ impl CodeReview {
 
     /// Whether it's open and waits on its reviewer.
     pub fn awaits_reviewer(&self) -> bool {
-        self.state() == ReviewState::WaitingOnReviewer
+        matches!(self.state(), ReviewState::WaitingOnReviewer | ReviewState::Approved)
+            && self.is_open()
+            && self.reviewers.iter().any(|reviewer| reviewer.answer.is_none())
     }
 
     /// Whether it waits on the operator: open, the reviewers' turn, and
@@ -325,7 +328,18 @@ impl CodeReview {
         if self.state() == ReviewState::ChangesRequested {
             return self.created_by.party().as_ref() == Some(party);
         }
-        self.awaits_reviewer() && self.has_reviewer(party)
+        self.awaits_reviewer() && self.reviewer(party).is_some_and(|reviewer| reviewer.answer.is_none())
+    }
+
+    /// Records a submitted round for an assigned reviewer, not a conversation comment.
+    pub fn record_reviewer_answer(&mut self, by: &Actor, verdict: &Verdict) {
+        let party = by.party().or_else(|| {
+            // In a local thread an agent submits a review to record the operator's feedback.
+            (self.remote.is_none() && matches!(by, Actor::Agent { .. })).then(Party::operator)
+        });
+        if let Some(reviewer) = self.reviewers.iter_mut().find(|r| Some(&r.party) == party.as_ref()) {
+            reviewer.record(verdict);
+        }
     }
 
     /// Whether `party` is one of its reviewers.
@@ -362,6 +376,9 @@ impl CodeReview {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reviewer {
     pub party: Party,
+    /// What they submitted in the current request. None: they're still asked to review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Verdict>,
     /// Who added them; none for the one the work is for, who it waited on from the start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_by: Option<Actor>,
@@ -371,9 +388,28 @@ pub struct Reviewer {
 }
 
 impl Reviewer {
+    /// A comment-only round answers a request without replacing an approval or objection.
+    pub fn record(&mut self, verdict: &Verdict) {
+        match verdict {
+            Verdict::Merge | Verdict::Closed => {}
+            Verdict::Commented if self.answer.is_some() => {}
+            _ => self.answer = Some(verdict.clone()),
+        }
+    }
+
+    pub fn answer_label(&self) -> String {
+        match &self.answer {
+            None => "Review requested".into(),
+            Some(Verdict::Approved) => "Approved".into(),
+            Some(Verdict::ChangesRequested) => "Changes requested".into(),
+            Some(Verdict::Commented) => "Commented".into(),
+            Some(answer) => answer.label(),
+        }
+    }
+
     /// The one the work is for, whom a review waits on from the start.
     pub fn first(party: Party) -> Self {
-        Self { party, added_by: None, note: None }
+        Self { party, answer: None, added_by: None, note: None }
     }
 }
 

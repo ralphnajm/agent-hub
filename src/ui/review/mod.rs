@@ -122,7 +122,7 @@ impl WorkspaceView {
         let beside: Vec<_> = self.chats.values().filter_map(|chat| chat.read(cx).review().cloned()).collect();
         for screen in self.review_screen.iter().cloned().chain(beside) {
             let id = screen.read(cx).id;
-            let (names, parties) = (self.review_names(id), self.review_parties());
+            let (names, parties) = (self.review_names(id), self.review_parties(id));
             let thread = self.review_thread(id, cx);
             screen.update(cx, |screen, cx| {
                 screen.thread = thread;
@@ -144,16 +144,23 @@ impl WorkspaceView {
     }
 
     /// Who can review, in words: the operator, the bots and the people.
-    fn review_parties(&self) -> Vec<(Party, String)> {
+    fn review_parties(&self, id: ReviewId) -> Vec<(Party, String)> {
+        let github = self.tasks.tasks().review(id).filter(|review| review.on_github());
+        let github_author = github.and_then(|review| review.created_by.party());
         let bots = self.bots.iter().map(|bot| Party::Bot { id: bot.id.clone() });
         let people = self
             .tasks
             .people()
             .iter()
-            .filter(|person| person.active)
-            .map(|person| Party::Person { id: person.id.clone() });
+            .filter(|person| {
+                person.active
+                    && (github.is_none()
+                        || person.accounts.get(&ar_tasks::Host::Github).is_some_and(|account| account.login.is_some()))
+            })
+            .map(ar_tasks::people::Person::party)
+            .filter(|party| github_author.as_ref() != Some(party));
         let mut parties: Vec<Party> = Vec::new();
-        for party in std::iter::once(Party::operator()).chain(bots).chain(people) {
+        for party in github.is_none().then(Party::operator).into_iter().chain(bots).chain(people) {
             if !parties.contains(&party) {
                 parties.push(party);
             }
@@ -616,7 +623,8 @@ impl WorkspaceView {
             ReviewEvent::AddReviewer { id, party } => {
                 let add = Op::AddReviewer { id: *id, party: party.clone(), note: None };
                 if let Err(err) = self.apply_task(&Role::Operator, add, cx) {
-                    tracing::error!("Couldn't add a reviewer to pull request {id}: {err}");
+                    use gpui_component::{WindowExt as _, notification::Notification};
+                    window.push_notification(Notification::error(err.to_string()), cx);
                 }
             }
         }
@@ -661,7 +669,7 @@ impl WorkspaceView {
         let folder = self.folder(&folder, cx);
         let thread = self.review_thread(id, cx);
         let reviews = self.reviews.clone();
-        let (names, parties) = (self.review_names(id), self.review_parties());
+        let (names, parties) = (self.review_names(id), self.review_parties(id));
         Some(cx.new(|cx| {
             let mut screen = ReviewScreen::new(id, thread, reviews, &folder, window, cx);
             screen.set_names(names, parties, cx);

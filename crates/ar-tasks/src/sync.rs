@@ -529,7 +529,7 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(R
                 };
                 let said = note.as_ref().map_or_default(|note| format!(": {note}"));
                 let text = format!(
-                    "{} asked you to pull request {id} ({}) too{said}\n\nUse pull_request_get to read it.",
+                    "{} asked you to review pull request {id} ({}) too{said}\n\nUse pull_request_get to read it.",
                     capitalised(&actor_name(actor)),
                     review.title
                 );
@@ -2133,7 +2133,7 @@ mod tests {
                 review: id,
                 to: Actor::Bot { id: "second".into() },
                 text:
-                    "The operator asked you to pull request PR-1 (Login fix) too: Check the SQL\n\nUse pull_request_get to \
+                    "The operator asked you to review pull request PR-1 (Login fix) too: Check the SQL\n\nUse pull_request_get to \
                        read it."
                         .into()
             }]

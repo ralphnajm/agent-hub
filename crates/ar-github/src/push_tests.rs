@@ -103,6 +103,7 @@ fn pulled() -> PulledReview {
         draft: false,
         changes_requested: false,
         approved: false,
+        reviewer_answers: Default::default(),
         involves_viewer: true,
         checks: ReviewChecks::Passing,
         check_runs: Vec::new(),

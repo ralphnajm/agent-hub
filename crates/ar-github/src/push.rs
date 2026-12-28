@@ -10,8 +10,8 @@ use ar_data::sync::{Context, Outcome, SyncError};
 use ar_http::Request;
 use ar_tasks::hosted::files;
 use ar_tasks::hosted::github_edits::{
-    CommentEditPush, CommentKind, CommentPush, EditPush, GithubEditAction, Land, ReplyPush, ReviewPush, StatePush,
-    Target, linked, merge_method, split_marker, thread_remote, with_marker,
+    CommentEditPush, CommentKind, CommentPush, EditPush, GithubEditAction, Land, ReplyPush, ReviewPush, ReviewerPush,
+    StatePush, Target, linked, merge_method, split_marker, thread_remote, with_marker,
 };
 use ar_tasks::{CodeReview, RemoteId};
 use serde::de::DeserializeOwned;
@@ -29,6 +29,9 @@ const FIND_REPLY: &str = "query FindReply($id: ID!) { node(id: $id) { ... on Pul
 const FIND_REVIEW: &str = "query FindReview($id: ID!) { node(id: $id) { ... on PullRequest {
   reviews(last: 50) { nodes { id url body state viewerDidAuthor } }
   reviewThreads(last: 100) { nodes { id path comments(first: 50) { nodes { id url body pullRequestReview { id } } } } } } } }";
+const REVIEWER_ACCOUNT: &str = "query ReviewerAccount($login: String!) { user(login: $login) { id } }";
+const REQUEST_REVIEWER: &str = "mutation RequestReviewer($input: RequestReviewsInput!) {
+  requestReviews(input: $input) { pullRequest { id } } }";
 const THREAD_STATE: &str =
     "query ThreadState($id: ID!) { node(id: $id) { ... on PullRequestReviewThread { isResolved } } }";
 const PULL_STATE: &str = "query PullState($id: ID!, $owner: String!, $name: String!) {
@@ -455,6 +458,25 @@ impl Sender<'_> {
         Ok(outcome)
     }
 
+    fn request_reviewer(&self, push: &ReviewerPush) -> Result<Outcome, Stop> {
+        let review = self.review(&push.target)?;
+        if !review.is_open() {
+            return Err(rejected("The pull request is no longer open"));
+        }
+        let account = self.graphql("ReviewerAccount", REVIEWER_ACCOUNT, &json!({"login": push.login}))?;
+        let user = account["user"]["id"].as_str().ok_or_else(|| rejected("GitHub couldn't find that reviewer"))?;
+        // RequestReviews replaces the list unless union is set. Adding the same user again is a no-op.
+        self.graphql(
+            "RequestReviewer",
+            REQUEST_REVIEWER,
+            &json!({"input": {
+                "pullRequestId": push.target.pr, "userIds": [user], "union": true,
+            }}),
+        )?;
+        self.ack(&GithubEditAction::ReviewerRequested { review: push.target.review })?;
+        Ok(Outcome::Done)
+    }
+
     /// Merges it as the repository allows: squashed where it can be, else a merge commit, else a rebase.
     fn merge(&self, land: &Land) -> Result<Outcome, Stop> {
         self.review(&land.target)?;
@@ -544,6 +566,7 @@ impl Sender<'_> {
         match effect.kind.as_str() {
             "pr.comment" => payload(effect).and_then(|push| sender.comment(&push)),
             "pr.review" => payload(effect).and_then(|push| sender.review_push(&push)),
+            "pr.request_reviewer" => payload(effect).and_then(|push| sender.request_reviewer(&push)),
             "pr.thread.reply" => payload(effect).and_then(|push| sender.reply(&push)),
             "pr.thread.resolve" | "pr.thread.unresolve" => payload(effect).and_then(|push| sender.state(effect, &push)),
             "pr.edit" => payload(effect).and_then(|push| sender.edit(&push)),

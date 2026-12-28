@@ -147,7 +147,7 @@ pub(crate) fn rewrite(
 ) -> Result<Rewrote, Refused> {
     let id = review.id;
     if review.closed_with_ticket() {
-        return Err(Refused::Invalid(format!("Pull request {id} is cancelled")));
+        return Err(Refused::Invalid(format!("Pull request {id} closed with its ticket")));
     }
     let text = text.map(str::trim);
     if text == Some("") {

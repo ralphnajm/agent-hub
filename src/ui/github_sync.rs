@@ -26,6 +26,7 @@ pub(super) fn change_label(effect: &Effect) -> String {
         github_edits::CLOSE => "Close",
         github_edits::COMMENT => "Comment",
         github_edits::REVIEW => "Review",
+        github_edits::REQUEST_REVIEWER => "Review request",
         github_edits::REPLY => "Reply",
         github_edits::RESOLVE => "Resolve",
         github_edits::UNRESOLVE => "Reopen",

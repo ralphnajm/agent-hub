@@ -84,7 +84,11 @@ fn admit_for(tasks: &Tasks, role: &Role, op: Op, for_operator: bool) -> Result<O
         let answered_here = review.on_github()
             && matches!(
                 op,
-                Op::ReviewComment { .. } | Op::Answer { .. } | Op::EditReview { .. } | Op::EditReviewComment { .. }
+                Op::ReviewComment { .. }
+                    | Op::Answer { .. }
+                    | Op::EditReview { .. }
+                    | Op::EditReviewComment { .. }
+                    | Op::AddReviewer { .. }
             );
         if review.remote.is_some() && !answered_here {
             return Err(Refused::NotAllowed(format!("{} is a read-only hosted pull request", review.key())));

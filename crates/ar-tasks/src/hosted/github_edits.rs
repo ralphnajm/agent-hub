@@ -26,6 +26,7 @@ pub const GITHUB: &str = "github";
 
 pub const COMMENT: &str = "pr.comment";
 pub const REVIEW: &str = "pr.review";
+pub const REQUEST_REVIEWER: &str = "pr.request_reviewer";
 pub const REPLY: &str = "pr.thread.reply";
 pub const RESOLVE: &str = "pr.thread.resolve";
 pub const UNRESOLVE: &str = "pr.thread.unresolve";
@@ -166,6 +167,14 @@ pub struct CommentEditPush {
     pub body: String,
     /// What it said here before.
     pub was: String,
+}
+
+/// A GitHub user to ask for a review. The note, if any, stays here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewerPush {
+    pub target: Target,
+    pub party: crate::Party,
+    pub login: String,
 }
 
 /// A merge or a close.
@@ -309,6 +318,10 @@ pub(crate) fn queue(
 ) -> Result<(), Refused> {
     let for_operator = matches!(op, Op::ForOperator(_));
     match op.unwrapped() {
+        Op::AddReviewer { id, party, .. } => {
+            let Some(review) = after.review(*id).filter(|r| r.on_github()) else { return Ok(()) };
+            return queue_reviewer(tx, review, party, sent_to_host(actor, for_operator));
+        }
         Op::EditReview { id, .. } => {
             let (Some(old), Some(new)) = (before.review(*id), after.review(*id)) else { return Ok(()) };
             return queue_edit(tx, old, new, sent_to_host(actor, for_operator));
@@ -518,6 +531,26 @@ fn queue_comment_edit(
     Ok(())
 }
 
+fn queue_reviewer(tx: &mut Tx<'_>, review: &CodeReview, party: &crate::Party, sent: bool) -> Result<(), Refused> {
+    let crate::Party::Person { id } = party else { return Ok(()) };
+    if !sent {
+        return Err(Refused::NotAllowed(
+            "A review request for a person goes to GitHub: set for_operator, or leave it to the operator".into(),
+        ));
+    }
+    require_connection(&tx.read(), review)?;
+    let login = tx
+        .read()
+        .get::<crate::people::Person>(id)
+        .map_err(invalid)?
+        .filter(|person| person.active)
+        .and_then(|mut person| person.accounts.remove(&Host::Github)?.login)
+        .ok_or_else(|| Refused::Invalid("Choose a reviewer with a GitHub account".into()))?;
+    let push = ReviewerPush { target: target(review)?, party: party.clone(), login };
+    tx.effect(GITHUB, REQUEST_REVIEWER, json!(push));
+    Ok(())
+}
+
 fn queue_state(tx: &mut Tx<'_>, target: &Target, thread: u64, resolved: bool, was: bool) -> Result<(), Refused> {
     let field = state_field(target.review, thread);
     let edits = tx.unsent_field_edits(GITHUB, &field).map_err(invalid)?;
@@ -709,6 +742,9 @@ pub enum GithubEditAction {
     Landed {
         review: ReviewId,
     },
+    ReviewerRequested {
+        review: ReviewId,
+    },
     /// A title, a description or a comment was rewritten or deleted on GitHub; the next pull reads it back.
     Rewritten {
         review: ReviewId,
@@ -743,7 +779,7 @@ impl Action for GithubEditAction {
             Self::ReplySent { push, .. } => Some(push.target.review),
             Self::ReviewSent { push, .. } => Some(push.target.review),
             Self::StateSent { push, .. } => Some(push.target.review),
-            Self::Landed { review } | Self::Rewritten { review } => Some(*review),
+            Self::Landed { review } | Self::Rewritten { review } | Self::ReviewerRequested { review } => Some(*review),
             _ => None,
         };
         if let Some(review) = sent {
@@ -797,7 +833,7 @@ impl Action for GithubEditAction {
                 changed
             }),
             Self::StateSent { id, push } => tx.supersede_field_edits(&state_field(push.target.review, push.thread), id),
-            Self::Landed { .. } | Self::Rewritten { .. } => Ok(()),
+            Self::Landed { .. } | Self::Rewritten { .. } | Self::ReviewerRequested { .. } => Ok(()),
         }
     }
 }
@@ -885,6 +921,7 @@ pub fn describe(kind: &str, payload: &Value) -> String {
         CLOSE => format!("close{number}"),
         COMMENT => format!("comment on{number}"),
         REVIEW => format!("send your review of{number}"),
+        REQUEST_REVIEWER => format!("request a review of{number}"),
         REPLY => format!("reply on{number}"),
         RESOLVE => format!("resolve a thread on{number}"),
         UNRESOLVE => format!("reopen a thread on{number}"),

@@ -26,8 +26,8 @@ pub const SCREEN_EVERY: Duration = Duration::from_secs(15);
 const FULL_EVERY: Duration = Duration::from_hours(1);
 const PAGE_SIZE: usize = 10;
 /// Raised when a pull request is read differently: the stored ones it changes are read again,
-/// though they didn't change on GitHub. 1: re-requests; 2: approvals of open pull requests.
-const READING: u32 = 2;
+/// though they didn't change on GitHub. 1: re-requests; 2: approvals; 3: reviewers' answers.
+const READING: u32 = 3;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Cursor {

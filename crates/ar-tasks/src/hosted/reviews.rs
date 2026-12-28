@@ -32,7 +32,10 @@ pub struct PulledReview {
     pub title: String,
     pub body: String,
     pub author: Option<String>,
+    /// Accounts GitHub still requests a review from.
     pub reviewers: Vec<String>,
+    /// Submitted reviews, even after the reviewer leaves the requested list.
+    pub reviewer_answers: BTreeMap<String, Verdict>,
     pub branch: String,
     pub head: String,
     pub base_branch: String,
@@ -250,7 +253,7 @@ fn store_review(
         on,
         requester: kept.and_then(|r| r.requester.clone()),
         merger: kept.is_some_and(|r| r.merger),
-        reviewers: reviewer_list(kept, fresh, people),
+        reviewers: reviewer_list(kept, fresh, people, &local.requested),
         created_by: author,
         status,
         request,
@@ -419,15 +422,38 @@ fn actor(people: &People, account: Option<&String>) -> Actor {
     person_actor(people, account).unwrap_or(Actor::Host { host: HOST })
 }
 
-fn reviewer_list(old: Option<&CodeReview>, fresh: &PulledReview, people: &People) -> Vec<Reviewer> {
-    fresh
-        .reviewers
+fn reviewer_list(
+    old: Option<&CodeReview>,
+    fresh: &PulledReview,
+    people: &People,
+    sending: &[crate::Party],
+) -> Vec<Reviewer> {
+    let mut list = old.map_or_else(Vec::new, |review| review.reviewers.clone());
+    let requested: Vec<_> = fresh.reviewers.iter().filter_map(|id| actor(people, Some(id)).party()).collect();
+    let answered: Vec<_> = fresh
+        .reviewer_answers
         .iter()
-        .filter_map(|id| {
-            let party = actor(people, Some(id)).party()?;
-            Some(old.and_then(|old| old.reviewer(&party)).cloned().unwrap_or_else(|| Reviewer::first(party)))
-        })
-        .collect()
+        .filter_map(|(id, answer)| Some((actor(people, Some(id)).party()?, answer)))
+        .collect();
+    list.retain(|reviewer| {
+        matches!(reviewer.party, crate::Party::Bot { .. }) || sending.contains(&reviewer.party)
+            || requested.contains(&reviewer.party) || answered.iter().any(|(party, _)| party == &reviewer.party)
+            // Older submitted reviews can drop out of GitHub's response window.
+            || (old.is_some_and(CodeReview::on_github) && reviewer.answer.is_some())
+    });
+    for (party, answer) in requested.iter().map(|party| (party, None)).chain(
+        answered
+            .iter()
+            .filter(|(party, _)| !requested.contains(party) && !sending.contains(party))
+            .map(|(party, answer)| (party, Some(*answer))),
+    ) {
+        if let Some(reviewer) = list.iter_mut().find(|r| r.party == *party) {
+            reviewer.answer = answer.cloned();
+        } else {
+            list.push(Reviewer { answer: answer.cloned(), ..Reviewer::first(party.clone()) });
+        }
+    }
+    list
 }
 
 fn review_request(
@@ -486,6 +512,8 @@ struct Local {
     /// Threads (by their id on GitHub) whose resolved state here stays what it is.
     resolved: BTreeMap<String, bool>,
     pending: BTreeMap<String, i64>,
+    /// An added reviewer whose request hasn't gone out yet.
+    requested: Vec<crate::Party>,
     /// The title and summary written here, not on GitHub yet.
     title: Option<String>,
     summary: Option<String>,
@@ -551,6 +579,11 @@ impl Local {
             }
         }
         for row in github_edits::Outgoing::of(&tx.read(), kept.id).map_err(invalid)?.rows {
+            if row.kind == github_edits::REQUEST_REVIEWER
+                && let Ok(party) = serde_json::from_value(row.payload["party"].clone())
+            {
+                local.requested.push(party);
+            }
             if let (Some(nonce), Some(at)) = (row.payload["nonce"].as_str(), row.payload["at"].as_i64()) {
                 local.pending.insert(nonce.to_owned(), at);
             }
@@ -896,6 +929,7 @@ mod tests {
             draft: false,
             changes_requested: false,
             approved: false,
+            reviewer_answers: Default::default(),
             involves_viewer: true,
             checks: ReviewChecks::Passing,
             check_runs: Vec::new(),
@@ -996,6 +1030,7 @@ mod tests {
             draft: false,
             changes_requested: true,
             approved: false,
+            reviewer_answers: Default::default(),
             involves_viewer: true,
             checks: ReviewChecks::Failing,
             check_runs: Vec::new(),
@@ -1086,6 +1121,7 @@ mod tests {
             draft: false,
             changes_requested: false,
             approved: false,
+            reviewer_answers: Default::default(),
             involves_viewer: true,
             checks: ReviewChecks::Passing,
             check_runs: Vec::new(),
@@ -1096,6 +1132,41 @@ mod tests {
             threads: Vec::new(),
             comments: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_pull_keeps_responded_people_pending_people_and_local_bots() {
+        let mut pr = pulled(1, "work", "Work", "");
+        let operator = crate::Party::operator();
+        let bot = crate::Party::Bot { id: "helper".into() };
+        let waiting = crate::Party::Person { id: "pat".into() };
+        let people = BTreeMap::from([("ada".into(), crate::model::OPERATOR.to_owned()), ("pat".into(), "pat".into())]);
+        let old = CodeReview {
+            id: ReviewId(1),
+            title: "Work".into(),
+            repo: None,
+            on: ReviewOn::Unlinked,
+            reviewers: vec![Reviewer { answer: Some(Verdict::Commented), ..Reviewer::first(bot.clone()) }],
+            requester: None,
+            merger: false,
+            created_by: Actor::App,
+            status: ReviewStatus::Open,
+            request: ReviewRequest::default(),
+            created: 1,
+            updated: 1,
+            remote: None,
+        };
+        pr.reviewers = vec!["pat".into()];
+        pr.reviewer_answers.insert("ada".into(), Verdict::Approved);
+        let refreshed = CodeReview { reviewers: reviewer_list(Some(&old), &pr, &people, &[]), ..old };
+        assert_eq!(refreshed.reviewer(&operator).unwrap().answer, Some(Verdict::Approved));
+        assert_eq!(refreshed.reviewer(&bot).unwrap().answer, Some(Verdict::Commented));
+        assert!(refreshed.awaits(&waiting));
+        assert!(!refreshed.awaits(&operator));
+        assert!(!refreshed.awaits(&bot));
+        pr.reviewers.push("ada".into());
+        let reviewers = reviewer_list(Some(&refreshed), &pr, &people, &[]);
+        assert_eq!(reviewers.iter().find(|r| r.party == operator).unwrap().answer, None, "asked again");
     }
 
     fn linked(hub: &Hub, remote: &str) -> Option<TaskId> {

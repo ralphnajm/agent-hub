@@ -218,9 +218,13 @@ fn follow_review(tx: &mut Tx<'_>, review: &CodeReview, applied: &Applied, news: 
     let Some(ticket) = review.ticket() else { return Ok(()) };
     let (round, result) = match news {
         ReviewNews::Opened | ReviewNews::Updated => (true, None),
-        ReviewNews::Answered { verdict: Verdict::Approved | Verdict::Merge } => (false, Some(ReviewResult::Approved)),
-        ReviewNews::Answered { verdict: Verdict::ChangesRequested } => (false, Some(ReviewResult::ChangesRequested)),
-        ReviewNews::Answered { verdict: Verdict::Closed } | ReviewNews::Cancelled => {
+        ReviewNews::Answered { verdict: Verdict::Approved | Verdict::Merge, .. } => {
+            (false, Some(ReviewResult::Approved))
+        }
+        ReviewNews::Answered { verdict: Verdict::ChangesRequested, .. } => {
+            (false, Some(ReviewResult::ChangesRequested))
+        }
+        ReviewNews::Answered { verdict: Verdict::Closed, .. } | ReviewNews::Cancelled => {
             (false, Some(ReviewResult::Cancelled))
         }
         _ => return Ok(()),

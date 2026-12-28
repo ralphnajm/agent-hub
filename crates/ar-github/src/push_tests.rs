@@ -102,6 +102,7 @@ fn pulled() -> PulledReview {
         open: true,
         draft: false,
         changes_requested: false,
+        approved: false,
         involves_viewer: true,
         checks: ReviewChecks::Passing,
         check_runs: Vec::new(),
@@ -821,6 +822,7 @@ fn a_later_edit_holding_the_file_is_relinked_too_and_a_pull_keeps_it_while_it_wa
 #[test]
 fn a_later_pass_stops_at_the_first_page_with_nothing_new() {
     let mut world = World::new();
+    world.pull_with(|review| review.open = false);
     let repo = world.dir.path().join("demo");
     std::fs::create_dir_all(&repo).unwrap();
     for args in [&["init", "-q"][..], &["remote", "add", "origin", "https://github.com/fixture/demo.git"]] {

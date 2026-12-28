@@ -181,6 +181,14 @@ def overlay(name):
         if r["state"] != "PENDING":
             pr["reviews"]["nodes"].append({"id": r["id"], "url": f"{URL}#pullrequestreview-{r['id']}", "body": r["body"], "author": me(),
                                            "submittedAt": r["at"], "createdAt": r["at"], "state": r["state"]})
+    opinions = [r for r in data["reviews"] if r["state"] in ("APPROVED", "CHANGES_REQUESTED")]
+    if opinions:
+        latest = pr.setdefault("latestOpinionatedReviews", {"nodes": []})["nodes"]
+        latest[:] = [r for r in latest if r["author"]["login"] != "ada"]
+        latest.append({"state": opinions[-1]["state"], "author": me()})
+    if any(r["state"] != "PENDING" for r in data["reviews"]):
+        requested = pr["reviewRequests"]["nodes"]
+        requested[:] = [r for r in requested if r["requestedReviewer"].get("login") != "ada"]
     states = {r["id"]: r["state"] for r in data["reviews"]}
 
     def comment(c):

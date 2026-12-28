@@ -482,7 +482,7 @@ below) in
 [`ar_tasks::review`](../crates/ar-tasks/src/review.rs). It's on the ticket whose work it
 holds (`ReviewOn::Ticket`), or, for work on no ticket, on the thread that asked for it
 (`ReviewOn::Thread`). It keeps its `reviewers`, whom it waits on (see Reviewers and answers below), the thread that asked
-(which hears the answers), its status (open, closed, cancelled) and its `ReviewRequest`
+(which hears the answers), whether it is open or closed and its `ReviewRequest`
 (snapshot, threads, timeline, answer). It never shows on the board or in the task list.
 
 A ticket has one open pull request at a time, and it drives the ticket: `Op::RequestReview` moves
@@ -491,15 +491,16 @@ work landing on the base branch makes it Done. A request while the ticket's pull
 approved and not merged yet) updates it in place: same id, the new summary and
 comparison snapshot, and it waits on its reviewer again. A ticket whose pull request is over gets a
 new one; the ticket's page shows the current one in a row under its title and folds the ones before
-under "Earlier pull requests". Cancelling a ticket cancels its open pull request; deleting it hides its
+under "Earlier pull requests". Cancelling a ticket closes its open local pull request; deleting it hides its
 pull requests, which come back with it or go when it's deleted forever. Every role sees every
 pull request, as it does every ticket.
 
-- **State.** `waiting_on` (reviewer or author), `answer` (the last verdict) and `merged` give
-  the `ReviewState`: review requested, changes requested, approved, merged, closed, cancelled.
-  `Op::Answer` with `ChangesRequested` or `Commented` keeps the pull request open; `Approved`,
-  `Closed` and cancelling end it. Only a pull request that waits on the operator is highlighted in
-  the UI; changes requested, with the agent working, is neutral.
+- **State.** Both hosts distinguish draft, open, merged and closed. An open pull request can
+  show Review requested, Changes requested or Approved. A local approval keeps a pull request
+  with a branch to merge open and asks its agent to merge once; requesting changes withdraws
+  that approval and waits on the author. A branchless request can end with an answer alone.
+  GitHub supplies its own review decision; approval there never asks an agent to merge.
+  Work on GitHub is merged by the operator on GitHub or with the app’s Merge button.
 - **Comments.** A comment on the pull request's conversation is a
   `ReviewChange::Comment` in its timeline: posted at once, by the operator from the Overview's
   comment box or by anyone with `pull_request_comment` naming no thread or file, on an open pull request or

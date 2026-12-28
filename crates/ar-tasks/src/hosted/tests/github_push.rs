@@ -60,6 +60,7 @@ fn pulled() -> PulledReview {
         open: true,
         draft: false,
         changes_requested: false,
+        approved: false,
         involves_viewer: true,
         checks: ReviewChecks::Passing,
         check_runs: Vec::new(),

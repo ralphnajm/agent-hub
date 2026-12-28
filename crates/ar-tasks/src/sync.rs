@@ -21,7 +21,7 @@ use std::path::Path;
 use crate::files::FileStore;
 use crate::history::{Cause, Change, Entry, Field, PlanEvent};
 use crate::hosted::files::{HostedFiles, readable};
-use crate::model::{Actor, Assignee, Priority, ReviewChange, ReviewRequest, Status, Task, TaskId, ThreadRef, Verdict};
+use crate::model::{Actor, Assignee, Priority, ReviewChange, Status, Task, TaskId, ThreadRef, Verdict};
 use crate::plan::PlanVersion;
 use crate::review::{ReviewId, ReviewNews};
 use crate::tasks::{Applied, Op, Tasks};
@@ -472,13 +472,13 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(R
         let bots = || reviewers.iter().filter(|to| matches!(to, Actor::Bot { .. }));
         let request = &review.request;
         match news {
-            ReviewNews::Answered { verdict } => {
+            ReviewNews::Answered { verdict, ask_to_merge } => {
                 effects.extend(outcome(tasks, review, actor, asked, verdict));
                 if let Some(thread) = to_requester {
                     effects.push(Effect::ReviewRound {
                         review: *id,
                         thread,
-                        text: answer_message(*id, request, review.repo.as_deref(), behind(*id)),
+                        text: answer_message(review, behind(*id), *ask_to_merge),
                     });
                 }
             }
@@ -551,7 +551,7 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(R
             // A requester needs to know that the answer they asked for won't come.
             ReviewNews::Cancelled => {
                 if let Some(thread) = to_requester {
-                    let text = format!("Pull request {id} ({}) was cancelled", review.title);
+                    let text = format!("Pull request {id} ({}) closed with its ticket", review.title);
                     effects.push(Effect::ReviewNotify { review: *id, to: Actor::Agent { thread }, text });
                 }
             }
@@ -1021,7 +1021,8 @@ fn comment_date(at: i64) -> String {
 /// The reviewer's last answer to review `id`, as its requester reads it:
 /// the verdict, what was said on the whole, then each thread it started with
 /// its number, file and line, and what to do next.
-pub fn answer_message(id: ReviewId, request: &ReviewRequest, repo: Option<&Path>, behind: usize) -> String {
+pub fn answer_message(review: &crate::review::CodeReview, behind: usize, ask_to_merge: bool) -> String {
+    let (id, request, repo) = (review.key(), &review.request, review.repo.as_deref());
     let answer = request.timeline.iter().rev().find_map(|event| match &event.what {
         ReviewChange::Submitted { verdict, comment, threads, round, .. } => Some((verdict, comment, threads, round)),
         _ => None,
@@ -1070,8 +1071,9 @@ pub fn answer_message(id: ReviewId, request: &ReviewRequest, repo: Option<&Path>
     if by_bot {
         let _ = write!(text, "\n\n{BOT_LEARNS}");
     }
-    if verdict.merges()
-        && request.merged.is_none()
+    if ask_to_merge
+        && verdict.merges()
+        && review.awaits_agent_merge()
         && let Some((branch, base)) = request.merges()
     {
         // A review of a named branch merges in its repo, not wherever the agent is.
@@ -1086,14 +1088,16 @@ pub fn answer_message(id: ReviewId, request: &ReviewRequest, repo: Option<&Path>
                  changes nothing keeps this approval.\n\n"
             );
         }
-        text.push_str(&merge_instructions(id, branch, base, merge_repo));
-    } else if !verdict.ends() && by_bot {
+        text.push_str(&merge_instructions(review.id, branch, base, merge_repo));
+    } else if verdict == &Verdict::ChangesRequested && review.on_github() {
+        text.push_str("\n\nWhen the changes are ready, ask for another review on GitHub.");
+    } else if verdict == &Verdict::ChangesRequested && by_bot {
         let _ = write!(
             text,
             "\n\nPass it on with thread_send to its thread; when it completes again, call pull_request_open with the \
              ticket to ask again."
         );
-    } else if !verdict.ends() {
+    } else if verdict == &Verdict::ChangesRequested {
         let _ = write!(
             text,
             "\n\nWhen you make a change as asked, resolve its thread with pull_request_comment (pull_request \"{id}\", the thread number, resolve: true, no text). \
@@ -2377,7 +2381,7 @@ mod tests {
         assert!(effects_of(&tasks, &applied).contains(&Effect::ReviewNotify {
             review: id,
             to: Actor::Agent { thread: thread("a") },
-            text: "Pull request PR-1 (Login fix) was cancelled".into()
+            text: "Pull request PR-1 (Login fix) closed with its ticket".into()
         }));
     }
 

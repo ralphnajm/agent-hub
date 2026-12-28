@@ -379,10 +379,9 @@ pub fn book(read: &Reader<'_>) -> Result<Book, Error> {
 /// them, isn't merged, and is open or approved and waiting to be merged.
 pub fn follows(review: &CodeReview) -> bool {
     let request = &review.request;
-    (request.merged.is_none() || request.hosted.is_some())
-        && request.branches().is_some()
+    request.branches().is_some()
         && review.repo.is_some()
-        && (review.is_open() || request.awaits_merge() || request.hosted.is_some())
+        && (review.on_github() || (review.is_open() && request.merged.is_none()))
 }
 
 /// The reviews the connector follows.
@@ -400,8 +399,9 @@ pub fn found_merges(tasks: &Tasks, book: &Book) -> Vec<(ReviewId, Landed)> {
         .filter_map(|git| {
             let review = tasks.review(git.review)?;
             // Not while it waits on a pin: then it's merged as the pinned branches say.
-            let landed =
-                git.landed.clone().filter(|_| follows(review) && !review.request.unpinned() && !claimed(review.id))?;
+            let landed = git.landed.clone().filter(|_| {
+                review.remote.is_none() && follows(review) && !review.request.unpinned() && !claimed(review.id)
+            })?;
             Some((review.id, landed))
         })
         .collect()
@@ -832,7 +832,7 @@ fn read_into(
                     tip: base_tip.clone(),
                     commits,
                 });
-                if request.merges().is_some() && (review.is_open() || request.awaits_merge()) {
+                if request.merges().is_some() && review.is_open() {
                     git.landed = pinned::branch_landed(&repo.root, branch, target, &snapshot.base)
                         .map(|commit| Landed { commit: commit.id, subject: commit.subject });
                 }

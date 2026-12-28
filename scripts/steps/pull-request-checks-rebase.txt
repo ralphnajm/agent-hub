@@ -55,7 +55,7 @@ settled
 enabled Approve
 shot written
 click Approve
-entity review id=r1 status=closed request.answer.verdict.type=approved
+entity review id=r1 status=open request.answer.verdict.type=approved
 item conflict-work is 1 commit behind main: rebase it onto main before merging.
 # The text wasn't sent with the answer, and is still in its box: it's posted now.
 text Cancel
@@ -67,7 +67,7 @@ notext Cancel
 # The author (the stand-in agent leaves a branch of this name unmerged) rebases: the same changes, so the approval stays, and the merge is no breach.
 sh cd "$REPO" && git -c user.name=Demo -c user.email=demo@example.com rebase -q main conflict-work
 sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Check the demo","summary":"Rebased onto main."}' "moved to the rebased head silently"
-entity review id=r1 status=closed request.answer.verdict.type=approved
+entity review id=r1 status=open request.answer.verdict.type=approved
 sh cd "$REPO" && git checkout -q main && git merge -q --squash conflict-work && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Say more"
 sh python3 scripts/mcp-call.py "review the demo" pull_request_review "{\"pull_request\":\"PR-1\",\"verdict\":\"merged\",\"commit\":\"$(git -C "$REPO" rev-parse HEAD)\"}"
 within 30 entity task id=t1 status=done

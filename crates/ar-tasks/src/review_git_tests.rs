@@ -1131,7 +1131,7 @@ mod gate {
         assert!(told.is_empty(), "queued, not yet delivered");
         let approved = f.review(review);
         let behind = f.hub.read(|read| crate::review_checks::behind(read, &approved)).unwrap();
-        let text = crate::sync::answer_message(review, &approved.request, None, behind);
+        let text = crate::sync::answer_message(&approved, behind, true);
         assert!(text.contains("work is 2 commits behind main: rebase it onto main before merging"), "{text}");
     }
 

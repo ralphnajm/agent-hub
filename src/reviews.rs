@@ -25,7 +25,7 @@ use ar_tasks::hosted::github_edits::{self, Outgoing};
 use ar_tasks::model::{LineComment, ReviewAnswer, ReviewFile, ReviewReply, ReviewRequest, Verdict};
 use ar_tasks::review_git::{self, ReviewGit};
 use ar_tasks::reviews::{ReviewAction, ReviewDraft, ReviewedMark};
-use ar_tasks::{CodeReview, FileStore, Party, ReviewId, ReviewOn, ReviewRef, ReviewStatus, TaskId, Tasks};
+use ar_tasks::{CodeReview, FileStore, Party, ReviewId, ReviewOn, ReviewRef, TaskId, Tasks};
 
 /// What the operator did on a review.
 #[derive(Debug, Clone)]
@@ -192,7 +192,7 @@ impl Reviews {
             .filter(|(id, draft)| {
                 let review = self.reviews.get(id);
                 // What's in the comment box of the whole review stays while it takes comments.
-                let commenting = review.is_some_and(|review| review.status != ReviewStatus::Cancelled)
+                let commenting = review.is_some_and(|review| !review.closed_with_ticket())
                     && **draft == Draft { overall: draft.overall.clone(), ..Draft::default() }
                     && !draft.overall.is_empty();
                 !review.is_some_and(CodeReview::is_open) && !commenting
@@ -202,7 +202,7 @@ impl Reviews {
         for id in closed {
             let mut draft = self.drafts.remove(&id).unwrap_or_default();
             // Their files go with them; the comment box of a review that's over still takes comments.
-            let commented = self.reviews.get(&id).is_some_and(|review| review.status != ReviewStatus::Cancelled);
+            let commented = self.reviews.get(&id).is_some_and(|review| !review.closed_with_ticket());
             let store = FileStore::app();
             let name = files::review_draft(id);
             let dropped = if commented && !draft.overall.is_empty() {

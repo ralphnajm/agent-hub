@@ -574,7 +574,7 @@ pub fn event_line(
         ReviewChange::MergedWithoutGate { reasons } => {
             (IconName::TriangleAlert, format!("Merged with the merge gate unsatisfied: {}", reasons.join("; ")))
         }
-        ReviewChange::Cancelled => (IconName::CircleX, format!("{who} cancelled the pull request")),
+        ReviewChange::Cancelled => (IconName::CircleX, format!("{who} closed the pull request with its ticket")),
     }
 }
 
@@ -1101,9 +1101,10 @@ impl ReviewScreen {
     /// Whether its title and summary can be rewritten: not a cancelled review, nor one from a host
     /// that isn't GitHub.
     fn can_edit_review(&self, cx: &App) -> bool {
-        self.reviews.read(cx).get(self.id).is_some_and(|review| {
-            review.status != ar_tasks::ReviewStatus::Cancelled && (review.remote.is_none() || review.on_github())
-        })
+        self.reviews
+            .read(cx)
+            .get(self.id)
+            .is_some_and(|review| !review.closed_with_ticket() && (review.remote.is_none() || review.on_github()))
     }
 
     /// Whether the operator may rewrite or delete a comment written by `by`: their own, posted
@@ -1648,6 +1649,11 @@ impl ReviewScreen {
     fn answer_round(&self, cx: &mut Context<Self>) {
         let verdict =
             if self.reviews.read(cx).pending(self.id) == 0 { Verdict::Approved } else { Verdict::ChangesRequested };
+        if verdict == Verdict::Approved
+            && self.reviews.read(cx).get(self.id).is_some_and(CodeReview::awaits_agent_merge)
+        {
+            return;
+        }
         self.answer(verdict, cx);
     }
 
@@ -1686,9 +1692,10 @@ impl ReviewScreen {
 
     /// Whether its conversation takes comments: unless it was cancelled, even once it's over.
     fn takes_comments(&self, cx: &App) -> bool {
-        self.reviews.read(cx).get(self.id).is_some_and(|review| {
-            (review.remote.is_none() || review.on_github()) && review.status != ar_tasks::ReviewStatus::Cancelled
-        })
+        self.reviews
+            .read(cx)
+            .get(self.id)
+            .is_some_and(|review| (review.remote.is_none() || review.on_github()) && !review.closed_with_ticket())
     }
 
     fn press_answer(&mut self, _: &crate::ui::AnswerReview, window: &mut Window, cx: &mut Context<Self>) {
@@ -1983,6 +1990,13 @@ impl ReviewScreen {
             .flatten();
         let task = reviews.get(self.id).cloned();
         let github = task.as_ref().is_some_and(CodeReview::on_github);
+        let agent_merging = task.as_ref().filter(|r| r.awaits_agent_merge()).map(|r| {
+            let who = self.name(&r.created_by);
+            SharedString::from(format!("{who} is merging it"))
+        });
+        let approved = agent_merging.is_some()
+            && task.as_ref().is_some_and(|r| r.state() == ar_tasks::model::ReviewState::Approved);
+        let unapprovable = unapprovable.or_else(|| agent_merging.clone().filter(|_| pending == 0));
         // GitHub's own required checks, which Merge waits on (approving doesn't).
         let github_gate = if github { self.hosted_reasons(cx) } else { Vec::new() };
         let outgoing = reviews.outgoing(self.id);
@@ -2054,7 +2068,8 @@ impl ReviewScreen {
                 )
             })
             .when(open, |this| {
-                this.when(pending == 0 && merges && !github, |this| {
+                this.when(!github && (agent_merging.is_some() || (pending == 0 && merges)), |this| {
+                    let merge_blocked = agent_merging.clone().or(merge_blocked);
                     if gate.is_empty() || merge_blocked.is_some() {
                         return this.child(
                             Button::new("review-merge")
@@ -2081,7 +2096,13 @@ impl ReviewScreen {
                 .child(
                     Button::new("review-answer")
                         .icon(icon(if pending == 0 { IconName::Check } else { IconName::MessageSquare }, IconSize::Sm))
-                        .label(if pending == 0 { "Approve".into() } else { format!("Request changes · {pending}") })
+                        .label(if pending > 0 {
+                            format!("Request changes · {pending}")
+                        } else if approved {
+                            "Approved".into()
+                        } else {
+                            "Approve".into()
+                        })
                         .primary()
                         .small()
                         // The longer label's width, so the bar doesn't shift as it changes.

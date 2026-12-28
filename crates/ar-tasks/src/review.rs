@@ -24,7 +24,8 @@ use std::str::FromStr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::model::{
-    Actor, HOSTED, Party, ReviewRequest, ReviewState, TaskId, ThreadRef, Verdict, WaitingOn, number, strip_key,
+    Actor, HOSTED, Party, ReviewChange, ReviewRequest, ReviewState, TaskId, ThreadRef, Verdict, WaitingOn, number,
+    strip_key,
 };
 use crate::remote::Remote;
 
@@ -160,15 +161,13 @@ pub enum ReviewOn {
     Unlinked,
 }
 
-/// Where a review stands in its life: open, or ended (answered or merged),
-/// or cancelled with its ticket.
+/// Whether a pull request is active. Its draft, review and merge details live in the request.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewStatus {
     #[default]
     Open,
     Closed,
-    Cancelled,
 }
 
 /// The rolled-up status of the checks on a hosted review's head.
@@ -274,24 +273,40 @@ impl CodeReview {
     /// Where it stands.
     pub fn state(&self) -> ReviewState {
         let verdict = self.request.answer.as_ref().map(|answer| &answer.verdict);
-        match (self.status, verdict) {
-            (ReviewStatus::Cancelled, _) => ReviewState::Cancelled,
-            (ReviewStatus::Closed, Some(Verdict::Approved)) => ReviewState::Approved,
-            (ReviewStatus::Closed, Some(Verdict::Merge)) => ReviewState::Merged,
-            (ReviewStatus::Closed, Some(Verdict::Chose(choice))) => ReviewState::Chose(choice.clone()),
-            (ReviewStatus::Closed, _) => ReviewState::Closed,
-            (ReviewStatus::Open, _) if self.request.waiting_on == WaitingOn::Author => ReviewState::ChangesRequested,
-            (ReviewStatus::Open, _) => ReviewState::WaitingOnReviewer,
+        if self.request.merged.is_some() {
+            return ReviewState::Merged;
+        }
+        if !self.is_open() {
+            return match verdict {
+                // A branchless request can be answered without anything to merge.
+                Some(Verdict::Approved) if self.request.merges().is_none() => ReviewState::Approved,
+                Some(Verdict::Chose(choice)) => ReviewState::Chose(choice.clone()),
+                _ => ReviewState::Closed,
+            };
+        }
+        if self.request.hosted.as_ref().is_some_and(|pr| pr.draft) {
+            return ReviewState::Draft;
+        }
+        match verdict {
+            Some(Verdict::Approved) => ReviewState::Approved,
+            Some(Verdict::Merge) => ReviewState::Open,
+            _ if self.request.waiting_on == WaitingOn::Author => ReviewState::ChangesRequested,
+            _ => ReviewState::WaitingOnReviewer,
         }
     }
 
-    /// The host can mark an open review as a draft while its author works on it.
     pub fn state_label(&self) -> String {
-        if self.is_open() && self.request.hosted.as_ref().is_some_and(|pr| pr.draft) {
-            "Draft".to_owned()
-        } else {
-            self.state().label()
-        }
+        self.state().label()
+    }
+
+    /// Local work authorized to merge, as opposed to a GitHub approval.
+    pub fn awaits_agent_merge(&self) -> bool {
+        self.remote.is_none() && self.is_open() && self.request.awaits_merge()
+    }
+
+    /// Whether it closed with its ticket, and no longer takes edits or comments.
+    pub fn closed_with_ticket(&self) -> bool {
+        !self.is_open() && self.request.timeline.iter().any(|event| event.what == ReviewChange::Cancelled)
     }
 
     /// Whether it's open and waits on its reviewer.
@@ -307,9 +322,8 @@ impl CodeReview {
 
     /// Whether it waits on `party`: open, the reviewers' turn, and they're one.
     pub fn awaits(&self, party: &Party) -> bool {
-        if self.request.hosted.is_some() && self.is_open() && self.request.waiting_on == WaitingOn::Author {
-            return !self.request.hosted.as_ref().is_some_and(|pr| pr.draft)
-                && self.created_by.party().as_ref() == Some(party);
+        if self.state() == ReviewState::ChangesRequested {
+            return self.created_by.party().as_ref() == Some(party);
         }
         self.awaits_reviewer() && self.has_reviewer(party)
     }
@@ -397,6 +411,7 @@ pub enum ReviewNews {
     Updated,
     Answered {
         verdict: Verdict,
+        ask_to_merge: bool,
     },
     /// Something was said in thread `thread`; `new` when that started it.
     Said {

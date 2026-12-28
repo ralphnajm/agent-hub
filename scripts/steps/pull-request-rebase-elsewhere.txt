@@ -19,13 +19,13 @@ text Open pull request
 click 700 131                 # Review row
 enabled Approve
 click Approve
-entity review id=r1 status=closed request.answer.verdict.type=approved
+entity review id=r1 status=open request.answer.verdict.type=approved
 # The folder goes to another branch, main moves on, and the branch is rebased in a worktree.
 sh cd "$REPO" && git checkout -q main && printf 'Elsewhere\n' > elsewhere.txt && git add elsewhere.txt && git -c user.name=Demo -c user.email=demo@example.com commit -qm "Elsewhere on main" && git checkout -q -b other
 within 15 sql SELECT count(*) FROM entities WHERE kind = 'git_state' AND json_extract(body, '$.info.branch') = 'other' => 1
 sh git -C "$REPO" worktree add -q "$XDG/wt" conflict-work && git -C "$XDG/wt" -c user.name=Demo -c user.email=demo@example.com rebase -q main
 sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Check the demo","summary":"Rebased onto main."}' "moved to the rebased head silently"
-entity review id=r1 status=closed request.answer.verdict.type=approved request.snapshot.branch=conflict-work request.pin.pinned=true
+entity review id=r1 status=open request.answer.verdict.type=approved request.snapshot.branch=conflict-work request.pin.pinned=true
 sh python3 -c 'import os, sqlite3, sys; db = sqlite3.connect("file:" + os.environ["HUB"] + "?mode=ro", uri=True); assert db.execute("SELECT json_extract(body, ?) FROM entities WHERE kind = ? AND id = ?", ("$.request.snapshot.head", "review", "r1")).fetchone() == (sys.argv[1],)' "$(git -C "$REPO" rev-parse conflict-work)"
 shot kept
 # Again, and this time the rebase comes with a change.

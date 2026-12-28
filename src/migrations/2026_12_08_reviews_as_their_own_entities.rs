@@ -237,7 +237,7 @@ mod tests {
         assert_eq!(super::super::run_one(&hub, SCRIPT), 2);
         let tasks = hub.read(load).unwrap();
         let statuses: Vec<_> = tasks.reviews_of(TaskId(1)).iter().map(|review| review.status).collect();
-        assert_eq!(statuses, [ReviewStatus::Cancelled, ReviewStatus::Open]);
+        assert_eq!(statuses, [ReviewStatus::Closed, ReviewStatus::Open]);
         assert_eq!(tasks.open_review_of(TaskId(1)).map(|review| review.id), Some(ReviewId(2)));
     }
 }

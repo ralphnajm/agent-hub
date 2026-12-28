@@ -33,6 +33,12 @@ sh sleep 4
 text You commented: Looks good so far.
 sql SELECT count(*) FROM entities, json_each(body, '$.request.timeline') WHERE kind = 'review' AND json_extract(body, '$.remote.key') = 'demo#17' AND value LIKE '%Looks good so far%' => 1
 sql SELECT count(*) FROM entities WHERE kind = 'review' AND body LIKE '%agent-hub:%' => 0
+# Approve on GitHub: it stays open and no agent is started to merge it.
+click Approve
+within 30 entity review remote.key=demo#17 status=open request.answer.verdict.type=approved
+sql SELECT count(*) FROM entities WHERE kind = 'thread' => 0
+click demo#17 Import the demo patch
+text Approved
 # Merge is refused by GitHub: a toast with its reason, the review stays open.
 sh touch "$XDG/state/github-merge-refuse"
 click Merge

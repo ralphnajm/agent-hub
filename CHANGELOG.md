@@ -45,6 +45,8 @@ notes of its GitHub release.
 
 ### Changed
 
+- Approved pull requests stay open until merged, on both Local and GitHub. You can still comment or request changes while an approved local branch waits to merge. A local pull request closed by ticket cancellation says so in its timeline.
+
 - With Hub on, turning Claude Code or Codex off (or uninstalling it) no longer strands its threads. They read in full as before, and writing in one carries it on in Hub, in the same thread and folder. Unfinished work, tickets and messages move to Hub by themselves only when the permission mode is Full access; otherwise they wait until you write or press Resume. A ticket that named that agent starts on Hub. Without Hub, a thread whose agent is off now says "Codex is off".
 - A bot no longer has to say something after every update. When one changes nothing for you, such as news it just told you, it ends its turn without a reply: the chat shows only the update, with no message and no unread mark, and your last real update stays. "No news since 06:00" lines are gone. Your own messages are always answered: a bot that ends without a word on one is asked once to reply.
 - Code reviews are now pull requests, local or on GitHub. CR-12 is PR-12; old keys, links, tool names and automations keep working.

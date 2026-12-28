@@ -279,7 +279,7 @@ fn cancelling_the_ticket_cancels_its_open_review_and_deleting_it_hides_it() {
     let work = ticket(&mut tasks);
     let id = ask(&mut tasks, "Fixed", None, &[], 3);
     tasks.apply(&Role::Operator, Op::SetStatus { id: work, status: Status::Cancelled, comment: None }, 4).unwrap();
-    assert_eq!(state(&tasks, id), ReviewState::Cancelled);
+    assert_eq!(state(&tasks, id), ReviewState::Closed);
     assert_eq!(events(&tasks, id).last(), Some(&&ReviewChange::Cancelled));
 
     let mut tasks = Tasks::default();
@@ -478,7 +478,7 @@ fn approving_work_on_a_branch_waits_for_its_merge_which_finishes_the_ticket() {
     let merged = Op::ReviewMerged { id, commit: "0123456789abcdef".into(), subject: "Fix the login redirect".into() };
     tasks.apply(&worker(), merged.clone(), 7).unwrap();
     assert_eq!(tasks.get(work).unwrap().status, Status::Done);
-    assert_eq!(state(&tasks, id), ReviewState::Approved);
+    assert_eq!(state(&tasks, id), ReviewState::Merged);
     let merge = review(&tasks, id).merged.as_ref().unwrap();
     assert_eq!((merge.short_id(), merge.subject.as_str()), ("0123456", "Fix the login redirect"));
     let last = review(&tasks, id).timeline.last().unwrap();
@@ -488,6 +488,28 @@ fn approving_work_on_a_branch_waits_for_its_merge_which_finishes_the_ticket() {
     assert!(matches!(tasks.apply(&worker(), merged, 8), Err(Refused::Invalid(_))));
     // What it showed stays pinned.
     assert_eq!(review(&tasks, id).snapshot.as_ref().unwrap().head, "h2");
+}
+
+#[test]
+fn an_open_approval_takes_comments_and_is_withdrawn_by_a_request_for_changes() {
+    let mut tasks = Tasks::default();
+    let work = ticket(&mut tasks);
+    let id = ask(&mut tasks, "Fixed", Some(snapshot("h1", &[("a.rs", "a1")])), &[], 3);
+    for (at, first) in [(4, true), (5, false)] {
+        let op = Op::Answer { id, answer: answer(Verdict::Approved, None, vec![]) };
+        let applied = tasks.apply(&Role::Operator, op, at).unwrap();
+        assert!(matches!(applied.reviews[0].2, crate::review::ReviewNews::Answered {
+            verdict: Verdict::Approved, ask_to_merge,
+        } if ask_to_merge == first));
+    }
+    let approved = the(&tasks, id);
+    assert!(approved.is_open() && approved.awaits_agent_merge() && !approved.awaits_operator());
+    tasks.apply(&Role::Operator, say(id, None, Some("One more thing"), None), 6).unwrap();
+    let changes = answer(Verdict::ChangesRequested, Some("Don't merge yet"), vec![]);
+    tasks.apply(&Role::Operator, Op::Answer { id, answer: changes }, 7).unwrap();
+    assert_eq!(state(&tasks, id), ReviewState::ChangesRequested);
+    assert!(!the(&tasks, id).awaits_agent_merge());
+    assert_eq!(tasks.get(work).unwrap().status, Status::InDevelopment);
 }
 
 #[test]

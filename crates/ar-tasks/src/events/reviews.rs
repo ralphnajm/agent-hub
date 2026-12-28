@@ -222,7 +222,7 @@ impl Known<'_> {
             };
             events.push(event(REVIEW_MERGED, merged.at, by, text));
         }
-        let ended = |review: &CodeReview| matches!(review.state(), ReviewState::Closed | ReviewState::Cancelled);
+        let ended = |review: &CodeReview| review.state() == ReviewState::Closed;
         if ended(after) && before.is_some_and(|before| !ended(before)) {
             let by = last(|what| {
                 matches!(what, ReviewChange::Cancelled | ReviewChange::Submitted { verdict: Verdict::Closed, .. })
@@ -524,6 +524,7 @@ mod tests {
                 open: true,
                 draft: false,
                 changes_requested: false,
+                approved: false,
                 involves_viewer: true,
                 checks: ReviewChecks::None,
                 check_runs: Vec::new(),
@@ -650,7 +651,8 @@ mod tests {
         };
         bench.hub.apply(&DataActor::Operator, &crate::reviews::ReviewAction::answer(id, round)).unwrap();
         let mut answered = bench.events();
-        assert_eq!((answered[1].to.as_deref(), answered.len()), (Some("changes_requested"), 2));
+        assert_eq!((answered[1].to.as_deref(), answered.len()), (Some("changes_requested"), 3));
+        assert_eq!(answered[2].waiting_on.as_deref(), Some("bot:hubie"));
         assert_eq!(answered[0].text, "The user commented on PR-1 (\"Look\").");
         assert_eq!(answered[1].text, "The user requested changes on PR-1 (\"Look\").");
         let comment = answered.remove(1).comment.unwrap();
@@ -770,7 +772,7 @@ mod tests {
         bench.apply(Role::Operator, Op::Answer { id, answer: answer(Verdict::ChangesRequested, Some("Not yet")) });
         assert_eq!(waiting(&bench), []);
         bench.ask(Role::Operator, ticket, "");
-        assert_eq!(waiting(&bench), [("bot:hubie".to_owned(), None), ("operator".to_owned(), None)], "asked again");
+        assert_eq!(waiting(&bench), [("bot:hubie".to_owned(), None)], "asked again; the author was already waiting");
     }
 
     #[test]

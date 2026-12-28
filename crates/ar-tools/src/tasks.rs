@@ -330,6 +330,7 @@ pub struct ReviewFilter {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ReviewStatus {
+    Draft,
     /// Waiting on its reviewer.
     Open,
     /// Open, waiting on its author.
@@ -342,11 +343,12 @@ enum ReviewStatus {
 impl ReviewStatus {
     fn of(review: &CodeReview) -> Option<Self> {
         Some(match review.state() {
-            ReviewState::WaitingOnReviewer => Self::Open,
+            ReviewState::Draft => Self::Draft,
+            ReviewState::Open | ReviewState::WaitingOnReviewer => Self::Open,
             ReviewState::ChangesRequested => Self::ChangesRequested,
             ReviewState::Approved => Self::Approved,
             ReviewState::Merged => Self::Merged,
-            ReviewState::Closed | ReviewState::Cancelled => Self::Closed,
+            ReviewState::Closed => Self::Closed,
             ReviewState::Chose(_) => return None,
         })
     }
@@ -798,6 +800,7 @@ fn answer(
             slots.extend(answer.line_comments.iter_mut().map(|comment| &mut comment.text));
             slots.extend(answer.replies.iter_mut().map(|reply| &mut reply.text));
             let texts = review_uploads(base, role, folder, id, for_operator, slots)?;
+            let merge_already_asked = base.tasks().review(id).is_some_and(CodeReview::awaits_agent_merge);
             let op = Op::Answer { id, answer };
             let done = base.apply(role, if for_operator { Op::ForOperator(Box::new(op)) } else { op }).map(|_| ());
             keep_review_texts(base, id, texts, done.is_ok());
@@ -806,7 +809,7 @@ fn answer(
             // What its requester is told, which is what to do next when that's the caller.
             let behind = base.hub().read(|read| ar_tasks::review_checks::behind(read, &review));
             let behind = behind.map_err(|err| err.to_string())?;
-            let told = ar_tasks::sync::answer_message(id, &review.request, review.repo.as_deref(), behind);
+            let told = ar_tasks::sync::answer_message(&review, behind, !merge_already_asked);
             let store = base.files();
             Ok(readable(&told, &store.review_home(&review), &store, base.tasks().hosted_files()) + &host)
         }
@@ -1472,7 +1475,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
         }
         "pull_request_list" => Call::ReviewList(ReviewFilter {
             status: serde_json::from_value(arguments["status"].clone())
-                .context("status is open, changes_requested, approved, merged or closed")?,
+                .context("status is draft, open, changes_requested, approved, merged or closed")?,
             ticket: args.task("ticket")?,
             repo: args.repo().map(PathBuf::from),
             pending_for_operator: args.flag("pending_for_operator").unwrap_or(false),
@@ -2133,7 +2136,7 @@ fn full_review(review: &CodeReview) -> String {
             ReviewChange::MergedWithoutGate { reasons } => {
                 format!("found it merged with the merge gate unsatisfied: {}", reasons.join("; "))
             }
-            ReviewChange::Cancelled => "cancelled it".to_owned(),
+            ReviewChange::Cancelled => "closed it with its ticket".to_owned(),
         };
         let _ = write!(text, "\n- {id}{who} {what}");
         if let Some(version) = event.version() {
@@ -2645,11 +2648,11 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }
     tools.push(json!({
         "name": "pull_request_list",
-        "description": "Lists pull requests in all repos, newest first, with their ticket (or the thread that asked, when there's none), title, state (open: waiting on its reviewers; changes requested: waiting on its author; approved, merged, closed), reviewers, open threads and last update. A ticket has one pull request, which stays open through updates. Use it to find a pull request or see what is pending for the operator. A local one's key is PR-12; one on GitHub is repo#123, never PR-123. Write PR-12 in chat to link to that pull request, and a ticket's id, such as AH-42, to link to its ticket.",
+        "description": "Lists pull requests in all repos, newest first, with their ticket (or the thread that asked, when there's none), title, state (draft, open, changes requested, approved, merged, closed), reviewers, open threads and last update. A ticket has one pull request, which stays open through updates. Use it to find a pull request or see what is pending for the operator. A local one's key is PR-12; one on GitHub is repo#123, never PR-123. Write PR-12 in chat to link to that pull request, and a ticket's id, such as AH-42, to link to its ticket.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "status": { "type": "string", "enum": ["open", "changes_requested", "approved", "merged", "closed"] },
+                "status": { "type": "string", "enum": ["draft", "open", "changes_requested", "approved", "merged", "closed"] },
                 "ticket": id("Only pull requests on this ticket, such as AH-42."),
                 "repo": id("Only this repo's pull requests, by its folder."),
                 "pending_for_operator": { "type": "boolean", "description": "Only open pull requests waiting for the operator: the operator is one of their reviewers." },

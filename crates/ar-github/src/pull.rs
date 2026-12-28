@@ -11,7 +11,6 @@ use ar_http::Request;
 use ar_tasks::connection::{Connection, HostedRepo, PullRequests, connection, repo_sync_off};
 use ar_tasks::hosted::PulledPerson;
 use ar_tasks::hosted::reviews::{PulledReviews, by_repo, refresh_requests};
-use ar_tasks::model::WaitingOn;
 use ar_tasks::{Account, CodeReview, ConnectionAction, Host, HostedAction, ReviewId};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -27,8 +26,8 @@ pub const SCREEN_EVERY: Duration = Duration::from_secs(15);
 const FULL_EVERY: Duration = Duration::from_hours(1);
 const PAGE_SIZE: usize = 10;
 /// Raised when a pull request is read differently: the stored ones it changes are read again,
-/// though they didn't change on GitHub. 1: a re-request ends the wait on the author.
-const READING: u32 = 1;
+/// though they didn't change on GitHub. 1: re-requests; 2: approvals of open pull requests.
+const READING: u32 = 2;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Cursor {
@@ -237,11 +236,10 @@ impl Pull<'_, '_> {
             connected.repos.iter().any(|repo| repo.name == *name && repo.reachable && !off.contains(&repo.path))
         });
         if cursor.reading < READING {
-            // The ones waiting on their author may have been asked to be reviewed again.
+            // Get the current decisions even when the list entry hasn't changed.
             for repo in connected.repos.iter().filter(|repo| repo.reachable && !off.contains(&repo.path)) {
                 let old = self.ctx.read(|read| by_repo(read, &repo.name)).map_err(failed)?;
-                let waiting = old.iter().filter(|r| r.is_open() && r.request.waiting_on == WaitingOn::Author);
-                cursor.jobs.extend(waiting.filter_map(|review| {
+                cursor.jobs.extend(old.iter().filter(|r| r.is_open()).filter_map(|review| {
                     let number = review.request.hosted.as_ref()?.number;
                     Some(Job::Read { repo: repo.name.clone(), number, backfill: false })
                 }));

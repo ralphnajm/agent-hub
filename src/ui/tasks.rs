@@ -492,7 +492,7 @@ impl WorkspaceView {
     fn merging_thread(&mut self, id: ReviewId, cx: &mut Context<Self>) -> Option<Entity<ThreadRunner>> {
         let tasks = self.tasks.tasks();
         let review = tasks.review(id)?;
-        if !review.request.awaits_merge() {
+        if !review.awaits_agent_merge() {
             return None;
         }
         let repo = review.repo.clone().filter(|repo| self.workspace.repos().contains(repo))?;

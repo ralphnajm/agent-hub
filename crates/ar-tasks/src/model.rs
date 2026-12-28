@@ -679,7 +679,7 @@ pub struct TaskThreads {
 /// What a review ([`crate::review::CodeReview`]) asks to look at, the
 /// conversation on it (comment threads and what happened, in order) and who
 /// it waits on. It stays open through the author's updates until it's
-/// approved or cancelled.
+/// merged or closed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -717,7 +717,7 @@ pub struct ReviewRequest {
     /// the follow-ups made part of it. They still name it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<TaskId>,
-    /// The answer that ended it: approved, or a choice.
+    /// The standing approval, merge request, or closing answer.
     #[serde(default)]
     pub answer: Option<ReviewAnswer>,
     /// The head commit the operator let through the merge gate anyway
@@ -867,6 +867,8 @@ impl WaitingOn {
 /// Where a review stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReviewState {
+    Draft,
+    Open,
     /// Open, and the reviewer's turn.
     WaitingOnReviewer,
     /// Open, changes requested: the author is at work on them.
@@ -876,27 +878,22 @@ pub enum ReviewState {
     Merged,
     /// Answered with one of its choices.
     Chose(String),
-    Cancelled,
-    /// Ended without an approval, before reviews stayed open through updates.
+    /// Closed without merging.
     Closed,
 }
 
 impl ReviewState {
     pub fn label(&self) -> String {
         match self {
+            Self::Draft => "Draft".into(),
+            Self::Open => "Open".into(),
             Self::WaitingOnReviewer => "Review requested".into(),
             Self::ChangesRequested => "Changes requested".into(),
             Self::Approved => "Approved".into(),
             Self::Merged => "Merged".into(),
             Self::Chose(choice) => choice.clone(),
-            Self::Cancelled => "Cancelled".into(),
             Self::Closed => "Closed".into(),
         }
-    }
-
-    /// Whether it still takes comments and an answer.
-    pub fn is_open(&self) -> bool {
-        matches!(self, Self::WaitingOnReviewer | Self::ChangesRequested)
     }
 }
 

@@ -402,10 +402,19 @@ impl Action for ReviewsAsEntities {
             }
             request.aliases = aliases;
             let status = match row.status {
-                Status::Done => ReviewStatus::Closed,
-                Status::Cancelled => ReviewStatus::Cancelled,
+                Status::Done | Status::Cancelled => ReviewStatus::Closed,
                 _ => ReviewStatus::Open,
             };
+            if row.status == Status::Cancelled {
+                request.answer = None;
+                if !request.timeline.iter().any(|event| event.what == ReviewChange::Cancelled) {
+                    request.timeline.push(ReviewEvent {
+                        at: row.updated,
+                        by: Actor::App,
+                        what: ReviewChange::Cancelled,
+                    });
+                }
+            }
             let reviewer = match &row.assignee {
                 Assignee::Bot { id } => Party::Bot { id: id.clone() },
                 _ => Party::operator(),
@@ -433,7 +442,13 @@ impl Action for ReviewsAsEntities {
             if let (Some(ticket), true) = (review.ticket(), review.is_open())
                 && !open_on.insert(ticket)
             {
-                review.status = ReviewStatus::Cancelled;
+                review.status = ReviewStatus::Closed;
+                review.request.answer = None;
+                review.request.timeline.push(ReviewEvent {
+                    at: review.updated,
+                    by: Actor::App,
+                    what: ReviewChange::Cancelled,
+                });
             }
         }
         for review in &converted {
@@ -640,8 +655,7 @@ mod tests {
     /// Where `review` stands, once it's a review record.
     fn state(review: &ReviewTask) -> ReviewState {
         let status = match review.status {
-            Status::Done => ReviewStatus::Closed,
-            Status::Cancelled => ReviewStatus::Cancelled,
+            Status::Done | Status::Cancelled => ReviewStatus::Closed,
             _ => ReviewStatus::Open,
         };
         CodeReview {

@@ -42,6 +42,7 @@ pub struct PulledReview {
     pub open: bool,
     pub draft: bool,
     pub changes_requested: bool,
+    pub approved: bool,
     pub involves_viewer: bool,
     pub checks: ReviewChecks,
     /// The status checks of the head commit, as the host lists them.
@@ -355,7 +356,7 @@ fn matching_ticket<'a>(
             && review.repo.as_deref() == Some(repo)
             && review.request.branches().is_some_and(|(head, _)| head == fresh.branch)
     };
-    if let Some(review) = tasks.reviews().filter(|review| review.is_open() || review.request.awaits_merge()).find(local)
+    if let Some(review) = tasks.reviews().filter(|review| review.is_open()).find(local)
         && let Some(ticket) = review.ticket()
     {
         return Ok(Some((ticket, Some(review))));
@@ -465,12 +466,15 @@ fn review_request(
     });
     request.waiting_on = if fresh.draft || fresh.changes_requested { WaitingOn::Author } else { WaitingOn::Reviewer };
     request.merged.clone_from(&fresh.merged);
-    request.answer = fresh.merged.as_ref().map(|_| ReviewAnswer {
-        verdict: Verdict::Merge,
-        comment: None,
-        line_comments: Vec::new(),
-        replies: Vec::new(),
-    });
+    let verdict = if fresh.merged.is_some() {
+        Some(Verdict::Merge)
+    } else if fresh.open && !fresh.draft && fresh.approved {
+        Some(Verdict::Approved)
+    } else {
+        None
+    };
+    request.answer =
+        verdict.map(|verdict| ReviewAnswer { verdict, comment: None, line_comments: Vec::new(), replies: Vec::new() });
     conversation(&mut request, fresh, people, author, local);
     request
 }
@@ -891,6 +895,7 @@ mod tests {
             open: true,
             draft: false,
             changes_requested: false,
+            approved: false,
             involves_viewer: true,
             checks: ReviewChecks::Passing,
             check_runs: Vec::new(),
@@ -990,6 +995,7 @@ mod tests {
             open: true,
             draft: false,
             changes_requested: true,
+            approved: false,
             involves_viewer: true,
             checks: ReviewChecks::Failing,
             check_runs: Vec::new(),
@@ -1042,6 +1048,16 @@ mod tests {
             Status::InDevelopment
         );
 
+        page.reviews[0].changes_requested = false;
+        page.reviews[0].approved = true;
+        store(&page);
+        let approved = got();
+        assert_eq!(approved.state(), crate::model::ReviewState::Approved);
+        assert!(approved.is_open() && approved.request.awaits_merge());
+        assert!(!approved.awaits_agent_merge());
+        assert!(!crate::sync::answer_message(&approved, 0, true).contains("Squash-merge"));
+        assert!(hub.read(crate::data::load).unwrap().review_for_request(&approved.on).is_err());
+
         let pr = &mut page.reviews[0];
         pr.open = false;
         pr.updated = 4;
@@ -1069,6 +1085,7 @@ mod tests {
             open: true,
             draft: false,
             changes_requested: false,
+            approved: false,
             involves_viewer: true,
             checks: ReviewChecks::Passing,
             check_runs: Vec::new(),

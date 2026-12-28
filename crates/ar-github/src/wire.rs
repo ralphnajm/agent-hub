@@ -417,11 +417,15 @@ impl PullRequest {
                 RequestedReviewer::Other => None,
             })
             .collect();
-        let changes_requested = changes_stand(
-            self.review_decision.as_deref(),
-            nodes(self.latest_opinionated_reviews).collect(),
-            &requested,
-        );
+        let decision = self.review_decision.as_deref();
+        let latest: Vec<_> = nodes(self.latest_opinionated_reviews).collect();
+        let changes_requested = changes_stand(decision, &latest, &requested);
+        let approved = decision == Some("APPROVED")
+            || (decision.is_none()
+                && !changes_requested
+                && latest.iter().any(|review| {
+                    review.state == "APPROVED" && review.author.as_ref().is_some_and(|by| !asked_again(by, &requested))
+                }));
         let reviewers: Vec<_> = requested.into_iter().map(|person| people.add(person)).collect();
         let assigned = nodes(self.assignees).map(|person| people.add(person)).collect::<Vec<_>>();
         let rounds: Vec<_> = nodes(self.reviews).filter_map(|round| round.pulled(&mut people)).collect();
@@ -467,6 +471,7 @@ impl PullRequest {
             open: self.state == "OPEN",
             draft: self.is_draft,
             changes_requested,
+            approved,
             involves_viewer,
             checks,
             check_runs,
@@ -486,18 +491,20 @@ impl PullRequest {
 /// GitHub takes a reviewer off the requested ones when they submit a review, so one who
 /// requested changes and is requested again was asked to look at it again. GitHub's own
 /// decision stays "changes requested" then.
-fn changes_stand(decision: Option<&str>, latest: Vec<Opinion>, requested: &[Person]) -> bool {
+fn changes_stand(decision: Option<&str>, latest: &[Opinion], requested: &[Person]) -> bool {
     if decision == Some("APPROVED") {
         return false;
     }
-    let mut blocking = latest.into_iter().filter(|review| review.state == "CHANGES_REQUESTED").peekable();
+    let mut blocking = latest.iter().filter(|review| review.state == "CHANGES_REQUESTED").peekable();
     // A decision with no review listed for it is taken at its word.
     if blocking.peek().is_none() {
         return decision == Some("CHANGES_REQUESTED");
     }
-    blocking.any(|review| {
-        review.author.is_none_or(|by| !requested.iter().any(|asked| asked.login.eq_ignore_ascii_case(&by.login)))
-    })
+    blocking.any(|review| review.author.as_ref().is_none_or(|by| !asked_again(by, requested)))
+}
+
+fn asked_again(by: &Login, requested: &[Person]) -> bool {
+    requested.iter().any(|asked| asked.login.eq_ignore_ascii_case(&by.login))
 }
 
 /// A GitHub user mention (GitHub logins are ASCII alphanumeric and hyphen).
@@ -714,6 +721,23 @@ mod tests {
         assert!(changes(&["ada"], &[ada, grace]), "another's request for changes stands");
         assert!(!changes(&["ada", "grace"], &[ada, grace]));
         assert!(!changes(&["ada"], &[ada, ("grace", "APPROVED")]));
+    }
+
+    #[test]
+    fn approval_comes_from_the_decision_or_latest_opinions_when_there_is_no_rule() {
+        let mut graph: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/pull_17.json")).unwrap();
+        let path = "/data/repository/pullRequest";
+        let pr = graph.pointer_mut(path).unwrap();
+        pr["reviewDecision"] = serde_json::json!("APPROVED");
+        assert!(pulled_from(&graph.to_string()).approved);
+        let pr = graph.pointer_mut(path).unwrap();
+        pr["reviewDecision"] = serde_json::Value::Null;
+        pr["latestOpinionatedReviews"]["nodes"] =
+            serde_json::json!([{"state": "APPROVED", "author": {"login": "some-reviewer"}}]);
+        assert!(pulled_from(&graph.to_string()).approved);
+        graph.pointer_mut(path).unwrap()["reviewDecision"] = serde_json::json!("REVIEW_REQUIRED");
+        assert!(!pulled_from(&graph.to_string()).approved);
     }
 
     #[test]

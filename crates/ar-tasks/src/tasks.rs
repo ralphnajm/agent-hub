@@ -882,16 +882,14 @@ impl Tasks {
         self.reviews().filter(move |review| review.on == *on)
     }
 
-    /// Which review a request updates, including an approval awaiting a merge.
-    pub fn review_for_request<'a>(&'a self, on: &'a ReviewOn) -> Option<&'a CodeReview> {
-        let mut reviews: Vec<_> = self.reviews_on(on).collect();
-        let open = reviews.iter().rfind(|review| review.is_open()).copied();
-        let ticket_open = match on {
-            ReviewOn::Ticket { ticket } => self.get(*ticket).is_none_or(Task::is_open),
-            ReviewOn::Thread { .. } => true,
-            ReviewOn::Unlinked => false,
-        };
-        open.or_else(|| reviews.pop().filter(|last| ticket_open && last.request.awaits_merge()))
+    /// Which local pull request a request updates. A linked open GitHub pull request
+    /// owns that slot, but only GitHub can update its comparison or request another review.
+    pub fn review_for_request<'a>(&'a self, on: &'a ReviewOn) -> Result<Option<&'a CodeReview>, Refused> {
+        let current = self.reviews_on(on).filter(|review| review.is_open()).last();
+        if let Some(review) = current.filter(|review| review.remote.is_some()) {
+            return Err(Refused::NotAllowed(format!("Update {} or ask for another review on GitHub", review.key())));
+        }
+        Ok(current)
     }
 
     /// The thread whose agent asked for review `id`, which gets the answer:
@@ -1538,10 +1536,7 @@ impl Run<'_> {
         };
         // What the git connector pins for it, once it's recorded.
         let pin = new.pin.take();
-        if let Some(current) = self.tasks.review_for_request(&on) {
-            if current.remote.is_some() {
-                return Err(Refused::NotAllowed(format!("{} is a read-only hosted pull request", current.key())));
-            }
+        if let Some(current) = self.tasks.review_for_request(&on)? {
             let id = current.id;
             let request = std::mem::take(&mut new.request);
             // A request naming its head branch says where: the review's git is read there from now on.
@@ -1801,21 +1796,24 @@ impl Run<'_> {
     fn review_merged(&mut self, id: ReviewId, commit: &str, subject: &str) -> Result<(), Refused> {
         let (at, by) = (self.now, self.actor.clone());
         let review = self.review_ref(id)?;
+        if review.remote.is_some() {
+            return Err(Refused::Invalid(format!("Merge {} on GitHub", review.key())));
+        }
         if let Some(merged) = &review.request.merged {
             return Err(Refused::Invalid(format!("Pull request {id} is already merged as {}", merged.short_id())));
         }
-        if !review.is_open() && !review.request.answer.as_ref().is_some_and(|answer| answer.verdict.merges()) {
+        if !review.is_open() {
             return Err(Refused::Invalid(format!("Pull request {id} is {}", review.state().label().to_lowercase())));
         }
         if let Some(reason) = review.request.unpinned_reason(id) {
             return Err(Refused::Invalid(reason));
         }
         let commit = non_empty(commit, "Say which commit it was merged as")?;
-        let (open, ticket) = (review.is_open(), review.ticket());
+        let (merge_asked, ticket) = (review.request.awaits_merge(), review.ticket());
         let review = self.review_mut(id)?;
         review.status = ReviewStatus::Closed;
         let request = &mut review.request;
-        if open {
+        if !merge_asked {
             let verdict = Verdict::Merge;
             request.answer = Some(ReviewAnswer {
                 verdict: verdict.clone(),
@@ -1894,9 +1892,9 @@ impl Run<'_> {
 
     /// The open review `id`, to change.
     fn open_review(&mut self, id: ReviewId) -> Result<&mut ReviewRequest, Refused> {
-        let state = self.review_ref(id)?.state();
-        if !state.is_open() {
-            return Err(Refused::Invalid(format!("Pull request {id} is {}", state.label().to_lowercase())));
+        let review = self.review_ref(id)?;
+        if !review.is_open() {
+            return Err(Refused::Invalid(format!("Pull request {id} is {}", review.state_label().to_lowercase())));
         }
         Ok(&mut self.review_mut(id)?.request)
     }
@@ -1917,7 +1915,8 @@ impl Run<'_> {
         }
         // Over, the operator still posts in its threads and on its lines: a box left open as
         // they answered keeps its text until they post it.
-        let over = by == Actor::Operator && self.review_ref(id)?.status == ReviewStatus::Closed;
+        let review = self.review_ref(id)?;
+        let over = by == Actor::Operator && !review.is_open() && !review.closed_with_ticket();
         let request = if over { &mut self.review_mut(id)?.request } else { self.open_review(id)? };
         let Some(number) = thread else {
             let text = text.ok_or_else(|| Refused::Invalid("Say which thread, or what to say in a new one".into()))?;
@@ -1963,8 +1962,8 @@ impl Run<'_> {
             return Err(Refused::Invalid("Say the new title or summary".into()));
         }
         let review = self.review_mut(id)?;
-        if review.status == ReviewStatus::Cancelled {
-            return Err(Refused::Invalid(format!("Pull request {id} is cancelled")));
+        if review.closed_with_ticket() {
+            return Err(Refused::Invalid(format!("Pull request {id} closed with its ticket")));
         }
         let new_title = title.filter(|title| *title != review.title);
         let new_summary = summary.filter(|summary| *summary != review.request.summary);
@@ -2008,8 +2007,8 @@ impl Run<'_> {
         let (at, by) = (self.now, self.actor.clone());
         let text = text.ok_or_else(|| Refused::Invalid("Say what to comment, or which thread to reply in".into()))?;
         let review = self.review_mut(id)?;
-        if review.status == ReviewStatus::Cancelled {
-            return Err(Refused::Invalid(format!("Pull request {id} is cancelled")));
+        if review.closed_with_ticket() {
+            return Err(Refused::Invalid(format!("Pull request {id} closed with its ticket")));
         }
         review.request.timeline.push(ReviewEvent {
             at,
@@ -2032,7 +2031,8 @@ impl Run<'_> {
     fn cancel_review(&mut self, id: ReviewId) {
         let (at, by) = (self.now, self.actor.clone());
         let Some(review) = self.tasks.reviews.get_mut(&id) else { return };
-        review.status = ReviewStatus::Cancelled;
+        review.status = ReviewStatus::Closed;
+        review.request.answer = None;
         review.request.timeline.push(ReviewEvent { at, by, what: ReviewChange::Cancelled });
         self.tell(id, ReviewNews::Cancelled);
     }
@@ -2423,7 +2423,9 @@ impl Run<'_> {
 
     fn answer(&mut self, id: ReviewId, answer: ReviewAnswer) -> Result<(), Refused> {
         let (at, by) = (self.now, self.actor.clone());
-        let ticket = self.review_ref(id)?.ticket();
+        let review = self.review_ref(id)?;
+        let ticket = review.ticket();
+        let merge_already_asked = review.awaits_agent_merge();
         // A pull request stays open until it's merged or closed on GitHub, which its own buttons ask for.
         let github = self.review_ref(id)?.on_github();
         if github && matches!(answer.verdict, Verdict::Merge | Verdict::Closed | Verdict::Chose(_)) {
@@ -2481,7 +2483,8 @@ impl Run<'_> {
             }
         }
         // Work on a branch of its own is done once it's merged, not when it's approved.
-        let awaits_merge = github || (verdict.merges() && request.merges().is_some());
+        let awaits_merge = verdict.merges() && request.merges().is_some();
+        let ask_to_merge = awaits_merge && !github && !merge_already_asked;
         let what = ReviewChange::Submitted {
             remote: None,
             verdict: verdict.clone(),
@@ -2493,7 +2496,11 @@ impl Run<'_> {
         request.timeline.push(ReviewEvent { at, by, what });
         request.timeline.extend(thread_events);
         match &verdict {
-            Verdict::ChangesRequested => request.waiting_on = WaitingOn::Author,
+            Verdict::ChangesRequested => {
+                request.waiting_on = WaitingOn::Author;
+                request.answer = None;
+            }
+            // The aggregate approval on GitHub is read from the host, not inferred from a local round.
             Verdict::Approved if github => {}
             Verdict::Approved | Verdict::Chose(_) | Verdict::Merge | Verdict::Closed => {
                 request.answer = Some(ReviewAnswer {
@@ -2505,17 +2512,20 @@ impl Run<'_> {
             }
             Verdict::Commented => {}
         }
-        if verdict.ends() && !github {
+        if verdict.ends() && !github && !awaits_merge {
             self.review_mut(id)?.status = ReviewStatus::Closed;
         }
-        self.tell(id, ReviewNews::Answered { verdict: verdict.clone() });
+        self.tell(id, ReviewNews::Answered { verdict: verdict.clone(), ask_to_merge });
         // The review decides where the ticket's work goes.
         let Some(ticket) = ticket else { return Ok(()) };
         let Some(status) = self.tasks.get(ticket).map(|task| task.status) else { return Ok(()) };
         let cause = Some(Cause::Reviewed { review: id });
         match verdict {
-            Verdict::Approved if status == Status::InReview && !awaits_merge => {
+            Verdict::Approved if status == Status::InReview && !awaits_merge && !github => {
                 self.move_to(ticket, Status::Done, cause);
+            }
+            Verdict::Approved | Verdict::Merge if awaits_merge && !github && status == Status::InDevelopment => {
+                self.move_to(ticket, Status::InReview, cause);
             }
             Verdict::ChangesRequested if status == Status::InReview => {
                 self.move_to(ticket, Status::InDevelopment, cause);

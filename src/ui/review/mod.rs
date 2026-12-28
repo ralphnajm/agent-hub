@@ -197,7 +197,7 @@ impl WorkspaceView {
             Some(ticket) => ReviewOn::Ticket { ticket },
             None => ReviewOn::Thread { thread: caller.clone() },
         };
-        let current = self.tasks.tasks().review_for_request(&on);
+        let current = self.tasks.tasks().review_for_request(&on).map_err(|err| err.to_string())?;
         // A named branch is read from its repo: no folder's checkout, ticket or worktree needed.
         let stored =
             current.and_then(|review| Some((review.repo.as_deref()?, review.request.pin.as_ref()?.branch.as_deref()?)));
@@ -362,7 +362,7 @@ impl WorkspaceView {
             if claimed.len() < 7 || !merged.commit.starts_with(claimed) {
                 return Err(format!("Pull request {id} is already merged as {}", merged.short_id()));
             }
-        } else if !review.is_open() && !request.awaits_merge() {
+        } else if !review.is_open() {
             return Err(format!("Pull request {id} is {}", review.state().label().to_lowercase()));
         } else if let Some(reason) = request.unpinned_merge_reason(id) {
             // Nothing to check the merge against until it's pinned: said now, not after a check that can't come.
@@ -828,11 +828,11 @@ pub(crate) fn status_chip(review: &CodeReview, cx: &App) -> impl IntoElement + u
     let state = review.state();
     let waits_on_you = review.awaits_operator();
     let glyph = match state {
-        ReviewState::WaitingOnReviewer => IconName::Eye,
+        ReviewState::Draft | ReviewState::Open | ReviewState::WaitingOnReviewer => IconName::Eye,
         ReviewState::ChangesRequested => IconName::MessageSquare,
         ReviewState::Approved | ReviewState::Chose(_) => IconName::CircleCheck,
         ReviewState::Merged => IconName::GitMerge,
-        ReviewState::Cancelled | ReviewState::Closed => IconName::CircleX,
+        ReviewState::Closed => IconName::CircleX,
     };
     let color: Hsla = if waits_on_you { theme.primary } else { theme.muted_foreground };
     let label: SharedString = review.state_label().into();
@@ -861,11 +861,12 @@ pub(crate) fn state_icon(review: &CodeReview, cx: &App) -> (IconName, Hsla) {
         return (IconName::GitMerge, theme.success);
     }
     match review.state() {
-        ReviewState::WaitingOnReviewer => (IconName::GitPullRequest, theme.info),
+        ReviewState::Draft => (IconName::GitPullRequest, theme.muted_foreground),
+        ReviewState::Open | ReviewState::WaitingOnReviewer => (IconName::GitPullRequest, theme.info),
         ReviewState::ChangesRequested => (IconName::GitPullRequestArrow, theme.warning),
         ReviewState::Approved | ReviewState::Chose(_) => (IconName::GitPullRequest, theme.success),
         ReviewState::Merged => (IconName::GitMerge, theme.success),
-        ReviewState::Cancelled | ReviewState::Closed => (IconName::GitPullRequestClosed, theme.muted_foreground),
+        ReviewState::Closed => (IconName::GitPullRequestClosed, theme.muted_foreground),
     }
 }
 

@@ -54,6 +54,8 @@ mod projects_rail_into_tickets;
 mod pull_request_events;
 #[path = "2026_12_23_pull_request_keys.rs"]
 mod pull_request_keys;
+#[path = "2026_12_27_pull_request_states.rs"]
+mod pull_request_states;
 #[path = "2026_12_08_queued_usage_limit_notices.rs"]
 mod queued_usage_limit_notices;
 #[path = "2026_12_11_repo_storage_names.rs"]
@@ -130,6 +132,7 @@ pub const SCRIPTS: &[Script] = &[
     split_task_assignments::SCRIPT,
     thread_participants::SCRIPT,
     tickets_have_people::SCRIPT,
+    pull_request_states::CLOSED,
     reviews_as_their_own_entities::SCRIPT,
     // Reads typed tasks, so after the scripts that bring them to their current shape. Scripts
     // are recorded by name, so moving this one re-runs nothing where it already ran.
@@ -183,6 +186,7 @@ pub const SCRIPTS: &[Script] = &[
     pull_request_keys::SCRIPT,
     // Raw automation rows: after the script that gives them events with filters.
     pull_request_events::SCRIPT,
+    pull_request_states::OPEN,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed.

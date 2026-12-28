@@ -21,6 +21,8 @@
 #                   target/headless/xvfb the first time (no system install). A failing
 #                   step fails the run, naming its line.
 #   XVFB=1          use Xvfb without input steps
+# On failure with Xvfb, NAME-xvfb.log and NAME-xvfb.status land in $OUT,
+# even if the display is already gone and no failure picture can be taken.
 #
 # AGENT_HUB_* and AGENT_REVIEW_* variables (logging, traces) and AR_TEST_* ones (test hooks)
 # reach the app.
@@ -90,10 +92,30 @@ bus=""
 a11y=""
 registry=""
 compositor=""
+xvfb_pid=""
 app=""
 window_pid=""
+save_xvfb_failure() {
+    local signals=none status=0
+    # If the server is already gone, wait gets its original status. Otherwise
+    # mark any signals we send so normal teardown isn't mistaken for a crash.
+    if kill "$xvfb_pid" 2>/dev/null; then
+        signals=TERM
+        for _ in {1..50}; do
+            kill -0 "$xvfb_pid" 2>/dev/null || break
+            sleep 0.1
+        done
+        if kill -KILL "$xvfb_pid" 2>/dev/null; then
+            signals=TERM,KILL
+        fi
+    fi
+    wait "$xvfb_pid" || status=$?
+    cp "$run/xvfb.log" "$out/$name-xvfb.log" || true
+    printf 'pid=%s\ndisplay=%s\nexit_status=%s\ncleanup_signals=%s\n' \
+        "$xvfb_pid" "${display:-unknown}" "$status" "$signals" > "$out/$name-xvfb.status" || true
+}
 cleanup() {
-    local pid=${window_pid:-$app}
+    local status=$1 pid=${window_pid:-$app}
     if [ -n "$pid" ] && kill "$pid" 2> /dev/null; then
         # Gone before this returns: quitting, the app still writes its data and stops
         # its agents, and the next run of the same checks clears that folder.
@@ -103,14 +125,18 @@ cleanup() {
         done
         kill -KILL "$pid" 2> /dev/null || true
     fi
-    [ -n "$compositor" ] && kill "$compositor" 2> /dev/null || true
+    if ((status != 0)) && [ -n "$xvfb_pid" ]; then
+        save_xvfb_failure
+    else
+        [ -n "$compositor" ] && kill "$compositor" 2> /dev/null || true
+    fi
     [ -n "$registry" ] && kill "$registry" 2> /dev/null || true
     [ -n "$a11y" ] && kill "$a11y" 2> /dev/null || true
     [ -n "$bus" ] && kill "$bus" 2> /dev/null || true
     # Portals can mount filesystems here. Never traverse them on cleanup.
     [ -n "${KEEP:-}" ] || rm -rf --one-file-system "$run" 2>/dev/null || true
 }
-trap cleanup EXIT
+trap 'cleanup "$?"' EXIT
 
 # A session bus of its own, so nothing reaches the desktop's. What it starts (desktop
 # portals, a folder chooser) mustn't reach the desktop's display either: no DISPLAY, and a
@@ -147,11 +173,13 @@ if [ -n "${INPUT:-}" ] || [ -n "${XVFB:-}" ]; then
     xvfb=$(command -v Xvfb || true)
     xroot=${XVFB_DIR:-${CARGO_TARGET_DIR:-$root/target}/headless/xvfb}/root
     [ -n "$xvfb" ] || xvfb="$xroot/usr/bin/Xvfb"
+    rm -f -- "$out/$name-xvfb.log" "$out/$name-xvfb.status"
     # Let the X server claim a free display atomically and report it once ready.
     env -u DISPLAY -u WAYLAND_DISPLAY LD_LIBRARY_PATH="$xroot/usr/lib64" PATH="$xroot/usr/bin:$PATH" \
         "$xvfb" -displayfd 3 -screen 0 "${SIZE:-1300x900}x24" -nolisten tcp -xkbdir /usr/share/X11/xkb \
         3> "$run/display" > "$run/xvfb.log" 2>&1 &
     compositor=$!
+    xvfb_pid=$compositor
     for _ in $(seq 100); do
         if read -r number < "$run/display" && [[ "$number" =~ ^[0-9]+$ ]]; then
             display=":$number"

@@ -121,7 +121,10 @@ and its own Xvfb display, D-Bus session, and XDG directories. Setup lines
 (`# setup: command`), `sh` steps and the app share the fixture's `HOME` and Git
 config, seeded with the demo identity and `main` as the default branch. Results
 print in completion order. Screenshots, logs and fixtures are under
-`target/headless/ui/<name>/`.
+`target/headless/ui/<name>/`. On a failed screenshot run, `<name>-xvfb.log`
+and `<name>-xvfb.status` keep the X server's output and shell exit status, even
+if the display is gone and no failure screenshot can be taken. The status file
+also identifies the process and records any signals sent during cleanup.
 
 Steps start as soon as the app window has painted. Use `text` and `notext` for
 accessible labels, `sql`, `entity` and `item` for persisted data, and `log` for

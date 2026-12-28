@@ -5,6 +5,8 @@
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
 # setup: "$ROOT/scripts/ui-agents.py" claude
 # setup: printf '#!/bin/sh\nexec python3 "%s/scripts/fake-mcp.py" --playwright "$@"\n' "$ROOT" > "$XDG/../bin/npx" && chmod +x "$XDG/../bin/npx"
+# A made-up Chrome with three profiles, one of which is picked; the command keeps its folder's space.
+# setup: mkdir -p "$XDG/config/google-chrome" && printf '{"profile":{"info_cache":{"Default":{"name":"Personal"},"Profile 1":{"name":"Side project"},"Profile 4":{"name":"Acme work"}},"last_used":"Profile 1"}}' > "$XDG/config/google-chrome/Local State"
 # env: AGENT_HUB_PI_FAKE_MODEL=1
 # env: AGENT_HUB_PI_FAKE_LOG=$REPO/.git/requests.jsonl
 # env: AR_TEST_SETTINGS=agents
@@ -18,14 +20,44 @@ click Add
 text Command, or URL
 click Browser
 text Get the extension
+# The one used last, until another is picked.
+text Chrome profile: Side project
 type PLAYWRIGHT_MCP_EXTENSION_TOKEN=tok-chrome-1
 scroll 800 500 30
+settled
+click Chrome profile: Side project
+settled
+shot profiles
+click Acme work
+text Chrome profile: Acme work
 settled
 shot form
 click Add
 entity mcp_server name=browser transport.type=stdio transport.command=npx transport.env.0=PLAYWRIGHT_MCP_EXTENSION_TOKEN enabled=true
 sh ! grep -a -q tok-chrome-1 "$HUB"
 within 30 sql SELECT json_array_length(body, '$.tools') FROM entities WHERE kind = 'mcp_tools' => 2
+sql SELECT count(*) FROM entities, json_each(body, '$.transport.args') WHERE kind = 'mcp_server' AND json_each.value = '--profile-dir-name=Profile 4' => 1
+# Another can be picked later: Chrome's own default needs no option.
+click browser · Connected
+text Chrome profile: Acme work
+click Chrome profile: Acme work
+settled
+click Personal
+text Chrome profile: Personal
+scroll 800 500 30
+settled
+click last Save
+sql SELECT count(*) FROM entities, json_each(body, '$.transport.args') WHERE kind = 'mcp_server' AND json_each.value LIKE '--profile-dir-name%' => 0
+click browser · Connected
+click Chrome profile: Personal
+settled
+click Acme work
+text Chrome profile: Acme work
+scroll 800 500 30
+settled
+click last Save
+sql SELECT count(*) FROM entities, json_each(body, '$.transport.args') WHERE kind = 'mcp_server' AND json_each.value LIKE '--profile-dir-name%' => 1
+within 30 text browser · Connected
 # There's one: the form no longer offers it.
 scroll 800 500 30
 click Add
@@ -52,7 +84,7 @@ type call mcp__browser__browser_tabs {}
 key Return
 # Named after the chat, with the token alone.
 item Done: Tabs of call tool_search
-item Token: tok-chrome-1. Init page: there.
+item Token: tok-chrome-1. Init page: there. Profile: Profile 4.
 item How the server browser is to be used
 entity thread state=idle
 type call mcp__browser__browser_take_screenshot {}

@@ -16,6 +16,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
@@ -64,6 +65,8 @@ struct Form {
     values: Vec<ValueRow>,
     /// Whether every thread of the app's own agent has the one connection to it.
     shared: bool,
+    /// The profiles of the user's Chrome, once the command is the browser's; none until they're read.
+    profiles: Option<browser::Profiles>,
     /// Draws the form again as the target is typed: a command has a folder, a URL headers.
     _target_typed: Subscription,
 }
@@ -156,11 +159,15 @@ impl McpServersView {
         if original.is_none() {
             name.update(cx, |name, cx| name.focus(window, cx));
         }
-        let typed = cx.observe(&target, |_, _, cx| cx.notify());
+        let typed = cx.observe_in(&target, window, |this, _, window, cx| {
+            this.find_profiles(window, cx);
+            cx.notify();
+        });
         let shared = original.as_ref().is_some_and(|server| server.shared);
-        self.form = Some(Form { original, name, target, folder, values, shared, _target_typed: typed });
+        self.form = Some(Form { original, name, target, folder, values, shared, profiles: None, _target_typed: typed });
         self.import = None;
         self.error = None;
+        self.find_profiles(window, cx);
         cx.notify();
     }
 
@@ -187,7 +194,90 @@ impl McpServersView {
         form.target.update(cx, |input, cx| input.set_value(target, window, cx));
         token.value.update(cx, |value, cx| value.focus(window, cx));
         form.values = vec![token];
+        self.read_profiles(true, window, cx);
         cx.notify();
+    }
+
+    /// Reads the user's Chrome profiles when the form's command is the browser's and they aren't read yet.
+    fn find_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.form.as_ref().is_some_and(|form| {
+            form.profiles.is_none() && browser::is(&split_words(form.target.read(cx).value().trim()))
+        });
+        if wanted {
+            self.read_profiles(false, window, cx);
+        }
+    }
+
+    /// Reads the user's Chrome profiles in the background; `pick` has the form take the one used last.
+    fn read_profiles(&mut self, pick: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.form else { return };
+        form.profiles = Some(browser::Profiles::default());
+        let target = form.target.entity_id();
+        let read = cx.background_spawn(async { browser::profiles() });
+        cx.spawn_in(window, async move |this, cx| {
+            let profiles = read.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Another form may have opened since.
+                let Some(form) = this.form.as_mut().filter(|form| form.target.entity_id() == target) else { return };
+                let last_used = profiles.last_used.clone().filter(|_| pick);
+                form.profiles = Some(profiles);
+                if let Some(folder) = last_used {
+                    this.set_profile(&folder, window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Has the form's command connect to the Chrome profile in `folder`.
+    fn set_profile(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &self.form else { return };
+        let words = split_words(form.target.read(cx).value().trim());
+        if !browser::is(&words) {
+            return;
+        }
+        let target = join_words(browser::with_profile(&words, folder).iter());
+        form.target.update(cx, |input, cx| input.set_value(target, window, cx));
+    }
+
+    /// The Chrome profile the browser's server connects to, to pick; none when there's no choice.
+    fn render_profile(form: &Form, words: &[String], cx: &mut Context<Self>) -> Option<AnyElement> {
+        let all = form.profiles.as_ref().map(|profiles| profiles.all.clone()).filter(|all| all.len() > 1)?;
+        let chosen = browser::profile(words).to_owned();
+        let current =
+            all.iter().find(|profile| profile.folder == chosen).map_or(&chosen, |profile| &profile.name).clone();
+        let view = cx.weak_entity();
+        let menu = Button::new("chrome-profile")
+            .accessibility_label(SharedString::from(format!("Chrome profile: {current}")))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .child(SharedString::from(current))
+                    .child(icon(IconName::ChevronDown, IconSize::Sm).text_color(cx.theme().muted_foreground)),
+            )
+            .small()
+            .outline()
+            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |menu, _, _| {
+                all.iter().fold(menu, |menu, profile| {
+                    let (view, folder) = (view.clone(), profile.folder.clone());
+                    menu.item(
+                        PopupMenuItem::new(SharedString::from(profile.name.clone()))
+                            .checked(profile.folder == chosen)
+                            .on_click(move |_, window, cx| {
+                                let _ = view.update(cx, |this, cx| this.set_profile(&folder, window, cx));
+                            }),
+                    )
+                })
+            });
+        Some(
+            h_flex()
+                .gap_2()
+                .child("Chrome profile")
+                .child(menu)
+                .child(muted("The extension goes in this profile".into(), cx))
+                .into_any_element(),
+        )
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -393,7 +483,9 @@ impl McpServersView {
         let theme = cx.theme().clone();
         let target = form.target.read(cx).value().trim().to_owned();
         let remote = is_url(&target);
-        let in_chrome = browser::is(&split_words(&target));
+        let words = split_words(&target);
+        let in_chrome = browser::is(&words);
+        let profile = if in_chrome { Self::render_profile(form, &words, cx) } else { None };
         let has_browser = self.servers.read(cx).get().iter().any(|server| match &server.transport {
             Transport::Stdio { args, .. } => browser::is(args),
             Transport::Remote { .. } => false,
@@ -436,6 +528,7 @@ impl McpServersView {
                 )
                 .when(!remote, |this| this.child(Input::new(&form.folder)))
                 .children(values)
+                .children(profile)
                 .when(in_chrome, |this| {
                     this.child(
                         h_flex()
@@ -782,7 +875,10 @@ mod tests {
         else {
             panic!("a program")
         };
-        assert_eq!((read, same), (command, args));
+        assert_eq!((&read, &same), (&command, &args));
+        // Also with a profile whose folder has a space.
+        let words = browser::with_profile(&split_words(&typed), "Profile 4");
+        assert_eq!(browser::profile(&split_words(&join_words(words.iter()))), "Profile 4");
     }
 
     #[test]

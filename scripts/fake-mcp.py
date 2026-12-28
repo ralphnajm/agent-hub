@@ -18,7 +18,7 @@ line `cancelled` for each call cancelled.
 
 `--playwright` stands in for Playwright's MCP server in the user's Chrome, and takes its arguments (as `npx`
 would be given them): `browser_tabs` answers what it was started with (the session's name, the token, whether its
-init page is there), `browser_take_screenshot` a small PNG, and it has no instructions.
+init page is there, the Chrome profile when one is given), `browser_take_screenshot` a small PNG, and it has no instructions.
 
 Its instructions: "<name> keeps the user's notes. Add a note only
 when the user asks for one.", and a paragraph more with `--extra`.
@@ -175,6 +175,8 @@ class Notes:
             init = "there" if os.path.isfile(self.browser.init_page) else "missing"
             text = (f"Tabs of {self.browser.session_name}. Token: {os.environ.get('PLAYWRIGHT_MCP_EXTENSION_TOKEN')}. "
                     f"Init page: {init}.")
+            if self.browser.profile_dir_name:
+                text += f" Profile: {self.browser.profile_dir_name}."
         elif (self.actions and tool == "picture") or (self.browser and tool == "browser_take_screenshot"):
             return {"content": [{"type": "text", "text": "A red pixel."},
                                 {"type": "image", "mimeType": "image/png", "data": PNG}]}
@@ -411,6 +413,7 @@ def main():
     parser.add_argument("--playwright", action="store_true")
     parser.add_argument("--session-name", default="")
     parser.add_argument("--init-page", default="")
+    parser.add_argument("--profile-dir-name", default="")
     args, others = parser.parse_known_args()
     if others and not args.playwright:
         parser.error(f"unrecognized arguments: {' '.join(others)}")

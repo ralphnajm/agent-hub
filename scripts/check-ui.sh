@@ -67,7 +67,7 @@ if [ "${1:-}" = --run-held ]; then
         export XDG_CONFIG_HOME="$dir/xdg/config" XDG_DATA_HOME="$dir/xdg/data"
         export XDG_STATE_HOME="$dir/xdg/state" XDG_CACHE_HOME="$dir/xdg/cache"
         # Ignore overrides that can point Git and the agents back at the operator's files.
-        unset GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS CODEX_HOME CLAUDE_CONFIG_DIR XDG_RUNTIME_DIR APPIMAGE APPDIR OWD
+        unset GIT_CONFIG GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS CODEX_HOME CLAUDE_CONFIG_DIR CHROME_USER_DATA_DIR CHROME_CONFIG_HOME XDG_RUNTIME_DIR APPIMAGE APPDIR OWD
         cat > "$GIT_CONFIG_GLOBAL" <<'GITCONFIG'
 [user]
     name = Demo

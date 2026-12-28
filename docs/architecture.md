@@ -1118,6 +1118,10 @@ a pinned version, its options and the name of the token's variable), and from th
   others. `--session-name` names the group after the thread, and `--resume-session` takes a free group of that name up
   again, so tabs outlive the 10 idle minutes and a restart. The token (`PLAYWRIGHT_MCP_EXTENSION_TOKEN`) connects
   without a dialog.
+- *The Chrome profile* is the one the extension is in: `--profile-dir-name` with its folder (`Default` when left out).
+  The form reads the profiles' names, and which was used last, from Chrome's `Local State` (`gateway::browser::profiles`,
+  where Playwright looks for it, and nothing else from it), and changes the option in the command. A new server gets the
+  one used last. With one profile, or no file to read, there's nothing to pick.
 - *Screenshots bring their tab to the front.* Chrome (157) draws no tab that isn't in front of its window, so with two
   threads in one window most screenshots timed out. The script given with `--init-page`
   ([`browser_init.cjs`](../crates/ar-tools/src/gateway/browser_init.cjs)) has each bring its tab forward first and try

@@ -628,7 +628,7 @@ impl ChatView {
         self.workspace
             .as_ref()
             .and_then(gpui::WeakEntity::upgrade)
-            .is_some_and(|workspace| !workspace.read(cx).bot_running_tasks(&bot.id).is_empty())
+            .is_some_and(|workspace| !workspace.read(cx).bot_running_tasks(&bot.id, cx).is_empty())
     }
 
     /// Attaches the files at `paths` to the message: each a chip at the

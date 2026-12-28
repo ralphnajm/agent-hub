@@ -75,8 +75,14 @@ mark
 click 835 746
 changed 625 500 425 230
 shot some-running
-# Each ticket's page says the same of its own work.
+# In review, the one still at work counts on; the idle one is done with.
 key Escape
+sh for n in 5 6; do python3 scripts/mcp-call.py "hello watcher" task_update "{\"id\": \"t$n\", \"status\": \"in_review\"}" || exit; done
+entity thread "title=Task AH-5: Busy task 5" state=running
+text 1 running · 2 paused
+notext 1 running · 2 paused · 1 idle
+shot in-review
+# Each ticket's page says the same of its own work.
 click Tickets
 text Search tickets
 click All tickets

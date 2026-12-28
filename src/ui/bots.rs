@@ -53,15 +53,19 @@ pub(super) enum BotStart<'a> {
 
 impl WorkspaceView {
     /// The bot `id`'s running tasks: those it owns that are in development,
-    /// with a thread executing them; by id.
-    pub(super) fn bot_running_tasks(&self, id: &str) -> Vec<&Task> {
+    /// with a thread executing them, and the other open ones whose thread is
+    /// at work, such as a planner or a fix while the ticket is in review; by id.
+    pub(super) fn bot_running_tasks(&self, id: &str, cx: &App) -> Vec<&Task> {
         let assignee = Assignee::Bot { id: id.to_owned() };
         let mut tasks: Vec<&Task> = self
             .tasks
             .tasks()
             .all()
             .filter(|task| task.works_for() == assignee)
-            .filter(|task| task.status == Status::InDevelopment && task.threads.executing.is_some())
+            .filter(|task| {
+                (task.status == Status::InDevelopment && task.threads.executing.is_some())
+                    || self.work_state(task, cx).is_some_and(|state| state.at_work())
+            })
             .collect();
         tasks.sort_by_key(|task| task.id);
         tasks

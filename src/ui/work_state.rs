@@ -118,6 +118,11 @@ impl WorkState {
         }
     }
 
+    /// Whether its agent is in the middle of something, also while that waits for an answer.
+    pub(super) fn at_work(&self) -> bool {
+        self.standing() == Standing::Running || matches!(self, Self::OnBot(_) | Self::OnYou)
+    }
+
     /// The state in a word or two, at `now`.
     pub(super) fn word(&self, now: i64) -> SharedString {
         match self {

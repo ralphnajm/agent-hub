@@ -1,4 +1,4 @@
-//! The tasks a bot has in development, from its thread: a pill centered
+//! The tasks a bot has in development or an agent at work on, from its thread: a pill centered
 //! above the message box that sums up what their threads are doing ("2
 //! running · 1 paused") and opens a panel of them. Each row shows the task,
 //! its agent, what its thread is doing and for how long, the working ones
@@ -85,14 +85,14 @@ fn summary(standings: &[Standing]) -> String {
 }
 
 impl WorkspaceView {
-    /// The tasks bot `bot` has in development, as the panel's rows show
+    /// The running tasks of bot `bot`, as the panel's rows show
     /// them: running first, then waiting on someone, paused and idle.
     fn running_rows(&self, bot: &str, cx: &gpui::App) -> Vec<Row> {
         let mut rows: Vec<Row> = self
-            .bot_running_tasks(bot)
+            .bot_running_tasks(bot, cx)
             .into_iter()
             .filter_map(|task| {
-                let thread = task.threads.executing.as_ref()?;
+                let thread = task.work_thread()?;
                 let meta = self.workspace.thread(&thread.repo, &thread.id);
                 let runner = self.runners.get(&thread.id).map(|runner| runner.read(cx));
                 let agent = runner.and_then(crate::runner::ThreadRunner::agent_kind).or(meta.map(|meta| meta.agent))?;
@@ -108,7 +108,7 @@ impl WorkspaceView {
     }
 
     /// The pill above the message box of bot `bot`'s thread while it has
-    /// tasks in development, summing up what they do and opening the panel
+    /// running tasks, summing up what they do and opening the panel
     /// of them.
     pub(super) fn render_running_tasks(&mut self, bot: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let standings: Vec<Standing> = self.running_rows(bot, cx).iter().map(|row| row.doing.standing()).collect();

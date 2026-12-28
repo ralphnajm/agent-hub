@@ -82,6 +82,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- Cards in an agent's message can name a Linear ticket or a GitHub pull request by its key (`WW-9674`, `agent-review#123`). They showed as code with an error.
 - A bot gets your pull request comment once and answers on the pull request. Its chat shows one quiet row you can open to see the work. If the agent leaves a reply without posting it there, the reply still shows in chat.
 
 - A thread whose agent's program is no longer installed stays that agent's and says so, instead of turning into another agent's thread.

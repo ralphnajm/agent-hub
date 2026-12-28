@@ -1127,7 +1127,7 @@ mod tests {
     fn the_cards_example_is_a_widget() {
         let blocks = ar_tasks::widgets::blocks(CARDS_GUIDANCE);
         assert_eq!(blocks.len(), 1);
-        let block = ar_tasks::widgets::parse(blocks[0].1);
+        let block = ar_tasks::widgets::parse(blocks[0].1, &ar_tasks::hosted_keys::HostedKeys::default());
         assert!(matches!(block, ar_tasks::widgets::Block::Widget(_)), "{block:?}");
         assert!(CARDS_GUIDANCE.lines().count() <= 8);
     }

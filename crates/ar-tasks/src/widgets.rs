@@ -23,6 +23,7 @@ use std::ops::Range;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::hosted_keys::{HostedKeys, HostedTarget};
 use crate::model::{Status, Task, TaskId};
 use crate::review::{CodeReview, ReviewRef};
 use crate::tasks::Tasks;
@@ -72,6 +73,9 @@ pub struct WorkItems {
 pub struct WorkItem {
     pub ticket: Option<TaskId>,
     pub review: Option<ReviewRef>,
+    /// What the agent called a ticket or review on a host (`WW-9514`), whose id says nothing to people.
+    pub ticket_key: Option<String>,
+    pub review_key: Option<String>,
     /// The agent's title: shown only for an item with neither, or one that isn't there.
     pub title: Option<String>,
     pub facts: Vec<Fact>,
@@ -267,8 +271,14 @@ impl WorkItems {
             let bound = tasks.map(|tasks| item.bind(tasks));
             let mut parts = Vec::new();
             let mut head = String::new();
-            if let Some(id) = item.ticket {
-                let _ = write!(head, "{id} ");
+            match (&item.ticket_key, item.ticket) {
+                (Some(key), _) => {
+                    let _ = write!(head, "{key} ");
+                }
+                (None, Some(id)) => {
+                    let _ = write!(head, "{id} ");
+                }
+                (None, None) => {}
             }
             // The ticket's title when it's there, else the agent's.
             match bound.as_ref().and_then(|bound| bound.task) {
@@ -280,8 +290,8 @@ impl WorkItems {
             }
             parts.push(head.trim().to_owned());
             match (bound.as_ref().and_then(|bound| bound.review), item.review) {
-                (Some(review), _) => parts.push(format!("{} {}", review.id, review.state().label())),
-                (None, Some(name)) => parts.push(name.to_string()),
+                (Some(review), _) => parts.push(format!("{} {}", review.key(), review.state().label())),
+                (None, Some(name)) => parts.push(item.review_key.clone().unwrap_or_else(|| name.to_string())),
                 (None, None) => {}
             }
             for fact in &item.facts {
@@ -313,7 +323,8 @@ impl WorkItems {
 
 /// Reads a widget block's text (what's between its fences). Never fails:
 /// what isn't a widget is [`Block::Malformed`], to show as it was written.
-pub fn parse(body: &str) -> Block {
+/// `keys` are the hosts' keys an item may name its ticket or review by.
+pub fn parse(body: &str, keys: &HostedKeys) -> Block {
     let value: Value = match serde_json::from_str(body) {
         Ok(value) => value,
         Err(err) => return Block::Malformed { error: format!("Not JSON: {err}") },
@@ -325,7 +336,7 @@ pub fn parse(body: &str) -> Block {
         return Block::Malformed { error: "No kind".to_owned() };
     };
     match kind {
-        WorkItems::KIND => match work_items(value.clone()) {
+        WorkItems::KIND => match work_items(value.clone(), keys) {
             Ok(list) => Block::Widget(Widget::WorkItems(list)),
             Err(error) => Block::Malformed { error },
         },
@@ -378,7 +389,7 @@ struct RawAction {
     message: Option<String>,
 }
 
-fn work_items(value: Value) -> Result<WorkItems, String> {
+fn work_items(value: Value, keys: &HostedKeys) -> Result<WorkItems, String> {
     let raw: RawList = serde_json::from_value(value).map_err(|err| err.to_string())?;
     if raw.items.is_empty() {
         return Err("No items".to_owned());
@@ -387,20 +398,20 @@ fn work_items(value: Value) -> Result<WorkItems, String> {
         .items
         .into_iter()
         .enumerate()
-        .map(|(number, item)| work_item(item).map_err(|err| format!("Item {}: {err}", number + 1)))
+        .map(|(number, item)| work_item(item, keys).map_err(|err| format!("Item {}: {err}", number + 1)))
         .collect::<Result<Vec<_>, _>>()?;
     let actions = raw
         .actions
         .into_iter()
-        .map(|action| action_of(action, None, None))
+        .map(|action| action_of(action, None, None, keys))
         .filter_map(Result::transpose)
         .collect::<Result<_, _>>()?;
     Ok(WorkItems { title: text(raw.title), items, actions, fallback: text(raw.fallback) })
 }
 
-fn work_item(raw: RawItem) -> Result<WorkItem, String> {
-    let ticket = raw.ticket.as_deref().map(ticket_id).transpose()?;
-    let review = raw.review.as_deref().map(review_name).transpose()?;
+fn work_item(raw: RawItem, keys: &HostedKeys) -> Result<WorkItem, String> {
+    let ticket = raw.ticket.as_deref().map(|text| ticket_id(text, keys)).transpose()?;
+    let review = raw.review.as_deref().map(|text| review_name(text, keys)).transpose()?;
     let title = text(raw.title);
     if ticket.is_none() && review.is_none() && title.is_none() {
         return Err("needs a ticket, a review or a title".to_owned());
@@ -418,16 +429,23 @@ fn work_item(raw: RawItem) -> Result<WorkItem, String> {
         .actions
         .into_iter()
         .take(MOST_ACTIONS)
-        .map(|action| action_of(action, ticket, review))
+        .map(|action| action_of(action, ticket, review, keys))
         .filter_map(Result::transpose)
         .collect::<Result<_, _>>()?;
-    Ok(WorkItem { ticket, review, title, facts, note: text(raw.note), actions })
+    let ticket_key = text(raw.ticket).filter(|_| ticket.is_some_and(TaskId::is_hosted));
+    let review_key = text(raw.review).filter(|_| matches!(review, Some(ReviewRef::Id(id)) if id.is_hosted()));
+    Ok(WorkItem { ticket, review, ticket_key, review_key, title, facts, note: text(raw.note), actions })
 }
 
 /// An action, on the item's ticket or review unless it names its own.
-fn action_of(raw: RawAction, ticket: Option<TaskId>, review: Option<ReviewRef>) -> Result<Option<Action>, String> {
-    let own_ticket = raw.ticket.as_deref().map(ticket_id).transpose()?;
-    let own_review = raw.review.as_deref().map(review_name).transpose()?;
+fn action_of(
+    raw: RawAction,
+    ticket: Option<TaskId>,
+    review: Option<ReviewRef>,
+    keys: &HostedKeys,
+) -> Result<Option<Action>, String> {
+    let own_ticket = raw.ticket.as_deref().map(|text| ticket_id(text, keys)).transpose()?;
+    let own_review = raw.review.as_deref().map(|text| review_name(text, keys)).transpose()?;
     let ticket_of = |what: &str| own_ticket.or(ticket).ok_or_else(|| format!("{what} needs a ticket"));
 
     let kind = match raw.action.trim() {
@@ -467,13 +485,22 @@ fn action_of(raw: RawAction, ticket: Option<TaskId>, review: Option<ReviewRef>) 
     Ok(Some(Action { label, kind }))
 }
 
-fn ticket_id(text: &str) -> Result<TaskId, String> {
+/// The ticket `text` names: `AH-42`, or its key on its host (`WW-9514`).
+fn ticket_id(text: &str, keys: &HostedKeys) -> Result<TaskId, String> {
     let text = text.trim();
-    TaskId::named(text).ok_or_else(|| format!("{text} isn't a ticket id, such as AH-42"))
+    let hosted = || match keys.get(text) {
+        Some(HostedTarget::Ticket(id)) => Some(id),
+        _ => None,
+    };
+    TaskId::named(text).or_else(hosted).ok_or_else(|| format!("{text} isn't a ticket Agent Hub has, such as AH-42"))
 }
 
-fn review_name(text: &str) -> Result<ReviewRef, String> {
-    text.parse()
+/// The review `text` names: `PR-12`, or its key on its host (`agent-review#123`).
+fn review_name(text: &str, keys: &HostedKeys) -> Result<ReviewRef, String> {
+    text.parse().or_else(|err| match keys.get(text.trim()) {
+        Some(HostedTarget::Review(id)) => Ok(id.into()),
+        _ => Err(err),
+    })
 }
 
 /// `text` trimmed, unless that leaves nothing.
@@ -520,12 +547,12 @@ pub fn blocks(markdown: &str) -> Vec<(Range<usize>, &str)> {
 }
 
 /// `markdown` with each widget block in its fallback text, for where widgets can't show.
-pub fn replace_blocks(markdown: &str, tasks: Option<&Tasks>) -> String {
+pub fn replace_blocks(markdown: &str, keys: &HostedKeys, tasks: Option<&Tasks>) -> String {
     let mut out = String::with_capacity(markdown.len());
     let mut from = 0;
     for (range, body) in blocks(markdown) {
         out.push_str(&markdown[from..range.start]);
-        out.push_str(&parse(body).fallback(body, tasks));
+        out.push_str(&parse(body, keys).fallback(body, tasks));
         out.push('\n');
         from = range.end;
     }
@@ -553,6 +580,11 @@ mod tests {
         tasks.apply(&Role::Operator, Op::Create(new), 1).unwrap().created.unwrap()
     }
 
+    /// A block with no host's keys about.
+    fn read(body: &str) -> Block {
+        parse(body, &HostedKeys::default())
+    }
+
     fn list(block: Block) -> WorkItems {
         match block {
             Block::Widget(Widget::WorkItems(list)) => list,
@@ -578,7 +610,7 @@ mod tests {
     #[test]
     fn a_card_names_a_pull_request_by_either_field() {
         let card = |field: &str| {
-            parse(&format!(
+            read(&format!(
                 r#"{{"kind": "work-items", "items": [{{"{field}": "PR-12", "actions": [{{"do": "open", "{field}": "CR-4"}}]}}]}}"#
             ))
         };
@@ -587,8 +619,33 @@ mod tests {
     }
 
     #[test]
+    fn a_card_names_a_ticket_and_a_pull_request_by_their_hosts_keys() {
+        let (ticket, review) = (TaskId::hosted(7), crate::ReviewId::hosted(3));
+        let keys = HostedKeys::of([
+            ("WW-9674", HostedTarget::Ticket(ticket)),
+            ("agent-review#123", HostedTarget::Review(review)),
+        ]);
+        let body = r#"{"kind": "work-items", "items": [
+            {"ticket": "WW-9674", "pull_request": "PR-62", "actions": [{"do": "start"}]},
+            {"pull_request": "agent-review#123", "actions": [{"do": "open", "ticket": "ww-9674"}]}]}"#;
+        let block = parse(body, &keys);
+        assert_eq!(block.fallback(body, None), "- WW-9674 · PR-62\n- agent-review#123");
+        let list = list(block);
+        assert_eq!(list.items[0].ticket, Some(ticket));
+        assert_eq!(list.items[0].review, Some(ReviewRef::Id(crate::ReviewId(62))));
+        assert_eq!(list.items[0].actions[0].kind, ActionKind::Start(ticket));
+        assert_eq!(list.items[1].review, Some(ReviewRef::Id(review)));
+        assert_eq!(list.items[1].actions[0].kind, ActionKind::Open(Open::Ticket(ticket)));
+        // One Agent Hub doesn't have, or that names the other kind.
+        for wrong in [r#"{"ticket": "WW-1"}"#, r#"{"ticket": "agent-review#123"}"#, r#"{"review": "WW-9674"}"#] {
+            let body = format!(r#"{{"kind": "work-items", "items": [{wrong}]}}"#);
+            assert!(matches!(parse(&body, &keys), Block::Malformed { .. }), "{wrong}");
+        }
+    }
+
+    #[test]
     fn parses_a_work_item_list() {
-        let list = list(parse(STATUS));
+        let list = list(read(STATUS));
         assert_eq!(list.title.as_deref(), Some("Where things stand"));
         assert_eq!(list.items.len(), 3);
         let first = &list.items[0];
@@ -615,7 +672,7 @@ mod tests {
 
     #[test]
     fn malformed_blocks_say_why() {
-        let malformed = |body: &str| match parse(body) {
+        let malformed = |body: &str| match read(body) {
             Block::Malformed { error } => error,
             other => panic!("{body} parsed as {other:?}"),
         };
@@ -627,7 +684,10 @@ mod tests {
             malformed(r#"{"kind": "work-items", "items": [{}]}"#),
             "Item 1: needs a ticket, a review or a title"
         );
-        assert!(malformed(r#"{"kind": "work-items", "items": [{"ticket": "154"}]}"#).contains("isn't a ticket id"));
+        assert!(
+            malformed(r#"{"kind": "work-items", "items": [{"ticket": "154"}]}"#)
+                .contains("isn't a ticket Agent Hub has")
+        );
         assert!(
             malformed(r#"{"kind": "work-items", "items": [{"ticket": "t1", "actions": [{"do": "deploy"}]}]}"#)
                 .contains("deploy isn't an action")
@@ -645,7 +705,7 @@ mod tests {
         for old in ["approve", "request_changes", "request-changes"] {
             let body =
                 format!(r#"{{"kind": "work-items", "items": [{{"title": "x", "actions": [{{"do": "{old}"}}]}}]}}"#);
-            let list = list(parse(&body));
+            let list = list(read(&body));
             assert!(list.items[0].actions.is_empty(), "{old}");
         }
     }
@@ -653,20 +713,20 @@ mod tests {
     #[test]
     fn unknown_kinds_keep_their_fallback() {
         let unknown = r#"{"kind": "progress", "steps": [], "fallback": "3 of 5 done"}"#;
-        assert_eq!(parse(unknown), Block::Unknown { kind: "progress".into(), fallback: Some("3 of 5 done".into()) });
-        assert_eq!(parse(unknown).fallback(unknown, None), "3 of 5 done");
+        assert_eq!(read(unknown), Block::Unknown { kind: "progress".into(), fallback: Some("3 of 5 done".into()) });
+        assert_eq!(read(unknown).fallback(unknown, None), "3 of 5 done");
         let bare = r#"{"kind": "progress"}"#;
-        assert_eq!(parse(bare).fallback(bare, None), format!("```{LANGUAGE}\n{bare}\n```"));
+        assert_eq!(read(bare).fallback(bare, None), format!("```{LANGUAGE}\n{bare}\n```"));
     }
 
     #[test]
     fn falls_back_to_text() {
         // The agent's own fallback wins.
         let own = r#"{"kind": "work-items", "items": [{"ticket": "t1"}], "fallback": "t1 is ready"}"#;
-        assert_eq!(parse(own).fallback(own, None), "t1 is ready");
+        assert_eq!(read(own).fallback(own, None), "t1 is ready");
         // Else one is made from the block, with the tasks' titles and states when at hand.
         assert_eq!(
-            parse(STATUS).fallback(STATUS, None),
+            read(STATUS).fallback(STATUS, None),
             "**Where things stand**\n\n\
              - AH-1 · PR-12 · Preview: https://t1.example.com\n\
              - AH-2 · Env: vault · not deployed\n\
@@ -675,14 +735,17 @@ mod tests {
         );
         let mut tasks = Tasks::default();
         ticket(&mut tasks, "Fix login");
-        let text = parse(STATUS).fallback(STATUS, Some(&tasks));
+        let text = read(STATUS).fallback(STATUS, Some(&tasks));
         assert!(text.contains("- AH-1 Fix login (To do) · PR-12 · Preview"), "{text}");
         // A message's blocks, in its text.
         let message = format!("Here's where we are:\n\n```{LANGUAGE}\n{own}\n```\n\nMore soon.\n");
-        assert_eq!(replace_blocks(&message, None), "Here's where we are:\n\nt1 is ready\n\nMore soon.\n");
+        assert_eq!(
+            replace_blocks(&message, &HostedKeys::default(), None),
+            "Here's where we are:\n\nt1 is ready\n\nMore soon.\n"
+        );
         // Other code blocks stay, and an unclosed one isn't a block yet.
         let other = format!("```json\n{own}\n```\n```{LANGUAGE}\n{own}\n");
-        assert_eq!(replace_blocks(&other, None), other);
+        assert_eq!(replace_blocks(&other, &HostedKeys::default(), None), other);
     }
 
     #[test]

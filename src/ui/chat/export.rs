@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 use crate::runner::AppPrompt;
 use ar_agents::transcript::Item;
 use ar_store::threads::ThreadMeta;
+use ar_tasks::hosted_keys::HostedKeys;
 
-/// `items` of the thread `meta` as markdown.
-pub(super) fn thread_markdown(meta: &ThreadMeta, items: &[Item]) -> String {
+/// `items` of the thread `meta` as markdown; its cards may name tickets by their hosts' `keys`.
+pub(super) fn thread_markdown(meta: &ThreadMeta, items: &[Item], keys: &HostedKeys) -> String {
     let mut out = format!("# {}\n\nA conversation with {}.\n", meta.title, meta.agent.name());
     if let Some(branch) = &meta.branch {
         let _ = writeln!(out, "Branch: {branch}");
@@ -36,7 +37,7 @@ pub(super) fn thread_markdown(meta: &ThreadMeta, items: &[Item]) -> String {
             Item::Agent { text, .. } => {
                 out.push_str("\n## The agent\n\n");
                 // Its cards, as the text they stand for.
-                out.push_str(ar_tasks::widgets::replace_blocks(text, None).trim());
+                out.push_str(ar_tasks::widgets::replace_blocks(text, keys, None).trim());
                 out.push('\n');
             }
             Item::Tool(tool) => {
@@ -63,12 +64,17 @@ pub(super) fn thread_markdown(meta: &ThreadMeta, items: &[Item]) -> String {
 
 /// Writes the thread `meta` to the `scratch` folder of the thread that
 /// mentions it, and returns the file's path.
-pub(super) fn export_thread(scratch: &Path, meta: &ThreadMeta, items: &[Item]) -> std::io::Result<PathBuf> {
+pub(super) fn export_thread(
+    scratch: &Path,
+    meta: &ThreadMeta,
+    items: &[Item],
+    keys: &HostedKeys,
+) -> std::io::Result<PathBuf> {
     let dir = scratch.join("threads");
     std::fs::create_dir_all(&dir)?;
     let safe: String = meta.id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     let path = dir.join(format!("{safe}.md"));
-    std::fs::write(&path, thread_markdown(meta, items))?;
+    std::fs::write(&path, thread_markdown(meta, items, keys))?;
     Ok(path)
 }
 
@@ -89,7 +95,7 @@ mod tests {
             ends_turn: false,
         }];
         assert_eq!(
-            thread_markdown(&meta, &items),
+            thread_markdown(&meta, &items, &HostedKeys::default()),
             "# Fix the login\n\nA conversation with Claude Code.\n\n## The agent\n\nStatus:\n\n- AH-1 · not deployed\n"
         );
     }
@@ -152,7 +158,7 @@ mod tests {
             },
         ];
         assert_eq!(
-            thread_markdown(&meta, &items),
+            thread_markdown(&meta, &items, &HostedKeys::default()),
             "# Fix the login\n\nA conversation with Claude Code.\nBranch: fix-login\n\n## The user\n\nFix the login\n\n\
              Attached: shot.png\n\n## The agent\n\nDone.\n\n_Stopped_\n\n\
              _Continued with Codex · Claude Code reached its usage limit_\n"

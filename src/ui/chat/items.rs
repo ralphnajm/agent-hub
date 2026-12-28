@@ -259,7 +259,12 @@ pub(super) fn render_agent(
     let feedback = chat.copy_feedback.clone();
     // Its widget blocks show as cards.
     let extensions = if text.contains(ar_tasks::widgets::LANGUAGE) {
-        let cards = super::cards::CardsPlugin { view: view.clone(), index, message: text.into() };
+        let cards = super::cards::CardsPlugin {
+            view: view.clone(),
+            index,
+            message: text.into(),
+            keys: crate::tasks::hosted_keys(cx),
+        };
         Some(extensions.unwrap_or_else(|| MarkdownExtensions::default().parser_revision(1)).plugin(cards))
     } else {
         extensions

@@ -442,7 +442,7 @@ impl ChatView {
                 let items = crate::data::database()
                     .read(|read| thread_data::transcript(read, &thread.id, 0..usize::MAX))
                     .unwrap_or_default();
-                match export_thread(&self.scratch, thread, &items) {
+                match export_thread(&self.scratch, thread, &items, &crate::tasks::hosted_keys(cx)) {
                     Ok(path) => InlineToken::new(format!("thread:{}", thread.id), format!("@{}", path.display()))
                         .with_label(thread.title.clone()),
                     Err(err) => {

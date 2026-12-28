@@ -2,6 +2,8 @@
 # the ticket beside the chat; a look-alike nothing here has (ISO-9001) stays plain text. Recorded
 # responses only (scripts/fake-curl.sh): nothing reaches Linear.
 # setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# A card in a message names a Linear ticket by that key too, and shows it live.
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000d-1-0 "Linear cards" "" idle "$(printf 'Where it stands:\n\n```agent-hub-cards\n{"kind": "work-items", "items": [{"ticket": "WW-1", "note": "not deployed"}]}\n```\n')"
 # env: AGENT_HUB_SECRETS=file
 # env: AR_TEST_CURL=$REPO/../bin/fake-curl
 # env: AR_TEST_SETTINGS=integrations
@@ -32,3 +34,7 @@ click last WW-1
 text Close ticket
 text Open full
 shot ticket
+click Close ticket
+click Linear cards
+textmatch Work item WW-1 .+
+shot card

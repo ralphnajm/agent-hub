@@ -27,6 +27,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::delivery::Origin;
 use ar_agents::transcript::Item;
+use ar_tasks::hosted_keys::HostedKeys;
 use ar_tasks::model::Status;
 use ar_tasks::widgets::{
     self, Action, ActionKind, ActionState, Block, Fact, LANGUAGE, Open, Widget, WorkItem, WorkItems,
@@ -57,6 +58,8 @@ pub(super) struct CardsPlugin {
     pub view: Entity<ChatView>,
     pub index: usize,
     pub message: Arc<str>,
+    /// The keys tickets and reviews have on their hosts, which a card may name them by.
+    pub keys: Arc<HostedKeys>,
 }
 
 impl MarkdownPlugin for CardsPlugin {
@@ -74,7 +77,7 @@ impl MarkdownPlugin for CardsPlugin {
             return None;
         }
         let source = cx.node_source(node).unwrap_or_default();
-        let block = widgets::parse(&code.value);
+        let block = widgets::parse(&code.value, &self.keys);
         // Search, selection and copying read the text it stands for.
         let text = block.fallback(&code.value, None);
         let parsed = Parsed {
@@ -223,13 +226,13 @@ impl Cards<'_> {
         if let Some(review) = bound.review {
             let _ = write!(label, "{} ", review.key());
         } else if let Some(id) = item.ticket {
-            let _ = write!(label, "{id} ");
+            let _ = write!(label, "{} ", tasks.known_key(id));
         }
         label.push_str(&bound.title);
         if let Some(review) = bound.review {
             let _ = write!(label, " · {}", crate::ui::review::state_words(review));
             if let (Some(id), Some(task)) = (item.ticket, bound.task) {
-                let _ = write!(label, " · Ticket {id} {}", task.status.label());
+                let _ = write!(label, " · Ticket {} {}", tasks.known_key(id), task.status.label());
             }
         } else if let Some(task) = bound.task {
             let _ = write!(label, " · {}", task.status.label());

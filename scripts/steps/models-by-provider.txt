@@ -1,20 +1,23 @@
-# Every picker shows one list: the models by provider, each with its logo, and a Sign in for the provider that isn't
-# signed in. A chat, a ticket and its card show the model they run on, and the board filters by provider, then model.
+# Every picker has a tab for each provider, with its logo and its models, or a Sign in when it isn't signed in. A chat, a ticket and its card show the model they run on, and the board filters by provider, then model.
 # setup: mkdir -p "$HOME/claude-account" && printf good-code >"$HOME/claude-account/code"
 # env: FAKE_CLAUDE_ACCOUNT=$HOME/claude-account
 # env: AR_TEST_BROWSER=/bin/true
 text Message Hub
 within 20 text Start a chat
 click Model and effort
+# It opens on the model's provider.
+within 20 text GPT-6.2 Sol
+notext Sign in to Claude
 # Claude isn't signed in: its models are a Sign in away.
+click Claude models
 within 20 text Sign in to Claude
-text GPT-6.2 Sol
-notext Claude Opus 5.5
+notext GPT-6.2 Sol
 settled
 shot signed-out
 click Sign in to Claude
 within 30 text Claude Opus 5.5
 notext Sign in to Claude
+notext GPT-6.2 Sol
 settled
 shot signed-in
 click Claude Sonnet 5.5
@@ -38,6 +41,18 @@ key g
 text Choose model…
 text Default model
 text Use the strongest model
+text GPT-6.2 Sol
+notext Claude Opus 5.5
+# Typing finds the models of both.
+type opus
+text Claude Opus 5.5
+settled
+shot ticket-search
+key ctrl+a
+key BackSpace
+text GPT-6.2 Sol
+click Claude models
+notext GPT-6.2 Sol
 settled
 shot ticket-models
 click Claude Opus 5.5

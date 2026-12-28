@@ -4,6 +4,7 @@ click Demo · Settings
 click Models settings
 settled
 click Choose default model
+click Claude models
 click Claude Sonnet 5.5
 within 10 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'default_model' => claude-code/claude-sonnet-5-5
 settled
@@ -44,6 +45,7 @@ click Demo · Settings
 click Models settings
 settled
 click Choose default model
+click ChatGPT models
 click GPT-6.2 Astra
 within 10 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'settings' AND id = 'default_model' => openai-codex/gpt-6.2-astra
 click Conversations

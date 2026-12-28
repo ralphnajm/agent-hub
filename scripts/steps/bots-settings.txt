@@ -9,6 +9,7 @@ notext Works in
 notext All repos
 type Helper
 click Choose model
+click Claude models
 click Claude Haiku 5.5
 shot new-bot-model
 click Make bot
@@ -23,6 +24,7 @@ click Settings
 shot settings
 # Its model, picked from the list every picker has.
 click Choose model
+click ChatGPT models
 click GPT-6 Luna
 entity bot name=Helper agent=hub model=openai-codex/gpt-6-luna
 # Its avatar is a button: what can be done with it.

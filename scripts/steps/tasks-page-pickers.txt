@@ -17,6 +17,7 @@ click 1061 315                # You
 entity task "title=Review the docs" assignee.type=person assignee.id=operator
 key g
 text Choose model…
+click ChatGPT models
 click GPT-6 Luna
 click Default effort
 entity task "title=Review the docs" assignee.type=person assignee.id=operator agent.kind=hub agent.model=openai-codex/gpt-6-luna

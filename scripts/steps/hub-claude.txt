@@ -27,8 +27,7 @@ key Return
 within 30 item OK: hello gpt
 # The same thread on Claude, which gets the conversation so far.
 click Model and effort
-settled
-scroll 920 620 -40
+click Claude models
 settled
 shot picker
 click Claude Sonnet 5.5
@@ -54,8 +53,7 @@ shot claude
 # And back.
 click Model and effort
 settled
-scroll 920 620 40
-settled
+click ChatGPT models
 click GPT-6.2 Astra
 key Escape
 click Message Hub
@@ -65,8 +63,7 @@ within 30 item OK: back on gpt
 # Charged to usage credits: paused until the reset, on Claude only.
 click Model and effort
 settled
-scroll 920 620 -40
-settled
+click Claude models
 click Claude Sonnet 5.5
 key Escape
 click Message Hub

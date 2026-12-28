@@ -11,6 +11,7 @@ text Stay on Claude Code
 text Claude Opus 5.5
 settled
 shot picker
+click ChatGPT models
 click GPT-6.2 Sol
 text Message Hub
 click Stay on Claude Code
@@ -22,6 +23,7 @@ key Return
 item OK: continue the notes
 entity thread "title=start the notes" agent=claude state=idle
 click Model and effort
+click Claude models
 click Claude Sonnet 5.5
 text Message Hub
 notext Message Claude Code

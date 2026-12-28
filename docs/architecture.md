@@ -1041,9 +1041,9 @@ setting any more, is what threads still on Claude Code or Codex go by.
 
 #### Picking a model
 
-Every picker shows one list ([`src/ui/models.rs`](../src/ui/models.rs)): the models Hub offers (`AgentOffer`), grouped
-under Claude and ChatGPT with their logos, and a Sign in in place of the models of a provider that isn't signed in. The
-chat's has the effort under it, a ticket's picker asks for it next. A thread from before Hub also has "Stay on Claude
+Every picker shows the models Hub offers (`AgentOffer`) the same way ([`src/ui/models.rs`](../src/ui/models.rs)): a tab
+each for Claude and ChatGPT with their logos, open on the current model's, and a Sign in in place of the models of a
+provider that isn't signed in. Typing in a ticket's picker finds the models of both. The chat's has the effort under it, a ticket's picker asks for it next. A thread from before Hub also has "Stay on Claude
 Code": a model picked in it carries it on in Hub with the next message
 (see [below](#continuing-a-thread-with-another-agent)).
 

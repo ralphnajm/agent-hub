@@ -51,7 +51,7 @@ notes of its GitHub release.
 
 ### Changed
 
-- You pick a model, not an agent. Every picker (chats, tickets, bots, Settings) has one list, Claude's and ChatGPT's models each under their logo, and a provider that isn't signed in has its Sign in there. Chats, tickets, bots and hover cards show the model they run on, before they start too.
+- You pick a model, not an agent. Every picker (chats, tickets, bots, Settings) has a tab for Claude and one for ChatGPT, each with its logo and models, and a provider that isn't signed in has its Sign in there. Chats, tickets, bots and hover cards show the model they run on, before they start too.
 - Settings > Agents is now Models: the default model, then Claude (account, usage, and the Claude Code program with its command, version and updates) and ChatGPT (account and usage). The switches for agents and the permission mode are gone.
 - Threads and bots you have on Claude Code or Codex stay on them. Pick a model in one and it goes on with that in Hub, with its conversation handed over.
 - Setup starts with signing in to Claude, ChatGPT or both, in place of choosing agents.
@@ -95,6 +95,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- A ticket's picker opened with its key, such as S for the status, takes what you type as its search. The keys went to the ticket's shortcuts instead.
 - A GitHub pull request you approved says "Approved" on its button until you're asked for another review. It kept offering Approve.
 - Cards in an agent's message can name a Linear ticket or a GitHub pull request by its key (`WW-9674`, `agent-review#123`). They showed as code with an error.
 - A bot gets your pull request comment once and answers on the pull request. Its chat shows one quiet row you can open to see the work. If the agent leaves a reply without posting it there, the reply still shows in chat.

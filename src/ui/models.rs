@@ -1,5 +1,5 @@
-//! The one list of models that every picker shows: grouped by provider, with
-//! its logo, and its Sign in where the provider isn't signed in. And the mark
+//! The models as every picker shows them: a tab for each provider, with its
+//! logo, and its Sign in where the provider isn't signed in. And the mark
 //! of a thread, ticket or bot: its model's provider and the model's name, or
 //! the agent it ran on for those from before Hub.
 
@@ -21,10 +21,13 @@ use super::workspace::{Catalog, WorkspaceView};
 use crate::agents;
 use ar_agents::{AgentKind, ModelOption, Provider};
 
+/// The most of a list of models that shows without scrolling, in pixels.
+const LIST_HEIGHT: f32 = 320.;
+
 /// What picking a model does with its id.
 pub type OnPick = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
-/// A provider's part of the list.
+/// A provider's models, behind its tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     /// None for models of neither provider.
@@ -36,8 +39,13 @@ pub struct Group {
 
 impl Group {
     pub fn name(&self) -> &'static str {
-        self.provider.map_or("Other", Provider::name)
+        group_name(self.provider)
     }
+}
+
+/// The name of the group of `provider`'s models, by which its tab is kept too.
+fn group_name(provider: Option<Provider>) -> &'static str {
+    provider.map_or("Other", Provider::name)
 }
 
 /// `models` by provider, those of the `signed_out` ones left out. A provider
@@ -57,16 +65,53 @@ pub fn groups(models: &[ModelOption], cx: &App) -> Vec<Group> {
     group(models, |provider| subscriptions::signed_out(provider, cx))
 }
 
-/// The list: `current` is checked and in view as it opens, and picking one calls `on_pick`.
+/// The group to show: the one named `tab`, else the first.
+pub fn shown<'a>(groups: &'a [Group], tab: Option<&str>) -> Option<&'a Group> {
+    groups.iter().find(|group| Some(group.name()) == tab).or_else(|| groups.first())
+}
+
+/// What picking a provider's tab does with its group's name.
+pub type OnTab = Rc<dyn Fn(&'static str, &mut Window, &mut App)>;
+
+/// A tab for each of `groups`, `shown` selected; none when there's only one.
+pub fn tabs(groups: &[Group], shown: Option<&str>, on_tab: &OnTab) -> Option<impl IntoElement + use<>> {
+    (groups.len() > 1).then(|| {
+        h_flex().gap_1().children(groups.iter().map(|group| {
+            let (on_tab, name) = (on_tab.clone(), group.name());
+            Button::new((gpui::ElementId::from("provider-tab"), name))
+                .accessibility_label(SharedString::from(format!("{name} models")))
+                .ghost()
+                .small()
+                .rounded_full()
+                .selected(shown == Some(name))
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .children(group.provider.map(|provider| provider_icon(provider).size(IconSize::Sm.px())))
+                        .child(name),
+                )
+                .on_click(move |_, window, cx| on_tab(name, window, cx))
+        }))
+    })
+}
+
+/// The tabs and the models of the one shown: `current` is checked and in view, and picking one calls `on_pick`.
 #[derive(IntoElement)]
 pub struct ModelList {
     models: Vec<ModelOption>,
     current: Option<String>,
+    opens_on: Option<&'static str>,
     on_pick: OnPick,
 }
 
-pub fn list(models: &[ModelOption], current: Option<&str>, on_pick: &OnPick) -> ModelList {
-    ModelList { models: models.to_vec(), current: current.map(str::to_owned), on_pick: on_pick.clone() }
+/// `opens_on` names the tab that shows until another is picked.
+pub fn list(
+    models: &[ModelOption],
+    current: Option<&str>,
+    opens_on: Option<&'static str>,
+    on_pick: &OnPick,
+) -> ModelList {
+    ModelList { models: models.to_vec(), current: current.map(str::to_owned), opens_on, on_pick: on_pick.clone() }
 }
 
 impl RenderOnce for ModelList {
@@ -74,16 +119,22 @@ impl RenderOnce for ModelList {
         let muted = cx.theme().muted_foreground;
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut chosen = None;
-        for group in groups(&self.models, cx) {
-            let heading = h_flex()
-                .px_2()
-                .when(!rows.is_empty(), gpui::Styled::pt_3)
-                .gap_1p5()
-                .text(Text::Sm, cx)
-                .text_color(muted)
-                .children(group.provider.map(|provider| provider_icon(provider).size(IconSize::Sm.px())))
-                .child(group.name());
-            rows.push(heading.into_any_element());
+        let tab = window.use_keyed_state("models-tab", cx, |_, _| None::<&'static str>);
+        let groups = groups(&self.models, cx);
+        let shown = shown(&groups, tab.read(cx).or(self.opens_on)).cloned();
+        let name = shown.as_ref().map(Group::name);
+        let on_tab: OnTab = Rc::new(move |name, _, cx| {
+            tab.update(cx, |tab, cx| {
+                *tab = Some(name);
+                cx.notify();
+            });
+        });
+        let tabs = tabs(&groups, name, &on_tab);
+        // As high as the longest list, so the tabs stay where they are.
+        #[allow(clippy::cast_precision_loss)]
+        let height = groups.iter().map(|group| group.models.len()).max().unwrap_or(0) as f32 * 2.125;
+        let height = (window.rem_size() * height).min(px(LIST_HEIGHT));
+        if let Some(group) = shown {
             if let Some(provider) = group.provider.filter(|_| group.signed_out) {
                 let place = Spot::Thread { id: "models", named: false };
                 let buttons = subscriptions::buttons(provider, place, cx);
@@ -111,7 +162,8 @@ impl RenderOnce for ModelList {
                 rows.push(row.into_any_element());
             }
         }
-        let scroll = window.use_keyed_state("models-scroll", cx, |_, _| {
+        let key = SharedString::from(format!("models-scroll-{}", name.unwrap_or_default()));
+        let scroll = window.use_keyed_state(key, cx, |_, _| {
             let scroll = ScrollHandle::new();
             if let Some(chosen) = chosen {
                 scroll.scroll_to_item(chosen);
@@ -119,16 +171,18 @@ impl RenderOnce for ModelList {
             scroll
         });
         let empty = rows.is_empty();
-        v_flex()
+        let list = v_flex()
             .id("models")
-            .max_h(px(320.))
+            .min_h(height)
+            .max_h(px(LIST_HEIGHT))
             .overflow_y_scroll()
             .track_scroll(scroll.read(cx))
             .gap_0p5()
             .when(empty, |this| {
                 this.child(div().px_2().text(Text::Sm, cx).text_color(muted).child("Checking the models…"))
             })
-            .children(rows)
+            .children(rows);
+        v_flex().gap_3().children(tabs).child(list)
     }
 }
 
@@ -175,8 +229,10 @@ impl ModelPicker {
                     .child(div().w_full().child("Automatic"))
                     .on_click(move |_, window, cx| pick("", window, cx))
             });
-            let models = catalog.read(cx).models_of(AgentKind::Hub);
-            let models = list(models, current.as_deref(), &closing(on_pick.clone()));
+            let catalog = catalog.read(cx);
+            let opens_on = catalog.tab_of(current.as_deref());
+            let models = catalog.models_of(AgentKind::Hub);
+            let models = list(models, current.as_deref(), opens_on, &closing(on_pick.clone()));
             v_flex().w(px(280.)).gap_3().children(automatic).child(models)
         })
     }
@@ -195,6 +251,11 @@ impl Catalog {
     /// The model work without one starts on ([`agents::default_model`]).
     pub fn default_model(&self) -> Option<&ModelOption> {
         agents::default_model(self.models_of(AgentKind::Hub))
+    }
+
+    /// The tab with `model` of Hub, or with the default model without one.
+    pub fn tab_of(&self, model: Option<&str>) -> Option<&'static str> {
+        self.or_default(AgentKind::Hub, model).map(|model| group_name(AgentKind::Hub.plan(Some(model))))
     }
 
     /// `model` of `kind` by its name: as its agent lists it, by its id or the
@@ -280,6 +341,16 @@ mod tests {
         // Not known yet, and models of neither.
         assert_eq!(shape(group(&[], |_| false)), []);
         assert_eq!(shape(group(&models(&[("fake/echo", "Echo")]), |_| false)), [("Other", 1, false)]);
+    }
+
+    #[test]
+    fn the_picked_tab_shows_or_the_first() {
+        let groups = group(&all(), |_| false);
+        let name = |tab| shown(&groups, tab).map(Group::name);
+        assert_eq!(name(Some("ChatGPT")), Some("ChatGPT"));
+        assert_eq!(name(None), Some("Claude"));
+        assert_eq!(shown(&groups[..1], Some("ChatGPT")).map(Group::name), Some("Claude"));
+        assert_eq!(shown(&[], Some("Claude")), None);
     }
 
     #[test]

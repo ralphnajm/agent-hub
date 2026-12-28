@@ -27,6 +27,7 @@ click Model and effort
 text Stay on Codex
 settled
 shot picker
+click Claude models
 click Claude Sonnet 5.5
 # The message box names who the message goes to.
 text Message Hub

@@ -79,7 +79,12 @@ impl ChatView {
                     picking.update(cx, |this, cx| this.set_model(id, window, cx));
                 });
                 let current = current.filter(|_| active == Some(AgentKind::Hub));
-                let models = models::list(models, current.as_deref(), &on_pick);
+                // An old thread's agent has one provider, whatever its model.
+                let opens_on = active.and_then(|agent| match agent {
+                    AgentKind::Hub => this.catalog.read(cx).tab_of(current.as_deref()),
+                    old => old.plan(None).map(ar_agents::Provider::name),
+                });
+                let models = models::list(models, current.as_deref(), opens_on, &on_pick);
                 let effort_pills = (!efforts.is_empty()).then(|| {
                     h_flex().gap_1().children(efforts.iter().enumerate().map(|(index, effort)| {
                         let (view, level) = (view.clone(), effort.clone());

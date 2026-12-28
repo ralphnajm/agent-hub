@@ -44,6 +44,7 @@ notext Works for Watcher
 notext Continue with
 # A GPT is picked in the message box and the message sent.
 click Model and effort
+click ChatGPT models
 click GPT-6.2 Sol
 shot picked
 key Escape

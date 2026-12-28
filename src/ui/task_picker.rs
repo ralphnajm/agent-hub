@@ -6,8 +6,8 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
@@ -126,6 +126,8 @@ pub struct Picker {
     highlighted: usize,
     /// The efforts of the model just picked show, in place of the models.
     efforts: bool,
+    /// The provider's tab picked among the models; none is the current model's.
+    tab: Option<&'static str>,
 }
 
 /// The properties a new task starts with; kept in its draft.
@@ -392,7 +394,7 @@ impl WorkspaceView {
         window.defer(cx, move |window, cx| {
             let _ = focus.update(cx, |search, cx| search.focus(window, cx));
         });
-        self.board.picker = Some(Picker { field, target, search, highlighted: 0, efforts: false });
+        self.board.picker = Some(Picker { field, target, search, highlighted: 0, efforts: false, tab: None });
         cx.notify();
     }
 
@@ -463,7 +465,7 @@ impl WorkspaceView {
             }
             Field::Agent => match props.agent.as_ref().filter(|_| picker.efforts) {
                 Some(spec) => self.effort_choices(spec, cx),
-                None => self.model_choices(&props, cx),
+                None => self.model_choices(picker, &props, &query, cx),
             },
             Field::Repo => std::iter::once(Choice::new(
                 "No repo",
@@ -708,9 +710,18 @@ impl WorkspaceView {
             .collect()
     }
 
-    /// The default model, the strongest option, then the models by provider,
-    /// with a Sign in where the provider isn't signed in.
-    fn model_choices(&self, props: &Props, cx: &App) -> Vec<Choice> {
+    /// The tab of the models that show: the one picked, else the current model's.
+    fn model_tab(&self, picker: &Picker, props: &Props, cx: &App) -> Option<&'static str> {
+        picker.tab.or_else(|| match &props.agent {
+            Some(spec) if spec.kind != AgentKind::Hub => spec.kind.plan(None).map(Provider::name),
+            spec => self.catalog.read(cx).tab_of(spec.as_ref().and_then(|spec| spec.model.as_deref())),
+        })
+    }
+
+    /// The default model, the strongest option, then the models of the
+    /// provider whose tab shows, or its Sign in. A search finds every
+    /// provider's, under their names.
+    fn model_choices(&self, picker: &Picker, props: &Props, query: &str, cx: &App) -> Vec<Choice> {
         let muted = cx.theme().muted_foreground;
         let current = props.agent.as_ref();
         let chosen = current.filter(|spec| spec.kind == AgentKind::Hub).and_then(|spec| spec.model.as_deref());
@@ -729,11 +740,18 @@ impl WorkspaceView {
             ),
         ];
         let models = self.catalog_models(AgentKind::Hub, cx);
-        for group in super::models::groups(&models, cx) {
+        let mut groups = super::models::groups(&models, cx);
+        // While browsing, the tab names the provider.
+        let heading = |group: &super::models::Group| if query.is_empty() { "Models" } else { group.name() };
+        if query.is_empty() {
+            let shown = super::models::shown(&groups, self.model_tab(picker, props, cx)).cloned();
+            groups = shown.into_iter().collect();
+        }
+        for group in groups {
             let mark = || group.provider.map_or(Mark::Icon(IconName::Sparkles, muted), Mark::Provider);
             if let Some(provider) = group.provider.filter(|_| group.signed_out) {
                 let label = format!("Sign in to {}", provider.name());
-                choices.push(Choice::new(label, mark(), false, Pick::SignIn(provider)).group(group.name()));
+                choices.push(Choice::new(label, mark(), false, Pick::SignIn(provider)).group(heading(&group)));
             }
             for option in &group.models {
                 let mut choice = Choice::new(
@@ -742,7 +760,7 @@ impl WorkspaceView {
                     chosen == Some(option.id.as_str()),
                     Pick::Model(option.id.clone()),
                 )
-                .group(group.name());
+                .group(heading(&group));
                 choice.more = !option.efforts.is_empty();
                 choices.push(choice);
             }
@@ -996,6 +1014,10 @@ impl WorkspaceView {
             .appearance(false)
             .when(wide, |popover| popover.trigger_style(gpui::StyleRefinement::default().w_full()))
             .open(open)
+            // Opened by its key, the popover would keep the focus to itself.
+            .when_some(self.board.picker.as_ref().filter(|_| open), |popover, picker| {
+                popover.track_focus(&picker.search.focus_handle(cx))
+            })
             .on_open_change(move |opened, window, cx| {
                 on_change.update(cx, |this, cx| {
                     if *opened {
@@ -1086,6 +1108,26 @@ impl WorkspaceView {
             })
             .collect();
         let empty = rows.is_empty();
+        let models =
+            picker.field == Field::Agent && !picker.efforts && picker.search.read(cx).value().trim().is_empty();
+        let tabs = self.props_of(picker.target).filter(|_| models).and_then(|props| {
+            let groups = super::models::groups(&self.catalog_models(AgentKind::Hub, cx), cx);
+            let shown =
+                super::models::shown(&groups, self.model_tab(picker, &props, cx)).map(super::models::Group::name);
+            let view = view.clone();
+            let on_tab: super::models::OnTab = std::rc::Rc::new(move |name, window, cx| {
+                view.update(cx, |this, cx| {
+                    if let Some(picker) = &mut this.board.picker {
+                        picker.tab = Some(name);
+                        picker.highlighted = 0;
+                        // The arrows and the search go on from here.
+                        picker.search.update(cx, |search, cx| search.focus(window, cx));
+                    }
+                    cx.notify();
+                });
+            });
+            super::models::tabs(&groups, shown, &on_tab)
+        });
         let (up, down, escape) = (view.clone(), view.clone(), view.clone());
         v_flex()
             .w(px(280.))
@@ -1126,6 +1168,7 @@ impl WorkspaceView {
                             .child(key)
                     })),
             )
+            .children(tabs.map(|tabs| div().px_2().pt_2().child(tabs)))
             .child(
                 v_flex()
                     .id("picker-choices")

@@ -194,7 +194,7 @@ impl Folder {
             // branch moved anywhere (a commit in another worktree, a fetch) is read
             // again, and the reviews on it with it.
             let common_dir = state.info.worktree_of.as_ref().map_or_else(|| git_dir.clone(), |main| main.join(".git"));
-            let repo = Repo { root, git_dir, scope: None };
+            let repo = Repo::new(root, git_dir);
             self.watch = Some(watcher::watch(repo, Some(common_dir), move || {
                 let _ = sender.try_send(());
             }));

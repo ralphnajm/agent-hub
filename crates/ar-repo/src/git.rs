@@ -118,6 +118,11 @@ pub fn main_checkout(path: &Path) -> Option<PathBuf> {
 }
 
 impl Repo {
+    /// The repository whose top-level folder and git directory are known.
+    pub fn new(root: PathBuf, git_dir: PathBuf) -> Self {
+        Self { root, git_dir, scope: None, index: None }
+    }
+
     /// Initializes a working tree in `path` if it isn't already inside one.
     pub fn init(path: &Path) -> Result<Self> {
         if let Ok(repo) = Self::discover(path) {
@@ -156,7 +161,7 @@ impl Repo {
         };
         let root = PathBuf::from(root);
         let scope = path.strip_prefix(&root).ok().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf);
-        Ok(Self { root, git_dir: PathBuf::from(git_dir), scope, index: None })
+        Ok(Self { scope, ..Self::new(root, PathBuf::from(git_dir)) })
     }
 
     /// The directory the user opened.

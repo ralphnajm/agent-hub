@@ -32,7 +32,7 @@ use ar_tasks::ReviewHost;
 use ar_tasks::model::{ReviewItem, ReviewState};
 use ar_tasks::review_git::{self, ClaimOutcome, Claimed, MergeClaim, PinAsk, ReviewGitAction};
 use ar_tasks::review_threads::Texts;
-use ar_tasks::{Actor, CodeReview, NewReview, Op, Party, ReviewId, ReviewOn, ReviewRef, Role, TaskId, ThreadRef};
+use ar_tasks::{Actor, CodeReview, NewReview, Op, Party, ReviewId, ReviewRef, Role, TaskId, ThreadRef};
 
 /// What `pull_request_open` answers a new review that names no target, with
 /// the repository's local `branches` (its default first) to choose from.
@@ -198,13 +198,10 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<String, String> {
         new.thread.get_or_insert_with(|| caller.clone());
-        // A review from a thread that executes a task is on that task, else on the thread.
-        let executed = self.tasks.tasks().executed_by(caller).map(|task| task.id);
-        let ticket = new.ticket.or(executed);
-        let on = match ticket {
-            Some(ticket) => ReviewOn::Ticket { ticket },
-            None => ReviewOn::Thread { thread: caller.clone() },
-        };
+        let tasks = self.tasks.tasks();
+        let on = tasks.review_request_on(new.ticket, new.thread.as_ref()).map_err(|err| err.to_string())?;
+        let ticket = on.ticket();
+        let executed = tasks.executed_by(caller).map(|task| task.id);
         let current = self.tasks.tasks().review_for_request(&on).map_err(|err| err.to_string())?;
         // A named branch is read from its repo: no folder's checkout, ticket or worktree needed.
         let stored =
@@ -928,6 +925,7 @@ fn relative(folder: &Path, path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ar_tasks::ReviewOn;
 
     #[test]
     fn a_review_names_its_head_by_repo_and_branch_in_plain_errors() {
@@ -1010,6 +1008,7 @@ mod tests {
             repo: None,
             on: ReviewOn::Ticket { ticket: TaskId(1) },
             reviewers: vec![ar_tasks::Reviewer::first(reviewer)],
+            linked_from: None,
             requester: None,
             merger: false,
             created_by: Actor::Operator,

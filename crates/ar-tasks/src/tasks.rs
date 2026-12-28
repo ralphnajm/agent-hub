@@ -883,6 +883,24 @@ impl Tasks {
         self.reviews().filter(move |review| review.on == *on)
     }
 
+    /// The work a request names: the explicit ticket, then the thread's current ticket, then
+    /// its own pull request. Linking a thread's pull request to a ticket doesn't change which
+    /// pull request it updates. Asking for a named ticket's work doesn't give the thread that link.
+    pub fn review_request_on(&self, ticket: Option<TaskId>, thread: Option<&ThreadRef>) -> Result<ReviewOn, Refused> {
+        if let Some(ticket) = ticket {
+            self.get(ticket).ok_or(Refused::NotFound(ticket))?;
+            return Ok(ReviewOn::Ticket { ticket });
+        }
+        let thread = thread.ok_or_else(|| Refused::Invalid("Name the ticket whose work to review".into()))?;
+        let ticket = self.executed_by(thread).map(|task| task.id).or_else(|| {
+            self.reviews()
+                .filter(|review| review.is_open() && review.linked_from.as_ref() == Some(thread))
+                .filter_map(CodeReview::ticket)
+                .last()
+        });
+        Ok(ticket.map_or_else(|| ReviewOn::Thread { thread: thread.clone() }, |ticket| ReviewOn::Ticket { ticket }))
+    }
+
     /// Which local pull request a request updates. A linked open GitHub pull request
     /// owns that slot, but only GitHub can update its comparison or request another review.
     pub fn review_for_request<'a>(&'a self, on: &'a ReviewOn) -> Result<Option<&'a CodeReview>, Refused> {
@@ -1524,17 +1542,8 @@ impl Run<'_> {
             Actor::Agent { thread } => Some(thread.clone()),
             _ => None,
         });
-        let ticket = match new.ticket {
-            Some(ticket) => Some(self.task(ticket)?.id),
-            None => thread.as_ref().and_then(|thread| self.tasks.executed_by(thread)).map(|task| task.id),
-        };
-        let on = match (ticket, &thread) {
-            (Some(ticket), _) => ReviewOn::Ticket { ticket },
-            (None, Some(thread)) => ReviewOn::Thread { thread: thread.clone() },
-            (None, None) => {
-                return Err(Refused::Invalid("Name the ticket whose work to review".into()));
-            }
-        };
+        let on = self.tasks.review_request_on(new.ticket, thread.as_ref())?;
+        let ticket = on.ticket();
         // What the git connector pins for it, once it's recorded.
         let pin = new.pin.take();
         if let Some(current) = self.tasks.review_for_request(&on)? {
@@ -1575,6 +1584,7 @@ impl Run<'_> {
             repo,
             on,
             reviewers: vec![Reviewer::first(reviewer)],
+            linked_from: None,
             requester: thread,
             merger: false,
             created_by: self.actor.clone(),

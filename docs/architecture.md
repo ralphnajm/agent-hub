@@ -514,7 +514,8 @@ pull request, as it does every ticket.
   thing said in them.
 - **Host and ticket.** `CodeReview::host()` chooses the host's behavior. The properties pane
   shows Local or GitHub, and an unlinked pull request on either host can be linked to a ticket
-  here. The header's checks button opens the Overview's Checks section for local work, or the
+  here. A local pull request linked from a thread still updates in place when that thread asks
+  for another review without naming a ticket. The header's checks button opens the Overview's Checks section for local work, or the
   checks page on GitHub.
 - **Reviewers.** The list keeps each reviewer and their latest answer to the current request.
   A fresh request clears the answers locally; a quiet rebase does not. Only reviewers with

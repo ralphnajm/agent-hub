@@ -161,6 +161,15 @@ pub enum ReviewOn {
     Unlinked,
 }
 
+impl ReviewOn {
+    pub const fn ticket(&self) -> Option<TaskId> {
+        match self {
+            Self::Ticket { ticket } => Some(*ticket),
+            Self::Thread { .. } | Self::Unlinked => None,
+        }
+    }
+}
+
 /// Whether a pull request is active. Its draft, review and merge details live in the request.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -232,6 +241,10 @@ pub struct CodeReview {
     #[serde(default)]
     pub repo: Option<PathBuf>,
     pub on: ReviewOn,
+    /// The thread this pull request belonged to before it was linked to a ticket.
+    /// Unlike `requester`, it doesn't change when someone else asks for another review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_from: Option<ThreadRef>,
     /// Whom it waits on: the one its work is for first, then those added.
     #[serde(default)]
     pub reviewers: Vec<Reviewer>,
@@ -269,10 +282,7 @@ impl CodeReview {
 
     /// The ticket it reviews the work of, if it's on one.
     pub fn ticket(&self) -> Option<TaskId> {
-        match &self.on {
-            ReviewOn::Ticket { ticket } => Some(*ticket),
-            ReviewOn::Thread { .. } | ReviewOn::Unlinked => None,
-        }
+        self.on.ticket()
     }
 
     /// The host governs what can act on its branch, review and merge.

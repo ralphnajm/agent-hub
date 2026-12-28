@@ -252,6 +252,7 @@ fn store_review(
         title: local.title.clone().unwrap_or_else(|| fresh.title.clone()),
         repo: Some(pulled.repo.clone()),
         on,
+        linked_from: kept.and_then(|r| r.linked_from.clone()),
         requester: kept.and_then(|r| r.requester.clone()),
         merger: kept.is_some_and(|r| r.merger),
         reviewers: reviewer_list(kept, fresh, people, &local.requested),
@@ -866,6 +867,7 @@ impl Action for LinkReview {
             return Err(Refused::Invalid(format!("{} already has an open pull request", tasks.key_of(ticket))));
         }
         if let ReviewOn::Thread { thread } = &review.on {
+            review.linked_from = Some(thread.clone());
             review.requester.get_or_insert_with(|| thread.clone());
         }
         review.on = ReviewOn::Ticket { ticket };
@@ -890,6 +892,64 @@ mod tests {
         let action = TaskAction::new(Role::Operator, Op::Create(NewTask { title: title.into(), ..NewTask::default() }));
         hub.apply(&DataActor::Operator, &action).unwrap();
         action.take().unwrap().1.all().last().unwrap().id
+    }
+
+    #[test]
+    fn a_thread_updates_its_own_pull_request_after_it_is_linked_to_a_ticket() {
+        let hub = Hub::in_memory().unwrap();
+        let ticket = task(&hub, "Patch ticket");
+        let thread = crate::ThreadRef { repo: "/demo".into(), id: "chat".into() };
+        let actor = DataActor::Agent { thread: thread.id.clone() };
+        let ask = |summary: &str| {
+            let op = Op::RequestReview {
+                review: NewReview {
+                    title: "Patch".into(),
+                    request: ReviewRequest { summary: summary.into(), ..ReviewRequest::default() },
+                    ..NewReview::default()
+                },
+                texts: BTreeMap::new(),
+            };
+            let action = TaskAction::new(Role::Agent { thread: thread.clone() }, op);
+            hub.apply(&actor, &action).unwrap();
+            action.take().unwrap()
+        };
+        let (opened, tasks) = ask("First pass");
+        let id = opened.review.unwrap();
+        assert_eq!(tasks.review(id).unwrap().on, ReviewOn::Thread { thread: thread.clone() });
+        hub.apply(&DataActor::Operator, &LinkReview { review: id, ticket: ticket.key() }).unwrap();
+        let (updated, tasks) = ask("Updated from the same chat");
+        assert!(tasks.executed_by(&thread).is_none());
+        assert_eq!(updated.review, Some(id));
+        assert!(!updated.review_opened);
+        assert_eq!(tasks.reviews().count(), 1);
+        assert_eq!(tasks.review(id).unwrap().ticket(), Some(ticket));
+        assert!(matches!(&tasks.review(id).unwrap().request.timeline.last().unwrap().what,
+            ReviewChange::Comment { text, .. } if text == "Updated from the same chat"
+        ));
+    }
+
+    #[test]
+    fn asking_for_a_named_tickets_pull_request_doesnt_make_it_the_calling_threads_own() {
+        let hub = Hub::in_memory().unwrap();
+        let ticket = task(&hub, "Patch ticket");
+        let thread = crate::ThreadRef { repo: "/demo".into(), id: "chat".into() };
+        let actor = DataActor::Agent { thread: thread.id.clone() };
+        let ask = |ticket| {
+            let op = Op::RequestReview {
+                review: NewReview { title: "Patch".into(), ticket, ..NewReview::default() },
+                texts: BTreeMap::new(),
+            };
+            let action = TaskAction::new(Role::Agent { thread: thread.clone() }, op);
+            hub.apply(&actor, &action).unwrap();
+            action.take().unwrap()
+        };
+        let (named, tasks) = ask(Some(ticket));
+        assert_eq!(tasks.review(named.review.unwrap()).unwrap().requester.as_ref(), Some(&thread));
+        let (own, tasks) = ask(None);
+        assert!(own.review_opened);
+        assert_ne!(own.review, named.review);
+        assert_eq!(tasks.reviews().count(), 2);
+        assert_eq!(tasks.review(own.review.unwrap()).unwrap().on, ReviewOn::Thread { thread });
     }
 
     #[test]
@@ -1152,6 +1212,7 @@ mod tests {
             repo: None,
             on: ReviewOn::Unlinked,
             reviewers: vec![Reviewer { answer: Some(Verdict::Commented), ..Reviewer::first(bot.clone()) }],
+            linked_from: None,
             requester: None,
             merger: false,
             created_by: Actor::App,

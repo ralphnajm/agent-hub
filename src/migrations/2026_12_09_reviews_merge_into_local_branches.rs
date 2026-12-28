@@ -95,6 +95,7 @@ mod tests {
             repo: Some(project.to_path_buf()),
             on: ReviewOn::Ticket { ticket: TaskId(id) },
             reviewers: Vec::new(),
+            linked_from: None,
             requester: None,
             merger: false,
             created_by: Actor::Operator,

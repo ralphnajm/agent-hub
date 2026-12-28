@@ -25,3 +25,5 @@ entity review "title=Import the demo patch" on.ticket=t1
 entity task id=t1 status=in_review
 notext Link to ticket
 shot linked
+# The local pull request stays the same when its origin thread asks again without a ticket or target.
+sh if [ "${AR_UI_REVIEW_HOST:-local}" = local ]; then python3 scripts/mcp-call.py "Check the patch" pull_request_open '{"title":"Import the demo patch","summary":"Updated after linking."}' "Pull request PR-1 on AH-1 is updated"; fi

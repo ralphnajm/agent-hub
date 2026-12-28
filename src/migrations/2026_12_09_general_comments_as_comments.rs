@@ -157,6 +157,7 @@ mod tests {
             repo: None,
             on: ReviewOn::Ticket { ticket: TaskId(1) },
             reviewers: Vec::new(),
+            linked_from: None,
             requester: None,
             merger: false,
             created_by: Actor::Operator,

@@ -22,8 +22,9 @@ use gpui::{
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
-use super::repo_branches::{upstream_mark, upstream_words};
+use super::repo_branches::{NAMED, upstream_mark, upstream_words};
 use super::repo_commit::{Picked, files_words};
+use super::repo_links::{self, Link, Links, link, more};
 use super::repo_tabs::graph_width;
 use crate::clock::now;
 use crate::data::Live;
@@ -77,6 +78,8 @@ struct Label {
     name: String,
     /// The remotes whose branch of the same name is on the same commit.
     on: Vec<String>,
+    /// What it belongs to.
+    links: Rc<[Link]>,
 }
 
 impl Label {
@@ -90,30 +93,33 @@ impl Label {
             Mark::Tag => "Tag",
         };
         let on = if self.on.is_empty() { String::new() } else { format!(", also on {}", self.on.join(", ")) };
-        format!("{kind} {}{on}", self.name)
+        let links = self.links.iter().take(NAMED).map(Link::words);
+        std::iter::once(format!("{kind} {}{on}", self.name)).chain(links).collect::<Vec<_>>().join(", ")
     }
 }
 
 /// The names on each commit, the ones that matter most first; none for a branch gone from its remote.
-fn labels(refs: &Refs, fetches: &Fetches) -> HashMap<String, Vec<Label>> {
+fn labels(refs: &Refs, fetches: &Fetches, links: &Links) -> HashMap<String, Vec<Label>> {
     let mut labels: HashMap<String, Vec<Label>> = HashMap::new();
-    let mut add = |commit: &str, mark, name: String| {
-        labels.entry(commit.to_owned()).or_default().push(Label { mark, name, on: Vec::new() });
+    let mut add = |commit: &str, mark, name: String, links: Rc<[Link]>| {
+        labels.entry(commit.to_owned()).or_default().push(Label { mark, name, on: Vec::new(), links });
     };
     if let (None, Some(commit)) = (&refs.head.branch, &refs.head.commit) {
-        add(commit, Mark::Head, "HEAD".to_owned());
+        add(commit, Mark::Head, "HEAD".to_owned(), Rc::default());
     }
     for branch in &refs.branches {
         let current = refs.head.branch.as_ref() == Some(&branch.name);
-        add(&branch.commit, if current { Mark::Current } else { Mark::Branch }, branch.name.clone());
+        let mark = if current { Mark::Current } else { Mark::Branch };
+        add(&branch.commit, mark, branch.name.clone(), links.branch(&branch.name));
     }
     for worktree in refs.worktrees.iter().filter(|worktree| !worktree.main && worktree.branch.is_none()) {
         if let Some(commit) = &worktree.commit {
-            add(commit, Mark::Worktree, super::sidebar::path_name(&worktree.folder));
+            let name = super::sidebar::path_name(&worktree.folder);
+            add(commit, Mark::Worktree, name, links.worktree(&worktree.folder));
         }
     }
     for tag in &refs.tags {
-        add(&tag.commit, Mark::Tag, tag.name.clone());
+        add(&tag.commit, Mark::Tag, tag.name.clone(), Rc::default());
     }
     for remote in &refs.remotes {
         for branch in remote.branches.iter().filter(|branch| !fetches.is_gone(&remote.name, branch)) {
@@ -128,6 +134,7 @@ fn labels(refs: &Refs, fetches: &Fetches) -> HashMap<String, Vec<Label>> {
                     mark: Mark::Remote,
                     name: format!("{}/{}", remote.name, branch.name),
                     on: Vec::new(),
+                    links: links.branch(&branch.name),
                 }),
             }
         }
@@ -166,6 +173,11 @@ struct Ready {
 pub struct RepoGraph {
     pub(super) root: PathBuf,
     refs: Entity<Live<Option<GitRefs>>>,
+    /// Counts the times they were read.
+    refs_revision: u64,
+    /// What its branches, worktrees and commits belong to, and what that was worked out from.
+    links: Links,
+    links_from: Option<repo_links::From>,
     fetches: Entity<Live<Fetches>>,
     /// When a fetch that was due was last asked for (Unix seconds).
     pub(super) asked_fetch_at: Option<i64>,
@@ -218,6 +230,9 @@ impl RepoGraph {
         let mut this = Self {
             root,
             refs,
+            refs_revision: 0,
+            links: Links::default(),
+            links_from: None,
             fetches,
             asked_fetch_at: None,
             ticking: Task::ready(()),
@@ -251,6 +266,27 @@ impl RepoGraph {
 
     pub fn fetches<'a>(&'a self, cx: &'a gpui::App) -> &'a Fetches {
         self.fetches.read(cx).get()
+    }
+
+    pub fn refs_revision(&self) -> u64 {
+        self.refs_revision
+    }
+
+    pub fn links(&self) -> &Links {
+        &self.links
+    }
+
+    pub fn links_from(&self) -> Option<&repo_links::From> {
+        self.links_from.as_ref()
+    }
+
+    /// Takes what its branches belong to, worked out again.
+    pub fn set_links(&mut self, links: Links, from: repo_links::From, cx: &mut Context<Self>) {
+        self.links_from = Some(from);
+        if self.links != links {
+            self.links = links;
+            self.name_commits(cx);
+        }
     }
 
     pub fn listed(&self, section: &str) -> usize {
@@ -332,12 +368,13 @@ impl RepoGraph {
     }
 
     fn refs_moved(&mut self, cx: &mut Context<Self>) {
+        self.refs_revision += 1;
         self.follow(cx);
         self.name_commits(cx);
     }
 
     fn name_commits(&mut self, cx: &mut Context<Self>) {
-        self.labels = self.refs(cx).map_or_default(|refs| labels(refs, self.fetches(cx)));
+        self.labels = self.refs(cx).map_or_default(|refs| labels(refs, self.fetches(cx), &self.links));
         cx.notify();
     }
 
@@ -716,6 +753,10 @@ fn render_labels(row: usize, labels: &[Label], narrow: bool, cx: &gpui::App) -> 
                 Mark::Tag => IconName::Tag,
             };
             let words = SharedString::from(label.words());
+            let id = |what: &str| SharedString::from(format!("label-{row}-{index}-{what}"));
+            let first = label.links.first().map(|first| link(id("link"), first, false, cx));
+            // Where it's narrow, its words alone name the others.
+            let more = if narrow { None } else { more(id("more"), &label.links, cx) };
             let current = matches!(label.mark, Mark::Current | Mark::Head);
             chip()
                 .id(SharedString::from(format!("label-{row}-{index}")))
@@ -725,11 +766,14 @@ fn render_labels(row: usize, labels: &[Label], narrow: bool, cx: &gpui::App) -> 
                 .when(current, |chip| chip.bg(theme.primary.opacity(0.15)).text_color(theme.primary))
                 .when(matches!(label.mark, Mark::Remote | Mark::Tag), |chip| chip.text_color(theme.muted_foreground))
                 .child(icon(glyph, IconSize::Sm))
+                // What it belongs to takes its room from the name, so the commit's subject keeps its own.
                 .child(
-                    div()
+                    h_flex()
                         .max_w(px(if narrow { 90. } else { 130. }))
-                        .truncate()
-                        .child(SharedString::from(label.name.clone())),
+                        .gap_1p5()
+                        .child(div().min_w_0().truncate().child(SharedString::from(label.name.clone())))
+                        .children(first)
+                        .children(more),
                 )
                 .when(!label.on.is_empty(), |chip| chip.child(icon(IconName::Globe, IconSize::Sm)))
                 .into_any_element()
@@ -939,12 +983,12 @@ mod tests {
             tags: vec![Tag { name: "v1".into(), commit: "a".into() }],
             ..Refs::default()
         };
-        let labels = labels(&refs, &Fetches::default());
+        let labels = labels(&refs, &Fetches::default(), &Links::default());
         let words = |commit: &str| labels[commit].iter().map(Label::words).collect::<Vec<_>>();
         assert_eq!(words("b"), ["Current branch main, also on origin", "Branch fix"]);
         assert_eq!(words("a"), ["Remote branch origin/fix", "Tag v1"]);
         // On no branch, what's checked out has a label of its own.
         let detached = Refs { head: Head { branch: None, commit: Some("b".into()) }, ..refs };
-        assert_eq!(super::labels(&detached, &Fetches::default())["b"][0].words(), "HEAD");
+        assert_eq!(super::labels(&detached, &Fetches::default(), &Links::default())["b"][0].words(), "HEAD");
     }
 }

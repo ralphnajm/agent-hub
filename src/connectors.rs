@@ -1223,6 +1223,7 @@ mod tests {
                 "src/ui/repo_diff.rs",
                 "src/ui/repo_working.rs",
                 "src/ui/repo_fetch.rs",
+                "src/ui/repo_links.rs",
                 "src/ui/repo_tabs.rs",
                 "src/ui/repos.rs",
                 "crates/ar-tasks/src/data.rs",

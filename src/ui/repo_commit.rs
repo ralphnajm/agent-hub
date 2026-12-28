@@ -1,10 +1,11 @@
 //! The commit picked in a repo's graph, in the panel beside it: its message,
 //! who made it, its parents, each a link, and the files it changed with how
-//! much, each opening its diff in a tab. It reads the commit from the content
+//! much, each opening its diff in a tab, and the pull request it merged. It reads the commit from the content
 //! cache (`ar_store::git_content`) and asks the git connector for it when it
 //! isn't there; nothing here runs git.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
@@ -16,6 +17,7 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::files::{kind_badge, line_counts, split_path};
 use super::repo_history::note;
+use super::repo_links::{Link, link, more};
 use crate::clock::now;
 use crate::data::Live;
 use crate::ui::sizes::{SizeExt as _, Text};
@@ -66,6 +68,8 @@ enum Info {
 pub struct RepoCommit {
     root: PathBuf,
     picked: Option<Picked>,
+    /// The pull requests it merged.
+    merged: Rc<[Link]>,
     info: Info,
     content: Entity<Live<Vec<ContentRequest>>>,
     scroll: UniformListScrollHandle,
@@ -88,6 +92,7 @@ impl RepoCommit {
         Self {
             root,
             picked: None,
+            merged: Rc::default(),
             info: Info::Reading { asked: false },
             content,
             scroll: UniformListScrollHandle::new(),
@@ -113,6 +118,29 @@ impl RepoCommit {
             self.read(cx);
         }
         cx.notify();
+    }
+
+    pub fn set_merged(&mut self, merged: Rc<[Link]>, cx: &mut Context<Self>) {
+        if self.merged != merged {
+            self.merged = merged;
+            cx.notify();
+        }
+    }
+
+    /// The pull request it merged, by its key and title, which opens it.
+    fn render_merged(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let first = self.merged.first()?;
+        let title = SharedString::from(first.title.clone());
+        Some(
+            h_flex()
+                .gap_1p5()
+                .text_color(cx.theme().muted_foreground)
+                .child("Merged")
+                .child(link("commit-pull-request", first, false, cx).text_color(cx.theme().link))
+                .child(div().min_w_0().truncate().child(title))
+                .children(more("commit-more-pull-requests".into(), &self.merged, cx))
+                .into_any_element(),
+        )
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
@@ -228,6 +256,7 @@ impl RepoCommit {
             .children(
                 committer.map(|info| words("commit-committer", &format!("Committed by {}", info.committer.name), cx)),
             )
+            .children(self.render_merged(cx))
             .children(info.and_then(|info| Self::render_parents(info, picked.stash, cx)))
             .children(body.map(|body| {
                 let body = SharedString::from(body);

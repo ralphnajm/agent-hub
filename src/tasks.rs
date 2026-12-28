@@ -175,6 +175,11 @@ impl TaskBook {
         &self.snapshot.tasks
     }
 
+    /// The commit the tasks are as of: another whenever they changed.
+    pub fn seq(&self) -> i64 {
+        self.snapshot.seq
+    }
+
     pub(crate) fn hub(&self) -> &Hub {
         &self.hub
     }

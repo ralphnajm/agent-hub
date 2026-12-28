@@ -201,7 +201,11 @@ impl WorkspaceView {
             self.repo_history(&repo, cx).update(cx, |history, cx| history.show(path, cx));
         } else if active.is_none() {
             let picked = graph.read(cx).picked(cx);
-            self.repo_commit(&repo, cx).update(cx, |commit, cx| commit.show(picked, cx));
+            let merged = picked.as_ref().map_or_default(|picked| graph.read(cx).links().merged(&picked.id));
+            self.repo_commit(&repo, cx).update(cx, |commit, cx| {
+                commit.show(picked, cx);
+                commit.set_merged(merged, cx);
+            });
         }
         let of = match active {
             Some(RepoTab::Commit { commit, path }) => DiffOf::Commit { commit, path },

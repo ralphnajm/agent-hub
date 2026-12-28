@@ -442,6 +442,14 @@ Repos shows a repo's commit graph, which follows the same path in four parts:
   diff is open: a `working_diff` entity names it in the cache (`work-<hash>`), where the next takes its place.
   Files over 4 MB are never read for their lines, there or in a commit (`core.bigFileThreshold`). The index is
   never written, and opening a file doesn't wait for the rest.
+- **What a branch belongs to.** [`ui::repo_links`](../src/ui/repo_links.rs) matches branches, worktrees and
+  commits with pull requests, tickets and threads in one pure function, from the tasks and threads the workspace has
+  in memory: nothing is read from Git or a host for it, and nothing is stored. A pull request matches its head
+  branch, and the commit it became. A ticket matches where its worker's and planner's threads worked. A thread
+  matches its worktree's folder and its last branch, or the branch its `worktree_removal` names once the worktree is
+  gone. The default branch matches no thread, and a bot's thread shows as its ticket alone. Branch names count only
+  within the repo. It runs for a repo whose graph or branches show, when the tasks, threads, removals or refs
+  changed since (`From`), and the rows look up what it found.
 
 A file's history is a `git_history` entity per repo and file
 ([`ar_store::git_history`](../crates/ar-store/src/git_history.rs)), the commits read so far,

@@ -178,8 +178,11 @@ pub struct WorkspaceView {
     threads_seq: i64,
     _threads: Entity<Live<ThreadsSnapshot>>,
     _bots: Entity<Live<Vec<Bot>>>,
-    /// The worktrees' removals: what keeps a done ticket's is said on it.
-    _worktree_removals: Entity<Live<Vec<git_data::WorktreeRemoval>>>,
+    /// The worktrees' removals: what keeps a done ticket's is said on it, and they
+    /// name the branches of those gone.
+    pub(super) worktree_removals: Entity<Live<Vec<git_data::WorktreeRemoval>>>,
+    /// Counts the times they were read.
+    pub(super) removals_revision: u64,
     pub(super) automations: Entity<Live<Vec<ar_store::automations::StoredAutomation>>>,
     /// The latest runs of each automation, as `<bot>/<automation>`, for its details.
     pub(super) automation_runs: Entity<Live<HashMap<String, Vec<ar_store::automations::Run>>>>,
@@ -458,7 +461,12 @@ impl WorkspaceView {
         .detach();
         let worktree_removals =
             Live::new(&[<git_data::WorktreeRemoval as ar_data::Entity>::KIND], git_data::removals, cx);
-        cx.observe(&worktree_removals, |this: &mut Self, _, cx| this.remove_done_worktrees(cx)).detach();
+        cx.observe(&worktree_removals, |this: &mut Self, _, cx| {
+            this.removals_revision += 1;
+            this.remove_done_worktrees(cx);
+            cx.notify();
+        })
+        .detach();
         cx.observe(tasks.live(), |this: &mut Self, live, cx| {
             if this.tasks.follow(live.read(cx).get()) {
                 this.tasks_followed(cx);
@@ -564,7 +572,8 @@ impl WorkspaceView {
             threads_seq,
             _threads: threads,
             _bots: bots,
-            _worktree_removals: worktree_removals,
+            worktree_removals,
+            removals_revision: 0,
             automations,
             automation_runs,
             _commands: commands,

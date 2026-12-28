@@ -347,6 +347,8 @@ pub struct Workspace {
     /// Each repo's threads by its key ([`crate::thread_data::repo_key`]),
     /// most recently changed first, as the data layer has them.
     threads: HashMap<String, Vec<ThreadMeta>>,
+    /// Counts the changes to the threads.
+    revision: u64,
 }
 
 impl Workspace {
@@ -355,7 +357,7 @@ impl Workspace {
     pub fn new(repos: Vec<PathBuf>, last: Option<PathBuf>) -> Self {
         let no_repo = crate::settings::no_repo_dir();
         let active = last.filter(|last| repos.contains(last) || *last == no_repo).or_else(|| repos.first().cloned());
-        Self { repos, active, no_repo, threads: HashMap::new() }
+        Self { repos, active, no_repo, threads: HashMap::new(), revision: 0 }
     }
 
     pub fn repos(&self) -> &[PathBuf] {
@@ -414,6 +416,7 @@ impl Workspace {
 
     /// Every repo's threads, as the data layer has them now.
     pub fn set_all(&mut self, threads: impl IntoIterator<Item = crate::thread_data::StoredThread>) {
+        self.revision += 1;
         self.threads.clear();
         for thread in threads {
             self.threads.entry(thread.repo_key).or_default().push(thread.meta);
@@ -425,12 +428,18 @@ impl Workspace {
 
     /// Adds `thread` to `repo`, or updates it if it's there.
     pub fn save_thread(&mut self, repo: &Path, thread: ThreadMeta) {
+        self.revision += 1;
         let threads = self.threads.entry(repo_key(repo)).or_default();
         match threads.iter_mut().find(|t| t.id == thread.id) {
             Some(existing) => *existing = thread,
             None => threads.push(thread),
         }
         sort(threads);
+    }
+
+    /// Another number whenever the threads changed, for what's worked out from them.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Every repo's threads.
@@ -443,6 +452,7 @@ impl Workspace {
     }
 
     pub fn remove_thread(&mut self, repo: &Path, id: &str) {
+        self.revision += 1;
         if let Some(threads) = self.threads.get_mut(&repo_key(repo)) {
             threads.retain(|thread| thread.id != id);
         }

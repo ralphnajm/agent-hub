@@ -1,10 +1,12 @@
 //! A repo's branches in the sidebar of Repos, beside its files: the local
 //! ones with how each stands to its upstream, then each remote's, the tags,
-//! the worktrees and the stashes, in sections that fold. Picking one goes to
+//! the worktrees and the stashes, in sections that fold, each with the pull
+//! request, ticket or thread it belongs to (`ui::repo_links`). Picking one goes to
 //! its commit in the graph (`ui::repo_graph`). It shows what the git connector
 //! read (`ar_store::git_refs`).
 
 use std::path::Path;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -14,6 +16,7 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::board::Rail;
+use super::repo_links::{Link, Links, link, more};
 use super::sidebar::chevron;
 use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
@@ -25,6 +28,8 @@ use ar_store::ui_state::SidebarGroup;
 /// How many rows of a section show at first, and how many Show more adds.
 pub(super) const LISTED: usize = 100;
 pub(super) const MORE: usize = 500;
+/// How many of what a row belongs to its words name.
+pub(super) const NAMED: usize = 5;
 
 /// How a branch stands to its upstream, in words.
 pub(super) fn upstream_words(upstream: &Upstream) -> String {
@@ -69,6 +74,8 @@ struct Item {
     /// The commit it's on, and for a stash the one it was made on.
     commit: Option<String>,
     at: Option<String>,
+    /// What it belongs to.
+    links: Rc<[Link]>,
 }
 
 impl Item {
@@ -82,13 +89,15 @@ impl Item {
             current: false,
             commit: Some(commit.to_owned()),
             at: None,
+            links: Rc::default(),
         }
     }
 
     fn words(&self) -> String {
         let upstream = self.upstream.as_ref().map(upstream_words);
         let parts = [Some(self.name.clone()), self.detail.clone(), self.tag.map(str::to_owned), upstream];
-        parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+        let links = self.links.iter().take(NAMED).map(Link::words);
+        parts.into_iter().flatten().chain(links).collect::<Vec<_>>().join(" · ")
     }
 }
 
@@ -103,11 +112,12 @@ struct Section {
     more: usize,
 }
 
-fn sections(repo: &Path, refs: &Refs, fetches: &Fetches) -> Vec<Section> {
+fn sections(repo: &Path, refs: &Refs, fetches: &Fetches, links: &Links) -> Vec<Section> {
     let counted = |title: &str, count: usize| format!("{title} ({count})");
     let local = refs.branches.iter().map(|branch| Item {
         upstream: Some(branch.upstream.clone()),
         current: refs.head.branch.as_ref() == Some(&branch.name),
+        links: links.branch(&branch.name),
         ..Item::new(IconName::GitBranch, &branch.name, &branch.commit)
     });
     let mut sections = vec![Section {
@@ -120,7 +130,10 @@ fn sections(repo: &Path, refs: &Refs, fetches: &Fetches) -> Vec<Section> {
     for remote in &refs.remotes {
         let (gone, there): (Vec<_>, Vec<_>) =
             remote.branches.iter().partition(|branch| fetches.is_gone(&remote.name, branch));
-        let item = |branch: &RemoteBranch| Item::new(IconName::Globe, &branch.name, &branch.commit);
+        let item = |branch: &RemoteBranch| Item {
+            links: links.branch(&branch.name),
+            ..Item::new(IconName::Globe, &branch.name, &branch.commit)
+        };
         sections.push(Section {
             key: format!("remote:{}", remote.name),
             title: counted(&remote.name, there.len() + remote.more),
@@ -153,6 +166,7 @@ fn sections(repo: &Path, refs: &Refs, fetches: &Fetches) -> Vec<Section> {
             detail: Some(shown),
             tag,
             commit: worktree.commit.clone(),
+            links: links.worktree(&worktree.folder),
             ..Item::new(IconName::Folder, worktree.branch.as_deref().unwrap_or("Detached"), "")
         }
     });
@@ -243,7 +257,8 @@ impl WorkspaceView {
     pub(super) fn render_repo_branches(&self, repo: &Path, cx: &mut Context<Self>) -> AnyElement {
         let Some(graph) = self.repo_graphs.get(repo).cloned() else { return div().into_any_element() };
         let followed = graph.read(cx);
-        let sections = followed.refs(cx).map_or_default(|refs| sections(repo, refs, followed.fetches(cx)));
+        let sections =
+            followed.refs(cx).map_or_default(|refs| sections(repo, refs, followed.fetches(cx), followed.links()));
         let theme = cx.theme().clone();
         let toggled = self.sidebar.repo_views.get(repo).map_or_default(|view| view.toggled.clone());
         let mut list = v_flex().mx_1().text(Text::Sm, cx);
@@ -333,6 +348,11 @@ impl WorkspaceView {
                 .text_color(theme.muted_foreground)
                 .child(SharedString::from(text))
         };
+        let first = item.links.first().map(|first| link(SharedString::from(format!("{id}-link")), first, true, cx));
+        let more = more(SharedString::from(format!("{id}-more")), &item.links, cx);
+        // What it belongs to says more than that it's an agent's, or that it was never pushed.
+        let linked = first.is_some();
+        let upstream = item.upstream.as_ref().filter(|upstream| !(linked && **upstream == Upstream::None));
         h_flex()
             .id(id)
             .role(gpui::Role::ListItem)
@@ -355,14 +375,16 @@ impl WorkspaceView {
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(48.))
+                    .min_w(px(if linked { 24. } else { 48. }))
                     .truncate()
                     .when(item.current, |name| name.font_weight(FontWeight::SEMIBOLD))
                     .child(SharedString::from(item.name.clone())),
             )
             .children(item.detail.clone().filter(|_| item.tag.is_none()).map(quiet))
-            .children(item.tag.map(|tag| quiet(tag.to_owned())))
-            .children(item.upstream.as_ref().map(|upstream| upstream_mark(upstream, cx)))
+            .children(item.tag.filter(|_| !linked).map(|tag| quiet(tag.to_owned())))
+            .children(first)
+            .children(more)
+            .children(upstream.map(|upstream| upstream_mark(upstream, cx)))
             .into_any_element()
     }
 

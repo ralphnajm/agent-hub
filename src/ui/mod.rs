@@ -56,6 +56,7 @@ mod repo_fetch;
 mod repo_graph;
 mod repo_history;
 mod repo_init;
+mod repo_links;
 mod repo_settings;
 mod repo_tabs;
 mod repo_working;

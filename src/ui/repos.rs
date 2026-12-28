@@ -62,6 +62,13 @@ impl WorkspaceView {
             }
         }
         self.prepare_repo_tabs(cx);
+        // Only where they show: the graph, the commit beside it, and the branches listed.
+        for repo in &repos {
+            let listed = self.sidebar.expanded.contains(&SidebarGroup::Repo(repo.clone())) && self.shows_branches(repo);
+            if listed || on_screen.as_ref() == Some(repo) {
+                self.follow_links(repo, cx);
+            }
+        }
     }
 
     /// Puts Repos back as it was: the file open, or the graph.

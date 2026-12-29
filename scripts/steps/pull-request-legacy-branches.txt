@@ -14,7 +14,9 @@ sql SELECT json_extract(body, '$.request.aliases') FROM entities WHERE kind = 'r
 log 2026_12_08_reviews_as_their_own_entities
 log 2026_12_08_reviews_as_branch_pairs
 nolog Could not migrate data
-sh test "$(ls "$XDG"/data/agent-hub/hub.db.v14-*.bak | wc -l)" -eq 1
+# The backup goes once the start went well.
+log Backed up the data layer
+log Removed a backup of the data layer
 sql SELECT json_extract(body, '$.request.snapshot.base') = json_extract(body, '$.request.snapshot.head') FROM entities WHERE kind = 'review' AND id = 'r1' => 0
 click Tickets
 text Search tickets

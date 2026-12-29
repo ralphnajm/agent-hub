@@ -23,7 +23,8 @@ A word in the message picks the turn. Those that go only by the start of the mes
                        answer, which it adds to `hub-handoffs.jsonl`, and replies `OK: <message>`
     race               settles as soon as a message is sent into it, without answering that
     take               takes that message in, and replies to both
-    drops              thinks and writes half a reply, drops it as when its request failed, and replies "Whole."
+    drops              thinks and writes half a reply, and once the folder has a file `go` drops it as when its
+                       request failed, and replies "Whole."
     die                ends without settling
     fail               settles with an error
 
@@ -326,6 +327,10 @@ class Turn:
                 "handoff": bot.get("handoff", {}).get("due"), "readOnly": opened.get("readOnly"),
                 "tools": [tool["name"] for tool in opened["tools"]]}) + "\n")
 
+    def wait_for_go(self):
+        while not os.path.exists(os.path.join(self.cwd, "go")):
+            time.sleep(0.02)
+
     def answer(self, text):
         """Plays the turn `text` picks; the error it ends with, if it does."""
         if text.startswith(claude.CONTINUATION):
@@ -333,8 +338,7 @@ class Turn:
             return self.reply("OK: " + text)
         if text.startswith("on go "):
             text = text.removeprefix("on go ")
-            while not os.path.exists(os.path.join(self.cwd, "go")):
-                time.sleep(0.02)
+            self.wait_for_go()
         turns = {"charged": self.charged, "refused": self.refused, "expired": self.expired, "fills": self.fills,
                  "call ": self.call, "race": self.race, "take": self.take, "drops": self.drops,
                  "die": self.die, "fail ": self.fail}
@@ -490,7 +494,7 @@ class Turn:
         say({"type": "thinking", "delta": "Hm."})
         # The half-written message is in its conversation too, marked as left out.
         self.reply("Half a rep")
-        self.rest(0.5)
+        self.wait_for_go()
         say({"type": "dropped"})
         self.reply("Whole.")
 

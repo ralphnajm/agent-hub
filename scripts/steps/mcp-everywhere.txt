@@ -57,8 +57,8 @@ type Helper
 click Make bot
 entity bot name=Helper agent=claude
 click Helper
-text Message Claude Code
-click Message Claude Code
+text Message Helper
+click Message Helper
 type whichservers bot
 key Return
 # The second answer naming it: the chat's, then the bot's.

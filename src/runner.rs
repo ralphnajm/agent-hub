@@ -7603,6 +7603,7 @@ mod continue_tests {
         bench.wait("half the reply", |runner| runner.transcript.items.iter().any(half));
         // Saved as it's written.
         bench.runner.update(&mut bench.cx, |runner, _| runner.save_conversation()).unwrap();
+        std::fs::write(bench.folder.join("go"), "").unwrap();
         bench.wait("the reply", |runner| answered(runner, "Whole."));
         assert_eq!(bench.lines(), ["User: drops", "Agent: Whole."]);
         reopen(&mut bench);

@@ -1,15 +1,21 @@
-//! The Tickets section's sidebar, one list of All tickets and the projects in progress, and which
-//! of the section's pages shows: all tickets, the list of every project, or a project's.
+//! The Tickets section's sidebar, the views of all tickets above the projects in progress, and
+//! which of the section's pages shows: a view, the list of every project, or a project's.
+
+use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::board::{Rail, Showing};
+use super::filter::quick::{self, OnQuick, QuickEdit};
+use super::filter::{Clock, QuickFilter, Tone};
+use super::task_filters::{Facts, view_count, view_icon};
 use super::tickets_view::TicketScope;
 use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
@@ -46,11 +52,11 @@ impl WorkspaceView {
         self.show_rail(Rail::Tasks, cx);
     }
 
-    /// All tickets from the sidebar: the view itself, with no ticket open over it.
-    fn open_all_tickets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The view `id` of all tickets, with no ticket open over it.
+    fn open_view(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.close_overlays(window, cx);
         self.show_ticket_board(cx);
-        self.board.showing = Showing::Tickets;
+        self.edit_quick(TicketScope::All, &QuickEdit::Apply(id), cx);
         self.close_task_page(window, cx);
     }
 
@@ -82,7 +88,7 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// The sidebar: All tickets, the projects in progress and All projects.
+    /// The sidebar: the views of all tickets, then the projects in progress and All projects.
     pub(super) fn render_tickets_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let page = self.tickets_page();
@@ -95,7 +101,6 @@ impl WorkspaceView {
             .collect();
         // A project that isn't in progress is behind All projects, so that row stays marked.
         let listed = open.is_some_and(|id| started.iter().any(|project| project.id == id));
-        let waiting = self.waiting_on_me(cx).len();
         let projects: Vec<AnyElement> =
             started.iter().map(|project| self.sidebar_project_row(project, open == Some(project.id), cx)).collect();
         v_flex()
@@ -110,22 +115,15 @@ impl WorkspaceView {
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("Tickets"))
                     .child(Self::new_in_tickets_button(self.linear_teams(cx), cx)),
             )
+            .children(self.sidebar_views(cx))
             .child(
-                sidebar_row("sidebar-all-tickets", page == TicketsPage::All, cx)
-                    // Not the name of the view tab that lists every ticket.
-                    .aria_label("Show all tickets")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_all_tickets(window, cx)))
-                    .child(icon(IconName::SquareKanban, IconSize::Sm).text_color(theme.muted_foreground))
-                    .child(div().flex_1().min_w_0().truncate().child("All tickets"))
-                    .when(waiting > 0, |row| {
-                        row.child(
-                            div()
-                                .flex_none()
-                                .text(Text::Xs, cx)
-                                .text_color(theme.warning)
-                                .child(SharedString::from(waiting.to_string())),
-                        )
-                    }),
+                div()
+                    .px_3()
+                    .pt_4()
+                    .pb_1()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .child("Projects"),
             )
             .children(projects)
             .child(
@@ -140,6 +138,61 @@ impl WorkspaceView {
                 .child(div().flex_1().min_w_0().truncate().child("All projects")),
             )
             .into_any_element()
+    }
+
+    /// A row for each view of all tickets: the app's, then those saved.
+    fn sidebar_views(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(all) = self.board.view_in(TicketScope::All) else { return Vec::new() };
+        let shown = (self.tickets_page() == TicketsPage::All && self.board.showing == Showing::Tickets)
+            .then(|| all.active().id);
+        let tasks = self.tasks.tasks();
+        // The views counted ask nothing of the threads linked to a ticket.
+        let facts = Facts::new(tasks, self.waiting_on_me(cx).into_iter().collect(), HashMap::new());
+        let clock = Clock::system();
+        let counted: Vec<_> = all
+            .items()
+            .into_iter()
+            .map(|view| {
+                let count = view_count(&view.id).map(|tone| (all.count(&view, tasks, &facts, &clock), tone));
+                (view, count.filter(|(count, _)| *count > 0))
+            })
+            .collect();
+        counted
+            .into_iter()
+            .map(|(view, count)| Self::sidebar_view_row(&view, shown.as_ref() == Some(&view.id), count, cx))
+            .collect()
+    }
+
+    fn sidebar_view_row(
+        view: &QuickFilter,
+        selected: bool,
+        count: Option<(usize, Tone)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = view.id.clone();
+        let name = SharedString::from(view.name.clone());
+        let label = count.map_or_else(|| name.clone(), |(count, _)| format!("{name}, {count}").into());
+        let row = sidebar_row(SharedString::from(format!("sidebar-view-{id}")), selected, cx)
+            .aria_label(label)
+            .on_click(cx.listener(move |this, _, window, cx| this.open_view(id.clone(), window, cx)))
+            .child(icon(view_icon(&view.id), IconSize::Sm).text_color(theme.muted_foreground))
+            .child(div().flex_1().min_w_0().truncate().child(name))
+            .children(count.map(|(count, tone)| {
+                div()
+                    .flex_none()
+                    .text(Text::Xs, cx)
+                    .text_color(if tone == Tone::Warning { theme.warning } else { theme.muted_foreground })
+                    .child(SharedString::from(count.to_string()))
+            }));
+        if !quick::is_pinned(&view.id) {
+            return row.into_any_element();
+        }
+        let editor = cx.weak_entity();
+        let on: OnQuick = Rc::new(move |edit, _, cx| {
+            let _ = editor.update(cx, |this, cx| this.edit_quick(TicketScope::All, &edit, cx));
+        });
+        row.context_menu(quick::saved_menu(view, on)).into_any_element()
     }
 
     fn sidebar_project_row(&self, project: &Project, selected: bool, cx: &mut Context<Self>) -> AnyElement {

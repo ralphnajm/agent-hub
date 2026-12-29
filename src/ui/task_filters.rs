@@ -449,7 +449,7 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
     all
 }
 
-/// The Tasks section's own views, in the order the tabs show them. A view keeps its own filters
+/// The Tasks section's own views, in the order the sidebar shows them. A view keeps its own filters
 /// and layout; those saved from filters follow them (`ui::filter::quick`).
 pub fn default_views() -> Vec<QuickFilter> {
     let view = |id: &str, name: &str, filters, layout| QuickFilter {
@@ -465,12 +465,12 @@ pub fn default_views() -> Vec<QuickFilter> {
         filters
     };
     // The open tickets the operator is assigned or watching.
-    let mut kanban = toggle("involves", "assignee");
-    kanban.toggle("involves", "watching");
-    kanban.toggle("status", status_key(Status::Done));
-    kanban.negate("status");
+    let mut mine = toggle("involves", "assignee");
+    mine.toggle("involves", "watching");
+    mine.toggle("status", status_key(Status::Done));
+    mine.negate("status");
     vec![
-        view(KANBAN, "Kanban", kanban, ViewLayout::Board),
+        view(KANBAN, "My tickets", mine, ViewLayout::Board),
         view("review", "To review", toggle("review", ON), ViewLayout::List),
         view("waiting", "Waiting on me", toggle("waiting", ON), ViewLayout::List),
         view("backlog", "Backlog", toggle("status", status_key(Status::Backlog)), ViewLayout::List),
@@ -478,10 +478,31 @@ pub fn default_views() -> Vec<QuickFilter> {
     ]
 }
 
-/// The view the board opens on.
+/// The view the board opens on, My tickets: its id is from when it was called Kanban.
 pub const KANBAN: &str = "kanban";
 
-/// The views before any are saved: the board opens on Kanban.
+/// A view's icon in the sidebar and the title bar.
+pub fn view_icon(id: &str) -> IconName {
+    match id {
+        KANBAN => IconName::User,
+        "review" => IconName::Eye,
+        "waiting" => IconName::Inbox,
+        "backlog" => IconName::CircleDashed,
+        "all" => IconName::SquareKanban,
+        _ => IconName::ListFilter,
+    }
+}
+
+/// The views whose row says how many tickets are in it, and in which tone.
+pub fn view_count(id: &str) -> Option<Tone> {
+    match id {
+        "review" | "backlog" => Some(Tone::Muted),
+        "waiting" => Some(Tone::Warning),
+        _ => None,
+    }
+}
+
+/// The views before any are saved: the board opens on My tickets.
 pub fn first_quick_filters() -> ar_store::ui_state::QuickFilters {
     ar_store::ui_state::QuickFilters { items: Vec::new(), active: Some(KANBAN.to_owned()) }
 }
@@ -706,7 +727,7 @@ mod tests {
     }
 
     #[test]
-    fn kanban_is_what_i_am_assigned_or_watching_and_still_open() {
+    fn my_tickets_are_what_i_am_assigned_or_watching_and_still_open() {
         let mut tasks = tasks();
         let mut create = |title: &str, assignee: Assignee, status: Status, watchers: Vec<Party>| {
             let new = NewTask { title: title.into(), assignee, watchers, ready: true, ..NewTask::default() };

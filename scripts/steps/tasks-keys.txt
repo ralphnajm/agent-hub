@@ -4,10 +4,10 @@ click Tickets
 text Search tickets
 mark
 key f
-changed 840 40 240 100
+changed 600 40 230 100
 shot filter-menu
 key Escape
-restored 840 40 240 100
+restored 600 40 230 100
 key n
 text Ticket title
 shot new-task

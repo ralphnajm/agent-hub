@@ -20,7 +20,7 @@ click Open project Website
 text Project tickets
 text AH-1 Pricing page
 notext Open project Website
-click Show all tickets
+click All tickets
 text Group Backlog, 2
 # By project: dropping a card on a project's column moves the ticket into it.
 click Display options
@@ -32,11 +32,11 @@ notext Open project Website
 sql SELECT json_extract(body, '$.value.tasks.items[4].group') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => project
 settled
 shot by-project
-drag 808 180 524 320
+drag 808 136 524 276
 within 9 entity task "title=Loose end" project=p1
 text Group Website, 2
 # Each view keeps its own grouping.
-click Kanban
+click My tickets
 text Group To do, 0
 notext Group Website, 2
 click All tickets
@@ -48,7 +48,7 @@ text Group Urgent, 0
 text Group High, 1
 text Group Normal, 1
 settled
-click 636 122                 # Urgent's +
+click 636 78                 # Urgent's +
 text Ticket title
 type Outage
 key ctrl+Return
@@ -59,7 +59,7 @@ text Group Urgent, 1
 wait 7000
 settled
 shot by-priority
-drag 808 180 524 420          # Pricing page: High -> Urgent
+drag 808 136 524 376          # Pricing page: High -> Urgent
 within 9 entity task "title=Pricing page" priority=urgent
 text Group High, 0
 # The list has the same groups, but for those with no ticket.
@@ -79,7 +79,7 @@ text Group You, 2
 text Group No assignee, 1
 settled
 shot by-assignee
-drag 524 196 808 320          # Pricing page: You -> No assignee
+drag 524 152 808 276          # Pricing page: You -> No assignee
 within 9 entity task "title=Pricing page" assignee.type=unassigned
 text Group No assignee, 2
 restart

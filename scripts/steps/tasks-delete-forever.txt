@@ -23,7 +23,7 @@ wait 7000
 click More options
 click Recently deleted
 text Restore
-rclick 620 118
+rclick 620 74
 text Delete forever
 key Down Return
 text Delete AH-2 for good?
@@ -32,7 +32,7 @@ text Cancel
 key Escape
 notext Delete AH-2 for good?
 entity task id=t2 deleted=true
-click 620 118
+click 620 74
 text Delete forever
 shot deleted-page
 click 1130 19

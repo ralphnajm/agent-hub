@@ -37,7 +37,7 @@ shot archived
 click More options
 click Recently deleted
 text Restore
-click 1230 118                # Restore on WW-1 (WW-4 below it was deleted by Linear)
+click 1230 74                # Restore on WW-1 (WW-4 below it was deleted by Linear)
 within 10 entity task remote.key=WW-1 deleted=false
 within 60 sql SELECT count(*) FROM outbox WHERE json_extract(payload, '$.field') = 'archived' AND state = 'done' => 2
 sh grep -q IssueUnarchive "$XDG/state/linear-mutations.jsonl"

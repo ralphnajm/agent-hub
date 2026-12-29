@@ -63,7 +63,7 @@ item OK: a second chat
 entity thread "title=a second chat" model=openai-codex/gpt-6.2-astra state=idle
 # A planner is on Opus whatever the default.
 click Tickets
-click 118 93                  # All tickets
+click All tickets
 text Search tickets
 click New ticket
 text Ticket title

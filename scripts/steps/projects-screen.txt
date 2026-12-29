@@ -4,7 +4,7 @@
 # filter. The rail has no Projects entry.
 click Tickets
 notext Projects
-text Show all tickets
+text All tickets
 notext Project Website
 click All projects
 click New project
@@ -16,7 +16,7 @@ within 9 text New ticket
 text Project tickets
 shot made
 # Status, lead and dates are chips with menus; a date can also be typed.
-click Backlog
+click 1087 112                # its status, Backlog: also the name of a sidebar row
 click In progress
 entity project id=p1 status=started
 text Project Website
@@ -105,7 +105,7 @@ key Escape
 notext Back to Website
 text Project tickets
 # Opened from All tickets, the same ticket goes back there.
-click Show all tickets
+click All tickets
 click AH-1 Pricing page
 text Back to tickets
 notext Back to Website
@@ -217,7 +217,6 @@ type nothing like it
 within 9 notext Website
 shot list
 # The board filters on the project.
-click Show all tickets
 click All tickets
 within 9 text Search tickets
 key f

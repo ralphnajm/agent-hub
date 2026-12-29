@@ -47,7 +47,7 @@ sh python3 scripts/mcp-call.py "hello hubie" task_create '{"title": "Rotate the 
 sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t2", "status": "blocked", "comment": "Can you rotate it in the vault, @you?"}' "waiting on @operator"
 entity task "title=Rotate the key" status=blocked unblocks_to=to_do
 log Desktop notification: AH-2: Rotate the key: Blocked: waiting on you
-click Waiting on me
+click Waiting on me, 1
 click Display options
 click List                # List
 text Waiting on you

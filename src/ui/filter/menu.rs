@@ -621,6 +621,7 @@ pub fn filter_button(
                 .ghost()
                 .small()
                 .tooltip("Filter (F)")
+                .accessibility_label("Filter")
                 .selected(filtered),
         )
         .content(move |_, _, _| content.clone())

@@ -15,7 +15,7 @@ text AH-1 Check the filters
 # accessibility tree before it has faded, so there is nothing to wait on.
 wait 7000
 mark
-click 1208 61                # the filter button
+click Filter
 mark
 click Status
 click Status: To do
@@ -25,12 +25,12 @@ sql select json_extract(body, '$.value."tasks.view.kanban".clauses[0].values') f
 sql select coalesce(json_extract(body, '$.value."tasks.view.kanban".clauses[0].negate'), 0) from entities where kind = 'ui_state' and id = 'filters' => 0
 shot chip
 mark
-click 468 107                 # "is" on the chip
+click 468 63                 # "is" on the chip
 sql select json_extract(body, '$.value."tasks.view.kanban".clauses[0].negate') from entities where kind = 'ui_state' and id = 'filters' => 1
 notext AH-1 Check the filters
 shot negated
 mark
-click 558 107                 # × on the chip
+click 558 63                 # × on the chip
 sql select coalesce(json_array_length(body, '$.value."tasks.view.kanban".clauses'), 0) from entities where kind = 'ui_state' and id = 'filters' => 0
 text AH-1 Check the filters
 shot removed

@@ -2660,8 +2660,11 @@ read by `project_updates::health` and shown on the project's page and in the lis
 changed, so no migration. Nothing is queued for a host yet.
 
 Tickets and projects share the rail's Tickets section. Its sidebar
-([`src/ui/tickets_sidebar.rs`](../src/ui/tickets_sidebar.rs)) is one list: All tickets, the projects in progress and
-All projects, which lists every project by tab and name. A project's page
+([`src/ui/tickets_sidebar.rs`](../src/ui/tickets_sidebar.rs)) has the views of
+all tickets, then the projects in progress and All projects, which lists every project by tab and name. The views are
+the app's (`task_filters::default_views`: a view's id is stable, its name and filters are the code's) and the saved
+ones, each with its own filters, layout and grouping in the `quick_filters` UI state; `task_filters::view_count` says
+which rows show how many tickets their view lists. The title bar names the view shown and holds its buttons. A project's page
 ([`src/ui/projects_page.rs`](../src/ui/projects_page.rs)) has tabs: Tickets, the project's tickets view
 (`tickets_view.rs`, the same board and list as All tickets, limited to the project, with its own filters, layout and
 scroll); Overview, its name, description and latest update; and Updates. Its properties and milestones are a column

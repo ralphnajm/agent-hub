@@ -32,7 +32,7 @@ shot deleted
 click Restore
 entity task "title=Remove the old logs" deleted=false status=to_do
 mark
-click Kanban             # back on the board
+click My tickets             # back on the board
 text AH-1 Remove the old logs
 click AH-1 Remove the old logs   # its card opens its page, selecting it
 key Delete                    # asks again

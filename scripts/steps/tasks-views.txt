@@ -1,8 +1,8 @@
-# All tickets, beside the section's sidebar: its views are tabs above the board (Kanban, To review,
-# Waiting on me, Backlog, All tickets), and the filter, layout and more buttons are on the
-# right of the same row. Kanban is where it opens first: the open tickets the operator is
-# assigned or watching, as a board. Each view keeps its own layout, the last one shown is
-# where the board opens after a restart, and filters changed in a view are saved as a new tab.
+# The views of all tickets are rows of the Tickets sidebar, above the projects, with a count where
+# one helps; the title bar names the one shown and has its filter, layout and more buttons. My
+# tickets is where it opens first: the open tickets the operator is assigned or watching, as a
+# board. Each view keeps its own layout, the last one shown is where the board opens after a
+# restart, and filters changed in a view are saved as a new row.
 # setup: printf 'fn main() {\n    println!("demo, changed");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO" "Change the greeting"
 click Message Hub
 type views fixture
@@ -22,29 +22,31 @@ entity task "title=Check the greeting" status=in_review
 entity task "title=Check the greeting" assignee.type=person
 click Tickets
 text Search tickets
-# The five views, no counts; Recently deleted is under More options.
-text Kanban
-text To review
-text Waiting on me
-text Backlog
+# The five views, with counts; Recently deleted is under More options.
+text View My tickets
+text My tickets
+text To review, 1
+text Waiting on me, 2
+text Backlog, 1
 text All tickets
 notext Recently deleted
-text Show all tickets
 text All projects
-# Kanban first: a board of the operator's open tickets, the one in review too.
+# My tickets first: a board of the operator's open tickets, the one in review too.
 text AH-1 Write the notes
 text AH-3 Check the greeting
 notext AH-2 Pick a logo
 notext AH-4 Plan the release
 shot kanban
 # To review: the ticket whose review waits on the operator, in a list.
-click To review
+click To review, 1
+text View To review
 text AH-3 Check the greeting
 notext AH-1 Write the notes
 notext AH-4 Plan the release
 shot to-review
 # Backlog: what's in the backlog, in a list.
-click Backlog
+click Backlog, 1
+text View Backlog
 text AH-4 Plan the release
 notext AH-1 Write the notes
 shot backlog
@@ -55,20 +57,21 @@ text AH-1 Write the notes
 text AH-3 Check the greeting
 text AH-2 Pick a logo
 shot all-tickets
-# A view keeps its own layout: Kanban stays a board while All tickets is switched to a board.
+# A view keeps its own layout: My tickets stays a board while All tickets is switched to a board.
 click Display options
 click Board
 sql SELECT json_extract(body, '$.value.tasks.items[4].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => board
-click Kanban
+click My tickets
 text AH-1 Write the notes
 sql SELECT json_extract(body, '$.value.tasks.items[0].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => board
 # Recently deleted is under More options.
 click More options
 click Recently deleted
+text View Recently deleted
 notext AH-1 Write the notes
-click Kanban
+click My tickets
 text AH-1 Write the notes
-# Filters changed in a view mark the filter button, and are saved as a new view: a tab after
+# Filters changed in a view mark the filter button, and are saved as a new view: a row after
 # the app's, with its filters and layout, shown at once.
 click All tickets
 key f
@@ -85,7 +88,7 @@ text AH-2 Pick a logo
 notext AH-1 Write the notes
 sql SELECT json_extract(body, '$.value.tasks.active') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => pin-1
 shot saved-view
-click 1269 65                # close the "Saved the view" toast over the tabs
+click 1269 65                # close the "Saved the view" toast over the title bar
 # The other views are as they were.
 click All tickets
 text AH-1 Write the notes
@@ -99,7 +102,7 @@ text Search tickets
 text Done
 text AH-2 Pick a logo
 notext AH-1 Write the notes
-# Saved views are renamed and deleted from their tab's right-click menu.
+# Saved views are renamed and deleted from their row's right-click menu.
 rclick Done
 click Rename…
 key ctrl+a
@@ -107,7 +110,21 @@ type Finished
 key Return
 text Finished
 notext Done
+# Renaming one while a project's list is shown leaves that page alone.
+click All projects
+text New project
+notext View Finished
 rclick Finished
+click Rename…
+key ctrl+a
+type Shipped
+key Return
+text Shipped
+text New project
+click Shipped
+text View Shipped
+rclick Shipped
 click Delete view
-notext Finished
+notext Shipped
+text View My tickets
 text AH-1 Write the notes

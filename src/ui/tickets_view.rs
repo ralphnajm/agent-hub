@@ -167,15 +167,16 @@ impl TicketsView {
         Self { scope, quick: scope.first_quick_filters(), ..Self::default() }
     }
 
-    /// The views, in the order of the tabs.
+    /// The views, in the order of the sidebar's rows.
     pub fn items(&self) -> Vec<QuickFilter> {
         quick::merged(&self.quick, &self.scope.default_views())
     }
 
-    /// The view shown: the first one when none is, or the one shown is gone.
+    /// The view shown: the scope's first one to show when none is, or the one shown is gone.
     pub fn active(&self) -> QuickFilter {
         let items = self.items();
-        quick::active(&self.quick, &items).unwrap_or(&items[0]).clone()
+        let first = || items.iter().find(|view| view.id == self.scope.first_view());
+        quick::active(&self.quick, &items).or_else(first).unwrap_or(&items[0]).clone()
     }
 
     /// How the view shown lays tickets out.
@@ -230,13 +231,21 @@ impl TicketsView {
 
     /// The tickets that match the filters; cancelled ones only when they ask for them.
     pub fn tickets<'a>(&self, tasks: &'a Tasks, facts: &Facts, clock: &Clock) -> Vec<&'a Task> {
-        let set = self.filters();
+        self.matching(&self.filters(), tasks, facts, clock)
+    }
+
+    /// How many tickets `view` lists by itself, without what was changed in its filters.
+    pub fn count(&self, view: &QuickFilter, tasks: &Tasks, facts: &Facts, clock: &Clock) -> usize {
+        self.matching(&view.filters, tasks, facts, clock).len()
+    }
+
+    fn matching<'a>(&self, set: &FilterSet, tasks: &'a Tasks, facts: &Facts, clock: &Clock) -> Vec<&'a Task> {
         let fields = self.scope.fields();
-        let cancelled = shows_cancelled(&set);
-        self.candidates(tasks, task_filters::asks_for_blocked(&set), clock.now)
+        let cancelled = shows_cancelled(set);
+        self.candidates(tasks, task_filters::asks_for_blocked(set), clock.now)
             .into_iter()
             .filter(|task| cancelled || task.status != Status::Cancelled)
-            .filter(|task| filter::matches(&set, &fields, &facts.item(task), clock))
+            .filter(|task| filter::matches(set, &fields, &facts.item(task), clock))
             .collect()
     }
 }
@@ -281,11 +290,43 @@ mod tests {
         ids
     }
 
-    /// The view of all tickets on its tab that filters nothing.
+    /// The view of all tickets on its row that filters nothing.
     fn all_tickets() -> TicketsView {
         let mut view = TicketsView::new(TicketScope::All);
         view.edit(&QuickEdit::Apply("all".into()));
         view
+    }
+
+    #[test]
+    fn a_view_thats_gone_falls_back_to_my_tickets() {
+        let mut view = TicketsView::new(TicketScope::All);
+        view.quick.active = Some("in_progress".into());
+        assert_eq!(view.active().id, KANBAN);
+        view.quick.active = None;
+        assert_eq!(view.active().id, KANBAN);
+        assert_eq!(TicketsView { scope: P1, ..TicketsView::default() }.active().id, PROJECT_VIEW);
+    }
+
+    #[test]
+    fn a_views_count_is_what_it_lists_whatever_was_changed_in_its_filters() {
+        let mut tasks = tasks();
+        for (id, status) in [(1, Status::Backlog), (2, Status::InReview), (3, Status::Backlog), (4, Status::Cancelled)]
+        {
+            tasks.apply(&Role::Operator, Op::SetStatus { id: TaskId(id), status, comment: None }, 101).unwrap();
+        }
+        let waiting = HashSet::from([TaskId(2)]);
+        let facts = Facts::new(&tasks, waiting, HashMap::new());
+        let clock = Clock { now: 200, zone: jiff::tz::TimeZone::UTC };
+        let mut view = TicketsView::new(TicketScope::All);
+        for item in view.items() {
+            view.edit(&QuickEdit::Apply(item.id.clone()));
+            let listed = view.tickets(&tasks, &facts, &clock).len();
+            assert_eq!(view.count(&item, &tasks, &facts, &clock), listed, "{}", item.id);
+        }
+        view.edit(&QuickEdit::Apply("backlog".into()));
+        view.view_edits_mut().toggle("content", "Pricing");
+        assert_eq!(view.tickets(&tasks, &facts, &clock).len(), 1);
+        assert_eq!(view.count(&view.active(), &tasks, &facts, &clock), 2);
     }
 
     #[test]

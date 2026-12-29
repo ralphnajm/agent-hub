@@ -1,18 +1,19 @@
-//! A section's views: filter sets shown as pill tabs above its list, like Linear's. The app has
-//! views of its own (their filters are always the app's; each keeps the layout last picked), and
-//! the filter menu's "Save as new view" adds more, which can be renamed and deleted from the
-//! tab's right-click menu. Choosing a view shows it; each keeps its own filters and layout.
+//! A section's views: filter sets shown as rows of the Tickets sidebar, or as pill tabs above the
+//! list of projects. The app has views of its own (their filters are always the app's; each keeps
+//! the layout last picked), and the filter menu's "Save as new view" adds more, which can be
+//! renamed and deleted from their row's right-click menu. Choosing a view shows it; each keeps its
+//! own filters and layout.
 
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext as _, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    AnyElement, App, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, prelude::FluentBuilder as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Confirm, DialogFooter};
 use gpui_component::input::{Input, InputState};
-use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex};
 
 use super::{FilterSet, QuickFilter, QuickFilters, ViewGrouping, ViewLayout};
@@ -123,17 +124,12 @@ pub fn pin(
     id
 }
 
-/// A view's tab, in the row above the list: a pill, filled while it's the one shown. Saved views
-/// are renamed and deleted from its right-click menu.
+/// A view's tab, in the row above the list: a pill, filled while it's the one shown.
 pub fn tab(prefix: &str, view: &QuickFilter, selected: bool, on: &OnQuick, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let (id, name) = (view.id.clone(), view.name.clone());
     let apply = on.clone();
-    let menu_on = on.clone();
-    let apply_id = id.clone();
-    let pinned = is_pinned(&id);
-    let menu_name = name.clone();
-    let base = h_flex()
+    h_flex()
         .id(SharedString::from(format!("{prefix}-view-{id}")))
         .role(gpui::Role::Button)
         .aria_label(SharedString::from(name.clone()))
@@ -148,14 +144,20 @@ pub fn tab(prefix: &str, view: &QuickFilter, selected: bool, on: &OnQuick, cx: &
         .text(Text::Sm, cx)
         .when(selected, |tab| tab.bg(theme.secondary).text_color(theme.secondary_foreground))
         .when(!selected, |tab| tab.text_color(theme.muted_foreground).hover(|style| style.bg(theme.secondary)))
-        .on_click(move |_, window, cx| apply(QuickEdit::Apply(apply_id.clone()), window, cx))
-        .child(SharedString::from(name));
-    if !pinned {
-        return base.into_any_element();
-    }
-    base.context_menu(move |menu, _, _| {
-        let (rename_on, remove_on) = (menu_on.clone(), menu_on.clone());
-        let (rename_id, remove_id, current) = (id.clone(), id.clone(), menu_name.clone());
+        .on_click(move |_, window, cx| apply(QuickEdit::Apply(id.clone()), window, cx))
+        .child(SharedString::from(name))
+        .into_any_element()
+}
+
+/// A saved view's right-click menu: Rename and Delete.
+pub fn saved_menu(
+    view: &QuickFilter,
+    on: OnQuick,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
+    let (id, name) = (view.id.clone(), view.name.clone());
+    move |menu, _, _| {
+        let (rename_on, remove_on) = (on.clone(), on.clone());
+        let (rename_id, remove_id, current) = (id.clone(), id.clone(), name.clone());
         menu.item(PopupMenuItem::new("Rename…").icon(icon(IconName::Pencil, IconSize::Sm)).on_click(
             move |_, window, cx| {
                 rename(rename_id.clone(), current.clone(), rename_on.clone(), window, cx);
@@ -168,8 +170,7 @@ pub fn tab(prefix: &str, view: &QuickFilter, selected: bool, on: &OnQuick, cx: &
                 .danger()
                 .on_click(move |_, window, cx| remove_on(QuickEdit::Remove(remove_id.clone()), window, cx)),
         )
-    })
-    .into_any_element()
+    }
 }
 
 /// Asks for a view's new name.

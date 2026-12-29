@@ -1,6 +1,6 @@
 //! The Tasks side of the app: the rail's switch between threads and tasks,
-//! and the tickets view shown (`tickets_view.rs`): the views' tabs above the board (or list),
-//! with the selected task's detail beside it (`task_detail.rs`).
+//! and the tickets view shown (`tickets_view.rs`): the board (or list) of the view picked in the
+//! sidebar (`tickets_sidebar.rs`), with the selected task's detail beside it (`task_detail.rs`).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -19,7 +19,7 @@ use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_f
 
 use super::filter::chips::{OnEdit, chips};
 use super::filter::menu::{FilterMenu, MenuData, Source, filter_button};
-use super::filter::quick::{self, OnQuick, QuickEdit};
+use super::filter::quick::{self, QuickEdit};
 use super::filter::{Clock, Edit, FilterSet, ViewGrouping as Grouping};
 use super::grouping::{self, Group};
 use super::projects_page::project_properties;
@@ -94,7 +94,7 @@ pub struct Board {
 }
 
 impl Board {
-    /// A board as it first opens: all tickets, on Kanban.
+    /// A board as it first opens: all tickets, on My tickets.
     pub fn new() -> Self {
         Self {
             showing: Showing::default(),
@@ -412,7 +412,7 @@ impl WorkspaceView {
         })
     }
 
-    /// Changes the filters of `scope`'s view; saving them as a view makes a new tab of All tickets
+    /// Changes the filters of `scope`'s view; saving them as a view makes a new row of the sidebar
     /// with the view's filters and what was changed in them.
     fn edit_filters(&mut self, scope: TicketScope, edit: &Edit, cx: &mut Context<Self>) {
         if *edit == Edit::Pin {
@@ -435,7 +435,7 @@ impl WorkspaceView {
     }
 
     /// Changes the views of `scope`; choosing one shows it.
-    fn edit_quick(&mut self, scope: TicketScope, edit: &QuickEdit, cx: &mut Context<Self>) {
+    pub(super) fn edit_quick(&mut self, scope: TicketScope, edit: &QuickEdit, cx: &mut Context<Self>) {
         if matches!(edit, QuickEdit::Apply(_)) {
             self.set_showing(Showing::Tickets);
         }
@@ -819,38 +819,8 @@ impl WorkspaceView {
         self.task_op(Op::SetStatus { id, status, comment: None }, cx);
     }
 
-    fn scope_label(&self) -> &'static str {
-        match self.board.showing {
-            Showing::Deleted => "Recently deleted",
-            Showing::Tickets => "Tickets",
-        }
-    }
-
-    /// The row above the tickets: a tab for each view, and on the right the filter (marked while
-    /// the view's filters were changed), how the view is laid out, and more options.
-    fn render_view_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let scope = self.board.view().scope;
-        let editor = cx.weak_entity();
-        let on: OnQuick = Rc::new(move |edit, _, cx| {
-            let _ = editor.update(cx, |this, cx| this.edit_quick(scope, &edit, cx));
-        });
-        let deleted = self.board.showing == Showing::Deleted;
-        let active = self.board.view().active();
-        // A project has one view and no deleted list, so its page's tabs take the views' place.
-        let all = scope == TicketScope::All;
-        let tabs: Vec<AnyElement> = match scope {
-            TicketScope::All => self
-                .board
-                .view()
-                .items()
-                .iter()
-                .map(|view| quick::tab("tasks", view, !deleted && view.id == active.id, &on, cx))
-                .collect(),
-            TicketScope::Project(id) => self.project_tabs(id, cx),
-        };
-        let view = cx.weak_entity();
-        let edited = !self.board.view().view_edits().is_empty();
+    /// The row above a project's tickets: its page's tabs, and the view's buttons on the right.
+    fn render_project_tabs(&self, id: ProjectId, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .flex_none()
             .h_11()
@@ -858,50 +828,71 @@ impl WorkspaceView {
             .gap_2()
             .items_center()
             .border_b_1()
-            .border_color(theme.border)
-            .child(h_flex().id("view-tabs").flex_1().min_w_0().gap_1p5().overflow_x_scroll().children(tabs))
-            .when(!deleted, |row| {
-                row.children(self.board.view().filter_menu.as_ref().map(|menu| {
-                    // Linear's mark for a view whose filters were changed.
-                    div()
-                        .relative()
-                        .child(filter_button("filter-tasks", menu, edited, gpui::Anchor::TopRight, cx))
-                        .when(edited, |button| {
-                            button.child(
-                                div()
-                                    .id("filter-modified")
-                                    .absolute()
-                                    .top(px(3.))
-                                    .right(px(3.))
-                                    .size(px(6.))
-                                    .rounded_full()
-                                    .bg(theme.primary),
-                            )
-                        })
-                }))
-                .child(self.render_display_menu(cx))
-            })
-            .when(all, |row| {
-                row.child(
-                    Button::new("tasks-more")
-                        .icon(icon(IconName::Ellipsis, IconSize::Md))
-                        .ghost()
-                        .small()
-                        .tooltip("More options")
-                        .accessibility_label("More options")
-                        .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
-                            let view = view.clone();
-                            menu.item(
-                                PopupMenuItem::new("Recently deleted")
-                                    .icon(icon(IconName::Trash, IconSize::Sm))
-                                    .on_click(move |_, _, cx| {
-                                        let _ = view.update(cx, WorkspaceView::show_deleted);
-                                    }),
-                            )
-                        }),
-                )
-            })
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .id("view-tabs")
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1p5()
+                    .overflow_x_scroll()
+                    .children(self.project_tabs(id, cx)),
+            )
+            .children(self.view_buttons(cx))
             .into_any_element()
+    }
+
+    /// The buttons of the view shown: the filter (marked while the view's filters were changed),
+    /// how the view is laid out, and for all tickets more options.
+    fn view_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut buttons = Vec::new();
+        if self.board.showing != Showing::Deleted {
+            let edited = !self.board.view().view_edits().is_empty();
+            let mark = cx.theme().primary;
+            buttons.extend(self.board.view().filter_menu.as_ref().map(|menu| {
+                // Linear's mark for a view whose filters were changed.
+                div()
+                    .flex_none()
+                    .relative()
+                    .child(filter_button("filter-tasks", menu, edited, gpui::Anchor::TopRight, cx))
+                    .when(edited, |button| {
+                        button.child(
+                            div()
+                                .id("filter-modified")
+                                .absolute()
+                                .top(px(3.))
+                                .right(px(3.))
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(mark),
+                        )
+                    })
+                    .into_any_element()
+            }));
+            buttons.push(self.render_display_menu(cx).into_any_element());
+        }
+        // A project has no deleted list.
+        if self.board.view().scope == TicketScope::All {
+            let view = cx.weak_entity();
+            let more = Button::new("tasks-more")
+                .icon(icon(IconName::Ellipsis, IconSize::Md))
+                .ghost()
+                .small()
+                .tooltip("More options")
+                .accessibility_label("More options")
+                .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
+                    let view = view.clone();
+                    menu.item(
+                        PopupMenuItem::new("Recently deleted").icon(icon(IconName::Trash, IconSize::Sm)).on_click(
+                            move |_, _, cx| {
+                                let _ = view.update(cx, WorkspaceView::show_deleted);
+                            },
+                        ),
+                    )
+                });
+            buttons.push(more.into_any_element());
+        }
+        buttons
     }
 
     /// How the view shown lays tickets out: as a board or a list, and what they're grouped by.
@@ -1053,9 +1044,19 @@ impl WorkspaceView {
         )
     }
 
-    /// Search and new task, for the current Tasks view.
+    /// The title bar over all tickets: the view's name, its buttons, search and new ticket.
     pub(super) fn render_tasks_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let (glyph, name) = match self.board.showing {
+            Showing::Deleted => (IconName::Trash, "Recently deleted".into()),
+            Showing::Tickets => {
+                let view = self.board.view().active();
+                (task_filters::view_icon(&view.id), SharedString::from(view.name))
+            }
+        };
+        // The new ticket's page takes the tickets' place.
+        let writing = self.board.new_task.as_ref().is_some_and(|form| form.open && form.expanded);
+        let buttons = if writing { Vec::new() } else { self.view_buttons(cx) };
         h_flex()
             .flex_1()
             .min_w_0()
@@ -1064,15 +1065,19 @@ impl WorkspaceView {
             .pr_2()
             .gap_2()
             .text(Text::Sm, cx)
-            .child(icon(IconName::SquareKanban, IconSize::Md).text_color(theme.muted_foreground))
+            .child(icon(glyph, IconSize::Md).text_color(theme.muted_foreground))
             .child(
                 div()
+                    .id("view-title")
+                    .role(gpui::Role::Heading)
+                    .aria_label(SharedString::from(format!("View {name}")))
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(SharedString::from(self.scope_label())),
+                    .child(name),
             )
+            .children(buttons)
             .child(
                 div().w(px(240.)).flex_none().child(
                     Input::new(&self.sidebar_search[&Rail::Tasks])
@@ -1264,7 +1269,10 @@ impl WorkspaceView {
             .render_new_task_page(cx)
             .or_else(|| self.task_page_open().and_then(|id| self.render_task_page(PageHost::Board, id, window, cx)));
         let chips = if deleted || page.is_some() { None } else { self.render_filter_chips(cx) };
-        let tabs = page.is_none().then(|| self.render_view_tabs(cx));
+        let tabs = match self.board.view().scope {
+            TicketScope::Project(id) if page.is_none() => Some(self.render_project_tabs(id, cx)),
+            _ => None,
+        };
         let selected_is_shown =
             page.is_none() && tasks.iter().any(|task| self.board.view().page.selected == Some(task.id));
         let body = match (page, self.board.view().layout()) {

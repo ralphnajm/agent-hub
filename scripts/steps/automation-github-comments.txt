@@ -15,7 +15,10 @@
 window
 within 30 entity review remote.key=demo#17 on.type=unlinked
 click Pull requests
+# The rest of the list comes in after the first and would move it under the click.
+within 30 text demo#19 Bring the notes up to date
 click demo#17 Import the demo patch
+text Copy github-feature
 text Add a comment…
 sql SELECT count(*) FROM entities WHERE kind = 'automation_pending' => 0
 click Add a comment…

@@ -8,6 +8,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
@@ -40,16 +41,14 @@ use ar_store::ui_state::Pane;
 use ar_tasks::data::HistoryEntry;
 use ar_tasks::history::Change;
 use ar_tasks::hosted::linear_edits::{LinearEditAction, can_edit_comment};
+use ar_tasks::hosted_keys::HostedKeys;
 use ar_tasks::{
-    Actor, Assignee, Edit, FileStore, NewTask, Op, PullRequest, PullRequestRef, Role, Status, Task, TaskId, ThreadRef,
+    Actor, Assignee, Edit, FileStore, NewTask, Op, PullRequest, PullRequestRef, Role, Status, Task, TaskId, Tasks,
+    ThreadRef,
 };
 
 /// The page's text column, at most this wide.
 const TEXT_WIDTH: f32 = 760.;
-
-/// A ticket's id in words, `AH-42` (or `t42`, as before keys).
-static TASK_ID: std::sync::LazyLock<regex::Regex> =
-    std::sync::LazyLock::new(|| regex::Regex::new(r"\b(?:AH-|t)[0-9]+\b").expect("task id regex"));
 
 impl WorkspaceView {
     /// Opens the operator's delete confirmation from any task surface.
@@ -1376,21 +1375,9 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// `text` with the ids of the tasks there are made links to them (and
-    /// those reviews had when they were tasks, to the reviews).
+    /// A change's `text` with the tickets and reviews it names made links to them.
     fn linked_ids(&self, index: usize, text: String, cx: &App) -> gpui::InteractiveText {
-        let tasks = self.tasks.tasks();
-        let links = TASK_ID
-            .find_iter(&text)
-            .filter_map(|found| {
-                let id: TaskId = found.as_str().parse().ok()?;
-                let target = match tasks.get(id) {
-                    Some(_) => Link::Ticket(id),
-                    None => Link::Review(tasks.review_named(PullRequestRef::Task(id))?.id.into()),
-                };
-                Some((found.range(), target))
-            })
-            .collect();
+        let links = history_links(&text, self.tasks.tasks(), &crate::tasks::hosted_keys(cx));
         hover_card::linked_text(("task-history", index), text, links, cx)
     }
 
@@ -1957,9 +1944,39 @@ fn shown_id(kept: &str) -> String {
     kept.parse::<TaskId>().map_or_else(|_| kept.to_owned(), |id| id.to_string())
 }
 
+/// The tickets and reviews `text` names by a key, here or on their host, that are among `tasks`
+/// (a review also by the id it had when it was a task).
+fn history_links(text: &str, tasks: &Tasks, keys: &HostedKeys) -> Vec<(Range<usize>, Link)> {
+    let known = |target| match target {
+        Link::Ticket(id) if tasks.get(id).is_some() => Some(Link::Ticket(id)),
+        Link::Ticket(id) => Some(Link::Review(tasks.review_named(PullRequestRef::Task(id))?.id.into())),
+        Link::Review(name) => Some(Link::Review(tasks.review_named(name)?.id.into())),
+        _ => None,
+    };
+    let found = crate::ui::chat::find_references(text, keys);
+    found.into_iter().filter_map(|(range, target)| Some((range, known(target)?))).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_links_the_tickets_there_are_by_their_key_here_or_on_their_host() {
+        let task = |id: &str, remote: serde_json::Value| -> Task {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "title": "Ticket", "created_by": {"type": "app"}, "created": 1, "updated": 1,
+                "remote": remote,
+            }))
+            .unwrap()
+        };
+        let hosted = serde_json::json!({"host": "linear", "connection": "work", "key": "WW-9514"});
+        let tasks = Tasks::new([task("t1", serde_json::Value::Null), task("h1", hosted)], 2);
+        let text = "marked it blocked by AH-1, WW-9514, WW-1, AH-9";
+        let links = history_links(text, &tasks, &HostedKeys::from_tasks(&tasks));
+        let links: Vec<_> = links.into_iter().map(|(range, target)| (&text[range], target)).collect();
+        assert_eq!(links, [("AH-1", Link::Ticket(TaskId(1))), ("WW-9514", Link::Ticket(TaskId::hosted(1)))]);
+    }
 
     #[test]
     fn history_reads_as_words() {

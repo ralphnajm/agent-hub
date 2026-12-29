@@ -210,6 +210,13 @@ pub(crate) fn link_references(markdown: &str, keys: &HostedKeys) -> String {
     link_markdown(markdown, Path::new("/"), |_| false, keys)
 }
 
+/// The ticket, review and document references in plain `text`, and what each points at, there or not.
+pub(crate) fn find_references(text: &str, keys: &HostedKeys) -> Vec<(Range<usize>, Target)> {
+    references::find(text, keys)
+        .filter_map(|link| Some((link.range, Reference::from_url(&link.url, keys)?.target())))
+        .collect()
+}
+
 /// Ticket text's references, as [`link_references`] made them: links while
 /// what they point at is there (plain text otherwise), with its hover card.
 /// They open with [`open_internal`].

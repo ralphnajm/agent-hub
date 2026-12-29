@@ -109,6 +109,7 @@ notes of its GitHub release.
 ### Fixed
 
 - Approving a GitHub pull request counts at once. The button kept saying Approve until GitHub confirmed it, some seconds later, and a second click sent a second approval.
+- A ticket's history links the Linear tickets it names, such as "marked it blocked by WW-9514", as it does tickets kept here.
 - The database gives the space it no longer uses back to the disk. It kept nearly all of it, so the file only grew.
 - The pill above a bot's message box counts the bot's agents that are at work, not its tickets: "2 agents working", "2 working · 1 paused" or "All paused". One counts while it works, runs something in the background, retries, waits for an answer or is paused, whatever its ticket's status and also without a ticket. It disappeared while agents worked on a ticket in planning or review, and counted idle ones. An agent without a ticket shows its thread's title in the panel, and opens the thread.
 - A ticket's picker opened with its key, such as S for the status, takes what you type as its search. The keys went to the ticket's shortcuts instead.

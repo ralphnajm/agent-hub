@@ -31,7 +31,7 @@ mod workspace_picker;
 
 pub use items::activity_orb;
 use items::{render_activity, render_carry_on, render_item};
-pub(crate) use links::{link_references, open_internal, open_target_here, task_text_links};
+pub(crate) use links::{find_references, link_references, open_internal, open_target_here, task_text_links};
 pub(super) use picker::effort_label;
 pub(crate) use voice::Source as VoiceSource;
 

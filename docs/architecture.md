@@ -2677,7 +2677,9 @@ state of `Task::work_thread` (its planner's thread while the plan is being made,
 from the runner when it's loaded, else the saved record. The board's card and the page's Work row
 show it. The pill above a bot's message box counts sessions, not tickets, in the same states:
 `WorkspaceView::bot_sessions` is every thread that works for the bot (`ThreadRunner::works_for`, or
-the saved record's participants) and is at work (`WorkState::at_work`), whatever its ticket's status. The row is there while the ticket is open and has a
+the saved record's participants) and is at work (`WorkState::at_work`), whatever its ticket's status. Whether a bot works has one reading too,
+`WorkspaceView::bot_work` (`src/ui/bot_work.rs`): its own chat's state and how many of those sessions work, not
+wait (`Standing::Running`). Its row in Conversations and the hover card of its chat show it. The Work row is there while the ticket is open and has a
 thread, so a state takes the last one's place without moving the rows below; details are in its
 tooltip, and its end holds Pause or Resume, disabled with the reason when neither applies.
 

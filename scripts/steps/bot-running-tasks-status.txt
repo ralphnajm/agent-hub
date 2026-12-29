@@ -42,6 +42,9 @@ sh for n in 3 4; do python3 scripts/mcp-call.py "hello watcher" task_update "{\"
 within 20 entity thread "title=Task AH-3: Limited task 3" state=paused
 within 20 entity thread "title=Task AH-4: Limited task 4" state=paused
 text All paused
+# None works, so the bot's row says nothing of them.
+notext agent working
+notext agents working
 mark
 click 835 746
 changed 625 612 425 115
@@ -68,6 +71,8 @@ sh for n in 5 6; do python3 scripts/mcp-call.py "hello watcher" task_update "{\"
 within 20 sql SELECT count(*) FROM entities AS thread WHERE kind = 'thread' AND json_extract(body, '$.title') = 'Task AH-6: Quick task 6' AND json_extract(body, '$.state') = 'idle' AND EXISTS (SELECT 1 FROM sequences WHERE kind = 'transcript_item' AND owner = thread.id AND body LIKE '%OK:%') => 1
 entity thread "title=Task AH-5: Busy task 5" state=running
 text 1 working · 2 paused
+# The row counts the one that works.
+textcount 1 1 agent working
 mark
 click 835 746
 changed 625 560 425 170

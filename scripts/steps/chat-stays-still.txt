@@ -1,4 +1,4 @@
-# A chat stays still: nothing already on screen moves as a tool starts, as another follows it, as the turn
+# A chat stays still: nothing already on screen moves as a bot's first words come, as a tool starts, as another follows it, as the turn
 # ends, or as Find opens, and the list of chats keeps its order while two of them work.
 # The stand-in's paced turn says something, runs one command twice and replies, each held until a file is there.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
@@ -10,10 +10,18 @@ text Message Watcher
 settled
 shot bot-empty
 click 835 444
-type paced watch
+type on go paced watch
 key Return
 within 20 item paced watch
 move 1250 780
+# From the start of its turn the bot's name is there, above what it's doing, and its first words come below it.
+within 1 mark
+shot bot-starting
+sh touch $XDG/data/agent-hub/bots/watcher/go
+within 20 item I am reading how the parser
+settled 467 50 733 210
+unchanged 467 50 733 150
+changed 467 200 733 60
 within 1 mark
 sh touch $XDG/state/pace-1
 text Working… · 1 tool
@@ -21,7 +29,7 @@ text Working… · 1 tool
 unchanged 467 50 733 210
 shot bot-tool
 sh touch $XDG/state/pace-2 $XDG/state/pace-3 $XDG/state/pace-4
-within 20 entity thread "title=paced watch" state=idle
+within 20 entity thread "title=on go paced watch" state=idle
 sh rm $XDG/state/pace-*
 # The same in a chat of the user's own.
 click Start a chat

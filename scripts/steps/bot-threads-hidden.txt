@@ -22,7 +22,7 @@ notext Task AH-1: Sort the index
 notext Show task threads
 shot conversations
 # The pill's row opens the ticket, beside the chat.
-click 1 agent working
+click last 1 agent working
 click Open AH-1 · Sort the index
 text Leave a comment…
 notext Works for Watcher

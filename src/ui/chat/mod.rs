@@ -976,7 +976,14 @@ impl Render for ChatView {
                             let shown = items::running_row_shown(&runner.transcript.items);
                             let chat = view.read(cx);
                             let space = items::activity_space(chat, cx);
-                            render_activity(runner.activity(), chat.asks_whom(cx), shown, space, cx)
+                            let activity = render_activity(runner.activity(), chat.asks_whom(cx), shown, space, cx);
+                            match chat.activity_byline(cx) {
+                                Some(bot) => v_flex()
+                                    .child(items::render_bot_byline(&bot, cx))
+                                    .child(activity)
+                                    .into_any_element(),
+                                None => activity,
+                            }
                         }
                     }
                 })

@@ -220,7 +220,7 @@ pub(super) fn unsaid(text: &str, streaming: bool) -> bool {
 }
 
 /// The bot's face and name, above its turn, mirroring the user's above theirs.
-fn render_bot_byline(bot: &str, cx: &App) -> impl IntoElement + use<> {
+pub(super) fn render_bot_byline(bot: &str, cx: &App) -> impl IntoElement + use<> {
     h_flex()
         .w_full()
         .max_w(px(COLUMN))
@@ -378,7 +378,8 @@ const ACTIVITY_HEIGHT: f32 = 36.;
 
 /// How much of the space after the last reply is the activity row's, which
 /// keeps it once the agent is done, so the conversation stays where it is as a
-/// turn ends; `None` when something else ends the conversation.
+/// turn ends; `None` when something else ends the conversation, or a bot's
+/// next turn has started, whose name takes its place below all of that space.
 pub(super) fn activity_space(chat: &ChatView, cx: &App) -> Option<f32> {
     let transcript = chat.transcript(cx);
     let last = transcript.items.len().checked_sub(1)?;
@@ -387,7 +388,7 @@ pub(super) fn activity_space(chat: &ChatView, cx: &App) -> Option<f32> {
     let folded = transcript.review_turn_at(last).is_some()
         || worked::worked_at(&transcript.items, last, transcript.busy, ended).is_some()
         || (ended.is_some() && unsaid(text, transcript.busy));
-    (!folded).then(|| space_after(cx).min(ACTIVITY_HEIGHT))
+    (!folded && chat.activity_byline(cx).is_none()).then(|| space_after(cx).min(ACTIVITY_HEIGHT))
 }
 
 fn render_shown(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<ChatView>) -> gpui::AnyElement {

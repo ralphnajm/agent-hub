@@ -1,45 +1,108 @@
-# Each bot's row shows one mark, no count of its tasks: the most urgent of
-# needing the user, running, paused by a usage limit, or nothing when idle.
-# setup: for bot in asker:Asker:19d0000000a-1-0 busy:Busy:19d0000000b-1-0 held:Held:19d0000000c-1-0 quiet:Quiet:19d0000000d-1-0; do IFS=: read -r id name thread <<< "$bot"; mkdir -p "$XDG/data/agent-hub/bots/$id/memory" && printf '{"version":3,"id":"%s","name":"%s","agent":"hub","access":"all","thread":"%s","created":0}' "$id" "$name" "$thread" > "$XDG/data/agent-hub/bots/$id/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/$id/instructions.md" || exit; done
+# Each bot's row shows one mark: the most urgent of needing the user, working, paused by a usage limit, or
+# nothing when idle. A bot works while its own turn runs or any of its agents works, and its mark names which, with
+# the number in the pill above its message box. Agents that only wait don't count.
+# setup: for bot in alone:Alone:19d0000000a-1-0 asker:Asker:19d0000000b-1-0 both:Both:19d0000000c-1-0 crew:Crew:19d0000000d-1-0 held:Held:19d0000000e-1-0 quiet:Quiet:19d0000000f-1-0 waits:Waits:19d00000010-1-0; do IFS=: read -r id name thread <<< "$bot"; mkdir -p "$XDG/data/agent-hub/bots/$id/memory" && printf '{"version":3,"id":"%s","name":"%s","agent":"hub","access":"all","thread":"%s","created":0}' "$id" "$name" "$thread" > "$XDG/data/agent-hub/bots/$id/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/$id/instructions.md" || exit; done
 click Conversations
 text Start a chat
 shot start
-# Asker asks the user a question in its own thread.
+# Crew is idle while two agents of its work: its row has the orb, and says what its pill does.
+click Crew
+text Message Crew
+click Message Crew
+type hello crew
+key Return
+item OK: hello crew
+sh for n in 1 2; do python3 scripts/mcp-call.py "hello crew" task_create "{\"title\": \"Crew task $n\", \"purpose\": \"Stay busy until stopped.\", \"repo\": \"$REPO\", \"assignee\": \"hub\"}" && python3 scripts/mcp-call.py "hello crew" task_update "{\"id\": \"t$n\", \"status\": \"in_development\"}" || exit; done
+textcount 2 2 agents working
+entity thread "title=hello crew" state=idle
+shot crew
+# Waits has one agent, which asks it something and waits: a pill, and no mark on its row.
+click Waits
+text Message Waits
+click Message Waits
+type hello waits
+key Return
+item OK: hello waits
+sh python3 scripts/mcp-call.py "hello waits" task_create "{\"title\": \"Waiting task\", \"purpose\": \"Ask a question.\", \"repo\": \"$REPO\", \"assignee\": \"hub\"}"
+sh python3 scripts/mcp-call.py "hello waits" task_update '{"id": "t3", "status": "in_development"}'
+within 28 item Noted.
+text 1 agent waiting
+notext 1 agent working
+notext Working
+# No orb in the pill or the row: once the bot's turn is over nothing there moves.
+within 1 mark
+shot waits
+# Both has an agent at work, then its own turn too.
+click Both
+text Message Both
+click Message Both
+type hello both
+key Return
+item OK: hello both
+sh python3 scripts/mcp-call.py "hello both" task_create "{\"title\": \"Both task\", \"purpose\": \"Stay busy until stopped.\", \"repo\": \"$REPO\", \"assignee\": \"hub\"}"
+sh python3 scripts/mcp-call.py "hello both" task_update '{"id": "t4", "status": "in_development"}'
+textcount 2 1 agent working
+click Message Both
+type keep busy until stopped
+key Return
+text Working · 1 agent working
+shot both
+# Asker asks the user a question in its own thread, while an agent of its works: what needs the user comes first.
 click Asker
-sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => asker
 text Message Asker
-click 835 444
+click Message Asker
+type hello asker
+key Return
+item OK: hello asker
+sh python3 scripts/mcp-call.py "hello asker" task_create "{\"title\": \"Asker task\", \"purpose\": \"Stay busy until stopped.\", \"repo\": \"$REPO\", \"assignee\": \"hub\"}"
+sh python3 scripts/mcp-call.py "hello asker" task_update '{"id": "t5", "status": "in_development"}'
+textcount 2 1 agent working
+click Message Asker
 type which colour, a question
 key Return
 text Your own answer
-# Busy works: a turn of 24 s, long enough for the rest.
-click Busy
-sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => busy
-click 835 444
-type keep busy
+text Needs you
+shot asker
+# Alone works by itself.
+click Alone
+text Message Alone
+click Message Alone
+type keep busy until stopped
 key Return
-entity thread "title=keep busy" state=running
+entity thread "title=keep busy until stopped" state=running
+textmatch Working
+shot alone
 # Held is paused by its usage limit, for an hour.
 click Held
-sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => held
-click 835 444
+text Message Held
+click Message Held
 type hit the limit
 key Return
 entity thread "title=hit the limit" state=paused
 # Away from them all, in Quiet, which has nothing going on.
 click Quiet
-sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => quiet
 text Message Quiet
-# One mark each, no count: the pill, the orb, the paused icon, nothing.
+# One mark each: Alone's orb moves while it works, and so does Crew's, whose agents do.
 text Needs you
-# Busy's orb moves while it works.
+text 2 agents working
 mark
-changed 340 122 25 20
+changed 340 86 25 20
+mark
+changed 340 194 25 20
 shot marks
-# Held's pause icon is in the paused colour; Quiet's row has no mark at all.
-sh convert "$XDG/../bot-row-marks-marks.png" -crop 20x20+345+158 -format %c histogram:info: | grep -i '#DEC184' >/dev/null
-sh ! convert "$XDG/../bot-row-marks-marks.png" -crop 60x20+300+194 -format %c histogram:info: | grep -Ei '#DEC184|#74ADE8' >/dev/null
-# The paused mark's tooltip says until when.
-move 355 168
-wait 1000                     # The tooltip shows after a delay, and only in the shot
+# Held's pause icon is in the paused colour; Quiet's and Waits' rows have no mark at all.
+sh convert "$XDG/../bot-row-marks-marks.png" -crop 20x20+345+230 -format %c histogram:info: | grep -i '#DEC184' >/dev/null
+sh ! convert "$XDG/../bot-row-marks-marks.png" -crop 60x56+300+266 -format %c histogram:info: | grep -Ei '#DEC184|#74ADE8' >/dev/null
+# The tooltips, which show after a delay and only in the shots.
+move 200 212
+wait 1000
+shot crew-tooltip
+move 200 176
+wait 1000
+shot both-tooltip
+move 200 140
+wait 1000
+shot asker-tooltip
+move 355 240
+wait 1000
 shot paused-tooltip

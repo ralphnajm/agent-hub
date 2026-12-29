@@ -215,12 +215,20 @@ icon stands only where no particular bot is meant.
   fetched, with Fetch, while the graph shows. The branch gives way first as the room narrows, and what comes from
   Git keeps its place.
 - **Conversations list**: a muted 12px heading per section, **Bots** then **Chats**. A bot row is
-  its avatar, name, an orb while it works and a "Needs you" badge, all of its own chat: the threads
+  its avatar, name and one mark: a "Needs you" badge, a dot for unread replies, an orb while it works, or
+  a pause icon while a usage limit holds it. The threads
   of its workers aren't listed, and links to them open their tickets. A chat row is its state mark (an orb while running), title, the repo (and
   the branch or worktree when it isn't the default) in muted 12px, and its time. No grouping by
   repo. **History** is pinned below the list and opens the full history page. Its rows show the
   conversation title, repo, agent, date and a one-line message excerpt. Secondary actions on
   active chats live in context menus.
+- **A bot works** while its own turn runs, a command of its runs in the background or any of its agents works,
+  and every place that shows its state says so alike (`bot_work`): the same orb, with "Working", "2 agents working"
+  or "Working · 2 agents working" in its tooltip. The pill above its message box counts its agents alone, with the same number.
+  Agents that wait (on a review, the bot, the user or a usage limit) don't move an orb. What needs the user comes
+  first, and the pause icon shows only when nothing of the bot's works.
+- **A bot's turn** has its avatar and name from its start, above what it's doing, and its first words or tools
+  come below them.
 - **Questions** take the message box's place while the agent waits on them (Raised, radius 6,
   a warning edge): the question's header and progress dots, the question, then its options as
   rows (number key, radio or checkbox, label, muted description; selected rows in the accent at

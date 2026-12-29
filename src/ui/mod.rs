@@ -8,6 +8,7 @@ mod board;
 mod bot_delete;
 mod bot_mcp;
 mod bot_settings;
+mod bot_work;
 mod bots;
 mod chat;
 mod commands;

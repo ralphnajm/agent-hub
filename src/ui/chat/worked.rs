@@ -23,7 +23,7 @@ use super::tool::{Place, place, render_tool};
 use super::{COLUMN, ChatView};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_agents::transcript::{Item, ReviewTurn, ToolStatus, in_silent_turn, is_no_reply};
+use ar_agents::transcript::{Activity, Item, ReviewTurn, ToolStatus, in_silent_turn, is_no_reply};
 
 /// The space between the steps of an open row.
 const STEP_GAP: f32 = 12.;
@@ -196,7 +196,8 @@ pub(super) fn leads_to_work(items: &[Item], index: usize, busy: bool, ended: Opt
 
 /// Whether the item at `index` is the first a turn shows, below which all of
 /// it comes: what a turn starts with may show nothing, such as a lone call
-/// that sets the plan. `offset` is how many items came before those at hand.
+/// that sets the plan. Past the last item, whether the running turn shows
+/// nothing yet. `offset` is how many items came before those at hand.
 fn opens_turn(items: &[Item], index: usize, offset: usize, busy: bool, ended: Option<usize>) -> bool {
     let shows = |at: usize| match &items[at] {
         _ if worked_at(items, at, busy, ended).is_some() => true,
@@ -208,7 +209,9 @@ fn opens_turn(items: &[Item], index: usize, offset: usize, busy: bool, ended: Op
     let closes = |item: &Item| ends_turn(item) || matches!(item, Item::Agent { ends_turn: true, .. });
     let before = items[..index].iter().rposition(closes);
     // A turn that began before what's at hand opened there.
-    (before.is_some() || offset == 0) && shows(index) && !(before.map_or(0, |at| at + 1)..index).any(shows)
+    (before.is_some() || offset == 0)
+        && if index == items.len() { busy } else { shows(index) }
+        && !(before.map_or(0, |at| at + 1)..index).any(shows)
 }
 
 impl ChatView {
@@ -218,6 +221,16 @@ impl ChatView {
         let bot = self.thread(cx).bot_id()?;
         let transcript = self.transcript(cx);
         opens_turn(&transcript.items, index, transcript.offset, transcript.busy, self.ended(cx)).then(|| bot.to_owned())
+    }
+
+    /// The bot whose name goes above what the agent is doing, below the last
+    /// item: from the start of its turn until something of it shows, whose
+    /// place the name then keeps. Handing over to a fresh session isn't a turn.
+    pub(super) fn activity_byline(&self, cx: &App) -> Option<String> {
+        if self.thread(cx).activity() == Some(Activity::HandingOver) {
+            return None;
+        }
+        self.byline_at(self.transcript(cx).items.len(), cx)
     }
 
     /// In a bot's own chat, how many of the items at hand are of turns that
@@ -666,17 +679,21 @@ mod tests {
             said("Planned", 160), // 8
         ];
         let at = |items: &[Item], offset, busy, ended| {
-            (0..items.len()).filter(|&at| opens_turn(items, at, offset, busy, Some(ended))).collect::<Vec<_>>()
+            (0..=items.len()).filter(|&at| opens_turn(items, at, offset, busy, Some(ended))).collect::<Vec<_>>()
         };
         assert_eq!(at(&items, 0, false, 9), [1, 4, 8]);
+        // From the start of its turn, before it shows anything, and by itself after a reply.
+        assert_eq!(at(&items[..1], 0, true, 1), [1]);
+        assert_eq!(at(&items[..4], 0, true, 4), [1, 4]);
+        assert_eq!(at(&items[..8], 0, true, 7), [1, 4, 8]);
         // It stays as the turn goes on, from its first word to its fold.
-        for end in 2..=4 {
+        for end in 2..=3 {
             assert_eq!(at(&items[..end], 0, true, 1), [1], "{end} items");
         }
         // A turn that began before what's at hand has it there.
         assert_eq!(at(&items[1..], 1, false, 8), [3, 7]);
-        // Words that may be its way of saying nothing show nobody.
-        assert_eq!(at(&[user(100), said("NO_RE", 101)], 0, true, 1), [0; 0]);
+        // Words that may be its way of saying nothing don't show: it's above what the bot is doing.
+        assert_eq!(at(&[user(100), said("NO_RE", 101)], 0, true, 1), [2]);
     }
 
     #[test]

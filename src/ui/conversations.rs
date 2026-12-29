@@ -25,7 +25,9 @@ use gpui_component::{
 };
 
 use super::board::Rail;
+use super::bot_work::BotWork;
 use super::sidebar::path_name;
+use super::work_state::WorkState;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::chat::activity_orb;
@@ -419,17 +421,11 @@ impl WorkspaceView {
             .collect()
     }
 
-    /// What a bot says it's at, in its row's tooltip:
-    /// what it asks the operator (`asks`), first.
-    fn bot_status(&self, bot: &Bot, asks: Option<String>, cx: &App) -> String {
-        let home = self.bot_store.home(&bot.id);
-        if let Some(asks) = asks {
-            asks
-        } else if self.runners.get(&bot.thread).is_some_and(|runner| runner.read(cx).is_busy()) {
-            "Working".into()
-        } else if self.thread_in_background(&bot.thread, cx) {
-            "Running in background".into()
-        } else if let Some(meta) = self.workspace.thread(&home, &bot.thread) {
+    /// What bot `bot` is at, in its row's tooltip.
+    fn bot_status(&self, bot: &Bot, activity: &BotActivity) -> String {
+        if let Some(status) = activity.status() {
+            status
+        } else if let Some(meta) = self.workspace.thread(&self.bot_store.home(&bot.id), &bot.thread) {
             format!("Active {}", relative_time(now(), meta.updated))
         } else {
             "No activity yet".into()
@@ -455,20 +451,15 @@ impl WorkspaceView {
         pause.and_then(|pause| pause.until).filter(|until| *until > now())
     }
 
-    /// What bot `bot` is at in its own chat, for its row's mark.
+    /// What bot `bot` is at, for its row's mark and tooltip.
     fn bot_activity(&self, bot: &Bot, cx: &App) -> BotActivity {
         let (home, id) = (self.bot_store.home(&bot.id), bot.thread.as_str());
-        let meta = self.workspace.thread(&home, id);
-        let state = match self.runners.get(id) {
-            Some(runner) => Some(runner.read(cx).state()),
-            None => meta.map(|meta| self.thread_state(meta, cx)),
-        };
-        let paused = state == Some(ThreadState::Paused);
-        let until = self.paused_until(meta, id, cx).filter(|_| paused);
+        let paused = matches!(self.bot_chat_state(bot, cx), WorkState::Paused(_));
+        let until = self.paused_until(self.workspace.thread(&home, id), id, cx).filter(|_| paused);
         BotActivity {
             asks: self.bot_asks(bot, cx),
             unread: self.thread_unread_for_user(&home, id, cx),
-            working: state == Some(ThreadState::Running) || self.thread_in_background(id, cx),
+            work: self.bot_work(bot, cx),
             paused,
             resumes: until.map(|until| crate::usage::clock_time(until, now())),
         }
@@ -599,7 +590,7 @@ impl WorkspaceView {
     fn render_bot_row(&self, bot: &Bot, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let activity = self.bot_activity(bot, cx);
-        let status = self.bot_status(bot, activity.asks.clone(), cx);
+        let status = self.bot_status(bot, &activity);
         let mark = BotMark::of(activity).render(&bot.id, cx);
         let selected =
             !self.sidebar.history_open && self.bot_side() && self.open_bot_id.as_deref() == Some(bot.id.as_str());
@@ -922,33 +913,39 @@ fn needs_you_pill(id: &'static str, cx: &App) -> impl IntoElement {
         .child("Needs you")
 }
 
-/// What a bot is at in its own chat, for the one mark its row shows. How its
-/// tickets go is on them, and in the pill above its message box.
+/// What a bot is at, for the one mark its row shows and the row's tooltip.
 #[derive(Debug, Default)]
 struct BotActivity {
     /// What it needs the operator for.
     asks: Option<String>,
     /// Whether it has replies the operator hasn't read.
     unread: bool,
-    working: bool,
-    /// Whether a usage limit holds it.
+    /// What of it works: itself or its agents.
+    work: BotWork,
+    /// Whether a usage limit holds its own chat.
     paused: bool,
     /// When it goes on, as a clock time, when known.
     resumes: Option<String>,
+}
+
+impl BotActivity {
+    /// What needs the operator, then what works; none when neither does.
+    fn status(&self) -> Option<String> {
+        let needs = self.asks.clone().or_else(|| self.unread.then(|| "Unread replies".to_owned()));
+        let parts: Vec<String> = needs.into_iter().chain(self.work.label()).collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
 }
 
 /// The one mark a bot's row shows: the most urgent of what it's at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum BotMark {
     /// Something waits on the operator: what the bot asks them, or else replies unread.
-    NeedsYou {
-        asks: bool,
-    },
-    Running,
-    /// A usage limit holds it, until a clock time when known.
-    Paused {
-        until: Option<String>,
-    },
+    NeedsYou { asks: bool },
+    /// Itself or its agents work, and which.
+    Working(String),
+    /// A usage limit holds it and nothing of it works, until a clock time when known.
+    Paused { until: Option<String> },
     /// Nothing going on: no mark.
     Idle,
 }
@@ -957,8 +954,8 @@ impl BotMark {
     fn of(activity: BotActivity) -> Self {
         if activity.asks.is_some() || activity.unread {
             Self::NeedsYou { asks: activity.asks.is_some() }
-        } else if activity.working {
-            Self::Running
+        } else if let Some(works) = activity.work.label() {
+            Self::Working(works)
         } else if activity.paused {
             Self::Paused { until: activity.resumes }
         } else {
@@ -971,7 +968,7 @@ impl BotMark {
         match self {
             Self::NeedsYou { asks: true } => "Needs you".into(),
             Self::NeedsYou { asks: false } => "Needs you: unread replies".into(),
-            Self::Running => "Running".into(),
+            Self::Working(works) => works.clone(),
             Self::Paused { until: Some(until) } => format!("Paused until {until}"),
             Self::Paused { until: None } => "Paused: usage limit".into(),
             Self::Idle => String::new(),
@@ -987,7 +984,7 @@ impl BotMark {
             Self::Idle => return None,
             Self::NeedsYou { asks: true } => return Some(needs_you_pill("bot-needs-you", cx).into_any_element()),
             Self::NeedsYou { asks: false } => super::notifications::unread_dot(cx).into_any_element(),
-            Self::Running => orb(SharedString::from(format!("bot-orb-{bot}")), OrbState::Working, OrbSize::Small)
+            Self::Working(_) => orb(SharedString::from(format!("bot-orb-{bot}")), OrbState::Working, OrbSize::Small)
                 .tint(theme.primary)
                 .into_any_element(),
             Self::Paused { .. } => {
@@ -1098,22 +1095,30 @@ mod tests {
     #[test]
     fn a_bot_row_shows_the_most_urgent_of_what_it_is_at() {
         let paused = || BotActivity { paused: true, resumes: Some("13:27".into()), ..BotActivity::default() };
-        let running = || BotActivity { working: true, ..paused() };
-        // What it asks wins over anything else, unread replies too.
-        let asking = BotActivity { asks: Some("Genie asks: which?".into()), unread: true, ..running() };
+        let working = |chat, agents| BotActivity { work: BotWork::new(chat, agents), ..paused() };
+        // What it asks wins over anything else, unread replies too, and leads the tooltip.
+        let asking = BotActivity { asks: Some("Genie asks: which?".into()), unread: true, ..working(false, 2) };
+        assert_eq!(asking.status().as_deref(), Some("Genie asks: which? · 2 agents working"));
         assert_eq!(BotMark::of(asking), BotMark::NeedsYou { asks: true });
-        let unread = BotActivity { unread: true, ..running() };
+        let unread = BotActivity { unread: true, ..working(true, 0) };
+        assert_eq!(unread.status().as_deref(), Some("Unread replies · Working"));
         assert_eq!(BotMark::of(unread), BotMark::NeedsYou { asks: false });
-        // Work going on wins over a usage limit.
-        assert_eq!(BotMark::of(running()), BotMark::Running);
+        // Work going on wins over a usage limit, whether the bot's own or its agents'.
+        for (chat, agents, says) in
+            [(true, 0, "Working"), (false, 2, "2 agents working"), (true, 1, "Working · 1 agent working")]
+        {
+            assert_eq!(working(chat, agents).status().as_deref(), Some(says));
+            assert_eq!(BotMark::of(working(chat, agents)), BotMark::Working(says.into()));
+        }
         assert_eq!(BotMark::of(paused()), BotMark::Paused { until: Some("13:27".into()) });
         assert_eq!(BotMark::of(BotActivity::default()), BotMark::Idle);
+        assert_eq!(BotActivity::default().status(), None);
     }
 
     #[test]
     fn a_bot_mark_names_its_state() {
         assert_eq!(BotMark::NeedsYou { asks: true }.label(), "Needs you");
-        assert_eq!(BotMark::Running.label(), "Running");
+        assert_eq!(BotMark::Working("2 agents working".into()).label(), "2 agents working");
         assert_eq!(BotMark::Paused { until: Some("13:27".into()) }.label(), "Paused until 13:27");
         assert_eq!(BotMark::Paused { until: None }.label(), "Paused: usage limit");
     }

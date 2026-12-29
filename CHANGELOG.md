@@ -115,6 +115,8 @@ notes of its GitHub release.
 
 ### Fixed
 
+- A bot shows as working wherever you see it while any of its agents works, not only during its own turn. Its row in Conversations has the same moving mark as the pill above its message box, and its tooltip says "Working", "2 agents working" or both. Agents that only wait don't count, and **Needs you** still comes first.
+- A bot's name and avatar show above "Starting" from the start of its turn, so nothing moves when its first words or tools come.
 - What you type right after opening a new chat no longer gets lost when Agent Hub is slow to draw it.
 - Moving a ticket to Backlog works for a Linear team whose Triage comes before its Backlog: it was sent as Triage. No status is sent as Triage any more, and Settings doesn't offer it.
 - Chats stay still as agents work. The conversation no longer drops when a reply ends, text doesn't wrap again as a tool starts, a bot's name stays above its whole turn, and Mark done and the context ring keep their places in the message box.

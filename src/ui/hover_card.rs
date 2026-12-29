@@ -681,6 +681,8 @@ pub struct ThreadFacts {
     pub background: bool,
     /// Its agent waits on the user for an answer or a permission.
     pub asking: bool,
+    /// In a bot's own chat, what of the bot's works, as its row says it.
+    pub bot_works: Option<String>,
     /// When a paused thread goes on, as a time of day.
     pub paused_until: Option<String>,
     /// The task it works on.
@@ -695,6 +697,8 @@ pub fn thread_card(facts: Option<&ThreadFacts>, now: i64) -> Card {
     let Some(facts) = facts else { return deleted(Kind::Thread(None), None, Some("Thread")) };
     let state = if facts.asking {
         Some(state("Waiting for you", Tone::Warning))
+    } else if let Some(works) = &facts.bot_works {
+        Some(state(works.clone(), Tone::Info))
     } else {
         match facts.state {
             ThreadState::Running => Some(state("Running", Tone::Info)),
@@ -848,6 +852,7 @@ impl WorkspaceView {
             state: self.thread_state(meta, cx),
             background: self.thread_in_background(&thread.id, cx),
             asking: runner.is_some_and(crate::runner::ThreadRunner::asks_operator),
+            bot_works: self.bot_of_thread(&thread.id).and_then(|bot| self.bot_work(bot, cx).label()),
             paused_until,
             task: self
                 .tasks
@@ -1149,6 +1154,7 @@ mod tests {
             state: ThreadState::Paused,
             background: false,
             asking: false,
+            bot_works: None,
             paused_until: Some("14:05".into()),
             task: Some((TaskId(91).to_string(), "Hover cards".into())),
             review: None,
@@ -1166,6 +1172,11 @@ mod tests {
         assert_eq!(thread_card(Some(&background), 1_000).state, Some(state("Running in background", Tone::Info)));
         let running = ThreadFacts { state: ThreadState::Running, ..facts.clone() };
         assert_eq!(thread_card(Some(&running), 1_000).state, Some(state("Running", Tone::Info)));
+        // A bot's chat says what of the bot's works, also while a limit holds the chat itself.
+        let bot = ThreadFacts { bot_works: Some("2 agents working".into()), ..facts.clone() };
+        assert_eq!(thread_card(Some(&bot), 1_000).state, Some(state("2 agents working", Tone::Info)));
+        let asks = ThreadFacts { asking: true, ..bot };
+        assert_eq!(thread_card(Some(&asks), 1_000).state, Some(state("Waiting for you", Tone::Warning)));
         // A thread that asked for a review is idle, not in review: the review has its own state.
         let asked = ThreadFacts {
             state: ThreadState::Idle,

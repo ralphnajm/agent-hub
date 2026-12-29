@@ -71,7 +71,11 @@ impl WorkspaceView {
             Some((ThreadRef { repo: runner.cwd().into(), id: runner.id().into() }, state))
         });
         // Since a restart, a paused one isn't loaded until something needs it.
-        let saved = self.workspace.all_threads().filter(|meta| !self.runners.contains_key(&meta.id));
+        // Whom it works for first: every bot's row asks this of all the threads.
+        let saved = self
+            .workspace
+            .all_threads()
+            .filter(|meta| meta.participants.works_for() == Some(id) && !self.runners.contains_key(&meta.id));
         let saved = saved.filter_map(|meta| {
             let works_for = bot_of(&meta.participants, self.bot_of_thread(&meta.id).is_some());
             let state = session_state(works_for, id, || self.saved_work_state(meta, cx))?;

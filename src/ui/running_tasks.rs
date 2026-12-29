@@ -14,6 +14,7 @@ use gpui_component::button::Button;
 use gpui_component::popover::Popover;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, tooltip::Tooltip, v_flex};
 
+use super::bot_work::agents_working;
 use super::conversations::state_mark;
 use super::hover_card::{HoverCardExt as _, Target as Link};
 use super::work_state::{Standing, WorkState};
@@ -70,8 +71,8 @@ fn summary(standings: &[Standing]) -> String {
         .collect();
     match counts.as_slice() {
         [] => String::new(),
+        [(Standing::Running, _, count)] => agents_working(*count),
         [(_, word, 1)] => format!("1 agent {word}"),
-        [(Standing::Running, word, count)] => format!("{count} agents {word}"),
         [(_, word, _)] => format!("All {word}"),
         parts => parts.iter().map(|(_, word, count)| format!("{count} {word}")).collect::<Vec<_>>().join(" · "),
     }
@@ -109,7 +110,8 @@ impl WorkspaceView {
     /// sessions at work, counting them by what they do and opening the panel
     /// of them.
     pub(super) fn render_running_tasks(&mut self, bot: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let standings: Vec<Standing> = self.running_rows(bot, cx).iter().map(|row| row.doing.standing()).collect();
+        // The same sessions the bot's row counts ([`Self::bot_work`]).
+        let standings: Vec<Standing> = self.bot_sessions(bot, cx).iter().map(|(_, state)| state.standing()).collect();
         let Some(&first) = standings.iter().min() else {
             self.running.open = false;
             return None;

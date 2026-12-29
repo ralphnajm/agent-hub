@@ -16,6 +16,9 @@ use gpui_component::{Theme, ThemeConfig, ThemeRegistry};
 use crate::ui::{settings, sizes};
 use ar_store::settings::ThemeMode;
 
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod fonts;
+
 /// The themes that ship with the app.
 const BUILT_IN: &str = include_str!("../../themes/agent-hub.json");
 
@@ -93,6 +96,9 @@ fn install(theme: &Rc<ThemeConfig>, scale: f32, cx: &mut App) {
         current.font_size = gpui::px(base_size(theme.font_size, scale));
         current.cursor_blink = current.cursor_blink.with_idle_timeout(std::time::Duration::from_secs(3));
     });
+    // Run after gpui-component's deferred default-family resolution.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    cx.defer(fonts::restore_weights);
     cx.refresh_windows();
 }
 

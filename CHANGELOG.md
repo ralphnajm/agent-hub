@@ -110,6 +110,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- Headings, selected chats, and bold and bold-italic text in replies show their intended weight on Linux with Adwaita Sans. Bold code shows with Noto Sans Mono, too. Regular text keeps its size and spacing.
 - A bot whose pull request you approve is told to merge it itself in the repo. It was told to pass the merge on to its worker, which can't leave its own worktree.
 - Approving a GitHub pull request counts at once. The button kept saying Approve until GitHub confirmed it, some seconds later, and a second click sent a second approval.
 - A sent comment no longer comes back in the comment box when you return to its ticket.

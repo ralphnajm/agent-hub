@@ -1,0 +1,13 @@
+# Keep heading, strong, italic, and code runs on screen in both themes.
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000d-1-0 "Font weight check" "" idle $'## What changed\n\nRegular text with the same size and line breaks.\n\nEmphasis: regular, *italic*, **bold**, ***bold italic***.\n\nCode: `regular()`, **`bold()`**.'
+# env: AR_TEST_THREAD=19e0000000d-1-0
+# env: AR_TEST_THEME=dark
+item What changed
+text Font weight check
+settled
+shot dark
+mark
+sh python3 scripts/mcp-call.py "Font weight check" settings_set '{"id":"appearance.theme","value":"light"}' 'Changed Appearance'
+changed 440 65 400 240
+settled
+shot light

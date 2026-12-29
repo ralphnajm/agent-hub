@@ -5,6 +5,7 @@
 //! permission checks as in memory, and writes the tasks and reviews it
 //! changed with the tasks' new history, all at once or not at all.
 
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -13,7 +14,7 @@ use ar_data::{Action, Entity, Error, Reader, Refused as DataRefused, Tx};
 use ar_store::thread_data::{StoredThread, repo_key};
 
 use crate::documents::{self, DocVersion};
-use crate::history::Entry;
+use crate::history::{Change, Entry};
 use crate::model::{Status, Task, TaskId};
 use crate::permissions::Role;
 use crate::plan::{Plan, PlanRecord};
@@ -133,6 +134,44 @@ pub fn review(read: &Reader<'_>, id: PullRequestId) -> Result<Option<PullRequest
 /// Everything that happened to `id`, oldest first.
 pub fn history(read: &Reader<'_>, id: TaskId) -> Result<Vec<Entry>, Error> {
     Ok(history_rows(read, id)?.into_iter().map(|row| row.entry).collect())
+}
+
+/// The tickets each thread worked on or planned, by the thread's id: when each
+/// was closed, or none for one that's open. A worker that was replaced counts,
+/// from the ticket's history; a thread attached for context doesn't.
+pub fn work_by_thread(read: &Reader<'_>) -> Result<HashMap<String, Vec<Option<i64>>>, Error> {
+    let tasks: HashMap<TaskId, Task> = read.all::<Task>()?.into_iter().map(|task| (task.id, task)).collect();
+    let mut threads: BTreeSet<(String, TaskId)> = BTreeSet::new();
+    for task in tasks.values() {
+        let working = [&task.threads.executing, &task.threads.planner].into_iter().flatten();
+        threads.extend(working.map(|thread| (thread.id.clone(), task.id)));
+    }
+    let mut moved: HashMap<TaskId, i64> = HashMap::new();
+    let entries =
+        read.filter::<HistoryEntry>("json_extract(body, '$.change.type') IN ('linked', 'started', 'status')", &[])?;
+    for HistoryEntry { task, entry, .. } in entries {
+        match entry.change {
+            Change::Linked { thread, executing: true } | Change::Started { thread } => {
+                threads.insert((thread.id, task));
+            }
+            Change::Status { .. } => {
+                let last = moved.entry(task).or_default();
+                *last = entry.at.max(*last);
+            }
+            _ => {}
+        }
+    }
+    let mut work: HashMap<String, Vec<Option<i64>>> = HashMap::new();
+    for (thread, id) in threads {
+        // One that's gone for good says nothing of when: as if open. One closed without a
+        // status change on record counts from its last change of any kind.
+        let closed = tasks
+            .get(&id)
+            .filter(|task| !task.status.is_open())
+            .map(|task| moved.get(&id).copied().unwrap_or(task.updated));
+        work.entry(thread).or_default().push(closed);
+    }
+    Ok(work)
 }
 
 /// The history with stable entry numbers for addressing a comment.

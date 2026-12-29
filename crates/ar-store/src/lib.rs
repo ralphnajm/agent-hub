@@ -25,6 +25,7 @@ pub mod processes;
 pub mod reviewed;
 pub mod settings;
 pub mod shim;
+pub mod storage_sweep;
 pub mod thread_data;
 pub mod threads;
 pub use ar_data::ui_state;

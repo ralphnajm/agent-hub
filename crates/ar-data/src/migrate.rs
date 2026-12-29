@@ -238,3 +238,28 @@ pub(crate) fn backup(conn: &Connection, path: &Path, version: i64) -> Result<Pat
     conn.execute("VACUUM INTO ?1", [target.to_string_lossy()])?;
     Ok(target)
 }
+
+/// The copies [`backup`] made of the database at `path`, with their sizes:
+/// the files beside it with exactly such a name.
+pub(crate) fn backups(path: &Path) -> Vec<(PathBuf, u64)> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|name| name.to_str())) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut found: Vec<_> = entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_str().is_some_and(|file| is_backup(file, name)))
+        // Of the entry itself: a link isn't one.
+        .filter_map(|entry| Some((entry.path(), entry.metadata().ok().filter(std::fs::Metadata::is_file)?.len())))
+        .collect();
+    found.sort();
+    found
+}
+
+/// Whether `file` is the name of a copy of the database called `name`: `<name>.v<version>-<seconds>.bak`.
+fn is_backup(file: &str, name: &str) -> bool {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    file.strip_prefix(name)
+        .and_then(|rest| rest.strip_prefix(".v")?.strip_suffix(".bak")?.split_once('-'))
+        .is_some_and(|(version, seconds)| digits(version) && digits(seconds))
+}

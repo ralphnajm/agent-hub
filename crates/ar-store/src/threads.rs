@@ -614,6 +614,11 @@ impl ThreadStore {
         self.repo_dir(repo).join(format!("{}.scratch", safe_id(id)))
     }
 
+    /// [`Self::scratch_dir`] of a thread as it's kept, whose repo is known by its key.
+    pub fn scratch_of(&self, thread: &crate::thread_data::StoredThread) -> PathBuf {
+        self.dir.join(&thread.repo_key).join(format!("{}.scratch", safe_id(&thread.meta.id)))
+    }
+
     pub(crate) fn repo_dir(&self, repo: &Path) -> PathBuf {
         self.dir.join(hash::hex(repo.as_os_str().as_encoded_bytes()))
     }

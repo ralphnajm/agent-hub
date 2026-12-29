@@ -972,3 +972,39 @@ mod routing_evidence {
         assert_eq!((ran.agent, ran.models), (AgentKind::Claude, vec!["claude-opus-5-5".to_owned()]));
     }
 }
+
+#[test]
+fn a_threads_work_is_what_it_worked_on_or_planned_now_or_before_and_when_that_closed() {
+    let hub = Hub::in_memory().unwrap();
+    let status = |id, status| {
+        apply(&hub, &Role::Operator, Op::SetStatus { id, status, comment: None }).unwrap();
+    };
+    let start = |id, name| apply(&hub, &Role::App, Op::Start { id, thread: thread(name) }).unwrap();
+    let work_of = |name: &str| hub.read(data::work_by_thread).unwrap().remove(name);
+    let one = create(&hub, &Role::Operator, work("One"));
+    apply(&hub, &Role::Operator, Op::Attach { id: one, thread: thread("context"), executing: false }).unwrap();
+    start(one, "first");
+    assert_eq!(work_of("first"), Some(vec![None]), "open");
+    status(one, Status::ToDo);
+    start(one, "second");
+    status(one, Status::Done);
+    let closed = hub.read(|read| data::history(read, one)).unwrap().last().unwrap().at;
+    assert_eq!(work_of("second"), Some(vec![Some(closed)]));
+    assert_eq!(work_of("first"), Some(vec![Some(closed)]), "replaced since");
+    assert_eq!(work_of("context"), None);
+
+    let two = create(&hub, &Role::Operator, work("Two"));
+    start(two, "second");
+    let mut both = work_of("second").unwrap();
+    both.sort();
+    assert_eq!(both, [None, Some(closed)], "it works on another");
+    status(two, Status::Cancelled);
+    assert!(work_of("second").unwrap().iter().all(Option::is_some));
+    status(one, Status::InReview);
+    assert_eq!(work_of("first"), Some(vec![None]), "reopened");
+
+    let mut planned: Task = load(&hub).get(two).unwrap().clone();
+    planned.threads.planner = Some(thread("planner"));
+    hub.apply(&DataActor::App, &Put(planned)).unwrap();
+    assert!(matches!(work_of("planner").as_deref(), Some([Some(_)])));
+}

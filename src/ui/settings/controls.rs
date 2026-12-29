@@ -3,8 +3,9 @@
 
 use ar_agents::AgentKind;
 use gpui::{
-    AnyElement, App, Context, FontWeight, IntoElement, Keystroke, ParentElement as _, PathPromptOptions, SharedString,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _,
+    PathPromptOptions, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, Textarea};
@@ -15,7 +16,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizabl
 use serde_json::Value;
 
 use super::page::{Conflict, Field, SettingsPage, size_label};
-use super::{integrations, subscriptions};
+use super::{integrations, sections, subscriptions};
 use super::{prefs, store};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::models;
@@ -229,8 +230,14 @@ impl SettingsPage {
             }
             Kind::Shortcut { rebindable } => self.render_shortcut(def, *rebindable, cx),
             Kind::Action { button } => {
-                let id_text = def.id.clone();
-                let confirming = def.id == "storage.caches" && self.confirm_clear;
+                let scratch_pads = (def.id == "storage.scratch_pads").then(|| self.scratch_pads.read(cx).get().clone());
+                // These ask to be sure first.
+                let asks = def.id == "storage.caches" || scratch_pads.is_some();
+                let confirming = asks && self.confirming == Some(def.id.as_str());
+                let (status, ready) = scratch_pads.as_ref().map_or((None, true), |pads| {
+                    let (text, ready) = sections::scratch_pads_text(pads, crate::clock::now());
+                    (Some(text), ready)
+                });
                 let detail = Self::folder(&def.id).map(|folder| {
                     let size = self.sizes.get(def.id.as_str()).map(|bytes| size_label(*bytes));
                     let path = folder.display().to_string();
@@ -239,6 +246,8 @@ impl SettingsPage {
                         None => path,
                     }
                 });
+                let question =
+                    scratch_pads.as_ref().map_or_else(|| "Clear them?".to_owned(), sections::scratch_pads_question);
                 h_flex()
                     .gap_3()
                     .when_some(detail, |this, detail| {
@@ -252,28 +261,50 @@ impl SettingsPage {
                                 .child(SharedString::from(detail)),
                         )
                     })
+                    // The question says it too.
+                    .when_some(status.filter(|_| !confirming), |this, status| {
+                        let status = SharedString::from(status);
+                        this.child(
+                            div()
+                                .id(id("status"))
+                                .role(Role::Status)
+                                .aria_label(status.clone())
+                                .text(Text::Xs, cx)
+                                .text_color(theme.muted_foreground)
+                                .child(status),
+                        )
+                    })
                     .when(confirming, |this| {
-                        this.child(div().text_color(theme.warning).child("Clear them?")).child(
+                        let question = SharedString::from(question);
+                        this.child(
+                            div()
+                                .id(id("question"))
+                                .role(Role::Status)
+                                .aria_label(question.clone())
+                                .text_color(theme.warning)
+                                .child(question),
+                        )
+                        .child(
                             Button::new(id("cancel")).label("Cancel").small().ghost().on_click(cx.listener(
                                 |this, _, _, cx| {
-                                    this.confirm_clear = false;
+                                    this.confirming = None;
                                     cx.notify();
                                 },
                             )),
                         )
                     })
                     .child({
-                        let button = Button::new(id("action")).label(*button).small();
+                        let button = Button::new(id("action")).label(*button).small().disabled(!ready);
                         let button = if confirming { button.danger() } else { button.outline() };
                         button.on_click(cx.listener(move |this, _, window, cx| {
-                            // Clearing asks to be sure first.
-                            if id_text == "storage.caches" && !this.confirm_clear {
-                                this.confirm_clear = true;
+                            if asks && !confirming {
+                                this.confirming = Some(def.id.as_str());
                                 cx.notify();
                                 return;
                             }
-                            this.confirm_clear = false;
-                            this.act(&id_text, window, cx);
+                            this.confirming = None;
+                            this.act(&def.id, window, cx);
+                            cx.notify();
                         }))
                     })
                     .into_any_element()

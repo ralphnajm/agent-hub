@@ -18,7 +18,8 @@
 //!   the transaction, each entity of its kinds an action wrote with what it was
 //!   before, so what follows from a change is written with it.
 //! - **Versions**: the schema carries its version; opening an older file
-//!   backs it up first, then migrates it (see [`migrate`]). Data kept in an
+//!   backs it up first, then migrates it (see [`migrate`]); the copy goes once
+//!   the app runs on the migrated file ([`Hub::remove_backups`]). Data kept in an
 //!   older shape is converted at every start by the app's data migrations
 //!   (see [`data_migrations`]).
 //!
@@ -34,6 +35,7 @@ pub mod history;
 mod hub;
 pub mod import;
 mod legacy;
+mod mentions;
 pub mod migrate;
 mod sections;
 pub mod settings;
@@ -45,6 +47,7 @@ pub use action::{Action, Actor, Applied, Change, Changes, Effect, Op, Refused, T
 pub use entity::{Entity, Reader, SeqItem};
 pub use hub::{Error, Hub};
 pub use legacy::{backup_file, backup_folder};
+pub use mentions::Except;
 pub use rusqlite::types::ToSql;
 
 #[cfg(test)]

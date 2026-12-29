@@ -179,6 +179,31 @@ impl Hub {
         Ok(Some(migrate::backup(&conn, path, migrate::version(&conn)?)?))
     }
 
+    /// Removes the copies made beside the database before it was migrated, once
+    /// it's found sound (`quick_check`): what they were the safety net for went
+    /// well. Fails, leaving them all, when it isn't. The copies removed, with
+    /// their sizes; nothing is checked when there are none.
+    pub fn remove_backups(&self) -> Result<Vec<(PathBuf, u64)>, Error> {
+        let Some(path) = self.path.as_deref() else { return Ok(Vec::new()) };
+        let backups = migrate::backups(path);
+        if backups.is_empty() {
+            return Ok(Vec::new());
+        }
+        let found: String =
+            self.read(|read| Ok(read.conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?))?;
+        if found != "ok" {
+            return Err(Error::Corrupt(format!("the database's check found {found}")));
+        }
+        let mut removed = Vec::new();
+        for (backup, bytes) in backups {
+            match std::fs::remove_file(&backup) {
+                Ok(()) => removed.push((backup, bytes)),
+                Err(err) => tracing::warn!("Could not remove {}: {err}", backup.display()),
+            }
+        }
+        Ok(removed)
+    }
+
     pub(crate) fn writer(&self) -> MutexGuard<'_, Connection> {
         self.writer.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -494,7 +519,7 @@ fn changes_after(conn: &Connection, seq: i64) -> Result<Vec<(i64, Change)>, Erro
 }
 
 /// The latest action's number in `conn`.
-fn last_seq(conn: &Connection) -> Result<i64, Error> {
+pub(crate) fn last_seq(conn: &Connection) -> Result<i64, Error> {
     Ok(conn.query_row("SELECT coalesce(max(seq), 0) FROM actions", [], |row| row.get(0))?)
 }
 

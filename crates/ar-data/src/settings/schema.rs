@@ -452,6 +452,8 @@ fn build() -> Vec<Def> {
             .describe("Settings and themes"),
         Def::new("storage.caches", Storage, "Caches", Kind::Action { button: "Clear" })
             .describe("What the app can make again, such as the product view's web cache"),
+        Def::new("storage.scratch_pads", Storage, "Old scratch pads", Kind::Action { button: "Clean up" })
+            .describe("Builds and copies agents left, 14 days after their ticket closed. Documents stay"),
         Def::new("about.version", About, "Version", Kind::Info),
         Def::new("about.logs", About, "Logs folder", Kind::Action { button: "Open" })
             .describe("What the app did, for bug reports"),

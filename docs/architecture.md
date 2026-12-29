@@ -82,8 +82,11 @@ steps and the imports of the files from before the data layer and before anythin
 data; nothing records that one ran, and they stay. So each is idempotent and cheap when there's
 nothing to do: it finds the rows still in the old shape with one indexed query or a cheap scan
 and converts only those, in a transaction, through `Run::apply`. The first `Run::apply` of a
-start copies the database beside itself (`hub.db.v<version>-<unix seconds>.bak`); a start that
-converts nothing writes no backup. A failing script is logged and the next one runs; each logs
+start copies the database beside itself (`hub.db.v<version>-<unix seconds>.bak`), as a schema step
+does; a start that converts nothing writes no backup. The copy is the safety net of that migration
+only: once the app runs, the `storage` connector removes every such copy if this start's scripts all
+went through and the database passes `quick_check` (`Hub::remove_backups`). Otherwise they stay for the
+next start. Other files and folders beside the database, such as `backup-<date>/`, are never touched. A failing script is logged and the next one runs; each logs
 how many rows it converted. With nothing to convert, the five scripts take about 6 ms together
 on a 239 MB database (119 tasks, 91 threads, release build).
 
@@ -286,7 +289,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-tools`](../crates/ar-tools) | The app-provided MCP server, the gateway to the user's MCP servers and its MCP client (`gateway`), workspace tools, task tool definitions, argument parsing and carrying out (`tasks::carry_out` over a `TaskBase`), the process tools' definitions and answers (`processes`), and local IPC for requests the app handles. | `ar-agents`, `ar-data`, `ar-pty`, `ar-repo`, `ar-store`, `ar-tasks` |
 | [`ar-pty`](../crates/ar-pty) | Long-running commands in a pseudo-terminal each (`run`: a process group of its own, output appended to a log file, SIGTERM then SIGKILL to the group, stopping them all at quit), reading a PTY's output into styled lines as a terminal shows them (`screen`: ANSI colours, carriage returns, erased lines), a log's last lines or what came since a cursor (`log`), the local address a server shows (`url`), the shells of the terminals the user opens (`session`), a terminal's screen and scrollback over `alacritty_terminal` (`terminal`), and what a key sends to a terminal's program (`keys`). | None |
 | [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes, versioned migrations that back the file up first, and the runner of the app's data migrations (`data_migrations`). Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
-| [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, repo permission rules, reviewed marks, the app's MCP servers (`mcp`), git state and worktree removals (`git_data`), repos' refs, commit graphs, uncommitted changes and fetches (`git_refs`, `git_graph`, `git_search`, `git_working`, `git_fetch`), the sweep of the agents' worktrees (`worktree_sweep`), the processes agents and bots start (`processes`), and durable file helpers. | `ar-agents`, `ar-repo` |
+| [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, repo permission rules, reviewed marks, the app's MCP servers (`mcp`), git state and worktree removals (`git_data`), repos' refs, commit graphs, uncommitted changes and fetches (`git_refs`, `git_graph`, `git_search`, `git_working`, `git_fetch`), the sweep of the agents' worktrees (`worktree_sweep`), the clean-up of old scratch pads (`storage_sweep`), the processes agents and bots start (`processes`), and durable file helpers. | `ar-agents`, `ar-repo` |
 | [`ar-tasks`](../crates/ar-tasks) | The task model and the pull requests on tickets and threads (`review`), state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` checks usage for manual continuation offers, and `routing_history` records what ran on each ticket and how the work turned out. See [Routing](#routing). | `ar-agents`, `ar-data`, `ar-store`, `ar-video` |
 | [`ar-orbs`](../crates/ar-orbs) | The animated orbs' geometry. The app renders it. | None |
 | [`ar-video`](../crates/ar-video) | What kind of video a file's bytes are, and, through the machine's `ffmpeg`, its length and a still of it. | None |
@@ -395,6 +398,25 @@ one `SweepAction::Swept`: `remove_worktree` effects for the git connector (with 
 for their threads), kept records for done threads, and the repo's `worktree_summary` (the
 worktrees left and the disk each takes), which Settings shows and which a removal updates. It
 logs what it removes.
+
+The `storage` connector ([`src/storage.rs`](../src/storage.rs), with the rules in
+[`ar_store::storage_sweep`](../crates/ar-store/src/storage_sweep.rs)) cleans up old scratch pads the same way:
+on its own worker, at start, once a day and when the user clicks Clean up in Settings › Storage. It goes
+through the threads in the database, never through folders found on disk. `verdict` says whether a pad is
+cleaned: its thread worked on or planned a ticket, now or before (`ar_tasks::data::work_by_thread`); every such ticket has been
+closed, and the thread quiet, for 14 days; it isn't a bot's chat; nothing runs, waits or is queued in it; and
+nothing names the pad. For the last, `Mentions` looks for the folder's name (`<thread>.scratch`) in every
+entity and conversation item (`Reader::bodies_with`) and in the files of the bots' homes. Tool calls and the
+kinds in `INTERNAL` (sessions' own entries, git readings) are left out, since they name a pad whenever an agent works in
+it; **a new kind counts by default**, so add one there only if it does the same. `doomed` lists what goes from
+a pad: all but documents, pictures and `attachments/`, which stay unless they're inside build output, installed
+packages or a copy of a repository. Links are never followed.
+
+A sweep lands as `StorageAction::Swept`, with the `storage_summary` Settings shows. Until the user's first Clean up
+(`storage_clean_up`) it only measures; from then on each sweep queues an effect a pad. The push asks every rule again
+just before it removes, reading only what was written since for what names the pad, and stops if the thread starts;
+the next sweep finishes what one left. To list what a sweep would do on real data without touching it, run the ignored test
+`plans_a_sweep_of_a_data_folder` with a copy of the database.
 
 Repos shows a repo's commit graph, which follows the same path in these parts:
 

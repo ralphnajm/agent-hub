@@ -203,9 +203,9 @@ pub const SCRIPTS: &[Script] = &[
     history_of_files_only::SCRIPT,
 ];
 
-/// Runs every script on `hub`, logging what each converted or why it failed.
-pub fn run(hub: &Hub) {
-    data_migrations::run(hub, SCRIPTS);
+/// Runs every script on `hub`, logging what each converted or why it failed; whether none did.
+pub fn run(hub: &Hub) -> bool {
+    data_migrations::run(hub, SCRIPTS).outcomes.iter().all(|(_, outcome)| outcome.is_ok())
 }
 
 /// Runs `script` alone on `hub`: how many rows it converted.

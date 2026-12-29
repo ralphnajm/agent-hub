@@ -58,11 +58,13 @@ notes of its GitHub release.
 - Bots have avatars: a colored tile drawn from each bot's id, shown everywhere the bot appears. On a bot's settings page, click it (or drop an image on it) to shuffle it, choose a picture or go back to the default, and a bot can change its own.
 - Shift+P sets the project of the ticket you have open, and Shift+M its milestone.
 - A local project's milestones can be added, renamed and removed on its page, and every project's page shows its milestones with how much of each is done.
+- Settings › Storage shows how much disk old scratch pads take: the builds, repo copies and logs agents left behind, from 14 days after their ticket closed. **Clean up** removes them, now and daily from then on, and nothing goes before you click it the first time. Documents, pictures and what you pasted into a chat always stay, and a pad that a ticket, comment, message, document or bot's file names is left whole. Chats with no ticket and bots' chats are never touched.
 
 ### Changed
 
 - Bots on Claude Code are told to run long commands in the background, so they can answer you while one runs.
 - A pull request, ticket or document beside a chat has a calmer header: its number, before the title, opens it on its own page in place of the **Open full** button. The branches no longer crowd a pull request's Overview and Files tabs, and **Link to ticket** is no longer cut off beside them: both are in the Overview's properties.
+- The backup of your data made before an update changes how it's kept is removed once Agent Hub runs on the updated data and has checked it. Backups used to pile up in the data folder. If the update or the check fails, they stay.
 - The graph takes the place of a repo's overview in Repos. The repo's path and remotes are in its settings, a gear at the end of its tabs, and its worktrees are in the Branches tab. Escape goes back to the graph from a file or a diff and leaves its tab open.
 - You pick a model, not an agent. Every picker (chats, tickets, bots, Settings) has a tab for Claude and one for ChatGPT, each with its logo and models, and a provider that isn't signed in has its Sign in there. Chats, tickets, bots and hover cards show the model they run on, before they start too.
 - Settings > Agents is now Models: the default model, then Claude (account, usage, and the Claude Code program with its command, version and updates) and ChatGPT (account and usage). The switches for agents and the permission mode are gone.

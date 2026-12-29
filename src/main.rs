@@ -25,6 +25,7 @@ mod repo_discovery;
 mod runner;
 mod sign_in;
 mod signals;
+mod storage;
 mod tasks;
 mod ui;
 mod update;

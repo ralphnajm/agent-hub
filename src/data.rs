@@ -2,6 +2,7 @@
 //! through, and [`Live`] queries that views observe.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -35,6 +36,15 @@ pub fn use_hub(hub: Arc<Hub>, cx: &mut App) {
 }
 
 static DATABASE: OnceLock<Arc<Hub>> = OnceLock::new();
+
+/// Whether every data migration went through at this start.
+static MIGRATED: AtomicBool = AtomicBool::new(false);
+
+/// Whether this start's data is all in its current shape: the copies made
+/// before it was migrated aren't needed then.
+pub fn migrated() -> bool {
+    MIGRATED.load(Ordering::Acquire)
+}
 
 /// Opens the app's data (`hub.db` in its data folder), importing what older
 /// builds kept in files and converting what they kept in an older shape
@@ -79,7 +89,7 @@ pub fn open() -> Result<(), Error> {
         }
     }
     // Data kept in an older shape takes the current one.
-    crate::migrations::run(&hub);
+    MIGRATED.store(crate::migrations::run(&hub), Ordering::Release);
     // From here on a change to a review raises its events: neither the imports nor the migrations did.
     ar_tasks::events::observe(&hub);
     if let Err(err) = ar_tasks::trash::purge_expired(&hub, &ar_tasks::FileStore::of_hub(&hub), crate::clock::now()) {

@@ -19,6 +19,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
+use super::sections::ScratchPads;
 use super::{Change, changes, store};
 use crate::config;
 use crate::ui::icons::{IconName, icon};
@@ -26,7 +27,9 @@ use crate::ui::notifications::toast;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
 use ar_agents::{AgentKind, DetectedAgent, Provider};
+use ar_data::Actor;
 use ar_store::settings::schema::{self, Def, Kind, Tab};
+use ar_store::storage_sweep::StorageAction;
 use gpui_component::notification::Notification;
 
 /// The widest the settings read.
@@ -97,8 +100,10 @@ pub struct SettingsPage {
     pub(super) recording: Option<(&'static str, Subscription)>,
     /// Keys just pressed for a shortcut that another one has, waiting for Swap or Cancel.
     pub(super) conflict: Option<Conflict>,
-    /// Whether Clear asks to be sure, for the caches.
-    pub(super) confirm_clear: bool,
+    /// The button that asks to be sure: the caches' Clear, or Clean up.
+    pub(super) confirming: Option<&'static str>,
+    /// What the last sweep of the scratch pads found, and whether the user had it clean up.
+    pub(super) scratch_pads: Entity<crate::data::Live<ScratchPads>>,
     /// The setting the search jumped to.
     pub(super) highlight: Option<&'static str>,
     scroll: ScrollHandle,
@@ -121,6 +126,7 @@ impl SettingsPage {
         let tokens = crate::integrations::changes(cx);
         crate::integrations::read_soon(cx);
         let connections = super::sections::watch_connections(cx);
+        let scratch_pads = super::sections::watch_scratch_pads(cx);
         let mut subscriptions = vec![
             cx.subscribe_in(&search, window, |this, search, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
@@ -140,6 +146,7 @@ impl SettingsPage {
             cx.observe(&chatgpt, |_, _, cx| cx.notify()),
             cx.observe(&tokens, |_, _, cx| cx.notify()),
             cx.observe(&connections, |_, _, cx| cx.notify()),
+            cx.observe(&scratch_pads, |_, _, cx| cx.notify()),
         ];
         if let Some(changes) = changes(cx) {
             subscriptions.push(cx.subscribe_in(&changes, window, |this, _, change: &Change, window, cx| {
@@ -215,7 +222,8 @@ impl SettingsPage {
             fields,
             recording: None,
             conflict: None,
-            confirm_clear: false,
+            confirming: None,
+            scratch_pads,
             highlight: None,
             scroll: ScrollHandle::new(),
             sizes: HashMap::new(),
@@ -456,6 +464,10 @@ impl SettingsPage {
         }
         if id == "about.licenses" {
             show_licenses(window, cx);
+            return;
+        }
+        if id == "storage.scratch_pads" {
+            crate::data::apply(Actor::Operator, StorageAction::CleanUp, cx);
             return;
         }
         let Some(folder) = Self::folder(id) else { return };

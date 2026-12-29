@@ -24,6 +24,7 @@ use ar_profiles::{Avatar, GithubStatus, Profile};
 use ar_store::bots::BotStore;
 use ar_store::settings::schema::Tab;
 use ar_store::settings::{bots_dir, bots_trash_dir};
+use ar_store::storage_sweep::{self, CleanUp, StorageSummary};
 use ar_store::threads::relative_time;
 use ar_tasks::connection::connections;
 use ar_tasks::{Connection, Host};
@@ -319,6 +320,45 @@ pub(super) fn watch_connections(cx: &mut App) -> gpui::Entity<crate::data::Live<
     )
 }
 
+/// What the last sweep of the scratch pads found, and the user's go-ahead to clean them.
+pub(super) type ScratchPads = (Option<StorageSummary>, Option<CleanUp>);
+
+/// Follows the sweeps of the scratch pads.
+pub(super) fn watch_scratch_pads(cx: &mut App) -> gpui::Entity<crate::data::Live<ScratchPads>> {
+    crate::data::Live::new(
+        &[StorageSummary::KIND, CleanUp::KIND],
+        |read| Ok((storage_sweep::summary(read)?, storage_sweep::asked(read)?)),
+        cx,
+    )
+}
+
+/// How the clean-up of the scratch pads stands, in words, and whether there's something to clean now.
+pub(super) fn scratch_pads_text((summary, asked): &ScratchPads, now: i64) -> (String, bool) {
+    // The first sweep, just after the start, hasn't ended.
+    let Some(summary) = summary else { return ("Looking…".to_owned(), false) };
+    let size = super::size_label;
+    if summary.cleaning > 0 || asked.as_ref().is_some_and(|asked| asked.at > summary.at) {
+        return (format!("Cleaning up… {} left", size(summary.bytes)), false);
+    }
+    if summary.bytes > 0 {
+        return (format!("{} can go", size(summary.bytes)), true);
+    }
+    let text = summary.freed.map_or_else(
+        || "Nothing to clean up".to_owned(),
+        |freed| match relative_time(now, freed.at).as_str() {
+            "now" => format!("Freed {} just now", size(freed.bytes)),
+            ago => format!("Freed {} · {ago} ago", size(freed.bytes)),
+        },
+    );
+    (text, false)
+}
+
+/// What Clean up asks first: from the first time on, it's done daily.
+pub(super) fn scratch_pads_question((summary, asked): &ScratchPads) -> String {
+    let bytes = super::size_label(summary.as_ref().map_or(0, |summary| summary.bytes));
+    if asked.is_some() { format!("Remove {bytes}?") } else { format!("Remove {bytes}, then daily?") }
+}
+
 /// How a connection is doing, in words: the status row's text.
 pub(super) fn status_text(connection: Option<&Connection>, state: Option<&ConnectorState>, now: i64) -> String {
     let Some(connection) = connection.filter(|connection| connection.on) else { return "Not connected".to_owned() };
@@ -380,5 +420,29 @@ mod tests {
         connection.token_error = None;
         connection.on = false;
         assert_eq!(said(Some(&connection), ConnectorStatus::Offline), "Not connected");
+    }
+
+    #[test]
+    fn the_scratch_pads_row_says_what_can_go_and_what_went() {
+        let summary = |bytes, cleaning, freed: Option<u64>| {
+            Some(StorageSummary {
+                at: 1_000,
+                pads: 3,
+                bytes,
+                cleaning,
+                freed: freed.map(|bytes| storage_sweep::Freed { at: 1_000, bytes }),
+            })
+        };
+        let says = |summary, asked: Option<i64>| scratch_pads_text(&(summary, asked.map(|at| CleanUp { at })), 1_300);
+        assert_eq!(says(None, None), ("Looking…".into(), false));
+        assert_eq!(says(summary(0, 0, None), None), ("Nothing to clean up".into(), false));
+        assert_eq!(says(summary(24_700_000_000, 0, None), None), ("25 GB can go".into(), true));
+        assert_eq!(says(summary(5_000, 0, None), Some(1_100)), ("Cleaning up… 5.0 KB left".into(), false));
+        assert_eq!(says(summary(5_000, 2, Some(0)), Some(900)), ("Cleaning up… 5.0 KB left".into(), false));
+        assert_eq!(says(summary(0, 0, Some(5_000)), Some(900)), ("Freed 5.0 KB · 5m ago".into(), false));
+        let asks =
+            |asked: Option<i64>| scratch_pads_question(&(summary(5_000, 0, None), asked.map(|at| CleanUp { at })));
+        assert_eq!(asks(None), "Remove 5.0 KB, then daily?");
+        assert_eq!(asks(Some(900)), "Remove 5.0 KB?");
     }
 }

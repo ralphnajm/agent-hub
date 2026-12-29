@@ -220,6 +220,64 @@ fn a_file_from_before_hub_could_be_named_is_backed_up_and_migrated_once() {
 }
 
 #[test]
+fn backups_go_once_the_migrated_database_passes_its_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hub.db");
+    let mut conn = rusqlite::Connection::open(&path).unwrap();
+    migrate::migrate_with(&mut conn, Some(&path), &migrate::STEPS[..12]).unwrap();
+    drop(conn);
+    std::fs::write(dir.path().join("hub.db.v9-1796000000.bak"), "of an earlier start").unwrap();
+    let others = [
+        "hub.db.v12-1796000000.bak.old",
+        "hub.db.v12-soon.bak",
+        "hub.db.v-1796000000.bak",
+        "hub.db.v12.bak",
+        "my-hub.db.v12-1796000000.bak",
+        "other.db.v12-1796000000.bak",
+    ];
+    for name in others {
+        std::fs::write(dir.path().join(name), "someone's").unwrap();
+    }
+    std::fs::create_dir(dir.path().join("hub.db.v12-1796000001.bak")).unwrap();
+    std::fs::create_dir(dir.path().join("backup-2026-12-02")).unwrap();
+    std::fs::write(dir.path().join("backup-2026-12-02/hub.db.v12-1796000000.bak"), "elsewhere").unwrap();
+
+    let hub = Hub::open(&path).unwrap();
+    hub.apply(&Actor::Operator, &Write(vec![note("a", "one")])).unwrap();
+    let removed = hub.remove_backups().unwrap();
+    assert_eq!(removed.len(), 2, "this migration's and the earlier one: {removed:?}");
+    assert!(removed.iter().all(|(file, _)| !file.exists()));
+    assert!(others.iter().all(|name| dir.path().join(name).exists()));
+    assert!(dir.path().join("hub.db.v12-1796000001.bak").is_dir());
+    assert!(dir.path().join("backup-2026-12-02/hub.db.v12-1796000000.bak").exists());
+    assert_eq!(hub.read(|read| read.get::<Note>("a")).unwrap(), Some(note("a", "one")));
+    assert!(hub.remove_backups().unwrap().is_empty());
+}
+
+#[test]
+fn a_database_that_fails_its_check_keeps_its_backups() {
+    use std::io::{Seek as _, SeekFrom, Write as _};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hub.db");
+    let hub = Hub::open(&path).unwrap();
+    let long = "a long note ".repeat(1000);
+    hub.apply(&Actor::Operator, &Write((0..50).map(|n| note(&n.to_string(), &long)).collect())).unwrap();
+    let backup = hub.backup().unwrap().unwrap();
+    drop(hub);
+    // Overwrite pages in the middle, where the notes are.
+    let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let half = file.metadata().unwrap().len() / 2;
+    file.seek(SeekFrom::Start(half - half % 4096)).unwrap();
+    file.write_all(&vec![0xAB; 16 * 4096]).unwrap();
+    drop(file);
+
+    let hub = Hub::open(&path).unwrap();
+    assert!(hub.remove_backups().is_err());
+    assert!(backup.exists());
+}
+
+#[test]
 fn a_newer_file_isnt_opened() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("hub.db");

@@ -1,0 +1,34 @@
+# Settings › Storage cleans up old scratch pads: the sweep at the start only measures them, Clean up
+# asks first, and then the build in the pad of a ticket closed long ago goes, but not its document,
+# nor anything in a pad that's recent, named in a comment or a chat's with no ticket. The next start
+# cleans by itself. A backup of the database goes at a start without asking, once it's found sound.
+within 10 sql SELECT json_extract(body, '$.bytes') FROM entities WHERE kind = 'storage_summary' => 0
+sh python3 scripts/seed-scratch-pads.py "$XDG" "$REPO"
+sh cd "$XDG/data/agent-hub" && touch hub.db.v13-1796000000.bak hub.db.v13-1796000000.bak.mine && mkdir backup-2026-01-01 && touch backup-2026-01-01/hub.db.v13-1796000000.bak
+restart
+within 20 sql SELECT json_extract(body, '$.pads') FROM entities WHERE kind = 'storage_summary' => 1
+log Removed a backup of the data layer
+sh cd "$XDG/data/agent-hub" && test ! -e hub.db.v13-1796000000.bak && test -e hub.db.v13-1796000000.bak.mine && test -e backup-2026-01-01/hub.db.v13-1796000000.bak
+sh test "$(ls "$XDG"/data/agent-hub/threads/*/*.scratch/target/app | wc -l)" = 4
+click 25 845
+click Storage settings
+text 5.0 MB can go
+shot found
+click Clean up
+text Remove 5.0 MB, then daily?
+shot asks
+click Cancel
+text 5.0 MB can go
+sql SELECT count(*) FROM entities WHERE kind = 'storage_clean_up' => 0
+click Clean up
+text Remove 5.0 MB, then daily?
+click Clean up
+text Freed 5.0 MB just now
+disabled Clean up
+shot cleaned
+sh cd "$XDG"/data/agent-hub/threads/* && test ! -e aa-1-0.scratch/target && test -e aa-1-0.scratch/notes.md && ls bb-1-0.scratch/target/app cc-1-0.scratch/target/app dd-1-0.scratch/target/app
+# What's left there since goes at the next start, with nothing to click.
+sh cd "$XDG"/data/agent-hub/threads/* && mkdir aa-1-0.scratch/build && echo x > aa-1-0.scratch/build/CACHEDIR.TAG
+restart
+within 20 sql SELECT count(*) FROM outbox WHERE connector = 'storage' AND state = 'done' => 2
+sh cd "$XDG"/data/agent-hub/threads/* && test ! -e aa-1-0.scratch/build && test -e aa-1-0.scratch/notes.md && ls bb-1-0.scratch/target/app

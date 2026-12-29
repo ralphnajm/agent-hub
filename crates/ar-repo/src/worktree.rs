@@ -529,26 +529,50 @@ pub fn last_used(folder: &Path) -> Option<SystemTime> {
 /// How much disk `folder` takes, in bytes, following no links; what can't
 /// be read counts nothing.
 pub fn disk_use(folder: &Path) -> u64 {
+    DiskUse::default().within(folder)
+}
+
+/// How much disk files and folders take together, those at `paths` included,
+/// as [`disk_use`] counts it.
+pub fn disk_use_of(paths: &[PathBuf]) -> u64 {
+    let mut used = DiskUse::default();
     let mut total = 0;
-    // A file linked in several places (as build tools do) counts once.
-    let mut linked = std::collections::HashSet::new();
-    let mut stack = vec![folder.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.is_dir() {
-                stack.push(entry.path());
-            }
-            if let Some(id) = hard_link(&meta)
-                && !linked.insert(id)
-            {
-                continue;
-            }
-            total += allocated(&meta);
+    for path in paths {
+        let Ok(meta) = std::fs::symlink_metadata(path) else { continue };
+        total += used.entry(&meta);
+        if meta.is_dir() {
+            total += used.within(path);
         }
     }
     total
+}
+
+/// Adds up what files take, one linked in several places (as build tools do) counted once.
+#[derive(Default)]
+struct DiskUse {
+    linked: std::collections::HashSet<(u64, u64)>,
+}
+
+impl DiskUse {
+    fn entry(&mut self, meta: &std::fs::Metadata) -> u64 {
+        if hard_link(meta).is_some_and(|id| !self.linked.insert(id)) { 0 } else { allocated(meta) }
+    }
+
+    fn within(&mut self, folder: &Path) -> u64 {
+        let mut total = 0;
+        let mut stack = vec![folder.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let Ok(meta) = entry.metadata() else { continue };
+                if meta.is_dir() {
+                    stack.push(entry.path());
+                }
+                total += self.entry(&meta);
+            }
+        }
+        total
+    }
 }
 
 #[cfg(unix)]

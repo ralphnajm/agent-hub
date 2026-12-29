@@ -233,6 +233,45 @@ fn a_verdict_is_one_review_and_approving_leaves_the_pull_request_open() {
 }
 
 #[test]
+fn an_approval_stands_at_once_and_a_pull_read_before_it_doesnt_undo_it() {
+    let (hub, id) = world();
+    let me = crate::Actor::Operator;
+    let approve = || Op::Answer {
+        id,
+        answer: ReviewAnswer {
+            verdict: Verdict::Approved,
+            comment: None,
+            line_comments: Vec::new(),
+            replies: Vec::new(),
+        },
+    };
+    assert!(review(&hub, id).awaits(&crate::Party::operator()), "asked for a review");
+    say(&hub, Role::Operator, approve()).unwrap();
+    let mine = review(&hub, id);
+    assert!(mine.approved_by(&me), "before GitHub confirms it");
+    let at = mine.request.timeline.last().unwrap().at;
+    // GitHub still asks for the review: it's read before the approval arrives there.
+    let asking = |updated| PulledPullRequest { updated, ..pulled() };
+    store(&hub, asking(3), at - 5);
+    assert!(review(&hub, id).approved_by(&me));
+    store(&hub, asking(4), at + 5);
+    assert!(review(&hub, id).approved_by(&me), "it hasn't gone out yet");
+    // Given up, it's no approval any more.
+    let effect = hub.read(|read| Ok(read.unsent(GITHUB)?[0].effect.id.clone())).unwrap();
+    hub.apply(&DataActor::Operator, &GithubEditAction::Discard { id: effect }).unwrap();
+    assert!(!review(&hub, id).approved_by(&me));
+    assert!(review(&hub, id).awaits(&crate::Party::operator()));
+    // Asked again after an approval went out, the operator can approve again.
+    say(&hub, Role::Operator, approve()).unwrap();
+    let row = hub.read(|read| Ok(read.unsent(GITHUB)?[0].effect.clone())).unwrap();
+    let push = serde_json::from_value(row.payload).unwrap();
+    let round = RemoteId { id: Some("PRR_1".into()), url: None };
+    let sent = GithubEditAction::ReviewSent { push, round, threads: Vec::new(), replies: Vec::new() };
+    hub.apply(&connector(), &sent).unwrap();
+    assert!(review(&hub, id).approved_by(&me));
+}
+
+#[test]
 fn merge_and_close_are_the_operators_and_queue_one_effect() {
     let (hub, id) = world();
     for action in [GithubEditAction::Merge { review: id }, GithubEditAction::Close { review: id }] {

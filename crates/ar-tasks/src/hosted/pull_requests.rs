@@ -246,7 +246,7 @@ fn store_review(
         on = PullRequestOn::Unlinked;
     }
     let author = actor(people, fresh.author.as_ref());
-    let local = Local::read(tx, kept, fresh)?;
+    let local = Local::read(tx, kept, fresh, pulled.asked_at)?;
     let request = review_request(kept, fresh, people, &author, admitted, &local);
     let status = if fresh.open { PullRequestStatus::Open } else { PullRequestStatus::Closed };
     let mut stored = PullRequest {
@@ -257,7 +257,7 @@ fn store_review(
         linked_from: kept.and_then(|r| r.linked_from.clone()),
         requester: kept.and_then(|r| r.requester.clone()),
         merger: kept.is_some_and(|r| r.merger),
-        reviewers: reviewer_list(kept, fresh, people, &local.requested),
+        reviewers: reviewer_list(kept, fresh, people, &local.reviewers),
         created_by: author,
         status,
         request,
@@ -432,7 +432,7 @@ fn reviewer_list(
     old: Option<&PullRequest>,
     fresh: &PulledPullRequest,
     people: &People,
-    sending: &[crate::Party],
+    newer_here: &[crate::Party],
 ) -> Vec<Reviewer> {
     let mut list = old.map_or_else(Vec::new, |review| review.reviewers.clone());
     let requested: Vec<_> = fresh.reviewers.iter().filter_map(|id| actor(people, Some(id)).party()).collect();
@@ -442,17 +442,19 @@ fn reviewer_list(
         .filter_map(|(id, answer)| Some((actor(people, Some(id)).party()?, answer)))
         .collect();
     list.retain(|reviewer| {
-        matches!(reviewer.party, crate::Party::Bot { .. }) || sending.contains(&reviewer.party)
+        matches!(reviewer.party, crate::Party::Bot { .. }) || newer_here.contains(&reviewer.party)
             || requested.contains(&reviewer.party) || answered.iter().any(|(party, _)| party == &reviewer.party)
             // Older submitted reviews can drop out of GitHub's response window.
             || (old.is_some_and(|review| review.host() == PullRequestHost::Github) && reviewer.answer.is_some())
     });
-    for (party, answer) in requested.iter().map(|party| (party, None)).chain(
-        answered
-            .iter()
-            .filter(|(party, _)| !requested.contains(party) && !sending.contains(party))
-            .map(|(party, answer)| (party, Some(*answer))),
-    ) {
+    for (party, answer) in
+        requested.iter().filter(|party| !newer_here.contains(party)).map(|party| (party, None)).chain(
+            answered
+                .iter()
+                .filter(|(party, _)| !requested.contains(party) && !newer_here.contains(party))
+                .map(|(party, answer)| (party, Some(*answer))),
+        )
+    {
         if let Some(reviewer) = list.iter_mut().find(|r| r.party == *party) {
             reviewer.answer = answer.cloned();
         } else {
@@ -518,8 +520,9 @@ struct Local {
     /// Threads (by their id on GitHub) whose resolved state here stays what it is.
     resolved: BTreeMap<String, bool>,
     pending: BTreeMap<String, i64>,
-    /// An added reviewer whose request hasn't gone out yet.
-    requested: Vec<crate::Party>,
+    /// Reviewers whose state here is newer than what was read: one added whose request hasn't gone
+    /// out yet, and the operator when they answered since.
+    reviewers: Vec<crate::Party>,
     /// The title and summary written here, not on GitHub yet.
     title: Option<String>,
     summary: Option<String>,
@@ -560,7 +563,12 @@ impl Local {
         Ok(None)
     }
 
-    fn read(tx: &mut Tx<'_>, kept: Option<&PullRequest>, fresh: &PulledPullRequest) -> Result<Self, Refused> {
+    fn read(
+        tx: &mut Tx<'_>,
+        kept: Option<&PullRequest>,
+        fresh: &PulledPullRequest,
+        asked_at: i64,
+    ) -> Result<Self, Refused> {
         let mut local = Self { now: tx.now(), ..Self::default() };
         let Some(kept) = kept else { return Ok(local) };
         local.title = Self::kept_text(tx, kept.id, "title", &fresh.title)?;
@@ -588,11 +596,19 @@ impl Local {
             if row.kind == github_edits::REQUEST_REVIEWER
                 && let Ok(party) = serde_json::from_value(row.payload["party"].clone())
             {
-                local.requested.push(party);
+                local.reviewers.push(party);
             }
             if let (Some(nonce), Some(at)) = (row.payload["nonce"].as_str(), row.payload["at"].as_i64()) {
                 local.pending.insert(nonce.to_owned(), at);
             }
+        }
+        // GitHub may have been read before the operator's answer reached it.
+        if kept.request.timeline.iter().any(|event| {
+            event.by == Actor::Operator
+                && matches!(&event.what, PullRequestChange::Submitted { verdict, .. } if *verdict != Verdict::Commented)
+                && (event.at >= asked_at || local.pending.values().any(|at| *at == event.at))
+        }) {
+            local.reviewers.push(crate::Party::operator());
         }
         for thread in &fresh.threads {
             let Some(mine) = kept

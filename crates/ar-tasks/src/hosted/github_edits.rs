@@ -897,7 +897,7 @@ fn discard(tx: &mut Tx<'_>, id: &str) -> Result<(), Refused> {
         return Err(Refused::NotAllowed("This change is being sent. Try again once it finishes".into()));
     }
     if matches!(unsent.effect.kind.as_str(), RESOLVE | UNRESOLVE) {
-        let push: StatePush = decode(unsent.effect.payload)?;
+        let push: StatePush = decode(unsent.effect.payload.clone())?;
         let field = state_field(push.target.review, push.thread);
         let others = tx.unsent_field_edits(GITHUB, &field).map_err(invalid)?;
         // What was said stays; a resolve goes back to what it was, unless another one followed it.
@@ -909,6 +909,10 @@ fn discard(tx: &mut Tx<'_>, id: &str) -> Result<(), Refused> {
             thread.resolved = push.was;
             tx.put(&review);
         }
+    }
+    if unsent.effect.kind == REVIEW {
+        let push: ReviewPush = decode(unsent.effect.payload)?;
+        edit(tx, push.target.review, |review| review.withdraw_answer(&crate::Actor::Operator, push.at))?;
     }
     // Words that didn't go stay in the review, marked as not sent.
     tx.discard_unsent(GITHUB, id)

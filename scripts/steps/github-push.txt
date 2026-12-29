@@ -40,8 +40,9 @@ click Pat Contributor
 within 30 file state/fake-github.ops mutation RequestReviewer
 within 30 sql SELECT count(*) FROM outbox WHERE connector = 'github' AND kind = 'pr.request_reviewer' AND state = 'done' => 1
 text Reviewer Pat Contributor, added by You
-# Approve on GitHub: it stays open and no agent is started to merge it.
+# Approve on GitHub: it stays open and no agent is started to merge it. It counts at once, before GitHub confirms.
 click Approve
+within 2 entity review remote.key=demo#17 reviewers.0.party.id=operator reviewers.0.answer.type=approved
 within 30 entity review remote.key=demo#17 status=open request.answer.verdict.type=approved
 sql SELECT count(*) FROM entities WHERE kind = 'thread' => 0
 click demo#17 Import the demo patch

@@ -2568,10 +2568,8 @@ impl Run<'_> {
         if verdict.ends() && !github && !awaits_merge {
             self.review_mut(id)?.status = PullRequestStatus::Closed;
         }
-        // The host confirms people's reviews on GitHub; bots keep their own answer here.
-        if !github || matches!(by, Actor::Bot { .. }) {
-            self.review_mut(id)?.record_reviewer_answer(&by, &verdict);
-        }
+        // On GitHub too, at once: the next pull confirms it.
+        self.review_mut(id)?.record_reviewer_answer(&by, &verdict);
         self.tell(id, PullRequestNews::Answered { verdict: verdict.clone(), ask_to_merge });
         // The review decides where the ticket's work goes.
         let Some(ticket) = ticket else { return Ok(()) };

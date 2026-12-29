@@ -377,6 +377,31 @@ impl PullRequest {
         }
     }
 
+    /// Takes back the verdict `by` gave at `at`, which never reached the host. What was said with it stays.
+    pub(crate) fn withdraw_answer(&mut self, by: &Actor, at: i64) -> bool {
+        let timeline = &mut self.request.timeline;
+        let Some(index) = timeline.iter().position(|event| {
+            event.at == at
+                && event.by == *by
+                && matches!(&event.what, PullRequestChange::Submitted { remote: None, verdict, .. } if *verdict != Verdict::Commented)
+        }) else {
+            return false;
+        };
+        let PullRequestChange::Submitted { verdict, comment, round, .. } = &mut timeline[index].what else {
+            return false;
+        };
+        if comment.is_none() && round.as_ref().is_none_or(Vec::is_empty) {
+            timeline.remove(index);
+        } else {
+            *verdict = Verdict::Commented;
+        }
+        let party = by.party();
+        if let Some(reviewer) = self.reviewers.iter_mut().find(|r| Some(&r.party) == party.as_ref()) {
+            reviewer.answer = None;
+        }
+        true
+    }
+
     /// Whether `actor`'s approval stands: their last verdict here, and nobody asked them again since.
     pub fn approved_by(&self, actor: &Actor) -> bool {
         let last = self.request.timeline.iter().rev().find_map(|event| match &event.what {

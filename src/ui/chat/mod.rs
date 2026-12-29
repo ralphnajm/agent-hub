@@ -291,8 +291,7 @@ impl ChatView {
             }
             cx.notify();
         }));
-        let in_column = runner.read(cx).bot.is_some();
-        let processes = cx.new(|cx| ProcessesSection::new(id.clone(), in_column, cx));
+        let processes = cx.new(|cx| ProcessesSection::new(&runner, cx));
         subscriptions.push(cx.subscribe_in(&processes, window, |this, _, SectionEvent::Open(process), window, cx| {
             this.open_log(process.clone(), window, cx);
         }));

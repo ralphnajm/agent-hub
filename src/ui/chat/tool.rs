@@ -118,7 +118,7 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
     // A change to files shows as a diff.
     let edits = agents::edits(&tool.name, &tool.input);
     let failed = tool.status == ToolStatus::Failed;
-    let run = tool.subagent.as_ref();
+    let run = subagent::run_of(tool);
     let body = if let Some(run) = run {
         // A subagent's calls, then its answer.
         Some(subagent::render_run(run, body(tool, index, cx, view), cx).into_any_element())

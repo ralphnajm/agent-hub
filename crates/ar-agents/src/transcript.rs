@@ -1,5 +1,6 @@
 //! A conversation as the chat shows it, built from a session's [`Event`]s.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -321,6 +322,19 @@ pub struct Transcript {
     text_started: bool,
     /// When the thinking in progress began.
     thinking_since: Option<std::time::Instant>,
+    /// When the running turn's commands started, in Unix seconds, by their calls' ids; not kept.
+    running_since: HashMap<String, i64>,
+}
+
+/// A command the agent's turn runs now, and waits on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningCommand {
+    /// Its call's id.
+    pub id: String,
+    /// The command, on one line.
+    pub command: String,
+    /// When it started, in Unix seconds.
+    pub since: i64,
 }
 
 impl Transcript {
@@ -419,7 +433,23 @@ impl Transcript {
     fn start_turn(&mut self) {
         if !self.busy || self.turn.is_none() {
             self.turn = Some(self.len());
+            self.running_since.clear();
         }
+    }
+
+    /// The commands the running turn waits on, in the order they started. A subagent's aren't among
+    /// them, nor one that waits to be allowed.
+    pub fn running_commands(&self) -> Vec<RunningCommand> {
+        let Some(start) = self.turn_start() else { return Vec::new() };
+        let running = |item: &Item| match item {
+            Item::Tool(tool) if tool.kind == ToolKind::Run && tool.status == ToolStatus::Running => {
+                let since = *self.running_since.get(&tool.id)?;
+                let command = tool.summary.lines().next().unwrap_or_default().to_owned();
+                Some(RunningCommand { id: tool.id.clone(), command, since })
+            }
+            _ => None,
+        };
+        self.items.iter().skip(start).filter_map(running).collect()
     }
 
     /// Marks the running turn's last message as the one it ended with; returns
@@ -643,7 +673,14 @@ impl Transcript {
                     kept
                 })
             }
-            Event::ToolCall(call) => Some(self.push(Item::Tool(Box::new(Tool::started(call))))),
+            Event::ToolCall(call) => {
+                if call.kind == ToolKind::Run
+                    && let Some(now) = now()
+                {
+                    self.running_since.insert(call.id.clone(), now);
+                }
+                Some(self.push(Item::Tool(Box::new(Tool::started(call)))))
+            }
             Event::ToolResult { id, output, is_error } => {
                 let index = self.tool_index(Some(&id), None)?;
                 let Item::Tool(tool) = &mut self.items[index] else { return None };
@@ -1369,6 +1406,83 @@ mod tests {
             summary: "ls".into(),
             input: r#"{"command":"ls"}"#.into(),
         })
+    }
+
+    /// A call of `kind` with the id `id`, which runs `summary`.
+    fn call_of(id: &str, kind: ToolKind, summary: &str) -> Event {
+        let (name, input) = (String::from("Tool"), "{}".into());
+        let label = name.clone();
+        Event::ToolCall(crate::ToolCall {
+            id: id.into(),
+            name,
+            label,
+            server: None,
+            kind,
+            summary: summary.into(),
+            input,
+        })
+    }
+
+    fn running(chat: &Transcript) -> Vec<String> {
+        chat.running_commands().into_iter().map(|running| running.command).collect()
+    }
+
+    #[test]
+    fn lists_the_commands_the_turn_waits_on() {
+        let mut chat = Transcript::default();
+        chat.push_user("hi".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
+        assert_eq!(running(&chat), [""; 0]);
+        chat.apply(call_of("a", ToolKind::Run, "make check\nmake build"));
+        chat.apply(call_of("r", ToolKind::Read, "README.md"));
+        chat.apply(call_of("e", ToolKind::Edit, "README.md"));
+        chat.apply(call_of("b", ToolKind::Run, "sleep 5"));
+        let began = chat.running_commands()[0].since;
+        assert!(now().unwrap() - began < 60, "{began}");
+        assert_eq!(running(&chat), ["make check", "sleep 5"]);
+        // Two at once end each on its own.
+        chat.apply(Event::ToolResult { id: "a".into(), output: String::new(), is_error: false });
+        assert_eq!(running(&chat), ["sleep 5"]);
+        chat.apply(Event::ToolResult { id: "b".into(), output: String::new(), is_error: true });
+        assert_eq!(running(&chat), [""; 0]);
+    }
+
+    #[test]
+    fn a_command_waiting_to_be_allowed_isnt_running() {
+        let mut chat = Transcript::default();
+        chat.push_user("hi".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
+        chat.apply(tool_call());
+        chat.apply(Event::PermissionRequest(PermissionRequest {
+            id: "p".into(),
+            tool: "Bash".into(),
+            tool_call_id: Some("t1".into()),
+            kind: ToolKind::Run,
+            summary: "ls".into(),
+            input: "{}".into(),
+            always: None,
+            prompt: None,
+        }));
+        assert_eq!(running(&chat), [""; 0]);
+    }
+
+    #[test]
+    fn no_command_runs_once_the_turn_is_over() {
+        let ends: [fn(&mut Transcript); 4] = [
+            |chat| _ = chat.apply(Event::TurnFinished { error: None }),
+            |chat| _ = chat.apply(Event::Exited { error: None }),
+            |chat| _ = chat.stopped(),
+            |chat| *chat = Transcript::restore(chat.items.clone()),
+        ];
+        for end in ends {
+            let mut chat = Transcript::default();
+            chat.push_user("hi".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
+            chat.apply(tool_call());
+            assert_eq!(running(&chat), ["ls"]);
+            end(&mut chat);
+            assert_eq!(running(&chat), [""; 0]);
+            // Nor in the next turn.
+            chat.push_user("go on".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
+            assert_eq!(running(&chat), [""; 0]);
+        }
     }
 
     #[test]

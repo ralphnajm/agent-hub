@@ -19,3 +19,12 @@ click 1272 106               # the row's Stop
 within 10 entity process id=p1 status=exited
 text Restart web
 shot stopped
+# The commands its turns run aren't listed as an agent's: on Hub they're processes of its own (hub-bot-commands.txt).
+click Message Watcher
+type keep busy
+key Return
+item sleep 20
+# Nothing to wait for: this checks that no row comes, which another chat lists after 2 seconds.
+wait 4000
+notext Stop the turn: sleep 20
+text Processes (1)

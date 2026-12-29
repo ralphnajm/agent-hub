@@ -6,7 +6,14 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_agents::ToolKind;
 use ar_agents::transcript::{SubagentRun, Tool, ToolStatus};
+
+/// The subagent `tool` started, if it's one: Claude Code reports any task a call leaves running, such as
+/// `Monitor`'s, as it does a subagent, but with no name and no calls.
+pub(super) fn run_of(tool: &Tool) -> Option<&SubagentRun> {
+    tool.subagent.as_ref().filter(|run| tool.kind == ToolKind::Delegate || run.kind.is_some() || !run.calls.is_empty())
+}
 
 /// "3 tools", beside the card's row; nothing before the first call.
 pub(super) fn render_count(run: &SubagentRun, cx: &App) -> Option<impl IntoElement + use<>> {
@@ -76,4 +83,27 @@ fn render_call(call: &Tool, cx: &App) -> impl IntoElement {
                 .text_color(theme.muted_foreground)
                 .child(SharedString::from(call.summary.clone())),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use ar_agents::ToolCall;
+
+    use super::*;
+
+    #[test]
+    fn only_a_subagents_call_shows_as_one() {
+        let call = |name: &str, kind, run| {
+            let (id, summary, input) = ("c".into(), String::new(), String::new());
+            let call = ToolCall { id, name: name.into(), label: name.into(), server: None, kind, summary, input };
+            Tool { subagent: Some(run), ..Tool::started(call) }
+        };
+        let watching = SubagentRun { description: "errors in the log".into(), ..SubagentRun::default() };
+        assert_eq!(run_of(&call("Monitor", ToolKind::Other, watching.clone())), None);
+        assert_eq!(run_of(&call("Bash", ToolKind::Run, watching.clone())), None);
+        // One with no calls yet, and one a tool of another kind started.
+        assert!(run_of(&call("Task", ToolKind::Delegate, watching.clone())).is_some());
+        let named = SubagentRun { kind: Some("general-purpose".into()), ..watching };
+        assert!(run_of(&call("Other", ToolKind::Other, named)).is_some());
+    }
 }

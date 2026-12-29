@@ -60,6 +60,7 @@ notes of its GitHub release.
 - A local project's milestones can be added, renamed and removed on its page, and every project's page shows its milestones with how much of each is done.
 - Settings › Storage shows how much disk old scratch pads take: the builds, repo copies and logs agents left behind, from 14 days after their ticket closed. **Clean up** removes them, now and daily from then on, and nothing goes before you click it the first time. Documents, pictures and what you pasted into a chat always stay, and a pad that a ticket, comment, message, document or bot's file names is left whole. Chats with no ticket and bots' chats are never touched.
 - Tickets have labels, as in Linear. Press L on a ticket or pick them in New ticket; typing a new name on a local ticket makes a label. They show on rows and cards, the Label filter narrows by them, and agents can set and filter by them. A Linear ticket gets its labels from Linear, offers its team's and the workspace's, and sends what you add or remove.
+- A thread's Processes also lists the command its agent is running and waiting on, once it has run for 2 seconds, with how long it has taken. Its Stop ends the agent's turn.
 
 ### Changed
 
@@ -162,6 +163,7 @@ notes of its GitHub release.
 - Planners' and workers' titles and branches, and the messages agents and bots get about a ticket, use the key you know it by (such as `WW-9624`), also for a ticket you moved to Linear.
 - A thread whose agent was waiting on a command running in the background carries on after Agent Hub restarts, like one that was in the middle of a turn. Idle, stopped and paused threads stay as they are.
 - Commands an agent is running are stopped with it, also those with a session of their own (as Claude Code's background commands have), so quitting Agent Hub or ending a thread's session no longer leaves them running. What was deliberately detached from the agent keeps running. After a crash, or if the agent ended by itself, a command can be left over, and a restarted agent is told to check before running it again. Linux and macOS; Windows stops the agent's process tree as before.
+- Claude Code's `Monitor` shows in a chat as the plain tool it is, instead of as a subagent with "No tool calls".
 
 ### Removed
 

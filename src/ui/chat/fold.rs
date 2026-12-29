@@ -9,7 +9,7 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme as _, h_flex};
 
-use super::ChatView;
+use super::{ChatView, subagent};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::ToolKind;
@@ -23,7 +23,7 @@ fn folds(item: &Item) -> bool {
     matches!(item, Item::Tool(tool)
         if matches!(tool.kind, ToolKind::Read | ToolKind::Search)
             && tool.status == ToolStatus::Done
-            && tool.subagent.is_none())
+            && subagent::run_of(tool).is_none())
 }
 
 /// The run of folding calls the item at `index` is in, if it is in one.

@@ -1,9 +1,11 @@
 //! A thread's processes, beside its conversation: the Processes section of
 //! the right panel (a row each, with where it stands, how long it has run,
-//! the local address it showed, Stop and Restart) and a process's output in
-//! the conversation's place: a terminal attached to it, with copy and
-//! search. Both follow the `process` entities (`ar_store::processes`); the
-//! output is read from the log file as it grows.
+//! the local address it showed, Stop and Restart), with the commands its
+//! agent's turn runs now, and a process's output in the conversation's
+//! place: a terminal attached to it, with copy and search. Both follow the
+//! `process` entities (`ar_store::processes`); the output is read from the
+//! log file as it grows. The turn's commands come from its transcript
+//! (`Transcript::running_commands`) and are stored nowhere.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -17,23 +19,32 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
+use ar_agents::transcript::RunningCommand;
 use ar_data::Actor;
 use ar_pty::screen::Color;
 use ar_store::processes::{self, Process, ProcessAction, Status};
 
 use crate::clock::now;
 use crate::data::{self, Live};
+use crate::runner::ThreadRunner;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::terminal::{TerminalEvent, TerminalView};
 
+/// How long a turn's command runs, in seconds, before it's listed: most take a moment, and would only flash by.
+const LISTED_AFTER: i64 = 2;
+
 /// The Processes section of a thread's right panel.
 pub struct ProcessesSection {
     live: Entity<Live<Vec<Process>>>,
+    runner: Entity<ThreadRunner>,
+    /// The commands the thread's turn runs now, those too new to list among them; none in a bot's
+    /// own thread, whose commands are processes (`Process::is_call`).
+    commands: Vec<RunningCommand>,
     /// It stands in a bot's column, under its Upcoming, rather than under a
     /// thread's files.
     in_column: bool,
-    _live: Subscription,
+    _subscriptions: [Subscription; 2],
     _tick: Task<()>,
 }
 
@@ -46,13 +57,38 @@ pub enum SectionEvent {
 impl EventEmitter<SectionEvent> for ProcessesSection {}
 
 impl ProcessesSection {
-    /// Thread `thread`'s processes; `in_column` for a bot's thread, whose
-    /// column beside it lists them under its Upcoming.
-    pub fn new(thread: String, in_column: bool, cx: &mut Context<Self>) -> Self {
+    /// The processes of `runner`'s thread; a bot's are listed in the column beside it, under its Upcoming.
+    pub fn new(runner: &Entity<ThreadRunner>, cx: &mut Context<Self>) -> Self {
+        let (thread, in_column) = (runner.read(cx).id().to_owned(), runner.read(cx).bot.is_some());
         let live = Live::new(processes::KINDS, move |read| processes::listed(read, &thread), cx);
-        let observed = cx.observe(&live, |_, _, cx| cx.notify());
-        let running = |this: &Self, cx: &App| this.live.read(cx).get().iter().any(|p| p.status == Status::Running);
-        Self { live, in_column, _live: observed, _tick: tick(running, cx) }
+        let subscriptions = [
+            cx.observe(&live, |_, _, cx| cx.notify()),
+            cx.observe(runner, |this, _, cx| {
+                // The runner changes with every word of a reply; the list seldom does.
+                let commands = this.running_commands(cx);
+                if commands != this.commands {
+                    this.commands = commands;
+                    cx.notify();
+                }
+            }),
+        ];
+        let running = |this: &Self, cx: &App| {
+            !this.commands.is_empty() || this.live.read(cx).get().iter().any(|p| p.status == Status::Running)
+        };
+        let mut this = Self {
+            live,
+            runner: runner.clone(),
+            commands: Vec::new(),
+            in_column,
+            _subscriptions: subscriptions,
+            _tick: tick(running, cx),
+        };
+        this.commands = this.running_commands(cx);
+        this
+    }
+
+    fn running_commands(&self, cx: &App) -> Vec<RunningCommand> {
+        if self.in_column { Vec::new() } else { self.runner.read(cx).transcript.running_commands() }
     }
 
     /// The processes as the data says, to follow; it changes only when they do.
@@ -69,6 +105,41 @@ impl ProcessesSection {
     /// turn alone, which comes and goes as the bot works.
     pub fn opens_column(&self, cx: &App) -> bool {
         self.live.read(cx).get().iter().any(|process| !process.is_call())
+    }
+
+    /// A command of the agent's turn: its output is in the conversation, and it ends only with the turn.
+    fn render_command(&self, running: &RunningCommand, now: i64, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let RunningCommand { id, command, since } = running;
+        let state = format!("{} · agent", processes::short_duration(now - since));
+        // A bot's worker isn't the operator's to stop here: its ticket has Pause.
+        let stop = self.runner.read(cx).works_for().is_none().then(|| {
+            Button::new(SharedString::from(format!("stop-command-{id}")))
+                .icon(icon(IconName::Square, IconSize::Sm))
+                .ghost()
+                .small()
+                .tooltip("Stop the turn")
+                .accessibility_label(format!("Stop the turn: {command}"))
+                .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::stop)))
+        });
+        h_flex()
+            .id(SharedString::from(format!("command-{id}")))
+            .px_2()
+            .py_1()
+            .gap_2()
+            .child(status_dot(theme.success))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(label(format!("command-name-{id}"), command.clone()).truncate())
+                    .child(
+                        label(format!("command-state-{id}"), state)
+                            .text(Text::Xs, cx)
+                            .text_color(theme.muted_foreground),
+                    ),
+            )
+            .children(stop)
     }
 
     fn render_row(process: &Process, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -144,18 +215,20 @@ impl Render for ProcessesSection {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let listed = self.live.read(cx).get().clone();
-        if listed.is_empty() {
+        let now = now();
+        let commands: Vec<_> = shown(&self.commands, now).cloned().collect();
+        if listed.is_empty() && commands.is_empty() {
             return div().into_any_element();
         }
+        // Over the processes: the panel's list grows upwards, so one that comes or goes moves no process's Stop.
+        let commands: Vec<_> =
+            commands.iter().map(|running| self.render_command(running, now, cx).into_any_element()).collect();
         // The newest first, and the turns' commands under them as they came: one that starts moves no other's Stop.
         let (calls, others): (Vec<&Process>, Vec<&Process>) = listed.iter().partition(|process| process.is_call());
-        let rows: Vec<_> = others
-            .into_iter()
-            .rev()
-            .chain(calls)
-            .map(|process| Self::render_row(process, cx).into_any_element())
-            .collect();
-        let heading = SharedString::from(format!("Processes ({})", listed.len()));
+        let heading = SharedString::from(format!("Processes ({})", listed.len() + commands.len()));
+        let processes =
+            others.into_iter().rev().chain(calls).map(|process| Self::render_row(process, cx).into_any_element());
+        let rows: Vec<_> = commands.into_iter().chain(processes).collect();
         let title = div()
             .id("processes-title")
             .role(gpui::Role::Heading)
@@ -187,6 +260,11 @@ impl Render for ProcessesSection {
             .child(v_flex().id("processes").flex_1().min_h_0().gap_0p5().overflow_y_scroll().children(rows))
             .into_any_element()
     }
+}
+
+/// Those of `commands` that have run long enough at `now` to be listed.
+fn shown(commands: &[RunningCommand], now: i64) -> impl Iterator<Item = &RunningCommand> {
+    commands.iter().filter(move |running| now - running.since >= LISTED_AFTER)
 }
 
 /// `text`, as a label screen readers (and the UI checks) read.
@@ -223,6 +301,10 @@ fn dot(process: &Process, cx: &App) -> impl IntoElement + use<> {
         Status::Exited if process.stopped.is_none() && process.exit_code.is_some_and(|code| code != 0) => theme.danger,
         Status::Exited => theme.muted_foreground,
     };
+    status_dot(color)
+}
+
+fn status_dot(color: Hsla) -> impl IntoElement + use<> {
     div().flex_none().size(px(8.)).rounded_full().bg(color)
 }
 
@@ -520,5 +602,20 @@ pub(crate) fn color_of(color: Color, cx: &App) -> Hsla {
             }
         },
         Color::Rgb(r, g, b) => rgb((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)).into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RunningCommand, shown};
+
+    #[test]
+    fn a_command_is_listed_once_it_has_run_a_moment() {
+        let command = |id: &str, since| RunningCommand { id: id.into(), command: "make".into(), since };
+        let commands = [command("old", 100), command("new", 101)];
+        let ids = |now| shown(&commands, now).map(|running| running.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(ids(101), [""; 0]);
+        assert_eq!(ids(102), ["old"]);
+        assert_eq!(ids(103), ["old", "new"]);
     }
 }

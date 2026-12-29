@@ -1,0 +1,31 @@
+# The command an agent's turn runs shows in the side panel's Processes while it runs, marked as the agent's, once it
+# has run for 2 seconds. Its Stop ends the turn. Nothing of it is stored.
+# The stand-in's busy turn runs a 20 s tool call, then a 4 s one, then says "Done.".
+click 1166 19
+click 835 444
+type keep busy please
+key Return
+item sleep 20
+within 10 text Processes (1)
+text sleep 20
+textmatch [0-9]+s · agent
+text Stop the turn: sleep 20
+notext Show the output of sleep 20
+shot running
+# The next command takes its place, and the turn's end leaves none.
+within 40 text Stop the turn: sleep 4
+notext Stop the turn: sleep 20
+within 20 item Done.
+within 10 entity thread agent=hub state=idle
+notext Processes (1)
+shot ended
+# Stopped from its row.
+click Message Hub
+type busy again
+key Return
+within 10 text Stop the turn: sleep 20
+click Stop the turn: sleep 20
+within 10 entity thread agent=hub state=idle
+notext Processes (1)
+sql SELECT count(*) FROM entities WHERE kind = 'process' => 0
+shot stopped

@@ -564,6 +564,14 @@ leading a session and process group of its own ([`ar_pty::run`](../crates/ar-pty
   20,000 lines of scrollback) at the view's size, which becomes its PTY's, with the full command,
   copy and search. What's typed there goes to its PTY (`ar_pty::run::write`), so Ctrl+C
   interrupts it. Log lines stay in files, never in the database.
+- **The turn's commands.** Over its processes, the panel also lists the commands the thread's turn is running
+  and waits on (Hub's `bash`, Claude Code's `Bash`, Codex's commands), marked "agent". They come from the
+  transcript (`Transcript::running_commands`: the running turn's calls of kind `Run`), are kept in memory only, and
+  go with the call or the turn. One is listed once it has run for 2 seconds, so quick ones don't flash by. Their
+  output is in the conversation, so they have no log; Stop ends the whole turn, as an agent has no way to end one
+  command, and a bot's worker thread, which the operator only reads, has none. A bot's own commands are processes
+  already (`Process::is_call`), so its column lists only those. What Claude Code leaves running after a turn
+  isn't listed.
 
 ## Terminals
 

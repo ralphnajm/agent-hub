@@ -396,7 +396,7 @@ impl WorkspaceView {
             chip(
                 self,
                 Field::Assignee,
-                self.assignee_avatar(&props.assignee, IconSize::Md, cx),
+                Self::assignee_avatar(&props.assignee, IconSize::Md, cx),
                 if props.assignee == Assignee::Unassigned {
                     "Assignee".to_owned()
                 } else {

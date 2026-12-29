@@ -316,7 +316,7 @@ History profiles preserve the name and email in each commit. When a repo has
 a github.com fetch remote, the library resolves commit SHAs in GraphQL batches
 through `gh`, preferring the `origin` remote. GitHub noreply addresses provide
 their login directly. Initials are generated locally with a stable palette
-index derived from the email or name.
+index derived from a key the caller gives.
 
 The caller supplies the cache directory. It holds versioned JSON records for the
 signed-in account and per-repository commit lookups, and 64-pixel PNGs under
@@ -324,6 +324,9 @@ signed-in account and per-repository commit lookups, and 64-pixel PNGs under
 are refreshed after one day, with stale entries available offline. The library
 reuses the store's atomic file writes. An update can repeat an image path when
 the image at that path has been refreshed.
+`Profiles::picture` keeps the picture of an account at an address GitHub gave
+(`avatars/account-<hash of both>.png`), fetched once: the GitHub connector stores
+that file as a person's avatar when it reads a pull request.
 
 The app reaches it only through the data layer ([`ar_profiles::data`](../crates/ar-profiles/src/data.rs)):
 it asks (`ProfileAction::Ask`, a `profile_request` for the operator in a repo, again now
@@ -333,6 +336,15 @@ and `author_profile` entities; it also looks every known operator up again each 
 workspace follows both through `Live` queries into the people every view draws
 (`ui::avatar::People`); the pictures stay files in the cache, which the profiles name.
 
+Who someone is on screen has one answer, in [`ui::avatar`](../src/ui/avatar.rs): `name` and `face`
+take a `Who`, either a party (a person or bot of a ticket or pull request) or a commit's author as
+Git has them. An author's address, in any case, is looked up among the people's and the operator's
+own (each repo's `user.email`); a match is drawn as that person. The operator is "You" everywhere,
+with one face for every repo, and `name_in_full` adds their Git name for hover cards and tooltips.
+Any other author keeps the name in the commit, with the picture GitHub gave for a commit from the
+same address, if any. A person's own picture comes first, then the one of their address, then
+initials, whose color goes by the person's id, or by the address of an author nobody knows.
+
 A bot's avatar is its own: a tile drawn from its id ([`ar_store::bot_avatar`](../crates/ar-store/src/bot_avatar.rs):
 one of 240 looks, from an FNV-1a hash of the id, so renaming keeps it), another of those looks,
 or a picture. The `bot` entity holds only the choice, as an optional `avatar`
@@ -340,8 +352,7 @@ or a picture. The `bot` entity holds only the choice, as an optional `avatar`
 look is taken, by a bot in use or in the trash, is stored with the first free variant. A picture
 is cropped to a 128px square PNG ([`ar_profiles::picture`](../crates/ar-profiles/src/picture.rs))
 in `avatar/` of the bot's home, so it goes to the trash and back with it. The workspace follows
-the bots, deleted ones too, into `ui::avatar`, from which `party_avatar` draws every person
-and bot.
+the bots, deleted ones too, into `ui::avatar`, from which `face` draws every bot.
 
 ## Git state
 
@@ -1749,7 +1760,7 @@ A ticket's people are parties ([`ar_tasks::Party`](../crates/ar-tasks/src/model.
 or a bot, each by id. People are `person` entities in `hub.db`
 ([`ar_tasks::people`](../crates/ar-tasks/src/people.rs)) with a name, an optional avatar and
 email, and their id in each other tracker (`external`, by source). The operator is the person
-`operator`, built in and shown as their profile in the open repo; people brought in from
+`operator`, built in and shown as "You" with their profile's picture; people brought in from
 another tracker join them.
 
 - **Assignee**: one party, or nobody (`Assignee`). The ticket's agent works on their behalf,

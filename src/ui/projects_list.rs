@@ -212,7 +212,7 @@ impl WorkspaceView {
             .child(cell(LEAD).children(project.lead.as_ref().map(|lead| {
                 h_flex()
                     .gap_1p5()
-                    .child(self.party_mark(lead, IconSize::Md, cx))
+                    .child(crate::ui::avatar::face(lead, IconSize::Md, cx))
                     .child(div().min_w_0().truncate().child(SharedString::from(self.party_name(lead))))
             })))
             .child(cell(TARGET).children(project.target.map(|date| SharedString::from(date.to_string()))))

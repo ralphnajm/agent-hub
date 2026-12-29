@@ -1,7 +1,10 @@
-//! Faces: the operator's and commit authors' GitHub pictures, or their
-//! initials on a color of the theme's while they load or offline; bots' tiles
-//! ([`BotAvatar`]); and the marks of who did something (the operator, an
-//! agent, a bot, the app). People are round and bots are rounded squares.
+//! Who someone is on screen: one way to a name ([`name`]) and one to a face
+//! ([`face`]), for whoever a ticket or pull request names and for the author
+//! of a commit, known by their address, so a person is the same everywhere. A
+//! face is a person's picture, or their initials on a color of the theme's
+//! while it loads or without one; or a bot's tile ([`BotAvatar`]). Also the
+//! marks of who did something (the operator, an agent, a bot, the app).
+//! People are round and bots are rounded squares.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,24 +19,204 @@ use gpui_component::{ActiveTheme as _, h_flex};
 
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_profiles::{Avatar, Profile};
+use ar_profiles::{Avatar, Profile, UNKNOWN};
 use ar_store::bot_avatar::{self, Look};
 use ar_store::bots::{Bot, BotStore};
+use ar_tasks::model::OPERATOR;
+use ar_tasks::people::Person;
 use ar_tasks::{Actor, Party};
 
-/// Who the operator is in each repo and who made each commit, as the
-/// profile connector resolved them (`ar_profiles::data`); kept by the
-/// workspace from its live queries.
+/// What the operator is called, wherever a person is named.
+pub const YOU: &str = "You";
+
+/// Someone to name or draw.
+#[derive(Debug, Clone, Copy)]
+pub enum Who<'a> {
+    /// Someone a ticket or pull request names.
+    Party(&'a Party),
+    /// The author of a commit, as Git has them.
+    Commit { name: &'a str, email: &'a str },
+}
+
+impl<'a> From<&'a Party> for Who<'a> {
+    fn from(party: &'a Party) -> Self {
+        Self::Party(party)
+    }
+}
+
+impl<'a> Who<'a> {
+    pub fn commit(name: &'a str, email: &'a str) -> Self {
+        Self::Commit { name, email }
+    }
+}
+
+/// The people the app knows: who the operator is in each repo and the pictures
+/// of commit authors, as the profile connector resolved them
+/// (`ar_profiles::data`), and the people of the tickets. Kept by the workspace
+/// from its live queries.
 #[derive(Default)]
 pub struct People {
-    pub operators: HashMap<PathBuf, Profile>,
-    /// By commit.
-    pub authors: HashMap<String, Profile>,
+    operators: HashMap<PathBuf, Profile>,
+    /// The GitHub pictures of commit authors, by address.
+    pictures: HashMap<String, PathBuf>,
     /// The people of the tickets, by id.
-    pub by_id: HashMap<String, ar_tasks::people::Person>,
+    by_id: HashMap<String, Person>,
+    /// Whose id each address is.
+    by_address: HashMap<String, String>,
 }
 
 impl Global for People {}
+
+/// An email address as addresses are compared: in any case; none for an empty one.
+fn address(email: &str) -> Option<String> {
+    Some(email.trim().to_lowercase()).filter(|email| !email.is_empty())
+}
+
+/// What a person's face shows.
+#[derive(Debug, PartialEq)]
+struct Portrait {
+    picture: Option<PathBuf>,
+    /// Their initials and the color behind them; none for nobody known.
+    initials: Option<Avatar>,
+    /// Their id, when their host has deactivated them.
+    deactivated: Option<String>,
+}
+
+impl People {
+    pub fn set_operator(&mut self, repo: &Path, profile: Profile) {
+        self.operators.insert(repo.to_path_buf(), profile);
+        self.index();
+    }
+
+    /// Takes the pictures of the commit authors resolved.
+    pub fn set_authors<'a>(&mut self, authors: impl IntoIterator<Item = &'a Profile>) {
+        self.pictures = authors
+            .into_iter()
+            .filter_map(|author| match &author.avatar {
+                Avatar::Image(path) => Some((address(author.email.as_deref()?)?, path.clone())),
+                Avatar::Initials { .. } => None,
+            })
+            .collect();
+    }
+
+    pub fn set_people(&mut self, people: &[Person]) {
+        self.by_id = people.iter().map(|person| (person.id.clone(), person.clone())).collect();
+        self.index();
+    }
+
+    /// The operator as their Git config in `repo` names them.
+    pub fn operator_in(&self, repo: &Path) -> Option<&Profile> {
+        self.operators.get(repo)
+    }
+
+    /// Finds whose each address is. One two people have is the operator's, else that of
+    /// whoever is still active, so it doesn't change from one start to the next.
+    fn index(&mut self) {
+        let mut people: Vec<&Person> = self.by_id.values().collect();
+        people.sort_by_key(|person| (person.is_operator(), person.active, std::cmp::Reverse(&person.id)));
+        let theirs = people.into_iter().filter_map(|person| Some((person.email.as_deref()?, person.id.as_str())));
+        let mine = self.operators.values().filter_map(|profile| Some((profile.email.as_deref()?, OPERATOR)));
+        // The last of an address stays.
+        self.by_address = theirs.chain(mine).filter_map(|(email, id)| Some((address(email)?, id.to_owned()))).collect();
+    }
+
+    /// The operator: the same wherever they're shown, so one repo's profile stands for all,
+    /// one with a picture before others.
+    fn operator(&self) -> Option<&Profile> {
+        let worse = |profile: &Profile| (!matches!(profile.avatar, Avatar::Image(_)), profile.name == UNKNOWN);
+        self.operators.iter().min_by_key(|(repo, profile)| (worse(profile), *repo)).map(|(_, profile)| profile)
+    }
+
+    /// The id of the person who makes commits with `email`, when it's known whose it is.
+    fn person_of_commit(&self, email: &str) -> Option<&str> {
+        self.by_address.get(&address(email)?).map(String::as_str)
+    }
+
+    /// The person `who` is; none for a bot and for a commit's author nobody knows.
+    fn person<'a>(&'a self, who: Who<'a>) -> Option<&'a str> {
+        match who {
+            Who::Party(Party::Person { id }) => Some(id),
+            Who::Party(Party::Bot { .. }) => None,
+            Who::Commit { email, .. } => self.person_of_commit(email),
+        }
+    }
+
+    fn name(&self, who: Who<'_>) -> String {
+        match (self.person(who), who) {
+            (Some(id), _) => person_name(id, self.by_id.get(id)),
+            (None, Who::Party(Party::Bot { id } | Party::Person { id })) => id.clone(),
+            (None, Who::Commit { name, .. }) => name.to_owned(),
+        }
+    }
+
+    /// The operator's name, where `who` is them.
+    fn full_name(&self, who: Who<'_>) -> Option<&str> {
+        let operator = self.person(who).is_some_and(|id| id == OPERATOR);
+        let name = self.operator().map(|profile| profile.name.as_str()).filter(|_| operator)?;
+        (!name.is_empty() && name != UNKNOWN).then_some(name)
+    }
+
+    fn portrait(&self, who: Who<'_>) -> Portrait {
+        let of_address = |email: &str| self.pictures.get(&address(email)?).cloned();
+        let Some(id) = self.person(who) else {
+            // Nobody known: as Git has them, a person icon where it has no name.
+            let Who::Commit { name, email } = who else {
+                return Portrait { picture: None, initials: None, deactivated: None };
+            };
+            let key = address(email).unwrap_or_else(|| name.to_owned());
+            let initials = (!name.trim().is_empty()).then(|| ar_profiles::initials(name, &key));
+            return Portrait { picture: of_address(email), initials, deactivated: None };
+        };
+        // The color goes by who they are, so it's the same whatever they're known by.
+        if id == OPERATOR {
+            let operator = self.operator();
+            let picture = operator.and_then(|profile| match &profile.avatar {
+                Avatar::Image(path) => Some(path.clone()),
+                Avatar::Initials { .. } => None,
+            });
+            let initials = operator.map(|profile| ar_profiles::initials(&profile.name, id));
+            return Portrait { picture, initials, deactivated: None };
+        }
+        let Some(person) = self.by_id.get(id) else {
+            return Portrait { picture: None, initials: None, deactivated: None };
+        };
+        let picture = person.picture().map(Path::to_path_buf).or_else(|| of_address(person.email.as_deref()?));
+        Portrait {
+            picture,
+            initials: Some(ar_profiles::initials(&person.name, id)),
+            deactivated: (!person.active).then(|| id.to_owned()),
+        }
+    }
+}
+
+/// What the person `id` is called: "You" for the operator.
+pub fn person_name(id: &str, person: Option<&Person>) -> String {
+    match person {
+        _ if id == OPERATOR => YOU.to_owned(),
+        Some(person) => person.name.clone(),
+        None => id.to_owned(),
+    }
+}
+
+/// What `who` is called, everywhere: "You" for the operator, also on their commits; a
+/// person's or bot's name; for a commit's author nobody knows, the name Git has.
+pub fn name<'a>(who: impl Into<Who<'a>>, cx: &App) -> String {
+    let who = who.into();
+    if let Who::Party(Party::Bot { id }) = who {
+        return bot_name(id, cx);
+    }
+    cx.try_global::<People>().map_or_else(|| People::default().name(who), |people| people.name(who))
+}
+
+/// The same with the operator's own name after it, for a hover card or a tooltip.
+pub fn name_in_full<'a>(who: impl Into<Who<'a>>, cx: &App) -> String {
+    let who = who.into();
+    let name = name(who, cx);
+    match cx.try_global::<People>().and_then(|people| people.full_name(who)) {
+        Some(full) => format!("{name} ({full})"),
+        None => name,
+    }
+}
 
 /// The bots, deleted ones too (history keeps their faces), by id: what draws
 /// them, kept by the workspace from its live query.
@@ -164,28 +347,11 @@ fn pattern(look: Look, side: Pixels, color: Hsla, cells: Hsla) -> AnyElement {
     .into_any_element()
 }
 
-/// The face of a person or bot at `size`: your avatar in `repo`, another
-/// person's, or a bot's tile. Every surface draws a party with this.
-pub fn party_avatar(party: &Party, repo: Option<&Path>, size: IconSize, cx: &App) -> AnyElement {
-    match party {
-        Party::Bot { id } => BotAvatar::new(id.clone(), size.px()).into_any_element(),
-        Party::Person { .. } if party.is_operator() => avatar(operator(repo, cx).as_ref(), size, cx),
-        Party::Person { id } => match cx.try_global::<People>().and_then(|people| people.by_id.get(id)) {
-            Some(person) => person_face(person, size, cx),
-            None => avatar(None, size, cx),
-        },
-    }
-}
-
-/// The operator in `repo`, or in any repo when it isn't known there yet.
-pub fn operator(repo: Option<&Path>, cx: &App) -> Option<Profile> {
+/// The operator's name as Git has it in `repo`, for what's written for others to read.
+pub fn git_name(repo: &Path, cx: &App) -> Option<String> {
     let people = cx.try_global::<People>()?;
-    repo.and_then(|repo| people.operators.get(repo)).or_else(|| people.operators.values().next()).cloned()
-}
-
-/// Who made commit `sha`, once resolved.
-pub fn author(sha: &str, cx: &App) -> Option<Profile> {
-    cx.try_global::<People>()?.authors.get(sha).cloned()
+    let profile = people.operator_in(repo).or_else(|| people.operator())?;
+    Some(profile.name.clone()).filter(|name| !name.is_empty())
 }
 
 /// Asks the profile connector who the operator is in `repo` (again now, when `refresh`).
@@ -198,33 +364,52 @@ pub fn ask_operator(repo: &Path, refresh: bool, cx: &mut App) {
     );
 }
 
-/// A person's face at `size`: their picture, or their initials on a color of
-/// the theme's (a person icon when there's no profile).
-pub fn avatar(profile: Option<&Profile>, size: IconSize, cx: &App) -> AnyElement {
-    face(profile.map(|profile| &profile.avatar), size, cx)
-}
-
-/// The face of a commit's author: their picture or initials once resolved,
-/// else their initials from the name git has. Only a commit with no author
-/// name at all shows the person icon.
-pub fn commit_face(profile: Option<&Profile>, name: &str, email: &str, size: IconSize, cx: &App) -> AnyElement {
-    match profile {
-        Some(profile) => avatar(Some(profile), size, cx),
-        None if name.trim().is_empty() => avatar(None, size, cx),
-        None => face(Some(&ar_profiles::initials(name, Some(email).filter(|email| !email.is_empty()))), size, cx),
+/// The face of `who` at `size`: a bot's tile, or a person's picture, else their initials, else
+/// a person icon. Every surface draws people and bots with this. One their host has
+/// deactivated is muted, and says so on hover.
+pub fn face<'a>(who: impl Into<Who<'a>>, size: IconSize, cx: &App) -> AnyElement {
+    let who = who.into();
+    if let Who::Party(Party::Bot { id }) = who {
+        return BotAvatar::new(id.clone(), size.px()).into_any_element();
     }
+    let portrait =
+        cx.try_global::<People>().map_or_else(|| People::default().portrait(who), |people| people.portrait(who));
+    let drawn = initials(portrait.initials.as_ref(), size, cx);
+    let face = match portrait.picture {
+        Some(path) => {
+            let (loading, missing) = (drawn.clone(), drawn);
+            img(path)
+                .size(size.px())
+                .flex_none()
+                .rounded_full()
+                .object_fit(ObjectFit::Cover)
+                .with_loading(move || loading.clone().into_any_element())
+                .with_fallback(move || missing.clone().into_any_element())
+                .into_any_element()
+        }
+        None => drawn.into_any_element(),
+    };
+    let Some(id) = portrait.deactivated else { return face };
+    div()
+        .id(SharedString::from(format!("person-face-{id}")))
+        .flex_none()
+        .opacity(0.45)
+        .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Deactivated").build(window, cx))
+        .child(face)
+        .into_any_element()
 }
 
-fn face(avatar: Option<&Avatar>, size: IconSize, cx: &App) -> AnyElement {
+/// Someone's initials in a circle, or a person icon without any.
+#[derive(Clone, IntoElement)]
+struct Initials {
+    text: String,
+    size: IconSize,
+    background: Hsla,
+    foreground: Hsla,
+}
+
+fn initials(of: Option<&Avatar>, size: IconSize, cx: &App) -> Initials {
     let theme = cx.theme();
-    let diameter = size.px();
-    let (text, color_index) = match avatar {
-        Some(Avatar::Image(path)) => {
-            return img(path.clone()).size(diameter).rounded_full().flex_none().into_any_element();
-        }
-        Some(Avatar::Initials { text, color_index }) => (text.clone(), usize::from(*color_index)),
-        None => (String::new(), 0),
-    };
     let palette = [
         theme.chart_1,
         theme.chart_2,
@@ -239,73 +424,57 @@ fn face(avatar: Option<&Avatar>, size: IconSize, cx: &App) -> AnyElement {
         theme.yellow,
         theme.primary,
     ];
-    let (background, foreground) = if text.is_empty() {
-        (theme.sidebar_accent, theme.sidebar_accent_foreground)
-    } else {
-        (palette[color_index % palette.len()], theme.background)
+    let Some(Avatar::Initials { text, color_index }) = of else {
+        let (background, foreground) = (theme.sidebar_accent, theme.sidebar_accent_foreground);
+        return Initials { text: String::new(), size, background, foreground };
     };
     // Two letters fit a face of 20px and up; a smaller one shows the first.
-    let text = if matches!(size, IconSize::Sm | IconSize::Md) { text.chars().take(1).collect() } else { text };
-    div()
-        .size(diameter)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .bg(background)
-        .text_color(foreground)
-        .text(Text::Xs, cx)
-        .font_weight(FontWeight::SEMIBOLD)
-        .map(|avatar| {
-            if text.is_empty() {
-                avatar.child(icon(IconName::CircleUser, size))
-            } else {
-                avatar.child(SharedString::from(text))
-            }
-        })
-        .into_any_element()
+    let most = if matches!(size, IconSize::Sm | IconSize::Md) { 1 } else { usize::MAX };
+    let background = palette[usize::from(*color_index) % palette.len()];
+    Initials { text: text.chars().take(most).collect(), size, background, foreground: theme.background }
 }
 
-/// A person of the app (not the operator, whose face is their profile's): their picture when
-/// they have one, else their initials, never a blank. One their host has deactivated is
-/// muted, and says so on hover.
-pub fn person_face(person: &ar_tasks::people::Person, size: IconSize, cx: &App) -> AnyElement {
-    let picture = person.picture().filter(|path| path.is_file()).map(Path::to_path_buf);
-    let profile = ar_profiles::person_profile(&person.name, person.email.as_deref(), picture);
-    let face = avatar(Some(&profile), size, cx);
-    if person.active {
-        return face;
+impl RenderOnce for Initials {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        div()
+            .size(self.size.px())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(self.background)
+            .text_color(self.foreground)
+            .text(Text::Xs, cx)
+            .font_weight(FontWeight::SEMIBOLD)
+            .map(|face| {
+                if self.text.is_empty() {
+                    face.child(icon(IconName::CircleUser, self.size))
+                } else {
+                    face.child(SharedString::from(self.text))
+                }
+            })
     }
-    div()
-        .id(SharedString::from(format!("person-face-{}", person.id)))
-        .flex_none()
-        .opacity(0.45)
-        .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Deactivated").build(window, cx))
-        .child(face)
-        .into_any_element()
 }
 
 /// A menu entry that picks `party`, named `name`: their face, then the name.
-pub fn party_menu_item(party: Party, name: String, repo: Option<PathBuf>) -> PopupMenuItem {
+pub fn party_menu_item(party: Party, name: String) -> PopupMenuItem {
     let label = name.clone();
     PopupMenuItem::element(move |_, cx| {
-        h_flex()
-            .gap_2()
-            .child(party_avatar(&party, repo.as_deref(), IconSize::Md, cx))
-            .child(SharedString::from(name.clone()))
+        h_flex().gap_2().child(face(&party, IconSize::Md, cx)).child(SharedString::from(name.clone()))
     })
     .accessibility_label(label)
 }
 
 /// Who did something, as a mark at `size`: a person's or bot's face, or the
 /// icon of an agent or the app.
-pub fn actor_mark(actor: &Actor, repo: Option<&Path>, size: IconSize, cx: &App) -> AnyElement {
+pub fn actor_mark(actor: &Actor, size: IconSize, cx: &App) -> AnyElement {
+    if let Some(party) = actor.party() {
+        return face(&party, size, cx);
+    }
     let theme = cx.theme();
     match actor {
-        Actor::Operator => party_avatar(&Party::operator(), repo, size, cx),
-        Actor::Bot { id } => party_avatar(&Party::Bot { id: id.clone() }, repo, size, cx),
-        Actor::Person { id } => party_avatar(&Party::Person { id: id.clone() }, repo, size, cx),
+        Actor::Operator | Actor::Bot { .. } | Actor::Person { .. } => gpui::Empty.into_any_element(),
         Actor::Agent { .. } => icon(IconName::Sparkles, size).text_color(theme.muted_foreground).into_any_element(),
         Actor::App => icon(IconName::CircleDot, size).text_color(theme.muted_foreground).into_any_element(),
         Actor::Host { host } => {
@@ -317,6 +486,96 @@ pub fn actor_mark(actor: &Actor, repo: Option<&Path>, size: IconSize, cx: &App) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn person(id: &str, name: &str, email: &str) -> Person {
+        Person { id: id.into(), name: name.into(), email: Some(email.into()), ..Person::operator() }
+    }
+
+    fn profile(name: &str, email: &str, avatar: Avatar) -> Profile {
+        Profile {
+            name: name.into(),
+            email: Some(email.into()),
+            github_login: None,
+            github_status: ar_profiles::GithubStatus::default(),
+            avatar,
+        }
+    }
+
+    fn known() -> People {
+        let mut people = People::default();
+        people.set_people(&[
+            Person::operator(),
+            person("grace", "Grace Hopper", "Grace@Example.test"),
+            person("sam", "Sam Lee", "me@work.test"),
+        ]);
+        let plain = ar_profiles::initials("Ada Lovelace", "me@work.test");
+        people.set_operator(Path::new("/b"), profile("Ada Lovelace", "me@work.test", plain));
+        people
+    }
+
+    fn of(party: &Party) -> Who<'_> {
+        party.into()
+    }
+
+    #[test]
+    fn a_commits_author_is_the_person_whose_address_it_is_in_any_case() {
+        let people = known();
+        let grace = Party::Person { id: "grace".into() };
+        let commit = Who::commit("ghopper", " GRACE@example.TEST");
+        assert_eq!(people.name(commit), "Grace Hopper");
+        assert_eq!(people.portrait(commit), people.portrait(of(&grace)));
+        assert_eq!(people.full_name(commit), None);
+    }
+
+    #[test]
+    fn an_author_nobody_knows_keeps_gits_name_and_its_initials() {
+        let mut people = known();
+        let commit = Who::commit("Kay Unknown", "Kay@example.test");
+        assert_eq!(people.name(commit), "Kay Unknown");
+        let initials = ar_profiles::initials("Kay Unknown", "kay@example.test");
+        assert!(matches!(&initials, Avatar::Initials { text, .. } if text == "KU"));
+        let portrait = people.portrait(commit);
+        assert_eq!((portrait.picture, portrait.initials), (None, Some(initials)));
+        // The same person under two names has one color.
+        let color = |who| match people.portrait(who).initials {
+            Some(Avatar::Initials { color_index, .. }) => color_index,
+            _ => panic!("initials"),
+        };
+        assert_eq!(color(commit), color(Who::commit("kay", "kay@example.test")));
+        // No name and no address is nobody, and never whoever has no address either.
+        assert_eq!(people.portrait(Who::commit("", "")).initials, None);
+        assert_eq!(people.person_of_commit("  "), None);
+        // A picture GitHub had for one commit is on all of theirs, and on a person without their own.
+        let face = |path: &str| Avatar::Image(path.into());
+        people.set_authors([
+            &profile("Kay", "kay@example.test", face("/kay.png")),
+            &profile("ghopper", "grace@example.test", face("/grace.png")),
+        ]);
+        assert_eq!(people.portrait(commit).picture, Some("/kay.png".into()));
+        let grace = Party::Person { id: "grace".into() };
+        assert_eq!(people.portrait(of(&grace)).picture, Some("/grace.png".into()));
+    }
+
+    #[test]
+    fn the_operator_is_you_everywhere_with_their_name_in_full() {
+        let mut people = known();
+        let you = Party::operator();
+        // Also where someone else is stored with the same address.
+        let commit = Who::commit("ada", "ME@work.test");
+        for who in [of(&you), commit] {
+            assert_eq!(people.name(who), "You");
+            assert_eq!(people.full_name(who), Some("Ada Lovelace"));
+            assert_eq!(people.portrait(who).initials, Some(ar_profiles::initials("Ada Lovelace", OPERATOR)));
+        }
+        // One face for every repo, whatever address each one commits with.
+        people.set_operator(Path::new("/c"), profile("Ada", "ada@home.test", Avatar::Image("/ada.png".into())));
+        for who in [of(&you), commit, Who::commit("Ada", "ada@home.test")] {
+            assert_eq!(people.portrait(who).picture, Some("/ada.png".into()));
+        }
+        // Not known yet: still you, with no name to add.
+        assert_eq!(People::default().name(of(&you)), "You");
+        assert_eq!(People::default().full_name(of(&you)), None);
+    }
 
     #[test]
     fn a_bots_tile_has_corners_no_person_has() {

@@ -18,7 +18,7 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::clock::now;
 use crate::data::Live;
-use crate::ui::avatar;
+use crate::ui::avatar::{self, Who};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::Entity as _;
@@ -238,15 +238,19 @@ pub(super) fn commit_row(
     let (subject, short) = (SharedString::from(commit.subject.clone()), commit.short_id().to_owned());
     let path = Some(commit.path.clone()).filter(|path| found && !path.is_empty());
     let age = relative_time(now(), commit.time);
-    let details = path.iter().chain([&commit.author, &age, &short]).cloned().collect::<Vec<_>>().join(" · ");
-    let tip = [Some(commit.subject.clone()), path.clone(), Some(short.clone())];
+    let author = Who::commit(&commit.author, &commit.email);
+    let name = avatar::name(author, cx);
+    let details = path.iter().chain([&name, &age, &short]).cloned().collect::<Vec<_>>().join(" · ");
+    let tip = [Some(commit.subject.clone()), path.clone(), Some(avatar::name_in_full(author, cx)), Some(short.clone())];
     let tip = SharedString::from(tip.into_iter().flatten().collect::<Vec<_>>().join("\n"));
-    let author = avatar::author(&commit.id, cx);
     let who = h_flex()
+        .id("author")
+        .role(gpui::Role::Label)
+        .aria_value(SharedString::from(format!("By {name}")))
         .min_w_0()
         .gap_1p5()
-        .child(avatar::commit_face(author.as_ref(), &commit.author, &commit.email, IconSize::Md, cx))
-        .child(div().min_w_0().truncate().child(SharedString::from(commit.author.clone())));
+        .child(avatar::face(author, IconSize::Md, cx))
+        .child(div().min_w_0().truncate().child(SharedString::from(name)));
     v_flex()
         .id(id)
         .role(gpui::Role::ListItem)

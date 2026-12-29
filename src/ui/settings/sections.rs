@@ -123,7 +123,7 @@ impl SettingsPage {
             Some(profile) => match profile.github_status {
                 GithubStatus::SignedIn => h_flex()
                     .gap_2()
-                    .child(crate::ui::avatar::avatar(Some(profile), IconSize::Lg, cx))
+                    .child(crate::ui::avatar::face(&ar_tasks::Party::operator(), IconSize::Lg, cx))
                     .child(format!("Signed in as {}", profile.github_login.as_deref().unwrap_or(&profile.name)))
                     .into_any_element(),
                 GithubStatus::CliNotFound => {
@@ -293,7 +293,7 @@ fn path_name(path: &Path) -> String {
 
 /// Who the user is in `repo`, as resolved so far.
 fn seen(repo: &Path, cx: &App) -> Option<Profile> {
-    cx.try_global::<crate::ui::avatar::People>()?.operators.get(repo).cloned()
+    cx.try_global::<crate::ui::avatar::People>()?.operator_in(repo).cloned()
 }
 
 /// The connections to Linear and GitHub, and how their connectors are doing.

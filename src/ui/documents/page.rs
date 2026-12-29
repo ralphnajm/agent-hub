@@ -173,8 +173,8 @@ impl Documents {
             )
             .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).truncate().child(SharedString::from(
                 match &version.note {
-                    Some(note) => format!("{} · {note}", author(&version.author)),
-                    None => author(&version.author),
+                    Some(note) => format!("{} · {note}", author(&version.author, cx)),
+                    None => author(&version.author, cx),
                 },
             )))
             .into_any_element()

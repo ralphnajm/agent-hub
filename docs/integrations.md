@@ -616,7 +616,8 @@ Tools: `project_list`, `project_get`, `project_create` (`name`, `lead`, `status`
 ## 5. People
 
 - A teammate is a `person` entity: name, email, avatar and `accounts`. The Linear pull upserts the
-  workspace's users; the GitHub pull upserts the authors, reviewers and commenters it meets.
+  workspace's users; the GitHub pull upserts the authors, reviewers and commenters it meets. Both
+  store their pictures as files in the app's cache, never as addresses.
 - The same human on both hosts is one person when their emails match (Linear gives it; GitHub
   gives it when public). Otherwise they're two people until merged by hand in a later ticket; not
   part of this work.

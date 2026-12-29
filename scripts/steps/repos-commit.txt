@@ -7,7 +7,7 @@ click demo · main
 click Check who signs in
 text Commit Check who signs in
 textmatch Ada · .* · [0-9a-f]{7}
-text Committed by Demo
+text Committed by you
 textmatch Anyone could type a name and get in[\s\S]*The guide has the name people look for\.
 text 3 files · +2 -1
 text GUIDE.md

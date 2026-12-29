@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use ar_data::sync::Context;
 use ar_http::Request;
+use ar_profiles::Profiles;
 use ar_tasks::connection::{Connection, HostedRepo, PullRequests, connection, repo_sync_off};
 use ar_tasks::hosted::PulledPerson;
 use ar_tasks::hosted::pull_requests::{PulledPullRequests, by_repo, refresh_requests};
@@ -26,8 +27,12 @@ pub const SCREEN_EVERY: Duration = Duration::from_secs(15);
 const FULL_EVERY: Duration = Duration::from_hours(1);
 const PAGE_SIZE: usize = 10;
 /// Raised when a pull request is read differently: the stored ones it changes are read again,
-/// though they didn't change on GitHub. 1: re-requests; 2: approvals; 3: reviewers' answers.
-const READING: u32 = 3;
+/// though they didn't change on GitHub. 1: re-requests; 2: approvals; 3: reviewers' answers; 4:
+/// people's pictures.
+const READING: u32 = 4;
+/// How many pictures may fail in one read before the rest wait for the next, so it's never long
+/// without a network.
+const PICTURE_FAILURES: usize = 3;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Cursor {
@@ -393,7 +398,10 @@ impl Pull<'_, '_> {
         let mut page = self.empty(repo, selection);
         page.backfill = backfill;
         if let Some(pr) = self.read(repo, number)? {
-            let (review, people) = pr.pulled(self.viewer);
+            let (review, mut people) = pr.pulled(self.viewer);
+            if let Some(profiles) = &self.connector.profiles {
+                keep_pictures(profiles, &mut people);
+            }
             page.reviews.push(review);
             page.people = people;
         } else {
@@ -517,5 +525,72 @@ fn queue_missing<'a>(cursor: &mut Cursor, repo: &HostedRepo, reviews: impl Itera
     let ids: Vec<_> = reviews.filter_map(|review| Some((review.id, review.remote.as_ref()?.id.clone()?))).collect();
     for batch in ids.chunks(PAGE_SIZE) {
         cursor.jobs.push_back(Job::Missing { repo: repo.name.clone(), ids: batch.to_vec() });
+    }
+}
+
+/// Replaces each person's `avatar` (GitHub's address) with the file of their picture. One that
+/// can't be fetched is none, so the picture they had stays.
+fn keep_pictures(profiles: &Profiles, people: &mut [PulledPerson]) {
+    let mut failed = 0;
+    for person in people {
+        let Some(url) = person.avatar.take().filter(|_| failed < PICTURE_FAILURES) else { continue };
+        let file = profiles.picture(&person.id, &url);
+        failed += usize::from(file.is_none());
+        person.avatar = file.map(|file| file.to_string_lossy().into_owned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use ar_profiles::{CommandError, CommandRunner};
+
+    use super::*;
+
+    /// Answers a picture for every address but those of people who are gone, and counts them.
+    struct Network(Arc<AtomicUsize>);
+
+    impl CommandRunner for Network {
+        fn gh(&self, _: &Path, _: &[&str]) -> Result<Vec<u8>, CommandError> {
+            panic!("a picture is no question to GitHub's API")
+        }
+
+        fn download_avatar(&self, url: &str) -> Option<Vec<u8>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            (!url.contains("gone")).then(|| include_bytes!("../../ar-linear/tests/fixtures/grace.png").to_vec())
+        }
+    }
+
+    #[test]
+    fn peoples_pictures_are_stored_as_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let profiles = Profiles::with_runner(dir.path(), Network(asked.clone()));
+        let people = |names: &[&str]| -> Vec<PulledPerson> {
+            let person = |name: &&str| PulledPerson {
+                active: true,
+                id: format!("U_{name}"),
+                name: (*name).to_owned(),
+                login: None,
+                email: None,
+                avatar: Some(format!("https://avatars.githubusercontent.com/{name}?v=4")),
+                url: None,
+            };
+            names.iter().map(person).collect()
+        };
+        let mut found = people(&["grace", "gone-1", "gone-2", "gone-3", "linus"]);
+        keep_pictures(&profiles, &mut found);
+        assert!(Path::new(found[0].avatar.as_deref().unwrap()).is_file());
+        // Nothing answers after a few: the rest wait for the next read, which doesn't ask those again.
+        assert!(found[1..].iter().all(|person| person.avatar.is_none()));
+        assert_eq!(asked.load(Ordering::SeqCst), 4);
+        let mut again = people(&["linus", "grace", "gone-1"]);
+        keep_pictures(&profiles, &mut again);
+        assert!(again[0].avatar.is_some() && again[2].avatar.is_none());
+        assert_eq!(again[1].avatar, found[0].avatar);
+        assert_eq!(asked.load(Ordering::SeqCst), 5);
     }
 }

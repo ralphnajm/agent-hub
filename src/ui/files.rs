@@ -28,6 +28,7 @@ use gpui_component::{
 
 use crate::data::Live;
 
+use crate::ui::avatar::Who;
 use crate::ui::empty::empty_state;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::resize_handle::{Split, pane_visible};
@@ -785,14 +786,13 @@ impl FilesPanel {
             return None;
         }
         let rows = commits.iter().map(|commit| {
-            let author = crate::ui::avatar::author(&commit.id, cx);
-            let author = author.as_ref();
-            let name = author.map_or_else(|| commit.author.clone(), |profile| profile.name.clone());
+            let author = Who::commit(&commit.author, &commit.email);
+            let name = crate::ui::avatar::name(author, cx);
             h_flex()
                 .px_2()
                 .h_8()
                 .gap_2()
-                .child(crate::ui::avatar::avatar(author, IconSize::Md, cx))
+                .child(crate::ui::avatar::face(author, IconSize::Md, cx))
                 .child(div().flex_1().min_w_0().truncate().child(SharedString::from(commit.subject.clone())))
                 .child(
                     div()

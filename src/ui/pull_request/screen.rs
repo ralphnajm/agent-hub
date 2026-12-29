@@ -52,6 +52,7 @@ use super::status_chip;
 use crate::data::Live;
 use crate::pull_requests::{PullRequests, ViewStatus};
 use crate::ui::attachments::{Clipped, cursor_to_end, editor_content};
+use crate::ui::avatar::Who;
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::empty::empty_state;
 use crate::ui::files::{Folder, kind_color, line_counts, split_path};
@@ -879,24 +880,16 @@ impl PullRequestScreen {
         cx.notify();
     }
 
-    fn party_name(&self, party: &Party) -> String {
-        if let Some((_, name)) = self.parties.iter().find(|(named, _)| named == party) {
-            return name.clone();
+    fn name(&self, actor: &Actor, cx: &App) -> String {
+        if let Some(party) = actor.party() {
+            return crate::ui::avatar::name(&party, cx);
         }
-        match party {
-            Party::Person { id } | Party::Bot { id } => id.clone(),
-        }
-    }
-
-    fn name(&self, actor: &Actor) -> String {
         if let Some((_, name)) = self.names.iter().find(|(named, _)| named == actor) {
             return name.clone();
         }
         match actor {
-            Actor::Operator => "You".into(),
-            Actor::Bot { id } | Actor::Person { id } => id.clone(),
             Actor::Agent { .. } => "The agent".into(),
-            Actor::App => "Agent Hub".into(),
+            Actor::App | Actor::Operator | Actor::Bot { .. } | Actor::Person { .. } => "Agent Hub".into(),
             Actor::Host { host } => host.label().into(),
         }
     }
@@ -1980,7 +1973,7 @@ impl PullRequestScreen {
         let agent_merging = task.as_ref().filter(|r| r.awaits_agent_merge()).map(|r| {
             let who = match &r.created_by {
                 Actor::Operator | Actor::App => "The agent".into(),
-                author => self.name(author),
+                author => self.name(author, cx),
             };
             SharedString::from(format!("{who} is merging it"))
         });
@@ -2408,7 +2401,7 @@ impl PullRequestScreen {
                 || self.expanded.contains(&thread.id)
                 || self.replying(thread.id),
             pending,
-            authors: thread.comments.iter().map(|comment| self.name(&comment.by)).collect(),
+            authors: thread.comments.iter().map(|comment| self.name(&comment.by, cx)).collect(),
             marks,
             editable,
             editing: match &self.editing {
@@ -3002,8 +2995,8 @@ impl PullRequestScreen {
     fn render_properties(&self, review: &PullRequest, now: i64, cx: &mut Context<Self>) -> gpui::Div {
         let theme = cx.theme().clone();
         let muted = |glyph| icon(glyph, IconSize::Md).text_color(theme.muted_foreground).into_any_element();
-        let author = self.name(&review.created_by);
-        let author_row = property_row(face(&review.created_by, &self.repo, IconSize::Md, cx), cx)
+        let author = self.name(&review.created_by, cx);
+        let author_row = property_row(face(&review.created_by, IconSize::Md, cx), cx)
             .id("review-author")
             .role(gpui::Role::ListItem)
             .aria_label(SharedString::from(format!("Author {author}")))
@@ -3119,12 +3112,12 @@ impl PullRequestScreen {
         let theme = cx.theme().clone();
         let outgoing = self.reviews.read(cx).outgoing(self.id);
         let rows = review.reviewers.iter().enumerate().map(|(index, reviewer)| {
-            let name = self.party_name(&reviewer.party);
-            let added = reviewer.added_by.as_ref().map(|by| format!("added by {}", self.name(by)));
+            let name = crate::ui::avatar::name(&reviewer.party, cx);
+            let added = reviewer.added_by.as_ref().map(|by| format!("added by {}", self.name(by, cx)));
             let label =
                 added.as_ref().map_or_else(|| format!("Reviewer {name}"), |added| format!("Reviewer {name}, {added}"));
             // The note is the timeline's: it says it where they were added.
-            let mark = crate::ui::avatar::party_avatar(&reviewer.party, Some(&self.repo), IconSize::Md, cx);
+            let mark = crate::ui::avatar::face(&reviewer.party, IconSize::Md, cx);
             property_row(mark, cx)
                 .id(("review-reviewer", index))
                 .role(gpui::Role::ListItem)
@@ -3160,7 +3153,7 @@ impl PullRequestScreen {
         });
         let candidates: Vec<(Party, String)> =
             self.parties.iter().filter(|(party, _)| !review.has_reviewer(party)).cloned().collect();
-        let (id, reviews, repo) = (self.id, self.reviews.clone(), self.repo.clone());
+        let (id, reviews) = (self.id, self.reviews.clone());
         let add = (self.open(cx) && !candidates.is_empty()).then(|| {
             Button::new("review-add-reviewer")
                 .icon(icon(IconName::UserPlus, IconSize::Sm))
@@ -3170,7 +3163,7 @@ impl PullRequestScreen {
                 .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |mut menu, _, _| {
                     for (party, name) in &candidates {
                         let (party, reviews) = (party.clone(), reviews.clone());
-                        let item = crate::ui::avatar::party_menu_item(party.clone(), name.clone(), Some(repo.clone()));
+                        let item = crate::ui::avatar::party_menu_item(party.clone(), name.clone());
                         menu = menu.item(item.on_click(move |_, _, cx| {
                             reviews.update(cx, |_, cx| PullRequests::add_reviewer(id, party.clone(), cx));
                         }));
@@ -3236,8 +3229,8 @@ impl PullRequestScreen {
             if matches!(event.what, PullRequestChange::Comment { deleted: true, .. }) {
                 continue;
             }
-            let who = self.name(&event.by);
-            let (glyph, line) = event_line(event, &who, place, |party| self.party_name(party), &reviewers);
+            let who = self.name(&event.by, cx);
+            let (glyph, line) = event_line(event, &who, place, |party| crate::ui::avatar::name(party, cx), &reviewers);
             if let PullRequestChange::ReviewerAdded { party, .. } = &event.what {
                 reviewers.push(party.clone());
             }
@@ -3321,7 +3314,7 @@ impl PullRequestScreen {
         let status = thread_status(&current);
         let first = thread.comments.first();
         let said = thread_preview(thread);
-        let face = first.map(|comment| face(&comment.by, &self.repo, IconSize::Md, cx));
+        let face = first.map(|comment| face(&comment.by, IconSize::Md, cx));
         let label = if status.is_empty() {
             format!("Thread on {}: {said}", thread.place())
         } else {
@@ -3372,9 +3365,7 @@ impl PullRequestScreen {
     fn render_pushed(commits: &[&PullRequestCommit], now: i64, cx: &Context<Self>) -> AnyElement {
         let authors: Vec<String> = commits
             .iter()
-            .map(|commit| {
-                crate::ui::avatar::author(&commit.id, cx).map_or_else(|| commit.author.clone(), |profile| profile.name)
-            })
+            .map(|commit| crate::ui::avatar::name(Who::commit(&commit.author, &commit.email), cx))
             .collect();
         let count = match commits.len() {
             1 => "1 commit".to_owned(),
@@ -3400,8 +3391,9 @@ impl PullRequestScreen {
     /// opens what it changed in Files), its short id and when it was made.
     fn render_commit(commit: &PullRequestCommit, now: i64, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let author = crate::ui::avatar::author(&commit.id, cx);
-        let name = author.as_ref().map_or_else(|| commit.author.clone(), |profile| profile.name.clone());
+        let author = Who::commit(&commit.author, &commit.email);
+        let name = crate::ui::avatar::name(author, cx);
+        let full = SharedString::from(crate::ui::avatar::name_in_full(author, cx));
         let label = if name.is_empty() {
             format!("Commit {}: {}", commit.short_id(), commit.subject)
         } else {
@@ -3415,7 +3407,13 @@ impl PullRequestScreen {
             .gap_3()
             .child(gutter(div().bg(theme.background).child(icon(IconName::GitCommitVertical, IconSize::Sm)), cx))
             .text_color(theme.foreground)
-            .child(crate::ui::avatar::commit_face(author.as_ref(), &commit.author, &commit.email, IconSize::Md, cx))
+            .child(
+                div()
+                    .id(SharedString::from(format!("review-commit-author-{}", commit.id)))
+                    .flex_none()
+                    .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                    .child(crate::ui::avatar::face(author, IconSize::Md, cx)),
+            )
             .child(
                 div()
                     .id(SharedString::from(format!("review-commit-open-{}", commit.id)))
@@ -3494,7 +3492,7 @@ impl PullRequestScreen {
             .aria_label(SharedString::from(format!("{line}: {text}")))
             .gap_3()
             .items_start()
-            .child(gutter(face(&event.by, &self.repo, IconSize::Xl, cx), cx))
+            .child(gutter(face(&event.by, IconSize::Xl, cx), cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -3576,7 +3574,6 @@ impl PullRequestScreen {
 
     /// Comments on the whole review, followed by its composer.
     fn render_comment_box(&self, cx: &mut Context<Self>) -> AnyElement {
-        let operator = crate::ui::avatar::operator(Some(&self.repo), cx);
         let empty = self.overall.read(cx).value().trim().is_empty();
         let busy = self.composer.is_some();
         let view = cx.weak_entity();
@@ -3595,7 +3592,7 @@ impl PullRequestScreen {
             .id("review-comment-box")
             .gap_3()
             .items_start()
-            .child(gutter(crate::ui::avatar::avatar(operator.as_ref(), IconSize::Xl, cx), cx).pt_1())
+            .child(gutter(crate::ui::avatar::face(&Party::operator(), IconSize::Xl, cx), cx).pt_1())
             .child(
                 v_flex()
                     .flex_1()
@@ -3794,9 +3791,9 @@ fn small_row(id: SharedString, glyph: IconName, line: &str, at: i64, now: i64, c
 
 /// Who did something, as their face at `size`: a person's or bot's own, or
 /// the mark of an agent or the app on a circle.
-fn face(actor: &Actor, repo: &Path, size: IconSize, cx: &App) -> AnyElement {
+fn face(actor: &Actor, size: IconSize, cx: &App) -> AnyElement {
     if let Some(party) = actor.party() {
-        return crate::ui::avatar::party_avatar(&party, Some(repo), size, cx);
+        return crate::ui::avatar::face(&party, size, cx);
     }
     let mark = if size == IconSize::Xl { IconSize::Md } else { IconSize::Sm };
     let theme = cx.theme();
@@ -3808,7 +3805,7 @@ fn face(actor: &Actor, repo: &Path, size: IconSize, cx: &App) -> AnyElement {
         .justify_center()
         .rounded_full()
         .bg(theme.secondary)
-        .child(crate::ui::avatar::actor_mark(actor, Some(repo), mark, cx))
+        .child(crate::ui::avatar::actor_mark(actor, mark, cx))
         .into_any_element()
 }
 

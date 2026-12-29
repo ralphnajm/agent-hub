@@ -39,7 +39,7 @@ text Open PR-1 in full
 click Open PR-1 in full
 text Approve
 click 102 61                  # Overview
-text Demo pushed 1 commit
+text You pushed 1 commit
 text Say more about the demo
 text Say even more
 text Watcher commented: The wording reads well to me.

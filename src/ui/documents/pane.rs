@@ -74,12 +74,13 @@ pub enum DocPaneEvent {
 }
 
 /// Who wrote a version, as a person would say it.
-pub(super) fn author(actor: &Actor) -> String {
+pub(super) fn author(actor: &Actor, cx: &App) -> String {
+    if let Some(party) = actor.party() {
+        return crate::ui::avatar::name(&party, cx);
+    }
     match actor {
-        Actor::Operator => "You".to_owned(),
-        Actor::Bot { id } | Actor::Person { id } => id.clone(),
         Actor::Agent { .. } => "Agent".to_owned(),
-        Actor::App => "The app".to_owned(),
+        Actor::App | Actor::Operator | Actor::Bot { .. } | Actor::Person { .. } => "The app".to_owned(),
         Actor::Host { host } => host.label().to_owned(),
     }
 }
@@ -470,7 +471,7 @@ impl Render for DocPane {
                     "Version {} of {}, by {}, {} ago",
                     version.n,
                     doc.id,
-                    author(&version.author),
+                    author(&version.author, cx),
                     relative_time(now(), version.written),
                 ))))
                 .child(

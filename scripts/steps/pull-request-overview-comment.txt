@@ -5,7 +5,7 @@
 text Approve
 click 102 61
 # The commits come in after the page and move the composer down.
-text Demo pushed 1 commit
+text You pushed 1 commit
 text Add a comment…
 click Add a comment…
 type Looks good so far.

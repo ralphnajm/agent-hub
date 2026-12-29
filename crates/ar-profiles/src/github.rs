@@ -45,17 +45,22 @@ impl Account {
         Some(Self { login, name: None, avatar_url: Some(avatar_url) })
     }
 
-    fn avatar_url(&self) -> Option<Url> {
-        let mut url = Url::parse(self.avatar_url.as_deref()?).ok()?;
-        if url.scheme() != "https" || !matches!(url.host_str(), Some("avatars.githubusercontent.com" | "github.com")) {
-            return None;
-        }
-        let query: Vec<_> =
-            url.query_pairs().filter(|(key, _)| key != "s").map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
-        url.set_query(None);
-        url.query_pairs_mut().extend_pairs(query).append_pair("s", &AVATAR_SIZE.to_string());
-        Some(url)
+    pub fn avatar_url(&self) -> Option<Url> {
+        avatar_url(self.avatar_url.as_deref()?)
     }
+}
+
+/// The address `url` of a picture GitHub serves, at the size kept; none for one anywhere else.
+pub(crate) fn avatar_url(url: &str) -> Option<Url> {
+    let mut url = Url::parse(url).ok()?;
+    if url.scheme() != "https" || !matches!(url.host_str(), Some("avatars.githubusercontent.com" | "github.com")) {
+        return None;
+    }
+    let query: Vec<_> =
+        url.query_pairs().filter(|(key, _)| key != "s").map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+    url.set_query(None);
+    url.query_pairs_mut().extend_pairs(query).append_pair("s", &AVATAR_SIZE.to_string());
+    Some(url)
 }
 
 pub(crate) fn git(repo: &Path, args: &[&str]) -> Option<String> {
@@ -196,8 +201,7 @@ pub(crate) fn commit_accounts(
         .collect()
 }
 
-pub(crate) fn avatar_png(runner: &dyn CommandRunner, account: &Account) -> Option<Vec<u8>> {
-    let url = account.avatar_url()?;
+pub(crate) fn avatar_png(runner: &dyn CommandRunner, url: &Url) -> Option<Vec<u8>> {
     let bytes = runner.download_avatar(url.as_str())?;
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = Limits::default();

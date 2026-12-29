@@ -299,8 +299,36 @@ fn initials_use_git_name_and_stable_email_color_for_non_github_remotes() {
 #[test]
 fn initials_of_a_commit_author_without_a_profile_match_the_resolved_ones() {
     // What the Overview shows for a commit nothing resolved yet: the same circle the connector would give.
-    let direct = initials("Éva von Berg", Some("a@Example.test"));
-    assert_eq!(direct, initials("Éva von Berg", Some("a@example.test")));
+    let direct = initials("Éva von Berg", "a@Example.test");
+    assert_eq!(direct, initials("Éva von Berg", "a@example.test"));
     let Avatar::Initials { text, .. } = direct else { panic!("expected initials") };
     assert_eq!(text, "ÉB");
+}
+
+#[test]
+fn an_accounts_picture_is_fetched_once_and_a_new_address_is_a_new_file() {
+    let cache = tempfile::tempdir().unwrap();
+    let fake = Fake::new(|_| None).with_avatar();
+    let profiles = Profiles::with_runner(cache.path(), fake.clone());
+    let url = "https://avatars.githubusercontent.com/u/42?v=4";
+    let first = profiles.picture("U_42", url).unwrap();
+    assert!(first.is_file());
+    assert_eq!(profiles.picture("U_42", url), Some(first.clone()));
+    assert_eq!(*fake.calls.avatars.lock().unwrap(), ["https://avatars.githubusercontent.com/u/42?v=4&s=64"]);
+    assert_ne!(profiles.picture("U_42", "https://avatars.githubusercontent.com/u/42?v=5"), Some(first.clone()));
+    assert_ne!(profiles.picture("U_43", url), Some(first));
+    // Only GitHub's own, and nothing through its API.
+    assert_eq!(profiles.picture("U_42", "https://example.test/u/42"), None);
+    assert_eq!(fake.calls.avatars.lock().unwrap().len(), 3);
+    assert!(fake.calls.gh.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_picture_that_cannot_be_fetched_is_not_asked_for_again_at_once() {
+    let cache = tempfile::tempdir().unwrap();
+    let fake = Fake::new(|_| None);
+    let profiles = Profiles::with_runner(cache.path(), fake.clone());
+    let url = "https://avatars.githubusercontent.com/u/42?v=4";
+    assert_eq!((profiles.picture("U_42", url), profiles.picture("U_42", url)), (None, None));
+    assert_eq!(fake.calls.avatars.lock().unwrap().len(), 1);
 }

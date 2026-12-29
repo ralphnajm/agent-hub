@@ -295,8 +295,7 @@ impl PullRequests {
     ) {
         let Some(repo) = self.get(id).and_then(|review| review.repo.clone()) else { return };
         // Who: the operator as their repo's git config names them (the profile connector read it).
-        let by =
-            crate::ui::avatar::operator(Some(&repo), cx).map(|profile| profile.name).filter(|name| !name.is_empty());
+        let by = crate::ui::avatar::git_name(&repo, cx);
         let mark = Mark { path: path.to_owned(), blob, reviewed, by, at: now(), review: Some(id.key()) };
         // Shown at once; the live query brings the same mark back once it's committed.
         self.marks.entry(repo_key(&repo)).or_default().push(mark.clone());

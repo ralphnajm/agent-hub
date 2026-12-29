@@ -451,7 +451,7 @@ impl WorkspaceView {
                         Party::Bot { .. } => "Bot".to_owned(),
                         Party::Person { .. } => "The operator".to_owned(),
                     };
-                    let mark = self.party_mark(&party.party, IconSize::Md, cx).into_any_element();
+                    let mark = crate::ui::avatar::face(&party.party, IconSize::Md, cx);
                     (mark, self.party_name(&party.party).into(), detail.into())
                 }
                 Pick::Reference(reference) => {

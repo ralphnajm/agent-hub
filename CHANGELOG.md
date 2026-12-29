@@ -66,6 +66,7 @@ notes of its GitHub release.
 
 ### Changed
 
+- A person has the same name and face everywhere, on tickets, pull requests and commits. The commit graph, a commit, a file's history and commit search show the face of who made each commit, and a teammate's name from Linear or GitHub when the commit has their address. You're "You" on your own commits too, and in chats; rest on one for your full name. Teammates' GitHub pictures now show on tickets and pull requests, and someone without a picture has one color everywhere. Searching commits still matches the names Git has.
 - A file's history in Repos is easier to read: each commit is its title, with who made it and when in small text under it, and room between commits. Rest on one for its full title and id. The file's path shows once, over its diff, with the lines added and removed, what it was renamed from and the button that folds it. Text sizes are the same across Repos.
 - A process's page shows its output like a terminal, with the command it runs as the first line. Its search opens with Ctrl+F, floating over the output as in chats, in place of a field that was always there, and **Follow output** floats over the end while you're scrolled up. Matches keep up with new output.
 - The Processes list has no Stop on its rows any more. Click a process to stop it on its page, and stop a command of an agent's turn with the chat's Stop. An ended process keeps its Restart.

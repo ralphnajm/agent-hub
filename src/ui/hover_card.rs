@@ -30,7 +30,7 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme as _, ThemeStyled as _, h_flex, v_flex};
 
-use super::avatar::party_avatar;
+use super::avatar::face;
 use super::icons::{IconName, icon};
 use super::sizes::{IconSize, SizeExt as _, Text};
 use super::thread_route::Route;
@@ -504,7 +504,7 @@ fn state(label: impl Into<String>, tone: Tone) -> State {
     State { label: label.into(), tone }
 }
 
-/// How the app names people and agents, for the cards.
+/// How the app names people (in full) and agents, for the cards.
 pub struct Names<'a> {
     pub assignee: &'a dyn Fn(&Assignee) -> String,
     pub agent: &'a dyn Fn(&AgentSpec) -> String,
@@ -803,7 +803,10 @@ impl WorkspaceView {
     fn card(&self, target: &Target, cx: &App) -> Card {
         let now = crate::clock::now();
         let tasks = self.tasks.tasks();
-        let assignee = |assignee: &Assignee| self.assignee_name(assignee);
+        let assignee = |assignee: &Assignee| {
+            let party = assignee.party();
+            party.map_or_else(|| self.assignee_name(assignee), |party| super::avatar::name_in_full(&party, cx))
+        };
         let agent = |spec: &AgentSpec| self.agent_spec_name(spec, cx);
         let names = Names { assignee: &assignee, agent: &agent };
         match target {
@@ -949,11 +952,7 @@ fn render_card(card: &Card, window: &Window, cx: &App) -> AnyElement {
                     .items_start()
                     .child(div().w(px(76.)).flex_none().text_color(theme.muted_foreground).child(fact.label))
                     // Down to the middle of the line of text beside them.
-                    .children(
-                        fact.parties
-                            .iter()
-                            .map(|party| div().pt_0p5().child(party_avatar(party, None, IconSize::Md, cx))),
-                    )
+                    .children(fact.parties.iter().map(|party| div().pt_0p5().child(face(party, IconSize::Md, cx))))
                     .child(div().flex_1().min_w_0().truncate().child(SharedString::from(fact.value.clone())))
             })))
         })

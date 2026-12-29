@@ -21,9 +21,10 @@ use super::repo_history::note;
 use super::repo_links::{Link, link, more};
 use crate::clock::now;
 use crate::data::Live;
-use crate::ui::sizes::{SizeExt as _, Text};
+use crate::ui::avatar::{self, Who};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::Entity as _;
-use ar_repo::commit::{CommitInfo, FileStat, Listed};
+use ar_repo::commit::{CommitInfo, FileStat, Listed, Signature};
 use ar_store::git_content::{self, Content, ContentRequest, GitContentAction};
 use ar_store::threads::relative_time;
 
@@ -36,10 +37,24 @@ pub struct Picked {
     pub id: String,
     /// None for one no row is read of.
     pub subject: Option<String>,
-    /// Who made it (or which stash it is), and when.
-    pub about: Option<(String, i64)>,
+    pub about: Option<Made>,
     /// Whether it's a stash, whose parents are git's own bookkeeping but for the first.
     pub stash: bool,
+}
+
+/// Who made a commit (or which stash it is), and when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Made {
+    pub name: String,
+    /// The address of who made it; none for a stash.
+    pub email: Option<String>,
+    pub time: i64,
+}
+
+impl Made {
+    pub fn by(name: &str, email: &str, time: i64) -> Self {
+        Self { name: name.to_owned(), email: Some(email.to_owned()), time }
+    }
 }
 
 fn short(id: &str) -> &str {
@@ -240,8 +255,10 @@ impl RepoCommit {
         };
         let subject = picked.subject.clone().or_else(|| info.map(|info| info.subject.clone()));
         let subject = SharedString::from(subject.unwrap_or_else(|| short(&picked.id).to_owned()));
-        let made = picked.about.clone().or_else(|| info.map(|info| (info.author.name.clone(), info.committer.time)));
-        let about = made.map(|(who, time)| (SharedString::from(who), relative_time(now(), time)));
+        let made = picked
+            .about
+            .clone()
+            .or_else(|| info.map(|info| Made::by(&info.author.name, &info.author.email, info.committer.time)));
         let committer = info.filter(|info| {
             !picked.stash && (&info.author.name, &info.author.email) != (&info.committer.name, &info.committer.email)
         });
@@ -263,10 +280,8 @@ impl RepoCommit {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(subject),
             )
-            .child(render_about(about, short(&picked.id), cx))
-            .children(
-                committer.map(|info| words("commit-committer", &format!("Committed by {}", info.committer.name), cx)),
-            )
+            .child(render_about(made.as_ref(), short(&picked.id), cx))
+            .children(committer.map(|info| render_committer(&info.committer, cx)))
             .children(self.render_merged(cx))
             .children(info.and_then(|info| Self::render_parents(info, picked.stash, cx)))
             .children(body.map(|body| {
@@ -286,22 +301,39 @@ impl RepoCommit {
 }
 
 /// Who made the commit, when, and its short id, as the graph has them.
-fn render_about(made: Option<(SharedString, String)>, id: &str, cx: &App) -> AnyElement {
+fn render_about(made: Option<&Made>, id: &str, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let said = made.iter().flat_map(|(who, age)| [who.to_string(), age.clone()]).chain([id.to_owned()]);
-    let said = said.collect::<Vec<_>>().join(" · ");
+    let author = made.and_then(|made| Some(Who::commit(&made.name, made.email.as_deref()?)));
+    let who = made.map(|made| author.map_or_else(|| made.name.clone(), |author| avatar::name(author, cx)));
+    let age = made.map(|made| relative_time(now(), made.time));
+    let said = [who.clone(), age.clone(), Some(id.to_owned())];
+    let said = said.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    let full = author.map(|author| SharedString::from(avatar::name_in_full(author, cx)));
     h_flex()
         .id("commit-about")
+        .when_some(full, |about, full| about.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx)))
         .role(gpui::Role::Label)
         .aria_value(SharedString::from(said))
         .gap_2()
         .text(Text::Xs, cx)
         .text_color(theme.muted_foreground)
-        .children(made.map(|(who, age)| {
-            h_flex().min_w_0().gap_2().child(div().min_w_0().truncate().child(who)).child(div().flex_none().child(age))
+        .children(who.zip(age).map(|(who, age)| {
+            let who = h_flex()
+                .min_w_0()
+                .gap_1p5()
+                .children(author.map(|author| avatar::face(author, IconSize::Md, cx)))
+                .child(div().min_w_0().truncate().child(SharedString::from(who)));
+            h_flex().min_w_0().gap_2().child(who).child(div().flex_none().child(age))
         }))
         .child(div().flex_none().font_family(theme.mono_font_family.clone()).child(SharedString::from(id.to_owned())))
         .into_any_element()
+}
+
+/// Who committed it, where that's someone else than its author.
+fn render_committer(by: &Signature, cx: &App) -> AnyElement {
+    let name = avatar::name(Who::commit(&by.name, &by.email), cx);
+    let name = if name == avatar::YOU { "you" } else { &name };
+    words("commit-committer", &format!("Committed by {name}"), cx)
 }
 
 /// A muted line of the panel.

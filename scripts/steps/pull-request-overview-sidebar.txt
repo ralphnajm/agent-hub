@@ -32,14 +32,14 @@ item OK: Look at Review r1
 # Beside the chat there's one column: the properties come under the conversation.
 click last Review r1
 text Open PR-1 in full
-text Demo pushed 1 commit
+text You pushed 1 commit
 text Status
 text Reviewers
 text Branches
 shot beside
 click Open PR-1 in full
 text Approve
-text Demo pushed 1 commit
+text You pushed 1 commit
 # Whole page: the column is beside the conversation.
 text Status
 text Author
@@ -54,7 +54,7 @@ shot local
 # The title bar's toggle hides the column and shows it again.
 click Hide pull request properties
 notext Author
-text Demo pushed 1 commit
+text You pushed 1 commit
 shot hidden
 click Show pull request properties
 text Author Hub

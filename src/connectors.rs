@@ -388,8 +388,7 @@ fn with_files(offered: &mut Capabilities, commands: Vec<SlashCommand>, subagents
 /// The app's own connectors, beside the agents': git, the sweep of the
 /// agents' worktrees, the clean-up of the app's own old files (`crate::storage`),
 /// the processes agents start (`crate::processes`), and the people the views show (`ar_profiles`).
-pub fn app_connectors() -> Vec<Box<dyn Connector>> {
-    let profiles = ar_profiles::Profiles::new(ar_store::settings::cache_dir().join("profiles"));
+pub fn app_connectors(profiles: ar_profiles::Profiles) -> Vec<Box<dyn Connector>> {
     vec![
         Box::new(GitConnector::new(git_content::cache_dir())),
         Box::new(GraphConnector::new(git_content::cache_dir())),

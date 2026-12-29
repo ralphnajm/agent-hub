@@ -198,8 +198,9 @@ pub fn run_connectors(connectors: impl FnOnce() -> Vec<Box<dyn Connector>> + Sen
         // Its workers stop before the next takes the database's sync lock.
         drop(engine.take());
         let mut connectors = connectors();
-        connectors.extend(crate::connectors::app_connectors());
-        connectors.extend(crate::integrations::connectors(&integrations));
+        let profiles = ar_profiles::Profiles::new(settings::cache_dir().join("profiles"));
+        connectors.extend(crate::connectors::app_connectors(profiles.clone()));
+        connectors.extend(crate::integrations::connectors(&integrations, profiles));
         match Engine::start(&hub, connectors) {
             Ok(started) => *engine = Some(started),
             Err(err) => tracing::error!("Could not start syncing: {err}"),

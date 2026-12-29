@@ -29,7 +29,7 @@ use super::tickets_sidebar::{ProjectTab, TicketsPage};
 use super::tickets_view::TicketScope;
 use super::workspace::WorkspaceView;
 use crate::clock::today;
-use crate::ui::avatar::party_menu_item;
+use crate::ui::avatar::{face, party_menu_item};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::app_usage::{Command, How};
@@ -1209,10 +1209,9 @@ impl WorkspaceView {
             })
             .collect();
         let mark = match &project.lead {
-            Some(lead) => self.party_mark(lead, IconSize::Md, cx),
+            Some(lead) => face(lead, IconSize::Md, cx),
             None => icon(IconName::CircleUser, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
         };
-        let repo = self.workspace.active().map(std::path::Path::to_path_buf);
         Self::chip_button("project-lead", mark, label, project.lead.is_none(), cx)
             .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |mut menu, _, _| {
                 let none = view.clone();
@@ -1221,7 +1220,7 @@ impl WorkspaceView {
                 }));
                 for (party, name) in &people {
                     let (view, chosen) = (view.clone(), party.clone());
-                    let item = party_menu_item(party.clone(), name.clone(), repo.clone());
+                    let item = party_menu_item(party.clone(), name.clone());
                     menu = menu.item(item.checked(current.as_ref() == Some(party)).on_click(move |_, _, cx| {
                         let _ = view.update(cx, |this, cx| this.set_lead(Some(chosen.clone()), cx));
                     }));

@@ -746,7 +746,7 @@ impl WorkspaceView {
         let children: Vec<Task> = self.tasks.tasks().children(id).cloned().collect();
         let (done, total) = self.tasks.tasks().progress(id);
         let subtasks: Vec<AnyElement> =
-            children.iter().map(|child| self.task_row(host, child, "sub", None, cx)).collect();
+            children.iter().map(|child| Self::task_row(host, child, "sub", None, cx)).collect();
         let subtask_box = self.page(host).subtask.as_ref().map(|input| {
             h_flex()
                 .gap_2()
@@ -1052,7 +1052,6 @@ impl WorkspaceView {
     /// A task as a row that opens it, led by its status, or by `relation`
     /// (muted) when the row says how it relates to the open task.
     fn task_row(
-        &self,
         host: PageHost,
         task: &Task,
         prefix: &'static str,
@@ -1071,7 +1070,7 @@ impl WorkspaceView {
             .on_click(cx.listener(move |this, _, window, cx| this.open_ticket_at(host, other, window, cx)))
             .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(SharedString::from(task.key())))
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(task.title.clone())))
-            .child(self.assignee_avatar(&task.assignee, IconSize::Md, cx))
+            .child(Self::assignee_avatar(&task.assignee, IconSize::Md, cx))
             .into_any_element()
     }
 
@@ -1129,7 +1128,6 @@ impl WorkspaceView {
     fn actor_avatar(&self, actor: &Actor, cx: &App) -> AnyElement {
         let theme = cx.theme();
         match actor {
-            Actor::Operator => self.party_mark(&ar_tasks::Party::operator(), IconSize::Md, cx),
             Actor::Agent { thread } => self.workspace.thread(&thread.repo, &thread.id).map_or_else(
                 || icon(IconName::Bot, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
                 |meta| {
@@ -1137,9 +1135,10 @@ impl WorkspaceView {
                     mark.size(IconSize::Md.px()).into_any_element()
                 },
             ),
-            Actor::Bot { id } => self.party_mark(&ar_tasks::Party::Bot { id: id.clone() }, IconSize::Md, cx),
             Actor::App => app_mark().size(IconSize::Md.px()).text_color(theme.muted_foreground).into_any_element(),
-            Actor::Person { id } => self.party_mark(&ar_tasks::Party::Person { id: id.clone() }, IconSize::Md, cx),
+            Actor::Operator | Actor::Bot { .. } | Actor::Person { .. } => {
+                crate::ui::avatar::actor_mark(actor, IconSize::Md, cx)
+            }
             Actor::Host { host } => {
                 host_icon(*host).size(IconSize::Md.px()).text_color(theme.muted_foreground).into_any_element()
             }
@@ -1149,7 +1148,7 @@ impl WorkspaceView {
     /// Who did something, in words.
     pub(super) fn actor_name(&self, actor: &Actor) -> String {
         match actor {
-            Actor::Operator => "You".into(),
+            Actor::Operator => self.party_name(&ar_tasks::Party::operator()),
             Actor::Bot { id } => self.bot_name(id),
             Actor::Agent { thread } => self
                 .workspace
@@ -1489,7 +1488,7 @@ impl WorkspaceView {
             .iter()
             .enumerate()
             .map(|(index, party)| {
-                property_row(self.party_mark(party, IconSize::Md, cx), cx)
+                property_row(crate::ui::avatar::face(party, IconSize::Md, cx), cx)
                     .id(("task-watcher", index))
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.secondary))
@@ -1543,7 +1542,7 @@ impl WorkspaceView {
         let assignee = chip(
             self,
             Field::Assignee,
-            self.assignee_avatar(&task.handler(), IconSize::Md, cx),
+            Self::assignee_avatar(&task.handler(), IconSize::Md, cx),
             self.assignee_name(&task.handler()),
             task.handler() == Assignee::Unassigned,
             cx,
@@ -1614,11 +1613,11 @@ impl WorkspaceView {
         // muted row to add one comes after its tasks.
         let blocker_rows: Vec<AnyElement> = blockers
             .iter()
-            .map(|other| self.task_row(host, other, "blocker", Some(IconName::OctagonPause), cx))
+            .map(|other| Self::task_row(host, other, "blocker", Some(IconName::OctagonPause), cx))
             .collect();
         let blocking_rows: Vec<AnyElement> = blocking
             .iter()
-            .map(|other| self.task_row(host, other, "blocking", Some(IconName::CircleSlash), cx))
+            .map(|other| Self::task_row(host, other, "blocking", Some(IconName::CircleSlash), cx))
             .collect();
         let add_blocker =
             chip(self, Field::BlockedBy, muted_icon(IconName::OctagonPause), "Blocked by…".to_owned(), true, cx);

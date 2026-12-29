@@ -23,12 +23,13 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use super::repo_branches::NAMED;
-use super::repo_commit::{Picked, files_words};
+use super::repo_commit::{Made, Picked, files_words};
 use super::repo_links::{self, Link, Links, link, more};
 use super::repo_search::Search;
 use super::repo_tabs::graph_width;
 use crate::clock::now;
 use crate::data::Live;
+use crate::ui::avatar::{self, Who};
 use crate::ui::empty::empty_state;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -49,9 +50,9 @@ const LINE: f32 = 1.5;
 const DOT: f32 = 4.;
 /// Narrower than this, the graph has fewer lanes and labels.
 pub(super) const NARROW: f32 = 500.;
-/// The least room beside the lanes it shows each commit's short id with, and its author.
-const WITH_ID: f32 = 420.;
-const WITH_AUTHOR: f32 = 540.;
+/// The least room beside the lanes it shows each commit's short id with, and its author's name.
+const WITH_ID: f32 = 440.;
+const WITH_AUTHOR: f32 = 560.;
 /// How close to the last row read the next page is asked for.
 const AHEAD: usize = 150;
 /// How many pages on either side of those showing stay in memory.
@@ -495,17 +496,17 @@ impl RepoGraph {
         let Some(Pick::Commit(id)) = self.picked.clone() else { return None };
         let row = self.pages.values().flat_map(|page| &page.rows).find(|row| row.id == id);
         if let Some(row) = row {
-            let about = Some((row.author.clone(), row.time));
+            let about = Some(Made::by(&row.author, &row.email, row.time));
             return Some(Picked { id, subject: Some(row.subject.clone()), about, stash: false });
         }
         if let Some(found) = self.search.commit(&id, cx) {
-            let about = Some((found.author.clone(), found.time));
+            let about = Some(Made::by(&found.author, &found.email, found.time));
             return Some(Picked { id, subject: Some(found.subject.clone()), about, stash: false });
         }
         let stash = self.refs(cx).and_then(|refs| refs.stashes.iter().find(|stash| stash.commit == id));
         Some(match stash {
             Some(stash) => {
-                let about = Some((stash.name.clone(), stash.time));
+                let about = Some(Made { name: stash.name.clone(), email: None, time: stash.time });
                 Picked { id, subject: Some(stash.subject.clone()), about, stash: true }
             }
             None => Picked { id, subject: None, about: None, stash: false },
@@ -633,7 +634,10 @@ impl RepoGraph {
         let labels = self.labels.get(&row.id).map_or(&[][..], Vec::as_slice);
         let age = relative_time(now(), row.time);
         let names = labels.iter().map(Label::words);
-        let details: Vec<String> = names.chain([row.author.clone(), age.clone(), row.short_id().to_owned()]).collect();
+        let author = Who::commit(&row.author, &row.email);
+        let name = avatar::name(author, cx);
+        let full = SharedString::from(avatar::name_in_full(author, cx));
+        let details: Vec<String> = names.chain([name.clone(), age.clone(), row.short_id().to_owned()]).collect();
         let picked = row.id.clone();
         let muted = |width: f32| {
             div().flex_none().w(px(width)).truncate().text(Text::Xs, cx).text_color(theme.muted_foreground)
@@ -659,7 +663,17 @@ impl RepoGraph {
             .child(lanes(&Dot::Commit { row, head: look.head.as_ref() == Some(&row.id) }, look))
             .children(render_labels(index, labels, look.narrow, cx))
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(row.subject.clone())))
-            .when(look.author, |line| line.child(muted(104.).child(SharedString::from(row.author.clone()))))
+            .child(
+                h_flex()
+                    .id("author")
+                    .role(gpui::Role::Label)
+                    .aria_value(SharedString::from(format!("By {name}")))
+                    .flex_none()
+                    .gap_1p5()
+                    .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                    .child(avatar::face(author, IconSize::Md, cx))
+                    .when(look.author, |who| who.child(muted(104.).child(SharedString::from(name)))),
+            )
             .child(muted(32.).text_right().child(SharedString::from(age)))
             .when(look.id, |line| {
                 line.child(
@@ -675,6 +689,7 @@ impl RepoGraph {
 /// What every row of a frame shares.
 struct Look {
     narrow: bool,
+    /// Whether the author's name shows beside their face.
     author: bool,
     id: bool,
     /// How many lanes have a column of their own; those beyond share the last.

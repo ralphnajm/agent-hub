@@ -238,11 +238,7 @@ impl WorkspaceView {
                     .accessibility_label(settings_label.clone())
                     .tooltip_with_action(settings_label, &OpenSettings, None)
                     .selected(self.rail() == Rail::Settings)
-                    .child(crate::ui::avatar::avatar(
-                        self.operator.as_ref().map(|(_, profile)| profile),
-                        IconSize::Xl,
-                        cx,
-                    ))
+                    .child(crate::ui::avatar::face(&ar_tasks::Party::operator(), IconSize::Xl, cx))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.run(Command::Settings, How::Button, window, cx);
                         if let Some(page) = &this.app_settings {

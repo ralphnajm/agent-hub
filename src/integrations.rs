@@ -289,7 +289,7 @@ fn write_file(host: Host, token: &str) -> Result<()> {
 }
 
 /// The connectors of Linear and GitHub, which check the connection.
-pub fn connectors(hub: &Arc<Hub>) -> Vec<Box<dyn Connector>> {
+pub fn connectors(hub: &Arc<Hub>, profiles: ar_profiles::Profiles) -> Vec<Box<dyn Connector>> {
     // Reading a token needs the app's executor; the connectors only see what it read.
     let off = hub
         .read(|read| ar_tasks::connection::connection(read, Host::Github))
@@ -315,7 +315,11 @@ pub fn connectors(hub: &Arc<Hub>) -> Vec<Box<dyn Connector>> {
                 .with_avatars(settings::cache_dir().join("linear-avatars"))
                 .with_on_screen(Arc::new(crate::connectors::tasks_on_screen)),
         ),
-        Box::new(ar_github::GithubConnector::new(github).with_on_screen(Arc::new(crate::connectors::on_screen))),
+        Box::new(
+            ar_github::GithubConnector::new(github)
+                .with_profiles(profiles)
+                .with_on_screen(Arc::new(crate::connectors::on_screen)),
+        ),
         Box::new(linear_images),
         Box::new(github_images),
     ]

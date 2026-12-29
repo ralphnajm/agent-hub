@@ -20,6 +20,7 @@ use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, Sync
 use ar_data::{Action, Effect, Entity};
 use ar_http::pace::{Paced, Pacer};
 use ar_http::{Http, Request, Response};
+use ar_profiles::Profiles;
 use ar_tasks::{Account, ConnectionAction, FileStore, Host, PullRequestId};
 
 pub use images::images;
@@ -71,6 +72,8 @@ pub struct GithubConnector {
     /// Where the files the texts it sends embed are kept.
     files: FileStore,
     http: Http,
+    /// Where people's pictures are kept; none keeps no pictures.
+    profiles: Option<Profiles>,
     pacer: Pacer,
     /// What the CLI said last, and when.
     cli: Mutex<Option<(Instant, Option<String>)>>,
@@ -92,6 +95,7 @@ impl GithubConnector {
             sources,
             files: FileStore::app(),
             http: Http::system(),
+            profiles: None,
             pacer: Pacer::new(MIN_GAP).with_initial_hold(Duration::from_mins(1)),
             cli: Mutex::new(None),
             on_screen: Arc::new(Vec::new),
@@ -111,6 +115,13 @@ impl GithubConnector {
     #[must_use]
     pub fn with_files(mut self, files: FileStore) -> Self {
         self.files = files;
+        self
+    }
+
+    /// Keeps people's pictures with those of `profiles`.
+    #[must_use]
+    pub fn with_profiles(mut self, profiles: Profiles) -> Self {
+        self.profiles = Some(profiles);
         self
     }
 

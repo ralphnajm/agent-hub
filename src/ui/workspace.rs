@@ -1771,7 +1771,7 @@ impl WorkspaceView {
         if self.operator.as_ref().is_some_and(|(of, _)| of == repo) {
             return;
         }
-        let known = cx.try_global::<crate::ui::avatar::People>().and_then(|people| people.operators.get(repo).cloned());
+        let known = cx.try_global::<crate::ui::avatar::People>().and_then(|people| people.operator_in(repo).cloned());
         self.operator = known.map(|profile| (repo.to_path_buf(), profile));
         crate::ui::avatar::ask_operator(repo, false, cx);
     }
@@ -2376,9 +2376,7 @@ fn follow_people(cx: &mut Context<WorkspaceView>) -> People {
     })
     .detach();
     cx.observe(&authors, |_, authors, cx| {
-        let known: HashMap<String, Profile> =
-            authors.read(cx).get().iter().map(|author| (author.sha.clone(), author.profile.clone())).collect();
-        cx.default_global::<crate::ui::avatar::People>().authors = known;
+        remember_authors(&authors, cx);
         cx.refresh_windows();
     })
     .detach();
@@ -2386,15 +2384,20 @@ fn follow_people(cx: &mut Context<WorkspaceView>) -> People {
     for known in operators.read(cx).get().clone() {
         remember_operator(&known.repo, &known.profile, cx);
     }
-    let known: HashMap<String, Profile> =
-        authors.read(cx).get().iter().map(|author| (author.sha.clone(), author.profile.clone())).collect();
-    cx.default_global::<crate::ui::avatar::People>().authors = known;
+    remember_authors(&authors, cx);
     (operators, authors)
+}
+
+/// Keeps the pictures of commit authors, for every view that shows them.
+fn remember_authors(authors: &Entity<Live<Vec<AuthorProfile>>>, cx: &mut App) {
+    let known = authors.read(cx).get().clone();
+    let known = known.iter().map(|author| &author.profile);
+    cx.default_global::<crate::ui::avatar::People>().set_authors(known);
 }
 
 /// Keeps who the operator is in `repo`, for every view that shows them.
 fn remember_operator(repo: &Path, profile: &Profile, cx: &mut App) {
-    cx.default_global::<crate::ui::avatar::People>().operators.insert(repo.to_path_buf(), profile.clone());
+    cx.default_global::<crate::ui::avatar::People>().set_operator(repo, profile.clone());
     cx.refresh_windows();
 }
 

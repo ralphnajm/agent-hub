@@ -10,6 +10,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
 use cache::{Cache, Entry};
@@ -98,7 +99,12 @@ struct Memory {
     repos: HashMap<PathBuf, Repository>,
     logins: HashMap<Repository, HashMap<String, String>>,
     avatars: HashMap<String, PathBuf>,
+    /// The pictures of accounts that couldn't be fetched, and when.
+    failed: HashMap<String, Instant>,
 }
+
+/// How long a picture that couldn't be fetched isn't asked for again.
+const PICTURE_RETRY: Duration = Duration::from_hours(1);
 
 impl Profiles {
     pub fn new(cache_dir: impl Into<PathBuf>) -> Self {
@@ -142,6 +148,26 @@ impl Profiles {
         let repo = repo_dir.to_owned();
         let authors = authors.to_owned();
         self.lookup(initial, move |inner, update| inner.authors(&repo, &authors, update))
+    }
+
+    /// The file of `account`'s GitHub picture at `url`, fetched the first time and kept from then
+    /// on: the file goes by the account and the address, so a new picture is a new file. None when
+    /// it isn't GitHub's or can't be fetched, which isn't tried again for a while. Blocks.
+    pub fn picture(&self, account: &str, url: &str) -> Option<PathBuf> {
+        let key = sha1_smol::Sha1::from(format!("{account}\n{url}").as_bytes()).digest().to_string();
+        let name = format!("account-{}", &key[..20]);
+        if let Some((kept, _)) = self.inner.cache.avatar(&name) {
+            return Some(kept);
+        }
+        if self.inner.memory().failed.get(&name).is_some_and(|at| at.elapsed() < PICTURE_RETRY) {
+            return None;
+        }
+        let png = github::avatar_url(url).and_then(|url| github::avatar_png(self.inner.runner.as_ref(), &url));
+        let kept = png.and_then(|png| self.inner.cache.save_avatar(&name, &png));
+        if kept.is_none() {
+            self.inner.memory().failed.insert(name, Instant::now());
+        }
+        kept
     }
 
     fn lookup<T: Clone + Eq + Send + 'static>(
@@ -322,7 +348,8 @@ impl Inner {
         if !refresh && self.cache.avatar(&login).is_some_and(|(_, fresh)| fresh) {
             return false;
         }
-        github::avatar_png(self.runner.as_ref(), account).and_then(|png| self.cache.save_avatar(&login, &png)).is_some()
+        let png = account.avatar_url().and_then(|url| github::avatar_png(self.runner.as_ref(), &url));
+        png.and_then(|png| self.cache.save_avatar(&login, &png)).is_some()
     }
 }
 
@@ -344,28 +371,24 @@ impl Memory {
     }
 }
 
-/// A person known by name (and email, when they have one): their picture when `picture` is a
-/// file, else their initials on a color their name sets.
-#[must_use]
-pub fn person_profile(name: &str, email: Option<&str>, picture: Option<PathBuf>) -> Profile {
-    profile(Some(name), email, None, picture)
-}
+/// The name of someone nothing names.
+pub const UNKNOWN: &str = "Unknown";
 
 fn profile(name: Option<&str>, email: Option<&str>, github_login: Option<String>, avatar: Option<PathBuf>) -> Profile {
     let email = email.map(str::trim).filter(|email| !email.is_empty()).map(str::to_owned);
-    let name = name.map(str::trim).filter(|name| !name.is_empty()).or(github_login.as_deref()).unwrap_or("Unknown");
-    let avatar = avatar.map_or_else(|| initials(name, email.as_deref()), Avatar::Image);
+    let name = name.map(str::trim).filter(|name| !name.is_empty()).or(github_login.as_deref()).unwrap_or(UNKNOWN);
+    let avatar = avatar.map_or_else(|| initials(name, email.as_deref().unwrap_or(name)), Avatar::Image);
     Profile { name: name.to_owned(), email, github_login, github_status: GithubStatus::default(), avatar }
 }
 
-/// The initials of `name` on a color kept by `email` (else the name), for someone without a picture.
-pub fn initials(name: &str, email: Option<&str>) -> Avatar {
+/// The initials of `name`, for someone without a picture, on a color kept by `key`: an id, an
+/// address (in any case) or a name.
+pub fn initials(name: &str, key: &str) -> Avatar {
     let mut words = name.split_whitespace();
     let first = words.next().and_then(|word| word.chars().next()).unwrap_or('?');
     let last = words.next_back().and_then(|word| word.chars().next());
     let text = std::iter::once(first).chain(last).flat_map(char::to_uppercase).collect();
-    let key = email.map_or_else(|| name.to_owned(), str::to_ascii_lowercase);
-    let color_index = sha1_smol::Sha1::from(key.as_bytes()).digest().bytes()[0] % 12;
+    let color_index = sha1_smol::Sha1::from(key.to_ascii_lowercase().as_bytes()).digest().bytes()[0] % 12;
     Avatar::Initials { text, color_index }
 }
 

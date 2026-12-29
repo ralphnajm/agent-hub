@@ -23,7 +23,7 @@ textcount 1 Open pull request
 text Waiting on you
 click 700 131
 # It opens on the Overview, not the files, and the branches are in the tab row.
-text Demo pushed 1 commit
+text You pushed 1 commit
 notext Filter files
 notext Host Local
 text Copy main

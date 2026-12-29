@@ -303,8 +303,8 @@ fn priority_icon(priority: Priority, cx: &App) -> Option<(IconName, gpui::Hsla)>
 }
 
 /// Who a task is for, as their face.
-pub fn assignee_mark(assignee: &Assignee, repo: Option<&Path>, cx: &App) -> Option<AnyElement> {
-    assignee.party().map(|party| crate::ui::avatar::party_avatar(&party, repo, IconSize::Md, cx))
+pub fn assignee_mark(assignee: &Assignee, cx: &App) -> Option<AnyElement> {
+    assignee.party().map(|party| crate::ui::avatar::face(&party, IconSize::Md, cx))
 }
 
 impl WorkspaceView {
@@ -369,7 +369,7 @@ impl WorkspaceView {
                 &task.id.key(),
                 task.status.label(),
                 match &task.assignee {
-                    Assignee::Person { .. } if task.assignee.is_operator() => "You",
+                    Assignee::Person { .. } if task.assignee.is_operator() => crate::ui::avatar::YOU,
                     Assignee::Person { id } | Assignee::Bot { id } => id,
                     Assignee::Unassigned => "No assignee",
                 },
@@ -980,7 +980,7 @@ impl WorkspaceView {
                 let (glyph, color) = priority_mark(*priority, cx);
                 icon(glyph, IconSize::Sm).text_color(color).into_any_element()
             }
-            Group::Assignee(assignee) => self.assignee_avatar(assignee, IconSize::Sm, cx),
+            Group::Assignee(assignee) => Self::assignee_avatar(assignee, IconSize::Sm, cx),
             Group::Project(id) => id
                 .and_then(|id| self.tasks.project(id))
                 .map_or_else(|| plain(IconName::Boxes), |project: &Project| Self::project_mark(project, cx)),
@@ -1596,7 +1596,7 @@ impl WorkspaceView {
                         this.child(mark.size(IconSize::Sm.px()))
                     })
                     .children(
-                        assignee_mark(&task.handler(), task.repo.as_deref(), cx)
+                        assignee_mark(&task.handler(), cx)
                             .map(|mark| div().flex_none().text_color(theme.muted_foreground).child(mark)),
                     ),
             )
@@ -1732,7 +1732,7 @@ impl WorkspaceView {
             .flex_none()
             .gap_1p5()
             .text_color(cx.theme().muted_foreground)
-            .children(assignee_mark(&task.handler(), task.repo.as_deref(), cx))
+            .children(assignee_mark(&task.handler(), cx))
             .map(|cell| {
                 if named {
                     cell.child(div().min_w_0().truncate().child(label))
@@ -1748,7 +1748,7 @@ impl WorkspaceView {
     /// A Triage row's assignee, picked in place.
     fn triage_assignee(&self, task: &Task, named: bool, cx: &mut Context<Self>) -> AnyElement {
         let handler = task.handler();
-        let mark = self.assignee_avatar(&handler, IconSize::Md, cx);
+        let mark = Self::assignee_avatar(&handler, IconSize::Md, cx);
         let content = if named {
             let label = if handler == Assignee::Unassigned { "Assign".into() } else { self.assignee_name(&handler) };
             Self::chip_content(mark, label, handler == Assignee::Unassigned, cx)

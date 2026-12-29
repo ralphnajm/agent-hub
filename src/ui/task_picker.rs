@@ -21,6 +21,7 @@ use super::sidebar::{matches_query, path_name};
 use super::workspace::WorkspaceView;
 use crate::app_usage::ran;
 use crate::ui::assets::provider_icon;
+use crate::ui::avatar::face;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::{AgentKind, Provider};
@@ -342,13 +343,9 @@ impl WorkspaceView {
     /// A person's or bot's name: "You" for the operator.
     pub(super) fn party_name(&self, party: &Party) -> String {
         match party {
-            Party::Person { .. } if party.is_operator() => "You".into(),
-            Party::Person { id } => self
-                .tasks
-                .people()
-                .iter()
-                .find(|person| person.id == *id)
-                .map_or_else(|| id.clone(), |person| person.name.clone()),
+            Party::Person { id } => {
+                crate::ui::avatar::person_name(id, self.tasks.people().iter().find(|person| person.id == *id))
+            }
             Party::Bot { id } => self.bot_name(id),
         }
     }
@@ -379,17 +376,12 @@ impl WorkspaceView {
         self.bots.iter().find(|bot| bot.id == id).map_or_else(|| id.to_owned(), |bot| bot.name.clone())
     }
 
-    /// The mark of `assignee`: your avatar, another person's or a bot.
-    pub(super) fn assignee_avatar(&self, assignee: &Assignee, size: IconSize, cx: &App) -> AnyElement {
+    /// The mark of `assignee`: their face, or a circle for nobody.
+    pub(super) fn assignee_avatar(assignee: &Assignee, size: IconSize, cx: &App) -> AnyElement {
         match assignee.party() {
             None => icon(IconName::CircleDashed, size).text_color(cx.theme().muted_foreground).into_any_element(),
-            Some(party) => self.party_mark(&party, size, cx),
+            Some(party) => face(&party, size, cx),
         }
-    }
-
-    /// The face of a person or bot, as you are in the open repo.
-    pub(super) fn party_mark(&self, party: &Party, size: IconSize, cx: &App) -> AnyElement {
-        crate::ui::avatar::party_avatar(party, self.workspace.active(), size, cx)
     }
 
     /// How many open tasks each assignee has.
@@ -1202,7 +1194,7 @@ impl WorkspaceView {
                 let mark = match choice.mark {
                     Mark::Icon(glyph, color) => icon(glyph, IconSize::Md).text_color(color).into_any_element(),
                     Mark::Provider(provider) => provider_icon(provider).size(IconSize::Md.px()).into_any_element(),
-                    Mark::Party(party) => self.party_mark(&party, IconSize::Md, cx),
+                    Mark::Party(party) => face(&party, IconSize::Md, cx),
                     Mark::Host(host) => crate::ui::assets::host_icon(host).size(IconSize::Md.px()).into_any_element(),
                     Mark::Dot(color) => mark_slot(crate::ui::labels::dot(&color, cx)).into_any_element(),
                 };

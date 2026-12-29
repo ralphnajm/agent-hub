@@ -448,18 +448,16 @@ fn render_shown(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<C
                     .child({
                         let header = h_flex().gap_2().text(Text::Sm, cx).text_color(theme.muted_foreground);
                         if origin.is_user() {
-                            let operator = crate::ui::avatar::operator(Some(cwd), cx);
-                            let name =
-                                operator.as_ref().map_or_else(|| "You".to_owned(), |profile| profile.name.clone());
-                            header.child(SharedString::from(name)).child(crate::ui::avatar::avatar(
-                                operator.as_ref(),
+                            let you = ar_tasks::Party::operator();
+                            let name = crate::ui::avatar::name(&you, cx);
+                            header.child(SharedString::from(name)).child(crate::ui::avatar::face(
+                                &you,
                                 IconSize::Lg,
                                 cx,
                             ))
                         } else {
                             header.child("Agent Hub").child(crate::ui::avatar::actor_mark(
                                 &ar_tasks::Actor::App,
-                                Some(cwd),
                                 IconSize::Lg,
                                 cx,
                             ))

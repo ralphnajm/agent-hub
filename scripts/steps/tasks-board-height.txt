@@ -79,7 +79,7 @@ within 30 text AH-1 Card 01
 settled
 click 483 820                 # where the last card shows, the column still at its end
 text Leave a comment…
-sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'task' => 1
+sql SELECT json_extract(body, '$.value.tasks[1][0].id') FROM entities WHERE kind = 'ui_state' AND id = 'trails' => 1
 key Escape
 notext Leave a comment…
 mark

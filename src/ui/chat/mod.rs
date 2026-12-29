@@ -20,7 +20,6 @@ mod pull_request_card;
 mod questions;
 mod queue;
 mod read_only;
-mod side;
 mod subagent;
 mod tool;
 mod tool_diff;
@@ -31,7 +30,7 @@ mod workspace_picker;
 
 pub use items::activity_orb;
 use items::{render_activity, render_carry_on, render_item};
-pub(crate) use links::{find_references, link_references, open_internal, open_target_here, task_text_links};
+pub(crate) use links::{find_references, link_references, open_internal, open_target, task_text_links};
 pub(super) use picker::effort_label;
 pub(crate) use voice::Source as VoiceSource;
 
@@ -39,9 +38,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, StyleRefinement, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, TextareaState};
 use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
@@ -51,9 +49,8 @@ use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use crate::runner::{ContinueWith, ItemsChanged, ItemsPrepended, TRANSCRIPT_PAGE, ThreadRunner};
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::files::{FilesPanel, Folder};
-use crate::ui::icons::{IconName, icon};
-use crate::ui::processes::{LogEvent, ProcessLog, ProcessesSection, SectionEvent};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::processes::ProcessesSection;
+use crate::ui::sizes::{SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
 use ar_agents::transcript::Transcript;
 use ar_agents::{AgentKind, DetectedAgent, ModelOption};
@@ -85,18 +82,8 @@ pub struct ChatView {
     panel: Entity<FilesPanel>,
     /// The thread's processes, under its files in the panel (all of it, for a bot's thread).
     processes: Entity<ProcessesSection>,
-    /// The process whose log shows in the conversation's place, if one does.
-    log: Option<(Entity<ProcessLog>, Subscription)>,
     show_panel: bool,
-    /// A review, ticket or document read beside the chat, in the files panel's place.
-    side: Option<side::Side>,
-    /// Held by the side view's column, to tell whether the keys are in it.
-    side_focus: gpui::FocusHandle,
-    /// Whether a file shows in the conversation's place, and how many of the
-    /// agent's messages there were when it opened, to tell how many came since.
-    file_open: bool,
-    seen_messages: usize,
-    /// The message box takes the keys again once drawn, after a file closed.
+    /// The questions in the message box's place take the keys once drawn.
     refocus_input: bool,
     /// Whether the thread was a bot's when last seen, and what has the keys while it is.
     was_read_only: bool,
@@ -267,7 +254,7 @@ impl ChatView {
         if std::env::var_os("AR_TEST_PAUSED").is_some() && !empty {
             runner.update(cx, ThreadRunner::test_pause);
         }
-        // And for a turn running, as seen from a file open in the conversation's place.
+        // And for a turn running.
         #[cfg(debug_assertions)]
         if std::env::var_os("AR_TEST_BUSY").is_some() && !empty {
             runner.update(cx, ThreadRunner::test_busy);
@@ -278,23 +265,8 @@ impl ChatView {
             runner.update(cx, ThreadRunner::test_prompts);
         }
         let panel = cx.new(|cx| FilesPanel::new(folder.clone(), cwd.clone(), cx));
-        subscriptions.push(cx.observe(&panel, |this: &mut Self, panel, cx| {
-            let open = panel.read(cx).has_open();
-            if open != this.file_open {
-                this.file_open = open;
-                if open {
-                    this.log = None;
-                    this.seen_messages = this.agent_messages(cx);
-                } else {
-                    this.refocus_input = true;
-                }
-            }
-            cx.notify();
-        }));
+        subscriptions.push(cx.observe(&panel, |_, _, cx| cx.notify()));
         let processes = cx.new(|cx| ProcessesSection::new(&runner, cx));
-        subscriptions.push(cx.subscribe_in(&processes, window, |this, _, SectionEvent::Open(process), window, cx| {
-            this.open_log(process.clone(), window, cx);
-        }));
         // The workspace's files, for links to them and the `@` picker.
         folder.update(cx, Folder::index);
         let folder_observer = cx.observe(&folder, |this, _, cx| this.folder_changed(cx));
@@ -317,12 +289,7 @@ impl ChatView {
             folder,
             panel,
             processes,
-            log: None,
             show_panel: false,
-            side: None,
-            side_focus: cx.focus_handle(),
-            file_open: false,
-            seen_messages: 0,
             refocus_input: false,
             was_read_only: read_only,
             body_focus,
@@ -482,75 +449,20 @@ impl ChatView {
         }
     }
 
-    /// Dragging the right column narrower than it goes closes it: what's read
-    /// beside the chat, else the files.
+    /// Dragging the files narrower than they go closes them.
     fn hide_panel(&mut self, cx: &mut Context<Self>) {
-        if self.side.is_some() {
-            self.close_side(cx);
-        } else {
-            self.set_panel_open(false, cx);
-        }
+        self.set_panel_open(false, cx);
     }
 
     /// The file viewer's place, while it or a file is shown.
     pub fn files_place(&self, cx: &App) -> Option<ar_store::ui_state::FileViewer> {
-        (self.show_panel || self.file_open).then(|| self.panel.read(cx).place(!self.show_panel))
+        let panel = self.panel.read(cx);
+        (self.show_panel || panel.has_open()).then(|| panel.place(!self.show_panel))
     }
 
-    /// How many messages the agent wrote in the conversation.
-    fn agent_messages(&self, cx: &App) -> usize {
-        self.transcript(cx)
-            .items
-            .iter()
-            .filter(|item| {
-                matches!(item, ar_agents::transcript::Item::Agent { text, .. }
-                    if !ar_agents::transcript::is_no_reply(text))
-            })
-            .count()
-    }
-
-    /// What happens in the conversation while a file shows in its place, as
-    /// a pill that goes back to it: the agent working, or its new messages.
-    fn render_chat_pill(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let theme = cx.theme().clone();
-        let busy = self.transcript(cx).busy;
-        let new = self.agent_messages(cx).saturating_sub(self.seen_messages);
-        let (glyph, label) = if busy {
-            (None, "Agent is working".to_owned())
-        } else if new > 0 {
-            let label = if new == 1 { "1 new message".to_owned() } else { format!("{new} new messages") };
-            (Some(IconName::MessageSquare), label)
-        } else {
-            return None;
-        };
-        let panel = self.panel.clone();
-        let animate = window.is_window_active() && super::settings::prefs(cx).animations;
-        Some(
-            h_flex()
-                .id("chat-pill")
-                .flex_none()
-                .h_7()
-                .px_2p5()
-                .gap_1p5()
-                .rounded_full()
-                .cursor_pointer()
-                .bg(theme.primary.opacity(0.15))
-                .hover(|style| style.bg(theme.primary.opacity(0.25)))
-                .text_color(theme.primary)
-                .text(Text::Sm, cx)
-                .on_click(move |_, _, cx| panel.update(cx, FilesPanel::close))
-                .map(|pill| match glyph {
-                    Some(glyph) => pill.child(icon(glyph, IconSize::Sm)),
-                    None if animate => pill.child(div().size(px(8.)).rounded_full().bg(theme.primary).with_animation(
-                        "chat-pill-working",
-                        Animation::new(Duration::from_millis(1200)).repeat(),
-                        |dot, delta| dot.opacity(0.35 + 0.65 * (1. - (delta * 2. - 1.).abs())),
-                    )),
-                    None => pill.child(div().size(px(8.)).rounded_full().bg(theme.primary)),
-                })
-                .child(SharedString::from(label))
-                .into_any_element(),
-        )
+    /// Its files, with the one open.
+    pub fn panel(&self) -> &Entity<FilesPanel> {
+        &self.panel
     }
 
     /// Shows the file viewer at `place`.
@@ -566,15 +478,48 @@ impl ChatView {
         if super::attachments::is_image(&absolute) && absolute.is_file() {
             super::lightbox::open_file(&absolute, &[], window, cx);
         } else {
-            self.reveal(path, line, cx);
+            self.open_file(path, line, cx);
         }
     }
 
-    /// Opens `path` in the file viewer, scrolled to `line`.
-    pub fn reveal(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
+    /// Opens `path` on its page, scrolled to `line`, with the files beside it.
+    pub fn open_file(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
         self.set_panel_open(true, cx);
-        self.panel.update(cx, |panel, cx| panel.reveal(path, line, cx));
+        self.panel.update(cx, |panel, cx| panel.open(path, line, cx));
         cx.notify();
+    }
+
+    /// The page of the file open: the file, and the list of files beside it while it's shown.
+    pub fn render_file_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let file = self.panel.update(cx, |panel, cx| panel.render_file(window, cx));
+        let files = self.panel.clone().into_any_element();
+        self.beside(div().size_full().children(file).into_any_element(), files, window, cx)
+    }
+
+    /// `main` with the column of `files` beside it, while that's shown. A bot's own thread has no
+    /// repo, so none.
+    fn beside(
+        &self,
+        main: gpui::AnyElement,
+        files: gpui::AnyElement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        use crate::ui::resize_handle::{Split, workspace_width};
+        let shown = self.show_panel && self.runner.read(cx).bot.is_none();
+        let split = shown.then(|| {
+            Split::panel(ar_store::ui_state::Pane::ChatPanel, px(420.), workspace_width(window, cx), window, cx)
+        });
+        h_flex()
+            .relative()
+            .size_full()
+            .min_h_0()
+            .child(div().flex_1().min_w_0().h_full().child(main))
+            .when_some(split, |row, split| {
+                let handle = split.handle(window, cx, Some(Self::hide_panel));
+                row.child(div().w(split.width).flex_none().h_full().child(files)).child(handle)
+            })
+            .into_any_element()
     }
 
     /// Shows what its agent waits on the operator for, if anything: scrolled
@@ -590,44 +535,6 @@ impl ChatView {
         // The questionnaire, in the message box's place, takes the keys once drawn.
         self.refocus_input |= questions;
         cx.notify();
-    }
-
-    fn review_event(
-        &mut self,
-        event: &crate::ui::pull_request::ScreenEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use crate::ui::pull_request::ScreenEvent;
-        let Some(side::Side::Review { screen, .. }) = self.side.take() else { return };
-        let id = screen.read(cx).id;
-        let workspace = self.workspace.as_ref().and_then(gpui::WeakEntity::upgrade);
-        cx.notify();
-        match event {
-            ScreenEvent::Close => self.focus_input(window, cx),
-            ScreenEvent::OpenFull => {
-                if let Some(workspace) = workspace {
-                    let window_handle = window.window_handle();
-                    // After this update: the workspace is drawing the chat.
-                    cx.defer(move |cx| {
-                        let _ = window_handle.update(cx, |_, window, cx| {
-                            workspace.update(cx, |workspace, cx| workspace.open_review(id, window, cx));
-                        });
-                    });
-                }
-            }
-            event => {
-                if let Some(workspace) = workspace {
-                    let event = event.clone();
-                    let window_handle = window.window_handle();
-                    cx.defer(move |cx| {
-                        let _ = window_handle.update(cx, |_, window, cx| {
-                            workspace.update(cx, |workspace, cx| workspace.follow_review_event(&event, window, cx));
-                        });
-                    });
-                }
-            }
-        }
     }
 
     /// The workspace folder the thread works in.
@@ -931,16 +838,7 @@ impl Render for ChatView {
         if std::mem::take(&mut self.refocus_input) && self.find.is_none() {
             self.focus_input(window, cx);
         }
-        // A file opened from the viewer shows in the conversation's place; the
-        // conversation, its scroll and the message being written stay as they are.
-        let pill = if self.file_open { self.render_chat_pill(window, cx) } else { None };
-        let file =
-            if self.file_open { self.panel.update(cx, |panel, cx| panel.render_file(pill, window, cx)) } else { None };
-        let body = if let Some((log, _)) = &self.log {
-            log.clone().into_any_element()
-        } else if let Some(file) = file {
-            file
-        } else if self.agents.is_empty() && !self.thread(cx).is_done() && !self.read_only(cx) {
+        let body = if self.agents.is_empty() && !self.thread(cx).is_done() && !self.read_only(cx) {
             v_flex()
                 .flex_1()
                 .items_center()
@@ -1013,60 +911,21 @@ impl Render for ChatView {
                 .into_any_element()
         };
 
-        // A bot's own thread has no repo, so no files beside it (its processes are in its column).
-        // A review read beside the chat takes the place of that column.
-        let side = self.side.is_some().then(|| self.side.as_ref().map(|side| self.render_side(side, cx))).flatten();
-        let split = (side.is_some() || (self.show_panel && self.runner.read(cx).bot.is_none())).then(|| {
-            use crate::ui::resize_handle::{Split, workspace_width};
-            use ar_store::ui_state::Pane;
-
-            if side.is_some() {
-                Split::panel(Pane::ChatSide, px(560.), workspace_width(window, cx), window, cx)
-            } else {
-                Split::panel(Pane::ChatPanel, px(420.), workspace_width(window, cx), window, cx)
-            }
-        });
-        let border = theme.border;
-        v_flex().size_full().bg(theme.background).text_color(theme.foreground).child(
-            h_flex()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .when(self.read_only(cx), |column| column.track_focus(&self.body_focus))
-                        .child(body),
-                )
-                .when_some(split, |row, split| {
-                    let handle = split.handle(window, cx, Some(Self::hide_panel));
-                    if let Some(side) = side {
-                        return row
-                            .child(
-                                div()
-                                    .w(split.width)
-                                    .flex_none()
-                                    .h_full()
-                                    .flex()
-                                    .border_l_1()
-                                    .border_color(border)
-                                    .child(side),
-                            )
-                            .child(handle);
-                    }
-                    let column = v_flex()
-                        .w(split.width)
-                        .flex_none()
-                        .h_full()
-                        .child(div().flex_1().min_h_0().child(self.panel.clone()))
-                        .child(self.processes.clone());
-                    row.child(column).child(handle)
-                }),
-        )
+        let chat = v_flex()
+            .size_full()
+            .when(self.read_only(cx), |column| column.track_focus(&self.body_focus))
+            .child(body)
+            .into_any_element();
+        let files = v_flex()
+            .size_full()
+            .child(div().flex_1().min_h_0().child(self.panel.clone()))
+            .child(self.processes.clone())
+            .into_any_element();
+        v_flex()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(self.beside(chat, files, window, cx))
     }
 }
 
@@ -1079,32 +938,6 @@ impl ChatView {
     /// The thread's processes, for a bot's column to list.
     pub fn processes(&self) -> &Entity<ProcessesSection> {
         &self.processes
-    }
-
-    /// Puts the keys in what shows in the chat: a process's output, or the message box.
-    pub fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.log {
-            Some((log, _)) => log.update(cx, |log, cx| log.focus(window, cx)),
-            None => self.focus_input(window, cx),
-        }
-    }
-
-    /// Shows process `id`'s log in the conversation's place, closing a file shown there.
-    fn open_log(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.log.as_ref().is_some_and(|(log, _)| log.read(cx).id() == id) {
-            return;
-        }
-        if self.file_open {
-            self.panel.update(cx, FilesPanel::close);
-        }
-        let log = cx.new(|cx| ProcessLog::new(id, window, cx));
-        let closed = cx.subscribe(&log, |this, _, LogEvent::Close, cx| {
-            this.log = None;
-            this.refocus_input = true;
-            cx.notify();
-        });
-        self.log = Some((log, closed));
-        cx.notify();
     }
 
     /// Whether the item at `index` is open: as it starts (`opens`), unless

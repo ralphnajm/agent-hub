@@ -17,11 +17,14 @@ use ar_agents::Prompt;
 use ar_agents::delivery::{BotNotice, NoticeKind, Origin};
 use ar_agents::transcript::{Item, ToolStatus};
 use ar_store::threads::Participants;
+use ar_store::ui_state::PageStep;
 use ar_tasks::events::InThread;
 use ar_tasks::{Actor, Party, PullRequestId, Status, Task, TaskId, Tasks, ThreadRef, sync::ThreadEvent};
 
 use super::board::Rail;
 use super::requests::Routed;
+use super::thread_route::Route;
+use super::trail;
 use super::workspace::WorkspaceView;
 use crate::runner::ThreadRunner;
 
@@ -165,10 +168,18 @@ impl WorkspaceView {
         chats + if bots > 0 { bots } else { self.bots_needing_operator(cx) }
     }
 
+    /// The chat on screen: the section's own, unless a page covers it, or a bot's thread read over
+    /// another page. One that's covered goes unread, and its notifications show.
     pub(super) fn visible_chat(&self) -> Option<&gpui::Entity<super::chat::ChatView>> {
-        if let Some(chat) = self.worker_chat() {
-            return Some(chat);
+        match self.page_on_top() {
+            Some(PageStep::Thread(chat)) => self.chats.get(&chat.id),
+            Some(_) => None,
+            None => self.section_chat(),
         }
+    }
+
+    /// The chat Conversations shows by itself, whatever is open over it.
+    pub(super) fn section_chat(&self) -> Option<&gpui::Entity<super::chat::ChatView>> {
         if self.rail() != Rail::Conversations || self.sidebar.history_open {
             return None;
         }
@@ -320,8 +331,7 @@ impl WorkspaceView {
 
     /// Tells the operator about review `id` with `reason`, unless they're looking at it.
     pub(super) fn notify_review(&mut self, id: PullRequestId, reason: impl Into<String>, cx: &mut Context<Self>) {
-        let beside = self.visible_chat().and_then(|chat| chat.read(cx).review().cloned());
-        let shown = self.review_screen.iter().chain(beside.iter()).any(|screen| screen.read(cx).id == id);
+        let shown = self.review_on_screen() == Some(id);
         if let Some(review) = self.tasks.tasks().review(id)
             && !shown
         {
@@ -436,7 +446,7 @@ impl WorkspaceView {
 
     /// Whether the user is looking at task `id`'s page.
     fn task_visible(&self, id: TaskId) -> bool {
-        self.tickets_shown() && self.task_page_open() == Some(id)
+        self.ticket_on_top() == Some(id)
     }
 
     /// Shows a desktop notification, if the settings have them, which opens
@@ -455,15 +465,13 @@ impl WorkspaceView {
                         Opens::Thread(thread) => this.open_notification(&thread, window, cx),
                         Opens::Task(id) => {
                             // A ticket with a review requested opens on the review.
-                            match this.open_review_of(id) {
-                                Some(review) => this.show_review(review, window, cx),
-                                None => this.select_task(id, window, cx),
-                            }
+                            let review = this.open_review_of(id).map(trail::pull_request);
+                            this.open_fresh(review.unwrap_or_else(|| trail::ticket(id)), window, cx);
                             cx.activate(true);
                             window.activate_window();
                         }
                         Opens::Review(id) => {
-                            this.show_review(id, window, cx);
+                            this.open_fresh(trail::pull_request(id), window, cx);
                             cx.activate(true);
                             window.activate_window();
                         }
@@ -475,7 +483,14 @@ impl WorkspaceView {
     }
 
     fn open_notification(&mut self, thread: &ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_linked_thread(thread, window, cx) {
+        let opened = match self.thread_route(thread, cx) {
+            Some(Route::Ticket(id)) => {
+                self.open_fresh(trail::ticket(id), window, cx);
+                true
+            }
+            _ => self.open_linked_thread(thread, window, cx),
+        };
+        if opened {
             cx.activate(true);
             window.activate_window();
         }

@@ -40,7 +40,7 @@ text Filter files
 settled
 shot files
 # A wide image of ours in a pending line comment and a pending reply shrinks to the card too.
-click 1007 332
+click 1007 380
 text Comment
 type Line:
 key Return

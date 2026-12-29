@@ -21,13 +21,15 @@ textmatch Pull request PR-1 · .*
 click AH-1 Check the greeting
 textcount 1 Open pull request
 text Waiting on you
-click 700 131
+click Open pull request
 # It opens on the Overview, not the files, and the branches are in the tab row.
 text You pushed 1 commit
 notext Filter files
 notext Host Local
 text Copy main
 text Copy work
+# With the sidebar hidden, the coordinates below are from the left of the window.
+click Hide sidebar
 click Files
 text Filter files
 # The branches stay in the tab row on Files.
@@ -37,7 +39,7 @@ text Copy work
 # line number while they arrive is lost (gpui-component); nothing tells when
 # they're in.
 wait 1000
-click 847 261
+click 847 309
 text Comment
 type Say **hi** instead?
 key ctrl+Return
@@ -52,8 +54,10 @@ sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Ch
 entity task id=t1 status=in_review
 textcount 1 Open pull request
 text Waiting on you
-click 700 131
+click Open pull request
 text Copy main
+# As it was left, on Files.
+click Overview
 # Compact: the first comment and the reply count, not the reply.
 text Thread on src/main.rs:7: Say hi instead? · Outdated
 notext Thread on src/main.rs:7: Say **hi** instead? · Outdated

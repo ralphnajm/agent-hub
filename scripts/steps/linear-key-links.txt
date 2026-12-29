@@ -1,5 +1,5 @@
 # A Linear key in a chat links to its ticket when Agent Hub has it (synced from Linear): WW-1 opens
-# the ticket beside the chat; a look-alike nothing here has (ISO-9001) stays plain text. Recorded
+# the ticket; a look-alike nothing here has (ISO-9001) stays plain text. Recorded
 # responses only (scripts/fake-curl.sh): nothing reaches Linear.
 # setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
 # A card in a message names a Linear ticket by that key too, and shows it live.
@@ -31,10 +31,9 @@ shot chat
 textcount 2 WW-1
 notext ISO-9001
 click last WW-1
-text Close ticket
-text Open WW-1 in full
+text WW-1, current page
 shot ticket
-click Close ticket
+key Escape
 click Linear cards
 textmatch Work item WW-1 .+
 shot card

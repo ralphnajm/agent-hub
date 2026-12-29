@@ -1,7 +1,8 @@
 //! The Reviews screen: every open review in the sidebar by who it waits on (you,
 //! then others), the selected one beside it on its own review screen. The done
 //! ones are in the history page the sidebar's link opens. Screens stay alive as you switch, so each keeps its place
-//! and what's being written; what's written is kept with the review's drafts.
+//! and what's being written; what's written is kept with the review's drafts. A pull request opened from elsewhere
+//! has the same screen (`pages.rs`), which stays as long as it's in a path.
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
@@ -13,17 +14,18 @@ use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 
 use super::board::Rail;
-use super::conversation_history::{history_empty, history_header, history_link, history_page};
+use super::conversation_history::{history_empty, history_link, history_page};
 use super::empty::empty_state;
 use super::pull_request::{PullRequestScreen, ScreenEvent};
 use super::pull_request_row::{PullRequestRow, Section};
+use super::trail;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
-use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::icons::IconName;
+use crate::ui::sizes::{SizeExt as _, Text};
 use ar_tasks::PullRequestId;
 
-/// How many reviews' screens stay alive, the last ones shown.
+/// How many reviews' screens stay alive, the last ones shown, besides those in a path.
 const KEPT: usize = 8;
 
 /// The Reviews screen's live state; what's selected and the history's search
@@ -57,6 +59,11 @@ impl PullRequestsPage {
             history_scroll.set_offset(point(px(0.), px(-anchor.offset)));
         }
         Self { cursor: None, screens: Vec::new(), focus: cx.focus_handle(), history_input, history_scroll }
+    }
+
+    /// Every screen alive.
+    pub(super) fn screens(&self) -> impl Iterator<Item = &Entity<PullRequestScreen>> {
+        self.screens.iter().map(|(_, screen, _)| screen)
     }
 
     pub(super) fn screen(&self, id: PullRequestId) -> Option<&Entity<PullRequestScreen>> {
@@ -130,41 +137,45 @@ impl WorkspaceView {
         self.reviews_page.focus.focus(window, cx);
     }
 
-    /// Whether the keys are in the review shown beside the list.
+    /// Whether the keys are in the review on screen.
     pub(super) fn reviews_screen_focused(&self, window: &Window, cx: &App) -> bool {
-        self.rail() == Rail::Reviews
-            && self.sidebar.review.is_some_and(|id| {
-                self.reviews_page.screen(PullRequestId(id)).is_some_and(|screen| screen.read(cx).has_focus(window, cx))
-            })
+        self.review_page().is_some_and(|screen| screen.read(cx).has_focus(window, cx))
     }
 
-    /// Makes sure the selected review has its screen, and that only it follows its branch.
+    /// Makes sure the selected review has its screen, and that only the one on screen follows its branch.
     pub(super) fn prepare_reviews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let showing = self.rail() == Rail::Reviews && self.review_screen.is_none();
-        let selected = self.sidebar.review.map(PullRequestId);
-        if showing
-            && let Some(id) = selected
+        if let Some(id) = self.review_on_screen().filter(|_| self.page_on_top().is_none())
             && self.reviews_page.screen(id).is_none()
             && !self.add_review_screen(id, window, cx)
         {
             // The review is gone (its ticket was deleted).
             self.sidebar.review = None;
         }
+        let on_screen = self.review_on_screen();
         for (id, screen, _) in &self.reviews_page.screens {
-            let shown = showing && Some(*id) == selected;
+            let shown = Some(*id) == on_screen;
             screen.update(cx, |screen, cx| screen.set_shown(shown, cx));
         }
     }
 
     /// Builds review `id`'s screen and keeps it; false when there's no such review.
-    fn add_review_screen(&mut self, id: PullRequestId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn add_review_screen(&mut self, id: PullRequestId, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(screen) = self.new_review_screen(id, window, cx) else { return false };
         let subscription = cx.subscribe_in(&screen, window, |this, _, event: &ScreenEvent, window, cx| match event {
-            ScreenEvent::Close | ScreenEvent::OpenFull => this.deselect_review(window, cx),
-            event => this.follow_review_event(event, window, cx),
+            ScreenEvent::Close if this.page_on_top().is_some() => this.escape_back(window, cx),
+            ScreenEvent::Close => this.deselect_review(window, cx),
+            ScreenEvent::OpenThread(thread) => {
+                this.open_linked_thread(thread, window, cx);
+            }
+            ScreenEvent::OpenTask(task) => this.open_page(trail::ticket(*task), window, cx),
         });
         self.reviews_page.screens.insert(0, (id, screen, subscription));
-        self.reviews_page.screens.truncate(KEPT);
+        let mut shown = 0;
+        let trails = &self.trails;
+        self.reviews_page.screens.retain(|(id, ..)| {
+            shown += 1;
+            shown <= KEPT || trails.all().any(|step| *step == trail::pull_request(*id))
+        });
         true
     }
 
@@ -176,6 +187,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.leave_pages(Rail::Reviews, cx);
         self.reviews_page.cursor = Some(id);
         self.sidebar.review = Some(id.0);
         self.sidebar.review_history_open = false;
@@ -196,7 +208,8 @@ impl WorkspaceView {
     }
 
     /// Back from the review to the list, the cursor where it was.
-    fn deselect_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn deselect_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_pages(Rail::Reviews, cx);
         self.sidebar.review = None;
         self.focus_reviews(window, cx);
         cx.notify();
@@ -215,9 +228,7 @@ impl WorkspaceView {
             window.push_notification(Notification::info("Nothing waiting on you"), cx);
             return;
         };
-        self.close_overlays(window, cx);
-        self.show_rail(Rail::Reviews, cx);
-        self.select_review(next, true, window, cx);
+        self.open_fresh(trail::pull_request(next), window, cx);
     }
 
     fn move_review_cursor(&mut self, step: isize, cx: &mut Context<Self>) {
@@ -343,7 +354,7 @@ impl WorkspaceView {
 
     /// Opens the history page of the done reviews, its search focused.
     fn open_review_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_overlays(window, cx);
+        self.leave_pages(Rail::Reviews, cx);
         self.show_rail(Rail::Reviews, cx);
         self.sidebar.review = None;
         self.sidebar.review_history_open = true;
@@ -388,25 +399,6 @@ impl WorkspaceView {
                 .into_any_element()
         };
         history_page(&page.history_input, "review-history-results", &page.history_scroll, has_results, body, cx)
-    }
-
-    /// The top bar: the open review's, or the screen's name.
-    pub(super) fn render_reviews_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let screen = self.sidebar.review.and_then(|id| self.reviews_page.screen(PullRequestId(id)).cloned());
-        match screen {
-            Some(screen) => screen.update(cx, |screen, cx| screen.render_header(cx)),
-            None if self.review_history_showing() => history_header("Pull request history", cx),
-            None => h_flex()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .pl_4()
-                .gap_2()
-                .text(Text::Sm, cx)
-                .child(icon(IconName::GitPullRequest, IconSize::Sm).text_color(cx.theme().muted_foreground))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Pull requests"))
-                .into_any_element(),
-        }
     }
 
     /// The open review, or a prompt to open one.

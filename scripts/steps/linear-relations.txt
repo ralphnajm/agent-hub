@@ -29,14 +29,14 @@ click WW-1 Sync the board
 settled
 shot page
 # A local ticket blocks it: that stays here, and nothing is sent.
-click 1095 656                # Blocked by…
+click 1095 688                # Blocked by…
 type Made here
 key Return
 key Escape
 sql SELECT json_extract(body, '$.blocked_by') FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.key') = 'WW-1' => ["t1"]
 sql SELECT count(*) FROM outbox WHERE kind LIKE 'relation.%' => 0
 # WW-3 blocks it too: both are in Linear, so that goes there as a relation (the chip moved down a row).
-click 1095 688                # Blocked by…
+click 1095 720                # Blocked by…
 type Read comments
 shot picker
 key Return

@@ -3,7 +3,7 @@
 //! opens a panel of them. Each row shows the session's ticket (its thread's
 //! title when it has none), its agent, what it's doing and for how long, the
 //! working ones first. Clicking a row or pressing Enter on the highlighted row
-//! opens its ticket beside the chat, or its thread to read.
+//! opens its ticket, or its thread to read.
 
 use gpui::{
     AnyElement, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
@@ -17,6 +17,7 @@ use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, tooltip::Tooltip, v
 use super::bot_work::agents_working;
 use super::conversations::state_mark;
 use super::hover_card::{HoverCardExt as _, Target as Link};
+use super::trail;
 use super::work_state::{Standing, WorkState};
 use super::workspace::WorkspaceView;
 use crate::clock::now;
@@ -25,6 +26,7 @@ use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_orbs::{OrbSize, OrbState};
 use ar_store::threads::ThreadState;
+use ar_store::ui_state::PageStep;
 use ar_tasks::{TaskId, ThreadRef};
 
 /// The panel of a bot's sessions at work: whether it's open, the row the keys
@@ -208,7 +210,7 @@ impl WorkspaceView {
         true
     }
 
-    /// Opens the session in `thread`: its ticket beside the chat, else the thread itself, to read.
+    /// Opens the session in `thread`: its ticket, else the thread itself, to read.
     fn open_session(
         &mut self,
         thread: &ThreadRef,
@@ -218,8 +220,8 @@ impl WorkspaceView {
     ) {
         self.running.open = false;
         match ticket {
-            Some(id) => Self::open_ticket_here(id, window, cx),
-            None => self.open_worker_view(thread, window, cx),
+            Some(id) => self.open_page(trail::ticket(id), window, cx),
+            None => self.open_page(PageStep::Thread(trail::chat_ref(thread)), window, cx),
         }
         cx.notify();
     }

@@ -13,7 +13,7 @@ use super::tickets_sidebar::TicketsPage;
 use super::tickets_view::TicketScope;
 use super::workspace::WorkspaceView;
 use ar_store::ui_state::{self, BoardState, UiState, UiStore};
-use ar_tasks::{ProjectId, TaskId, ThreadRef};
+use ar_tasks::{ProjectId, ThreadRef};
 
 /// The scroll key of the list of every project.
 const PROJECTS_LIST_VIEW: &str = "projects-list";
@@ -52,6 +52,7 @@ impl WorkspaceView {
             let started = self.runners.get(id).is_some_and(|runner| runner.read(cx).meta(cx).is_some());
             started.then(|| (repo.to_path_buf(), id.clone()))
         });
+        let trails = self.trails.saved();
         let new_task = self.board.new_task.as_ref().and_then(|form| form.draft(cx));
         let mut sidebar = self.sidebar.clone();
         self.note_repos(&mut sidebar, cx);
@@ -67,7 +68,7 @@ impl WorkspaceView {
             state
                 .repos
                 .retain(|repo, entry| self.workspace.has_chats(repo) && *entry != ui_state::RepoState::default());
-            state.task = self.board.view().page.selected.map(|id| id.0);
+            state.trails = trails;
             state.bot.clone_from(&self.open_bot_id);
             state.bot_settings_open = self.bot_settings.is_some();
             note_board(&self.board, state);
@@ -117,7 +118,7 @@ impl WorkspaceView {
     pub(super) fn test_places(&mut self, repo: &Path, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let Some(chat) = self.open_chat(repo).cloned() else { return };
         if let Ok(path) = std::env::var("AR_TEST_FILE") {
-            chat.update(cx, |chat, cx| chat.reveal(path, None, cx));
+            chat.update(cx, |chat, cx| chat.open_file(path, None, cx));
         }
         if let Ok(text) = std::env::var("AR_TEST_DRAFT") {
             chat.update(cx, |chat, cx| chat.test_draft(&text, window, cx));
@@ -133,7 +134,8 @@ impl WorkspaceView {
     }
 
     /// Puts back what was open when the app last closed: the repo's
-    /// settings, the task, the bot and its settings, and the board's choices.
+    /// settings, the bot and its settings, and the board's choices. The pages open over them are
+    /// made as they're shown (`pages.rs`).
     pub(super) fn restore_places(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let state = store().get();
         if let Some(active) = self.workspace.active().map(Path::to_path_buf)
@@ -142,17 +144,11 @@ impl WorkspaceView {
             self.toggle_settings(&active, window, cx);
         }
         apply_board(&mut self.board, &state);
-        // A project's page shows its own view, with the ticket left open in it.
+        // A project's page shows its own view.
         let project = self.open_project().filter(|_| self.tickets_page() == TicketsPage::Project);
         let scope = project.map_or(TicketScope::All, |project| TicketScope::Project(project.id));
         if scope != TicketScope::All {
             self.show_tickets(scope, window, cx);
-        }
-        if let Some(id) = state.task.map(TaskId)
-            && self.tasks.tasks().get_including_deleted(id).is_some()
-        {
-            self.show_tickets(scope, window, cx);
-            self.open_task_detail(id, window, cx);
         }
         if let Some(bot) = state.bot.filter(|bot| self.bots.iter().any(|known| known.id == *bot)) {
             if state.bot_settings_open {

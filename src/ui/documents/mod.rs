@@ -10,6 +10,7 @@ mod page;
 mod pane;
 mod sidebar;
 
+pub use page::DocPage;
 pub use pane::{DocPane, DocPaneEvent, flush_all};
 use pane::{apply as apply_op, done};
 
@@ -22,7 +23,6 @@ use gpui_component::input::{InputEvent, InputState};
 use crate::data::{self, Live};
 use ar_data::{Error, Hub, Reader};
 use ar_store::ui_state::{SidebarGroup, SidebarState};
-use ar_tasks::TaskId;
 use ar_tasks::documents::{self, Applied, DocId, DocState, Document, Folder, FolderFilter, FolderId, Op};
 
 /// The kinds of entity the tree shows: the library.
@@ -41,8 +41,8 @@ fn read_library(read: &Reader<'_>) -> Result<Library, Error> {
 
 /// What Documents tells the window.
 pub enum DocumentsEvent {
-    /// A ticket in "Referenced by" was clicked.
-    OpenTicket(TaskId),
+    /// A document was picked in the library, the one open perhaps.
+    Picked,
 }
 
 /// A folder being renamed in the tree.
@@ -58,7 +58,9 @@ pub struct Documents {
     _query: Entity<Live<Library>>,
     library: Library,
     expanded: BTreeSet<SidebarGroup>,
-    /// The document open, edited in place.
+    /// The page of the document open.
+    page: Entity<DocPage>,
+    /// Its document, edited in place.
     pub(crate) pane: Entity<DocPane>,
     renaming: Option<Renaming>,
     /// The folder new documents and folders go in.
@@ -76,7 +78,8 @@ impl Documents {
         let hub = data::hub(cx);
         let live = Live::new(KINDS, read_library, cx);
         let library = live.read(cx).get().clone();
-        let pane = cx.new(DocPane::new);
+        let shown = cx.new(DocPage::new);
+        let pane = shown.read(cx).pane.clone();
         let pane_events = cx.observe(&pane, |_, _, cx| cx.notify());
         let live_events = cx.observe(&live, |this, live, cx| {
             this.library = live.read(cx).get().clone();
@@ -95,6 +98,7 @@ impl Documents {
             _query: live,
             library,
             expanded,
+            page: shown,
             pane,
             renaming: None,
             target: None,
@@ -123,7 +127,9 @@ impl Documents {
 
     /// Whether the library has document `key`, archived or not.
     pub(crate) fn has(&self, key: DocId) -> bool {
+        // One just made isn't in the library as last read.
         self.library.docs.iter().any(|doc| doc.id == key)
+            || self.hub.read(|read| documents::document(read, key)).is_ok_and(|doc| doc.is_some())
     }
 
     /// What a link's card says of document `key`: its title, where it is, and whether it's archived.
@@ -184,6 +190,18 @@ impl Documents {
         cx.notify();
     }
 
+    /// Opens document `key` from the library.
+    fn pick(&mut self, key: DocId, cx: &mut Context<Self>) {
+        self.open_document(key, cx);
+        cx.emit(DocumentsEvent::Picked);
+    }
+
+    /// Closes the document open, back to the library alone.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.pane.update(cx, DocPane::close);
+        cx.notify();
+    }
+
     /// Saves the edits waiting in the open document, as on leaving the screen.
     pub fn flush(&mut self, cx: &mut Context<Self>) {
         self.pane.update(cx, DocPane::flush);
@@ -198,7 +216,7 @@ impl Documents {
         if let Some(folder) = folder {
             self.expanded.insert(SidebarGroup::DocFolder(folder.0));
         }
-        self.open_document(key, cx);
+        self.pick(key, cx);
         self.pane.update(cx, |pane, cx| pane.start_title(window, cx));
     }
 

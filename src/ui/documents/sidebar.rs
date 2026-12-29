@@ -340,7 +340,7 @@ impl Documents {
             .when(archived && !selected, |row| row.text_color(theme.muted_foreground))
             .hover(|style| style.bg(theme.sidebar_accent))
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-            .on_click(cx.listener(move |this, _, _, cx| this.open_document(key, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.pick(key, cx)))
             .child(icon(IconName::FileText, IconSize::Md).text_color(if selected {
                 theme.primary
             } else {
@@ -373,7 +373,7 @@ impl Documents {
                     menu.item(PopupMenuItem::new("Rename").icon(icon(IconName::Pencil, IconSize::Sm)).on_click(
                         move |_, window, cx| {
                             let _ = rename.update(cx, |this, cx| {
-                                this.open_document(key, cx);
+                                this.pick(key, cx);
                                 this.pane.update(cx, |pane, cx| pane.start_title(window, cx));
                             });
                         },

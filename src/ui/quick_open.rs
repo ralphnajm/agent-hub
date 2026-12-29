@@ -25,6 +25,7 @@ use super::icons::{IconName, icon};
 use super::marks::marked;
 use super::sidebar::path_name;
 use super::sizes::{IconSize, SizeExt as _, Text};
+use super::trail;
 use super::workspace::WorkspaceView;
 use crate::quick_open::{Hit, Index, LIMIT, Row, Tab, Target};
 use ar_data::app_usage::Count;
@@ -752,30 +753,22 @@ impl WorkspaceView {
         self.quick_open.update(cx, |palette, cx| palette.show(sources, repos, primary, window, cx));
     }
 
-    /// The folder whose files are searched first: the open chat's workspace, else the repo
+    /// The folder whose files are searched first: the workspace of the chat on screen, else the repo
     /// the screen is on, else the one last used.
     fn quick_folder(&mut self, cx: &mut Context<Self>) -> Option<Entity<Folder>> {
-        if let Some(chat) = self.visible_chat() {
+        if let Some(chat) = self.chat_at_hand() {
             let folder = chat.read(cx).folder().clone();
             if repo_of(Some(&folder.read(cx).path().to_path_buf())).is_some() {
                 return Some(folder);
             }
         }
-        let on_screen = match self.rail() {
-            Rail::Repos => self.sidebar.repo_page.as_ref().map(|page| page.repo.clone()),
-            Rail::Tasks => self
-                .task_page_open()
-                .filter(|_| self.tickets_shown())
-                .and_then(|id| self.tasks.tasks().get_including_deleted(id))
-                .and_then(|task| task.repo.clone()),
-            Rail::Reviews => self
-                .sidebar
-                .review
-                .and_then(|id| {
-                    self.tasks.tasks().review_named(ar_tasks::PullRequestRef::Id(ar_tasks::PullRequestId(id)))
-                })
-                .and_then(|review| review.repo.clone()),
-            _ => None,
+        let tasks = self.tasks.tasks();
+        let on_screen = if let Some(id) = self.ticket_on_top() {
+            tasks.get_including_deleted(id).and_then(|task| task.repo.clone())
+        } else if let Some(id) = self.review_on_screen() {
+            tasks.review(id).and_then(|review| review.repo.clone())
+        } else {
+            self.sidebar.repo_page.as_ref().filter(|_| self.rail() == Rail::Repos).map(|page| page.repo.clone())
         };
         let known = |path: &PathBuf| self.workspace.repos().contains(path);
         let path = repo_of(on_screen.filter(known).as_ref())
@@ -879,13 +872,9 @@ impl WorkspaceView {
     pub(super) fn open_found(&mut self, event: &QuickOpenEvent, window: &mut Window, cx: &mut Context<Self>) {
         let QuickOpenEvent::Open(target) = event;
         match target.clone() {
-            Target::Ticket(id) => self.select_task(id, window, cx),
-            Target::Document(id) => self.show_document(id, cx),
-            Target::Review(id) => {
-                self.close_overlays(window, cx);
-                self.show_rail(Rail::Reviews, cx);
-                self.select_review(id, true, window, cx);
-            }
+            Target::Ticket(id) => self.open_fresh(trail::ticket(id), window, cx),
+            Target::Document(id) => self.open_fresh(trail::document(id), window, cx),
+            Target::Review(id) => self.open_fresh(trail::pull_request(id), window, cx),
             Target::Conversation(thread) => self.open_thread(&thread.repo, &thread.id, window, cx),
             Target::File { folder, path, line } => self.open_found_file(&folder, path, line, window, cx),
             Target::Repo(_) => {}
@@ -911,10 +900,10 @@ impl WorkspaceView {
             super::lightbox::open_file(&absolute, &[], window, cx);
             return;
         }
-        if let Some(chat) = self.visible_chat().cloned()
+        if let Some(chat) = self.chat_at_hand().cloned()
             && chat.read(cx).folder().read(cx).path() == folder
         {
-            chat.update(cx, |chat, cx| chat.reveal(path, line, cx));
+            chat.update(cx, |chat, cx| chat.open_file(path, line, cx));
         } else if self.workspace.repos().iter().any(|repo| repo == folder) {
             self.open_repo_file(folder, path, line, cx);
         } else {

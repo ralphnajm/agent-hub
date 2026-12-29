@@ -24,7 +24,7 @@ use gpui_component::text::{InlineElement, InlineRenderContext, MarkdownNode, Mar
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use markdown::mdast;
 
-use super::board::PageHost;
+use super::trail;
 use super::workspace::WorkspaceView;
 use crate::ui::avatar::BotAvatar;
 use crate::ui::icons::{IconName, icon};
@@ -277,7 +277,7 @@ impl WorkspaceView {
     /// Opens, follows or closes the picker as the box `which` changes.
     pub(super) fn update_mention_picker(
         &mut self,
-        host: PageHost,
+        id: TaskId,
         which: PickerBox,
         input: &Entity<TextareaState>,
         cx: &mut Context<Self>,
@@ -286,7 +286,7 @@ impl WorkspaceView {
         let text = input.value();
         let tokens: Vec<Range<usize>> = input.tokens().iter().map(InlineTokenSpan::range).collect();
         let Some((trigger, start, query)) = query_at(&text, input.cursor(), &tokens) else {
-            self.close_mention_picker(host, which, cx);
+            self.close_mention_picker(id, which, cx);
             return;
         };
         let found: Vec<Pick> = match trigger {
@@ -295,27 +295,27 @@ impl WorkspaceView {
                 matching_references(query, &references(self.tasks.tasks())).into_iter().map(Pick::Reference).collect()
             }
         };
+        let Some(page) = self.page_mut(id) else { return };
         // A space after a query that matches nothing closes it.
         if found.is_empty() && query.ends_with(' ') {
-            self.page_mut(host).mention_picker = None;
+            page.mention_picker = None;
         } else {
             let selected =
-                self.page(host)
-                    .mention_picker
+                page.mention_picker
                     .as_ref()
                     .filter(|picker| picker.input == which && picker.trigger == trigger && picker.start == start)
                     .map_or(0, |picker| {
                         if picker.query == query { picker.selected.min(found.len().saturating_sub(1)) } else { 0 }
                     });
             let picker = MentionPicker { input: which, trigger, start, query: query.to_owned(), found, selected };
-            self.page_mut(host).mention_picker = Some(picker);
+            page.mention_picker = Some(picker);
         }
         cx.notify();
     }
 
     /// Closes the picker of the box `which`, if it's open.
-    pub(super) fn close_mention_picker(&mut self, host: PageHost, which: PickerBox, cx: &mut Context<Self>) {
-        let page = self.page_mut(host);
+    pub(super) fn close_mention_picker(&mut self, id: TaskId, which: PickerBox, cx: &mut Context<Self>) {
+        let Some(page) = self.page_mut(id) else { return };
         if page.mention_picker.as_ref().is_some_and(|picker| picker.input == which) {
             page.mention_picker = None;
             cx.notify();
@@ -324,11 +324,12 @@ impl WorkspaceView {
 
     /// Puts what was picked in place of what was typed: a party as a chip,
     /// a ticket or review as its id.
-    fn accept_pick(&mut self, host: PageHost, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(picker) = self.page_mut(host).mention_picker.take() else { return };
+    fn accept_pick(&mut self, id: TaskId, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.page_mut(id) else { return };
+        let Some(picker) = page.mention_picker.take() else { return };
         let input = match picker.input {
-            PickerBox::Comment => self.page(host).comment.clone(),
-            PickerBox::Purpose => self.page(host).editing.as_ref().and_then(|editing| editing.purpose.clone()),
+            PickerBox::Comment => page.comment.clone(),
+            PickerBox::Purpose => page.purpose.clone(),
         };
         let (Some(input), Some(pick)) = (input, picker.found.get(index)) else { return };
         match pick {
@@ -357,16 +358,16 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn party_up(&mut self, host: PageHost, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_party_selection(host, -1, cx);
+    fn party_up(&mut self, id: TaskId, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_party_selection(id, -1, cx);
     }
 
-    fn party_down(&mut self, host: PageHost, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_party_selection(host, 1, cx);
+    fn party_down(&mut self, id: TaskId, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_party_selection(id, 1, cx);
     }
 
-    fn move_party_selection(&mut self, host: PageHost, by: isize, cx: &mut Context<Self>) {
-        let Some(picker) = &mut self.page_mut(host).mention_picker else { return };
+    fn move_party_selection(&mut self, id: TaskId, by: isize, cx: &mut Context<Self>) {
+        let Some(picker) = self.page_mut(id).and_then(|page| page.mention_picker.as_mut()) else { return };
         if !picker.found.is_empty() {
             picker.selected = picker.selected.saturating_add_signed(by).min(picker.found.len() - 1);
         }
@@ -374,27 +375,26 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn party_enter(&mut self, host: PageHost, enter: &Enter, window: &mut Window, cx: &mut Context<Self>) {
+    fn party_enter(&mut self, id: TaskId, enter: &Enter, window: &mut Window, cx: &mut Context<Self>) {
         // Shift-Enter starts a new line, and Ctrl+Enter sends.
         if !enter.shift && !enter.secondary {
-            self.accept_selected_party(host, window, cx);
+            self.accept_selected_party(id, window, cx);
         }
     }
 
-    fn party_tab(&mut self, host: PageHost, _: &IndentInline, window: &mut Window, cx: &mut Context<Self>) {
-        self.accept_selected_party(host, window, cx);
+    fn party_tab(&mut self, id: TaskId, _: &IndentInline, window: &mut Window, cx: &mut Context<Self>) {
+        self.accept_selected_party(id, window, cx);
     }
 
-    fn accept_selected_party(&mut self, host: PageHost, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(picker) = self.page(host).mention_picker.as_ref().filter(|picker| !picker.found.is_empty()) else {
-            return;
-        };
+    fn accept_selected_party(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = self.page(id).and_then(|page| page.mention_picker.as_ref());
+        let Some(picker) = picker.filter(|picker| !picker.found.is_empty()) else { return };
         cx.stop_propagation();
-        self.accept_pick(host, picker.selected, window, cx);
+        self.accept_pick(id, picker.selected, window, cx);
     }
 
-    fn party_escape(&mut self, host: PageHost, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
-        if self.page_mut(host).mention_picker.take().is_some() {
+    fn party_escape(&mut self, id: TaskId, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        if self.page_mut(id).is_some_and(|page| page.mention_picker.take().is_some()) {
             cx.stop_propagation();
             cx.notify();
         }
@@ -403,25 +403,23 @@ impl WorkspaceView {
     /// `comment_box` (or the description's editor) taking the keys that move
     /// through the picker while it's open.
     pub(super) fn takes_picker_keys(
-        host: PageHost,
+        id: TaskId,
         comment_box: gpui::Stateful<gpui::Div>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         comment_box
+            .capture_action(cx.listener(move |this, action: &MoveUp, window, cx| this.party_up(id, action, window, cx)))
             .capture_action(
-                cx.listener(move |this, action: &MoveUp, window, cx| this.party_up(host, action, window, cx)),
+                cx.listener(move |this, action: &MoveDown, window, cx| this.party_down(id, action, window, cx)),
             )
             .capture_action(
-                cx.listener(move |this, action: &MoveDown, window, cx| this.party_down(host, action, window, cx)),
+                cx.listener(move |this, action: &Enter, window, cx| this.party_enter(id, action, window, cx)),
             )
             .capture_action(
-                cx.listener(move |this, action: &Enter, window, cx| this.party_enter(host, action, window, cx)),
+                cx.listener(move |this, action: &IndentInline, window, cx| this.party_tab(id, action, window, cx)),
             )
             .capture_action(
-                cx.listener(move |this, action: &IndentInline, window, cx| this.party_tab(host, action, window, cx)),
-            )
-            .capture_action(
-                cx.listener(move |this, action: &Escape, window, cx| this.party_escape(host, action, window, cx)),
+                cx.listener(move |this, action: &Escape, window, cx| this.party_escape(id, action, window, cx)),
             )
     }
 
@@ -429,11 +427,11 @@ impl WorkspaceView {
     /// being typed in it. A click outside it closes it.
     pub(super) fn render_mention_picker(
         &self,
-        host: PageHost,
+        id: TaskId,
         which: PickerBox,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let picker = self.page(host).mention_picker.as_ref().filter(|picker| picker.input == which)?;
+        let picker = self.page(id)?.mention_picker.as_ref().filter(|picker| picker.input == which)?;
         let theme = cx.theme().clone();
         let mut list = v_flex().gap_0p5();
         if picker.found.is_empty() {
@@ -480,7 +478,7 @@ impl WorkspaceView {
                     .cursor_pointer()
                     .when(index == picker.selected, |this| this.bg(theme.accent))
                     .hover(|style| style.bg(theme.accent))
-                    .on_click(cx.listener(move |this, _, window, cx| this.accept_pick(host, index, window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.accept_pick(id, index, window, cx)))
                     .child(mark)
                     .child(
                         div()
@@ -515,7 +513,7 @@ impl WorkspaceView {
                 .border_color(theme.border)
                 .bg(theme.popover)
                 .text(Text::Base, cx)
-                .on_mouse_down_out(cx.listener(move |this, _, _, cx| this.close_mention_picker(host, which, cx)))
+                .on_mouse_down_out(cx.listener(move |this, _, _, cx| this.close_mention_picker(id, which, cx)))
                 // Keeps the focus in the box, whose description saves when it leaves.
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .child(list)
@@ -526,13 +524,13 @@ impl WorkspaceView {
     /// Opens task `id`'s page with its comment box asking someone, `@` ready:
     /// sending it blocks the task on whoever it mentions.
     pub(super) fn start_blocking(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
-        let host = PageHost::Board;
         if self.tasks.tasks().get(id).is_none_or(|task| task.status == Status::Blocked) {
             return;
         }
-        self.follow_task(id, window, cx);
-        self.page_mut(host).blocking = Some(id);
-        let Some(input) = self.page(host).comment.clone() else { return };
+        self.open_page(trail::ticket(id), window, cx);
+        let Some(page) = self.page_mut(id) else { return };
+        page.blocking = true;
+        let Some(input) = page.comment.clone() else { return };
         input.update(cx, |input, cx| {
             let text = input.value();
             let at_start = text.trim().is_empty();
@@ -547,15 +545,19 @@ impl WorkspaceView {
             input.insert("@", window, cx);
             input.focus(window, cx);
         });
-        self.update_mention_picker(host, PickerBox::Comment, &input, cx);
+        self.update_mention_picker(id, PickerBox::Comment, &input, cx);
         // The comment box is the page's last part: bring it, and the picker under it, into view.
-        self.page(host).page_scroll.scroll_to_bottom();
+        if let Some(page) = self.page(id) {
+            page.page_scroll.scroll_to_bottom();
+        }
         cx.notify();
     }
 
     /// Leaves the comment box as it was before blocking was asked for.
-    pub(super) fn cancel_blocking(&mut self, host: PageHost, cx: &mut Context<Self>) {
-        self.page_mut(host).blocking = None;
+    pub(super) fn cancel_blocking(&mut self, id: TaskId, cx: &mut Context<Self>) {
+        if let Some(page) = self.page_mut(id) {
+            page.blocking = false;
+        }
         cx.notify();
     }
 

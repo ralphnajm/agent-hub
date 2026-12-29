@@ -34,13 +34,13 @@ impl WorkspaceView {
         }
     }
 
-    /// Whether a tickets view is on screen (or under a review): all tickets, or a project's on
-    /// its Tickets tab or with a ticket open over its page.
+    /// Whether the Tickets section shows a tickets view, or has one under what's open: all tickets,
+    /// or a project's on its Tickets tab.
     pub(super) fn tickets_shown(&self) -> bool {
         self.rail() == Rail::Tasks
             && match self.tickets_page() {
                 TicketsPage::All => true,
-                TicketsPage::Project => self.project_tab() == ProjectTab::Tickets || self.task_page_open().is_some(),
+                TicketsPage::Project => self.project_tab() == ProjectTab::Tickets,
                 TicketsPage::Projects => false,
             }
     }
@@ -54,15 +54,15 @@ impl WorkspaceView {
 
     /// The view `id` of all tickets, with no ticket open over it.
     fn open_view(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_overlays(window, cx);
         self.show_ticket_board(cx);
         self.edit_quick(TicketScope::All, &QuickEdit::Apply(id), cx);
-        self.close_task_page(window, cx);
+        self.leave_pages(Rail::Tasks, cx);
+        self.focus_board(window, cx);
     }
 
     /// Shows the list of every project.
     pub(super) fn show_all_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_overlays(window, cx);
+        self.leave_pages(Rail::Tasks, cx);
         self.sidebar.tickets_page = TicketsPage::Projects;
         self.set_tickets_scope(TicketScope::All, cx);
         self.show_rail(Rail::Tasks, cx);

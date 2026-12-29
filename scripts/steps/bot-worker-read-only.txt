@@ -49,9 +49,9 @@ shot find
 key Escape
 notext Find in thread
 text Works for Hubie
-click Back
+key Escape
 text Leave a comment…
-# Going elsewhere leaves it: the ticket is there on the way back.
+# Going elsewhere leaves it open over the ticket: both are there on the way back.
 click Ticket options
 click View worker thread
 text Works for Hubie
@@ -59,6 +59,8 @@ click Open Hubie
 text Message Hubie
 notext Works for Hubie
 click Tickets
+text Works for Hubie
+key Escape
 text Leave a comment…
 notext Works for Hubie
 # Reassigned while it's open, it's the operator's: the question is theirs to answer.
@@ -97,8 +99,10 @@ text by Hubie: later
 notext Resume
 text Works for Hubie
 shot paused
-# It isn't there after a restart: its ticket is.
+# It's there after a restart, over its ticket.
 restart
+within 30 text Works for Hubie
+key Escape
 text Leave a comment…
 notext Works for Hubie
 # Once the bot is deleted, a ticket it closed still says whose it was, with nobody to open.

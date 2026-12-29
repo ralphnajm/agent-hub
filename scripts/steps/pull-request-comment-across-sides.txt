@@ -7,21 +7,23 @@
 text Approve
 # The toolbar's buttons move left once the files are in and it counts them.
 text 0 / 1 viewed
+# With the sidebar hidden, the coordinates below are from the left of the window.
+click Hide sidebar
 click Files
 click Unified
 textcount 1 fn main() {
 # The diff viewer prepares its highlights off the UI thread and redraws when
 # they're in; a click on a line number before then is lost (gpui-component).
 settled
-move 600 700
+move 600 748
 mark
 # From the removed L2 to the added R3, over R2.
-drag 374 151 400 195
+drag 374 199 400 243
 text Comment on lines L2–R3
-move 600 700
+move 600 748
 # All three rows are tinted; the unchanged line above them isn't.
-changed 880 142 400 62
-unchanged 880 120 400 18
+changed 880 190 400 62
+unchanged 880 168 400 18
 shot composer
 type Why both?
 key ctrl+Return
@@ -35,16 +37,15 @@ text Changes requested
 shot told
 # Opened again, its thread is under the range's last line.
 click 571 77                  # the review's card
-text Open PR-1 in full
-click Open PR-1 in full
+text PR-1, current page
 text Files
-click 170 61                  # Files
+click Files
 text Thread on src/main.rs:L2–R3
 shot sent
 # Pressing the added R3's + and dragging up to the removed L2 selects the same
 # lines, read from where they start.
-move 600 700
-drag 424 195 424 151
+move 600 748
+drag 424 243 424 199
 text Comment on lines L2–R3
-move 600 700
+move 600 748
 shot plus-drag

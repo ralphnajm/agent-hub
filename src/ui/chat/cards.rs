@@ -24,7 +24,9 @@ use markdown::mdast;
 use super::ChatView;
 use crate::ui::hover_card::{HoverCardExt as _, Target};
 use crate::ui::icons::{IconName, icon};
+use crate::ui::pages::open_page;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::trail;
 use ar_agents::delivery::Origin;
 use ar_agents::transcript::Item;
 use ar_tasks::hosted_keys::HostedKeys;
@@ -551,15 +553,11 @@ fn open(view: &Entity<ChatView>, target: &Open, window: &mut Window, cx: &mut Ap
     let Some(workspace) = view.read(cx).workspace.as_ref().and_then(gpui::WeakEntity::upgrade) else { return };
     match target {
         Open::Url(url) => cx.open_url(url),
-        Open::Ticket(id) => workspace.update(cx, |workspace, cx| {
-            if workspace.tasks.tasks().get(*id).is_some() {
-                workspace.select_task(*id, window, cx);
-            }
-        }),
+        Open::Ticket(id) => open_page(trail::ticket(*id), window, cx),
         Open::Review(of) => {
             let id = of.review(workspace.read(cx).tasks.tasks()).map(|review| review.id);
             if let Some(id) = id {
-                ChatView::open_review(view, id, window, cx);
+                open_page(trail::pull_request(id), window, cx);
             }
         }
         Open::Thread(id) => workspace.update(cx, |workspace, cx| {

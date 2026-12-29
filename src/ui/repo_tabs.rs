@@ -249,7 +249,7 @@ impl WorkspaceView {
     /// The repo whose graph is on screen.
     pub(super) fn graph_on_screen(&self) -> Option<PathBuf> {
         let page = self.sidebar.repo_page.as_ref().filter(|_| self.rail() == Rail::Repos)?;
-        (self.review_screen.is_none() && self.active_tab(&page.repo).is_none()).then(|| page.repo.clone())
+        (self.page_on_top().is_none() && self.active_tab(&page.repo).is_none()).then(|| page.repo.clone())
     }
 
     /// Whether `repo` was found to be in no Git repository.
@@ -303,7 +303,7 @@ impl WorkspaceView {
     /// Says to each repo's uncommitted changes what's on screen of them, making those of the repo shown.
     pub(super) fn show_workings(&mut self, cx: &mut Context<Self>) {
         let page = self.sidebar.repo_page.as_ref().map(|page| page.repo.clone());
-        let on_screen = page.filter(|_| self.rail() == Rail::Repos && self.review_screen.is_none());
+        let on_screen = page.filter(|_| self.rail() == Rail::Repos && self.page_on_top().is_none());
         let on_screen = on_screen.filter(|repo| !self.outside_git(repo, cx)).and_then(|repo| {
             let showing = match self.active_tab(&repo) {
                 None => Showing::Graph,
@@ -656,7 +656,7 @@ impl WorkspaceView {
             Some(RepoTab::Settings) => Some(self.render_settings_tab(repo, cx)),
             Some(RepoTab::File { .. }) => {
                 let panel = self.repo_files.get(repo).cloned();
-                panel.and_then(|panel| panel.update(cx, |panel, cx| panel.render_file(None, window, cx)))
+                panel.and_then(|panel| panel.update(cx, |panel, cx| panel.render_file(window, cx)))
             }
             None => None,
         };

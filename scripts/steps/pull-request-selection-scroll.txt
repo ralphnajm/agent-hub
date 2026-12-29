@@ -1,12 +1,14 @@
 # Scrolling the diff moves the file-list highlight as each long file comes into view.
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
 # setup: seq 70 | sed 's/^/Demo line /' > "$REPO/README.md" && seq 70 | sed 's/^/Code line /' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
+# With the sidebar hidden, the coordinates below are from the left of the window.
+click Hide sidebar
 click Files
 text Filter files
-move 800 520
+move 800 568
 text Collapse README.md
 mark
-scroll 800 520 90
-changed 65 125 20 60
-scroll 800 520 -90
-restored 65 125 20 60
+scroll 800 568 90
+changed 65 173 20 60
+scroll 800 568 -90
+restored 65 173 20 60

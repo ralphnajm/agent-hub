@@ -32,6 +32,7 @@ in the window, from its top left, in pixels:
     scroll 600 400 3          wheel down 3 notches (negative: up)
     hscroll 600 400 3         wheel right 3 notches (negative: left)
     key ctrl+f                one or more chords: `key Return`, `key shift+Tab Escape`
+    hold Escape 1200          one key held for that many milliseconds, repeating as a keyboard does
     type hello world          the rest of the line, as typed (US layout)
     shot after-click          a screenshot now, as OUT/NAME-after-click.png
     clipboard some text       fails unless the clipboard holds the text
@@ -731,6 +732,12 @@ def run(steps, window, out, name):
             elif verb == "key":
                 for each in args:
                     chord(each)
+            elif verb == "hold":
+                code = keycode(args[0])
+                key_event(display, code, 1, 0)
+                settle(int(args[1]) / 1000)
+                key_event(display, code, 0, 0)
+                settle()
             elif verb == "type":
                 type_text(rest)
             elif verb == "shot":

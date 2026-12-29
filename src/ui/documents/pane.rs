@@ -1,6 +1,5 @@
 //! One open document, edited in place: its title, the editor, and the autosave that saves what's
-//! typed as versions. The Documents screen hosts one beside its tree and history; a chat hosts
-//! another in its side view.
+//! typed as versions. It's in the document's page (`page.rs`).
 //!
 //! The document is read again after every commit that touches the library, so what an agent's
 //! tools write shows without asking. Edits are saved by a debounced autosave: a burst of typing
@@ -147,7 +146,7 @@ pub struct DocPane {
     title: Option<(Entity<InputState>, Subscription)>,
     scroll: ScrollHandle,
     copy: Entity<CopyFeedback>,
-    /// The editor takes the keys once drawn, as after being opened beside a chat.
+    /// The editor takes the keys once drawn, as after its page opened.
     refocus: bool,
     _editor_events: Subscription,
     _live_events: Subscription,
@@ -246,6 +245,13 @@ impl DocPane {
         self.key = self.detail.as_ref().map(|_| key);
         self.loaded = 0;
         self.show_latest(true, cx);
+        cx.notify();
+    }
+
+    /// Saves what was typed and shows no document.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.flush(cx);
+        (self.key, self.detail, self.title, self.viewing) = (None, None, None, None);
         cx.notify();
     }
 

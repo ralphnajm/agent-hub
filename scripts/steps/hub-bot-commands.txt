@@ -62,7 +62,7 @@ within 10 entity thread id=19d0000000d-1-0 state=idle
 shot two
 click Show the output of sleep 121
 click Stop
-click Back to the conversation
+click Back to Keeper
 within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"agent"%command p_ ended: Stopped by the user%sleep 121%' => 1
 sh pgrep -f "^sleep 122" >/dev/null
 within 30 entity thread id=19d0000000d-1-0 state=idle

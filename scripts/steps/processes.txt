@@ -1,6 +1,6 @@
 # An agent starts a small server through Agent Hub's process_start tool: the
 # thread's right panel lists it under Processes with the local address it
-# showed; its row, which has no Stop, opens its log in the conversation's place,
+# showed; its row, which has no Stop, opens its output on a page,
 # under the full command; Stop there ends it (its whole process group) and the
 # row says so, with Restart.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
@@ -25,6 +25,6 @@ click Stop
 within 10 entity process id=p1 status=exited
 sql SELECT json_extract(body, '$.stopped.by') FROM entities WHERE kind = 'process' => asked
 text Stopped
-text Restart web
+text Restart
 sh for p in $(pgrep -f "http[.]server 0"); do [ "$(readlink /proc/$p/cwd)" != "$REPO" ] || exit 1; done    # the server is gone
 shot stopped

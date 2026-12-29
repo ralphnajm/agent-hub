@@ -21,15 +21,17 @@ entity review id=r1 on.ticket=t1
 textmatch Pull request PR-1 · .*
 click AH-1 Check the demo
 text Open pull request
-click 700 131
+click Open pull request
 text Approve
 # The diff viewer prepares its highlights off the UI thread and redraws when
 # they're in; a click on a line number before then is lost (gpui-component).
 text 0 / 1 viewed
+# With the sidebar hidden, the coordinates below are from the left of the window.
+click Hide sidebar
 click Files
 text More about the demo.
 settled
-click 847 173
+click 847 221
 text Comment
 # A box thrown away drops what was pasted into it.
 copy image/png $REPO/../inbox/reply.png
@@ -37,7 +39,7 @@ key ctrl+v
 file data/agent-hub/tasks/drafts/r1-review/files/*/Screenshot* PNG
 click Cancel
 nofile data/agent-hub/tasks/drafts/r1-review/files/*/Screenshot*
-click 847 173
+click 847 221
 text Comment
 type Line:
 key Return
@@ -49,7 +51,7 @@ key ctrl+Return
 text Request changes · 1
 settled
 shot pending-line
-click 102 61
+click Overview
 text Add a comment…
 click Add a comment…
 type Overall:
@@ -59,8 +61,6 @@ key ctrl+v
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND json_extract(body, '$.draft.overall') LIKE 'Overall:%](<files/%' => 1
 shot overall
 restart
-text Open pull request
-click 700 131
 text Request changes · 1
 settled
 shot restored
@@ -74,7 +74,7 @@ sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extra
 nofile data/agent-hub/tasks/drafts/r1-review/files/*/Screenshot*
 sh test "$(ls "$REPO"/../xdg/data/agent-hub/tasks/t1/files/*/Screenshot* | wc -l)" = 2
 text Changes requested
-click 700 163
+click Open pull request
 click Files
 text Filter files
 text Reply
@@ -86,14 +86,13 @@ copy image/png $REPO/../inbox/reply.png
 key ctrl+v
 file data/agent-hub/tasks/drafts/r1-review/files/*/Screenshot* PNG
 shot reply
-click 1233 551                # Reply, beside the chip
+click 1233 599                # Reply, beside the chip
 sql SELECT json_array_length(body, '$.request.threads[0].comments') FROM entities WHERE kind = 'review' AND id = 'r1' => 2
 sh test "$(ls "$REPO"/../xdg/data/agent-hub/tasks/t1/files/*/Screenshot* | wc -l)" = 3
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.text') LIKE '%Reply:%](<%/tasks/t1/files/%' AND body NOT LIKE '%OK: %' => 1
 restart
 text Changes requested
-click 700 163
-click 102 61
+click Overview
 text Changes requested
 settled
 shot posted
@@ -104,11 +103,11 @@ settled
 shot posted-thread
 # The summary and a posted comment, rewritten in place, take files too: the +
 # button is beside them, and a drop on the box adds the file.
-click 102 61
+click Overview
 click Edit summary
 text Save
 settled
-drop 535 215 $REPO/../inbox/reply.png
+drop 535 263 $REPO/../inbox/reply.png
 file data/agent-hub/tasks/drafts/r1-review/files/*/reply.png PNG
 shot summary-editor
 key ctrl+Return

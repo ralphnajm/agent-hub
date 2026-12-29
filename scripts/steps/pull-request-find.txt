@@ -9,6 +9,8 @@ key ctrl+f
 # Nothing to wait for: this checks that no bar comes on the Overview.
 wait 500
 notext Find in changes
+# With the sidebar hidden, the coordinates below are from the left of the window.
+click Hide sidebar
 click Files
 text Filter files
 text Demo line 5
@@ -19,8 +21,8 @@ mark
 shot files
 key ctrl+f
 text Find in changes
-unchanged 60 90 280 700
-unchanged 360 150 900 700
+unchanged 60 138 280 700
+unchanged 360 198 900 662
 type demo line 9
 text 1 of 2
 shot found

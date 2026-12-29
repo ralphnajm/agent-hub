@@ -16,7 +16,7 @@ use super::workspace::{WorkspaceView, show_shortcuts};
 use crate::app_usage::{ran, record};
 use ar_data::app_usage::{Command, Count, How, Place};
 use ar_store::settings::schema::Tab;
-use ar_store::ui_state::{ProjectTab, RepoTab, ViewLayout};
+use ar_store::ui_state::{PageStep, ProjectTab, RepoTab, ViewLayout};
 use ar_tasks::PullRequestId;
 
 /// How an action came about: by its keys, or from a button that dispatches it.
@@ -82,16 +82,14 @@ impl WorkspaceView {
             Command::FocusMessage => {
                 if self.sidebar.history_open {
                     self.focus_history(window, cx);
-                } else if let Some(chat) = self.active_chat().cloned() {
+                } else if let Some(chat) = self.visible_chat().cloned() {
                     chat.update(cx, |chat, cx| chat.focus_input(window, cx));
                 }
             }
             Command::NextChat => self.step_thread(1, window, cx),
             Command::PreviousChat => self.step_thread(-1, window, cx),
             Command::FindInChat => {
-                if let Some(chat) = self.visible_chat().cloned() {
-                    chat.update(cx, |chat, cx| chat.open_find(window, cx));
-                }
+                self.find_on_page(window, cx);
             }
             Command::FindInChanges => {
                 if let Some(review) = self.review_to_search(window, cx) {
@@ -123,30 +121,35 @@ impl WorkspaceView {
         }
     }
 
-    /// The pull request whose page is on screen, over another or in Pull requests.
-    pub(super) fn review_page(&self) -> Option<&Entity<PullRequestScreen>> {
-        match &self.review_screen {
-            Some(review) if self.rail() != Rail::Settings => Some(review),
-            _ if self.rail() == Rail::Reviews && !self.review_history_showing() => {
-                self.sidebar.review.and_then(|id| self.reviews_page.screen(PullRequestId(id)))
-            }
-            _ => None,
-        }
+    /// The pull request Ctrl+F finds text in: the one on screen, if it shows its Files and nothing
+    /// over it has the keys.
+    pub(super) fn review_to_search(&self, window: &mut Window, cx: &mut App) -> Option<Entity<PullRequestScreen>> {
+        let page = self.review_page()?.clone();
+        let free = !window.has_focused_input(cx) || page.read(cx).has_focus(window, cx);
+        (free && page.read(cx).tab == ScreenTab::Files).then_some(page)
     }
 
-    /// The pull request Ctrl+F finds text in, if one shows its Files: the page on screen, unless
-    /// something over it has the keys, or one beside a chat that has them.
-    pub(super) fn review_to_search(&self, window: &mut Window, cx: &mut App) -> Option<Entity<PullRequestScreen>> {
-        let review = match self.review_page() {
-            Some(page) => {
-                let free = !window.has_focused_input(cx);
-                Some(page.clone()).filter(|page| free || page.read(cx).has_focus(window, cx))
+    /// Opens the bar that finds text in what's on screen: a chat, or a process's output. Whether
+    /// that has one.
+    pub(super) fn find_on_page(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(PageStep::Process { id, .. }) = self.page_on_top() {
+            if let Some((log, _)) = self.pages.processes.get(id) {
+                log.update(cx, |log, cx| log.open_find(window, cx));
             }
-            None => {
-                (self.visible_chat()?.read(cx).review().cloned()).filter(|review| review.read(cx).has_focus(window, cx))
-            }
-        };
-        review.filter(|review| review.read(cx).tab == ScreenTab::Files)
+            return true;
+        }
+        let Some(chat) = self.visible_chat() else { return false };
+        chat.update(cx, |chat, cx| chat.open_find(window, cx));
+        true
+    }
+
+    /// Closes that bar; whether it was open.
+    pub(super) fn close_find_on_page(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(PageStep::Process { id, .. }) = self.page_on_top() {
+            let log = self.pages.processes.get(id);
+            return log.is_some_and(|(log, _)| log.update(cx, |log, cx| log.close_find(window, cx)));
+        }
+        self.visible_chat().is_some_and(|chat| chat.update(cx, |chat, cx| chat.close_find(window, cx)))
     }
 
     /// Counts the screens, tabs and panels that came on screen since the window last drew.
@@ -162,29 +165,20 @@ impl WorkspaceView {
     }
 
     fn shown_now(&self, cx: &App) -> Shown {
-        let review = self.review_screen.as_ref().filter(|_| self.rail() != Rail::Settings);
-        let screen = match review {
-            Some(review) => Some(review_tab(review.read(cx))),
-            None if self.worker_chat().is_some() => Some(Place::WorkerThread),
+        let screen = match self.page_on_top() {
             None => self.section_shown(cx),
+            Some(PageStep::Ticket { .. }) => Some(Place::Ticket),
+            Some(PageStep::PullRequest { .. }) => self.review_page().map(|screen| review_tab(screen.read(cx))),
+            Some(PageStep::Document { .. }) => Some(Place::Documents),
+            Some(PageStep::Thread(_)) => Some(Place::WorkerThread),
+            Some(PageStep::Process { .. }) => Some(Place::Process),
+            Some(PageStep::File { .. }) => Some(Place::ChatFile),
         };
-        let chat = self.visible_chat().filter(|_| review.is_none());
+        let chat = self.visible_chat();
         let mut beside = BTreeSet::new();
-        if let Some(chat) = chat {
-            if let Some(files) = chat.read(cx).files_place(cx) {
-                if !files.panel_hidden {
-                    beside.insert(if files.tab == "files" { Place::ChatFiles } else { Place::ChatChanges });
-                }
-                if files.path.is_some() {
-                    beside.insert(Place::ChatFile);
-                }
-            }
-            if chat.read(cx).review().is_some() {
-                beside.insert(Place::ChatPullRequest);
-            }
-            if self.side_pages.contains_key(&chat.entity_id()) {
-                beside.insert(Place::ChatTicket);
-            }
+        let files = chat.and_then(|chat| chat.read(cx).files_place(cx));
+        if let Some(files) = files.filter(|files| !files.panel_hidden) {
+            beside.insert(if files.tab == "files" { Place::ChatFiles } else { Place::ChatChanges });
         }
         if self.terminals_open(cx) {
             beside.insert(Place::Terminal);
@@ -236,9 +230,7 @@ impl WorkspaceView {
 
     fn tickets_view_shown(&self) -> Place {
         let view = self.board.view();
-        if self.task_page_open().is_some() {
-            Place::Ticket
-        } else if self.board.showing == Showing::Deleted {
+        if self.board.showing == Showing::Deleted {
             Place::TicketsDeleted
         } else if view.scope != TicketScope::All {
             Place::ProjectTickets

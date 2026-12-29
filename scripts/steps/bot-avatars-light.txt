@@ -99,9 +99,9 @@ sh git -C "$REPO" for-each-ref refs/agent-hub/reviews/r1 | grep -q head
 settled
 shot review
 # The filters name each bot with its face.
-click Tickets                  # back to the ticket
+key Escape                     # back to the ticket
 text Leave a comment…
-click 421 19                  # Tickets
+key Escape                     # and to the board
 text Search tickets
 click Filter
 settled

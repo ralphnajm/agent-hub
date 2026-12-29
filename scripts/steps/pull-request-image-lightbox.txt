@@ -12,13 +12,12 @@ key Return
 within 15 item OK: Review r1
 shot review-link
 click 1150 317
-text Open PR-1 in full
-click Open PR-1 in full
+text PR-1, current page
 click Files
 text Filter files
 text Preview image
 shot review-files
-click 1100 101
+click Preview image
 text Image preview
 text 320 × 180
 notext Open with system app

@@ -23,6 +23,7 @@ use gpui_component::{ActiveTheme as _, h_flex};
 pub use screen::{PullRequestScreen, ScreenEvent, ScreenTab};
 
 use super::thread_route::Route;
+use super::trail;
 use super::workspace::WorkspaceView;
 use crate::pull_requests::PullRequestEvent;
 use crate::runner::ThreadRunner;
@@ -120,8 +121,7 @@ impl WorkspaceView {
         cx.default_global::<crate::ui::avatar::People>().set_people(self.tasks.people());
         let reviews = self.reviews.clone();
         reviews.update(cx, |reviews, cx| reviews.sync(self.tasks.tasks(), cx));
-        let beside: Vec<_> = self.chats.values().filter_map(|chat| chat.read(cx).review().cloned()).collect();
-        for screen in self.review_screen.iter().cloned().chain(beside) {
+        for screen in self.reviews_page.screens().cloned().collect::<Vec<_>>() {
             let id = screen.read(cx).id;
             let (names, parties) = (self.review_names(id), self.review_parties(id));
             let thread = self.review_thread(id, cx);
@@ -526,7 +526,9 @@ impl WorkspaceView {
                     use gpui_component::{WindowExt as _, notification::Notification};
                     self.keep_answer_files(*id, answer);
                     // A box with unsent text keeps the screen, and its text, to post or discard.
-                    let screen = self.review_screen.clone().filter(|screen| screen.read(cx).id == *id);
+                    // Opened from another page, it goes back there; picked in Pull requests, it stays.
+                    let over = self.page_on_top().is_some() && self.review_on_screen() == Some(*id);
+                    let screen = self.review_page().filter(|_| over).cloned();
                     let unsent =
                         screen.as_ref().is_some_and(|screen| screen.update(cx, |s, cx| s.keep_unsent(window, cx)));
                     self.reviews.update(cx, |reviews, cx| reviews.submitted(*id, cx));
@@ -558,7 +560,7 @@ impl WorkspaceView {
                     }
                     // A plain comment (not offered in the UI) keeps the screen open.
                     if screen.is_some() && !unsent && answer.verdict != Verdict::Commented {
-                        self.close_review(window, cx);
+                        self.go_back(window, cx);
                     }
                 }
                 Err(err) => {
@@ -689,45 +691,6 @@ impl WorkspaceView {
         }))
     }
 
-    /// Goes where a review beside a chat asked to: its thread or its ticket.
-    pub(crate) fn follow_review_event(&mut self, event: &ScreenEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match event {
-            ScreenEvent::OpenThread(thread) => {
-                self.open_linked_thread(thread, window, cx);
-            }
-            ScreenEvent::OpenTask(task) => self.follow_task(*task, window, cx),
-            ScreenEvent::Close | ScreenEvent::OpenFull => {}
-        }
-    }
-
-    /// Opens review `id` on its own screen, in the main area, over what's
-    /// shown; Back returns to it.
-    pub(crate) fn open_review(&mut self, name: impl Into<PullRequestRef>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(screen) = self.new_review_screen(name, window, cx) else { return };
-        self.review_events =
-            Some(cx.subscribe_in(&screen, window, |this, _, event: &ScreenEvent, window, cx| match event {
-                ScreenEvent::Close | ScreenEvent::OpenFull => this.close_review(window, cx),
-                event => {
-                    this.close_review(window, cx);
-                    this.follow_review_event(event, window, cx);
-                }
-            }));
-        screen.update(cx, |screen, cx| screen.focus(window, cx));
-        self.review_screen = Some(screen);
-        cx.notify();
-    }
-
-    /// Closes the review screen, back to what it covered.
-    pub(crate) fn close_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.review_screen.take().is_some() {
-            self.review_events = None;
-            if self.tickets_shown() && self.task_page_open().is_some() {
-                self.focus_board(window, cx);
-            }
-            cx.notify();
-        }
-    }
-
     /// The open review of ticket `id`, if any.
     pub(crate) fn open_review_of(&self, id: TaskId) -> Option<PullRequestId> {
         self.tasks.tasks().open_review_of(id).map(|review| review.id)
@@ -808,15 +771,17 @@ impl WorkspaceView {
         match self.request_review(&role, &caller, review(), Some(&target), None, cx) {
             Ok(text) => {
                 Self::push_test_review(&runner, &text, cx);
-                if let Some(id) = crate::pull_requests::review_id(&text) {
-                    self.open_review(id, window, cx);
+                let named =
+                    crate::pull_requests::review_id(&text).and_then(|name| self.tasks.tasks().review_named(name));
+                if let Some(id) = named.map(|review| review.id) {
+                    self.open_page(trail::pull_request(id), window, cx);
                 }
             }
             Err(err) => tracing::warn!("The test pull request wasn't made: {err}"),
         }
         // `AR_TEST_TASKS=1`: the Tasks view instead, with the ticket and its review marker on the board.
         if std::env::var_os("AR_TEST_TASKS").is_some() {
-            self.close_review(window, cx);
+            self.go_back(window, cx);
             self.show_ticket_board(cx);
         }
     }

@@ -50,7 +50,7 @@ entity thread "title=Task AH-1: Review the index" state=paused
 noitem Are you there?
 shot paused
 # The ticket's card shows the pause, quietly.
-click Back
+key Escape
 text Leave a comment…
 key Escape
 text Search tickets

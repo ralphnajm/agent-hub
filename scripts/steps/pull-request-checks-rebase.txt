@@ -18,7 +18,7 @@ click Display options
 click List
 click AH-1 Check the demo
 text Open pull request
-click 700 131                 # Review row
+click Open pull request
 within 60 textmatch Can't merge yet.*check unit failed.*
 disabled Approve
 described Approve => The merge gate: check unit failed
@@ -32,10 +32,12 @@ enabled Approve
 text Merge anyway
 shot behind
 # A comment box, first left empty: a click elsewhere closes it, and does its own job.
+# With the sidebar hidden, the coordinates below are from the left of the window.
+click Hide sidebar
 click Files
 text More about the demo.
 settled
-click 847 173
+click 847 221
 text Comment
 shot box
 click Overview
@@ -44,7 +46,7 @@ click Files
 settled
 notext Cancel
 # With text in it, it stays through the same clicks.
-click 847 173
+click 847 221
 text Comment
 type Mention the wording.
 click Overview

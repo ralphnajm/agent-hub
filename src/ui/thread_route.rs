@@ -2,12 +2,14 @@
 //! threads: a link to one opens its ticket, a bot's own chat opens as that
 //! bot, and only the operator's threads open as chats. Every link to a thread
 //! goes through here ([`WorkspaceView::open_linked_thread`]); the ways into
-//! a bot's thread are its ticket's menu and, without a ticket, the pill of the bot's sessions
-//! (`worker_view`).
+//! a bot's thread are its ticket's menu and, without a ticket, the pill of the bot's sessions,
+//! which open it as a page to read (`PageStep::Thread`).
 
 use gpui::{App, Context, Window};
 
 use super::hover_card::Target;
+use super::pages::open_page;
+use super::trail;
 use super::workspace::WorkspaceView;
 use ar_store::threads::Participants;
 use ar_tasks::participants::bot_of;
@@ -69,19 +71,11 @@ impl WorkspaceView {
         };
         match route {
             Route::Bot(id) => self.open_bot(&id, window, cx),
-            Route::Ticket(id) => Self::open_ticket_here(id, window, cx),
+            // Over what's on screen, which may be the chat with the link.
+            Route::Ticket(id) => open_page(trail::ticket(id), window, cx),
             Route::Thread => self.open_thread(&thread.repo, &thread.id, window, cx),
         }
         true
-    }
-
-    /// Opens ticket `id` as a link to it does: beside the chat on screen, else on its page.
-    pub(super) fn open_ticket_here(id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
-        let workspace = cx.entity();
-        // After this update: the chat it opens beside reads the workspace.
-        window.defer(cx, move |window, cx| {
-            super::chat::open_target_here(&workspace, &Target::Ticket(id), window, cx);
-        });
     }
 
     /// Lets go of the operator's places in threads that are a bot's now, their

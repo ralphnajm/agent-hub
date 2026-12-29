@@ -45,7 +45,7 @@ entity task_plan task=t1 versions.0.state=superseded versions.1.state=approved
 sql SELECT json_extract(body, '$.author.type') FROM entities WHERE kind = 'doc_version' AND id = 'DOC-1.0000000002' => operator
 text Version 1
 shot approved
-click Tickets
+click Back to AH-1
 text approved version 1 of the plan
 text wrote version 2 of the plan
 sh python3 scripts/mcp-call.py "hello hubie" task_get '{"id": "t1"}' "Plan DOC-1: version 2: approved (written by the operator)"
@@ -65,11 +65,11 @@ shot sent-back
 # A ticket without a plan: New plan makes its document and opens it, with nothing to decide.
 sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Import the board\", \"purpose\": \"The way back.\", \"repo\": \"$REPO\", \"assignee\": \"operator\"}" "Made"
 click Tickets
-click Back to tickets
+click Back to My tickets
 text Search tickets
 click AH-2 Import the board
 click New plan
 entity task_plan task=t2 versions.0.state=approved
 sql SELECT json_extract(body, '$.title') FROM entities WHERE kind = 'document' AND id = 'DOC-2' => AH-2 plan: Import the board
-text Search documents
+text DOC-2, current page
 notext Approve the plan

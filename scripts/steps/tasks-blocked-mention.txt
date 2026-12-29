@@ -41,7 +41,7 @@ sh python3 scripts/mcp-call.py "Task AH-1: Sign the release" task_update '{"stat
 entity task "title=Sign the release" status=in_development
 notext @Hubie answered
 # Blocking on the operator: a notification (not while on the page) and Waiting on me.
-click Back to tickets                  # Back to the board
+click Back to All tickets                  # Back to the board
 text Search tickets
 sh python3 scripts/mcp-call.py "hello hubie" task_create '{"title": "Rotate the key", "assignee": "bot:hubie"}'
 sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t2", "status": "blocked", "comment": "Can you rotate it in the vault, @you?"}' "waiting on @operator"
@@ -66,7 +66,7 @@ within 30 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000b-1-0' AND
 sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t2", "status": "to_do"}'
 entity task "title=Rotate the key" status=to_do
 notext You answered
-click Back to tickets                 # Tasks
+click Back to Waiting on me              # Tasks
 mark
 click All tickets
 text AH-1 Sign the release

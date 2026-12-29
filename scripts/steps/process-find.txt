@@ -21,9 +21,8 @@ shot page
 key ctrl+f
 text Find in output
 notext 0 matches
-# The bar moves nothing: the header's name and the output beside it stay.
-unchanged 380 45 200 60
-unchanged 385 125 80 690
+# The bar moves nothing: the output beside it stays.
+unchanged 385 90 80 690
 type line-60
 text 1 of 1
 notext Follow output
@@ -53,7 +52,7 @@ key Escape
 notext Find in output
 click Follow output
 notext Follow output
-restored 385 125 480 600
+restored 385 90 480 600
 # The keyboard is the terminal's again.
 type typed to it
 key Return
@@ -78,7 +77,7 @@ sh python3 scripts/mcp-call.py "review the demo" process_logs '{"id":"p1","lines
 click Stop
 within 10 entity process id=p1 status=exited
 text Restart
-click Back to the conversation
+key Escape
 notext Copy the output
 text Restart seq -f Line-%g 60; echo A warning; cat
 click Show the output of seq -f Line-%g 60; echo A warning; cat

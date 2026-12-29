@@ -91,8 +91,8 @@ key Escape
 click Project tickets
 click AH-1 Pricing page
 text Back to Website
-text Back to projects
-notext Back to tickets
+text Back to Projects
+notext Back to All tickets
 shot ticketpage
 click Back to Website
 text Project overview
@@ -107,10 +107,10 @@ text Project tickets
 # Opened from All tickets, the same ticket goes back there.
 click All tickets
 click AH-1 Pricing page
-text Back to tickets
+text Back to All tickets
 notext Back to Website
 key Escape
-notext Back to tickets
+notext Back to All tickets
 text Search tickets
 # A ticket open in a project is still the project's after a restart.
 click Project Website
@@ -198,14 +198,14 @@ entity project id=p1 archived=true
 notext Project Website
 shot archived
 # The list's tabs: an archived project is on its own, and a search by name narrows the rest.
-click Back to projects
+click Back to Projects
 notext Website
 click Archived
 click Website
 click Restore project
 within 9 sql SELECT coalesce(json_extract(body, '$.archived'), 0) FROM entities WHERE kind = 'project' AND id = 'p1' => 0
 sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.project') = 'p1' => 3
-click Back to projects
+click Back to Projects
 click Active
 text Website
 click Planned

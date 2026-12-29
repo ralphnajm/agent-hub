@@ -22,6 +22,8 @@ use markdown::mdast;
 use self::references::Reference;
 use super::ChatView;
 use crate::ui::hover_card::{self, HoverCardExt as _, Place, Target};
+use crate::ui::pages::open_page;
+use crate::ui::trail;
 use crate::ui::workspace::WorkspaceView;
 use crate::ui::{
     attachments,
@@ -160,10 +162,8 @@ fn chat_links_with_images(text: TextView, view: &gpui::Entity<ChatView>, gallery
 /// the workspace in the viewer, an image in the lightbox (with the others of
 /// `gallery`), another file with the system's app, or a web page.
 fn open_url(url: &str, view: &gpui::Entity<ChatView>, gallery: &[Picture], window: &mut Window, cx: &mut App) {
-    if Reference::is_internal(url) {
-        if let Some(reference) = Reference::from_url(url, &crate::tasks::hosted_keys(cx)) {
-            open_reference(reference, view, window, cx);
-        }
+    if open_internal(url, window, cx) {
+        // A ticket, review or document.
     } else if let Some((path, line)) = parse_url(url) {
         view.update(cx, |this, cx| this.open_link(path, line, window, cx));
     } else if let Some(path) = url.strip_prefix(FILE_SCHEME) {
@@ -243,63 +243,37 @@ pub(crate) fn open_internal(url: &str, window: &mut Window, cx: &mut App) -> boo
         (Reference::from_url(url, &crate::tasks::hosted_keys(cx)), hover_card::workspace(cx))
         && is_live(url, workspace.read(cx), cx)
     {
-        open_here(&workspace, reference, window, cx);
+        open_reference(reference, window, cx);
     }
     true
 }
 
-/// Opens what `target` points at where the user is: beside the chat on screen, else on its own page.
-pub(crate) fn open_target_here(
-    workspace: &gpui::Entity<WorkspaceView>,
-    target: &Target,
-    window: &mut Window,
-    cx: &mut App,
-) -> bool {
+/// Opens what `target` points at over what's on screen, if it's a ticket, review or document.
+pub(crate) fn open_target(target: &Target, window: &mut Window, cx: &mut App) -> bool {
     let reference = match target {
         Target::Ticket(id) => Reference::Ticket(*id),
         Target::Review(name) => Reference::Review(*name),
         Target::Document(key) => Reference::Document(*key),
         Target::Thread(_) | Target::File { .. } => return false,
     };
-    open_here(workspace, reference, window, cx);
+    open_reference(reference, window, cx);
     true
 }
 
-fn open_here(workspace: &gpui::Entity<WorkspaceView>, reference: Reference, window: &mut Window, cx: &mut App) {
-    let chat = workspace.read(cx).visible_chat().cloned();
-    open_in(workspace, chat.as_ref(), reference, window, cx);
-}
-
-/// Opens `reference` beside `chat` when there is one, else on its own page.
-fn open_in(
-    workspace: &gpui::Entity<WorkspaceView>,
-    chat: Option<&gpui::Entity<ChatView>>,
-    reference: Reference,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    match (reference, chat) {
-        (Reference::Ticket(id), Some(chat)) => {
-            ChatView::open_ticket(chat, id, window, cx);
+fn open_reference(reference: Reference, window: &mut Window, cx: &mut App) {
+    let step = match reference {
+        Reference::Ticket(id) => trail::ticket(id),
+        Reference::Document(key) => trail::document(key),
+        // By the id it has now.
+        Reference::Review(name) => {
+            let workspace = hover_card::workspace(cx);
+            let Some(id) = workspace.and_then(|w| w.read(cx).tasks.tasks().review_named(name).map(|r| r.id)) else {
+                return;
+            };
+            trail::pull_request(id)
         }
-        (Reference::Ticket(id), None) => workspace.update(cx, |workspace, cx| workspace.follow_task(id, window, cx)),
-        (Reference::Review(name), Some(chat)) => ChatView::open_review(chat, name, window, cx),
-        (Reference::Review(name), None) => {
-            workspace.update(cx, |workspace, cx| workspace.open_review(name, window, cx));
-        }
-        (Reference::Document(key), Some(chat)) => ChatView::open_document(chat, key, window, cx),
-        (Reference::Document(key), None) => workspace.update(cx, |workspace, cx| workspace.show_document(key, cx)),
-    }
-}
-
-/// A link clicked in a chat: opens beside that chat.
-fn open_reference(reference: Reference, view: &gpui::Entity<ChatView>, window: &mut Window, cx: &mut App) {
-    if let Some(workspace) = view.read(cx).workspace.as_ref().and_then(gpui::WeakEntity::upgrade) {
-        let exists = reference.exists(workspace.read(cx).tasks.tasks(), workspace.read(cx).documents.read(cx));
-        if exists {
-            open_in(&workspace, Some(view), reference, window, cx);
-        }
-    }
+    };
+    open_page(step, window, cx);
 }
 
 /// Keeps the user's own formatting and makes references clickable inside selectable text.

@@ -30,12 +30,12 @@ key ctrl+Return
 entity task "title=Login screen" "purpose=WW-9514 has the design"
 settled
 shot sent
-# Each opens the ticket, whose page has its key as a chip in the header (this one has none).
+# Each opens the ticket, whose page has its key among its properties (this one has none).
 notext WW-9514
 click 457 405                 # WW-9514 in the comment
-enabled WW-9514
+text Open WW-9514 in Linear
 shot opened
-click Back to tickets
+click Back to My tickets
 click AH-1 Login screen
 notext WW-9514
 # The sent comment isn't in the box again.
@@ -44,10 +44,10 @@ settled
 shot returned
 # A press needs a frame before its release here, which a click doesn't leave: a drag in place does.
 drag 657 326 658 326          # WW-9514 in "marked it blocked by WW-9514"
-enabled WW-9514
-click Back to tickets
+text Open WW-9514 in Linear
+click Back to My tickets
 click AH-1 Login screen
 notext WW-9514
 settled
 click 449 129                 # WW-9514 in the description
-enabled WW-9514
+text Open WW-9514 in Linear

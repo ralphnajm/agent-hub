@@ -520,6 +520,33 @@ sizes and Clear (the app's own folders, off the UI thread), and reading the repo
 the file tree, file views and diffs (the user's files, shown as they are). The updater (curl and
 its script) isn't wired to the UI yet; when it is, it belongs in a connector's effect.
 
+## Pages and their paths
+
+Each section of the rail has its own page: a bot, a chat, a tickets view, a project, a repo, or a
+list with what's picked in it (`ar_data::ui_state::SectionPage`). A ticket, a pull request, a
+document, a bot's thread, a process's output and a file open over it (`PageStep`), one from another,
+each filling the main area. That's the section's path (`Trail`), kept for every section in the UI
+state (`UiState::trails`), so the rail finds each as it was left, also after a restart.
+
+- [`ui::trail`](../src/ui/trail.rs) has the rules, as plain data: a page opens at the end of the
+  path, or goes back to itself if it's in there already (the section's own page counts); the next file
+  of a chat replaces the one shown; what's gone leaves; and a path belongs to the page under it,
+  so with another chat or project there it's empty.
+- [`ui::pages`](../src/ui/pages.rs) shows them. `WorkspaceView::page_on_top` is the page on screen
+  when it isn't the section's own: everything that asks what the user sees goes through it. What's
+  clicked in the content area opens with `open_page`; the search, notifications and Next pull request
+  with `open_fresh`, in the page's own section with nothing before it; picking something in a sidebar
+  empties its section's path (`leave_pages`). A page is made when it's first shown (`prepare_page`) and
+  its state (`Pages`) lives while it's in a path. Pull requests share one screen with their own
+  section.
+- `drop_gone` takes what was deleted out of the paths when tickets, documents, threads or processes
+  change, and once at the start.
+- [`ui::breadcrumbs`](../src/ui/breadcrumbs.rs) draws the path in the title bar.
+- Escape goes to what's open in the page first (a picker, a dialog, the find bar, a text box), then
+  one step back, however long it's held (`Pages::watch_escape`). Stop Turn has the same key and passes
+  it on while a page is on top, so the turn of a chat under a page isn't stopped by it.
+- A chat under a page isn't on screen (`visible_chat`): it goes unread and its notifications show.
+
 ## Repos and agent sessions
 
 Agent Hub suggests Git checkouts during setup. Opening a new folder through setup, the repo
@@ -574,7 +601,7 @@ leading a session and process group of its own ([`ar_pty::run`](../crates/ar-pty
   run, `processes::listed`), following the entities: a dot
   for where each stands, how long it has run, its address (which opens in the browser), and
   Restart once it ended
-  ([`ui::processes`](../src/ui/processes.rs)). A row opens it in the conversation's place, as a
+  ([`ui::processes`](../src/ui/processes.rs)). A row opens its page (`PageStep::Process`), a
   terminal attached to it (see Terminals): the log file read as it grows (the last 2 MB at first,
   20,000 lines of scrollback) at the view's size, which becomes its PTY's, with Stop,
   copy and search (Ctrl+F). Its first line is the command, which only the view has (`Terminal::start_with`): it's in
@@ -1725,14 +1752,14 @@ the last turn again ([A turn that failed](#a-turn-that-failed)).
 The chat of such a thread is for reading ([`ui::chat::read_only`](../src/ui/chat/read_only.rs)):
 a bar naming the bot, which opens its chat, takes the message box's place, and nothing that
 writes, answers or steers is offered. Scrolling, find, copying, the files and changes, and
-processes (with Stop) stay. From its ticket it opens over the ticket's page, with Back
-([`ui::worker_view`](../src/ui/worker_view.rs)), and a restart restores the ticket, not it.
+processes (with Stop) stay. From its ticket it opens over the ticket's page, as a page of the path
+(`PageStep::Thread`, see [Pages and their paths](#pages-and-their-paths)).
 The data migration `2026_12_22_bot_threads_without_the_operator` took the operator out of the
 threads they had written in before.
 
 The operator doesn't come across such a thread either. Every link to a thread goes through
 `WorkspaceView::open_linked_thread` ([`ui::thread_route`](../src/ui/thread_route.rs)): a bot's own
-chat opens as that bot, a bot's worker or planner as its ticket (beside the chat on screen, as
+chat opens as that bot, a bot's worker or planner as its ticket (over what's on screen, as
 links to tickets do), and only the operator's threads as chats. With no ticket left there's
 nothing to open, and the link is drawn as plain text. Lists of threads (Conversations, History,
 `@`, the Linked thread filter, a ticket's Threads) leave out what `WorkspaceView::threads_bot`
@@ -1858,7 +1885,7 @@ reads and writes one JSON-RPC message per line over stdio.
 | `workspace_info` | Reports the thread's workspace and Git information. |
 | `changed_files` | Lists changes in the workspace. |
 | `file_diff` | Returns a workspace file's diff. |
-| `reveal_file` | Opens a file in the thread's file viewer, optionally at a line. |
+| `reveal_file` | Opens a file for the user, optionally at a line, while they look at the thread or a file of it; elsewhere it's an error that says so. |
 | `set_steps` | Replaces the thread's displayed progress checklist with the supplied steps (not a ticket's Plan: see `task_plan`). |
 | `task_get`, `task_list` | Read tasks, of every repo, as everyone in a Linear workspace sees all its issues; `task_get` lists a task's files by their paths. |
 | `settings_get`, `settings_set` | Read the settings the Settings page lists (`settings_get`: every one with its id, tab, label, description, kind, value, default and what it allows, or one by `id`, or those a `search` of words finds) and change one (`settings_set`, as the caller's actor through `Store::set_as`, validated by the setting's kind exactly as the page does, with an error that says what the setting allows). A key (`Kind::Secret`) has no value in any answer and `settings_set` refuses it before looking at the value; buttons, versions and the agent switches are listed but not settable. Every role. |
@@ -2605,7 +2632,7 @@ below show the defaults when the corresponding XDG variables are unset.
 | `~/.local/share/agent-hub/tasks/<id>/files/<file id>/<name>` | A task's attachments, copied in when added; the task's `files` in `hub.db` record each one's name, size, type, who added it and when, and its description and comments link them as `files/<file id>/<name>`. Kept while the task is deleted, so restoring it brings them back. Files pasted or dropped into a text not saved yet wait in `tasks/drafts/<draft>/files/`. Those of a pull request's text boxes share the draft `<review>-review` and move, as each text is posted, to the pull request's home: its ticket's folder, or `tasks/reviews/<review>/`. A project's descriptions and updates keep theirs in `tasks/projects/<P-n>/`, an update box's waiting in the draft `<project>-update`. A hosted text links an uploaded file by the host's address, and `hosted_file` entities in `hub.db` say which copy here each is ([Hosted items](#hosted-items)) | File-specific |
 | `~/.local/share/agent-hub/tasks/index.json` | Current and deleted tasks and ID counter, as Agent Hub kept them before the data layer: imported once into `hub.db` and no longer written | 2 |
 | `~/.local/share/agent-hub/tasks/<id>.jsonl` | Per-task history and record log, as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 2 |
-| `~/.local/state/agent-hub/ui-state.json` | Where the user left the app (each repo's open thread and file viewer, the open task and bot, the sidebar, pane widths, filters, scroll positions, the window's position, unsent task drafts), as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 9 |
+| `~/.local/state/agent-hub/ui-state.json` | Where the user left the app (each repo's open thread and file viewer, the paths open and the bot, the sidebar, pane widths, filters, scroll positions, the window's position, unsent task drafts), as Agent Hub kept it before the data layer: imported once into `hub.db` and no longer written | 11 |
 | `~/.cache/agent-hub/agents/<agent>-<cli version>.json` | What each agent offered, as Agent Hub kept it before the data layer; no longer read or written (`hub.db` keeps it now) | 1 |
 | `~/.local/state/agent-hub/agents.json` | Supervisor's running-process record | Unversioned |
 | `~/.cache/agent-hub/hosted-files/<id>/image.<ext>`, `video.<ext>` | Images and videos other people put in texts on GitHub and Linear, fetched to show here; one that goes is fetched again at the next start | Unversioned |
@@ -2722,12 +2749,11 @@ wait (`Standing::Running`). Its row in Conversations and the hover card of its c
 thread, so a state takes the last one's place without moving the rows below; details are in its
 tooltip, and its end holds Pause or Resume, disabled with the reason when neither applies.
 
-A ticket's page belongs to the tickets view it's open in, so its breadcrumb and going back follow where it was opened
-from: a project's view leads back to the project's tab, All tickets' to its board or list, and each view keeps its
+A ticket opens over the page it was opened from ([Pages and their paths](#pages-and-their-paths)): from a project it
+leads back to the project's tab, from a view to its board or list, and each view keeps its
 filters and scroll positions (the board's columns too). A view also keeps its layout and what it groups by
 (`ui_state::ViewGrouping`: status, project, assignee, priority, or milestone in a project); the groups, and the
-change that dropping a card on one makes, are in [`src/ui/grouping.rs`](../src/ui/grouping.rs). Links followed from a page in the section keep the view
-(`follow_task`); chats, search and notifications open the ticket under All tickets (`select_task`). The tools `project_list`,
+change that dropping a card on one makes, are in [`src/ui/grouping.rs`](../src/ui/grouping.rs). The tools `project_list`,
 `project_get`, `project_create` and `project_update` take a project by its name or id, as do the
 `project` parameters of `task_create`, `task_update` (`null` takes a ticket out of its project) and
 `task_list`.

@@ -46,16 +46,16 @@ named! {
         ChatChanges = "chat.changes",
         /// The file tree, in the same panel.
         ChatFiles = "chat.files",
-        /// A file open in the chat's place.
+        /// A file open from a chat.
         ChatFile = "chat.file",
-        ChatTicket = "chat.ticket",
-        ChatPullRequest = "chat.pull_request",
         ChatHistory = "chat_history",
         Bot = "bot",
         BotSettings = "bot.settings",
         NewBot = "new_bot",
-        /// The thread of a bot's agent, read over its ticket.
+        /// The thread of a bot's agent, opened to read.
         WorkerThread = "worker_thread",
+        /// A process's output.
+        Process = "process",
         TicketsBoard = "tickets.board",
         TicketsList = "tickets.list",
         TicketsDeleted = "tickets.deleted",
@@ -391,6 +391,15 @@ mod tests {
             |read: &Reader<'_>| Ok(read.conn.query_row("SELECT count(*) FROM actions", [], |row| row.get(0))?);
         assert_eq!(hub.read::<i64>(actions).unwrap(), 0);
         assert!(heard.try_recv().is_err());
+    }
+
+    #[test]
+    fn days_counted_under_a_name_thats_gone_still_read() {
+        let hub = Hub::in_memory().unwrap();
+        let day = date(2026, 12, 28);
+        let sql = "INSERT INTO app_usage (day, what, name, way, count, millis) VALUES (?1, 'opened', 'chat.ticket', '', 4, 0)";
+        hub.writer().execute(sql, [day.to_string()]).unwrap();
+        assert_eq!(found(&hub, day, day), [row("chat.ticket", "", 4, 0)]);
     }
 
     #[test]

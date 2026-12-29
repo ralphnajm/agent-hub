@@ -498,7 +498,7 @@ impl WorkspaceView {
     /// Closes the dropdown once its repo isn't what shows.
     pub(super) fn follow_branch_picker(&mut self) {
         let page =
-            self.sidebar.repo_page.as_ref().filter(|_| self.rail() == Rail::Repos && self.review_screen.is_none());
+            self.sidebar.repo_page.as_ref().filter(|_| self.rail() == Rail::Repos && self.page_on_top().is_none());
         let shown = page.map(|page| page.repo.clone());
         if self.branch_picker.as_ref().is_some_and(|(repo, _)| shown.as_ref() != Some(repo)) {
             self.branch_picker = None;

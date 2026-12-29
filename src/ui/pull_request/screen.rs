@@ -56,7 +56,7 @@ use crate::ui::avatar::Who;
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::empty::empty_state;
 use crate::ui::files::{Folder, kind_color, line_counts, split_path};
-use crate::ui::host_mark::key_button;
+use crate::ui::host_mark::host_row;
 use crate::ui::hover_card::{HoverCardExt as _, Target as Link, hover_link};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::keep_place::KeepPlace;
@@ -109,8 +109,6 @@ const PROPERTIES_WIDTH: f32 = 280.;
 pub enum ScreenEvent {
     /// Back to where the screen was opened from.
     Close,
-    /// Shown beside a chat: the whole-app page instead.
-    OpenFull,
     OpenThread(ThreadRef),
     OpenTask(TaskId),
 }
@@ -659,8 +657,6 @@ pub struct PullRequestScreen {
     /// reads its branch again as it moves, lives as long.
     _folder: Entity<Folder>,
     pub tab: ScreenTab,
-    /// Shown in a pane beside a chat: narrow, with its own header, unified, no file list.
-    pane: bool,
     mode: DiffMode,
     loaded: Option<Result<Loaded, String>>,
     requested: Option<PullRequestSnapshot>,
@@ -806,7 +802,6 @@ impl PullRequestScreen {
             repo: path,
             _folder: folder.clone(),
             tab: ScreenTab::Overview,
-            pane: false,
             mode,
             loaded: None,
             requested: None,
@@ -1723,48 +1718,6 @@ impl PullRequestScreen {
         }
     }
 
-    /// Shows the review in a pane beside a chat: narrow, so the diff is unified
-    /// (the saved layout stays as it was) and the file list and the header's
-    /// back button give way to the pane's own header.
-    pub fn set_pane(&mut self, cx: &mut Context<Self>) {
-        self.pane = true;
-        self.mode = DiffMode::Unified;
-        self.diff.update(cx, |diff, cx| diff.set_mode(DiffMode::Unified, cx));
-        cx.notify();
-    }
-
-    /// The pane's header: its key, which opens its own page, the title and Close.
-    fn render_pane_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        let review = self.reviews.read(cx).get(self.id);
-        let title = review.map_or_default(|review| review.title.clone());
-        let key = review.map_or_default(PullRequest::key);
-        h_flex()
-            .flex_none()
-            .h(px(40.))
-            .pl_3()
-            .pr_2()
-            .gap_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                key_button("review-open-full", &key, cx)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ScreenEvent::OpenFull))),
-            )
-            .child(
-                div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title)),
-            )
-            .child(
-                Button::new("review-close")
-                    .icon(icon(IconName::X, IconSize::Md))
-                    .ghost()
-                    .small()
-                    .accessibility_label("Close pull request")
-                    .tooltip("Close (Esc)")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ScreenEvent::Close))),
-            )
-    }
-
     /// Lays the diff out as `mode`, in this review and the ones opened from now on.
     fn set_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
         self.mode = mode;
@@ -1784,6 +1737,10 @@ impl PullRequestScreen {
         let modifiers = event.keystroke.modifiers;
         if key == "escape" {
             cx.stop_propagation();
+            // Held, it takes only one step.
+            if event.is_held {
+                return;
+            }
             if self.editing.is_some() {
                 self.cancel_editing(window, cx);
             } else if self.composer.is_some() {
@@ -1807,65 +1764,42 @@ impl PullRequestScreen {
         cx.stop_propagation();
     }
 
-    /// The top bar: back, the ticket and the review's title.
-    pub fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let title = self.reviews.read(cx).get(self.id).map_or_default(|task| task.title.clone());
-        let hosted =
-            self.reviews.read(cx).get(self.id).and_then(|review| review.remote.clone().map(|r| (r, review.key())));
-        let ticket = self.reviews.read(cx).get(self.id).and_then(PullRequest::ticket);
-        let ticket_key = ticket.map(|id| self.reviews.read(cx).ticket_key(id));
-        h_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .px_2()
-            .gap_2()
-            .text(Text::Sm, cx)
-            .child(
-                Button::new("review-back")
-                    .icon(icon(IconName::ArrowLeft, IconSize::Md))
-                    .ghost()
-                    .small()
-                    .tooltip("Back (Esc)")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ScreenEvent::Close))),
-            )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1p5()
-                    .text_color(theme.muted_foreground)
-                    .children(ticket.map(|ticket| {
-                        h_flex()
-                            .flex_none()
-                            .gap_1p5()
-                            .child(
-                                h_flex()
-                                    .id("review-ticket")
-                                    .hover_card(Link::Ticket(ticket))
-                                    .gap_1p5()
-                                    .cursor_pointer()
-                                    .hover(|style| style.text_color(theme.foreground))
-                                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ScreenEvent::OpenTask(ticket))))
-                                    .child(icon(IconName::SquareKanban, IconSize::Sm))
-                                    .child(SharedString::from(ticket_key.clone().unwrap_or_default())),
-                            )
-                            .child(icon(IconName::ChevronRight, IconSize::Sm))
-                    }))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme.foreground)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(SharedString::from(title)),
-                    ),
-            )
-            .children(self.render_checks_button(cx))
-            .children(hosted.map(|(remote, key)| crate::ui::host_mark::host_chip("review-host".into(), &remote, &key)))
-            .child(pane_toggle(Pane::ReviewProperties, Side::Right, "pull request properties"))
-            .into_any_element()
+    /// What the top bar has on the right: the checks, and hiding the properties.
+    pub fn header_actions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let checks = self.render_checks_button(cx).map(IntoElement::into_any_element);
+        let properties = pane_toggle(Pane::ReviewProperties, Side::Right, "pull request properties");
+        checks.into_iter().chain([properties.into_any_element()]).collect()
+    }
+
+    /// The title over the tabs, so it's there on each: up to two lines, all of it on hover, and
+    /// edited by a click.
+    fn render_title(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let title = SharedString::from(self.reviews.read(cx).get(self.id)?.title.clone());
+        let row = div().flex_none().w_full().px_4().pt_3().pb_1();
+        if let Some(Editing::Title(input)) = &self.editing {
+            return Some(row.child(Input::new(input).large()));
+        }
+        let can_edit = self.can_edit_review(cx);
+        let full = title.clone();
+        Some(
+            row.child(
+                div()
+                    .id("review-title")
+                    .role(gpui::Role::Button)
+                    .aria_label("Edit title")
+                    .w_full()
+                    .overflow_hidden()
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .text(Text::Xl, cx)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                    .when(can_edit, |this| {
+                        this.cursor_text().on_click(cx.listener(|this, _, window, cx| this.edit_title(window, cx)))
+                    })
+                    .child(title),
+            ),
+        )
     }
 
     /// Where the work lands, as a pull request shows it: `main ← work`, each
@@ -2103,8 +2037,7 @@ impl PullRequestScreen {
                         .on_click(cx.listener(|this, _, _, cx| this.answer_round(cx))),
                 )
             })
-            // Beside a chat there's no room for it: the Overview's properties have it.
-            .when(!self.pane && task.as_ref().is_some_and(|r| r.ticket().is_none()), |this| {
+            .when(task.as_ref().is_some_and(|r| r.ticket().is_none()), |this| {
                 this.child(
                     Button::new("link-review-ticket")
                         .icon(icon(IconName::Link, IconSize::Sm))
@@ -2203,10 +2136,8 @@ impl PullRequestScreen {
             .gap_1()
             .child(tab("review-tab-overview", "Overview", ScreenTab::Overview, cx))
             .child(tab("review-tab-files", "Files", ScreenTab::Files, cx))
-            .when(additions + deletions > 0 && !self.pane, |this| this.child(line_counts(additions, deletions, cx)));
-        let branches = (!self.pane && workspace_width(window, cx) >= TOOLBAR_WITH_BRANCHES)
-            .then(|| self.render_lands(cx))
-            .flatten();
+            .when(additions + deletions > 0, |this| this.child(line_counts(additions, deletions, cx)));
+        let branches = (workspace_width(window, cx) >= TOOLBAR_WITH_BRANCHES).then(|| self.render_lands(cx)).flatten();
         let has_branches = branches.is_some();
         let diff_controls =
             h_flex()
@@ -2244,7 +2175,7 @@ impl PullRequestScreen {
             // Branches give way before controls wrap; they're also in the Overview.
             .children(branches)
             .when(!has_branches, |this| this.child(div().flex_1()))
-            .when(!self.pane && (self.tab == ScreenTab::Files || total > 0), |this| this.child(diff_controls))
+            .when(self.tab == ScreenTab::Files || total > 0, |this| this.child(diff_controls))
             .child(self.render_actions(cx))
     }
 
@@ -2826,32 +2757,12 @@ impl PullRequestScreen {
         let mut body = v_flex().gap_6().w_full().max_w(px(820.)).mx_auto().px_6().py_6();
         let keep = &self.keep_place;
         let can_edit = self.can_edit_review(cx);
-        let title = match &self.editing {
-            Some(Editing::Title(input)) => div().flex_1().min_w_0().child(Input::new(input).large()).into_any_element(),
-            _ => div()
-                .id("review-title")
-                .role(gpui::Role::Button)
-                .aria_label("Edit title")
-                .flex_1()
-                .min_w_0()
-                .text(Text::Xl, cx)
-                .font_weight(FontWeight::SEMIBOLD)
-                .when(can_edit, |this| {
-                    this.cursor_text().on_click(cx.listener(|this, _, window, cx| this.edit_title(window, cx)))
-                })
-                .child(SharedString::from(task.title.clone()))
-                .into_any_element(),
-        };
-        body = body.child(
-            keep.anchor(
-                "head",
-                v_flex()
-                    .gap_2()
-                    .child(h_flex().gap_3().items_start().child(title))
-                    .children(self.render_behind(cx))
-                    .children(self.render_conflicts(cx)),
-            ),
-        );
+        let state: Vec<AnyElement> = (self.render_behind(cx).map(IntoElement::into_any_element).into_iter())
+            .chain(self.render_conflicts(cx).map(IntoElement::into_any_element))
+            .collect();
+        if !state.is_empty() {
+            body = body.child(keep.anchor("head", v_flex().gap_2().children(state)));
+        }
         let view = cx.entity().downgrade();
         if let Some(Editing::Summary(input)) = &self.editing {
             let (cancel, save) = (view.clone(), view.clone());
@@ -2961,11 +2872,6 @@ impl PullRequestScreen {
         }
         let scroll = div().id("review-overview").size_full().overflow_y_scroll().track_scroll(&self.overview_scroll);
         let properties = self.render_properties(task, now, cx);
-        if self.pane {
-            // Beside a chat there's one column: the properties come under the conversation.
-            let column = body.child(properties.w_full().px_4().py_0().pb_6());
-            return keep.column(&self.overview_scroll, scroll.child(column)).into_any_element();
-        }
         let main = keep.column(&self.overview_scroll, scroll.child(body));
         let split = Split::panel(Pane::ReviewProperties, px(PROPERTIES_WIDTH), workspace_width(window, cx), window, cx);
         h_flex()
@@ -3026,15 +2932,6 @@ impl PullRequestScreen {
                     )
                     .into_any_element()
             }
-            None if self.pane => property_row(muted(IconName::Link), cx)
-                .id("link-review-ticket")
-                .role(gpui::Role::Button)
-                .aria_label("Link to ticket")
-                .cursor_pointer()
-                .hover(|style| style.bg(theme.secondary))
-                .on_click(cx.listener(|this, _, window, cx| this.link_ticket(window, cx)))
-                .child("Link to ticket")
-                .into_any_element(),
             None => property_row(muted(IconName::SquareKanban), cx)
                 .id("review-no-ticket")
                 .role(gpui::Role::ListItem)
@@ -3076,17 +2973,10 @@ impl PullRequestScreen {
                     .child(property_heading("Status", cx))
                     .child(h_flex().h_8().px_2().child(status_chip(review, cx))),
             )
-            .when_some(review.host().remote(), |this, host| {
-                this.child(
-                    v_flex().child(property_heading("Host", cx)).child(
-                        property_row(crate::ui::host_mark::host_mark(host, cx), cx)
-                            .id("review-host-property")
-                            .role(gpui::Role::ListItem)
-                            .aria_label(SharedString::from(format!("Host {}", review.host().label())))
-                            .child(review.host().label()),
-                    ),
-                )
-            })
+            .children(review.remote.as_ref().map(|remote| {
+                let row = host_row("review-host", remote, Some(&review.key()), cx);
+                v_flex().child(property_heading("Host", cx)).child(row)
+            }))
             .child(v_flex().child(property_heading("Author", cx)).child(author_row))
             .child(self.render_reviewers(review, cx))
             .child(v_flex().child(property_heading("Ticket", cx)).child(ticket))
@@ -3644,9 +3534,7 @@ impl Render for PullRequestScreen {
                         .flex_1()
                         .min_h_0()
                         .w_full()
-                        .children(
-                            (!self.pane).then(|| unseen(div().flex_none().h_full().child(self.render_file_list(cx)))),
-                        )
+                        .child(unseen(div().flex_none().h_full().child(self.render_file_list(cx))))
                         .child(
                             div()
                                 .relative()
@@ -3693,7 +3581,7 @@ impl Render for PullRequestScreen {
             }))
             .bg(theme.background)
             .text(Text::Sm, cx)
-            .when(self.pane, |this| this.child(self.render_pane_header(cx)))
+            .children(self.render_title(cx))
             .child(self.render_tabs(window, cx))
             .child(div().flex_1().min_h_0().child(content))
     }

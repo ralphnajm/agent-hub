@@ -1,8 +1,8 @@
 //! A thread's processes, beside its conversation: the Processes section of
 //! the right panel (a row each, with where it stands, how long it has run,
 //! the local address it showed, and Restart once it ended), with the commands
-//! its agent's turn runs now, and a process's output in the conversation's
-//! place: a terminal attached to it, with Stop, copy and search. Both follow the
+//! its agent's turn runs now, and the page of a process's output: a terminal
+//! attached to it, with Stop, copy and search. Both follow the
 //! `process` entities (`ar_store::processes`); the output is read from the
 //! log file as it grows. The turn's commands come from its transcript
 //! (`Transcript::running_commands`) and are stored nowhere.
@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, FontWeight, Hsla,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
@@ -48,9 +48,9 @@ pub struct ProcessesSection {
     _tick: Task<()>,
 }
 
-/// What the section asks of the conversation beside it.
+/// What the section asks of the window.
 pub enum SectionEvent {
-    /// Show process `id`'s log.
+    /// Open process `id`'s output.
     Open(String),
 }
 
@@ -305,12 +305,11 @@ fn link(url: String, cx: &App) -> impl IntoElement + use<> {
         })
 }
 
-/// A process's output, in the conversation's place: a terminal attached to
-/// it (`TerminalView`), live while it runs, which starts with its command and
-/// takes what's typed (Ctrl+C stops it), under its name, state and folder,
-/// Stop or Restart and copying its output. Ctrl+F finds text in it.
+/// The page of a process's output: a terminal attached to it
+/// (`TerminalView`), live while it runs, which starts with its command and
+/// takes what's typed (Ctrl+C stops it), under its state and folder. Copying its
+/// output and Stop or Restart are in the top bar. Ctrl+F finds text in it.
 pub struct ProcessLog {
-    id: String,
     live: Entity<Live<Option<Process>>>,
     terminal: Entity<TerminalView>,
     /// The bar that finds text in the output, while it's open.
@@ -320,23 +319,15 @@ pub struct ProcessLog {
     _tick: Task<()>,
 }
 
-/// What the log view asks of the conversation it stands in for.
-pub enum LogEvent {
-    /// Back to the conversation.
-    Close,
-}
-
-impl EventEmitter<LogEvent> for ProcessLog {}
-
 impl ProcessLog {
-    pub fn new(id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let wanted = id.clone();
+    pub fn new(id: &str, cx: &mut Context<Self>) -> Self {
+        let wanted = id.to_owned();
         let live = Live::new(processes::KINDS, move |read| processes::get(read, &wanted), cx);
         let process = live.read(cx).get().as_ref();
         let folder = process.map_or_else(PathBuf::new, |process| process.folder.clone());
         let command = process.map_or_default(|process| process.command.clone());
         let plain = process.is_some_and(Process::is_call);
-        let terminal = cx.new(|cx| TerminalView::process(id.clone(), command, folder, plain, cx));
+        let terminal = cx.new(|cx| TerminalView::process(id.to_owned(), command, folder, plain, cx));
         let subscriptions = vec![
             cx.observe(&live, |_, _, cx| cx.notify()),
             cx.subscribe(&terminal, |this, _, event, cx| {
@@ -346,10 +337,7 @@ impl ProcessLog {
                 }
             }),
         ];
-        // The keys go to the process, as in a terminal.
-        window.focus(&terminal.focus_handle(cx), cx);
         Self {
-            id,
             live,
             terminal,
             find: None,
@@ -364,14 +352,19 @@ impl ProcessLog {
         }
     }
 
-    /// Puts the keys in the output.
+    /// Puts the keys in the output: they go to the process, as in a terminal.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.terminal.read(cx).focus_handle(cx).focus(window, cx);
     }
 
-    /// The process it shows.
-    pub fn id(&self) -> &str {
-        &self.id
+    /// Whether the process is still kept.
+    pub fn is_there(&self, cx: &App) -> bool {
+        self.live.read(cx).get().is_some()
+    }
+
+    /// What the process is called.
+    pub fn label(&self, cx: &App) -> Option<String> {
+        self.live.read(cx).get().as_ref().map(Process::label)
     }
 
     /// Opens the bar that finds text in the output, or goes to it.
@@ -445,18 +438,9 @@ impl ProcessLog {
         cx.notify();
     }
 
-    fn render_header(&self, process: Option<&Process>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        let back = Button::new("process-log-back")
-            .icon(icon(IconName::ArrowLeft, IconSize::Md))
-            .ghost()
-            .small()
-            .tooltip("Back to the conversation")
-            .accessibility_label("Back to the conversation")
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(LogEvent::Close)));
-        let Some(process) = process else {
-            return v_flex().child(h_flex().gap_2().child(back).child(format!("{} is gone", self.id)));
-        };
+    /// Copying the output, and Stop or Restart, for the top bar.
+    pub fn header_actions(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(process) = self.live.read(cx).get().clone() else { return Vec::new() };
         let id = process.id.clone();
         let action = (!process.is_call() || process.status.is_live()).then(|| {
             if process.status.is_live() {
@@ -488,50 +472,30 @@ impl ProcessLog {
             .tooltip(if copied { "Copied" } else { "Copy the output" })
             .accessibility_label(if copied { "Copied" } else { "Copy the output" })
             .on_click(cx.listener(|this, _, _, cx| this.copy(cx)));
+        std::iter::once(copy).chain(action).map(IntoElement::into_any_element).collect()
+    }
+
+    /// Where the process stands, over its output.
+    fn render_state(process: &Process, cx: &App) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
         let url = process.url.clone().filter(|_| process.status == Status::Running);
-        v_flex()
+        h_flex()
             .flex_none()
-            .gap_1()
-            .pb_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(back)
-                    .child(dot(process, cx))
-                    .child(
-                        label("process-log-name", process.label())
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        label("process-log-state", process.state(now()))
-                            .flex_none()
-                            .text(Text::Sm, cx)
-                            .text_color(theme.muted_foreground),
-                    )
-                    .when_some(url, |row, url| row.child(div().text(Text::Sm, cx).child(link(url, cx))))
-                    .child(div().flex_1())
-                    .child(copy)
-                    .children(action),
-            )
-            .child(
-                label("process-log-folder", format!("in {}", process.folder.display()))
-                    .pl(px(36.))
-                    .text(Text::Xs, cx)
-                    .text_color(theme.muted_foreground)
-                    .truncate(),
-            )
+            .h_8()
+            .gap_2()
+            .text(Text::Sm, cx)
+            .text_color(theme.muted_foreground)
+            .child(dot(process, cx))
+            .child(label("process-log-state", process.state(now())).flex_none())
+            .children(url.map(|url| div().flex_none().child(link(url, cx))))
+            .child(label("process-log-folder", format!("in {}", process.folder.display())).min_w_0().truncate())
     }
 }
 
 impl Render for ProcessLog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let process = self.live.read(cx).get().clone();
-        let header = self.render_header(process.as_ref(), cx);
+        let state = self.live.read(cx).get().as_ref().map(|process| Self::render_state(process, cx));
         // Over the output's bottom while it's scrolled up, so it moves nothing as it comes and goes.
         let follow = self.terminal.read(cx).is_scrolled_up().then(|| {
             h_flex().absolute().bottom_2().left_0().right_0().justify_center().child(
@@ -556,11 +520,12 @@ impl Render for ProcessLog {
         v_flex()
             .id("process-log")
             .size_full()
-            .p_3()
+            .px_4()
+            .py_2()
             .gap_2()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .child(header)
+            .children(state)
             .child(
                 div()
                     .id("process-log-output")

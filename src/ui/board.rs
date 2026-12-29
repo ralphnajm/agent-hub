@@ -1,6 +1,6 @@
 //! The Tasks side of the app: the rail's switch between threads and tasks,
 //! and the tickets view shown (`tickets_view.rs`): the board (or list) of the view picked in the
-//! sidebar (`tickets_sidebar.rs`), with the selected task's detail beside it (`task_detail.rs`).
+//! sidebar (`tickets_sidebar.rs`). A ticket opens over it (`task_detail.rs`).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -27,8 +27,8 @@ use super::resize_handle::{pane_visible, workspace_width};
 use super::sidebar::{matches_query, path_name};
 use super::task_filters::{self, Facts, Known, ThreadFacts, shows_cancelled};
 use super::task_picker::{Field, Target, priority_label, priority_mark};
-use super::tickets_sidebar::TicketsPage;
 use super::tickets_view::{TicketScope, TicketsView};
+use super::trail;
 use super::work_state::{Standing, WorkState};
 use super::workspace::WorkspaceView;
 use crate::app_usage::ran;
@@ -41,8 +41,7 @@ use ar_data::app_usage::{Command, How};
 use ar_store::threads::ThreadState;
 use ar_store::ui_state::Pane;
 use ar_tasks::{
-    Assignee, NewTask, Op, Priority, Project, ProjectId, PullRequest, PullRequestRef, Role, Status, Task, TaskId,
-    ThreadRef,
+    Assignee, NewTask, Op, Priority, Project, ProjectId, PullRequest, Role, Status, Task, TaskId, ThreadRef,
 };
 
 /// The list's groups, in order; Cancelled shows only when asked for. To do comes before Backlog, as
@@ -161,54 +160,26 @@ impl Board {
     }
 }
 
-/// One ticket page's state: the one in the main area, or one beside a chat.
+/// A ticket page's state, kept while it's in a path (`pages.rs`).
 #[derive(Default)]
 pub struct TaskPage {
-    /// The task whose detail is open: change it with [`TaskPage::select`].
-    pub selected: Option<TaskId>,
-    /// Keeps the selected ticket followed on its host while it's open.
-    pub on_screen: Option<crate::connectors::OnScreenTask>,
-    /// The task page's comment box, for the selected task.
+    /// Its comment box; none on a deleted ticket.
     pub comment: Option<Entity<gpui_component::input::TextareaState>>,
     pub comment_edit: Option<(u64, Entity<gpui_component::input::TextareaState>)>,
-    /// The selected task's title or description, while being edited.
-    pub editing: Option<Editing>,
+    /// The ticket's title and description, while being edited in place.
+    pub title: Option<Entity<InputState>>,
+    pub purpose: Option<Entity<gpui_component::input::TextareaState>>,
     /// Where the task page is scrolled to.
     pub page_scroll: gpui::ScrollHandle,
     /// The box for a new subtask's title, on the task page.
     pub subtask: Option<Entity<InputState>>,
-    /// The ticket whose earlier reviews are unfolded, on its page.
-    pub earlier_reviews: Option<TaskId>,
+    /// Whether its earlier reviews are unfolded.
+    pub earlier_reviews: bool,
     /// The picker of the comment box or the description, while a name (`@`)
     /// or a ticket or review (`#`) is typed.
     pub mention_picker: Option<super::mentions::MentionPicker>,
-    /// The ticket whose comment box blocks it on whoever it mentions.
-    pub blocking: Option<TaskId>,
-}
-
-/// Where a ticket page is: the main area's, or the side view of the chat with this id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PageHost {
-    Board,
-    Side(gpui::EntityId),
-}
-
-/// A ticket page beside a chat.
-pub struct SidePage {
-    pub chat: WeakEntity<super::chat::ChatView>,
-    pub page: TaskPage,
-}
-
-impl TaskPage {
-    /// Opens ticket `id`, or none: a hosted ticket on a page is read again from its host every
-    /// 15 seconds.
-    pub fn select(&mut self, id: Option<TaskId>) {
-        if self.selected != id {
-            self.comment_edit = None;
-        }
-        self.selected = id;
-        self.on_screen = id.map(crate::connectors::OnScreenTask::new);
-    }
+    /// Whether its comment box blocks it on whoever it mentions.
+    pub blocking: bool,
 }
 
 impl WorkspaceView {
@@ -220,36 +191,20 @@ impl WorkspaceView {
         }
     }
 
-    /// The state of the ticket page at `host`.
-    pub(super) fn page(&self, host: PageHost) -> &TaskPage {
-        match host {
-            PageHost::Board => &self.board.view().page,
-            PageHost::Side(chat) => self.side_pages.get(&chat).map_or(&self.no_page, |side| &side.page),
-        }
+    /// The state of ticket `id`'s page, while it's in a path.
+    pub(super) fn page(&self, id: TaskId) -> Option<&TaskPage> {
+        self.pages.tickets.get(&id)
     }
 
-    /// The state of the ticket page at `host`, to change.
-    pub(super) fn page_mut(&mut self, host: PageHost) -> &mut TaskPage {
-        match host {
-            PageHost::Side(chat) if self.side_pages.contains_key(&chat) => {
-                self.side_pages.get_mut(&chat).map(|side| &mut side.page).unwrap_or(&mut self.no_page)
-            }
-            PageHost::Board => &mut self.board.view_mut().page,
-            PageHost::Side(_) => &mut self.no_page,
-        }
+    /// [`Self::page`], to change.
+    pub(super) fn page_mut(&mut self, id: TaskId) -> Option<&mut TaskPage> {
+        self.pages.tickets.get_mut(&id)
     }
 
-    /// Every ticket page there is: the main area's and those beside chats.
-    pub(super) fn pages(&self) -> impl Iterator<Item = &TaskPage> {
-        std::iter::once(&self.board.view().page).chain(self.side_pages.values().map(|side| &side.page))
+    /// Whether the new ticket form fills the main area of Tickets.
+    pub(super) fn writing_ticket(&self) -> bool {
+        self.board.new_task.as_ref().is_some_and(|form| form.open && form.expanded)
     }
-}
-
-/// A task's title or description being edited in place.
-pub struct Editing {
-    pub id: TaskId,
-    pub title: Option<Entity<InputState>>,
-    pub purpose: Option<Entity<gpui_component::input::TextareaState>>,
 }
 
 /// A card being dragged to another column.
@@ -477,12 +432,8 @@ impl WorkspaceView {
             self.board.showing = Showing::Tickets;
         }
         if self.board.shown != scope {
-            // Only a page that's shown is followed on its host.
-            self.board.view_mut().page.on_screen = None;
             self.board.picker = None;
             self.board.shown = scope;
-            let page = &mut self.board.view_mut().page;
-            page.on_screen = page.selected.map(crate::connectors::OnScreenTask::new);
             cx.notify();
         }
     }
@@ -497,9 +448,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn focus_task_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.task_page_open().is_some() {
-            self.close_task_page(window, cx);
-        }
+        self.leave_pages(Rail::Tasks, cx);
         let search = &self.sidebar_search[&Rail::Tasks];
         search.update(cx, |search, cx| search.focus(window, cx));
     }
@@ -527,76 +476,6 @@ impl WorkspaceView {
                 None
             }
         }
-    }
-
-    /// Opens task `id`'s page; a review opens on its own screen, over its ticket's page.
-    pub(super) fn select_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_overlays(window, cx);
-        // A review that was a task is named by the id it had.
-        let tasks = self.tasks.tasks();
-        if tasks.get_including_deleted(id).is_none()
-            && let Some(review) = tasks.review_named(PullRequestRef::Task(id)).map(|review| review.id)
-        {
-            self.show_review(review, window, cx);
-            return;
-        }
-        self.show_ticket_board(cx);
-        self.show_tickets(TicketScope::All, window, cx);
-        self.open_task_detail(id, window, cx);
-    }
-
-    /// Opens ticket `id` from what the Tickets section shows, such as a link on a ticket's or a
-    /// project's page: on a project's page it stays the project's, so back returns there.
-    pub(super) fn follow_task(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
-        let here = self.rail() == Rail::Tasks
-            && self.tickets_page() == TicketsPage::Project
-            && self.tasks.tasks().get(id).is_some();
-        if here {
-            self.close_overlays(window, cx);
-            self.open_task_detail(id, window, cx);
-        } else {
-            self.select_task(id, window, cx);
-        }
-    }
-
-    /// Opens review `name` on its own screen, over its ticket's page (or, for
-    /// a review on no ticket, over what's shown).
-    pub(super) fn show_review(&mut self, name: impl Into<PullRequestRef>, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_overlays(window, cx);
-        let Some(review) = self.tasks.tasks().review_named(name.into()) else { return };
-        let (id, ticket) = (review.id, review.ticket());
-        // A ticket already open stays where it was opened from.
-        if let Some(ticket) = ticket.filter(|ticket| !(self.tickets_shown() && self.task_page_open() == Some(*ticket)))
-        {
-            self.show_ticket_board(cx);
-            self.show_tickets(TicketScope::All, window, cx);
-            self.open_task_detail(ticket, window, cx);
-        }
-        self.open_review(id, window, cx);
-    }
-
-    /// Opens task `id`'s page in the main area.
-    pub(super) fn open_task_detail(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(task) = self.tasks.tasks().get_including_deleted(id) else { return };
-        let deleted = task.deleted;
-        let showing = if deleted { Showing::Deleted } else { Showing::Tickets };
-        if self.board.showing != showing {
-            self.set_showing(showing);
-        }
-        let page = &self.board.view().page;
-        if page.selected != Some(id) || (!deleted && page.comment.is_none()) {
-            let comment = (!deleted).then(|| Self::comment_box(PageHost::Board, id, window, cx));
-            self.board.picker = None;
-            let page = &mut self.board.view_mut().page;
-            page.editing = None;
-            page.subtask = None;
-            page.comment = comment;
-        }
-        self.board.view_mut().page.select(Some(id));
-        self.refresh_hosted(id, cx);
-        self.focus_board(window, cx);
-        self.save_settings();
-        cx.notify();
     }
 
     /// A ticket's menu, on its card or row and in its page's header (`threads`), where it also
@@ -693,7 +572,7 @@ impl WorkspaceView {
         if scene == "list-menu" {
             self.board.view_mut().set_layout(Layout::List);
         }
-        self.select_task(id, window, cx);
+        self.open_fresh(trail::ticket(id), window, cx);
         let timer = cx.background_executor().timer(std::time::Duration::from_millis(500));
         cx.spawn_in(window, async move |this, cx| {
             timer.await;
@@ -744,7 +623,7 @@ impl WorkspaceView {
         self.show_ticket_board(cx);
         self.board.view_mut().edit(&QuickEdit::Apply("all".into()));
         self.board.view_mut().set_layout(Layout::List);
-        self.board.view_mut().page.select(None);
+        self.leave_pages(Rail::Tasks, cx);
         let mut board = FilterSet::default();
         board.toggle("assignee", "me");
         board.toggle("assignee", "agents");
@@ -1055,7 +934,7 @@ impl WorkspaceView {
             }
         };
         // The new ticket's page takes the tickets' place.
-        let writing = self.board.new_task.as_ref().is_some_and(|form| form.open && form.expanded);
+        let writing = self.writing_ticket();
         let buttons = if writing { Vec::new() } else { self.view_buttons(cx) };
         h_flex()
             .flex_1()
@@ -1108,7 +987,7 @@ impl WorkspaceView {
     }
 
     fn set_showing(&mut self, showing: Showing) {
-        self.clear_task_page();
+        self.board.picker = None;
         self.board.showing = showing;
     }
 
@@ -1185,7 +1064,7 @@ impl WorkspaceView {
             .rounded_md()
             .cursor_pointer()
             .hover(|style| style.bg(theme.secondary.opacity(0.6)))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_task_detail(id, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_page(trail::ticket(id), window, cx)))
             .child(
                 div()
                     .w(px(KEY_WIDTH))
@@ -1259,22 +1138,18 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// The board or the list, with the selected task's detail beside it.
+    /// The board or the list.
     pub(super) fn render_tasks_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let deleted = self.board.showing == Showing::Deleted;
         let tasks = if deleted { Vec::new() } else { self.shown_tasks(cx) };
-        // A task's page, or the new task dialog expanded, takes the board's place.
-        let page = self
-            .render_new_task_page(cx)
-            .or_else(|| self.task_page_open().and_then(|id| self.render_task_page(PageHost::Board, id, window, cx)));
+        // The new task dialog expanded takes the board's place.
+        let page = self.render_new_task_page(cx);
         let chips = if deleted || page.is_some() { None } else { self.render_filter_chips(cx) };
         let tabs = match self.board.view().scope {
             TicketScope::Project(id) if page.is_none() => Some(self.render_project_tabs(id, cx)),
             _ => None,
         };
-        let selected_is_shown =
-            page.is_none() && tasks.iter().any(|task| self.board.view().page.selected == Some(task.id));
         let body = match (page, self.board.view().layout()) {
             // The tasks from before aren't in: say why rather than show none.
             _ if self.tasks.import_problem().is_some() => self.render_tasks_unimported(cx),
@@ -1289,10 +1164,9 @@ impl WorkspaceView {
             TicketScope::Project(id) => SharedString::from(format!("tickets-{}", id.key())),
         };
         h_flex()
-            .when_some(self.board.focus.as_ref().filter(|_| !selected_is_shown), gpui::InteractiveElement::track_focus)
+            .when_some(self.board.focus.as_ref(), gpui::InteractiveElement::track_focus)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                let shift = event.keystroke.modifiers == gpui::Modifiers::shift();
-                if !(shift || event.keystroke.modifiers == gpui::Modifiers::default())
+                if event.keystroke.modifiers != gpui::Modifiers::default()
                     || event.is_held
                     || window.has_focused_input(cx)
                     || window.has_active_dialog(cx)
@@ -1300,24 +1174,8 @@ impl WorkspaceView {
                 {
                     return;
                 }
-                let key = event.keystroke.key.as_str();
-                let handled = match key {
-                    "p" if shift => this.task_page_key("shift-p", window, cx),
-                    "m" if shift => this.task_page_key("shift-m", window, cx),
-                    _ if shift => false,
-                    "delete" if this.board.showing != Showing::Deleted => {
-                        this.board.view().page.selected.is_some_and(|id| {
-                            this.confirm_task_delete(id, false, window, cx);
-                            true
-                        })
-                    }
-                    "n" if this.board.showing != Showing::Deleted => {
-                        this.run(Command::NewTicket, How::Shortcut, window, cx);
-                        true
-                    }
-                    _ => this.task_page_key(key, window, cx),
-                };
-                if handled {
+                if event.keystroke.key == "n" && this.board.showing != Showing::Deleted {
+                    this.run(Command::NewTicket, How::Shortcut, window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -1556,7 +1414,6 @@ impl WorkspaceView {
     fn render_card(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = task.id;
-        let selected = self.board.view().page.selected == Some(id);
         let (done, total) = self.tasks.tasks().progress(id);
         let working = self.work_state(task, cx).filter(|state| state.standing() == Standing::Running);
         let review = self.tasks.tasks().open_review_of(id).cloned();
@@ -1565,20 +1422,19 @@ impl WorkspaceView {
             .id(SharedString::from(format!("card-{id}")))
             .role(gpui::Role::Button)
             .aria_label(SharedString::from(format!("{} {}", task.key(), task.title)))
-            .when_some(self.board.focus.as_ref().filter(|_| selected), gpui::InteractiveElement::track_focus)
             .gap_1p5()
             .px_3()
             .py_2p5()
             .rounded(px(CARD_RADIUS))
             .border_1()
-            .border_color(if selected { theme.ring } else { theme.border })
+            .border_color(theme.border)
             .bg(theme.secondary.opacity(0.55))
             .cursor_pointer()
             .hover(|style| style.bg(theme.secondary))
             .when(self.hosted_edit_reason(task, cx).is_none(), |card| {
                 card.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             })
-            .on_click(cx.listener(move |this, _, window, cx| this.open_task_detail(id, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_page(trail::ticket(id), window, cx)))
             .text(Text::Sm, cx)
             .child(
                 h_flex()
@@ -1833,7 +1689,6 @@ impl WorkspaceView {
     fn render_list_row(&self, task: &Task, columns: ListColumns, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = task.id;
-        let selected = self.board.view().page.selected == Some(id);
         let review = self.tasks.tasks().open_review_of(id).cloned();
         // Named where the title keeps its room beside them, else their dots.
         let labels = ar_tasks::labels::of(self.tasks.tasks().labels(), &task.labels);
@@ -1849,15 +1704,13 @@ impl WorkspaceView {
             .id(SharedString::from(format!("row-{id}")))
             .role(gpui::Role::Button)
             .aria_label(SharedString::from(format!("{} {}", task.key(), task.title)))
-            .when_some(self.board.focus.as_ref().filter(|_| selected), gpui::InteractiveElement::track_focus)
             .px_3()
             .h_9()
             .gap_3()
             .rounded_md()
             .cursor_pointer()
-            .when(selected, |this| this.bg(theme.secondary))
             .hover(|style| style.bg(theme.secondary.opacity(0.6)))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_task_detail(id, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_page(trail::ticket(id), window, cx)))
             .child(
                 div()
                     .w(px(KEY_WIDTH))
@@ -1958,7 +1811,7 @@ impl WorkspaceView {
                 .border_color(theme.border)
                 .cursor_pointer()
                 .hover(|style| style.bg(theme.secondary))
-                .on_click(cx.listener(move |this, _, window, cx| this.select_task(id, window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_page(trail::ticket(id), window, cx)))
                 .child(icon(glyph, IconSize::Sm).text_color(color))
                 .child(div().text(Text::Xs, cx).child(ticket_key(&task, cx)))
                 .child(
@@ -2095,7 +1948,7 @@ fn review_mark(review: &PullRequest, cx: &mut Context<WorkspaceView>) -> impl In
         .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(label.clone()).build(window, cx))
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
-            this.open_review(review, window, cx);
+            this.open_page(trail::pull_request(review), window, cx);
         }))
         .child(icon(glyph, IconSize::Sm).text_color(glyph_color))
         .child(SharedString::from(key))
@@ -2121,19 +1974,6 @@ pub(super) fn keep_comment(id: TaskId, text: &str) {
             state.board_drafts.comments.insert(id.0, text.to_owned());
         }
     });
-}
-
-impl WorkspaceView {
-    /// The host of the page showing ticket `id`: the main area's, else the first beside a chat.
-    pub(super) fn host_showing(&self, id: TaskId) -> PageHost {
-        if self.board.view().page.selected == Some(id) {
-            return PageHost::Board;
-        }
-        self.side_pages
-            .iter()
-            .find(|(_, side)| side.page.selected == Some(id))
-            .map_or(PageHost::Board, |(chat, _)| PageHost::Side(*chat))
-    }
 }
 
 #[cfg(test)]

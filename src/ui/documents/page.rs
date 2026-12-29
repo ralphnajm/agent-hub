@@ -1,86 +1,67 @@
-//! The open document: its header, the editor, and beside it its history and the tickets that link it.
+//! A document's page: the editor, and beside it where it's hosted, its history and the tickets
+//! that link it.
 
 use gpui::{
-    AnyElement, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, ElementId, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
-use super::pane::{Detail, author};
-use super::{Documents, DocumentsEvent};
+use super::Documents;
+use super::pane::{Detail, DocPane, author};
 use crate::clock::now;
 use crate::ui::empty::empty_state;
-use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::host_mark::host_row;
+use crate::ui::icons::IconName;
+use crate::ui::pages::open_page;
+use crate::ui::sizes::{SizeExt as _, Text};
+use crate::ui::trail;
 use ar_store::threads::relative_time;
 use ar_tasks::documents::DocVersion;
 
 /// How wide the pane of history and links is.
 const SIDE: f32 = 272.;
 
-impl Documents {
-    /// The title bar's header: where the document is.
-    pub fn render_header(&self, cx: &gpui::App) -> AnyElement {
-        let theme = cx.theme();
-        let open = self
-            .pane
-            .read(cx)
-            .detail
-            .as_ref()
-            .map(|detail| (detail.doc.id.key(), detail.doc.title.clone(), detail.doc.remote.clone()));
-        h_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .pl_4()
-            .gap_2()
-            .text(Text::Sm, cx)
-            .child(icon(IconName::FileText, IconSize::Sm).text_color(theme.muted_foreground))
-            .child(div().flex_none().text_color(theme.muted_foreground).child("Documents"))
-            .when_some(open, |bar, (key, title, remote)| {
-                bar.child(icon(IconName::ChevronRight, IconSize::Sm).text_color(theme.muted_foreground))
-                    .child(match remote {
-                        Some(remote) => {
-                            crate::ui::host_mark::host_chip("document-host".into(), &remote, &key).into_any_element()
-                        }
-                        None => div()
-                            .flex_none()
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(key))
-                            .into_any_element(),
-                    })
-                    .child(
-                        div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title)),
-                    )
-            })
-            .into_any_element()
-    }
+/// A document's page. The Documents screen has one for the document picked, and each document
+/// opened from elsewhere its own.
+pub struct DocPage {
+    pub pane: Entity<DocPane>,
+    _pane_events: Subscription,
+}
 
-    /// The main area: the open document, or what to do to open one.
-    pub fn render_main(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(detail) = self.pane.read(cx).detail.clone() else {
-            return div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(empty_state(
-                    IconName::FileText,
-                    "No document open",
-                    "Pick one in the sidebar, or make one with +.",
-                    None,
-                    cx,
-                ))
-                .into_any_element();
-        };
+impl DocPage {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let pane = cx.new(DocPane::new);
+        let events = cx.observe(&pane, |_, _, cx| cx.notify());
+        Self { pane, _pane_events: events }
+    }
+}
+
+impl Render for DocPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let detail = self.pane.read(cx).detail.clone();
         h_flex()
-            .flex_1()
+            .size_full()
             .min_w_0()
-            .h_full()
             .child(self.pane.clone())
-            .child(self.render_side(&detail, cx))
-            .into_any_element()
+            .children(detail.map(|detail| self.render_side(&detail, cx)))
     }
+}
 
+impl Documents {
+    /// The main area: the open document, or what to do to open one.
+    pub fn render_main(&self, cx: &gpui::App) -> AnyElement {
+        let main = div().flex_1().min_w_0().h_full();
+        if self.open(cx).is_some() {
+            return main.child(self.page.clone()).into_any_element();
+        }
+        let hint = "Pick one in the sidebar, or make one with +.";
+        main.child(empty_state(IconName::FileText, "No document open", hint, None, cx)).into_any_element()
+    }
+}
+
+impl DocPage {
     fn render_side(&self, detail: &Detail, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let heading = |label: &'static str| {
@@ -104,7 +85,7 @@ impl Documents {
                     .rounded_md()
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.secondary))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(DocumentsEvent::OpenTicket(id))))
+                    .on_click(move |_, window, cx| open_page(trail::ticket(id), window, cx))
                     .child(
                         div().flex_none().text_color(theme.muted_foreground).child(SharedString::from(id.to_string())),
                     )
@@ -132,6 +113,13 @@ impl Documents {
             .border_color(theme.border)
             .bg(theme.sidebar)
             .text(Text::Sm, cx)
+            .children(
+                detail
+                    .doc
+                    .remote
+                    .as_ref()
+                    .map(|remote| host_row("document-host", remote, Some(&detail.doc.id.key()), cx)),
+            )
             .child(v_flex().gap_1().child(heading("History")).children(versions))
             .child(v_flex().gap_1().child(heading("Referenced by")).child(if links.is_empty() {
                 div().px_2().text_color(theme.muted_foreground).child("No ticket links it").into_any_element()

@@ -43,7 +43,7 @@ notext Delete ticket?
 entity task "title=Remove the old logs" deleted=false
 shot kept
 # The board's context menu also asks first.
-click Back to tickets                  # Tasks breadcrumb
+click Back to My tickets                  # Tasks breadcrumb
 text Search tickets
 mark
 rclick AH-1 Remove the old logs

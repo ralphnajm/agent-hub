@@ -1,0 +1,35 @@
+# Every section's path is there after a restart, each page made as it's first shown.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","purpose":"Runs the demo","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# setup: printf 'fn main() { println!("changed"); }\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e00000031-1-0 "The worker" "" idle "Ready."
+click The worker
+item Ready.
+sh printf 'More\n' >> "$REPO/README.md"
+sh python3 scripts/mcp-call.py "The worker" task_create '{"title":"Check the greeting"}' AH-1
+sh python3 scripts/mcp-call.py "The worker" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "The worker" pull_request_open '{"target":"main","title":"Check the greeting","summary":"Greets by name now."}' "on AH-1"
+click Show files and changes (1)
+text Hide files
+settled
+click 1000 125                # README.md
+text README.md, current page
+click Tickets
+click All tickets
+click AH-1 Check the greeting
+click Open pull request
+text PR-1, current page
+sql SELECT json_extract(body, '$.value.tasks[1][1].type') FROM entities WHERE kind = 'ui_state' AND id = 'trails' => pull_request
+sql SELECT json_extract(body, '$.value.conversations[1][0].path') FROM entities WHERE kind = 'ui_state' AND id = 'trails' => README.md
+restart
+within 30 text PR-1, current page
+fits Back to All tickets | Back to AH-1
+shot restored
+key Escape
+text AH-1, current page
+text Leave a comment…
+click Conversations
+text README.md, current page
+text Hide files
+key Escape
+text Message Hub
+notext README.md, current page

@@ -11,7 +11,7 @@ entity task "title=Login screen"
 notext Ticket title
 click AH-1 Login screen
 text Leave a comment…
-click Back to tickets                  # back to the board
+click Back to My tickets                  # back to the board
 text Search tickets
 click New ticket
 text Ticket title

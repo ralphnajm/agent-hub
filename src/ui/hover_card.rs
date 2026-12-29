@@ -305,11 +305,10 @@ pub fn workspace(cx: &App) -> Option<Entity<WorkspaceView>> {
 
 /// Opens what `target` points at: a ticket, a review or a document, a thread.
 pub fn open(target: &Target, window: &mut Window, cx: &mut App) {
-    let Some(workspace) = workspace(cx) else { return };
-    // A ticket, review or document opens beside the chat on screen, else on its own page.
-    if super::chat::open_target_here(&workspace, target, window, cx) {
+    if super::chat::open_target(target, window, cx) {
         return;
     }
+    let Some(workspace) = workspace(cx) else { return };
     workspace.update(cx, |workspace, cx| {
         if let Target::Thread(thread) = target {
             workspace.open_linked_thread(thread, window, cx);

@@ -741,7 +741,7 @@ fn tools() -> Value {
         },
         {
             "name": "reveal_file",
-            "description": "Opens a file in the user's file viewer, beside your conversation in Agent Hub: its diff if it changed, else its contents, scrolled to the line you give. Use it whenever you want the user to look at something specific, such as a change you made, code you're asking about, or the line an error points to, instead of quoting it at length.",
+            "description": "Opens a file for the user while they look at your conversation in Agent Hub (elsewhere, you're told so instead): its diff if it changed, else its contents, scrolled to the line you give. Use it whenever you want the user to look at something specific, such as a change you made, code you're asking about, or the line an error points to, instead of quoting it at length.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -1,14 +1,18 @@
 //! How a hosted item shows where it lives: its host's logo before its key on
-//! rows, and a chip with the logo and key in the header of its page, which
-//! opens it on the host. A local item has neither.
+//! rows, and a row of its page's properties, which opens it on the host. A
+//! local item has neither.
 
-use gpui::{App, ElementId, IntoElement, SharedString, Styled as _};
+use gpui::{
+    App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, div,
+};
 use gpui_component::ActiveTheme as _;
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{Disableable as _, Sizable as _};
+use gpui_component::tooltip::Tooltip;
 
+use super::task_detail::property_row;
 use crate::ui::assets::host_icon;
-use crate::ui::sizes::IconSize;
+use crate::ui::icons::{IconName, icon};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_tasks::{Host, Remote};
 
 /// The host's logo at row size, muted, to put before a key.
@@ -16,46 +20,37 @@ pub fn host_mark(host: Host, cx: &App) -> gpui_component::Icon {
     host_icon(host).size(IconSize::Sm.px()).text_color(cx.theme().muted_foreground)
 }
 
-/// The header chip of a hosted item: its logo and key. Clicking opens its page on the host; an item
-/// whose creation hasn't reached the host has no page yet, so the chip says so.
-pub fn host_chip(id: ElementId, remote: &Remote, label: &str) -> impl IntoElement + use<> {
+/// The property row of a hosted item: its host's mark and its `key` there (or the host's name), which
+/// opens it on the host. An item whose creation hasn't reached the host has no page yet, and the row says so.
+pub fn host_row(id: &'static str, remote: &Remote, key: Option<&str>, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme().clone();
     let host = remote.host;
-    let url = remote.url.clone();
-    let label = label.to_owned();
-    Button::new(id)
-        .ghost()
-        .small()
-        .icon(host_icon(host).size(IconSize::Sm.px()))
-        .label(SharedString::from(label))
-        .tooltip(if url.is_some() {
-            SharedString::from(format!("Open on {}", host.label()))
-        } else {
-            SharedString::from(format!("Not on {} yet", host.label()))
-        })
-        .disabled(url.is_none())
-        .on_click(move |_, _, cx| {
-            if let Some(url) = &url {
-                cx.open_url(url);
-            }
-        })
-}
-
-/// The key in a side view's header (`PR-12`, `AH-42`, `DOC-3`): it opens the item on its own page.
-pub fn key_button(id: &'static str, key: &str, cx: &App) -> Button {
-    Button::new(id)
-        .label(SharedString::from(key.to_owned()))
-        .ghost()
-        .small()
-        .flex_none()
-        .text_color(cx.theme().muted_foreground)
-        .accessibility_label(format!("Open {key} in full"))
-        .tooltip("Open on its own page")
+    let row = property_row(host_icon(host).size(IconSize::Md.px()).text_color(theme.muted_foreground), cx)
+        .id(id)
+        .text(Text::Sm, cx);
+    let Some(url) = remote.url.clone() else {
+        let label = SharedString::from(format!("Not in {} yet", host.label()));
+        return row
+            .role(gpui::Role::ListItem)
+            .aria_label(label.clone())
+            .text_color(theme.muted_foreground)
+            .child(div().min_w_0().truncate().child(label));
+    };
+    let open = key.map_or_else(|| format!("Open in {}", host.label()), |key| format!("Open {key} in {}", host.label()));
+    let (open, label) = (SharedString::from(open), SharedString::from(key.unwrap_or(host.label()).to_owned()));
+    row.role(gpui::Role::Link)
+        .aria_label(open.clone())
+        .cursor_pointer()
+        .hover(|style| style.bg(theme.secondary))
+        .tooltip(move |window, cx| Tooltip::new(open.clone()).build(window, cx))
+        .on_click(move |_, _, cx| cx.open_url(&url))
+        .child(div().min_w_0().truncate().child(label))
+        .child(icon(IconName::ExternalLink, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
 }
 
 /// A ticket's key as rows show it: its host's mark when it's hosted, then its key there (or `AH-N`).
 /// It takes the text style of where it's put.
 pub fn ticket_key(task: &ar_tasks::Task, cx: &App) -> impl IntoElement + use<> {
-    use gpui::ParentElement as _;
     gpui_component::h_flex()
         .flex_none()
         .gap_1()

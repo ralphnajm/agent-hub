@@ -50,6 +50,8 @@ mod mcp_servers_everywhere;
 mod mcp_sign_in_by_the_app;
 #[path = "2026_12_27_open_approved_pull_requests.rs"]
 mod open_approved_pull_requests;
+#[path = "2026_12_29_paths_opened.rs"]
+mod paths_opened;
 #[path = "2026_12_11_person_external_as_accounts.rs"]
 mod person_external_as_accounts;
 #[path = "2026_12_11_plans_as_documents.rs"]
@@ -215,6 +217,8 @@ pub const SCRIPTS: &[Script] = &[
     threads_moved::SCRIPT,
     // Raw UI state.
     repo_views_without_branches::SCRIPT,
+    // Raw UI state too: after the scripts that name repos and projects as they're named now.
+    paths_opened::SCRIPT,
     // Raw rows, last: bots, tickets, settings and views in their current shape.
     all_work_on_hub::SCRIPT,
 ];

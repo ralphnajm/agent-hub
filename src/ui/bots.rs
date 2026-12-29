@@ -112,8 +112,9 @@ impl WorkspaceView {
         self.bot_form.is_some() || self.bot_settings.is_some() || self.open_bot_id.is_some()
     }
 
-    /// Shows the operator's chat again in place of the bot or the bot form.
+    /// Shows the operator's chat again in place of the bot or the bot form, with nothing over it.
     pub(super) fn leave_bots(&mut self, cx: &mut Context<Self>) {
+        self.leave_pages(Rail::Conversations, cx);
         self.bot_form = None;
         self.close_bot_settings(cx);
         self.open_bot_id = None;
@@ -121,6 +122,7 @@ impl WorkspaceView {
 
     /// Opens the bot `id`: its thread, with the bot's role and memory.
     pub(super) fn open_bot(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_pages(Rail::Conversations, cx);
         self.repo_settings = None;
         self.close_bot_settings(cx);
         self.restore_bot(id, window, cx);
@@ -212,6 +214,7 @@ impl WorkspaceView {
         });
         self.bot_form =
             Some(BotForm { name, instructions, model, from_chat, error: None, look: None, _name_events: name_events });
+        self.leave_pages(Rail::Conversations, cx);
         self.bot_settings = None;
         self.open_bot_id = None;
         self.repo_settings = None;
@@ -394,52 +397,14 @@ impl WorkspaceView {
         }
     }
 
-    /// The bot side's part of the title bar.
-    pub(super) fn render_bots_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let bot = self.open_bot_id.as_ref().and_then(|id| self.bots.iter().find(|bot| &bot.id == id));
-        // Its thread is shown, with a column beside it to hide.
-        let column = self.bot_form.is_none()
-            && self.bot_settings.is_none()
-            && bot
-                .is_some_and(|bot| self.chats.get(&bot.thread).is_some_and(|chat| self.has_bot_column(bot, chat, cx)));
-        h_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .pl_4()
-            .pr_2()
-            .gap_2()
-            .text(Text::Sm, cx)
-            .child(match bot.filter(|_| self.bot_form.is_none()) {
-                Some(bot) => crate::ui::avatar::BotAvatar::new(bot.id.clone(), IconSize::Md.px()).into_any_element(),
-                None => icon(IconName::Bot, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
-            })
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(bot.map_or_else(
-                || if self.bot_form.is_some() { "New bot" } else { "Bots" }.to_owned(),
-                |bot| bot.name.clone(),
-            ))))
-            .when(self.bot_settings.is_some(), |this| {
-                this.child(icon(IconName::ChevronRight, IconSize::Sm).text_color(theme.muted_foreground))
-                    .child("Settings")
-            })
-            .when_some(bot.filter(|bot| !bot.purpose.is_empty() && self.bot_settings.is_none()), |this, bot| {
-                this.child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(theme.muted_foreground)
-                        .child(SharedString::from(bot.purpose.clone())),
-                )
-            })
-            .when(column, |this| {
-                this.child(div().flex_1()).child(pane_toggle(
-                    Pane::BotUpcoming,
-                    Side::Right,
-                    "automations and processes",
-                ))
-            })
-            .into_any_element()
+    /// The top bar's button of the column beside the open bot's thread, while its thread shows and has one.
+    pub(super) fn bot_column_toggle(&self, cx: &App) -> Option<AnyElement> {
+        if self.bot_form.is_some() || self.bot_settings.is_some() {
+            return None;
+        }
+        let bot = self.open_bot_id.as_ref().and_then(|id| self.bots.iter().find(|bot| &bot.id == id))?;
+        self.chats.get(&bot.thread).filter(|chat| self.has_bot_column(bot, chat, cx))?;
+        Some(pane_toggle(Pane::BotUpcoming, Side::Right, "automations and processes").into_any_element())
     }
 
     /// The bot side's main area: the form, a bot's settings or thread, or a start.

@@ -222,11 +222,7 @@ impl WorkspaceView {
         if let Some(form) = &mut self.board.new_task {
             form.open = false;
         }
-        if self.tickets_shown() {
-            self.focus_board(window, cx);
-        } else {
-            self.root_focus.focus(window, cx);
-        }
+        self.focus_main(window, cx);
         cx.notify();
     }
 
@@ -297,7 +293,7 @@ impl WorkspaceView {
             self.board.new_task = None;
             places::store().update(|state| state.board_drafts.new_task = None);
             // Asking whom it waits on has opened its page already.
-            if self.task_page_open() != Some(id) {
+            if self.ticket_on_top() != Some(id) {
                 self.say_made(id, cx);
             }
         }
@@ -311,7 +307,7 @@ impl WorkspaceView {
         let note = Notification::success(format!("Made {key}")).action(move |_, _, _| {
             let view = view.clone();
             Button::new("new-ticket-open").label("Open").small().ghost().on_click(move |_, window, cx| {
-                let _ = view.update(cx, |this, cx| this.follow_task(id, window, cx));
+                let _ = view.update(cx, |this, cx| this.open_page(super::trail::ticket(id), window, cx));
                 window.clear_notifications(cx);
             })
         });

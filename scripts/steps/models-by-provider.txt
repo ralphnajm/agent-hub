@@ -64,6 +64,6 @@ entity task "title=Write the notes" agent.kind=hub agent.model=claude-code/claud
 notext Choose model…
 settled
 shot ticket
-click Back to tickets
+click Back to My tickets
 settled
 shot board

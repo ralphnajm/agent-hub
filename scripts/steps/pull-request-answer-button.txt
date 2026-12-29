@@ -18,11 +18,13 @@ entity review id=r1 on.ticket=t1
 textmatch Pull request PR-1 · .*
 click AH-1 Check the demo
 text Open pull request
-click 700 131
+click Open pull request
 text Approve
 # The diff viewer prepares its highlights off the UI thread and redraws when
 # they're in; a click on a line number before then is lost (gpui-component).
 text 0 / 2 viewed
+# With the sidebar hidden, the coordinates below are from the left of the window.
+click Hide sidebar
 click Files
 text More about the demo.
 settled
@@ -30,7 +32,7 @@ settled
 text Approve
 notext Submit review
 # A line comment is always pending: Cancel and Comment, nothing else.
-click 847 173
+click 847 221
 text Comment
 text Cancel
 notext Add single comment
@@ -41,11 +43,11 @@ text Request changes · 1
 notext Approve
 # Deleting it leaves nothing pending.
 shot before-delete
-click 1249 230
+click 1249 278
 text Approve
 notext Request changes · 1
 # Comment again, then the button answers with it, as a thread.
-click 847 173
+click 847 221
 text Comment
 type Mention the wording again.
 key ctrl+Return

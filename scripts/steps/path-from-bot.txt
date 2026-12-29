@@ -1,0 +1,99 @@
+# What's opened from a bot's chat fills the content area, with the path to it in the top bar: a process, a ticket, and
+# a pull request from that ticket. The bot stays picked in the sidebar. A crumb or Escape goes back to a page as it was
+# left, and to the chat with its draft, its place and its running turn, which a held Escape never stops.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","purpose":"Runs the demo","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# setup: printf 'fn main() { println!("changed"); }\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e00000031-1-0 "The worker" "" idle "Ready."
+click The worker
+item Ready.
+sh python3 scripts/mcp-call.py "The worker" task_create '{"title":"Check the greeting"}' AH-1
+sh python3 scripts/mcp-call.py "The worker" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "The worker" pull_request_open '{"target":"main","title":"Check the greeting","summary":"Greets by name now."}' "on AH-1"
+click Hubie
+text Hubie, current page
+notext Runs the demo
+click Message Hubie
+type serveit
+key Return
+within 15 entity process id=p1 status=running
+within 15 entity thread id=19d0000000a-1-0 state=idle
+text Processes (1)
+click Message Hubie
+type Look at AH-1 and PR-1
+key Return
+item OK: Look at AH-1
+within 15 entity thread id=19d0000000a-1-0 state=idle
+# A process: its page takes the whole area, with what's done to it in the top bar.
+click Show the output of web
+text web, current page
+notext Processes (1)
+fits Back to Hubie | Copy the output | Stop
+notext Message Hubie
+text Hubie
+shot process
+# While it runs, Escape is the program's, as in a terminal.
+key Escape
+wait 300
+text web, current page
+click Stop
+within 10 entity process id=p1 status=exited
+text Restart
+click Terminal
+key Escape
+text Processes (1)
+# With a draft in the message box and a turn running.
+click Message Hubie
+type keep busy
+key Return
+within 15 entity thread id=19d0000000a-1-0 state=running
+item sleep 20
+type half a thought
+sql SELECT json_extract(body, '$.draft.text') FROM entities WHERE kind = 'thread_draft' AND body LIKE '%half a thought%' => half a thought
+click last AH-1
+text AH-1, current page
+text Leave a comment…
+notext Processes (1)
+notext Message Hubie
+shot ticket
+# From the ticket, its pull request: the title is over the tabs on both.
+click Open pull request
+text PR-1, current page
+fits Back to Hubie | Back to AH-1 | Hide pull request properties
+click Files
+text Filter files
+text Edit title
+shot pull-request
+# The ticket from the pull request is the one in the path: back to it, no loop.
+click Overview
+click Ticket AH-1: Check the greeting, In review
+text AH-1, current page
+notext Back to AH-1
+click Open pull request
+text PR-1, current page
+# A crumb goes to its page.
+click Back to AH-1
+text AH-1, current page
+click Leave a comment…
+type Not sent yet
+key Escape
+click Open pull request
+text PR-1, current page
+key Escape
+text AH-1, current page
+sql SELECT json_extract(body, '$.value.comments."1"') FROM entities WHERE kind = 'ui_state' AND id = 'board_drafts' => Not sent yet
+# Escape, held, goes one step back: to the chat, whose turn goes on.
+click Open pull request
+text PR-1, current page
+hold Escape 1500
+text AH-1, current page
+hold Escape 1500
+text Processes (1)
+notext AH-1, current page
+entity thread id=19d0000000a-1-0 state=running
+# The draft is there, and the keys are in it.
+type , or two
+sql SELECT count(*) FROM entities WHERE kind = 'thread_draft' AND body LIKE '%half a thought, or two%' => 1
+shot back
+# Pressed again, in the chat, it stops the turn.
+key Escape
+text Stopped

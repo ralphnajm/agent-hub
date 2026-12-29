@@ -25,5 +25,5 @@ key Return                    # In development: its agent starts on it
 item OK: Task AH-1: Tidy the readme
 entity task "title=Tidy the readme" status=in_development idle=true outcome=null
 shot idle
-click Back to tickets                  # back to the board: its card is marked too
+click Back to My tickets                  # back to the board: its card is marked too
 shot board

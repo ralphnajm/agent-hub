@@ -1,0 +1,45 @@
+# Something in a path that's deleted leaves it: in the middle the path closes over it, at its end the page before it
+# shows.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","purpose":"Runs the demo","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e00000031-1-0 "The worker" "" idle "Ready."
+click The worker
+item Ready.
+sh python3 scripts/mcp-call.py "The worker" task_create '{"title":"First"}' AH-1
+sh python3 scripts/mcp-call.py "The worker" task_create '{"title":"Second","parent":"AH-1"}' AH-2
+sh python3 scripts/mcp-call.py "The worker" task_create '{"title":"Third","blocked_by":["AH-2"]}' AH-3
+click Message Hub
+type Look at AH-1
+key Return
+item OK: Look at AH-1
+click last AH-1
+click AH-2 Second
+text AH-2, current page
+settled
+click AH-3 Third
+text AH-3, current page
+fits Back to The worker | Back to AH-1 | Back to AH-2
+shot four
+# The one in the middle.
+sh python3 scripts/mcp-call.py "The worker" task_delete '{"id":"AH-2"}'
+notext Back to AH-2
+text AH-3, current page
+text Back to AH-1
+# The one on screen.
+sh python3 scripts/mcp-call.py "The worker" task_delete '{"id":"AH-3"}'
+text AH-1, current page
+text Back to The worker
+key Escape
+text Message Hub
+# Gone while the app was closed: only what's left is there.
+click last AH-1
+text AH-1, current page
+sql SELECT json_extract(body, '$.value.conversations[1][0].id') FROM entities WHERE kind = 'ui_state' AND id = 'trails' => 1
+sh python3 scripts/mcp-call.py "The worker" task_delete '{"id":"AH-1"}'
+notext AH-1, current page
+restart
+within 30 text The worker, current page
+# One in the trash opens from Recently deleted alone.
+click Tickets
+click More options
+click Recently deleted
+text View Recently deleted

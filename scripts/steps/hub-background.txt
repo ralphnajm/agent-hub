@@ -30,11 +30,11 @@ within 30 entity process id=p2 status=running
 within 30 entity thread agent=hub state=idle
 click 1166 19
 click Show the output of sleep 601
-click 834 65
+click Stop
 within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"agent"%p2 ended: Stopped%' => 1
 within 30 entity thread agent=hub state=idle
 # Back from the log to the chat.
-click 396 65
+key Escape
 settled
 # The app quits while one runs: it stops, the thread hears of it at the next start, and it isn't run again.
 click 835 795

@@ -54,7 +54,9 @@ impl WorkspaceView {
                     .rounded_md()
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.secondary))
-                    .on_click(cx.listener(move |this, _, _, cx| this.show_document(key, cx)))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.open_page(super::trail::document(key), window, cx)),
+                    )
                     .child(icon(IconName::FileText, IconSize::Sm).text_color(theme.muted_foreground))
                     .child(
                         div().flex_none().text_color(theme.muted_foreground).child(SharedString::from(key.to_string())),
@@ -89,18 +91,18 @@ impl WorkspaceView {
                 .label("New plan")
                 .ghost()
                 .small()
-                .on_click(cx.listener(move |this, _, _, cx| this.new_plan(id, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.new_plan(id, window, cx)))
         })
     }
 
     /// Makes ticket `id`'s plan document, from a heading to write under, and opens it.
-    fn new_plan(&mut self, id: TaskId, cx: &mut Context<Self>) {
+    fn new_plan(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         let op = Op::WritePlan { id, text: "# Plan\n".into(), note: None };
         if self.task_op(op, cx).is_none() {
             return;
         }
         if let Some(key) = self.tasks.tasks().plan(id).and_then(|plan| plan.document) {
-            self.show_document(key, cx);
+            self.open_page(super::trail::document(key), window, cx);
         }
     }
 
@@ -112,19 +114,9 @@ impl WorkspaceView {
         Some(Proposed { task: plan.task, version: latest.n })
     }
 
-    /// The document page's header, with the plan's decision when the document is a proposed plan.
-    pub(super) fn render_documents_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let header = self.documents.read(cx).render_header(cx);
-        match self.plan_decision_controls(cx) {
-            Some(controls) => h_flex().flex_1().min_w_0().h_full().child(header).child(controls).into_any_element(),
-            None => header,
-        }
-    }
-
     /// Approve and Send back for the document page's header: only on the document of a
     /// plan whose newest version is proposed.
-    pub(super) fn plan_decision_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let key = self.documents.read(cx).open(cx)?;
+    pub(super) fn plan_decision_controls(&self, key: DocId, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Proposed { task: id, version: n } = self.proposed_plan(key)?;
         let note = self.sending_back.as_ref().filter(|sending| sending.task == id && sending.version == n);
         if let Some(sending) = note {

@@ -17,7 +17,7 @@ click Pull requests
 # The second page adds a row above #17. Wait for it before clicking #17.
 within 30 text demo#19 Bring the notes up to date
 click demo#17 Import the demo patch
-text demo#17
+text demo#17, current page
 text Approve
 text Add a comment…
 # The Overview comment goes to GitHub, once, with the hidden marker.

@@ -1,5 +1,5 @@
 //! A thread's file viewer: beside the chat, what changed in the thread's
-//! workspace and its files; in the chat's place, the file opened from them,
+//! workspace and its files; on a page of its own, the file opened from them,
 //! as its diff (unified or side by side) or its whole contents with the
 //! changes in place. Reviews have their own screen (`ui::pull_request`).
 //!
@@ -453,10 +453,10 @@ struct OpenFile {
 
 /// What a [`FilesPanel`] tells whoever shows it.
 pub enum FileEvent {
-    /// The user opened the file at this path, from the panel's lists.
+    /// The file at this path was opened, from the panel's lists or a link in the chat.
     Opened(String),
-    /// The user went back from the open file, which is closed.
-    Back,
+    /// The user went on to this changed file from the one before or after it.
+    Stepped(String),
     /// The user wants the history of the file at this path.
     History(String),
 }
@@ -486,8 +486,8 @@ pub struct FilesPanel {
     authors_of: Vec<String>,
     /// Highlighting the open file, off the UI thread.
     highlighting: Option<Task<()>>,
-    /// Where the open file's way back leads, as its tooltip says.
-    back: &'static str,
+    /// How the file open before a restart showed, and the row at its top, until it opens again.
+    left: Option<(String, usize)>,
     /// Whether it leads to files' histories ([`FileEvent::History`]), as a repo's does.
     histories: bool,
 }
@@ -510,7 +510,7 @@ impl FilesPanel {
             subscriptions,
             authors_of: Vec::new(),
             highlighting: None,
-            back: "Back to the chat  Esc",
+            left: None,
             histories: false,
         };
         this.look_up_authors(cx);
@@ -541,11 +541,6 @@ impl FilesPanel {
         cx.notify();
     }
 
-    /// Says where the open file's way back leads, as its tooltip.
-    pub fn set_back(&mut self, tooltip: &'static str) {
-        self.back = tooltip;
-    }
-
     /// Has it lead to files' histories.
     pub fn lead_to_histories(&mut self) {
         self.histories = true;
@@ -562,28 +557,32 @@ impl FilesPanel {
         cx.notify();
     }
 
-    /// Whether a file is open, which shows in the chat's place.
+    /// Whether a file is open.
     pub fn has_open(&self) -> bool {
         self.open.is_some()
     }
 
-    /// Closes the open file, back to the chat.
+    /// What the open file's keys go to.
+    pub fn focus_file(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    /// Closes the open file.
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.open = None;
         self.scroll_to = None;
         cx.notify();
     }
 
-    /// Where the viewer is, to open it there again: its tab, and the open file and how it shows.
+    /// Where the viewer is, to open it there again: its tab, and how the open file shows.
     pub fn place(&self, panel_hidden: bool) -> ar_store::ui_state::FileViewer {
         ar_store::ui_state::FileViewer {
             tab: if self.tab == Tab::Files { "files" } else { "changes" }.to_owned(),
-            path: self.open.as_ref().map(|open| open.path.clone()),
-            mode: match self.open.as_ref().map(|open| &open.mode) {
-                Some(Mode::Diff) | None => "diff",
-                Some(Mode::File) => "file",
-            }
-            .to_owned(),
+            mode: match (&self.open, &self.left) {
+                (Some(OpenFile { mode: Mode::File, .. }), _) => "file".to_owned(),
+                (None, Some((mode, _))) => mode.clone(),
+                _ => "diff".to_owned(),
+            },
             top: if self.open.is_some() {
                 let state = self.scroll.0.borrow();
                 state
@@ -591,25 +590,35 @@ impl FilesPanel {
                     .as_ref()
                     .map_or_else(|| state.base_handle.logical_scroll_top().0, |to| to.item_index)
             } else {
-                0
+                self.left.as_ref().map_or(0, |(_, top)| *top)
             },
             layout: self.layout.map_or_default(|layout| layout.name().to_owned()),
             panel_hidden,
         }
     }
 
-    /// Opens the viewer at `place`, as [`Self::place`] gave it.
+    /// Puts the viewer as `place` says, as [`Self::place`] gave it. The file it had open opens with
+    /// [`Self::open_again`], once its page shows.
     pub fn go_to(&mut self, place: &ar_store::ui_state::FileViewer, cx: &mut Context<Self>) {
         self.tab = if place.tab == "files" { Tab::Files } else { Tab::Changes };
         self.layout = Layout::named(&place.layout);
-        if let Some(path) = &place.path {
-            let requested = (place.mode == "file").then_some(Mode::File);
-            self.show(path.clone(), requested, None, cx);
-            if place.top > 0 {
-                self.scroll.scroll_to_item(place.top, ScrollStrategy::Top);
-            }
-        }
+        self.left = Some((place.mode.clone(), place.top));
         cx.notify();
+    }
+
+    /// Opens `path` as it was left, when its page shows again after a restart.
+    pub fn open_again(&mut self, path: String, cx: &mut Context<Self>) {
+        let (mode, top) = self.left.take().unwrap_or_default();
+        self.show(path, (mode == "file").then_some(Mode::File), None, cx);
+        if top > 0 {
+            self.scroll.scroll_to_item(top, ScrollStrategy::Top);
+        }
+    }
+
+    /// [`Self::reveal`] for a click in the chat, whoever shows the file hears of it.
+    pub fn open(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
+        self.reveal(path.clone(), line, cx);
+        cx.emit(FileEvent::Opened(path));
     }
 
     /// Opens `path`, on its diff if it changed (unless `line` isn't in it), scrolled to `line`.
@@ -622,8 +631,7 @@ impl FilesPanel {
         if super::attachments::is_image(&absolute) && absolute.is_file() {
             super::lightbox::open_file(&absolute, &[], window, cx);
         } else {
-            self.reveal(path.to_owned(), None, cx);
-            cx.emit(FileEvent::Opened(path.to_owned()));
+            self.open(path.to_owned(), None, cx);
         }
     }
 
@@ -690,7 +698,8 @@ impl FilesPanel {
         };
         // How it shows stays, unless it's since a version of the file left.
         let requested = self.open.as_ref().and_then(|open| open.requested.clone()).filter(|mode| *mode == Mode::File);
-        self.show(path, requested, None, cx);
+        self.show(path.clone(), requested, None, cx);
+        cx.emit(FileEvent::Stepped(path));
     }
 
     /// The place of `path` among the changed files, and how many there are.
@@ -959,33 +968,20 @@ impl FilesPanel {
         items.collect()
     }
 
-    /// The open file, in the chat's place: a header with the way back, the
-    /// file's place among the changes, and how it shows; its
-    /// lines; and the comment box while one is being written. `pill` tells
-    /// what happens in the chat meanwhile. `None` with no file open.
-    pub fn render_file(
-        &mut self,
-        pill: Option<AnyElement>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// The open file: a header with its place among the changes and how it
+    /// shows, and its lines. `None` with no file open.
+    pub fn render_file(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if std::mem::take(&mut self.want_focus) && !window.has_focused_input(cx) {
             self.focus.focus(window, cx);
         }
         let open = self.open.take()?;
-        let element = self.render_open(&open, pill, window, cx);
+        let element = self.render_open(&open, window, cx);
         self.open = Some(open);
         Some(element)
     }
 
     #[allow(clippy::too_many_lines)]
-    fn render_open(
-        &mut self,
-        open: &OpenFile,
-        pill: Option<AnyElement>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_open(&mut self, open: &OpenFile, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let changed = self.folder.read(cx).changes.diff(&open.path).is_some();
         let (at, count) = self.changed_position(Some(&open.path), cx);
@@ -1072,30 +1068,16 @@ impl FilesPanel {
                         .on_click(cx.listener(|this, _, _, cx| this.step(1, cx))),
                 )
         });
-        // On top, the way back and what's open; below, how it shows and where to go next.
-        let title = h_flex()
-            .h(px(40.))
-            .px_2()
-            .gap_2()
-            .child(
-                Button::new("back-to-chat")
-                    .icon(icon(IconName::ArrowLeft, IconSize::Md))
-                    .ghost()
-                    .small()
-                    .tooltip(self.back)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.close(cx);
-                        cx.emit(FileEvent::Back);
-                    })),
-            )
-            .child(path_title("open-file-name", &open.path, cx))
-            .children(pill)
-            .when(self.histories && !pane_visible(Pane::RepoHistory), |title| {
+        // On top, what's open; below, how it shows and where to go next.
+        let title = h_flex().h(px(40.)).pl_4().pr_2().gap_2().child(path_title("open-file-name", &open.path, cx)).when(
+            self.histories && !pane_visible(Pane::RepoHistory),
+            |title| {
                 let path = open.path.clone();
                 title.child(history_button(cx.listener(move |_, _, _, cx| {
                     cx.emit(FileEvent::History(path.clone()));
                 })))
-            });
+            },
+        );
         let show_modes = changed || open.mode != Mode::File;
         let toolbar = (show_modes || layouts.is_some() || steps.is_some()).then(|| {
             h_flex()
@@ -1215,7 +1197,6 @@ impl FilesPanel {
                     return;
                 }
                 match event.keystroke.key.as_str() {
-                    "escape" => this.close(cx),
                     "[" => this.step(-1, cx),
                     "]" => this.step(1, cx),
                     _ => return,

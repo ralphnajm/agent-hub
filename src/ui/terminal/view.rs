@@ -376,6 +376,13 @@ impl TerminalView {
         {
             return;
         }
+        // Escape is the program's while there's one, then the page's.
+        if key == "escape"
+            && !held.modified()
+            && matches!(&self.source, Source::Process { id } if ar_pty::run::running(id).is_none())
+        {
+            return;
+        }
         // Copying and pasting: Ctrl+Shift+C and V (⌘C and ⌘V on macOS), Shift+Insert.
         let clipboard_keys = if cfg!(target_os = "macos") {
             held.platform && !held.control && !held.alt

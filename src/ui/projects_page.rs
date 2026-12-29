@@ -20,7 +20,7 @@ use jiff::civil::Date;
 
 use super::attachments::{self, editor_content};
 use super::board::Rail;
-use super::host_mark::{host_chip, host_mark};
+use super::host_mark::{host_mark, host_row};
 use super::resize_handle::{Side, Split, pane_toggle, pane_visible, workspace_width};
 use super::task_detail::property_heading;
 use super::task_files::{self, Editor, attach_button, takes_files};
@@ -223,14 +223,12 @@ impl WorkspaceView {
     }
 
     pub(super) fn select_project(&mut self, id: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_overlays(window, cx);
+        self.leave_pages(Rail::Tasks, cx);
         self.sidebar.tickets_page = TicketsPage::Project;
         self.sidebar.project = Some(id.key());
         self.drop_composer();
         self.show_rail(Rail::Tasks, cx);
         self.show_tickets(TicketScope::Project(id), window, cx);
-        // The project itself, with no ticket open over it.
-        self.clear_task_page();
         self.enter_project_tab(window, cx);
     }
 
@@ -871,73 +869,42 @@ impl WorkspaceView {
 
     // ---- the top bar and the page ----
 
-    /// The top bar: the screen's name, then the open project's, with what's done to the project.
-    pub(super) fn render_projects_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let open = self.open_project().map(|project| (project.id, project.name.clone(), project.archived));
-        let searching = self.project_tab() == ProjectTab::Tickets;
-        h_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .pl_4()
-            .pr_2()
-            .gap_2()
-            .text(Text::Sm, cx)
-            .child(
-                Button::new("project-crumb-projects")
-                    .icon(icon(IconName::Boxes, IconSize::Sm))
-                    .label("Projects")
-                    .link()
-                    .text_color(theme.muted_foreground)
-                    .small()
-                    .min_h_7()
-                    .accessibility_label("Back to projects")
-                    .on_click(cx.listener(|this, _, window, cx| this.show_all_projects(window, cx))),
-            )
-            .when_some(open.clone(), |bar, (_, name, _)| {
-                bar.child(icon(IconName::ChevronRight, IconSize::Sm).text_color(theme.muted_foreground))
-                    .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
-            })
-            .child(div().flex_1())
-            .when(searching, |bar| {
-                bar.child(
-                    div().w(px(240.)).min_w_0().child(
-                        Input::new(&self.sidebar_search[&Rail::Tasks])
-                            .small()
-                            .cleanable(true)
-                            .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
-                    ),
-                )
-            })
-            .when_some(open, |bar, (_, _, archived)| {
-                bar.child(
-                    Button::new("project-new-ticket")
-                        .icon(icon(IconName::Plus, IconSize::Sm))
-                        .label("New ticket")
-                        .ghost()
-                        .small()
-                        .tooltip("New ticket (N)")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.run(Command::NewTicket, How::Button, window, cx)),
-                        ),
-                )
-                .child(
-                    Button::new("project-archive")
-                        .icon(icon(if archived { IconName::ArchiveRestore } else { IconName::Archive }, IconSize::Sm))
-                        .ghost()
-                        .small()
-                        .accessibility_label(if archived { "Restore project" } else { "Archive project" })
-                        .tooltip(if archived { "Restore project" } else { "Archive project" })
-                        .on_click(cx.listener(move |this, _, _, cx| this.archive_project(!archived, cx))),
-                )
-                .child(pane_toggle(Pane::ProjectProperties, Side::Right, "project properties"))
-            })
-            .into_any_element()
+    /// What the top bar has on the right for the open project: the search of its tickets, and
+    /// what's done to it.
+    pub(super) fn project_actions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let muted = cx.theme().muted_foreground;
+        let search = (self.project_tab() == ProjectTab::Tickets).then(|| {
+            let input = Input::new(&self.sidebar_search[&Rail::Tasks])
+                .small()
+                .cleanable(true)
+                .prefix(icon(IconName::Search, IconSize::Sm).text_color(muted));
+            div().w(px(240.)).min_w(px(80.)).child(input).into_any_element()
+        });
+        let archived = self.open_project().is_some_and(|project| project.archived);
+        let new = Button::new("project-new-ticket")
+            .icon(icon(IconName::Plus, IconSize::Sm))
+            .label("New ticket")
+            .ghost()
+            .small()
+            .flex_none()
+            .tooltip("New ticket (N)")
+            .on_click(cx.listener(|this, _, window, cx| this.run(Command::NewTicket, How::Button, window, cx)));
+        let archive = if archived { "Restore project" } else { "Archive project" };
+        let archive = Button::new("project-archive")
+            .icon(icon(if archived { IconName::ArchiveRestore } else { IconName::Archive }, IconSize::Sm))
+            .ghost()
+            .small()
+            .flex_none()
+            .accessibility_label(archive)
+            .tooltip(archive)
+            .on_click(cx.listener(move |this, _, _, cx| this.archive_project(!archived, cx)));
+        let properties = pane_toggle(Pane::ProjectProperties, Side::Right, "project properties");
+        let buttons = vec![new.into_any_element(), archive.into_any_element(), properties.into_any_element()];
+        search.into_iter().chain(buttons).collect()
     }
 
-    /// The open project's page: the tab shown, with the properties beside it. A ticket open on
-    /// its Tickets tab, or the new ticket form expanded, takes the whole page.
+    /// The open project's page: the tab shown, with the properties beside it. The new ticket form
+    /// expanded takes the whole page.
     pub(super) fn render_projects_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.sync_description(window, cx);
         let open = self.open_project().filter(|_| self.tickets_page() == TicketsPage::Project).cloned();
@@ -945,10 +912,6 @@ impl WorkspaceView {
             return self.render_new_task_page(cx).unwrap_or_else(|| self.render_projects_list(cx));
         };
         let tab = self.project_tab();
-        // A ticket opened from any tab covers the page; going back shows the tab again.
-        if self.task_page_open().is_some() {
-            return self.render_tasks_main(window, cx);
-        }
         if let Some(page) = self.render_new_task_page(cx) {
             return page;
         }
@@ -1093,13 +1056,7 @@ impl WorkspaceView {
     fn render_project_properties(&self, project: &Project, cx: &mut Context<Self>) -> AnyElement {
         let id = project.id;
         let row = || h_flex().flex_none().min_h_8().items_center();
-        let host = project.remote.as_ref().map(|remote| {
-            row().px_2().child(host_chip(
-                SharedString::from(format!("project-host-{}", id.key())).into(),
-                remote,
-                remote.host.label(),
-            ))
-        });
+        let host = project.remote.as_ref().map(|remote| host_row("project-host", remote, None, cx));
         v_flex()
             .px_3()
             .py_6()

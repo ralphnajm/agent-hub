@@ -50,7 +50,7 @@ notext WW-21 Payslip total is off
 # Assigned, it stays: Linear hears of the assignee alone.
 click Triage, 4
 click WW-21 Payslip total is off
-text Back to tickets
+text Back to Triage
 settled
 shot page
 key a
@@ -93,7 +93,7 @@ within 9 entity task "title=Flaky sync test" status=backlog triaged=true
 text Triage
 notext Triage, 1
 text View Triage
-notext Back to tickets
+notext Back to Triage
 settled
 shot empty
 # The assignee, picked on the row: somebody's, a local ticket is decided on.
@@ -105,5 +105,5 @@ text Assign to…
 click You
 within 9 entity task "title=Old icons" assignee.id=operator status=backlog
 notext AH-2 Old icons
-notext Back to tickets
+notext Back to Triage
 sh test "$(grep -c '"operation": "IssueUpdate"' "$XDG/state/linear-mutations.jsonl")" = 4

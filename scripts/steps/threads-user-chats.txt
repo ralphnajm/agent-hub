@@ -39,7 +39,7 @@ click View worker thread
 text Works for Watcher
 sql SELECT count(*) FROM entities AS ui JOIN entities AS worker ON worker.id = json_extract(ui.body, '$.value[1]') WHERE ui.kind = 'ui_state' AND ui.id = 'chat' AND worker.kind = 'thread' AND json_extract(worker.body, '$.title') = 'Task AH-1: Tidy the readme' => 0
 shot opened-from-task
-click Back
+key Escape
 text Leave a comment…
 click Conversations
 click my own chat

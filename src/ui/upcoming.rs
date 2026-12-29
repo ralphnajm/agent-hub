@@ -56,9 +56,7 @@ impl WorkspaceView {
     /// other than its turns' commands.
     pub(super) fn has_bot_column(&self, bot: &Bot, chat: &Entity<ChatView>, cx: &App) -> bool {
         let chat = chat.read(cx);
-        // A review beside the chat takes the right side, which the chat keeps to itself.
-        chat.review().is_none()
-            && (!self.upcoming_of(&bot.id, cx).is_empty() || chat.processes().read(cx).opens_column(cx))
+        !self.upcoming_of(&bot.id, cx).is_empty() || chat.processes().read(cx).opens_column(cx)
     }
 
     /// The bot's own thread, with its Upcoming beside it when it has

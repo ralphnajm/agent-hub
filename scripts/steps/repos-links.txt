@@ -74,7 +74,7 @@ text Delete ticket
 text Open thread Sign up
 settled
 shot ticket
-click Repos
+key Escape
 click Open pull request PR-1
 text Approve
 key Escape
@@ -82,7 +82,7 @@ click Repos
 click Open ticket WW-9514
 text Delete ticket
 text Open thread Sign up
-click Repos
+key Escape
 click Open thread Try a dark theme
 sql SELECT count(*) FROM entities WHERE kind = 'ui_state' AND id = 'chat' AND body LIKE '%19d0000000c-1-0%' => 1
 # From the commit panel too.

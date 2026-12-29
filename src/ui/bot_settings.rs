@@ -77,6 +77,7 @@ impl WorkspaceView {
     /// Opens the settings of the bot `id` in the main area.
     pub(super) fn open_bot_settings(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bot) = self.bots.iter().find(|bot| bot.id == id).cloned() else { return };
+        self.leave_pages(Rail::Conversations, cx);
         self.bot_form = None;
         self.open_bot_id = Some(bot.id.clone());
         self.automation_form = None;

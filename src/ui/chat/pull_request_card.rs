@@ -11,8 +11,10 @@ use gpui::{
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::ui::icons::{IconName, icon};
+use crate::ui::pages::open_page;
 use crate::ui::pull_request::status_chip;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::trail;
 use ar_tasks::PullRequestRef;
 
 /// The corner radius of a card.
@@ -45,7 +47,6 @@ pub(super) fn render(name: PullRequestRef, index: usize, cx: &App, view: &Entity
     if threads > 0 {
         facts.push(format!("{threads} open {}", if threads == 1 { "thread" } else { "threads" }));
     }
-    let open = view.clone();
     v_flex()
         .id(("review-card", index))
         .gap_1p5()
@@ -58,7 +59,7 @@ pub(super) fn render(name: PullRequestRef, index: usize, cx: &App, view: &Entity
         .text(Text::Sm, cx)
         .cursor_pointer()
         .hover(|style| style.bg(theme.secondary_hover))
-        .on_click(move |_, window, cx| ChatView::open_review(&open, id, window, cx))
+        .on_click(move |_, window, cx| open_page(trail::pull_request(id), window, cx))
         .child(
             h_flex()
                 .gap_2()

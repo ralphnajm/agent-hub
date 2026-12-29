@@ -56,7 +56,7 @@ click Show less
 text Show more
 # The bot's answer to the message above the card stays whole.
 notext 1 earlier update
-# The card's source link opens the ticket, beside the chat.
+# The card's source link opens the ticket over the chat.
 click AH-1 · Check the index
 text Leave a comment…
 notext Works for Watcher

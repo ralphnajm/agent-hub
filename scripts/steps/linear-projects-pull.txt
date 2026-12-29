@@ -36,7 +36,7 @@ click All projects
 text Website relaunch
 shot projects
 click Website relaunch
-within 9 text Linear
+within 9 text Open in Linear
 # Its milestones are Linear's: listed, not changed here.
 text Project tickets
 notext Add milestone

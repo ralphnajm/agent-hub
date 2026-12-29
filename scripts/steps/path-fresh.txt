@@ -1,0 +1,61 @@
+# The search, a sidebar row and Next pull request open what they find afresh, in its own section: a ticket under All
+# tickets. The path open in Conversations is as it was left when its rail button is clicked, and picking the bot in the
+# sidebar starts afresh there.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","purpose":"Runs the demo","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# setup: printf 'fn main() { println!("changed"); }\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e00000031-1-0 "The worker" "" idle "Ready."
+click The worker
+item Ready.
+sh python3 scripts/mcp-call.py "The worker" task_create '{"title":"Check the greeting"}' AH-1
+sh python3 scripts/mcp-call.py "The worker" task_attach '{"id":"t1","executing":true}' in_development
+sh python3 scripts/mcp-call.py "The worker" pull_request_open '{"target":"main","title":"Check the greeting","summary":"Greets by name now."}' "on AH-1"
+sh python3 scripts/mcp-call.py "The worker" doc_create '{"title":"Release guide","text":"First draft"}' DOC-1
+click Hubie
+click Message Hubie
+type Look at AH-1
+key Return
+item OK: Look at AH-1
+click last AH-1
+click Open pull request
+text PR-1, current page
+text Back to Hubie
+key ctrl+p
+key Tab Tab
+type AH-1
+textmatch AH-1 Check the greeting.*
+key Return
+text AH-1, current page
+text Back to All tickets
+notext Back to Hubie
+shot ticket
+key Escape
+text View All tickets
+key ctrl+p
+key Tab Tab
+type DOC-1
+key ctrl+a BackSpace Escape
+click Documents
+click DOC-1 Release guide
+text DOC-1, current page
+text Back to Documents
+click Conversations
+text PR-1, current page
+text Back to AH-1
+text Back to Hubie
+shot as-left
+click Pull requests
+text Pull requests, current page
+key j Return
+text PR-1, current page
+text Back to Pull requests
+# Its ticket opens over it, and picking it in the list again goes back.
+click Ticket AH-1: Check the greeting, In review
+text AH-1, current page
+text Back to PR-1
+click Back to Pull requests
+text Pull requests, current page
+click Conversations
+click Hubie
+text Hubie, current page
+notext Back to Hubie
+text Message Hubie

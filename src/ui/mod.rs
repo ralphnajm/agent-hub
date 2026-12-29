@@ -10,6 +10,7 @@ mod bot_mcp;
 mod bot_settings;
 mod bot_work;
 mod bots;
+mod breadcrumbs;
 mod chat;
 mod commands;
 mod continue_with;
@@ -45,6 +46,7 @@ mod models;
 mod notifications;
 #[allow(dead_code)]
 mod orb;
+mod pages;
 mod places;
 mod planner;
 mod process_tools;
@@ -93,10 +95,10 @@ mod thread_route;
 mod tickets_sidebar;
 mod tickets_view;
 mod title_bar;
+mod trail;
 mod upcoming;
 mod usage_resets;
 mod work_state;
-mod worker_view;
 pub(crate) mod workspace;
 mod worktrees;
 

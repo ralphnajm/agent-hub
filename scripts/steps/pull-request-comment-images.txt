@@ -21,8 +21,7 @@ type Review r1
 key Return
 within 15 item OK: Review r1
 click 1150 317
-text Open PR-1 in full
-click Open PR-1 in full
+text PR-1, current page
 settled
 shot review
 # The summary's image opens the lightbox with every image of the review: the

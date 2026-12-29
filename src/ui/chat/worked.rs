@@ -22,7 +22,9 @@ use super::marks::{duration, render_compacted, render_thinking};
 use super::tool::{Place, place, render_tool};
 use super::{COLUMN, ChatView};
 use crate::ui::icons::{IconName, icon};
+use crate::ui::pages::open_page;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::trail;
 use ar_agents::transcript::{Activity, Item, ReviewTurn, ToolStatus, in_silent_turn, is_no_reply};
 
 /// The space between the steps of an open row.
@@ -340,7 +342,6 @@ fn render_header(worked: &Worked, open: bool, view: &Entity<ChatView>, cx: &App)
             .get(id)
             .map_or_else(|| id.to_string(), ar_tasks::PullRequest::key);
         let label = format!("{title} {key}");
-        let chat = view.clone();
         let link = div()
             .id("pull-request")
             .role(Role::Link)
@@ -351,7 +352,7 @@ fn render_header(worked: &Worked, open: bool, view: &Entity<ChatView>, cx: &App)
             .child(key)
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
-                ChatView::open_review(&chat, id, window, cx);
+                open_page(trail::pull_request(id), window, cx);
             });
         (label, title.to_owned(), Some(link))
     } else {

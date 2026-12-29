@@ -50,13 +50,6 @@ pub(super) const CLEAR: f32 = 48.;
 
 impl ChatView {
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((log, _)) = &self.log {
-            log.update(cx, |log, cx| log.open_find(window, cx));
-            return;
-        }
-        if self.file_open {
-            self.panel.update(cx, super::FilesPanel::close);
-        }
         if let Some(find) = &self.find {
             FindBar::focus(&find.bar, window, cx);
             return;
@@ -94,10 +87,6 @@ impl ChatView {
     }
 
     pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        // A process's output has its own, in the conversation's place.
-        if let Some((log, _)) = &self.log {
-            return log.update(cx, |log, cx| log.close_find(window, cx));
-        }
         let Some(find) = self.find.take() else { return false };
         if let Some(hit) = find.matches.get(find.current) {
             self.remeasure_find_item(hit.item, cx);

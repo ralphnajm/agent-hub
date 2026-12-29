@@ -1,5 +1,5 @@
 # A bot with agents at work shows how many above its message box; the pill
-# opens a panel of them, and a row opens its ticket, beside the chat. An agent
+# opens a panel of them, and a row opens its ticket. An agent
 # whose ticket is gone counts on, and its row opens its thread, to read.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click Conversations
@@ -27,22 +27,22 @@ notext Open AH-2 · Busy task 2
 click Message Watcher
 key shift+Tab Return
 text Open AH-2 · Busy task 2
-# Down moves to the second row, and Enter opens its ticket beside the chat.
+# Down moves to the second row, and Enter opens its ticket.
 key Down Return
 text Leave a comment…
-text Message Watcher
+text AH-2, current page
 notext Works for Watcher
 shot ticket
-click Close ticket
+key Escape
 notext Leave a comment…
 # Clicking the first row opens its ticket.
 click last 2 agents working
 click Open AH-1 · Busy task 1
 text Leave a comment…
-text Message Watcher
+text AH-1, current page
 notext Works for Watcher
 shot ticket-click
-click Close ticket
+key Escape
 notext Leave a comment…
 # The pill follows the agents as they end.
 text 2 agents working
@@ -59,7 +59,7 @@ click Open Task AH-2: Busy task 2
 text Works for Watcher
 notext Message Watcher
 shot thread
-click Back
+key Escape
 text Message Watcher
 # It goes with the last.
 sh python3 scripts/mcp-call.py "hello watcher" thread_stop '{"thread": "@Task AH-2: Busy task 2"}' "Stopped thread"

@@ -38,7 +38,7 @@ text Filter files
 settled
 shot files
 # A line comment and a reply to a thread wait for the review they go with.
-click 1007 331
+click 1007 379
 text Comment
 type Line:
 key Return
@@ -49,10 +49,10 @@ shot line-box
 key ctrl+Return
 settled
 shot line-pending
-click 1064 274
+click 1064 322
 settled
 shot thread-open
-click 1234 454
+click 1234 502
 type Reply:
 key Return
 copy image/png $REPO/../inbox/one.png

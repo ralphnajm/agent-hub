@@ -19,8 +19,7 @@ type Review r1
 key Return
 within 15 item OK: Review r1
 click 1150 317
-text Open PR-1 in full
-click Open PR-1 in full
+text PR-1, current page
 text Play summary
 within 30 sql SELECT count(*) FROM entities WHERE kind = 'review' AND json_extract(body, '$.request.summary') LIKE '%![summary](<files/%' => 1
 within 30 file cache/agent-hub/video-stills/*.json "seconds"

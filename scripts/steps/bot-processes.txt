@@ -19,8 +19,8 @@ notext Stop
 click Show the output of web
 click Stop
 within 10 entity process id=p1 status=exited
-text Restart web
-click Back to the conversation
+text Restart
+click Back to Watcher
 shot stopped
 # The commands its turns run aren't listed as an agent's: on Hub they're processes of its own (hub-bot-commands.txt).
 click Message Watcher

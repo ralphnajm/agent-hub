@@ -17,7 +17,7 @@ click List
 textmatch Pull request PR-1 · .*
 click AH-1 Check the lines
 text Waiting on you
-click 700 131
+click Open pull request
 # The Overview: a thread on a line, opened in place, then comments after it to
 # make the page long, and scrolled until the thread is above what's shown.
 sh python3 scripts/mcp-call.py "review the demo" pull_request_comment '{"pull_request":"r1","text":"Is this line needed?","path":"README.md","line":3}' "Said in thread 1 of pull request PR-1"
@@ -44,11 +44,13 @@ changed 290 700 780 170
 unchanged 290 100 780 600
 shot replied
 # Files: the reader is at src/main.rs, picked from the list.
+# With the sidebar hidden, the coordinates below are from the left of the window.
+click Hide sidebar
 click Files
 text Filter files
 # The diff viewer prepares its highlights off the UI thread; nothing tells when they're in.
 wait 1000
-click 120 170
+click 120 218
 text Collapse src/main.rs
 settled
 mark
@@ -57,11 +59,11 @@ shot files
 # list's count on README.md says the update is in.
 sh python3 scripts/mcp-call.py "review the demo" pull_request_comment '{"pull_request":"r1","text":"Nine thought.","path":"README.md","line":5}' "Said in thread 2 of pull request PR-1"
 sh python3 scripts/mcp-call.py "review the demo" pull_request_comment '{"pull_request":"r1","text":"Ten thought.","path":"src/main.rs","line":60}' "Said in thread 3 of pull request PR-1"
-changed 255 128 90 22
-unchanged 360 100 900 760
+changed 255 176 90 22
+unchanged 360 148 900 712
 shot commented
 # The agent changes the file above and asks again: a new diff, shown from the file being read.
-changed 255 160 90 22
+changed 255 208 90 22
 settled
 mark
 sh printf 'A line above.\n' >> "$REPO/README.md"
@@ -69,5 +71,5 @@ sh scripts/commit-work.sh "$REPO" "Add a line above"
 sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Check the lines","summary":"A line more."}' "Pull request PR-1 on AH-1 is updated"
 log Kept the review's place at src/main.rs
 text Collapse src/main.rs
-unchanged 360 100 900 760
+unchanged 360 148 900 712
 shot recommitted

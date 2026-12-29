@@ -21,13 +21,13 @@ text 1 agent working
 notext Task AH-1: Sort the index
 notext Show task threads
 shot conversations
-# The pill's row opens the ticket, beside the chat.
+# The pill's row opens the ticket over the chat.
 click last 1 agent working
 click Open AH-1 · Sort the index
 text Leave a comment…
 notext Works for Watcher
 shot pill-ticket
-click Close ticket
+key Escape
 notext Leave a comment…
 
 # An update about a worker that stopped: its card opens the ticket too.
@@ -39,7 +39,7 @@ click AH-2 · Quick look
 text Leave a comment…
 notext Works for Watcher
 shot card-ticket
-click Close ticket
+key Escape
 notext Leave a comment…
 
 # Not in History, once it's done.
@@ -89,7 +89,7 @@ click View worker thread
 text Works for Watcher
 notext Message Hub
 shot read-only
-click Back
+key Escape
 text Leave a comment…
 
 # The operator's own ticket has its thread on it, which opens as a chat.

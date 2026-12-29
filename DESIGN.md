@@ -135,8 +135,9 @@ icon stands only where no particular bot is meant.
   before Hub shows its agent's (`assets/icons/agents/`, `ui::assets::agent_icon`). In the brand's color, or the text
   color when the brand is monochrome. The only colors outside the theme.
 - A hosted item shows its host's logo (`assets/icons/hosts/`, `ui::assets::host_icon`), monochrome in the muted
-  text color at 14px (`ui::host_mark::host_mark`), before its key on rows. On the item's page the header carries a
-  chip with the logo and the key (`host_chip`) that opens it on the host. A local item has neither.
+  text color at 14px (`ui::host_mark::host_mark`), before its key on rows. On the item's page it's a row of its
+  properties with the logo and the key (`host_row`), which opens it on the host, never in the title bar. A local item
+  has neither.
 - Every icon-only button has a tooltip naming its action.
 
 ## Motion
@@ -170,7 +171,7 @@ icon stands only where no particular bot is meant.
 - Direct manipulation over dialogs: drop and paste files where they're used, remove with one
   click. Undo instead of confirming; confirm only what can't be undone.
 - **No transient inline status text.** An action's outcome is a toast, its progress is the control's own state (loading, disabled), and nothing appears or disappears inline in a way that shifts the layout. A validation message tied to a field while it's invalid, and the screen's own data (an empty state, a status), stay inline.
-- **Toolbars have a narrow form.** Say what gives way first, and test at 900px and beside a chat. Text never overlaps.
+- **Toolbars have a narrow form.** Say what gives way first, and test at 900px. Text never overlaps.
 - **Loading shows what was there before,** or nothing, for the first 200ms; never a loading label.
 - **A toast reports what has happened,** not what is still pending. Toasts go in the theme's notification corner (top right by default).
 - A disabled control says why on hover, unless the reason is in plain sight.
@@ -193,8 +194,16 @@ icon stands only where no particular bot is meant.
 
 ## Components
 
-- **Title bar** (Surface, 40px): thread and workspace on the left; panel toggle and window controls on the right. Icons are 16px, and buttons have 32px square hit areas. It is
-  the only bar.
+- **Title bar** (Surface, 40px): the path to the page on the left; what's done to the page, its panel toggle and the
+  window controls on the right. Icons are 16px, and buttons have 32px square hit areas. It is the only bar.
+- **Breadcrumbs** (`ui::breadcrumbs`): the way back is the breadcrumb in the title bar, never an arrow in the page. The
+  path starts where the user came from ("Hubie › AH-467 › PR-12"), and Escape goes one step back. Each crumb is
+  plain 14px text at normal weight, muted, the last in the foreground color; a link changes color on hover and has no
+  underline. The first has its section's icon or the bot's avatar, the others none. A ticket, pull request or document
+  is its key alone, as its title heads its page; a process, file or thread is its name. Over 4 crumbs (3 where the main
+  area is under 720px) the middle ones fold into a "…" menu, and the last is cut short last.
+- **Nothing opens beside a chat.** A ticket, pull request, document, process or file opens over the whole main area,
+  with its own columns. Only the list of files stays beside a file opened from a chat.
 - **Message box** (Raised, radius 6): the text, with attachments and references as chips in it, then a row with
   **+** on the left and a round accent **Send** on the right. Beside **+**, a regular chat's repo
   chip shows "repo · branch". Before the first message it opens a searchable menu of repos (No repo and Add repo…
@@ -208,8 +217,9 @@ icon stands only where no particular bot is meant.
   floating bar, never a field that's always there. It floats over the page's top right corner and moves nothing as it comes and goes:
   the field, "3 of 12", previous, next and close. Enter and Shift+Enter step, Escape closes it and gives the keyboard
   back. Matches are marked in the warning color, the current one stronger.
-- **Process page**: the name, state and folder over a terminal whose first line is the command. **Follow output** floats over
-  its end while it's scrolled up. Stop is here, not on the rows of the Processes list.
+- **Process page**: the state, address and folder over a terminal whose first line is the command. **Follow output** floats over
+  its end while it's scrolled up. Stop is here, in the title bar, not on the rows of the Processes list.
+- **Pull request page**: its title over the tabs, on each of them, in up to two lines.
 - **Commit graph** (Repos, a repo's History tab): rows of 28px with the lanes (14px each, at most 10, or 5
   where it's narrow; the ones beyond share the last, dotted), the names on the commit as chips (two at
   most, then "+3"), its subject, author, time and short id. The author goes first as the room narrows,

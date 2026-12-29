@@ -1,5 +1,9 @@
 # Browser: a built-in browser agents drive, and visual reviews of pages
 
+> Written before pages opened as paths: nothing opens beside a chat any more, and `chat/side.rs` is gone. Where this
+> says "a side view beside a chat", the browser would be a page over it, a `PageStep` of its own (see
+> [Pages and their paths](architecture.md#pages-and-their-paths)).
+
 Design for AH-256, part of AH-255. Nothing here is built yet. It settles the engine, where the
 browser lives, the agent tools, visual reviews and the data, and ends with the tickets to build
 it, in order.

@@ -31,7 +31,9 @@ notext Cancel task
 # Details › Id is the only copy button.
 textcount 1 Copy ticket ID
 shot ticket
-click 700 131                 # Review row
+click Open pull request
+# With the sidebar hidden, the coordinates below are from the left of the window.
+click Hide sidebar
 click Files
 text Filter files
 text Merge
@@ -50,11 +52,11 @@ text Merged
 notext Merge
 shot merged
 # The merged review still opens, and its timeline says how it went.
-click 700 131                 # the merged review row
+click Open pull request
 click Files
 text Filter files
 text Collapse README.md
-click 102 61
+click Overview
 text You asked for the merge, without a review
 # Merged, its conversation still takes comments, as a merged pull request's does.
 text Add a comment…

@@ -17,6 +17,6 @@ click 1083 112                # its status
 changed 1010 177 130 35
 type development
 key Return                    # In development: its agent starts on it
-click Back to tickets                  # back to the board: the task's page isn't open, so the notification shows
+click Back to My tickets                  # back to the board: the task's page isn't open, so the notification shows
 within 30 entity thread "title=Task AH-1: Refresh always" state=failed
 within 10 log Desktop notification: AH-1: Refresh always: Agent failed

@@ -204,7 +204,7 @@ impl TakesFiles for WorkspaceView {
             && self.editor_input(editor).is_none()
         {
             // Picking files took the focus, which saved the description: it opens again for them.
-            self.start_editing_purpose(self.host_showing(id), id, window, cx);
+            self.start_editing_purpose(id, window, cx);
         }
         let Some(input) = self.editor_input(editor) else { return };
         let remote = match editor {
@@ -234,12 +234,8 @@ impl WorkspaceView {
     fn editor_input(&self, editor: Editor) -> Option<Entity<TextareaState>> {
         match editor {
             Editor::NewTask => self.board.new_task.as_ref().map(|form| form.description.clone()),
-            Editor::Purpose(id) => self.pages().find_map(|page| {
-                page.editing.as_ref().filter(|editing| editing.id == id).and_then(|editing| editing.purpose.clone())
-            }),
-            Editor::Comment(id) => {
-                self.pages().find(|page| page.selected == Some(id)).and_then(|page| page.comment.clone())
-            }
+            Editor::Purpose(id) => self.page(id)?.purpose.clone(),
+            Editor::Comment(id) => self.page(id)?.comment.clone(),
             Editor::ProjectUpdate(id) => self.update_input(id),
         }
     }

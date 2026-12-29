@@ -14,11 +14,10 @@ type Look at Review r1
 key Return
 item OK: Look at Review r1
 click 600 395
-text Open PR-1 in full
-click Open PR-1 in full
+text PR-1, current page
 click Files
 text Filter files
-click 102 61
+click Overview
 textmatch Hub asked you to review · [0-9a-f]{7}
 enabled Merge
 notext This branch has conflicts with main

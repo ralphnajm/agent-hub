@@ -3,7 +3,7 @@
 # setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && printf '\n// Demo entry point.\n' >> "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
 # env: AR_TEST_REVIEW=Check the demo|A small change|README.md:1,src/main.rs
 text Approve
-click 102 61
+click Overview
 # The commits come in after the page and move the composer down.
 text You pushed 1 commit
 text Add a comment…
@@ -11,9 +11,9 @@ click Add a comment…
 type Looks good so far.
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%"overall":"Looks good so far."%' => 1
 # The composer keeps its text while reading the diff.
-click 170 61
+click Files
 text Filter files
-click 102 61
+click Overview
 notext Filter files
 sql SELECT count(*) FROM entities WHERE kind = 'review_draft' AND body LIKE '%"overall":"Looks good so far."%' => 1
 click Comment

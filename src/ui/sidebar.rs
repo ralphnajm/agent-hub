@@ -101,17 +101,13 @@ impl WorkspaceView {
         }
         self.sidebar.section = rail;
         self.sidebar.history_open = false;
+        // So are those open in the section left.
+        self.settle_pages(cx);
         if rail != Rail::Settings {
             self.app_settings = None;
             self.app_settings_events = None;
         }
         cx.notify();
-    }
-
-    /// Shows document `key` in Documents.
-    pub(super) fn show_document(&mut self, key: ar_tasks::documents::DocId, cx: &mut Context<Self>) {
-        self.show_rail(Rail::Documents, cx);
-        self.documents.update(cx, |documents, cx| documents.open_document(key, cx));
     }
 
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -178,13 +174,12 @@ impl WorkspaceView {
                         .tooltip(label)
                         .selected(self.rail() == section)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.close_overlays(window, cx);
                             this.show_rail(section, cx);
-                            // The board's keys (N, F, Delete…) work at once, nothing else having focus.
-                            if this.tickets_shown() {
-                                this.focus_board(window, cx);
-                            } else if section == Rail::Reviews {
+                            // The section as it was left, whose keys work at once.
+                            if section == Rail::Reviews && this.page_on_top().is_none() {
                                 this.focus_reviews(window, cx);
+                            } else {
+                                this.focus_main(window, cx);
                             }
                         })),
                 )

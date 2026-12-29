@@ -2,7 +2,7 @@
 # fixture's store as a sync would have left them (scripts/seed-hosted.py; nothing here
 # talks to Linear or GitHub). They show their host's key, never their stored id: on the
 # board, in Ctrl+P (found by the key and by a key the ticket had), on the ticket's page
-# with a header chip, and on the Reviews screen.
+# with a properties, and on the Reviews screen.
 sh python3 scripts/seed-hosted.py "$HUB" "$REPO"
 restart
 click Tickets
@@ -10,11 +10,11 @@ click All tickets
 text WW-9514 Hosted on Linear
 notext h1 Hosted on Linear
 shot board
-# The ticket's page: its header chip is the key, which opens it on Linear.
+# The ticket's page: its properties is the key, which opens it on Linear.
 click WW-9514 Hosted on Linear
-enabled WW-9514
+text Open WW-9514 in Linear
 shot ticket
-click Back to tickets
+click Back to All tickets
 # A ticket whose creation hasn't reached Linear has no key yet and no page.
 text Linear Waiting to reach Linear
 # Ctrl+P finds it by its key, and by the number it had here.
@@ -37,5 +37,6 @@ textmatch agent-review.123 Pull request on GitHub
 notext q1 Pull request on GitHub
 shot reviews
 click 200 105                 # the pull request's row
-textmatch agent-review.123
+textmatch agent-review.123, current page
+textmatch Open agent-review.123 in GitHub
 shot review

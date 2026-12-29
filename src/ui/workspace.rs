@@ -31,10 +31,12 @@ use crate::ui::bots::BotForm;
 use crate::ui::chat::ChatView;
 use crate::ui::chat::VoiceSource;
 use crate::ui::commands::{Shown, dispatched};
+use crate::ui::conversation_history::history_header;
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::files::{FilesPanel, Folder, Folders};
 use crate::ui::hover_card::HoverCards;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::pages::Pages;
 use crate::ui::repo_settings::RepoSettingsView;
 use crate::ui::settings::{self as app_settings, Change, PageEvent, SettingsPage};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -42,6 +44,7 @@ use crate::ui::status_bar::StatusBar;
 use crate::ui::tickets_sidebar::TicketsPage;
 use crate::ui::tickets_view::TicketScope;
 use crate::ui::title_bar::{self, TitleBar};
+use crate::ui::trail::Trails;
 use crate::ui::{
     FocusComposer, NewThread, NextReview, NextThread, OpenSettings, OpenThread1, OpenThread2, OpenThread3, OpenThread4,
     OpenThread5, OpenThread6, OpenThread7, OpenThread8, OpenThread9, PreviousThread, QuickOpen, ShowShortcuts,
@@ -64,7 +67,7 @@ use ar_store::policy::PolicyStore;
 use ar_store::settings::{self, Settings};
 use ar_store::thread_data::{self, StoredThread, ThreadAction};
 use ar_store::threads::{Draft, ThreadMeta, ThreadState, ThreadStore, TitleSource, Workspace, new_thread_id};
-use ar_store::ui_state::{RepoPick, SidebarState};
+use ar_store::ui_state::{PageStep, RepoPick, SidebarState};
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::ipc;
 
@@ -246,10 +249,12 @@ pub struct WorkspaceView {
     pub(super) repo_workings: HashMap<PathBuf, Entity<super::repo_working::RepoWorking>>,
     /// The document library: its tree in the sidebar and the document open.
     pub(super) documents: Entity<super::documents::Documents>,
-    /// The ticket pages open beside chats, by chat.
-    pub(super) side_pages: HashMap<gpui::EntityId, super::board::SidePage>,
-    /// What a page that isn't there reads and writes.
-    pub(super) no_page: super::board::TaskPage,
+    /// The pages open over each section's own, and what they were opened from.
+    pub(super) trails: Trails,
+    /// Their live state.
+    pub(super) pages: Pages,
+    /// A held Escape goes back only one of them.
+    _held_escape: Subscription,
     /// Where the agents' tool server reaches the app, while it listens.
     app_socket: Option<(PathBuf, ipc::Listener)>,
     /// Where the app's own requests go, answered as those from the socket are.
@@ -316,14 +321,8 @@ pub struct WorkspaceView {
     pub(super) lightbox: Entity<super::lightbox::Lightbox>,
     /// The global search, over every screen while open.
     pub(super) quick_open: Entity<super::quick_open::QuickOpen>,
-    /// The review open on its own screen, over the rest of the main area.
-    pub(super) review_screen: Option<Entity<crate::ui::pull_request::PullRequestScreen>>,
-    /// The bot's thread read over the page it was opened from, as a review is;
-    /// not kept across restarts.
-    pub(super) worker_view: Option<super::worker_view::WorkerView>,
     /// The bots the operator was told can't take what their threads ask, until they can.
     pub(super) unavailable_told: HashSet<String>,
-    pub(super) review_events: Option<Subscription>,
     /// The Reviews screen's screens and keys.
     pub(super) reviews_page: super::pull_requests_page::PullRequestsPage,
     pub(super) projects_page: super::projects_page::ProjectsPage,
@@ -448,8 +447,8 @@ impl WorkspaceView {
             // Or the button that collapsed a pull request's file, which is another once it did.
             if let Some(review) = this.review_page().cloned() {
                 review.update(cx, |review, cx| review.focus(window, cx));
-            } else if let Some(chat) = this.visible_chat().cloned() {
-                chat.update(cx, |chat, cx| chat.take_focus(window, cx));
+            } else {
+                this.focus_main(window, cx);
             }
         });
         let commands = Live::new(ar_store::processes::KINDS, ar_store::processes::background, cx);
@@ -472,6 +471,7 @@ impl WorkspaceView {
                 this.threads_seq = seq;
                 this.workspace.set_all(threads);
                 this.sync_runner_titles(cx);
+                this.drop_gone(cx);
                 // A thread done: its worktree can go.
                 this.remove_done_worktrees(cx);
                 cx.notify();
@@ -545,10 +545,15 @@ impl WorkspaceView {
         .detach();
         let hover_cards = HoverCards::install(cx.entity().downgrade(), cx);
         let documents = cx.new(|cx| super::documents::Documents::new(&sidebar, window, cx));
-        cx.observe(&documents, |_, _, cx| cx.notify()).detach();
-        cx.subscribe_in(&documents, window, |this, _, event: &super::documents::DocumentsEvent, window, cx| {
-            let super::documents::DocumentsEvent::OpenTicket(id) = event;
-            this.select_task(*id, window, cx);
+        cx.observe(&documents, |this, _, cx| {
+            this.follow_document(cx);
+            this.drop_gone(cx);
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&documents, |this, _, event: &super::documents::DocumentsEvent, cx| {
+            let super::documents::DocumentsEvent::Picked = event;
+            this.picked_document(cx);
         })
         .detach();
         let quick_open = cx.new(|cx| super::quick_open::QuickOpen::new(window, cx));
@@ -569,6 +574,8 @@ impl WorkspaceView {
             cx,
         );
         cx.observe(&linear_connection, |_, _, cx| cx.notify()).detach();
+        let pages = Pages::default();
+        let held_escape = pages.watch_escape(cx);
         let mut this = Self {
             status_bar,
             terminals,
@@ -628,8 +635,9 @@ impl WorkspaceView {
             repo_commits: HashMap::new(),
             repo_workings: HashMap::new(),
             documents,
-            side_pages: HashMap::new(),
-            no_page: super::board::TaskPage::default(),
+            trails: Trails::new(places::store().read(|state| state.trails.clone())),
+            pages,
+            _held_escape: held_escape,
             app_socket: None,
             app_requests: None,
             paused_bots: HashSet::new(),
@@ -661,10 +669,7 @@ impl WorkspaceView {
             seen_changes: SeenChanges::default(),
             watched_folders: Vec::new(),
             automation_form: None,
-            review_screen: None,
-            worker_view: None,
             unavailable_told: HashSet::new(),
-            review_events: None,
             reviews_page: super::pull_requests_page::PullRequestsPage::new(&review_history_query, window, cx),
             projects_page: super::projects_page::ProjectsPage::new(),
             shown: None,
@@ -725,10 +730,12 @@ impl WorkspaceView {
                 page.update(cx, |page, cx| page.test_hook(&tab, window, cx));
             }
         }
-        if this.rail() == Rail::Conversations && this.sidebar.history_open {
-            this.focus_history(window, cx);
-        } else if this.review_history_showing() {
-            this.focus_review_history(window, cx);
+        // What was open and is gone since leaves the paths, and the page shown takes the keys.
+        this.follow_document(cx);
+        this.drop_gone(cx);
+        this.prepare_page(window, cx);
+        if this.page_on_top().is_some() || this.sidebar.history_open || this.review_history_showing() {
+            this.focus_main(window, cx);
         }
         this.take_over_from_gone_bots(cx);
         this.resume_waiting(cx);
@@ -884,13 +891,22 @@ impl WorkspaceView {
                 }
                 None => ipc::Response::Error { message: "The thread isn't open in Agent Hub".into() },
             },
-            ipc::Request::Reveal { thread, path, line } => match self.chats.get(&thread).cloned() {
-                Some(chat) => {
-                    chat.update(cx, |chat, cx| chat.reveal(path, line, cx));
-                    ipc::Response::Done
+            ipc::Request::Reveal { thread, path, line } => {
+                // Only where the user is looking at the chat, or a file of it: it takes them off no other page.
+                let chat = self.chat_at_hand().filter(|chat| chat.read(cx).runner().read(cx).id() == thread).cloned();
+                match chat {
+                    Some(chat) => {
+                        chat.update(cx, |chat, cx| chat.open_file(path, line, cx));
+                        ipc::Response::Done
+                    }
+                    None => ipc::Response::Error {
+                        message: format!(
+                            "The user is elsewhere in Agent Hub, so {path} wasn't opened. Name it in your reply \
+                             instead: it's a link there."
+                        ),
+                    },
                 }
-                None => ipc::Response::Error { message: "The thread isn't open in Agent Hub".into() },
-            },
+            }
             ipc::Request::Notify { thread, text, from } => {
                 let Some(bot) = self.bot_of_thread(&thread).map(|bot| bot.id.clone()) else {
                     return Some(ipc::Response::Error { message: "Only a bot hears a notice".into() });
@@ -1377,6 +1393,7 @@ impl WorkspaceView {
         let chat = cx.new(|cx| ChatView::new(runner, window, cx));
         let workspace = cx.weak_entity();
         chat.update(cx, |chat, _| chat.set_workspace(workspace));
+        Self::open_from_chat(&chat, window, cx);
         // A bot's processes show in the column beside its thread, which comes and goes with them.
         if self.runners.get(id).is_some_and(|runner| runner.read(cx).bot.is_some()) {
             let processes = chat.read(cx).processes().read(cx).live().clone();
@@ -1950,27 +1967,31 @@ impl WorkspaceView {
         terminals.update(cx, |terminals, cx| terminals.toggle(&folder, window, cx));
     }
 
-    /// Gives the keys to the screen shown: the history's search, the chat's
-    /// message box, the review, or else the window's content, which takes
-    /// the board's and the app's keys.
-    pub(super) fn focus_main(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar.history_open {
+    /// Gives the keys to what's on screen: a page open over the section's own,
+    /// the history's search, the chat's message box, the review, the board, or
+    /// else the window's content, which takes the app's keys.
+    pub(super) fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What had them may be gone from the screen, and not all of these take them.
+        self.root_focus.focus(window, cx);
+        if let Some(step) = self.page_on_top().cloned() {
+            self.focus_page(&step, window, cx);
+        } else if self.sidebar.history_open {
             self.focus_history(window, cx);
         } else if self.review_history_showing() {
             self.focus_review_history(window, cx);
         } else if let Some(chat) = self.visible_chat().cloned() {
             chat.update(cx, |chat, cx| chat.focus_input(window, cx));
-        } else if let Some(review) = self.review_screen.clone() {
+        } else if let Some(review) = self.review_page().cloned() {
             review.update(cx, |review, cx| review.focus(window, cx));
-        } else {
-            self.root_focus.focus(window, cx);
+        } else if self.tickets_shown() {
+            self.focus_board(window, cx);
         }
     }
 
     /// Where a terminal opens: the folder (or worktree) of the thread on
-    /// screen, the repo open in Repos, else the open repo, else home.
+    /// screen or under the page open, the repo open in Repos, else the open repo, else home.
     fn terminal_folder(&self, cx: &App) -> PathBuf {
-        if let Some(chat) = self.visible_chat() {
+        if let Some(chat) = self.chat_under_page() {
             return chat.read(cx).cwd().to_path_buf();
         }
         if self.rail() == Rail::Repos
@@ -2001,8 +2022,8 @@ impl Render for WorkspaceView {
             self.root_focus.focus(window, cx);
         }
         self.graph_with_keys = graph;
+        self.prepare_page(window, cx);
         self.prepare_reviews(window, cx);
-        self.leave_worker_view();
         self.clear_visible_unread(cx);
         self.note_places(cx);
         self.count_places(cx);
@@ -2022,32 +2043,44 @@ impl Render for WorkspaceView {
         let threads = section == Rail::Conversations && !history && !bots;
         let settings = if threads { self.shown_settings(cx) } else { None };
         let chat = if threads && settings.is_none() { self.active_chat().cloned() } else { None };
-        let review = self.review_screen.clone().filter(|_| section != Rail::Settings);
-        let worker = self.worker_chat().cloned();
-        let header = match &settings {
-            _ if review.is_some() => {
-                review.as_ref().map(|review| review.update(cx, |review, cx| review.render_header(cx)))
+        let page = self.page_on_top().cloned();
+        let header = match (&settings, &page) {
+            (_, Some(page)) => {
+                let actions = self.page_actions(page, cx);
+                Some(self.render_path(actions, window, cx))
             }
-            _ if worker.is_some() => worker.as_ref().map(|chat| self.render_worker_header(chat, cx)),
             _ if section == Rail::Settings => Some(SettingsPage::render_header(cx)),
-            _ if section == Rail::Tasks => Some(
-                self.task_page_open()
-                    .filter(|_| tasks)
-                    .filter(|_| !self.board.new_task.as_ref().is_some_and(|form| form.open && form.expanded))
-                    .and_then(|id| self.render_task_page_header(id, cx))
-                    .unwrap_or_else(|| match self.tickets_page() {
-                        TicketsPage::All => self.render_tasks_header(cx),
-                        TicketsPage::Project => self.render_projects_header(cx),
-                        TicketsPage::Projects => self.render_projects_list_header(cx),
-                    }),
-            ),
-            _ if reviews => Some(self.render_reviews_header(cx)),
+            _ if section == Rail::Tasks => Some(match self.tickets_page() {
+                TicketsPage::All => self.render_tasks_header(cx),
+                TicketsPage::Project => {
+                    let actions = self.project_actions(cx);
+                    self.render_path(actions, window, cx)
+                }
+                TicketsPage::Projects => self.render_projects_list_header(cx),
+            }),
+            _ if self.review_history_showing() => Some(history_header("Pull request history", cx)),
+            _ if reviews => {
+                let actions = self.review_page().cloned();
+                let actions =
+                    actions.map_or_default(|screen| screen.update(cx, |screen, cx| screen.header_actions(cx)));
+                Some(self.render_path(actions, window, cx))
+            }
             _ if repos => Some(self.render_repos_header(window, cx)),
-            _ if documents => Some(self.render_documents_header(cx)),
+            _ if documents => {
+                let open = self.documents.read(cx).open(cx);
+                let actions = open.and_then(|key| self.plan_decision_controls(key, cx)).into_iter().collect();
+                Some(self.render_path(actions, window, cx))
+            }
             _ if history => Some(Self::render_history_header(cx)),
-            _ if bots => Some(self.render_bots_header(cx)),
-            Some(settings) => Some(settings.read(cx).render_header(cx)),
-            None => chat.as_ref().map(|chat| chat.update(cx, ChatView::render_header)),
+            _ if bots => {
+                let actions = self.bot_column_toggle(cx).into_iter().collect();
+                Some(self.render_path(actions, window, cx))
+            }
+            (Some(settings), _) => Some(settings.read(cx).render_header(cx)),
+            (None, _) => chat.clone().map(|chat| {
+                let files = chat.update(cx, ChatView::files_toggle);
+                self.render_path(vec![files], window, cx)
+            }),
         };
         let leading = title_bar::leading(self.navigation_width(window, cx), cx)
             .when(self.sidebar_visible(), |bar| {
@@ -2057,8 +2090,9 @@ impl Render for WorkspaceView {
         let title_bar = TitleBar::new().child(leading).children(header);
 
         let main = match (settings, chat) {
-            _ if review.is_some() => div().flex_1().min_w_0().h_full().children(review.clone()).into_any_element(),
-            _ if worker.is_some() => div().flex_1().min_w_0().h_full().children(worker).into_any_element(),
+            _ if page.is_some() => {
+                page.as_ref().map_or_else(|| div().into_any_element(), |page| self.render_page(page, window, cx))
+            }
             _ if section == Rail::Settings => {
                 div().flex_1().min_w_0().h_full().children(app_settings).into_any_element()
             }
@@ -2066,7 +2100,7 @@ impl Render for WorkspaceView {
             _ if reviews => self.render_reviews_main(cx),
             _ if projects => self.render_projects_main(window, cx),
             _ if repos => self.render_repos_main(window, cx),
-            _ if documents => self.documents.update(cx, super::documents::Documents::render_main),
+            _ if documents => self.documents.read(cx).render_main(cx),
             _ if history => self.render_history(cx),
             _ if bots => h_flex()
                 .flex_1()
@@ -2095,8 +2129,7 @@ impl Render for WorkspaceView {
         };
 
         let new_task = self.render_new_task_overlay(cx);
-        // The review screen has its own list of files where the sidebar was.
-        let sidebar = self.sidebar_visible() && review.is_none();
+        let sidebar = self.sidebar_visible();
         let content = v_flex()
             .size_full()
             .relative()
@@ -2113,18 +2146,10 @@ impl Render for WorkspaceView {
                 this.run(Command::FocusMessage, dispatched(window), window, cx);
             }))
             .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
-                let beside = this.visible_chat().is_some_and(|chat| {
-                    let chat = chat.read(cx);
-                    chat.typing_beside(window, cx)
-                        || chat.review().is_some_and(|review| review.read(cx).has_focus(window, cx))
-                });
-                if this.review_screen.is_some() || beside || this.reviews_screen_focused(window, cx) {
-                    // The global Stop Turn binding matches Escape before the review's key handler.
+                if this.page_on_top().is_some() || this.reviews_screen_focused(window, cx) {
+                    // The global Stop Turn binding matches Escape before a page's own keys, and before
+                    // the way back below: the turn of a chat under the page isn't what's stopped.
                     cx.propagate();
-                } else if let Some(chat) = this.worker_chat().cloned() {
-                    if !chat.update(cx, |chat, cx| chat.close_find(window, cx)) {
-                        this.close_worker_view(window, cx);
-                    }
                 } else if this.rail() == Rail::Repos {
                     // Back from the search of the graph, or from the file open to its repo's graph.
                     if !this.leave_graph_search(window, cx) {
@@ -2136,15 +2161,11 @@ impl Render for WorkspaceView {
                             chat.stop_turn(cx);
                         }
                     });
-                } else if this.tickets_shown() && this.task_page_open().is_some() {
-                    this.stop_turn_on_ticket(window, cx);
                 }
             }))
             // Voice input goes to the chat on screen: its keys held record, letting go transcribes.
             .on_action(cx.listener(|this, _: &VoiceInput, window, cx| {
-                if this.review_screen.is_none()
-                    && let Some(chat) = this.visible_chat().cloned()
-                {
+                if let Some(chat) = this.visible_chat().cloned() {
                     chat.update(cx, |chat, cx| {
                         chat.focus_input(window, cx);
                         chat.voice_press(VoiceSource::Key, window, cx);
@@ -2153,7 +2174,10 @@ impl Render for WorkspaceView {
             }))
             // Letting go of the keys: GPUI doesn't report a shortcut's own keys coming up,
             // so its modifiers changing count, and any other key coming up.
-            .capture_key_up(cx.listener(|this, _: &gpui::KeyUpEvent, window, cx| this.voice_keys_up(window, cx)))
+            .capture_key_up(cx.listener(|this, _: &gpui::KeyUpEvent, window, cx| {
+                this.pages.escape_up();
+                this.voice_keys_up(window, cx);
+            }))
             .on_modifiers_changed(
                 cx.listener(|this, _: &gpui::ModifiersChangedEvent, window, cx| this.voice_keys_up(window, cx)),
             )
@@ -2190,6 +2214,7 @@ impl Render for WorkspaceView {
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                 // Delete asks to delete the selected bot.
                 if bots
+                    && this.page_on_top().is_none()
                     && event.keystroke.key == "delete"
                     && !event.keystroke.modifiers.modified()
                     && !event.is_held
@@ -2218,8 +2243,8 @@ impl Render for WorkspaceView {
                     this.run(Command::FindInChanges, How::Shortcut, window, cx);
                     return;
                 }
-                // Not in a chat under a pull request's page, where nothing would show.
-                if find_key && this.review_screen.is_none() && this.visible_chat().is_some() {
+                let on_process = matches!(this.page_on_top(), Some(PageStep::Process { .. }));
+                if find_key && (on_process || this.visible_chat().is_some()) {
                     cx.stop_propagation();
                     this.run(Command::FindInChat, How::Shortcut, window, cx);
                     return;
@@ -2228,15 +2253,29 @@ impl Render for WorkspaceView {
                     cx.stop_propagation();
                     return;
                 }
-                // Escape goes back from a bot's thread when Stop Turn has other keys.
+                // Escape goes back from a page to the one it was opened from, once nothing in the page or
+                // over it took it. It comes here whatever keys Stop Turn has.
                 if key == "escape"
                     && !modifiers.modified()
                     && !window.has_focused_input(cx)
-                    && this.review_screen.is_none()
-                    && this.worker_chat().is_some()
+                    && this.page_on_top().is_some()
+                    && this.board.picker.is_none()
+                    && !this.board.new_task.as_ref().is_some_and(|form| form.open)
                 {
                     cx.stop_propagation();
-                    this.close_worker_view(window, cx);
+                    if !this.close_find_on_page(window, cx) {
+                        this.escape_back(window, cx);
+                    }
+                    return;
+                }
+                // From a file in Repos it goes back to the graph, also when Stop Turn has other keys.
+                if key == "escape"
+                    && !modifiers.modified()
+                    && !window.has_focused_input(cx)
+                    && this.rail() == Rail::Repos
+                {
+                    cx.stop_propagation();
+                    this.back_to_graph(cx);
                     return;
                 }
                 // N makes a ticket from anywhere in Tickets, in the project whose page is open.
@@ -2244,30 +2283,16 @@ impl Render for WorkspaceView {
                     && key == "n"
                     && !modifiers.modified()
                     && !window.has_focused_input(cx)
-                    && this.review_screen.is_none()
-                    && this.worker_chat().is_none()
+                    && matches!(this.page_on_top(), None | Some(PageStep::Ticket { .. }))
                 {
                     cx.stop_propagation();
                     this.run(Command::NewTicket, How::Shortcut, window, cx);
                     return;
                 }
                 if !tasks
-                    || this.review_screen.is_some()
-                    || this.worker_chat().is_some()
+                    || !matches!(this.page_on_top(), None | Some(PageStep::Ticket { .. }))
                     || this.board.new_task.as_ref().is_some_and(|form| form.open)
                 {
-                    return;
-                }
-                // Escape goes back from a ticket's page when Stop Turn has other keys, also when the
-                // page hasn't the focus.
-                if key == "escape"
-                    && !modifiers.modified()
-                    && !window.has_focused_input(cx)
-                    && this.board.picker.is_none()
-                    && this.task_page_open().is_some()
-                {
-                    cx.stop_propagation();
-                    this.close_task_page(window, cx);
                     return;
                 }
                 if find_key || (key == "/" && !modifiers.modified() && !window.has_focused_input(cx)) {

@@ -16,10 +16,10 @@ use crate::sections::{self, Snapshot};
 use crate::settings::schema::Tab;
 use crate::{Actor, Error, Hub, Reader};
 
-const VERSION: u64 = 10;
+const VERSION: u64 = 11;
 
 /// Turns each version of the file into the next: the one at index `n` reads version `n`.
-const MIGRATIONS: [fn(serde_json::Value) -> serde_json::Value; 10] = [
+const MIGRATIONS: [fn(serde_json::Value) -> serde_json::Value; 11] = [
     |mut value| {
         value["version"] = 1.into();
         value
@@ -106,7 +106,68 @@ const MIGRATIONS: [fn(serde_json::Value) -> serde_json::Value; 10] = [
         value["version"] = 10.into();
         value
     },
+    // Version 11 has paths of the pages opened over others.
+    |mut value| {
+        if let Some(fields) = value.as_object_mut() {
+            open_as_paths(fields);
+        }
+        value["version"] = 11.into();
+        value
+    },
 ];
+
+/// Turns the ticket open over the tickets, and the file open in the chat open last, into the paths
+/// of their sections, and drops what only things read beside a chat needed: their width, and the
+/// files left open in other chats. Whether there was anything of it.
+pub fn open_as_paths(fields: &mut serde_json::Map<String, serde_json::Value>) -> bool {
+    use serde_json::{Value, json};
+    let ticket = fields.remove("task");
+    let mut changed = ticket.is_some();
+    let mut trails = serde_json::Map::new();
+    if let Some(id) = ticket.as_ref().and_then(Value::as_u64) {
+        let state = |path: &str| {
+            let (row, rest) = path.split_once('/').unwrap_or((path, ""));
+            fields.get(row).and_then(|row| row.pointer(&format!("/{rest}")))
+        };
+        let project = state("sidebar/project").filter(|_| state("sidebar/tickets_page") == Some(&json!("project")));
+        let page = match project.and_then(Value::as_str) {
+            Some(key) => json!({"type": "project", "key": key}),
+            None if state("board/deleted") == Some(&json!(true)) => json!({"type": "deleted_tickets"}),
+            None => json!({"type": "tickets"}),
+        };
+        trails.insert("tasks".into(), json!([page, [{"type": "ticket", "id": id}]]));
+    }
+    // Under a bot, the chat isn't what's shown.
+    let bot = fields.get("bot").is_some_and(|bot| !bot.is_null());
+    let chat = fields.get("chat").and_then(|chat| Some((chat.get(0)?.as_str()?, chat.get(1)?.as_str()?)));
+    let chat = chat.map(|(repo, id)| (repo.to_owned(), id.to_owned()));
+    let name = if fields.contains_key("repos") { "repos" } else { "projects" };
+    for (repo, state) in fields.get_mut(name).and_then(Value::as_object_mut).into_iter().flatten() {
+        let Some(path) = state.pointer_mut("/files").and_then(Value::as_object_mut).and_then(|f| f.remove("path"))
+        else {
+            continue;
+        };
+        changed = true;
+        let open = chat.as_ref().filter(|(of, _)| of == repo && !bot);
+        if let (Some((_, id)), Some(path)) = (open, path.as_str()) {
+            let step = json!({"type": "file", "chat": {"repo": repo, "id": id}, "path": path});
+            trails.insert("conversations".into(), json!([{"type": "chat", "repo": repo, "id": id}, [step]]));
+        }
+    }
+    let widths = fields.get_mut("pane_widths").and_then(Value::as_object_mut);
+    for panes in widths.into_iter().flat_map(|widths| widths.values_mut()).filter_map(Value::as_object_mut) {
+        changed |= panes.remove("review_side").is_some();
+    }
+    if let Some(hidden) = fields.get_mut("hidden_panes").and_then(Value::as_array_mut) {
+        let before = hidden.len();
+        hidden.retain(|pane| pane.as_str() != Some("review_side"));
+        changed |= hidden.len() != before;
+    }
+    if !trails.is_empty() {
+        fields.insert("trails".into(), Value::Object(trails));
+    }
+    changed
+}
 
 /// Drops what a saved `sidebar` says of bots' task threads, which it listed under each bot: the
 /// bots unfolded, and the thread open. Whether it said anything.
@@ -213,8 +274,8 @@ pub struct UiState {
     /// Where the operator last picked for a chat to work, which a new chat
     /// starts with; none before the first pick.
     pub last_pick: Option<RepoPick>,
-    /// The task whose detail is open.
-    pub task: Option<u64>,
+    /// The pages open over each section's own, and the page they were opened from.
+    pub trails: BTreeMap<SidebarSection, Trail>,
     /// The bot shown in Conversations, in the chat's place.
     pub bot: Option<String>,
     /// Whether that bot's settings are open in the main area.
@@ -273,7 +334,7 @@ impl Default for UiState {
             repos: BTreeMap::new(),
             chat: None,
             last_pick: None,
-            task: None,
+            trails: BTreeMap::new(),
             bot: None,
             bot_settings_open: false,
             board: BoardState::default(),
@@ -697,9 +758,6 @@ pub enum Pane {
     DiffColumns,
     /// A bot's Upcoming, beside its thread.
     BotUpcoming,
-    /// A review, ticket or document beside a chat.
-    #[serde(rename = "review_side")]
-    ChatSide,
     /// The commit picked beside a repo's graph, or a file's history beside the file or diff open.
     RepoHistory,
 }
@@ -768,6 +826,91 @@ impl Default for SidebarState {
     }
 }
 
+/// A chat, by its repo and id.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ChatRef {
+    pub repo: PathBuf,
+    pub id: String,
+}
+
+/// A section's own page, which others open over.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SectionPage {
+    /// A page with nothing picked in it, such as a list, or one nothing is found by.
+    #[default]
+    Plain,
+    Chat(ChatRef),
+    Bot {
+        id: String,
+    },
+    /// The view of all tickets shown.
+    Tickets,
+    DeletedTickets,
+    Project {
+        key: String,
+    },
+    /// The one picked in Pull requests.
+    PullRequest {
+        id: u64,
+    },
+    Repo {
+        repo: PathBuf,
+    },
+    /// The one picked in Documents.
+    Document {
+        key: String,
+    },
+}
+
+/// A page opened over a section's own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PageStep {
+    Ticket {
+        id: u64,
+    },
+    PullRequest {
+        id: u64,
+    },
+    Document {
+        key: String,
+    },
+    /// The thread of a bot's agent, to read.
+    Thread(ChatRef),
+    /// The output of a process of `chat`.
+    Process {
+        chat: ChatRef,
+        id: String,
+    },
+    /// A file `chat` works on, relative to its folder.
+    File {
+        chat: ChatRef,
+        path: String,
+    },
+}
+
+/// A section's path: its own page, and the pages opened over it, each from the one before. Kept as
+/// a list, which two windows' changes replace whole instead of mixing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "(SectionPage, Vec<PageStep>)", into = "(SectionPage, Vec<PageStep>)")]
+pub struct Trail {
+    pub page: SectionPage,
+    pub steps: Vec<PageStep>,
+}
+
+impl From<(SectionPage, Vec<PageStep>)> for Trail {
+    fn from((page, steps): (SectionPage, Vec<PageStep>)) -> Self {
+        Self { page, steps }
+    }
+}
+
+impl From<Trail> for (SectionPage, Vec<PageStep>) {
+    fn from(trail: Trail) -> Self {
+        (trail.page, trail.steps)
+    }
+}
+
 /// A repo's state.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -787,16 +930,14 @@ pub struct RepoState {
 pub struct FileViewer {
     /// The viewer's tab, as it names them (such as `changes`).
     pub tab: String,
-    /// The file shown, relative to the repo; none for the list of changes.
-    pub path: Option<String>,
-    /// How it's shown, as the viewer names its modes (such as `diff`).
+    /// How the file open is shown, as the viewer names its modes (such as `diff`).
     pub mode: String,
-    /// The row at the top of the view, when scrolled.
+    /// The row at the top of that file, when scrolled.
     pub top: usize,
     /// How a diff lays out its two versions, if the user picked: `unified`
     /// or `split` (side by side); empty for the default, by the view's width.
     pub layout: String,
-    /// Whether the panel is hidden while a file is open in the main area.
+    /// Whether the panel is hidden beside the file open.
     pub panel_hidden: bool,
 }
 
@@ -866,7 +1007,7 @@ pub fn read(reader: &Reader<'_>) -> Result<UiState, Error> {
     sections::read(reader)
 }
 
-/// Drops unsent comments and the open selection for tasks being purged.
+/// Drops unsent comments for tasks being purged, and their pages from the paths.
 pub fn forget_tasks(tx: &mut crate::Tx<'_>, tasks: &BTreeSet<u64>) -> Result<(), crate::Refused> {
     let mut state = read(&tx.read()).map_err(sections::refuse)?;
     let drafts = &mut state.board_drafts;
@@ -876,8 +1017,11 @@ pub fn forget_tasks(tx: &mut crate::Tx<'_>, tasks: &BTreeSet<u64>) -> Result<(),
         let value = serde_json::to_value(drafts).map_err(|err| crate::Refused::Invalid(err.to_string()))?;
         sections::put::<UiState>(tx, "board_drafts".into(), value);
     }
-    if state.task.is_some_and(|task| tasks.contains(&task)) {
-        sections::put::<UiState>(tx, "task".into(), serde_json::Value::Null);
+    let gone = |step: &PageStep| matches!(step, PageStep::Ticket { id } if tasks.contains(id));
+    if state.trails.values().any(|trail| trail.steps.iter().any(gone)) {
+        state.trails.values_mut().for_each(|trail| trail.steps.retain(|step| !gone(step)));
+        let value = serde_json::to_value(&state.trails).map_err(|err| crate::Refused::Invalid(err.to_string()))?;
+        sections::put::<UiState>(tx, "trails".into(), value);
     }
     Ok(())
 }
@@ -1078,6 +1222,42 @@ mod tests {
         UiStore::new(hub, Duration::from_millis(10))
     }
 
+    /// Ticket `id` open over all tickets.
+    fn trail(id: u64) -> Trail {
+        Trail { page: SectionPage::Tickets, steps: vec![PageStep::Ticket { id }] }
+    }
+
+    #[test]
+    fn version_11_opens_what_was_open_as_paths() {
+        let open_at = |old: serde_json::Value| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("ui-state.json");
+            std::fs::write(&path, old.to_string()).unwrap();
+            open(&path).get()
+        };
+        let old = serde_json::json!({
+            "version": 10, "task": 7, "chat": ["/work/app", "t1"],
+            "sidebar": {"tickets_page": "project", "project": "p3"},
+            "repos": {"/work/app": {"files": {"tab": "files", "path": "a.rs"}}, "/work/b": {"files": {"path": "b.rs"}}},
+            "pane_widths": {"wide": {"review_side": 500.0, "chat_panel": 420.0}},
+            "hidden_panes": ["review_side", "bot_upcoming"],
+        });
+        let state = open_at(old.clone());
+        let project = SectionPage::Project { key: "p3".into() };
+        assert_eq!(state.trails[&SidebarSection::Tasks], Trail { page: project, ..trail(7) });
+        let chat = ChatRef { repo: "/work/app".into(), id: "t1".into() };
+        let file = PageStep::File { chat: chat.clone(), path: "a.rs".into() };
+        let conversations = Trail { page: SectionPage::Chat(chat), steps: vec![file] };
+        assert_eq!(state.trails[&SidebarSection::Conversations], conversations);
+        assert_eq!(state.repos[Path::new("/work/app")].files.as_ref().unwrap().tab, "files");
+        assert_eq!(state.pane_widths[&WindowSizeClass::Wide], [(Pane::ChatPanel, 420.)].into());
+        assert_eq!(state.hidden_panes, [Pane::BotUpcoming].into());
+        // The chat's file isn't open while a bot shows in the chat's place.
+        let mut bot = old;
+        bot["bot"] = "scout".into();
+        assert!(!open_at(bot).trails.contains_key(&SidebarSection::Conversations));
+    }
+
     #[test]
     fn changes_are_saved_and_read_back() {
         let dir = tempfile::tempdir().unwrap();
@@ -1086,7 +1266,7 @@ mod tests {
         let repo = Path::new("/work/demo");
         store.repo(repo, |state| state.thread = Some("t1".into()));
         store.update(|state| {
-            state.task = Some(42);
+            state.trails.insert(SidebarSection::Tasks, trail(42));
             state.board.list = true;
             state.filters.insert(
                 TASKS_BOARD.into(),
@@ -1105,7 +1285,7 @@ mod tests {
         assert_eq!(again.worked_open["t1"], BTreeSet::from([3, 40]));
         assert_eq!(again.updates_open["t1"], BTreeSet::from([7]));
         assert_eq!(again.repos[repo].thread.as_deref(), Some("t1"));
-        assert_eq!((again.task, again.board.list), (Some(42), true));
+        assert_eq!((&again.trails[&SidebarSection::Tasks], again.board.list), (&trail(42), true));
         assert!(again.filters[TASKS_BOARD].clause("status").is_some_and(|clause| clause.negate));
         assert_eq!(again.scroll[&chat_view("t1")], Anchor { item: 12, offset: 30. });
     }
@@ -1247,7 +1427,7 @@ mod tests {
         let path = dir.path().join("ui-state.json");
         std::fs::write(&path, r#"{"version": 1, "task": 7}"#).unwrap();
         let state = open(&path).get();
-        assert_eq!((state.version, state.task), (VERSION, Some(7)));
+        assert_eq!((state.version, &state.trails[&SidebarSection::Tasks]), (VERSION, &trail(7)));
         assert_eq!(state.sidebar, SidebarState::default());
         assert_eq!(state.board_drafts, BoardDrafts::default());
     }
@@ -1553,7 +1733,8 @@ mod tests {
             let state = open(&path).get();
             assert_eq!(state.version, VERSION);
             assert_eq!(state.repos[repo].thread.as_deref(), Some("t1"));
-            assert_eq!((state.task, state.bot.as_deref()), (Some(12), Some("scout")));
+            assert_eq!(state.trails[&SidebarSection::Tasks].steps, trail(12).steps);
+            assert_eq!(state.bot.as_deref(), Some("scout"));
             assert_eq!(state.sidebar.section, SidebarSection::Tasks);
             assert_eq!(state.scroll[&chat_view("t1")], Anchor { item: 4, offset: 12. });
             assert_eq!(state.pane_widths[&WindowSizeClass::Wide][&Pane::TaskProperties], 385.5625);
@@ -1599,10 +1780,10 @@ mod tests {
         let path = dir.path().join("hub.db");
         let one = UiStore::new(Arc::new(Hub::open(&path).unwrap()), Duration::from_millis(10));
         let two = UiStore::new(Arc::new(Hub::open(&path).unwrap()), Duration::from_millis(10));
-        one.update(|state| state.task = Some(3));
+        one.update(|state| _ = state.trails.insert(SidebarSection::Tasks, trail(3)));
         two.update(|state| state.bot = Some("scout".into()));
         two.refresh();
-        assert_eq!((two.get().task, two.get().bot.as_deref()), (Some(3), Some("scout")));
+        assert_eq!((two.get().trails.len(), two.get().bot.as_deref()), (1, Some("scout")));
         // A change settling in one isn't lost when it follows the other's.
         one.update_debounced(|state| state.board.list = true);
         one.refresh();
@@ -1610,6 +1791,6 @@ mod tests {
         assert_eq!(one.get().bot.as_deref(), Some("scout"));
         one.flush().unwrap();
         two.refresh();
-        assert!(two.get().board.list && two.get().task == Some(3));
+        assert!(two.get().board.list && two.get().trails[&SidebarSection::Tasks] == trail(3));
     }
 }

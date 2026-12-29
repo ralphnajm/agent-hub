@@ -84,9 +84,7 @@ impl WorkspaceView {
 
     /// The tasks changed, here or (heard through the live query) elsewhere: the views follow.
     pub(crate) fn tasks_followed(&mut self, cx: &mut Context<Self>) {
-        if self.board.view().page.selected.is_some() && self.task_page_open().is_none() {
-            self.clear_task_page();
-        }
+        self.drop_gone(cx);
         self.follow_task_parties(cx);
         self.tasks_changed(cx);
         self.notify_task_requests(cx);

@@ -82,21 +82,21 @@ notext Ticket AH-2 Write the card tests · To do
 move 706 411                  # the thread row
 text Thread Show the links · Idle
 shot page-thread
-# The review screen’s tab row links its thread, and its breadcrumb its ticket.
-click 856 131                 # Review row
-click Files
-text Filter files
-move 992 62                    # its thread
+# The review screen’s tab row links its thread, and its properties its ticket.
+click Open pull request
+text Ticket AH-1: Check the greeting, In review
+settled
+move 992 110                    # its thread
 text Thread Show the links · Idle
 shot review-thread
-move 447 19                    # its ticket, in the breadcrumb
+move 1216 468                  # its ticket, among its properties
 text Ticket AH-1 Check the greeting · In review
 notext Thread Show the links · Idle
 shot review-ticket
-move 1000 600
+move 500 700
 notext Ticket AH-1 Check the greeting · In review
-text Filter files
-click 447 19                  # the breadcrumb's ticket opens it
+text PR-1, current page
+click Back to AH-1
 text Leave a comment…
-notext Filter files
+notext PR-1, current page
 shot review-ticket-opened

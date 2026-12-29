@@ -1,7 +1,7 @@
 # The Overview's properties sit in a column beside the conversation, as a
 # ticket's do: Status, Author, Reviewers, Ticket, Branches and when it was
-# opened, with a toggle in the title bar to hide the column, and under the
-# conversation beside a chat. A local review first, then a GitHub pull request.
+# opened, with a toggle in the title bar to hide the column. A
+# local review first, then a GitHub pull request.
 # setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO" "Greet by name"
 # setup: git clone -q "$REPO" "$XDG/../github-source" && git -C "$XDG/../github-source" checkout -qb github-feature
 # setup: printf '\nThe GitHub pull request adds this line.\nSecond line of the patch.\n' >> "$XDG/../github-source/README.md" && git -C "$XDG/../github-source" commit -qam "A GitHub change"
@@ -29,18 +29,11 @@ entity review id=r1 on.ticket=t1
 type Look at Review r1
 key Return
 item OK: Look at Review r1
-# Beside the chat there's one column: the properties come under the conversation.
 click last Review r1
-text Open PR-1 in full
+text PR-1, current page
 text You pushed 1 commit
-text Status
-text Reviewers
-text Branches
-shot beside
-click Open PR-1 in full
 text Approve
-text You pushed 1 commit
-# Whole page: the column is beside the conversation.
+# The column is beside the conversation.
 text Status
 text Author
 text Author Hub
@@ -60,8 +53,7 @@ click Show pull request properties
 text Author Hub
 # The ticket opens from its row.
 click Ticket AH-1: Check the greeting, In development
-text Back to tickets
-key Escape
+text AH-1, current page
 # A GitHub pull request: the same column, with its author and no Close button.
 click Pull requests
 text demo#17 Import the demo patch

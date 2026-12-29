@@ -92,11 +92,11 @@ click All tickets
 click AH-5 Busy task 5
 textmatch Work: (Running|Working)
 enabled Pause work
-click Back to tickets
+click Back to All tickets
 click AH-3 Limited task 3
 textmatch Work: Paused.* · ChatGPT .+
 enabled Resume work
-click Back to tickets
+click Back to All tickets
 click AH-6 Quick task 6
 text Work: Idle
 disabled Pause work

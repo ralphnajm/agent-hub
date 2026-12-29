@@ -19,7 +19,7 @@ click Add a comment…
 type Quiet review answer
 key ctrl+Return
 text You commented: Quiet review answer
-click Close pull request
+key Escape
 item I am checking the work on AH-1.
 # The agent's link is accessible when the Markdown reply is actually rendered.
 text Answering your comment on PR-1
@@ -45,7 +45,7 @@ click Add a comment…
 type Quiet review fallback
 key ctrl+Return
 text You commented: Quiet review fallback
-click Close pull request
+key Escape
 item I couldn't post an answer on Review PR-1.
 text Review PR-1
 textcount 2 Answered your comment on PR-1

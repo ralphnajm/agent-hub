@@ -1,5 +1,5 @@
 //! A tickets view: the board or list of one scope (all tickets, or a project's), with its own
-//! views, filters, layout, scroll positions and open ticket. The rules are here; `board.rs` draws
+//! views, filters, layout and scroll positions. The rules are here; `board.rs` draws
 //! the view shown.
 
 use std::cell::RefCell;
@@ -11,7 +11,7 @@ use ar_tasks::query::Filter;
 use ar_tasks::{ProjectId, Status, Task, Tasks};
 use gpui::Entity;
 
-use super::board::{Layout, TaskPage};
+use super::board::Layout;
 use super::filter::menu::FilterMenu;
 use super::filter::quick::{self, QuickEdit};
 use super::filter::{self, Clock, Field, FilterSet, QuickFilter, QuickFilters, ViewGrouping as Grouping};
@@ -133,8 +133,6 @@ pub struct TicketsView {
     /// What was changed in each view's filters and not saved, by view id.
     pub edits: BTreeMap<String, FilterSet>,
     pub filter_menu: Option<Entity<FilterMenu>>,
-    /// The ticket page open over the view.
-    pub page: TaskPage,
     /// Where the board and the list are scrolled to.
     pub board_scroll: gpui::ScrollHandle,
     pub list_scroll: gpui::ScrollHandle,

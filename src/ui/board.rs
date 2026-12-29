@@ -15,7 +15,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::{ScrollableElement as _, Scrollbar};
-use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use super::filter::chips::{OnEdit, chips};
 use super::filter::menu::{FilterMenu, MenuData, Source, filter_button};
@@ -26,7 +26,7 @@ use super::projects_page::project_properties;
 use super::resize_handle::{pane_visible, workspace_width};
 use super::sidebar::{matches_query, path_name};
 use super::task_filters::{self, Facts, Known, ThreadFacts, shows_cancelled};
-use super::task_picker::{priority_label, priority_mark};
+use super::task_picker::{Field, Target, priority_label, priority_mark};
 use super::tickets_sidebar::TicketsPage;
 use super::tickets_view::{TicketScope, TicketsView};
 use super::work_state::{Standing, WorkState};
@@ -1655,7 +1655,11 @@ impl WorkspaceView {
         let view = self.board.view();
         let projects =
             view.scope == TicketScope::All && view.grouping() != Grouping::Project && !self.tasks.projects().is_empty();
-        let columns = ListColumns::for_width(width, projects);
+        let columns = if view.active().id == task_filters::TRIAGE {
+            ListColumns::to_decide(width, projects)
+        } else {
+            ListColumns::for_width(width, projects)
+        };
         let theme = cx.theme().clone();
         let groups: Vec<AnyElement> = self
             .groups(tasks)
@@ -1741,6 +1745,91 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// A Triage row's assignee, picked in place.
+    fn triage_assignee(&self, task: &Task, named: bool, cx: &mut Context<Self>) -> AnyElement {
+        let handler = task.handler();
+        let mark = self.assignee_avatar(&handler, IconSize::Md, cx);
+        let content = if named {
+            let label = if handler == Assignee::Unassigned { "Assign".into() } else { self.assignee_name(&handler) };
+            Self::chip_content(mark, label, handler == Assignee::Unassigned, cx)
+        } else {
+            mark
+        };
+        h_flex()
+            .id(SharedString::from(format!("assign-{}", task.id)))
+            .w(px(if named { ASSIGN_WIDTH } else { ASSIGN_FACE_WIDTH }))
+            .flex_none()
+            .overflow_hidden()
+            // The row under it opens the ticket.
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(self.property_chip(Field::Assignee, Target::Task(task.id), content, false, cx))
+            .into_any_element()
+    }
+
+    /// What decides on a ticket in Triage, on its row: accept it to Backlog or To do, or cancel it.
+    fn triage_buttons(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
+        let (id, key) = (task.id, task.key());
+        let refused = self.hosted_edit_reason(task, cx);
+        let button = |element: &str, glyph, tooltip: &'static str, name: String, status, cx: &mut Context<Self>| {
+            Button::new(SharedString::from(format!("{element}-{id}")))
+                .icon(icon(glyph, IconSize::Sm))
+                .ghost()
+                .small()
+                .size(px(DECIDE_SIZE))
+                .p_0()
+                .disabled(refused.is_some())
+                .tooltip(refused.clone().unwrap_or_else(|| tooltip.into()))
+                .accessibility_label(SharedString::from(name))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.decide(id, status, cx);
+                }))
+        };
+        h_flex()
+            .id(SharedString::from(format!("decide-{id}")))
+            .flex_none()
+            .gap_1()
+            // A click beside them, or on one that's off, doesn't open the ticket.
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(button(
+                "accept",
+                IconName::Check,
+                "Accept to Backlog",
+                format!("Accept {key} to Backlog"),
+                Status::Backlog,
+                cx,
+            ))
+            .child(button(
+                "accept-to-do",
+                IconName::Circle,
+                "Accept to To do",
+                format!("Accept {key} to To do"),
+                Status::ToDo,
+                cx,
+            ))
+            .child(button("cancel", IconName::X, "Cancel", format!("Cancel {key}"), Status::Cancelled, cx))
+            .into_any_element()
+    }
+
+    /// Decides on ticket `id` in Triage, and says so: its row goes.
+    fn decide(&mut self, id: TaskId, status: Status, cx: &mut Context<Self>) {
+        struct Decided;
+        let Some(key) = self.tasks.tasks().get(id).map(Task::key) else { return };
+        if self.task_op(Op::SetStatus { id, status, comment: None }, cx).is_none() {
+            return;
+        }
+        let said = match status {
+            Status::Cancelled => format!("Cancelled {key}"),
+            Status::ToDo => format!("Accepted {key} to To do"),
+            _ => format!("Accepted {key}"),
+        };
+        // One at a time and out of the way: at the top right it would cover the next row's buttons.
+        let note = gpui_component::notification::Notification::success(said)
+            .id::<Decided>()
+            .placement(gpui::Anchor::BottomRight);
+        super::notifications::toast(note, cx);
+    }
+
     fn render_list_row(&self, task: &Task, columns: ListColumns, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = task.id;
@@ -1795,7 +1884,11 @@ impl WorkspaceView {
             .when(columns.project, |row| {
                 row.child(h_flex().w(px(PROJECT_WIDTH)).flex_none().children(self.project_chip(task, cx)))
             })
-            .child(self.list_assignee(task, columns.assignee_name, cx))
+            .child(if columns.decide {
+                self.triage_assignee(task, columns.assignee_name, cx)
+            } else {
+                self.list_assignee(task, columns.assignee_name, cx)
+            })
             .when(columns.repo, |row| {
                 row.child(
                     div()
@@ -1819,6 +1912,7 @@ impl WorkspaceView {
                         .child(SharedString::from(ar_store::threads::relative_time(now(), task.updated))),
                 )
             })
+            .when(columns.decide, |row| row.child(self.triage_buttons(task, cx)))
             .context_menu(Self::task_menu(id, false, false, cx.weak_entity()))
             .into_any_element()
     }
@@ -1896,6 +1990,10 @@ const PRIORITY_WIDTH: f32 = 20.;
 const UPDATED_WIDTH: f32 = 56.;
 /// What a list row's title and its marks keep before another column gives way.
 const TITLE_WIDTH: f32 = 320.;
+/// The assignee as a chip to pick one, and their face alone.
+const ASSIGN_WIDTH: f32 = 140.;
+const ASSIGN_FACE_WIDTH: f32 = 44.;
+const DECIDE_SIZE: f32 = 28.;
 /// Two label chips and the count of the rest.
 const LABELS_WIDTH: f32 = 320.;
 
@@ -1910,27 +2008,52 @@ struct ListColumns {
     updated: bool,
     /// Labels by name rather than as dots.
     label_names: bool,
+    /// Triage's: the assignee picked in place, and the buttons that decide on a ticket.
+    decide: bool,
 }
 
 impl ListColumns {
     /// The columns of a list `width` wide, with one for projects where `project` has them: the
     /// repo goes first, then the assignee's name, then the project, then when the ticket changed.
     fn for_width(width: Pixels, project: bool) -> Self {
-        let full = Self { repo: true, project, assignee_name: true, updated: true, label_names: false };
+        let full = Self::full(project);
         let no_repo = Self { repo: false, ..full };
         let no_name = Self { assignee_name: false, ..no_repo };
         let no_project = Self { project: false, ..no_name };
         let least = Self { updated: false, ..no_project };
-        let chosen = [full, no_repo, no_name, no_project]
-            .into_iter()
-            .find(|columns| px(columns.taken() + TITLE_WIDTH) <= width)
-            .unwrap_or(least);
+        Self::widest([full, no_repo, no_name, no_project, least], width)
+    }
+
+    /// The columns of Triage's list: when a ticket changed and its repo go first, since the
+    /// assignee is picked there.
+    fn to_decide(width: Pixels, project: bool) -> Self {
+        let full = Self { decide: true, ..Self::full(project) };
+        let no_updated = Self { updated: false, ..full };
+        let no_repo = Self { repo: false, ..no_updated };
+        let no_name = Self { assignee_name: false, ..no_repo };
+        let least = Self { project: false, ..no_name };
+        Self::widest([full, no_updated, no_repo, no_name, least], width)
+    }
+
+    fn full(project: bool) -> Self {
+        Self { repo: true, project, assignee_name: true, updated: true, label_names: false, decide: false }
+    }
+
+    /// The first of `choices` that leaves the title its room, or the last.
+    fn widest(choices: [Self; 5], width: Pixels) -> Self {
+        let fits = |columns: &Self| px(columns.taken() + TITLE_WIDTH) <= width;
+        let chosen = choices.into_iter().find(fits).unwrap_or(choices[4]);
         Self { label_names: px(chosen.taken() + TITLE_WIDTH + LABELS_WIDTH) <= width, ..chosen }
     }
 
     /// The width of a row but for its title: the key, these columns, the gaps and the padding.
     fn taken(self) -> f32 {
-        let assignee = if self.assignee_name { ASSIGNEE_WIDTH } else { PRIORITY_WIDTH };
+        let assignee = match (self.assignee_name, self.decide) {
+            (true, false) => ASSIGNEE_WIDTH,
+            (true, true) => ASSIGN_WIDTH,
+            (false, true) => ASSIGN_FACE_WIDTH,
+            (false, false) => PRIORITY_WIDTH,
+        };
         let columns = [
             Some(KEY_WIDTH),
             self.project.then_some(PROJECT_WIDTH),
@@ -1938,6 +2061,8 @@ impl ListColumns {
             self.repo.then_some(REPO_WIDTH),
             Some(PRIORITY_WIDTH),
             self.updated.then_some(UPDATED_WIDTH),
+            // Three buttons, 4px apart.
+            self.decide.then_some(3. * DECIDE_SIZE + 8.),
         ];
         // The list's and the row's padding, and a gap after each column.
         columns.into_iter().flatten().map(|width| width + 12.).sum::<f32>() + 56.
@@ -2033,6 +2158,17 @@ mod tests {
         assert_eq!(with(1200.), (true, true, true, true));
         assert_eq!(with(800.), (false, false, true, true));
         assert_eq!(with(640.), (false, false, false, true));
+        // Triage's keeps the assignee's name to pick longest, and its buttons always.
+        let decide = |width| {
+            let found = ListColumns::to_decide(px(width), true);
+            assert!(found.decide);
+            (found.updated, found.repo, found.assignee_name, found.project)
+        };
+        assert_eq!(decide(1200.), (true, true, true, true));
+        assert_eq!(decide(1100.), (false, true, true, true));
+        assert_eq!(decide(926.), (false, false, true, true));
+        assert_eq!(decide(850.), (false, false, false, true));
+        assert_eq!(decide(640.), (false, false, false, false));
         for width in [640., 800., 1200.] {
             for project in [false, true] {
                 assert!(width - ListColumns::for_width(px(width), project).taken() >= TITLE_WIDTH);

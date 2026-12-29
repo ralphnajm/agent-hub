@@ -1,6 +1,7 @@
 # Triage: tickets in Linear's Triage arrive in its row of the sidebar and not in Backlog, and so do
 # those a bot files for nobody. Assigning one leaves it there, in Linear too; picking Backlog on
-# its page accepts it. Recorded answers only (scripts/fake-curl.sh, its `triage` stage).
+# its page accepts it. Its row decides in one click too: accept to Backlog or To do, cancel, or
+# pick the assignee, without opening the ticket. Recorded answers only (scripts/fake-curl.sh, its `triage` stage).
 # setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
 # setup: printf triage > "$XDG/state/linear-stage"
 # env: AGENT_HUB_SECRETS=file
@@ -70,3 +71,39 @@ within 9 entity task remote.key=WW-21 remote_state.name=Backlog
 sh test "$(grep -c '"operation": "IssueUpdate"' "$XDG/state/linear-mutations.jsonl")" = 2
 sh grep '"operation": "IssueUpdate"' "$XDG/state/linear-mutations.jsonl" | tail -1 | grep -q '"input": {"stateId": "ww-state-backlog"}'
 shot accepted
+# From the rows: To do.
+click Triage, 3
+text View Triage
+settled
+shot rows
+click Accept WW-22 to To do
+within 9 entity task remote.key=WW-22 status=to_do triaged=true
+within 9 entity task remote.key=WW-22 remote_state.name=Todo
+text Triage, 2
+shot toast
+# Cancel.
+click Cancel WW-23
+within 9 entity task remote.key=WW-23 status=cancelled
+within 9 entity task remote.key=WW-23 remote_state.name=Canceled
+text Triage, 1
+sh test "$(grep -c '"operation": "IssueUpdate"' "$XDG/state/linear-mutations.jsonl")" = 4
+# Accept: a local ticket sends nothing.
+click Accept AH-1 to Backlog
+within 9 entity task "title=Flaky sync test" status=backlog triaged=true
+text Triage
+notext Triage, 1
+text View Triage
+notext Back to tickets
+settled
+shot empty
+# The assignee, picked on the row: somebody's, a local ticket is decided on.
+sh python3 scripts/mcp-call.py "filing" task_create '{"title": "Old icons"}' AH-2
+text Triage, 1
+settled
+click 1020 106                # its Assign chip
+text Assign to…
+click You
+within 9 entity task "title=Old icons" assignee.id=operator status=backlog
+notext AH-2 Old icons
+notext Back to tickets
+sh test "$(grep -c '"operation": "IssueUpdate"' "$XDG/state/linear-mutations.jsonl")" = 4

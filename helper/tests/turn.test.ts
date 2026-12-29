@@ -58,6 +58,17 @@ test("a failed turn says why", async () => {
   expect((await (await ask(dir.path, "hi", { model: "fake/none" })).until("settled")).error).toBe("Hub has no model fake/none");
 });
 
+test("what a failed request had said of a reply is dropped before it's sent again", async () => {
+  using dir = folder();
+  const turn = await ask(dir.path, "flaky");
+  const dropped = turn.said.findIndex((said) => said.type === "dropped");
+  const words = (said: typeof turn.said) => said.map((one) => (one.type === "text" ? one.delta : "")).join("");
+  expect(words(turn.said.slice(0, dropped))).toBe("It is most likely forty");
+  expect(words(turn.said.slice(dropped))).toBe("It is most likely forty-two.");
+  expect(turn.all("dropped")).toHaveLength(1);
+  expect(turn.said.at(-1)).toEqual({ type: "settled" });
+});
+
 test("without a model there's nothing to run on", async () => {
   using dir = folder();
   const turn = new Turn(dir.path, { AGENT_HUB_PI_FAKE_MODEL: "" });

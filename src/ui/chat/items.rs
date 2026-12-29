@@ -104,11 +104,7 @@ fn hover_edit(
     cx: &App,
 ) -> Option<impl IntoElement + use<>> {
     let chat = view.read(cx);
-    let items = &chat.transcript(cx).items;
-    if chat.read_only(cx)
-        || chat.thread(cx).is_done()
-        || items.iter().rposition(|item| matches!(item, Item::User { .. })) != Some(index)
-    {
+    if chat.read_only(cx) || chat.thread(cx).is_done() || chat.transcript(cx).last_message_index() != Some(index) {
         return None;
     }
     let can_edit = chat.box_is_empty(cx);

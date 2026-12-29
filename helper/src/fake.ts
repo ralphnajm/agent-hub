@@ -41,6 +41,7 @@ export function fakeProvider() {
     ],
     tokensPerSecond: 2000,
   });
+  let flaked = false;
   const answer = async (messages: readonly Message[], tools: string[]) => {
     const last = messages.at(-1)!;
     const asked = messages.filter((message) => message.role === "user").map(text);
@@ -82,6 +83,13 @@ export function fakeProvider() {
     // Once: what pi sends again after compacting has room.
     if (said.includes("overflow") && !asked.some((one) => one.startsWith("The conversation history before")))
       return fauxAssistantMessage([], { stopReason: "error", errorMessage: "prompt is too long: 300000 tokens > 200000 maximum" });
+    // Cut off partway through its reply, once; pi asks again.
+    if (said === "flaky" && !flaked) {
+      flaked = true;
+      const partial = [fauxThinking("Forty?"), fauxText("It is most likely forty")];
+      return fauxAssistantMessage(partial, { stopReason: "error", errorMessage: "529 overloaded_error: Overloaded" });
+    }
+    if (said === "flaky") return fauxAssistantMessage("It is most likely forty-two.");
     const own = tools.find((name) => name.startsWith("mcp__"));
     if (said.includes("app tool") && own) return use(own, { asked: said });
     if (said.includes("fail")) return fauxAssistantMessage([], { stopReason: "error", errorMessage: "The fake model failed" });

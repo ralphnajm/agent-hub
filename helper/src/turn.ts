@@ -500,7 +500,13 @@ function report(session: AgentSession, steers: () => Steers, send: (message: Fro
         send({ type: "tool_end", id: event.toolCallId, output, isError: event.isError });
         break;
       }
+      case "auto_retry_start":
+        // The request failed, maybe partway through the reply, and is sent again.
+        send({ type: "dropped" });
+        break;
       case "compaction_end":
+        // As is one that had no room for its reply.
+        if (event.willRetry) send({ type: "dropped" });
         // A bot's own thread shows nothing of it.
         if (event.result && !bot) {
           const { tokensBefore, estimatedTokensAfter } = event.result;

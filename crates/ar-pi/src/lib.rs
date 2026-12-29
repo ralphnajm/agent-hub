@@ -778,6 +778,7 @@ impl Protocol for Pi {
             }
             FromHelper::TextStart => events.push(Event::TextStarted),
             FromHelper::Text { delta } => events.push(Event::TextDelta(delta)),
+            FromHelper::Dropped => events.push(Event::Dropped),
             FromHelper::ThinkingStart => events.push(Event::ThinkingStarted),
             FromHelper::Thinking { delta } => events.push(Event::ThinkingDelta(delta)),
             FromHelper::ToolStart { id, name, args } => events.push(Event::ToolCall(tool_call(id, name, &args))),
@@ -1172,6 +1173,7 @@ mod tests {
         let mut pi = Pi::default();
         assert_eq!(pi.decode(r#"{"type":"something_new","x":1}"#), Decoded::default());
         assert_eq!(pi.decode("not json"), Decoded::default());
+        assert_eq!(pi.decode(r#"{"type":"dropped"}"#).events, [Event::Dropped]);
         let decoded = pi.decode(r#"{"type":"tool_call","id":"t1","name":"set_plan","args":{}}"#);
         assert_eq!(decoded.events, []);
         let reply = sent(&decoded.replies);

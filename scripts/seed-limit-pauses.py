@@ -18,7 +18,7 @@ bot_home = data / "bots" / "watcher"
 now = int(time.time())
 
 
-def seed(home, threads):
+def seed(home, threads, **more):
     key = 0xCBF29CE484222325
     for byte in os.fsencode(home):
         key = ((key ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
@@ -26,7 +26,7 @@ def seed(home, threads):
     folder.mkdir(parents=True)
     (folder / "index.json").write_text(json.dumps({"version": 1, "threads": threads}))
     for thread in threads:
-        message = {"type": "user", "text": thread["title"], "attachments": []}
+        message = {"type": "user", "text": thread["title"], "attachments": [], **more}
         (folder / (thread["id"] + ".jsonl")).write_text(
             '{"version":1}\n' + json.dumps({"item": 0, "value": message}) + "\n"
         )
@@ -45,7 +45,8 @@ seed(repo, [
     paused("19d0000000a-1-2", "Stopped second", 120, True),
     paused("19d0000000a-1-1", "Stopped first", 180, True),
 ])
-folder = seed(bot_home, [paused("19d0000000a-1-0", "Watcher's chat", 60, True)])
+# What was refused wasn't the user's, so the bot doesn't go back to it.
+folder = seed(bot_home, [paused("19d0000000a-1-0", "Watcher's chat", 60, True)], origin="thread")
 (folder / "19d0000000a-1-0.queue.json").write_text(json.dumps({
     "version": 1, "items": [
         {"id": "notice", "origin": "task", "text": "The index is ready, count this notice"},

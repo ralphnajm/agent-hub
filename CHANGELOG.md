@@ -117,6 +117,14 @@ notes of its GitHub release.
 - The list of chats keeps its order while several work: a chat moves up only when you write in it or a turn of it ends.
 - Find in a chat floats over the corner of the conversation instead of pushing it down, and shows no count until you type.
 - A bot's chat says so: the message box and the empty chat have the bot's name and face, not the agent's or the model's.
+- A bot's answer to you stays its answer when an update reaches the bot while it works on it. What the bot had said on the way counted as the answer, and the next update folded the real one under "1 earlier update".
+- A bot goes back to your message by itself once the usage limit that refused it has reset, also after a restart. It waited for Retry or another message.
+- A message you send a bot on Claude Code while it works by itself, as when a background command has ended, shows once the bot has read it, and isn't lost if Agent Hub closes first.
+- Your last message to a bot can be edited when updates went along with it. The updates wait again and go with the edited message.
+- A reply on Hub that's cut off by a failed request, and written again, no longer shows twice.
+- A bot that answers you and then ends its turn with nothing to add isn't asked for the answer again.
+- Trying a message to a bot on Hub again, after one that never reached it, no longer gives the bot the message twice when updates went along with it.
+- A bot is told that the updates sent along with your message are from Agent Hub, not from you.
 - Headings, selected chats, and bold and bold-italic text in replies show their intended weight on Linux with Adwaita Sans. Bold code shows with Noto Sans Mono, too. Regular text keeps its size and spacing.
 - A bot whose pull request you approve is told to merge it itself in the repo. It was told to pass the merge on to its worker, which can't leave its own worktree.
 - Pull request actions fit on narrow windows and beside a chat. Asking an agent to merge, or discarding a failed GitHub merge, no longer says the work has merged. Files opens without a half-drawn diff, and the Overview shows plain comment previews and no host for local requests.

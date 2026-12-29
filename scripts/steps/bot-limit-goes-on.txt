@@ -1,0 +1,24 @@
+# A bot whose usage limit refused the user's message goes back to it by itself once the limit has reset, also after a
+# restart meanwhile. The limit resets 2 s after it's hit, and the pause looks again within half a minute.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click Conversations
+text Start a chat
+click Watcher
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
+click 835 444
+type hello watcher
+key Return
+within 20 item OK: hello watcher
+entity thread "title=hello watcher" state=idle
+settled
+click 835 795
+type limit briefly what is due
+key Return
+item You have hit your ChatGPT usage limit
+restart
+within 60 item Back at it.
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'app' AND json_extract(body, '$.text') LIKE '%Your usage limit has reset. Carry on%' => 1
+entity thread "title=hello watcher" state=idle
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') = 'limit briefly what is due' => 1
+settled
+shot went-on

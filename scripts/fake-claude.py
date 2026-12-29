@@ -865,6 +865,8 @@ class Session:
         # A bot with nothing to say: it looks something up, then ends its turn without a reply.
         if "hush" in lowered:
             return self.reply(["NO_REPLY"], 0.01, work=("Let me check.", 1))
+        if "mute" in lowered:
+            return self.reply(["NO_REPLY"], 0.01, work=(0.1,))
         if "narrate" in lowered:
             last = 30 if "hold" in lowered else 1
             return self.reply(["The", "build", "passes."], 0.01, work=(1, 1, NARRATED[0], 1, NARRATED[1], 1, last))

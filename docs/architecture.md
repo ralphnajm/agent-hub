@@ -1443,7 +1443,9 @@ by the runner and the chat: a *run* is the items between two messages the operat
 `Review`; a pull request comment doesn't reset the run), and a *reply* is the agent's last words before the next
 message that isn't theirs, before its session gives way to a fresh one, or before the end once the turn is
 over. Words in the middle of a turn, and a turn still running, aren't replies. The first reply after the
-operator's message answers it: it always shows, and only the ones after it (*updates*) replace each other.
+operator's message answers it: it always shows, and only the ones after it (*updates*) replace each other. That
+one is what its turn ended with (`ends_turn`), whatever was sent into the turn meanwhile; items from before that was
+stored, without the mark, go by the next message.
 
 - **The bot is told.** `ThreadRunner::latest_note` puts `ar_store::bots::unread_reply_note` (the last reply,
   cut at about 2,000 characters, and when it came) in front of a message from a task, a worker, another thread,
@@ -1468,16 +1470,20 @@ operator's message answers it: it always shows, and only the ones after it (*upd
   A message steered in from the operator returns the chat to normal from that message on, and a failure or
   stop still shows its error or notice.
 - **The operator is always answered.** The runner notes that their message started or joined a turn
-  (`answer_owed`; a slash command doesn't count). If a turn then finishes with nothing to read, the chat is
+  (`answer_owed`; a slash command doesn't count). If a turn then finishes with nothing said to them since
+  (`answered_operator`: words before a last `NO_REPLY` count), the chat is
   marked unread and the bot is asked once for the answer, a message of the app's that shows as a line ("Asked
   for an answer"). It isn't asked while background work will bring it back, or while another message of the
-  operator's waits, and a turn they stopped owes nothing.
+  operator's waits, and a turn they stopped owes nothing. A turn a usage limit refused goes on by itself after the
+  reset only if it owes an answer (`owes_answer`, read off the conversation, so a restart doesn't matter).
 - **The view folds.** `ui::chat::latest` renders every reply of a run but the newest folded under one row
   ("3 earlier updates"; it opens to them) in a bot's own chat, for every run. It is a view over the items: nothing
   is stored and no thread data changes. Unread is one flag per thread, so a run of replies already counts once.
 - **Batches fold too.** A batch of notices (`ar_agents::delivery::is_batch`) is one row in a bot's own chat
   ("2 updates: AH-315, AH-313"), which opens to its cards; which are open is kept in `UiState::updates_open`.
-  The transcript, and so what the bot got and `thread_read` gives, is the batch as it was.
+  The transcript, and so what `thread_read` gives, is the batch as it was. Sent along with the operator's message,
+  the bot gets it under a heading that says it's the app's (`after_users`). Editing that message puts the batch
+  back in the queue (`NoticeBatch::sent`).
 - **A turn that ended folds its notes too.** `ui::chat::worked` folds a turn's thoughts and tool calls into
   "Worked for …" rows, with what the agent says between them. In a bot's own chat, once the turn is over, what the
   bot said before its final message is part of the row too, so one row opens to the notes and calls in order. The last

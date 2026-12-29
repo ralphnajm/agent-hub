@@ -49,7 +49,7 @@ within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND 
 click Watcher
 text Message Watcher
 click 835 800
-type hush please
+type mute please
 key Return
 within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%OK: Your turn ended without a reply%' => 1
 settled

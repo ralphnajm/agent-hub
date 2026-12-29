@@ -538,14 +538,7 @@ impl Transcript {
         };
         // The agent at work with no message that started it went on by itself,
         // as when work it left running in the background ended: it's busy again.
-        if matches!(
-            event,
-            Event::TextStarted
-                | Event::TextDelta(_)
-                | Event::ThinkingStarted
-                | Event::ThinkingDelta(_)
-                | Event::ToolCall(_)
-        ) {
+        if event.is_work() {
             self.start_turn();
             self.busy = true;
         }
@@ -622,6 +615,18 @@ impl Transcript {
                 } else {
                     Some(self.push(Item::Agent { text, at: now(), ends_turn: false }))
                 }
+            }
+            Event::Dropped => {
+                self.text_started = false;
+                self.thinking_since = None;
+                let start = self.turn_start()?;
+                let written = |item: &Item| matches!(item, Item::Agent { .. } | Item::Thinking { .. });
+                let kept =
+                    self.items[start..].iter().rposition(|item| !written(item)).map_or(start, |at| start + at + 1);
+                (kept < self.items.len()).then(|| {
+                    self.items.truncate(kept);
+                    kept
+                })
             }
             Event::ToolCall(call) => Some(self.push(Item::Tool(Box::new(Tool::started(call))))),
             Event::ToolResult { id, output, is_error } => {
@@ -1103,6 +1108,32 @@ pub fn ends_silently(turn: &[Item]) -> bool {
     turn.get(folded..).unwrap_or_default().iter().rev().find_map(words).is_none_or(is_no_reply)
 }
 
+/// Whether a turn ended with the words at `index` and went through: one cut
+/// short by an error, such as a usage limit's, has that after its last work.
+fn finishes_turn(items: &[Item], index: usize) -> bool {
+    let work = |item: &&Item| matches!(item, Item::Tool(_) | Item::Thinking { .. });
+    matches!(items[index], Item::Agent { ends_turn: true, .. })
+        && !matches!(items[index + 1..].iter().find(|item| !work(item)), Some(Item::Error { .. }))
+}
+
+/// Whether the agent has said anything to the operator since their last
+/// message: any words but [`NO_REPLY`], on the way or at the end of a turn.
+pub fn answered_operator(items: &[Item]) -> bool {
+    let since = items.iter().rposition(from_operator).map_or(0, |at| at + 1);
+    items[since..].iter().filter_map(words).any(|text| !is_no_reply(text))
+}
+
+/// Whether the operator's last message still waits for an answer: no turn has
+/// gone through since that said anything. One they stopped owes none.
+pub fn owes_answer(items: &[Item]) -> bool {
+    let Some(asked) = items.iter().rposition(from_operator) else { return false };
+    if items[asked..].iter().any(|item| matches!(item, Item::Notice { .. })) {
+        return false;
+    }
+    let finished = (asked + 1..items.len()).rev().find(|&at| finishes_turn(items, at));
+    finished.is_none_or(|at| !answered_operator(&items[asked..=at]))
+}
+
 /// Whether the item at `index` is in a turn that ended with [`NO_REPLY`] and
 /// that no message of the operator's started or joined: none of its words is
 /// a reply. The operator is always answered, so what came before the word in
@@ -1127,6 +1158,9 @@ pub fn in_silent_turn(items: &[Item], index: usize) -> bool {
 /// end once the turn is over. Words in the middle
 /// of a turn aren't replies, and a turn still running (`busy`) has none yet.
 /// Nor does a turn that ended with [`NO_REPLY`] ([`in_silent_turn`]).
+/// The first reply after an operator's message is its turn's last words, whatever
+/// was sent into that turn meanwhile; where threads from before turns' ends were
+/// kept don't say which those are, any message ends it too.
 /// A segment starts after the previous one's reply.
 pub fn reply_segments(items: &[Item], busy: bool) -> Vec<Range<usize>> {
     segments_in(items, 0..items.len(), busy)
@@ -1136,13 +1170,21 @@ pub fn reply_segments(items: &[Item], busy: bool) -> Vec<Range<usize>> {
 fn segments_in(items: &[Item], run: Range<usize>, busy: bool) -> Vec<Range<usize>> {
     let mut segments = Vec::new();
     let (mut start, mut reply) = (run.start, None);
+    let mut answering = run.start > 0 && from_operator(&items[run.start - 1]);
+    let last_end = run.clone().rev().find(|&at| finishes_turn(items, at));
     for at in run {
         if at < start {
             continue;
         }
         match &items[at] {
             Item::User { .. } | Item::FreshSession { .. } => {
+                // The turn that answers goes on: these were words on the way.
+                let goes_on = answering && last_end.is_some_and(|end| end > at);
+                if goes_on && review_comment(&items[at]).is_none() {
+                    continue;
+                }
                 if let Some(end) = reply.take() {
+                    answering = false;
                     segments.push(start..end + 1);
                     start = end + 1;
                 }
@@ -1154,6 +1196,9 @@ fn segments_in(items: &[Item], run: Range<usize>, busy: bool) -> Vec<Range<usize
                 reply = Some(at);
             }
             _ => {}
+        }
+        if reply.is_some() && finishes_turn(items, at) {
+            answering = false;
         }
     }
     if let Some(end) = reply.filter(|_| !busy) {
@@ -1729,6 +1774,93 @@ mod tests {
         let handed_over = vec![user(Origin::App), agent("two reviews wait"), fresh, agent("three reviews wait")];
         assert_eq!(updates_in(&handed_over, 0..4, false), vec![0..2, 2..4]);
         assert_eq!(unanswered_reply(&handed_over[..3]), Some(("two reviews wait", Some(5))));
+    }
+
+    /// A chat where the user asked something and the agent called a tool after a word on the way.
+    fn asked() -> Transcript {
+        let mut chat = Transcript::default();
+        chat.push_user("Does it pass?".into(), vec![], vec![], Origin::User, vec![]);
+        chat.apply(Event::TextDelta("Running it again.".into()));
+        chat.apply(tool_call());
+        chat
+    }
+
+    /// A turn on a message of the app's, or one of its words sent into the running turn.
+    fn told(chat: &mut Transcript, reply: &str) {
+        if chat.busy {
+            chat.push_steered("Check in".into(), vec![], vec![], Origin::App, vec![]);
+        } else {
+            chat.push_user("Check in".into(), vec![], vec![], Origin::App, vec![]);
+        }
+        chat.apply(Event::TextDelta(reply.into()));
+        chat.apply(Event::TurnFinished { error: None });
+    }
+
+    #[test]
+    fn a_notice_mid_turn_leaves_the_turns_last_words_the_answer() {
+        let mut chat = asked();
+        chat.push_steered("Check in".into(), vec![], vec![], Origin::App, vec![]);
+        assert_eq!(updates_in(&chat.items, 1..4, true), vec![]);
+        chat.apply(Event::TextDelta("It passes.".into()));
+        chat.apply(Event::TurnFinished { error: None });
+        assert_eq!(reply_segments(&chat.items[..1], false), vec![]);
+        assert_eq!(updates_in(&chat.items, 1..5, false), vec![]);
+        assert_eq!((unanswered_reply(&chat.items), answer_alone(&chat.items).is_some()), (None, true));
+        // What comes after are updates.
+        told(&mut chat, "One review waits.");
+        told(&mut chat, "Two reviews wait.");
+        assert_eq!(updates_in(&chat.items, 1..9, false), vec![5..7, 7..9]);
+        // A pull request comment has a turn and a row of its own.
+        chat.push_user("Why?".into(), vec![], vec![], Origin::ReviewComment { review: 5, folded: Some(1) }, vec![]);
+        assert_eq!(updates_in(&chat.items, 1..10, true), vec![5..7, 7..9]);
+        // Cut short by an error and gone on with, the answer is what the next turn ends with.
+        let mut chat = asked();
+        chat.apply(Event::TurnFinished { error: Some("Limit".into()) });
+        told(&mut chat, "It passes.");
+        told(&mut chat, "One review waits.");
+        assert_eq!(updates_in(&chat.items, 1..8, false), vec![6..8]);
+    }
+
+    #[test]
+    fn the_operator_is_owed_an_answer_until_a_turn_that_said_something_goes_through() {
+        let mut chat = asked();
+        assert!(owes_answer(&chat.items) && answered_operator(&chat.items));
+        chat.apply(Event::TurnFinished { error: Some("Limit".into()) });
+        assert!(owes_answer(&chat.items));
+        told(&mut chat, "It passes.");
+        assert!(!owes_answer(&chat.items));
+        // An update refused after the answer owes nothing.
+        chat.push_user("Check in".into(), vec![], vec![], Origin::App, vec![]);
+        chat.apply(Event::TurnFinished { error: Some("Limit".into()) });
+        assert!(!owes_answer(&chat.items));
+
+        let mut chat = Transcript::default();
+        told(&mut chat, "News.");
+        assert!(!owes_answer(&chat.items));
+        chat.push_user("hi".into(), vec![], vec![], Origin::User, vec![]);
+        chat.apply(Event::TextDelta(NO_REPLY.into()));
+        chat.apply(Event::TurnFinished { error: None });
+        assert!(owes_answer(&chat.items) && !answered_operator(&chat.items));
+        let mut stopped = asked();
+        stopped.stopped();
+        assert!(!owes_answer(&stopped.items));
+    }
+
+    #[test]
+    fn a_message_started_over_takes_its_words_and_thoughts_back() {
+        let mut chat = asked();
+        assert_eq!(chat.apply(Event::Dropped), None);
+        chat.apply(Event::ThinkingStarted);
+        chat.apply(Event::TextStarted);
+        chat.apply(Event::TextDelta("It pas".into()));
+        assert_eq!(chat.apply(Event::Dropped), Some(3));
+        assert!(chat.busy && chat.items.len() == 3);
+        chat.apply(Event::TextDelta("It passes.".into()));
+        chat.apply(Event::TurnFinished { error: None });
+        assert!(matches!(&chat.items[3..], [Item::Agent { text, .. }] if text == "It passes."));
+        // Nothing of an earlier turn's.
+        chat.apply(Event::ThinkingStarted);
+        assert_eq!(chat.apply(Event::Dropped), Some(4));
     }
 
     fn review_turn() -> Transcript {

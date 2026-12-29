@@ -604,6 +604,10 @@ pub enum TranscriptAction {
     /// The conversation from item `from` on taken back, such as to edit and
     /// resend a message, with the agent's entries that belong to it.
     Truncate { thread: String, from: usize },
+    /// Removes the items from place `from` on that the agent took back itself
+    /// ([`ar_agents::Event::Dropped`]). Its own conversation has its say of
+    /// them already, so the entries stay.
+    Drop { thread: String, from: usize },
 }
 
 impl Action for TranscriptAction {
@@ -611,6 +615,7 @@ impl Action for TranscriptAction {
         match self {
             Self::Write { .. } => "transcript.write",
             Self::Truncate { .. } => "transcript.truncate",
+            Self::Drop { .. } => "transcript.drop",
         }
     }
 
@@ -634,6 +639,7 @@ impl Action for TranscriptAction {
                 tx.truncate::<Item>(thread, *from);
                 truncate_entries(tx, thread, *from)?;
             }
+            Self::Drop { thread, from } => tx.truncate::<Item>(thread, *from),
         }
         Ok(())
     }

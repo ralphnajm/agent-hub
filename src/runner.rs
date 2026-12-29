@@ -1480,6 +1480,17 @@ impl ThreadRunner {
         }
     }
 
+    /// Takes back the saved items from `index` on, which the agent dropped
+    /// itself: its own conversation stays as it is.
+    fn drop_saved(&mut self, index: usize) {
+        self.unsaved_from = self.unsaved_from.filter(|first| *first < index);
+        let from = self.transcript.offset + index;
+        let dropped = TranscriptAction::Drop { thread: self.id.clone(), from };
+        if let Err(err) = crate::data::database().apply(&ar_data::Actor::App, &dropped) {
+            tracing::error!("Could not save the thread: {err}");
+        }
+    }
+
     /// The format of the entries of its agent's own conversation, for an
     /// agent whose conversation the app stores.
     fn context_format(&self) -> Option<u32> {
@@ -2187,7 +2198,13 @@ impl ThreadRunner {
     }
 
     fn has_limit_work(&self, pause: &Pause) -> bool {
-        (pause.interrupted && self.bot.is_none()) || self.has_queued_limit_work()
+        self.goes_on_with_turn(pause) || self.has_queued_limit_work()
+    }
+
+    /// Whether the turn the limit refused goes on once it's gone: a bot's only
+    /// if it owes the user an answer, as an update can wait for the next one.
+    fn goes_on_with_turn(&self, pause: &Pause) -> bool {
+        pause.interrupted && (self.bot.is_none() || ar_agents::transcript::owes_answer(&self.transcript.items))
     }
 
     fn has_queued_limit_work(&self) -> bool {
@@ -2296,7 +2313,7 @@ impl ThreadRunner {
 
     /// What [`Self::resume_after_limit`] sends once `pause` is over.
     fn go_on_after_limit(&mut self, pause: &Pause, cx: &mut Context<Self>) {
-        let cut_off = pause.interrupted && self.bot.is_none();
+        let cut_off = self.goes_on_with_turn(pause);
         if cut_off && self.passes_to().is_some() {
             // The handoff stands for the message to go on.
             self.interrupted = true;
@@ -2305,6 +2322,8 @@ impl ThreadRunner {
             return;
         }
         let steps = if cut_off {
+            // Not kept over a restart, which the pause may have outlasted.
+            self.answer_owed |= self.bot.is_some();
             self.delivery.deliver_alone(Queued {
                 id: message_id(),
                 text: LIMIT_CONTINUE_MESSAGE.to_owned(),
@@ -2431,6 +2450,13 @@ impl ThreadRunner {
             }
             _ => return None,
         };
+        // The updates that went along with it.
+        let updates = match self.transcript.items.get(index + 1) {
+            Some(Item::User { text, origin, cards, .. }) if !origin.is_user() => {
+                NoticeBatch::sent(&message_id(), notice_clock(), *origin, text, cards)
+            }
+            _ => None,
+        };
         // The agent picks the conversation up again from the rewind point, in a new process.
         self.finish_routing_turn(false, cx);
         self.stop_listening();
@@ -2446,6 +2472,11 @@ impl ThreadRunner {
             Rewind::Start => None,
         };
         self.cut_saved(index, &ar_data::Actor::Operator);
+        if let Some(updates) = updates {
+            self.delivery.put_back_notices(updates);
+            self.save_queue();
+            self.arm_notice_timer(cx);
+        }
         cx.emit(ItemsChanged(index));
         cx.emit(SaveThread);
         cx.notify();
@@ -2966,7 +2997,10 @@ impl ThreadRunner {
     /// queue goes on: whether it left nothing to read, and if the user's
     /// message is still unanswered then, asks for the answer.
     fn end_bot_turn(&mut self, start: usize) {
-        let silent = ar_agents::transcript::ends_silently(&self.transcript.items[start..]);
+        let items = &self.transcript.items;
+        // Words before a last NO_REPLY answer the user, as the chat has it.
+        let silent = ar_agents::transcript::ends_silently(&items[start..])
+            && !(self.answer_owed && ar_agents::transcript::answered_operator(items));
         self.quiet_end = silent && !self.answer_owed;
         // Its background work or a command brings it back, and a message of theirs that waits gets its own turn.
         if silent
@@ -3038,7 +3072,7 @@ impl ThreadRunner {
         let (shown, updates) = (shown.clone(), updates.cloned());
         let (shown_origin, shown_text) = (shown.origin, shown.text.clone());
         let files = message.attachments.iter().cloned().map(Attachment::Path);
-        let unheard = std::mem::take(&mut self.unheard).without(message);
+        let unheard = std::mem::take(&mut self.unheard).without(&shown);
         let images = unheard.images().chain(&message.images).map(|path| image(path));
         let attachments: Vec<Attachment> = files.chain(images).collect();
         let note_reset = self.limit_reset_note && !self.delivery.has_deliverable_notices();
@@ -3657,6 +3691,7 @@ impl ThreadRunner {
         );
         // What the agent writes is saved as it comes, a moment at a time.
         let streamed = writes(&event);
+        let dropped = matches!(event, Event::Dropped);
         let only_words = more_words(&event);
         // A turn its agent started by itself (as when its background work ended)
         // is saved as running at once, as one a message starts is.
@@ -3685,6 +3720,9 @@ impl ThreadRunner {
         };
         if was_busy && !self.transcript.busy {
             self.moved = now();
+        }
+        if dropped && let Some(from) = changed {
+            self.drop_saved(from);
         }
         // The error of a try that failed again isn't shown twice.
         let changed = if retry_in.is_some() {
@@ -4793,6 +4831,8 @@ struct Unheard {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct UnheardMessage {
     text: String,
+    /// The user wrote it.
+    users: bool,
     /// Its files, as the chat names them.
     files: Vec<String>,
     images: Vec<PathBuf>,
@@ -4809,8 +4849,13 @@ impl Unheard {
                 Item::FreshSession { handoff, .. } => unheard.handoff.clone_from(handoff),
                 // The app's own word to go on says nothing the next message doesn't.
                 Item::User { text, origin, .. } if AppPrompt::of(text, *origin).is_some() => {}
-                Item::User { text, attachments, images, .. } => unheard.messages.push(UnheardMessage {
-                    text: text.clone(),
+                Item::User { text, attachments, images, origin, cards, .. } => unheard.messages.push(UnheardMessage {
+                    text: if ar_agents::delivery::is_batch(text, cards) {
+                        ar_agents::delivery::after_users(text)
+                    } else {
+                        text.clone()
+                    },
+                    users: origin.is_user(),
                     files: attachments.clone(),
                     images: images.clone(),
                 }),
@@ -4820,10 +4865,17 @@ impl Unheard {
         unheard
     }
 
-    /// Without what `message`, sent now, says itself: the handoff, or the last message tried again.
+    /// Without what `message`, sent now, says itself: the handoff, or the last message tried again,
+    /// which for the user's is their last: the updates that went along come after it.
     fn without(mut self, message: &Queued) -> Self {
         self.handoff = self.handoff.filter(|handoff| *handoff != message.text);
-        self.messages.pop_if(|last| last.text == message.text && last.images == message.images);
+        let last = self.messages.iter().rposition(|last| last.users || !message.origin.is_user());
+        if let Some(at) = last
+            && self.messages[at].text == message.text
+            && self.messages[at].images == message.images
+        {
+            self.messages.remove(at);
+        }
         self
     }
 
@@ -6059,10 +6111,19 @@ mod handoff_tests {
         bench.update(|runner, cx| runner.deliver("tick".into(), Origin::Task, cx));
         bench.wait("the update", |runner| answered(runner, "OK: tick [You answered the user]"));
         assert!(!bench.read(ThreadRunner::quiet_end));
-        // The user's own message is asked about once, and then answered.
-        bench.send("hush");
-        bench.wait("the answer asked for", |runner| answered(runner, "OK: Your turn ended without a reply"));
+        // Words to the user before the word answer them.
         let asked = |line: &String| line.starts_with("App: Your turn ended");
+        bench.send("hush");
+        let ended = |runner: &ThreadRunner| {
+            let quiet = |item: &&Item| matches!(item, Item::Agent { text, .. } if text == "NO_REPLY");
+            !runner.is_busy() && runner.transcript.items.iter().filter(quiet).count() == 2
+        };
+        bench.wait("the turn's end", ended);
+        assert!(!bench.lines().iter().any(asked), "{:#?}", bench.lines());
+        assert!(!bench.read(|runner| runner.quiet_end() || runner.answer_owed));
+        // With none, their message is asked about once, and then answered.
+        bench.send("mute");
+        bench.wait("the answer asked for", |runner| answered(runner, "OK: Your turn ended without a reply"));
         assert_eq!(bench.lines().iter().filter(|line| asked(line)).count(), 1, "{:#?}", bench.lines());
         assert!(!bench.read(|runner| runner.quiet_end() || runner.answer_owed));
     }
@@ -6459,7 +6520,9 @@ mod handoff_tests {
     #[test]
     fn a_paused_bot_receives_its_waiting_notice_batch_with_the_reset_note() {
         let mut bench = Bench::new();
-        hit_the_limit(&mut bench);
+        // What was refused wasn't the user's: it waits for the bot's next turn.
+        bench.update(|runner, cx| runner.deliver("hit the limit".into(), Origin::App, cx));
+        bench.wait("the pause", |runner| runner.pause().is_some() && !runner.is_busy());
         let before = bench.lines();
         let notices = ["The index is ready, count this notice", "The build is fixed"];
         bench.update(|runner, cx| {
@@ -6500,13 +6563,101 @@ mod handoff_tests {
         assert_eq!(after[0], "Thread: The checker is ready");
         assert_eq!(after[1], "Agent: OK: The checker is ready");
         assert!(after[2].starts_with("Task: Updates"), "{lines:#?}");
-        // The reply before it is the first since the user wrote, which stays, so nothing says it's replaced.
-        assert!(after[3].starts_with("Agent: Reset noted with: "), "{lines:#?}");
-        assert!(!after[3].contains("hasn't answered"), "{lines:#?}");
+        // With the note that the reply before it is replaced.
+        assert!(after[3].starts_with("Agent: Reset noted with: The user hasn't answered"), "{lines:#?}");
         for notice in notices {
             assert!(after[2..].iter().all(|line| line.matches(notice).count() == 1), "{lines:#?}");
         }
         assert!(bench.read(|runner| runner.delivery.pending_notices().is_none()));
+    }
+
+    /// The limit that paused the thread has reset.
+    fn reset(bench: &mut Bench) {
+        bench.update(|runner, cx| {
+            let pause = runner.pause.as_mut().unwrap();
+            pause.since -= 4 * 3600;
+            pause.until = Some(now() - 60);
+            runner.check_pause(cx);
+        });
+    }
+
+    #[test]
+    fn a_bot_goes_back_to_the_users_message_a_limit_refused() {
+        let mut bench = Bench::new();
+        hit_the_limit(&mut bench);
+        // As after a restart, which keeps the pause and not this.
+        bench.update(|runner, _| runner.answer_owed = false);
+        reset(&mut bench);
+        bench.wait("the bot to go on", went_on);
+        let lines = bench.lines();
+        assert_eq!(
+            lines[lines.len() - 2..],
+            [format!("App: {LIMIT_CONTINUE_MESSAGE}"), "Agent: Back at it.".to_owned()]
+        );
+        // Answered, an update that's refused isn't gone back to.
+        bench.update(|runner, cx| runner.deliver("hit the limit".into(), Origin::App, cx));
+        bench.wait("the pause", |runner| runner.pause().is_some() && !runner.is_busy());
+        let before = bench.lines();
+        reset(&mut bench);
+        bench.cx.run_until_parked();
+        assert!(bench.read(|runner| runner.pause().is_none() && !runner.is_busy()));
+        assert_eq!(bench.lines(), before);
+    }
+
+    /// The bot on the stand-in of Agent Hub's own agent, with an update waiting that goes along with
+    /// the user's message `text`; and what each of its turns was given.
+    fn sent_with_an_update(text: &str) -> (Bench, impl Fn() -> Vec<String> + use<>) {
+        let mut bench = Bench::new();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/fake-hub.py");
+        let claude = bench.read(|runner| runner.agents[0].clone());
+        let hub = DetectedAgent { kind: AgentKind::Hub, path, version: None };
+        bench.update(|runner, _| {
+            runner.know_agents(&[claude, hub]);
+            runner.choose(AgentKind::Hub, None, None);
+        });
+        let notice = BotNotice {
+            group: "AH-1".into(),
+            origin: Origin::Task,
+            card: MessageCard { title: "AH-1".into(), text: "The index is ready".into(), source: None },
+            kind: NoticeKind::Comment,
+        };
+        bench.update(|runner, cx| runner.queue_bot_notice(notice, cx));
+        bench.send(text);
+        let log = bench.bots.home(&bench.bots.list()[0].id).join("hub-prompts.jsonl");
+        let given = move || {
+            let log = std::fs::read_to_string(&log).unwrap();
+            let text = |line| serde_json::from_str::<serde_json::Value>(line).unwrap()["text"].as_str().unwrap().into();
+            log.lines().map(text).collect()
+        };
+        (bench, given)
+    }
+
+    const ALONG: &str = "Agent Hub, not the user: updates\n\nAH-1\n- The index is ready";
+
+    #[test]
+    fn a_message_taken_back_leaves_its_updates_for_the_next() {
+        let (mut bench, given) = sent_with_an_update("what is due");
+        bench.wait("the reply", |runner| answered(runner, "OK: what is due"));
+        assert_eq!(given(), [format!("what is due\n\n{ALONG}")]);
+        let shown = "Task: Updates\n\nAH-1\n- The index is ready";
+        assert_eq!(bench.lines()[..2], ["User: what is due", shown]);
+        let taken = bench.update(|runner, cx| runner.rewind(0, cx)).unwrap();
+        assert_eq!((taken.text.as_str(), bench.lines().len()), ("what is due", 0));
+        assert!(bench.read(|runner| runner.delivery.has_deliverable_notices() && runner.notice_timer.is_some()));
+        bench.send("what is due today");
+        bench.wait("the next reply", |runner| answered(runner, "OK: what is due today"));
+        assert_eq!(given()[1], format!("what is due today\n\n{ALONG}"));
+        assert_eq!(bench.lines()[..2], ["User: what is due today", shown]);
+    }
+
+    #[test]
+    fn a_message_tried_again_with_its_updates_is_given_once() {
+        let (mut bench, given) = sent_with_an_update("lost and found");
+        let ended = |runner: &ThreadRunner| !runner.transcript.busy && !runner.has_session();
+        bench.wait("the end of its process", ended);
+        bench.update(ThreadRunner::retry);
+        bench.wait("the end of the next", ended);
+        assert_eq!(given()[1], format!("{UNHEARD_NOTE}\n\n{ALONG}\n\n{UNHEARD_END}\n\nlost and found"));
     }
 
     #[test]
@@ -7352,6 +7503,24 @@ mod continue_tests {
         bench.wait("the end of the try", |runner| !runner.transcript.busy && !runner.has_session());
         assert_eq!(given(&bench).1, "lost again");
         assert_eq!(given(&bench).0.len(), 4);
+    }
+
+    #[test]
+    fn a_reply_the_apps_own_agent_starts_over_shows_once() {
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        bench.send("drops");
+        let half = |item: &Item| matches!(item, Item::Agent { text, .. } if text == "Half a rep");
+        bench.wait("half the reply", |runner| runner.transcript.items.iter().any(half));
+        // Saved as it's written.
+        bench.runner.update(&mut bench.cx, |runner, _| runner.save_conversation()).unwrap();
+        bench.wait("the reply", |runner| answered(runner, "Whole."));
+        assert_eq!(bench.lines(), ["User: drops", "Agent: Whole."]);
+        reopen(&mut bench);
+        assert_eq!(bench.lines(), ["User: drops", "Agent: Whole."]);
+        // Its own conversation still has it, which says itself that it's left out.
+        bench.send("two");
+        bench.wait("the next reply", |runner| answered(runner, "OK: two"));
+        assert_eq!(given(&bench).0, ["drops", "Half a rep", "Whole."]);
     }
 
     #[test]

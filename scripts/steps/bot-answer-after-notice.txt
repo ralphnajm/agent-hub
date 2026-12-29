@@ -1,0 +1,33 @@
+# An update that reaches a bot in the middle of its turn on the user's message doesn't take the answer's place: what the
+# turn ends with stays the answer, and only the updates after it fold.
+# The stand-in's narrate turn: two calls, words, one call, words, two calls (held, the last takes 30 s), the reply.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+# setup: now=$(date +%s); now=$((now - now % 60)); printf '{"version":1,"next":1,"items":[{"id":"a1","name":"Check in","trigger":{"type":"every","minutes":100000},"action":{"type":"message","text":"Time to check in"},"runs":0,"last_run":%s,"created":%s}]}' $now $now > "$XDG/data/agent-hub/bots/watcher/automations.json"
+click Conversations
+text Start a chat
+click Watcher
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
+text Upcoming
+click 835 444
+type narrate and hold the build
+key Return
+within 20 item running in a clean worktree
+rclick Check in
+click Run now
+within 60 item The build passes. Noted:
+entity thread "title=narrate and hold the build" state=idle
+# The next one is told that its answer stays, and comes below it.
+rclick Check in
+click Run now
+within 20 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'agent' AND json_extract(body, '$.text') LIKE 'OK:%Time to check in%You answered the user%' => 1
+entity thread "title=narrate and hold the build" state=idle
+settled
+notext 1 earlier update
+shot answered
+# The one after that replaces it, not the answer.
+rclick Check in
+click Run now
+within 20 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'agent' AND json_extract(body, '$.text') LIKE '%Your last update: OK:%Time to check in%' => 1
+text 1 earlier update
+settled
+shot updates

@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use crate::Event;
 
 mod notices;
-pub use notices::{BotNotice, NoticeBatch, NoticeKind, WorkerRequest, is_batch};
+pub use notices::{BotNotice, NoticeBatch, NoticeKind, WorkerRequest, after_users, is_batch};
 
 /// A message for a thread's agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -368,6 +368,13 @@ impl Delivery {
         }
     }
 
+    /// Has `batch`, taken back from the agent, wait again, ahead of what has come since.
+    pub fn put_back_notices(&mut self, batch: NoticeBatch) {
+        if let Some(later) = self.notices.replace(batch) {
+            append_notices(&mut self.notices, later);
+        }
+    }
+
     pub fn wake_notices(&mut self, now: i64) -> Vec<Step> {
         if self.notices.as_ref().is_some_and(|batch| now >= batch.deadline()) {
             self.notices_ready = true;
@@ -453,6 +460,8 @@ impl Delivery {
     pub fn observe(&mut self, event: &Event) -> Vec<Step> {
         let mut steps = Vec::new();
         match event {
+            // A turn the agent starts by itself, as when its background work ended.
+            event if event.is_work() && self.session == Session::Idle => self.session = Session::Busy,
             Event::TurnFinished { error } => {
                 self.refused = false;
                 self.review_comment_turn = false;
@@ -818,10 +827,7 @@ impl Delivery {
 
     fn return_steered_notices(&mut self, notices: Option<SteeredNotices>) {
         if let Some(notices) = notices {
-            let later = self.notices.replace(notices.batch);
-            if let Some(later) = later {
-                append_notices(&mut self.notices, later);
-            }
+            self.put_back_notices(notices.batch);
             // If the adapter gave the message back at the turn boundary, it can go now.
             self.notices_ready |= self.session == Session::Carried;
         }
@@ -840,7 +846,7 @@ fn with_notices(mut message: Queued, notices: Queued) -> Queued {
     if !message.text.is_empty() {
         message.text.push_str("\n\n");
     }
-    message.text.push_str(&notices.text);
+    message.text.push_str(&after_users(&notices.text));
     message.cards.extend(notices.cards);
     message
 }
@@ -943,6 +949,29 @@ mod tests {
         delivery.deliver(message("b"));
         delivery.take("b");
         assert!(!delivery.awaits_taking());
+    }
+
+    #[test]
+    fn a_message_sent_while_the_agent_works_by_itself_goes_into_that_turn() {
+        let mut delivery = Delivery::default();
+        delivery.set_steering(Steering::NextPoint);
+        delivery.deliver(message("a"));
+        delivery.observe(&finished(None));
+        // Its background work ended: it goes on with no message.
+        assert_eq!(delivery.observe(&Event::ThinkingStarted), []);
+        assert!(delivery.is_busy());
+        assert_eq!(delivery.deliver(message("b")), [Step::Steer(message("b"))]);
+        // It waits with the app until it's read, which a restart keeps.
+        assert_eq!(ids(&delivery), ["b"]);
+        delivery.ended();
+        assert_eq!(ids(&delivery), ["b"]);
+
+        let mut delivery = Delivery::default();
+        delivery.deliver(message("a"));
+        delivery.observe(&finished(None));
+        delivery.observe(&Event::TextStarted);
+        assert_eq!(delivery.deliver(message("b")), []);
+        assert_eq!(delivery.observe(&finished(None)), [Step::Send(message("b"))]);
     }
 
     #[test]

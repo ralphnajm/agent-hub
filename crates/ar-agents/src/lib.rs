@@ -497,6 +497,9 @@ pub enum Event {
     TextStarted,
     /// More of the current block of reply text.
     TextDelta(String),
+    /// The agent starts the message it's writing over, as when its request
+    /// failed partway: what it wrote and thought of it so far is gone.
+    Dropped,
     /// The agent called a tool.
     ToolCall(ToolCall),
     /// A tool call finished.
@@ -624,6 +627,14 @@ pub enum Event {
 }
 
 impl Event {
+    /// Whether the agent writes, thinks or calls a tool: with no turn running, it went on by itself.
+    pub(crate) fn is_work(&self) -> bool {
+        matches!(
+            self,
+            Self::TextStarted | Self::TextDelta(_) | Self::ThinkingStarted | Self::ThinkingDelta(_) | Self::ToolCall(_)
+        )
+    }
+
     /// Whether the agent got an answer from the model's API for this, which
     /// means its sign-in was good (or renewed): not the start-up before it.
     pub fn from_model(&self) -> bool {

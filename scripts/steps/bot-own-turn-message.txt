@@ -1,0 +1,29 @@
+# A message to a bot on Claude Code while it works by itself, as its background job ended, waits like any sent mid-turn:
+# it joins the chat once the bot has read it, and one it never read goes again after a restart.
+# setup: "$ROOT/scripts/ui-agents.py" claude
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"claude","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click Conversations
+text Start a chat
+click Watcher
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
+click 835 444
+type hello watcher
+key Return
+within 20 item OK: hello watcher
+entity thread "title=hello watcher" state=idle
+settled
+click 835 795
+type background job
+key Return
+within 20 item going on: step 1. step 2.
+click 835 795
+type what is the colour
+key Return
+sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND body LIKE '%what is the colour%' => 1
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') = 'what is the colour' => 0
+shot waiting
+restart
+within 40 item OK: what is the colour
+sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') = 'what is the colour' => 1
+settled
+shot answered

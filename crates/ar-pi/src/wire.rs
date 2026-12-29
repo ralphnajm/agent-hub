@@ -19,6 +19,8 @@ pub enum FromHelper {
     Text {
         delta: String,
     },
+    /// The message being written is started over: what was said of it is gone.
+    Dropped,
     ThinkingStart,
     Thinking {
         delta: String,

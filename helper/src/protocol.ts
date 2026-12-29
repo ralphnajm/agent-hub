@@ -209,6 +209,8 @@ export type FromHelper =
   | { type: "ready"; sessionId: string; model?: string; effort?: string; models: ModelInfo[] }
   | { type: "text_start" }
   | { type: "text"; delta: string }
+  /** The reply being written is started over, as after a failed request: what was said and thought of it is gone. */
+  | { type: "dropped" }
   | { type: "thinking_start" }
   | { type: "thinking"; delta: string }
   /** A tool starts, whoever runs it. */

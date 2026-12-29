@@ -61,6 +61,12 @@ pub fn is_batch(text: &str, cards: &[MessageCard]) -> bool {
     !cards.is_empty() && text.strip_prefix(HEADING).is_some_and(|rest| rest.starts_with("\n\n"))
 }
 
+/// A batch's `text` as its agent is given it after a user's message: under a
+/// heading that says whose words end there.
+pub fn after_users(text: &str) -> String {
+    format!("Agent Hub, not the user: updates{}", text.strip_prefix(HEADING).unwrap_or(text))
+}
+
 struct Group<'a> {
     key: &'a str,
     title: &'a str,
@@ -71,6 +77,29 @@ impl NoticeBatch {
     pub fn new(id: String, at: i64, notice: BotNotice) -> Self {
         let mut batch = Self { id, first: at, last: at, urgent: None, entries: Vec::new() };
         batch.push(at, notice);
+        batch
+    }
+
+    /// The batch that was sent as `text` with `cards`, to send again; `None` if it wasn't one.
+    pub fn sent(id: &str, at: i64, origin: Origin, text: &str, cards: &[MessageCard]) -> Option<Self> {
+        if !is_batch(text, cards) {
+            return None;
+        }
+        // As `render` has it: a paragraph a group, its title and then an entry a card.
+        let entries = text.split("\n\n").skip(1).flat_map(|group| {
+            let mut parts = group.split("\n- ");
+            let title = parts.next().unwrap_or_default();
+            parts.map(move |entry| (title, entry.replace("\n  ", "\n")))
+        });
+        let mut batch: Option<Self> = None;
+        for ((group, text), card) in entries.zip(cards) {
+            let notice =
+                BotNotice { group: group.to_owned(), origin, card: card.clone(), kind: NoticeKind::Message(text) };
+            match &mut batch {
+                Some(batch) => batch.push(at, notice),
+                None => batch = Some(Self::new(id.to_owned(), at, notice)),
+            }
+        }
         batch
     }
 
@@ -340,7 +369,7 @@ mod tests {
             panic!("the user should start a turn immediately");
         };
         assert_eq!(message.id, user.id);
-        assert_eq!(message.text, "Hello\n\nUpdates\n\nt1\n- News one");
+        assert_eq!(message.text, "Hello\n\nAgent Hub, not the user: updates\n\nt1\n- News one");
         assert_eq!(delivery.original_message(message), Some(&user));
         // The transcript shows exactly what the user typed, then the updates as a batch alone shows.
         let (shown, updates) = delivery.shown(message);
@@ -358,7 +387,7 @@ mod tests {
         let [Step::Send(message)] = steps.as_slice() else {
             panic!("the user and both updates should share a turn");
         };
-        assert_eq!(message.text, "Hello\n\nUpdates\n\nt2\n- News two\n\nt3\n- News three");
+        assert_eq!(message.text, "Hello\n\nAgent Hub, not the user: updates\n\nt2\n- News two\n\nt3\n- News three");
     }
 
     #[test]
@@ -380,7 +409,7 @@ mod tests {
             let steps = delivery.deliver(Queued { id: "second".into(), ..user.clone() });
             let [Step::Steer(message)] = steps.as_slice() else { panic!("expected immediate steering") };
             // The agent gets one prompt; the transcript gets two items.
-            assert_eq!(message.text, "Hello\n\nUpdates\n\nt1\n- News");
+            assert_eq!(message.text, "Hello\n\nAgent Hub, not the user: updates\n\nt1\n- News");
             let taken = delivery.observe(&Event::Steered { id: "second".into(), taken: true });
             let [Step::Taken(first), Step::Taken(updates)] = taken.as_slice() else {
                 panic!("expected the message and the updates apart")
@@ -413,7 +442,7 @@ mod tests {
         let [Step::Steer(message)] = steps.as_slice() else {
             panic!("expected immediate steering");
         };
-        assert_eq!(message.text, "Hello\n\nUpdates\n\nt1\n- News");
+        assert_eq!(message.text, "Hello\n\nAgent Hub, not the user: updates\n\nt1\n- News");
         assert_eq!(delivery.waiting(), std::slice::from_ref(&user));
         assert!(delivery.pending_notices().is_some());
 
@@ -434,6 +463,26 @@ mod tests {
         assert!(is_batch(&message.text, &message.cards));
         assert!(!is_batch(&message.text, &[]));
         assert!(!is_batch("Updates on the index", &message.cards));
+    }
+
+    #[test]
+    fn a_batch_that_was_sent_goes_again_as_it_was() {
+        let mut batch = NoticeBatch::new("batch".into(), 0, update("t1", "Two\n\n- parts\nof it"));
+        batch.push(1, update("t2", "News"));
+        batch.push(2, notice("t1", "", NoticeKind::Status { path: vec!["a".into(), "b".into()], outcome: None }));
+        let sent = batch.render(None, None).unwrap();
+        let again = NoticeBatch::sent("again", 5, sent.origin, &sent.text, &sent.cards).unwrap();
+        assert_eq!(again.render(None, None).unwrap(), Queued { id: "again".into(), ..sent.clone() });
+        assert_eq!(NoticeBatch::sent("again", 5, sent.origin, "Hello", &sent.cards), None);
+
+        // Put back, it goes ahead of what has come since, with the user's next message.
+        let mut delivery = Delivery::default();
+        delivery.queue_notice(|| "later".into(), 6, update("t3", "More"));
+        delivery.put_back_notices(again);
+        let steps = delivery.deliver(Queued { origin: Origin::User, text: "Hi".into(), ..notice_message() });
+        let [Step::Start, Step::Send(message)] = steps.as_slice() else { panic!("expected one turn") };
+        let updates = sent.text.strip_prefix("Updates").unwrap();
+        assert_eq!(message.text, format!("Hi\n\nAgent Hub, not the user: updates{updates}\n\nt3\n- More"));
     }
 
     #[test]

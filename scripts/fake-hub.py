@@ -23,6 +23,7 @@ A word in the message picks the turn. Those that go only by the start of the mes
                        answer, which it adds to `hub-handoffs.jsonl`, and replies `OK: <message>`
     race               settles as soon as a message is sent into it, without answering that
     take               takes that message in, and replies to both
+    drops              thinks and writes half a reply, drops it as when its request failed, and replies "Whole."
     die                ends without settling
     fail               settles with an error
 
@@ -39,7 +40,7 @@ The others mean what they do in scripts/fake-claude.py, in the helper's own mess
     whichsetup         "Model: <its model>; effort: <its effort>."
     paced              words, two calls of one command and a long reply, each held until a file `pace-<n>` (1 to 4) is
                        in the check's state folder, for telling what moves as each comes
-    narrate, busy, slow, hush, serveit, whoami, whereami, status-for-bot, make a trial bot
+    narrate, busy, slow, hush, mute, serveit, whoami, whereami, status-for-bot, make a trial bot
     background job     a command run in the background, which the app tells it of when it ends: it goes on then; with
                        `until <file>` and `then check` as there
     Squash-merge …     an approved pull request's merge
@@ -335,7 +336,8 @@ class Turn:
             while not os.path.exists(os.path.join(self.cwd, "go")):
                 time.sleep(0.02)
         turns = {"charged": self.charged, "refused": self.refused, "expired": self.expired, "fills": self.fills,
-                 "call ": self.call, "race": self.race, "take": self.take, "die": self.die, "fail ": self.fail}
+                 "call ": self.call, "race": self.race, "take": self.take, "drops": self.drops,
+                 "die": self.die, "fail ": self.fail}
         for word, turn in turns.items():
             if (text + " ").startswith(word):
                 return turn(text)
@@ -381,6 +383,9 @@ class Turn:
             return self.reply("NO_REPLY")
         if "paced" in lowered:
             return self.paced()
+        if "mute" in lowered:  # Without a word on the way.
+            self.work(0.1)
+            return self.reply("NO_REPLY")
         if "narrate" in lowered:
             last = 30 if "hold" in lowered else 1
             return self.done("The build passes.", self.work(1, 1, claude.NARRATED[0], 1, claude.NARRATED[1], 1, last))
@@ -479,6 +484,15 @@ class Turn:
         self.until_sent_into()
         for taken in self.take_in():
             self.reply("Took: " + taken)
+
+    def drops(self, _):
+        say({"type": "thinking_start"})
+        say({"type": "thinking", "delta": "Hm."})
+        # The half-written message is in its conversation too, marked as left out.
+        self.reply("Half a rep")
+        self.rest(0.5)
+        say({"type": "dropped"})
+        self.reply("Whole.")
 
     def die(self, _):
         sys.exit(3)

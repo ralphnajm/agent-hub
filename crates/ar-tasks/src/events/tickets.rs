@@ -286,6 +286,8 @@ mod tests {
                 avatar: None,
                 url: None,
                 active: true,
+                app: false,
+                github: None,
             };
             let mut page = Pulled::new(Host::Linear);
             page.viewer = Some(person("ada"));

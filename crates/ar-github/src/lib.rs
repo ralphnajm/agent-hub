@@ -190,7 +190,7 @@ impl GithubConnector {
         Ok(response)
     }
 
-    fn viewer(&self, token: &str) -> Result<Account, Failure> {
+    fn viewer(&self, token: &str) -> Result<(Account, pull::Profile), Failure> {
         let response = self.send(token, Request::get(format!("{API}/user")))?;
         let user = response.json().ok().filter(|_| response.ok()).filter(|user| user["login"].is_string());
         let Some(user) = user else {
@@ -201,8 +201,13 @@ impl GithubConnector {
                 Failure::Unreachable(ar_http::Error::Failed(format!("GitHub answered: {reason}")))
             });
         };
-        let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
-        Ok(Account { id: user["id"].to_string(), login: text(&user["login"]), url: text(&user["html_url"]) })
+        let text = |value: &serde_json::Value| value.as_str().filter(|text| !text.is_empty()).map(str::to_owned);
+        let profile = pull::Profile {
+            name: text(&user["name"]),
+            email: text(&user["email"]),
+            picture: text(&user["avatar_url"]),
+        };
+        Ok((Account { id: user["id"].to_string(), login: text(&user["login"]), url: text(&user["html_url"]) }, profile))
     }
 
     fn reachable(&self, token: &str, name: &str) -> Result<Option<Repo>, Failure> {
@@ -364,7 +369,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let http = fake_curl(dir.path(), &[("/user", "user.json", 200)]);
         let connector = GithubConnector::new(sources(None, None).0).with_http(http);
-        let account = connector.viewer("ghp_x").unwrap();
+        let (account, profile) = connector.viewer("ghp_x").unwrap();
+        assert_eq!((profile.name.as_deref(), profile.email.as_deref()), (Some("Ada Lovelace"), Some("ada@home.test")));
         assert_eq!((account.login.as_deref(), account.id.as_str()), (Some("ada"), "583231"));
         let refused = fake_curl(dir.path(), &[("/user", "bad_credentials.json", 401)]);
         assert!(

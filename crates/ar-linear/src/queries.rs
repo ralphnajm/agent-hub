@@ -32,9 +32,9 @@ pub const WORKSPACE: &str = "query Workspace { viewer { id name displayName emai
 
 /// The viewer, and the workspace's users (deactivated too, they may still have issues).
 pub const REFERENCE: &str = "query Reference($after: String) {
-  viewer { id name displayName email url avatarUrl }
+  viewer { id name displayName email url avatarUrl app gitHubUserId }
   users(first: 100, after: $after, includeDisabled: true) {
-    nodes { id name displayName email url avatarUrl active }
+    nodes { id name displayName email url avatarUrl active app gitHubUserId }
     pageInfo { hasNextPage endCursor }
   }
 }";

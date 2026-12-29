@@ -44,6 +44,8 @@ pub fn person(user: &Value) -> Option<PulledPerson> {
         url: text(&user["url"]),
         // The viewer's answer has no `active`: they're using the key.
         active: user["active"].as_bool().unwrap_or(true),
+        app: user["app"].as_bool().unwrap_or(false),
+        github: user["gitHubUserId"].as_str().and_then(|id| id.parse().ok()),
     })
 }
 

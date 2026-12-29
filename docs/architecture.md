@@ -108,7 +108,7 @@ A ticket, document or pull request that lives on a host (Linear, GitHub) carries
 [`Remote`](../crates/ar-tasks/src/remote.rs) (`host`, `connection`, `id`, `key`, `url`, `scope`, the provider's
 updated time and when a pull last stored it); a local one carries none, so "local" is the absence of
 `remote`. Comments, threads and submitted rounds carry a [`RemoteId`](../crates/ar-tasks/src/remote.rs) (`id`,
-`url`) and a person's `accounts` map a host to their account. Two expression indexes
+`url`) and a person's `accounts` hold, per host, a list of their accounts there. Two expression indexes
 (`entities_by_remote` on host and id, `entities_by_remote_key` on the key) are the lookups; nothing else keeps
 a link table.
 
@@ -338,8 +338,8 @@ workspace follows both through `Live` queries into the people every view draws
 
 Who someone is on screen has one answer, in [`ui::avatar`](../src/ui/avatar.rs): `name` and `face`
 take a `Who`, either a party (a person or bot of a ticket or pull request) or a commit's author as
-Git has them. An author's address, in any case, is looked up among the people's and the operator's
-own (each repo's `user.email`); a match is drawn as that person. The operator is "You" everywhere,
+Git has them. An author's address, in any case, is looked up among all the people's `emails` and the
+operator's own (each repo's `user.email`); a match is drawn as that person. The operator is "You" everywhere,
 with one face for every repo, and `name_in_full` adds their Git name for hover cards and tooltips.
 Any other author keeps the name in the commit, with the picture GitHub gave for a commit from the
 same address, if any. A person's own picture comes first, then the one of their address, then
@@ -1785,10 +1785,22 @@ where the app left off does not repeat existing notifications.
 
 A ticket's people are parties ([`ar_tasks::Party`](../crates/ar-tasks/src/model.rs)): a person
 or a bot, each by id. People are `person` entities in `hub.db`
-([`ar_tasks::people`](../crates/ar-tasks/src/people.rs)) with a name, an optional avatar and
-email, and their id in each other tracker (`external`, by source). The operator is the person
-`operator`, built in and shown as "You" with their profile's picture; people brought in from
-another tracker join them.
+([`ar_tasks::people`](../crates/ar-tasks/src/people.rs)) that hold everything known about someone:
+their `accounts` on each host, their `emails` (compared in any case; one an account no longer has
+stays) and the ids of people found to be them (`aliases`, never given out again). Each account keeps
+what its host says of it: name, address, picture, membership, whether it's an app, and the number of
+the GitHub account (its own, or the one Linear has linked). The operator is the person `operator`,
+built in and shown as "You" with their profile's picture; people brought in from a host join them.
+
+`Person::settle` is the only writer of `name`, `avatar`, `active` and `app`, and works them out from
+the accounts in a fixed order, so nothing flips with whichever host synced last. Linear's name comes
+first, unless it's only an address, then GitHub's, then a login, then an address; Linear's picture,
+then GitHub's; and Linear alone says who is still a member when they have an account there. The
+operator keeps their own name (Git has it) and has their GitHub picture first. `Person::account(host)`
+is the account that stands for them on a host, such as in an assignment that's sent: an active one
+first, then the smallest id. A pull updates the accounts and settles (`store_people` in
+[`hosted.rs`](../crates/ar-tasks/src/hosted.rs)). Only `Person::can_be_picked`, an active human, is
+in the pickers: an app (GitHub's bots, Linear's app users) keeps its name and face in history.
 
 - **Assignee**: one party, or nobody (`Assignee`). The ticket's agent works on their behalf,
   and its finished work waits on them in review.

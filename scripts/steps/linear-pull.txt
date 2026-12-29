@@ -30,9 +30,9 @@ sql SELECT json_extract(p.body, '$.remote.key') FROM entities c JOIN entities p 
 sql SELECT json_extract(b.body, '$.remote.key') FROM entities c JOIN entities b ON b.kind = 'task' AND b.id = json_extract(c.body, '$.blocked_by[0]') WHERE c.kind = 'task' AND json_extract(c.body, '$.remote.key') = 'WW-2' => WW-3
 # The states come as the team's map; the teammates as people, the key's owner as the operator.
 sql SELECT json_extract(body, '$.states."3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10".into."ww-state-review"') FROM entities WHERE kind = 'connection' AND id = 'linear' => in_review
-entity person accounts.linear.login=grace name="Grace Hopper"
-sql SELECT json_extract(body, '$.accounts.linear.id') FROM entities WHERE kind = 'person' AND id = 'operator' => 7a1c0f3e-5d2b-4e8a-9c61-0b2f4d8e1a35
-sql SELECT count(*) FROM entities WHERE kind = 'person' => 3
+entity person accounts.linear.0.login=grace name="Grace Hopper"
+sql SELECT json_extract(body, '$.accounts.linear[0].id') FROM entities WHERE kind = 'person' AND id = 'operator' => 7a1c0f3e-5d2b-4e8a-9c61-0b2f4d8e1a35
+sql SELECT count(*) FROM entities WHERE kind = 'person' => 4
 # Their comments, by the people who wrote them there, and the history the host wrote.
 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.type') = 'comment' => 2
 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.remote.id') = 'cm-1' AND json_extract(body, '$.actor.type') = 'person' => 1

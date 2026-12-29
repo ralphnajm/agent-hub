@@ -443,6 +443,8 @@ mod tests {
             avatar: None,
             url: None,
             active: true,
+            app: false,
+            github: None,
         }
     }
 

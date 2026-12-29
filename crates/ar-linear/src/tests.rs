@@ -76,7 +76,7 @@ fn the_reference_data_gives_each_teams_states_in_linears_order() {
     let ww = teams.iter().find(|team| team.id == WW).unwrap();
     let names: Vec<_> = ww.states.iter().map(|state| state.name.as_str()).collect();
     assert_eq!(names, ["Backlog", "Todo", "In Progress", "In Review", "QA", "Done", "Canceled"]);
-    assert_eq!(found.users.len(), 3);
+    assert_eq!(found.users.len(), 4);
     assert_eq!(found.users[1].avatar.as_deref(), Some("https://example.test/grace.png"));
     assert_eq!(found.next_users, None);
 }
@@ -85,10 +85,18 @@ fn the_reference_data_gives_each_teams_states_in_linears_order() {
 fn a_user_is_active_unless_linear_says_deactivated() {
     let found = wire::reference(&data("reference.json"));
     let active: Vec<_> = found.users.iter().map(|user| (user.login.as_deref().unwrap(), user.active)).collect();
-    assert_eq!(active, [("ada", true), ("grace", true), ("linus", false)]);
+    assert_eq!(active, [("ada", true), ("grace", true), ("linus", false), ("codey", true)]);
     // The viewer has no such field: they're the one using the key.
     assert!(found.viewer.unwrap().active);
     assert!(wire::person(&serde_json::json!({"id": "u", "name": "Old"})).unwrap().active);
+}
+
+#[test]
+fn a_user_says_whether_its_an_app_and_which_github_account_is_linked() {
+    let found = wire::reference(&data("reference.json"));
+    let read: Vec<_> = found.users.iter().map(|user| (user.app, user.github)).collect();
+    assert_eq!(read, [(false, Some(583_231)), (false, Some(5_550_199)), (false, None), (true, None)]);
+    assert_eq!(found.viewer.unwrap().github, Some(583_231));
 }
 
 #[test]
@@ -257,7 +265,7 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
     assert!(four.deleted && four.status == Status::Done, "archived and done there");
     let people = hub.read(ar_tasks::people::all).unwrap();
     let names: Vec<_> = people.iter().map(|person| person.name.as_str()).collect();
-    assert_eq!(names, ["You", "Grace Hopper", "Linus Torvalds"], "the viewer is the operator, not a person");
+    assert_eq!(names, ["You", "Codey", "Grace Hopper", "Linus Torvalds"], "the viewer is the operator, not a person");
     let history = hub.read(|read| ar_tasks::data::history(read, one.id)).unwrap();
     assert_eq!(
         history.iter().filter(|entry| matches!(entry.change, ar_tasks::history::Change::Comment { .. })).count(),

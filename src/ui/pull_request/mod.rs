@@ -154,9 +154,9 @@ impl WorkspaceView {
             .people()
             .iter()
             .filter(|person| {
-                person.active
+                person.can_be_picked()
                     && (github.is_none()
-                        || person.accounts.get(&ar_tasks::Host::Github).is_some_and(|account| account.login.is_some()))
+                        || person.account(ar_tasks::Host::Github).is_some_and(|account| account.login.is_some()))
             })
             .map(ar_tasks::people::Person::party)
             .filter(|party| github_author.as_ref() != Some(party));

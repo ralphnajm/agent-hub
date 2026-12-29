@@ -779,6 +779,7 @@ fn read_reference(net: &Net<'_>) -> Result<HostedAction, Failure> {
         }
     }
     if let Some(dir) = net.avatars {
+        avatars::keep(net.http, net.key, dir, reference.viewer.as_mut_slice());
         avatars::keep(net.http, net.key, dir, &mut reference.people);
     }
     let mut after: Option<String> = None;

@@ -92,10 +92,12 @@ mod tests {
             assert_eq!(people[0].0["accounts"], json!({"linear": {"id": "lin-1"}}));
             assert!(people[0].0.get("external").is_none());
             assert!(people[1].0.get("accounts").is_none());
-            let typed = read.all::<Person>()?;
-            assert_eq!(typed[0].accounts.len(), 1);
             Ok(())
         })
         .unwrap();
+        // Read typed once the accounts are lists.
+        assert_eq!(crate::migrations::run_one(&hub, crate::migrations::person_accounts_as_lists::SCRIPT), 1);
+        let ada = hub.read(|read| read.get::<Person>("ada")).unwrap().unwrap();
+        assert!(ada.has_account(ar_tasks::Host::Linear, "lin-1"));
     }
 }

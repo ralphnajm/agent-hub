@@ -52,6 +52,8 @@ mod mcp_sign_in_by_the_app;
 mod open_approved_pull_requests;
 #[path = "2026_12_29_paths_opened.rs"]
 mod paths_opened;
+#[path = "2026_12_29_person_accounts_as_lists.rs"]
+mod person_accounts_as_lists;
 #[path = "2026_12_11_person_external_as_accounts.rs"]
 mod person_external_as_accounts;
 #[path = "2026_12_11_plans_as_documents.rs"]
@@ -136,6 +138,10 @@ pub const SCRIPTS: &[Script] = &[
     repo_storage_names::SCRIPT,
     // Raw history rows only: what a ticket's repo changes were called when the repo was `project`.
     project_history_as_repo::SCRIPT,
+    // Raw rows only, and before anything reads a `Person` typed: first their ids on other trackers as
+    // accounts, then the accounts as lists.
+    person_external_as_accounts::SCRIPT,
+    person_accounts_as_lists::SCRIPT,
     // Normalize old states before scripts that read typed threads, tasks and
     // history: those fail on a state the app no longer knows. Both scripts
     // read raw rows only, so they need nothing before them.
@@ -172,9 +178,8 @@ pub const SCRIPTS: &[Script] = &[
     // After every script that changes reviews' shape or text.
     ticket_and_review_keys::SCRIPT,
     ticket_document_links::SCRIPT,
-    // Raw rows: a ticket's and a person's link to a tracker, in the shape the domain code reads.
+    // Raw rows: a ticket's link to a tracker, in the shape the domain code reads.
     task_external_as_remote::SCRIPT,
-    person_external_as_accounts::SCRIPT,
     projects_rail_into_tickets::SCRIPT,
     // Raw UI state: before anything reads it typed, which fails on a bot unfolded in the sidebar.
     sidebar_without_bot_threads::SCRIPT,
@@ -280,6 +285,31 @@ mod tests {
         assert!(converted.iter().all(|(_, outcome)| *outcome == Some(0)), "once: {converted:?}");
     }
 
+    /// What each person is called and whether they're active or an app, by id, with how many there
+    /// are and their accounts on each host printed. Raw, as the rows may be from before.
+    #[expect(clippy::print_stdout, reason = "part of the dry run")]
+    fn people_of(hub: &Hub) -> std::collections::BTreeMap<String, (String, bool, bool)> {
+        let people = hub.read(|read| read.filter::<person_accounts_as_lists::RawPerson>("1 = 1", &[])).unwrap();
+        let on = |host: &str| -> usize {
+            people
+                .iter()
+                .map(|person| &person.0["accounts"][host])
+                .map(|a| a.as_array().map_or(usize::from(a.is_object()), Vec::len))
+                .sum()
+        };
+        let apps = people.iter().filter(|person| person.0["app"] == true).count();
+        println!(
+            "  {} people, {} accounts on Linear, {} on GitHub, {apps} apps",
+            people.len(),
+            on("linear"),
+            on("github")
+        );
+        let of = |person: &serde_json::Value| {
+            (person["name"].as_str().unwrap_or_default().to_owned(), person["active"] != false, person["app"] == true)
+        };
+        people.iter().map(|person| (person.0["id"].as_str().unwrap_or_default().to_owned(), of(&person.0))).collect()
+    }
+
     /// Every script on a copy of a real database, saying what it held before
     /// and after: `AR_MIGRATE_DB=~/.local/share/agent-hub/hub.db cargo test
     /// --bin agent-hub dry_run -- --ignored --nocapture`. The database named
@@ -339,6 +369,7 @@ mod tests {
             events.filter(|event| matches!(event.what, ar_tasks::model::PullRequestChange::Comment { .. })).count()
         };
         println!("Before: {:?}", counts(&hub));
+        let people = people_of(&hub);
         let (with_general, to_convert, summaries) = general(&hub);
         println!(
             "  general threads: {to_convert} to make comments, in {with_general} reviews with a thread on no file; \
@@ -357,6 +388,12 @@ mod tests {
         }
         let after = counts(&hub);
         println!("After: {after:?}");
+        for (id, now) in people_of(&hub) {
+            let was = people.get(&id);
+            if was.is_none_or(|was| was != &now) {
+                println!("  {id}: {was:?} is now {now:?}");
+            }
+        }
         for plan in hub.read(ar_data::usage::all).unwrap() {
             println!("  usage: {plan:?}");
         }

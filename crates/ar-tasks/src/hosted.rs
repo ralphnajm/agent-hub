@@ -35,8 +35,8 @@ use crate::keys::next_hosted_task;
 use crate::labels::{Label, LabelId};
 use crate::milestones;
 use crate::model::{Actor, Assignee, Party, Priority, RemoteState, Status, Task, TaskId, TaskThreads};
-use crate::people::Person;
-use crate::remote::{Account, Host, Remote, RemoteId};
+use crate::people::{Person, PersonAccount, is_app_account};
+use crate::remote::{Host, Remote, RemoteId};
 
 use linear_edits::{IssueBaseline, IssueField, apply_comment_body, apply_issue_field, pending_comment_entries};
 
@@ -62,6 +62,10 @@ pub struct PulledPerson {
     pub url: Option<String>,
     /// False for a member the host has deactivated.
     pub active: bool,
+    /// An app's or bot's account, not a human's.
+    pub app: bool,
+    /// The number of their GitHub account: on GitHub their own, on Linear the one linked to it.
+    pub github: Option<u64>,
 }
 
 /// An issue, as a pull saw it. Others are named by their remote ids.
@@ -502,106 +506,109 @@ fn store_labels(tx: &mut Tx<'_>, host: Host, conn: &Connection, pulled: &[Pulled
 /// Our people by the ids of their accounts on `host`.
 type People = BTreeMap<String, String>;
 
+/// Stores what `host` says of people: each account is updated on whoever has it, and they're
+/// settled from all their accounts ([`Person::settle`]), so it doesn't matter which host spoke last.
 fn store_people(
     tx: &mut Tx<'_>,
     host: Host,
     people: &[PulledPerson],
     viewer: Option<&PulledPerson>,
 ) -> Result<People, Refused> {
-    let mut stored = tx.read().all::<Person>().map_err(invalid)?;
-    let mut taken: BTreeSet<String> = stored.iter().map(|person| person.id.clone()).collect();
+    let before = tx.read().all::<Person>().map_err(invalid)?;
+    let mut stored = before.clone();
+    let mut taken: BTreeSet<String> =
+        stored.iter().flat_map(|person| std::iter::once(&person.id).chain(&person.aliases)).cloned().collect();
     taken.insert(crate::model::OPERATOR.to_owned());
 
     // The viewer is the operator.
     if let Some(viewer) = viewer {
-        let at = stored.iter().position(Person::is_operator);
-        let mut operator = at.map_or_else(Person::operator, |at| stored[at].clone());
-        let account = account_of(viewer);
-        if operator.accounts.get(&host) != Some(&account) {
-            operator.accounts.insert(host, account);
-            tx.put(&operator);
-        }
-        match at {
-            Some(at) => stored[at] = operator,
-            None => stored.push(operator),
-        }
         // An account is one person's: a teammate imported earlier who is the viewer now (the
         // key was switched to theirs) is the operator, not them as well.
         for person in stored.iter_mut().filter(|person| !person.is_operator()) {
-            if person.accounts.get(&host).is_some_and(|account| account.id == viewer.id) {
-                person.accounts.remove(&host);
-                tx.put(&*person);
+            if person.has_account(host, &viewer.id) {
+                person.accounts.entry(host).or_default().retain(|account| account.id != viewer.id);
+                person.settle();
             }
+        }
+        let at = stored.iter().position(Person::is_operator).unwrap_or_else(|| {
+            stored.push(Person::operator());
+            stored.len() - 1
+        });
+        let operator = &mut stored[at];
+        // The key was switched: the account it was before is somebody else's again, with its
+        // address. One the host deactivated can't be anyone's key, so it was given to them.
+        if !operator.has_account(host, &viewer.id) {
+            let accounts = operator.accounts.entry(host).or_default();
+            let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(accounts).into_iter().partition(|a| a.active);
+            *accounts = kept;
+            for email in gone.into_iter().filter_map(|account| account.email) {
+                operator.emails.retain(|mine| !mine.eq_ignore_ascii_case(&email));
+            }
+        }
+        operator.learn(host, account_of(host, viewer));
+    }
+    let others = people.iter().filter(|found| viewer.is_none_or(|viewer| viewer.id != found.id));
+
+    // Those already known first, so who is still a member is settled before anyone new is matched.
+    let mut unknown = Vec::new();
+    for found in others {
+        match stored.iter_mut().find(|person| person.has_account(host, &found.id)) {
+            Some(person) => person.learn(host, account_of(host, found)),
+            None => unknown.push(found),
         }
     }
-    let viewer_id = viewer.map(|viewer| viewer.id.as_str());
-
-    for found in people {
-        if Some(found.id.as_str()) == viewer_id {
-            continue;
-        }
-        let by_account = stored.iter().position(|person| person.accounts.get(&host).is_some_and(|a| a.id == found.id));
-        let by_email = || {
-            let email = found.email.as_deref().filter(|email| !email.is_empty())?;
-            stored.iter().position(|person| {
-                !person.is_operator() && person.email.as_deref().is_some_and(|mine| mine.eq_ignore_ascii_case(email))
-            })
-        };
-        let account = account_of(found);
-        let known = by_account.map(|at| (at, true)).or_else(|| by_email().map(|at| (at, false)));
-        if let Some((at, theirs)) = known {
-            {
-                let mut person = stored[at].clone();
-                // An id is never reused or renamed; a local person keeps their own name.
-                if !person.is_operator() && theirs {
-                    person.name.clone_from(&found.name);
-                    if found.email.is_some() {
-                        person.email.clone_from(&found.email);
-                    }
-                }
-                if !person.is_operator() {
-                    if found.avatar.is_some() {
-                        person.avatar.clone_from(&found.avatar);
-                    }
-                    // Their host says whether they're still a member.
-                    person.active = found.active;
-                }
-                person.accounts.insert(host, account);
-                if person != stored[at] {
-                    tx.put(&person);
-                    stored[at] = person;
-                }
-            }
+    for found in unknown {
+        let account = account_of(host, found);
+        // Someone with the same address, unless they're on this host with an account still in use:
+        // that's another member. An app is never a human.
+        let same = stored.iter_mut().find(|person| {
+            !person.is_operator()
+                && found.email.as_deref().is_some_and(|email| !email.is_empty() && person.has_email(email))
+                && person.app == account.app
+                && !(account.active && person.account(host).is_some_and(|theirs| theirs.active))
+        });
+        if let Some(person) = same {
+            // An id is never reused or renamed.
+            person.learn(host, account);
         } else {
-            {
-                let id = unique_id(&found.name, &mut taken);
-                let person = Person {
-                    id,
-                    name: found.name.clone(),
-                    email: found.email.clone(),
-                    avatar: found.avatar.clone(),
-                    active: found.active,
-                    accounts: BTreeMap::from([(host, account)]),
-                };
-                tx.put(&person);
-                stored.push(person);
-            }
+            let mut person = Person::new(unique_id(&found.name, &mut taken), found.name.clone());
+            person.learn(host, account);
+            stored.push(person);
+        }
+    }
+    for person in &stored {
+        if !before.contains(person) {
+            tx.put(person);
         }
     }
     // The operator last, so an account that two people carry (stored before this was kept
     // unique) is the operator's.
+    let (operator, others): (Vec<_>, Vec<_>) = stored.iter().partition(|person| person.is_operator());
     let mut people = People::new();
-    for person in stored.iter().filter(|person| !person.is_operator()).chain(stored.iter().filter(|p| p.is_operator()))
-    {
-        if let Some(account) = person.accounts.get(&host) {
+    for person in others.into_iter().chain(operator) {
+        for account in person.accounts.get(&host).into_iter().flatten() {
             people.insert(account.id.clone(), person.id.clone());
         }
     }
     Ok(people)
 }
 
-fn account_of(person: &PulledPerson) -> Account {
-    Account { id: person.id.clone(), login: person.login.clone(), url: person.url.clone() }
+fn account_of(host: Host, person: &PulledPerson) -> PersonAccount {
+    let (login, email) = (person.login.clone(), person.email.clone().filter(|email| !email.is_empty()));
+    // GitHub's people without a name go by their login, which is no name.
+    let name = Some(person.name.clone())
+        .filter(|name| !name.is_empty() && (host != Host::Github || Some(name) != login.as_ref()));
+    PersonAccount {
+        app: person.app || is_app_account(host, &person.id, login.as_deref(), email.as_deref()),
+        id: person.id.clone(),
+        login,
+        url: person.url.clone(),
+        name,
+        email,
+        avatar: person.avatar.clone(),
+        active: person.active,
+        github: person.github,
+    }
 }
 
 /// An id for a new person from their name (`ada-lovelace`), not one in use.

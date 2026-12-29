@@ -1,8 +1,9 @@
-//! The people tasks are for and watched by ([`Party::Person`]): each an
-//! entity with an id, a name, an avatar and an optional email, and its accounts on
-//! hosts, so that people brought in from one (such as Linear) can be
-//! assigned and watch. The operator is the first, built in: the app shows
-//! them as their profile in the open repo has them.
+//! The people tasks are for and watched by ([`Party::Person`]): each an entity that holds
+//! everything known about someone, their accounts on every host and their addresses, so that
+//! people brought in from one (such as Linear) can be assigned and watch. What they're called,
+//! their picture and whether they're still a member follow from that in one place
+//! ([`Person::settle`]), whichever host answered last. The operator is the first, built in: the
+//! app shows them as their profile in the open repo has them.
 
 use std::collections::BTreeMap;
 
@@ -11,15 +12,14 @@ use serde::{Deserialize, Serialize};
 use ar_data::{Entity, Error, Reader};
 
 use crate::model::{OPERATOR, Party};
-use crate::remote::{Account, Host};
+use crate::remote::Host;
 
 /// A person.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Person {
     pub id: String,
+    /// Written by [`Person::settle`], as `avatar`, `active` and `app` are.
     pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub email: Option<String>,
     /// Where their picture is: a URL, or a file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
@@ -27,9 +27,44 @@ pub struct Person {
     /// who stays on the tickets they had but is left out of every picker.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub active: bool,
-    /// Their account on each host they're on.
+    /// An app or bot account of a host, not a human: it keeps its name and face where it did
+    /// something, and is left out of every picker.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub app: bool,
+    /// Every address known to be theirs, also one an account no longer has; compared in any case.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emails: Vec<String>,
+    /// The ids of people found to be them, which are never given out again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    /// Their accounts on each host they're on, the one to go by first ([`Person::account`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub accounts: BTreeMap<Host, Account>,
+    pub accounts: BTreeMap<Host, Vec<PersonAccount>>,
+}
+
+/// A person's account on a host, with what that host says of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonAccount {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Their name there; none when they gave none, only a login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// As [`Person::avatar`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub app: bool,
+    /// The number of their GitHub account: this one's own, or the one Linear has linked to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<u64>,
 }
 
 fn yes() -> bool {
@@ -37,8 +72,33 @@ fn yes() -> bool {
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
-fn is_true(active: &bool) -> bool {
-    *active
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Whether a name is really an email address, which Linear has for a member who gave no name.
+fn is_address(name: &str) -> bool {
+    name.contains('@') && !name.contains(char::is_whitespace)
+}
+
+/// Whether an account is an app's by its GitHub node id or login, or by the address Linear gives
+/// its own: for what was stored before the hosts were asked, and what they don't say.
+pub fn is_app_account(host: Host, id: &str, login: Option<&str>, email: Option<&str>) -> bool {
+    match host {
+        // `MDM6Qm90` is `03:Bot` in the ids GitHub gave before `BOT_`.
+        Host::Github => {
+            id.starts_with("BOT_") || id.starts_with("MDM6Qm90") || login.is_some_and(|login| login.ends_with("[bot]"))
+        }
+        Host::Linear => email.is_some_and(|email| {
+            let email = email.to_ascii_lowercase();
+            email.ends_with("@oauthapp.linear.app") || email.ends_with("@linear.linear.app")
+        }),
+    }
 }
 
 impl Entity for Person {
@@ -48,17 +108,40 @@ impl Entity for Person {
     }
 }
 
-impl Person {
-    /// The person using the app, until their profile fills them in.
-    pub fn operator() -> Self {
+impl PersonAccount {
+    pub fn new(id: impl Into<String>) -> Self {
         Self {
-            id: OPERATOR.to_owned(),
-            name: "You".into(),
+            id: id.into(),
+            login: None,
+            url: None,
+            name: None,
             email: None,
             avatar: None,
             active: true,
+            app: false,
+            github: None,
+        }
+    }
+}
+
+impl Person {
+    /// Someone called `name` of whom nothing else is known.
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            avatar: None,
+            active: true,
+            app: false,
+            emails: Vec::new(),
+            aliases: Vec::new(),
             accounts: BTreeMap::new(),
         }
+    }
+
+    /// The person using the app, until their profile fills them in.
+    pub fn operator() -> Self {
+        Self::new(OPERATOR, "You")
     }
 
     pub fn party(&self) -> Party {
@@ -69,11 +152,88 @@ impl Person {
         self.id == OPERATOR
     }
 
+    /// Whether a picker offers them: a human who's still a member.
+    pub fn can_be_picked(&self) -> bool {
+        self.active && !self.app
+    }
+
     /// Where their picture is, when it's a file the app keeps (a pull stores the ones it
     /// fetched): never a URL, which nothing here loads.
     pub fn picture(&self) -> Option<&std::path::Path> {
         let path = std::path::Path::new(self.avatar.as_deref()?);
         path.is_absolute().then_some(path)
+    }
+
+    /// The account that stands for them on `host`, such as the one an assignment is sent to: an
+    /// active one before others, then the smallest id.
+    pub fn account(&self, host: Host) -> Option<&PersonAccount> {
+        self.accounts.get(&host)?.iter().min_by_key(|account| (!account.active, &account.id))
+    }
+
+    pub fn has_account(&self, host: Host, id: &str) -> bool {
+        self.accounts.get(&host).is_some_and(|accounts| accounts.iter().any(|account| account.id == id))
+    }
+
+    /// Whether `email` is one of theirs, in any case.
+    pub fn has_email(&self, email: &str) -> bool {
+        self.emails.iter().any(|mine| mine.eq_ignore_ascii_case(email))
+    }
+
+    /// Takes what `host` says of an account of theirs: a new one, or what changed on one they
+    /// have. An address, picture or number it doesn't give now stays as it was.
+    pub fn learn(&mut self, host: Host, mut said: PersonAccount) {
+        let accounts = self.accounts.entry(host).or_default();
+        if let Some(known) = accounts.iter_mut().find(|known| known.id == said.id) {
+            said.email = said.email.or_else(|| known.email.take());
+            said.avatar = said.avatar.or_else(|| known.avatar.take());
+            said.github = said.github.or(known.github);
+            *known = said;
+        } else {
+            accounts.push(said);
+        }
+        self.settle();
+    }
+
+    /// Works out what they're called, their picture and whether they're active from all that's
+    /// known, so it's the same whichever host answered last. The only writer of those fields.
+    ///
+    /// Linear's word comes before GitHub's: its name (unless that's only an address), its
+    /// picture, and whether they're still a member. Without a name anywhere it's a login, then
+    /// an address. The operator has their GitHub picture first, as they see themselves, and
+    /// keeps the name they have here (Git has theirs); they're never an app, whatever their key is.
+    pub fn settle(&mut self) {
+        self.accounts.retain(|_, accounts| !accounts.is_empty());
+        for accounts in self.accounts.values_mut() {
+            accounts.sort_by(|a, b| (!a.active, &a.id).cmp(&(!b.active, &b.id)));
+        }
+        let addresses = self.accounts.values().flatten().filter_map(|account| account.email.clone());
+        for email in addresses.collect::<Vec<_>>() {
+            if !self.has_email(&email) {
+                self.emails.push(email);
+            }
+        }
+        // Linear's first: hosts are in that order. Someone without an account stays as they are.
+        let Some(deciding) = self.accounts.values().next() else { return };
+        let known = || self.accounts.values().flatten();
+        if self.is_operator() {
+            self.avatar = self.accounts.values().rev().flatten().find_map(|account| account.avatar.clone());
+            return;
+        }
+        let active = deciding.iter().any(|account| account.active);
+        let avatar = known().find_map(|account| account.avatar.clone());
+        let named = |text: &&String| !text.trim().is_empty() && !is_address(text);
+        let name = known()
+            .filter_map(|account| account.name.as_ref())
+            .find(named)
+            .or_else(|| known().filter_map(|account| account.login.as_ref()).find(named))
+            .or_else(|| known().find_map(|account| account.email.as_ref()))
+            .or_else(|| known().find_map(|account| account.name.as_ref().or(account.login.as_ref())))
+            .cloned();
+        if let Some(name) = name {
+            self.name = name;
+        }
+        (self.active, self.avatar) = (active, avatar);
+        self.app = known().any(|account| account.app);
     }
 }
 
@@ -111,17 +271,106 @@ mod tests {
     fn the_operator_comes_first_then_the_others_by_name() {
         let hub = ar_data::Hub::in_memory().unwrap();
         assert_eq!(hub.read(all).unwrap(), [Person::operator()]);
-        let person = |id: &str, name: &str| Person {
-            id: id.into(),
-            name: name.into(),
-            email: Some(format!("{id}@example.com")),
-            avatar: None,
-            active: true,
-            accounts: BTreeMap::from([(Host::Linear, Account { id: format!("lin-{id}"), login: None, url: None })]),
-        };
+        let person = |id: &str, name: &str| Person::new(id, name);
         hub.apply(&ar_data::Actor::App, &Put(vec![person("zed", "Zed"), person("ada", "ada")])).unwrap();
         let ids: Vec<String> = hub.read(all).unwrap().into_iter().map(|person| person.id).collect();
         assert_eq!(ids, [OPERATOR, "ada", "zed"]);
         assert_eq!(hub.read(all).unwrap()[1].party(), Party::Person { id: "ada".into() });
+    }
+
+    fn account(id: &str, name: Option<&str>, login: &str) -> PersonAccount {
+        PersonAccount { name: name.map(str::to_owned), login: Some(login.into()), ..PersonAccount::new(id) }
+    }
+
+    /// The person both hosts' words make, in either order.
+    fn settled(linear: &PersonAccount, github: &PersonAccount) -> Person {
+        let both = [(Host::Linear, linear), (Host::Github, github)];
+        let learned = |order: [(Host, &PersonAccount); 2]| {
+            let mut person = Person::new("p", "");
+            for (host, said) in order {
+                person.learn(host, said.clone());
+            }
+            person
+        };
+        let [first, second] = both;
+        let person = learned([first, second]);
+        // The addresses are all there in either order; the rest is the same.
+        let mut other = learned([second, first]);
+        assert!(person.emails.iter().all(|email| other.has_email(email)));
+        other.emails.clone_from(&person.emails);
+        assert_eq!(person, other);
+        person
+    }
+
+    #[test]
+    fn linears_name_picture_and_word_on_membership_win_whoever_answered_last() {
+        let mut linear = account("l", Some("Vladyslav Example"), "vladyslav");
+        (linear.active, linear.avatar, linear.email) =
+            (false, Some("/linear.img".into()), Some("vlad@example.test".into()));
+        let mut github = account("g", Some("vlad"), "esperix");
+        (github.avatar, github.email) = (Some("/github.png".into()), Some("home@example.test".into()));
+        let person = settled(&linear, &github);
+        assert_eq!((person.name.as_str(), person.active), ("Vladyslav Example", false));
+        assert_eq!(person.avatar.as_deref(), Some("/linear.img"));
+        assert!(person.has_email("VLAD@example.test") && person.has_email("home@example.test"));
+
+        // Linear has no picture and only an address for a name: GitHub's, then a login.
+        (linear.name, linear.avatar) = (Some("vlad@example.test".into()), None);
+        let person = settled(&linear, &github);
+        assert_eq!((person.name.as_str(), person.avatar.as_deref()), ("vlad", Some("/github.png")));
+        github.name = None;
+        assert_eq!(settled(&linear, &github).name, "vladyslav");
+        (linear.login, github.login) = (Some("vlad@example.test".into()), None);
+        assert_eq!(settled(&linear, &github).name, "vlad@example.test");
+    }
+
+    #[test]
+    fn of_several_accounts_on_a_host_an_active_one_stands_for_them() {
+        let mut person = Person::new("ada", "Ada");
+        let mut old = account("a-old", Some("Ada (old)"), "ada.old");
+        old.active = false;
+        person.learn(Host::Linear, old.clone());
+        assert!(!person.active);
+        person.learn(Host::Linear, account("z-new", Some("Ada Lovelace"), "ada"));
+        assert_eq!(person.account(Host::Linear).unwrap().id, "z-new");
+        assert_eq!((person.name.as_str(), person.active), ("Ada Lovelace", true));
+        assert!(person.has_account(Host::Linear, "a-old") && person.account(Host::Github).is_none());
+        // The old one's changes don't come back over the new one.
+        old.name = Some("Ada (older)".into());
+        person.learn(Host::Linear, old);
+        assert_eq!((person.name.as_str(), person.accounts[&Host::Linear].len()), ("Ada Lovelace", 2));
+    }
+
+    #[test]
+    fn the_operator_keeps_their_name_and_has_their_github_picture() {
+        let mut operator = Person::operator();
+        let picture = |id: &str, path: &str| PersonAccount {
+            avatar: Some(path.into()),
+            email: Some(format!("{id}@example.test")),
+            ..account(id, Some("Ada Lovelace"), id)
+        };
+        operator.learn(Host::Github, picture("g", "/github.png"));
+        operator.learn(Host::Linear, picture("l", "/linear.img"));
+        assert_eq!((operator.name.as_str(), operator.avatar.as_deref()), ("You", Some("/github.png")));
+        assert_eq!(operator.emails, ["g@example.test", "l@example.test"]);
+        // A picture and an address left out of an answer stay.
+        operator.learn(Host::Github, account("g", None, "g"));
+        assert_eq!(operator.avatar.as_deref(), Some("/github.png"));
+        operator.learn(Host::Github, PersonAccount { app: true, ..account("g", None, "ci[bot]") });
+        assert!(operator.can_be_picked());
+    }
+
+    #[test]
+    fn apps_are_told_by_their_ids_and_addresses() {
+        let app = is_app_account;
+        assert!(app(Host::Github, "BOT_kgDOx", None, None) && app(Host::Github, "MDM6Qm90MQ==", None, None));
+        assert!(app(Host::Github, "1", Some("renovate[bot]"), None));
+        assert!(app(Host::Linear, "u", None, Some("a-b@oauthapp.linear.app")));
+        assert!(app(Host::Linear, "u", None, Some("linear-1@linear.linear.app")));
+        assert!(!app(Host::Github, "U_kgDOx", Some("example-gha-bot"), None));
+        assert!(!app(Host::Linear, "u", Some("codex"), Some("codex@example.test")));
+        let mut person = Person::new("codex", "Codex");
+        person.learn(Host::Linear, PersonAccount { app: true, ..account("c", Some("Codex"), "codex") });
+        assert!(person.app && person.active && !person.can_be_picked());
     }
 }

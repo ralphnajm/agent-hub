@@ -545,7 +545,7 @@ fn queue_reviewer(tx: &mut Tx<'_>, review: &PullRequest, party: &crate::Party, s
         .get::<crate::people::Person>(id)
         .map_err(invalid)?
         .filter(|person| person.active)
-        .and_then(|mut person| person.accounts.remove(&Host::Github)?.login)
+        .and_then(|person| person.account(Host::Github)?.login.clone())
         .ok_or_else(|| Refused::Invalid("Choose a reviewer with a GitHub account".into()))?;
     let push = ReviewerPush { target: target(review)?, party: party.clone(), login };
     tx.effect(GITHUB, REQUEST_REVIEWER, json!(push));

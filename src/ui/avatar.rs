@@ -114,7 +114,9 @@ impl People {
     fn index(&mut self) {
         let mut people: Vec<&Person> = self.by_id.values().collect();
         people.sort_by_key(|person| (person.is_operator(), person.active, std::cmp::Reverse(&person.id)));
-        let theirs = people.into_iter().filter_map(|person| Some((person.email.as_deref()?, person.id.as_str())));
+        let theirs = people
+            .into_iter()
+            .flat_map(|person| person.emails.iter().map(|email| (email.as_str(), person.id.as_str())));
         let mine = self.operators.values().filter_map(|profile| Some((profile.email.as_deref()?, OPERATOR)));
         // The last of an address stays.
         self.by_address = theirs.chain(mine).filter_map(|(email, id)| Some((address(email)?, id.to_owned()))).collect();
@@ -174,13 +176,18 @@ impl People {
                 Avatar::Image(path) => Some(path.clone()),
                 Avatar::Initials { .. } => None,
             });
+            // The picture of their accounts, where GitHub's own sign-in here gave none.
+            let picture = picture.or_else(|| self.by_id.get(id)?.picture().map(Path::to_path_buf));
             let initials = operator.map(|profile| ar_profiles::initials(&profile.name, id));
             return Portrait { picture, initials, deactivated: None };
         }
         let Some(person) = self.by_id.get(id) else {
             return Portrait { picture: None, initials: None, deactivated: None };
         };
-        let picture = person.picture().map(Path::to_path_buf).or_else(|| of_address(person.email.as_deref()?));
+        let picture = person
+            .picture()
+            .map(Path::to_path_buf)
+            .or_else(|| person.emails.iter().find_map(|email| of_address(email)));
         Portrait {
             picture,
             initials: Some(ar_profiles::initials(&person.name, id)),
@@ -488,7 +495,7 @@ mod tests {
     use super::*;
 
     fn person(id: &str, name: &str, email: &str) -> Person {
-        Person { id: id.into(), name: name.into(), email: Some(email.into()), ..Person::operator() }
+        Person { emails: vec!["old@example.test".into(), email.into()], ..Person::new(id, name) }
     }
 
     fn profile(name: &str, email: &str, avatar: Avatar) -> Profile {

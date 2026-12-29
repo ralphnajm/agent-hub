@@ -28,8 +28,8 @@ const FULL_EVERY: Duration = Duration::from_hours(1);
 const PAGE_SIZE: usize = 10;
 /// Raised when a pull request is read differently: the stored ones it changes are read again,
 /// though they didn't change on GitHub. 1: re-requests; 2: approvals; 3: reviewers' answers; 4:
-/// people's pictures.
-const READING: u32 = 4;
+/// people's pictures; 5: their numbers and which are bots.
+const READING: u32 = 5;
 /// How many pictures may fail in one read before the rest wait for the next, so it's never long
 /// without a network.
 const PICTURE_FAILURES: usize = 3;
@@ -50,6 +50,19 @@ struct Cursor {
     jobs: VecDeque<Job>,
     #[serde(default)]
     reading: u32,
+    /// Of the connection's viewer, read with their account.
+    #[serde(default)]
+    profile: Profile,
+}
+
+/// What GitHub says of the viewer besides their account.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Profile {
+    pub name: Option<String>,
+    /// The address they show on their profile, if any.
+    pub email: Option<String>,
+    /// Where their picture is on GitHub.
+    pub picture: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -152,7 +165,8 @@ impl GithubConnector {
             self.read_reference(ctx, &mut cursor, token, from_cli, &connected, now)?;
             self.more_pages.set(true);
         } else if let Some(viewer) = &connected.viewer {
-            let client = Pull { ctx, token, viewer, connector: self };
+            let profile = cursor.profile.clone();
+            let client = Pull { ctx, token, viewer, profile, connector: self };
             client.step(&mut cursor, &connected)?;
             self.more_pages.set(!cursor.jobs.is_empty());
         }
@@ -183,7 +197,9 @@ impl GithubConnector {
     ) -> Result<(), Failure> {
         let Some(reference) = cursor.reference.as_mut() else { return Ok(()) };
         if reference.viewer.is_none() {
-            reference.viewer = Some(self.viewer(token)?);
+            let (viewer, profile) = self.viewer(token)?;
+            reference.viewer = Some(viewer);
+            cursor.profile = profile;
         } else if let Some(mut repo) = reference.pending.pop_front() {
             let found = self.reachable(token, &repo.name)?;
             repo.reachable = found.is_some();
@@ -220,6 +236,7 @@ struct Pull<'a, 'ctx> {
     ctx: &'a Context<'ctx>,
     token: &'a str,
     viewer: &'a Account,
+    profile: Profile,
     connector: &'a GithubConnector,
 }
 
@@ -361,20 +378,31 @@ impl Pull<'_, '_> {
         })
     }
 
+    /// The viewer as someone to store, with the file of their picture.
+    fn viewer(&self) -> PulledPerson {
+        let mut viewer = PulledPerson {
+            active: true,
+            app: false,
+            github: self.viewer.id.parse().ok(),
+            id: self.viewer.id.clone(),
+            name: self.profile.name.clone().or_else(|| self.viewer.login.clone()).unwrap_or_default(),
+            login: self.viewer.login.clone(),
+            email: self.profile.email.clone(),
+            avatar: self.connector.profiles.as_ref().and(self.profile.picture.clone()),
+            url: self.viewer.url.clone(),
+        };
+        if let Some(profiles) = &self.connector.profiles {
+            keep_pictures(profiles, std::slice::from_mut(&mut viewer));
+        }
+        viewer
+    }
+
     fn empty(&self, repo: &HostedRepo, selection: PullRequests) -> PulledPullRequests {
         PulledPullRequests {
             repo: repo.path.clone(),
             scope: repo.name.clone(),
             selection,
-            viewer: PulledPerson {
-                active: true,
-                id: self.viewer.id.clone(),
-                name: self.viewer.login.clone().unwrap_or_default(),
-                login: self.viewer.login.clone(),
-                email: None,
-                avatar: None,
-                url: self.viewer.url.clone(),
-            },
+            viewer: self.viewer(),
             people: Vec::new(),
             reviews: Vec::new(),
             missing: Vec::new(),
@@ -571,6 +599,8 @@ mod tests {
         let profiles = Profiles::with_runner(dir.path(), Network(asked.clone()));
         let people = |names: &[&str]| -> Vec<PulledPerson> {
             let person = |name: &&str| PulledPerson {
+                app: false,
+                github: None,
                 active: true,
                 id: format!("U_{name}"),
                 name: (*name).to_owned(),

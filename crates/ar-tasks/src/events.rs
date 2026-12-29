@@ -263,7 +263,7 @@ fn resolve_who(filter: &str, value: &str, known: Known<'_>) -> Result<String, St
     let people = known.people.iter().filter(|person| {
         is(&person.id)
             || is(&person.name)
-            || person.accounts.values().any(|account| account.login.as_deref().is_some_and(is))
+            || person.accounts.values().flatten().any(|account| account.login.as_deref().is_some_and(is))
     });
     let found: Vec<String> = bots.chain(people.map(|person| party(&person.party()))).collect();
     match found.as_slice() {
@@ -302,7 +302,8 @@ mod tests {
 
     use super::*;
     use crate::model::Assignee;
-    use crate::remote::{Account, Host};
+    use crate::people::PersonAccount;
+    use crate::remote::Host;
     use crate::{Applied, NewTask, Op, Role, TaskAction, TaskId};
 
     struct Bench {
@@ -320,7 +321,11 @@ mod tests {
             let ivan = Person {
                 id: "p-ivan".into(),
                 name: "Ivan\nPetrov".into(),
-                accounts: [(Host::Github, Account { id: "1".into(), login: Some("ivanp".into()), url: None })].into(),
+                accounts: [(
+                    Host::Github,
+                    vec![PersonAccount { login: Some("ivanp".into()), ..PersonAccount::new("1") }],
+                )]
+                .into(),
                 ..Person::operator()
             };
             let bots = hub.read(ar_store::bots::all).unwrap();

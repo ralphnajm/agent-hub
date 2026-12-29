@@ -32,7 +32,11 @@ struct ListedTip {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Person {
+    /// `User` or `Bot`; none on a requested reviewer, which is read as one kind.
+    #[serde(rename = "__typename")]
+    kind: Option<String>,
     id: Option<String>,
+    database_id: Option<u64>,
     login: String,
     name: Option<String>,
     email: Option<String>,
@@ -55,6 +59,8 @@ impl People<'_> {
             id.clone(),
             PulledPerson {
                 active: true,
+                app: person.kind.as_deref() == Some("Bot"),
+                github: person.database_id,
                 id: id.clone(),
                 name: person.name.filter(|name| !name.is_empty()).unwrap_or_else(|| person.login.clone()),
                 login: Some(person.login),
@@ -655,6 +661,26 @@ mod tests {
         assert!(review.threads[0].resolved);
         assert!(people.iter().any(|person| person.name == "Grace Hopper"));
         assert!(!people.iter().any(|person| person.login.as_deref() == Some("ada")));
+    }
+
+    #[test]
+    fn a_bot_is_told_from_a_human_and_each_has_their_number() {
+        let mut json: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/pull_17.json")).unwrap();
+        let pull = &mut json["data"]["repository"]["pullRequest"];
+        for (of, kind, number) in [("author", "User", 5_550_199), ("comments", "Bot", 254)] {
+            let person = if of == "author" { &mut pull[of] } else { &mut pull[of]["nodes"][0]["author"] };
+            person["__typename"] = kind.into();
+            person["databaseId"] = number.into();
+            if kind == "Bot" {
+                (person["id"], person["login"]) = ("BOT_updates".into(), "updates".into());
+            }
+        }
+        let viewer = Account { id: "583231".into(), login: Some("ada".into()), url: None };
+        let graph: Graph = serde_json::from_value(json).unwrap();
+        let people = graph.pull_request().unwrap().unwrap().pulled(&viewer).1;
+        let of = |id: &str| people.iter().find(|person| person.id == id).map(|person| (person.app, person.github));
+        assert_eq!(of("BOT_updates"), Some((true, Some(254))));
+        assert_eq!(of("U_pat"), Some((false, None)));
     }
 
     fn pulled_from(json: &str) -> PulledPullRequest {

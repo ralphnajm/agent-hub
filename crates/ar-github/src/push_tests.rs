@@ -67,6 +67,8 @@ fn fake_curl(dir: &Path, answers: &[(&str, &[&str], u16)], nonce: Option<&str>) 
 fn viewer() -> PulledPerson {
     PulledPerson {
         active: true,
+        app: false,
+        github: None,
         id: "583231".into(),
         name: "Ada".into(),
         login: Some("ada".into()),

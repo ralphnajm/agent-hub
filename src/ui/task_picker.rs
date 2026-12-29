@@ -598,7 +598,7 @@ impl WorkspaceView {
             self.tasks
                 .people()
                 .iter()
-                .filter(|person| person.accounts.contains_key(&ar_tasks::Host::Linear) && person.active)
+                .filter(|person| person.can_be_picked() && person.account(ar_tasks::Host::Linear).is_some())
                 .map(ar_tasks::people::Person::party)
                 .chain(self.bots.iter().map(|bot| Party::Bot { id: bot.id.clone() }))
                 .collect()
@@ -785,9 +785,10 @@ impl WorkspaceView {
     }
 
     /// The people who can be picked, you first, then the bots: a member their host has
-    /// deactivated is left out.
+    /// deactivated is left out, and so are the hosts' apps.
     pub(super) fn people_and_bots(&self) -> Vec<Party> {
-        let people = self.tasks.people().iter().filter(|person| person.active).map(ar_tasks::people::Person::party);
+        let people =
+            self.tasks.people().iter().filter(|person| person.can_be_picked()).map(ar_tasks::people::Person::party);
         let bots = self.bots.iter().map(|bot| Party::Bot { id: bot.id.clone() });
         people.chain(bots).collect()
     }

@@ -4,6 +4,7 @@ use super::*;
 use crate::connection::ConnectionAction;
 use crate::history::Change;
 use crate::model::Priority;
+use crate::remote::Account;
 
 const LINEAR: Host = Host::Linear;
 
@@ -30,6 +31,8 @@ fn team_states() -> Vec<WorkflowState> {
 fn person(id: &str, name: &str, email: &str) -> PulledPerson {
     PulledPerson {
         active: true,
+        app: false,
+        github: None,
         id: id.into(),
         name: name.into(),
         login: Some(name.to_lowercase()),
@@ -381,27 +384,21 @@ fn comments_are_stored_once_by_their_authors_and_an_edit_replaces_the_text() {
 }
 
 #[test]
-fn the_viewer_is_the_operator_and_nobody_else_is_renamed() {
+fn the_viewer_is_the_operator_and_a_shared_address_is_one_person() {
     let hub = hub();
     // The operator has a name and email of their own; a local person shares Grace's email.
-    let operator = Person { name: "Ralph".into(), email: Some("ralph@example.test".into()), ..Person::operator() };
-    let local = Person {
-        id: "gh".into(),
-        name: "G. Hopper".into(),
-        email: Some("GRACE@example.test".into()),
-        avatar: None,
-        active: true,
-        accounts: BTreeMap::new(),
-    };
+    let operator = Person { name: "Ralph".into(), emails: vec!["ralph@example.test".into()], ..Person::operator() };
+    let local = Person { emails: vec!["GRACE@example.test".into()], ..Person::new("gh", "G. Hopper") };
     hub.apply(&DataActor::App, &Put::people(vec![operator, local])).unwrap();
     store(&hub, page(Vec::new()));
     let people = hub.read(crate::people::all).unwrap();
     let operator = people.iter().find(|person| person.is_operator()).unwrap();
-    assert_eq!((operator.name.as_str(), operator.accounts[&LINEAR].id.as_str()), ("Ralph", "u-ada"));
+    assert_eq!((operator.name.as_str(), operator.account(LINEAR).unwrap().id.as_str()), ("Ralph", "u-ada"));
+    assert_eq!(operator.emails, ["ralph@example.test", "ada@example.test"], "the viewer's address is theirs");
     assert_eq!(people.len(), 2, "the viewer isn't a person of their own: {people:?}");
-    // Matched by email: the account joins them, their id and name stay.
+    // Matched by email: the account joins them and their id stays; Linear says what they're called.
     let grace = people.iter().find(|person| person.id == "gh").unwrap();
-    assert_eq!((grace.name.as_str(), grace.accounts[&LINEAR].id.as_str()), ("G. Hopper", "u-grace"));
+    assert_eq!((grace.name.as_str(), grace.account(LINEAR).unwrap().id.as_str()), ("Grace Hopper", "u-grace"));
 }
 
 #[test]
@@ -443,6 +440,101 @@ fn a_deactivated_member_is_kept_inactive_and_a_new_picture_replaces_the_old() {
     assert!(!linus.active);
     assert_eq!(linus.avatar.as_deref(), Some("/pictures/two.img"));
     assert!(found(&hub, "grace-hopper").active);
+}
+
+/// What a pull says of people alone, from either host.
+#[derive(Debug)]
+struct Said(Host, Vec<PulledPerson>, Option<PulledPerson>);
+
+impl Action for Said {
+    fn name(&self) -> &'static str {
+        "test.said"
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        store_people(tx, self.0, &self.1, self.2.as_ref()).map(|_| ())
+    }
+}
+
+#[test]
+fn someone_on_both_hosts_reads_the_same_whichever_synced_last() {
+    let linus = PulledPerson {
+        active: false,
+        avatar: Some("/linear/linus.img".into()),
+        github: Some(1),
+        ..person("u-linus", "Linus Torvalds", "linus@example.test")
+    };
+    let penguin = PulledPerson {
+        login: Some("penguin".into()),
+        avatar: Some("/github/linus.png".into()),
+        github: Some(1),
+        ..person("U_linus", "penguin", "LINUS@example.test")
+    };
+    let said = [Said(LINEAR, vec![linus], None), Said(Host::Github, vec![penguin], None)];
+    for order in [[0, 1, 0, 1], [1, 0, 1, 0], [0, 1, 1, 0], [1, 0, 0, 1]] {
+        let hub = hub();
+        let seen: Vec<_> = order
+            .into_iter()
+            .map(|at: usize| {
+                hub.apply(&DataActor::App, &said[at]).unwrap();
+                let people = hub.read(crate::people::all).unwrap();
+                assert_eq!(people.len(), 2, "one person: {people:?}");
+                (people[1].name.clone(), people[1].avatar.clone(), people[1].active)
+            })
+            .collect();
+        let settled = ("Linus Torvalds".to_owned(), Some("/linear/linus.img".to_owned()), false);
+        assert!(seen[1..].iter().all(|seen| *seen == settled), "{order:?}: {seen:?}");
+        // Nothing said that wasn't known writes nothing.
+        let again = hub.apply(&DataActor::App, &said[1]).unwrap();
+        assert_eq!(again.changes.changes.len(), 0);
+    }
+}
+
+#[test]
+fn a_shared_address_never_joins_two_members_or_an_app_and_a_human() {
+    let hub = hub();
+    let apply = |host, people: Vec<PulledPerson>| {
+        hub.apply(&DataActor::App, &Said(host, people, None)).unwrap();
+        hub.read(crate::people::all).unwrap().split_off(1)
+    };
+    let mut one = person("u-1", "Sam One", "team@example.test");
+    let two = person("u-2", "Sam Two", "team@example.test");
+    assert_eq!(apply(LINEAR, vec![one.clone(), two]).len(), 2);
+    let bot = person("BOT_1", "build", "team@example.test");
+    let people = apply(Host::Github, vec![bot]);
+    assert_eq!(people.len(), 3);
+    assert!(people.iter().any(|person| person.id == "build" && person.app && !person.can_be_picked()));
+    // A member whose account was closed and made again is the same person, with both.
+    one.active = false;
+    let people = apply(LINEAR, vec![person("u-3", "Sam One", "one@example.test"), one.clone()]);
+    assert_eq!(people.len(), 4);
+    let mut again = person("u-4", "Sam Once", "team@example.test");
+    again.url = Some("https://linear.example/sam".into());
+    let people = apply(LINEAR, vec![again]);
+    let sam = people.iter().find(|person| person.id == "sam-one").unwrap();
+    assert_eq!((people.len(), sam.name.as_str(), sam.active), (4, "Sam Once", true));
+    assert_eq!(sam.accounts[&LINEAR].iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["u-4", "u-1"]);
+}
+
+#[test]
+fn the_operator_keeps_a_deactivated_account_given_to_them() {
+    let hub = hub();
+    let mut operator = Person::operator();
+    let old = PersonAccount { active: false, ..PersonAccount::new("u-old") };
+    operator.accounts.insert(LINEAR, vec![old]);
+    hub.apply(&DataActor::App, &Put::people(vec![operator])).unwrap();
+    let mut issue = ticket("i-1", "WW-1", "s-todo");
+    issue.assignee = Some("u-old".into());
+    let mut pulled = page(vec![issue]);
+    pulled.people.push(PulledPerson { active: false, ..person("u-old", "Ada (old)", "old@example.test") });
+    pulled.viewer.as_mut().unwrap().avatar = Some("/ada.img".into());
+    store(&hub, pulled);
+    let operator = hub.read(crate::people::all).unwrap().remove(0);
+    assert!(operator.has_account(LINEAR, "u-old") && operator.active);
+    assert_eq!(operator.account(LINEAR).unwrap().id, "u-ada", "what's sent out is the key's account");
+    assert_eq!(operator.avatar.as_deref(), Some("/ada.img"));
+    assert!(operator.has_email("ada@example.test") && operator.has_email("old@example.test"));
+    assert_eq!(task_of(&hub, "i-1").assignee, Assignee::operator());
 }
 
 #[test]
@@ -576,10 +668,13 @@ fn the_operator_keeps_the_account_when_the_key_is_switched_to_a_teammates() {
     second.comments = vec![comment("c-2", "i-2", Some("u-zora"), "new from the account")];
     store(&hub, second);
     let people = hub.read(crate::people::all).unwrap();
-    let carrying: Vec<_> =
-        people.iter().filter(|person| person.accounts.get(&LINEAR).is_some_and(|a| a.id == "u-zora")).collect();
+    let carrying: Vec<_> = people.iter().filter(|person| person.has_account(LINEAR, "u-zora")).collect();
     assert_eq!(carrying.len(), 1, "an account is one person's: {people:?}");
     assert!(carrying[0].is_operator());
+    // The account the key had is Ada's own, with its address: the operator has only the new one.
+    assert_eq!(carrying[0].accounts[&LINEAR].len(), 1);
+    assert_eq!(carrying[0].emails, ["zora@example.test"]);
+    assert!(people.iter().any(|person| !person.is_operator() && person.has_account(LINEAR, "u-ada")));
     // Her own issues, and her new comments, are the operator's.
     assert_eq!(task_of(&hub, "i-2").assignee, Assignee::operator());
     let entry =

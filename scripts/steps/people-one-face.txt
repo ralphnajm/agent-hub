@@ -15,7 +15,7 @@ key Return
 within 15 entity connection id=linear viewer.login=ada on=true
 text Done
 click Sync Workgenius
-within 30 sql SELECT count(*) FROM entities WHERE kind = 'person' AND json_extract(body, '$.email') = 'grace@example.test' => 1
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'person' AND json_extract(body, '$.emails[0]') = 'grace@example.test' => 1
 within 30 entity task remote.key=WW-4 deleted=true
 click Done
 # The graph.

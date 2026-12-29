@@ -3109,12 +3109,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let hub = std::sync::Arc::new(ar_data::Hub::open(&dir.path().join("hub.db")).unwrap());
         let person = |id: &str, name: &str, active: bool| ar_tasks::people::Person {
-            id: id.into(),
-            name: name.into(),
-            email: None,
-            avatar: None,
             active,
-            accounts: std::collections::BTreeMap::new(),
+            ..ar_tasks::people::Person::new(id, name)
         };
         for found in [person("grace", "Grace Hopper", true), person("linus", "Linus Torvalds", false)] {
             hub.apply(&ar_data::Actor::App, &PutPerson(found)).unwrap();

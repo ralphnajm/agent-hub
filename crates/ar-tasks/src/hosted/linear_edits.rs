@@ -443,7 +443,7 @@ pub(super) fn require_connection(read: &Reader<'_>, task: &Task) -> Result<Conne
 }
 
 pub(super) fn linear_account(read: &Reader<'_>, id: &str) -> Result<Option<String>, Error> {
-    Ok(read.get::<Person>(id)?.and_then(|mut person| person.accounts.remove(&Host::Linear)).map(|account| account.id))
+    Ok(read.get::<Person>(id)?.and_then(|person| Some(person.account(Host::Linear)?.id.clone())))
 }
 
 fn assignee(read: &Reader<'_>, assignee: &Assignee) -> Result<Option<String>, Refused> {

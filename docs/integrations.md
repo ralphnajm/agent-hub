@@ -73,7 +73,7 @@ pub struct Remote {
 | `Document` | `remote: Option<Remote>` | Linear documents have no key; they keep a `DOC-N` |
 | `PullRequest` | `remote: Option<Remote>` | `id` is the pull request's node id, `key` is `<repo>#<number>` |
 | `ThreadComment`, `Change::Comment`, `PullRequestChange::Comment`, `CommentThread`, a submitted round | `remote: Option<RemoteId>` (`id`, `url`) | Enough to update, reply to or resolve the same thing there, and to recognise it in a pull. Their host is their parent's |
-| `Person` | `accounts: BTreeMap<Host, Account>` (`id`, `login`, `url`) | Replaces `external`. A map, because one person is on Linear and on GitHub |
+| `Person` | `accounts: BTreeMap<Host, Vec<PersonAccount>>` | Replaces `external`. Per host, because one person is on Linear and on GitHub; a list, because they can have an old account there too (section 5) |
 
 An item is on one host, so `remote` is a single value, not a list. A pull request that belongs to a
 Linear ticket is a relation between two items (`PullRequestOn::Ticket`), not a second identity.
@@ -615,15 +615,24 @@ Tools: `project_list`, `project_get`, `project_create` (`name`, `lead`, `status`
 
 ## 5. People
 
-- A teammate is a `person` entity: name, email, avatar and `accounts`. The Linear pull upserts the
-  workspace's users; the GitHub pull upserts the authors, reviewers and commenters it meets. Both
-  store their pictures as files in the app's cache, never as addresses.
-- The same human on both hosts is one person when their emails match (Linear gives it; GitHub
-  gives it when public). Otherwise they're two people until merged by hand in a later ticket; not
-  part of this work.
+- A teammate is a `person` entity: `accounts`, a list per host, with `emails` and `aliases`. The
+  Linear pull upserts the workspace's users; the GitHub pull upserts the authors, reviewers and
+  commenters it meets. Both store their pictures as files in the app's cache, never as addresses.
+- An account keeps what its host says of it: `id`, `login`, `url`, `name`, `email`, `avatar`,
+  `active`, `app` and `github`, the number of the GitHub account (Linear's `gitHubUserId`, GitHub's
+  `databaseId`). What's sent to a host is always that host's own account id or login.
+- A pull updates the account, then `Person::settle` works out the person's name, picture and whether
+  they're active, in a fixed order: Linear before GitHub, a login where the name is only an address.
+  Two syncs in either order give the same, and GitHub never undoes Linear's "deactivated".
+- An app is a person with `app`: Linear's `User.app`, GitHub's `__typename` of `Bot`, or what
+  `is_app_account` tells from its id, login or address. It's in no picker, and never one with a human.
+- The same human on both hosts is one person when their emails match (Linear gives it), unless both
+  accounts are in use on the same host. Otherwise they're two people for now.
 - **The operator.** A connection's `viewer` is who the token belongs to. Its account is written to
-  the `operator` person's `accounts`, so an issue assigned to Ralph in Linear is assigned to the
-  operator here, lands in My tickets, and a review requested from his GitHub login is waiting on him.
+  the `operator` person's `accounts`, with its address and picture, so an
+  issue assigned to Ralph in Linear is assigned to the operator here, lands in My tickets, and a
+  review requested from his GitHub login is waiting on him.
+  With another key, the account it was before leaves the operator; a deactivated one they have stays.
 - **Parties.** `Party::Person { id }` already covers teammates. `Assignee::Person` too. Bots and
   agents have no accounts on a host and never get one.
 

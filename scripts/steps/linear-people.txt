@@ -1,6 +1,6 @@
 # Linear people come in with their pictures and whether they're still members: a teammate's
 # picture is fetched once into the app's cache and shown (initials stand in where there's none),
-# and a member Linear has deactivated (Linus) isn't in the assignee picker. Recorded responses
+# and neither a member Linear has deactivated (Linus) nor an app (Codey) is in a picker. Recorded responses
 # only (scripts/fake-curl.sh): nothing reaches Linear.
 # setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
 # env: AGENT_HUB_SECRETS=file
@@ -16,10 +16,14 @@ text Done
 click Sync Workgenius
 within 30 entity task remote.key=WW-4 deleted=true
 # Grace has a picture (a file the app kept), Linus has none and is deactivated.
-sql SELECT json_extract(body, '$.avatar') LIKE '%/linear-avatars/%.img' FROM entities WHERE kind = 'person' AND json_extract(body, '$.accounts.linear.login') = 'grace' => 1
-sql SELECT json_extract(body, '$.avatar') IS NULL FROM entities WHERE kind = 'person' AND json_extract(body, '$.accounts.linear.login') = 'linus' => 1
-sql SELECT json_extract(body, '$.active') FROM entities WHERE kind = 'person' AND json_extract(body, '$.accounts.linear.login') = 'linus' => 0
-sql SELECT json_extract(body, '$.active') IS NULL FROM entities WHERE kind = 'person' AND json_extract(body, '$.accounts.linear.login') = 'grace' => 1
+sql SELECT json_extract(body, '$.avatar') LIKE '%/linear-avatars/%.img' FROM entities WHERE kind = 'person' AND json_extract(body, '$.accounts.linear[0].login') = 'grace' => 1
+sql SELECT json_extract(body, '$.avatar') IS NULL FROM entities WHERE kind = 'person' AND json_extract(body, '$.accounts.linear[0].login') = 'linus' => 1
+sql SELECT json_extract(body, '$.active') FROM entities WHERE kind = 'person' AND json_extract(body, '$.accounts.linear[0].login') = 'linus' => 0
+sql SELECT json_extract(body, '$.active') IS NULL FROM entities WHERE kind = 'person' AND json_extract(body, '$.accounts.linear[0].login') = 'grace' => 1
+entity person id=codey app=true
+entity person id=grace-hopper accounts.linear.0.github=5550199
+# The key's owner has the address of their account.
+entity person id=operator emails.0=ada@example.test
 sh test -s "$XDG/cache/agent-hub/linear-avatars/"*.img
 sh test "$(grep -c '^https://example.test/grace.png$' "$XDG/state/fake-curl.log")" = 1
 click Done
@@ -33,7 +37,14 @@ shot ticket
 key a
 text Grace Hopper
 notext Linus Torvalds
+notext Codey
 shot picker
+key Escape
+click 1106 480                # No watchers
+text Grace Hopper
+notext Linus Torvalds
+notext Codey
+shot watchers
 key Escape
 # Pulling again doesn't fetch the picture again.
 sh test "$(grep -c '^https://example.test/grace.png$' "$XDG/state/fake-curl.log")" = 1

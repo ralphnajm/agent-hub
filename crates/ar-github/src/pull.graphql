@@ -45,7 +45,8 @@ query PullRequest($owner: String!, $repo: String!, $number: Int!) {
 }
 
 fragment Person on Actor {
-  login url avatarUrl
+  __typename login url avatarUrl
   ... on Node { id }
-  ... on User { name }
+  ... on User { name databaseId }
+  ... on Bot { databaseId }
 }

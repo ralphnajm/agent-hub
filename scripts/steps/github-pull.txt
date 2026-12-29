@@ -24,8 +24,8 @@ sh python3 -c 'import sys; lines = open(sys.argv[1]).read().splitlines(); limite
 sh python3 -c 'import sys; times = [int(line) for line in open(sys.argv[1])]; assert len(times) >= 8; assert min(b-a for a,b in zip(times,times[1:])) >= 350_000_000' "$XDG/state/fake-github.times"
 noentity review remote.key=demo#18
 noentity review remote.key=demo#20
-entity person id=operator accounts.github.login=ada
-entity person accounts.github.login=grace name="Grace Hopper"
+entity person id=operator accounts.github.0.login=ada accounts.github.0.github=583231 emails.0=ada@home.test
+entity person accounts.github.0.login=grace name="Grace Hopper"
 sql SELECT json_extract(body, '$.request.threads[0].resolved') || ' ' || json_array_length(json_extract(body, '$.request.threads[0].comments')) FROM entities WHERE kind = 'review' AND json_extract(body, '$.remote.key') = 'demo#17' => 1 2
 sql SELECT count(*) FROM entities, json_each(body, '$.request.timeline') WHERE kind = 'review' AND json_extract(body, '$.remote.key') = 'demo#17' AND json_extract(value, '$.event') IN ('submitted', 'comment') => 2
 # Sync now (in Manage GitHub) uses the ETag and does not reread any of the unchanged pull requests.
@@ -43,6 +43,8 @@ click Involving me
 click All open
 within 30 entity review remote.key=demo#18 request.hosted.draft=true
 noentity review remote.key=demo#20
+# A bot that commented is an app: stored for its name and face, and in no picker.
+entity person id=coverage-reports app=true accounts.github.0.github=254
 click Done
 # Prepare an unrelated local ticket, then link it from the review.
 click Conversations
@@ -73,3 +75,10 @@ sh test "$(git -C "$REPO" for-each-ref --format='%(refname)' refs/heads refs/rem
 sh read -r head base < "$XDG/state/github-commits"; ref="$(git -C "$REPO" for-each-ref --format='%(refname)' refs/agent-hub/reviews | head -1)"; test "$(git -C "$REPO" rev-parse "${ref%/*}/head")" = "$head" && test "$(git -C "$REPO" rev-parse "${ref%/*}/base")" = "$base" && test "$(git -C "$REPO" rev-parse refs/heads/main)" = "$base"
 sh test ! -f "$REPO/.git/FETCH_HEAD"
 shot hosted-diff
+# Reviewers are picked among people: here Grace, not the bot that commented.
+click demo#18 A draft from another contributor
+text coverage-reports commented: Coverage is unchanged.
+click Add reviewer
+text Grace Hopper
+notext coverage-reports
+shot add-reviewer

@@ -111,6 +111,8 @@ mod tests {
             avatar: url.map(str::to_owned),
             url: None,
             active: true,
+            app: false,
+            github: None,
         }
     }
 

@@ -17,7 +17,9 @@
           "name": "Pat Contributor",
           "url": "https://github.com/pat",
           "avatarUrl": null,
-          "email": ""
+          "email": "",
+          "__typename": "User",
+          "databaseId": 7001
         },
         "headRefName": "unrelated",
         "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -43,7 +45,22 @@
           "nodes": []
         },
         "comments": {
-          "nodes": []
+          "nodes": [
+            {
+              "id": "IC_bot",
+              "url": "https://github.com/fixture/demo/pull/18#comment-IC_bot",
+              "body": "Coverage is unchanged.",
+              "author": {
+                "__typename": "Bot",
+                "id": "BOT_coverage",
+                "login": "coverage-reports",
+                "databaseId": 254,
+                "url": "https://github.com/apps/coverage-reports",
+                "avatarUrl": null
+              },
+              "createdAt": "2026-12-11T12:12:00Z"
+            }
+          ]
         }
       }
     }

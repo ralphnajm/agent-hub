@@ -533,7 +533,6 @@ impl WorkspaceView {
                     self.reviews.update(cx, |reviews, cx| reviews.submitted(*id, cx));
                     self.applied_task(&applied, cx);
                     let done = match &answer.verdict {
-                        Verdict::Approved => Some(format!("Approved {id}")),
                         Verdict::ChangesRequested => Some(format!("Requested changes on {id}")),
                         Verdict::Merge => applied
                             .reviews
@@ -544,7 +543,8 @@ impl WorkspaceView {
                             .then(|| format!("Asked for the merge of {id}")),
                         Verdict::Closed => Some(format!("Closed {id}")),
                         Verdict::Chose(choice) => Some(format!("Answered {id}: {choice}")),
-                        Verdict::Commented => None,
+                        // The page says approved itself, and a toast would lie over Merge, often clicked next.
+                        Verdict::Approved | Verdict::Commented => None,
                     };
                     // The merge request is asynchronous in any view. Other answers only
                     // need a toast where they leave the review in place.

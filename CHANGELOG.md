@@ -119,6 +119,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- Merge can be clicked right after Approve on a pull request in Pull requests. A message saying it was approved used to lie over the button for some seconds; the page says so itself.
 - A bot shows as working wherever you see it while any of its agents works, not only during its own turn. Its row in Conversations has the same moving mark as the pill above its message box, and its tooltip says "Working", "2 agents working" or both. Agents that only wait don't count, and **Needs you** still comes first.
 - A bot's name and avatar show above "Starting" from the start of its turn, so nothing moves when its first words or tools come.
 - Retry runs a failed or stopped turn again in its place: your message shows once, and its images and files go with it. If the agent had already done work, that stays and it carries on from there.

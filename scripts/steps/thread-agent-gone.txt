@@ -43,7 +43,9 @@ sql SELECT json_extract(body, '$.continued.from') || ' ' || json_extract(body, '
 sql SELECT json_extract(body, '$.handoff') LIKE '%User: editfile notes.txt%Added zirconium to notes.txt.%' FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session' => 1
 settled
 shot carried
-# Codex's edit is still a diff.
+# Codex's edit is still a diff, at the top: further down, a link may be where its turn's work is.
+scroll 835 400 -40
+settled
 click 560 182                 # its turn's work
 settled
 shot diff

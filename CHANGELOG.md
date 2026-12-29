@@ -112,6 +112,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- What you type right after opening a new chat no longer gets lost when Agent Hub is slow to draw it.
 - Chats stay still as agents work. The conversation no longer drops when a reply ends, text doesn't wrap again as a tool starts, a bot's name stays above its whole turn, and Mark done and the context ring keep their places in the message box.
 - The list of chats keeps its order while several work: a chat moves up only when you write in it or a turn of it ends.
 - Find in a chat floats over the corner of the conversation instead of pushing it down, and shows no count until you type.

@@ -19,7 +19,8 @@ settled
 shot signed-out
 click Sign in to ChatGPT
 within 30 text Sign out of ChatGPT
-within 10 file $XDG/data/agent-hub/chatgpt-sign-in.json refresh-private-first
+# The first sign-in is spent at once, so on a busy machine it may have been refreshed already.
+within 10 file $XDG/data/agent-hub/chatgpt-sign-in.json refresh-private-
 within 30 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
 settled
 shot signed-in

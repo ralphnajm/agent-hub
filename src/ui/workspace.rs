@@ -186,6 +186,8 @@ pub struct WorkspaceView {
     pub(super) automations: Entity<Live<Vec<ar_store::automations::StoredAutomation>>>,
     /// The latest runs of each automation, as `<bot>/<automation>`, for its details.
     pub(super) automation_runs: Entity<Live<HashMap<String, Vec<ar_store::automations::Run>>>>,
+    /// Gives the chat shown the keys when what had them is gone.
+    _focus_lost: Subscription,
     /// The commands left running in the background that are waited on, followed while this is kept.
     _commands: Entity<Live<Vec<ar_store::processes::Process>>>,
     /// The row of a bot's Upcoming whose details are open, as `<bot>/<automation>`.
@@ -435,6 +437,15 @@ impl WorkspaceView {
             |read| ar_store::automations::recent_runs(read, crate::ui::upcoming::RECENT_RUNS),
             cx,
         );
+        // Such as the box of the chat a new one replaced: a click right after New chat, before it's drawn,
+        // still lands there, and what's typed next would go nowhere.
+        let focus_lost = cx.on_focus_lost(window, |this: &mut Self, window, cx| {
+            if window.focused(cx).is_some()
+                && let Some(chat) = this.visible_chat().cloned()
+            {
+                chat.update(cx, |chat, cx| chat.focus_input(window, cx));
+            }
+        });
         let commands = Live::new(ar_store::processes::KINDS, ar_store::processes::background, cx);
         cx.observe(&commands, |this: &mut Self, commands, cx| {
             let commands = commands.read(cx).get().clone();
@@ -578,6 +589,7 @@ impl WorkspaceView {
             removals_revision: 0,
             automations,
             automation_runs,
+            _focus_lost: focus_lost,
             _commands: commands,
             upcoming_popover: None,
             reviews,

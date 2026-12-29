@@ -51,8 +51,8 @@ sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE 
 shot restarted
 # A bot is told at once, not with its updates, and its command has the bot's key, which nothing stores.
 click Keeper
-text Message Hub
-click Message Hub
+text Message Keeper
+click Message Keeper
 type call bash {"command":"echo \"$AGENT_HUB_KEY\" > $HOME/key; echo kept","background":true}
 key Return
 within 30 entity process id=p4 status=exited

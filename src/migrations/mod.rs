@@ -98,6 +98,8 @@ mod tasks_use_default_agent;
 mod tasks_without_handover;
 #[path = "2026_12_04_thread_participants.rs"]
 mod thread_participants;
+#[path = "2026_12_29_threads_moved.rs"]
+mod threads_moved;
 #[path = "2026_12_08_threads_without_review_state.rs"]
 mod threads_without_review_state;
 #[path = "2026_12_10_ticket_and_review_keys.rs"]
@@ -201,6 +203,8 @@ pub const SCRIPTS: &[Script] = &[
     usage_by_provider::SCRIPT,
     // Raw rows: a history without a path no longer reads typed.
     history_of_files_only::SCRIPT,
+    // Raw thread rows, which every script before reads without it.
+    threads_moved::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed; whether none did.

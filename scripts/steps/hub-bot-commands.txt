@@ -12,7 +12,7 @@ click Keeper
 text Upcoming
 notext Processes (1)
 # It shows with a Stop while the bot works.
-click Message Hub
+click Message Keeper
 type call bash {"command":"echo begun; sleep 120; echo over"}
 key Return
 within 30 entity process id=p1 status=running
@@ -21,7 +21,7 @@ text Stop echo begun; sleep 120; echo over
 entity thread id=19d0000000d-1-0 state=running
 shot waiting
 # A message is answered at once: the command goes on in the same row, and the bot is free.
-click Message Hub
+click Message Keeper
 type how is it going
 key Return
 within 10 item OK: how is it going
@@ -39,7 +39,7 @@ sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE 
 notext Processes (1)
 shot result
 # A quick one: its result as in any chat, no process, no log left, no other turn.
-click Message Hub
+click Message Keeper
 type call bash {"command":"echo quick; echo $AGENT_HUB_BOT; echo $AGENT_HUB_KEY > ~/key; exit 3"}
 key Return
 within 30 item Done: quick
@@ -48,13 +48,13 @@ sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extra
 sql SELECT count(*) FROM entities WHERE kind = 'process' => 1
 sh ! test -e "$XDG/data/agent-hub/processes/p2.log"
 # Two at once, each on its own; stopped from its row, the bot hears by whom.
-click Message Hub
+click Message Keeper
 type calls [["bash",{"command":"sleep 121"}],["bash",{"command":"sleep 122"}]]
 key Return
 within 30 entity process id=p3 status=running
 within 30 entity process id=p4 status=running
 text Processes (2)
-click Message Hub
+click Message Keeper
 type and now
 key Return
 within 10 item OK: and now
@@ -71,7 +71,7 @@ within 30 entity thread id=19d0000000d-1-0 state=idle
 sh ! pgrep -f "^sleep 122"
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"user"%Stopped by the user%' => 1
 # The app killed while the bot waits on one: it ends, and only the usual restart message comes.
-click Message Hub
+click Message Keeper
 type call bash {"command":"sleep 123"}
 key Return
 within 30 entity process id=p5 status=running
@@ -82,7 +82,7 @@ within 30 item Agent Hub restarted while you were working.
 within 30 entity thread id=19d0000000d-1-0 state=idle
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%p5 ended%' => 0
 # With nobody writing, a long one makes way by itself.
-click Message Hub
+click Message Keeper
 type call bash {"command":"printf 'one\\ntwo\\n'; sleep 124"}
 key Return
 within 60 item so you stay reachable

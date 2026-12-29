@@ -5,7 +5,7 @@
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/watcher" 19d0000000a-1-0 "Watcher chat"
 text Watcher
 click Watcher
-text Message Hub
+text Message Watcher
 sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" bot_settings_get '{}' '{"avatar":"default"}'
 sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" bot_settings_set '{"id":"avatar","value":"shuffle"}' "Changed your avatar"
 log A bot changed its avatar

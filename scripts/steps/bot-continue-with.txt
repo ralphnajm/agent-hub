@@ -13,7 +13,7 @@ type plain chat
 key Return
 item OK: plain chat
 click Watcher
-text Message Claude Code
+text Message Watcher
 click 835 444
 type hello watcher
 key Return

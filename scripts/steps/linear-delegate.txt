@@ -18,7 +18,7 @@ click Done
 click Conversations
 text Start a chat
 click Hubie
-click Message Hub
+click Message Hubie
 type hello hubie
 key Return
 within 15 item OK: hello hubie

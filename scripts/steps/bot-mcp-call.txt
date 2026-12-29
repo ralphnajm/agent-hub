@@ -27,7 +27,7 @@ click Conversations
 click Conversations
 text Start a chat
 click Watcher
-text Message Hub
+text Message Watcher
 click 835 444
 type hello watcher
 key Return
@@ -50,7 +50,7 @@ within 20 entity process name=scripts/note.sh thread=19d0000000a-1-0 status=exit
 sql SELECT json_extract(body, '$.output') FROM sequences WHERE kind = 'automation_run' AND owner = 'watcher' AND json_extract(body, '$.automation') = 'a1' => ["Noted in notes: from a script."]
 # A paused bot's call is refused.
 click Watcher
-click Message Hub
+click Message Watcher
 type limit
 key Return
 within 15 sql SELECT json_extract(body, '$.state') FROM entities WHERE kind = 'thread' AND id = '19d0000000a-1-0' => paused

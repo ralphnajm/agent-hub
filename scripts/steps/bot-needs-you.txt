@@ -9,7 +9,7 @@ click Conversations
 text Start a chat
 click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
-text Message Hub
+text Message Watcher
 click 835 444
 type hello watcher
 key Return
@@ -43,7 +43,7 @@ shot quiet
 # The bot asks the user a question in its own thread: its row says so.
 click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
-text Message Hub
+text Message Watcher
 click 835 795                 # The message box, below the conversation
 type which colour, a question
 key Return

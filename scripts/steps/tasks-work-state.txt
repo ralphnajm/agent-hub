@@ -7,7 +7,7 @@ click Conversations
 text Start a chat
 click Hubie
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => hubie
-click Message Hub
+click Message Hubie
 type hello hubie
 key Return
 item OK: hello hubie

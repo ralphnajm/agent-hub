@@ -3,7 +3,7 @@
 use super::ChatView;
 
 use gpui::{
-    App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -117,14 +117,11 @@ impl ChatView {
     }
 
     /// How full the context window is, as a ring with the breakdown on hover.
-    pub(super) fn render_context(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        let usage = self.transcript(cx).context.clone()?;
-        if usage.max == 0 {
-            return None;
-        }
+    pub(super) fn render_context(&self, cx: &Context<Self>) -> AnyElement {
+        let usage = self.transcript(cx).context.clone().filter(|usage| usage.max > 0);
         let theme = cx.theme();
         #[allow(clippy::cast_precision_loss)]
-        let percent = usage.used as f32 * 100. / usage.max as f32;
+        let percent = usage.as_ref().map_or(0., |usage| usage.used as f32 * 100. / usage.max as f32);
         let ring = div()
             .id("context-ring")
             .size_8()
@@ -133,12 +130,13 @@ impl ChatView {
             .justify_center()
             // As big as the send button's arrow, so its ring (a share of its width) reads as a gauge.
             .child(ProgressCircle::new("context-progress").value(percent).color(theme.primary).size(IconSize::Lg.px()));
-        Some(
-            HoverCard::new("context")
-                .anchor(gpui::Anchor::BottomRight)
-                .trigger(ring)
-                .content(move |_, _, cx| context_breakdown(&usage, percent, cx)),
-        )
+        // Empty until the agent says, so nothing beside it moves when it does.
+        let Some(usage) = usage else { return ring.into_any_element() };
+        HoverCard::new("context")
+            .anchor(gpui::Anchor::BottomRight)
+            .trigger(ring)
+            .content(move |_, _, cx| context_breakdown(&usage, percent, cx))
+            .into_any_element()
     }
 }
 

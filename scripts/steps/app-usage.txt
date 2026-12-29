@@ -35,7 +35,7 @@ notext Search Files
 # A bot's thread is running once it's opened.
 click Conversations
 click Watcher
-text Message Hub
+text Message Watcher
 sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" app_usage '{}' > "$XDG/app-usage.json"
 sh python3 -c "import json, os; u = json.load(open(os.environ['XDG'] + '/app-usage.json')); print(u); assert u['opened']['tickets.board'] == 1 and u['opened']['new_ticket'] == 2 and u['opened']['repo.file'] == 1 and u['opened']['bot'] == 1; assert u['commands']['new_ticket'] == {'button': 1, 'shortcut': 1} and u['commands']['search'] == {'shortcut': 2}; assert u['search'] == {'files': {'result_opened': 1}, 'tickets': {'closed': 1}}; assert u['first_answer']['chat']['count'] == 1; assert 'terminal' in u['never']['opened']"
 sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" app_usage '{"from":"2020-01-01","to":"2020-01-02"}' '"opened": {}'
@@ -45,7 +45,7 @@ sh ! env MCP_ROLE=bot python3 scripts/mcp-call.py "my private words" app_usage '
 # Nothing of it is an action, and what comes after is saved as the app quits.
 sql SELECT count(*) FROM actions WHERE name LIKE '%app_usage%' => 0
 click Documents
-notext Message Hub
+notext Message Watcher
 restart
 sql SELECT count FROM app_usage WHERE what = 'opened' AND name = 'documents' => 1
 sql SELECT count(*) FROM app_usage WHERE day || what || name || way LIKE '%private%' OR name LIKE '%README%' => 0

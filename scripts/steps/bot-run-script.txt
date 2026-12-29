@@ -9,7 +9,7 @@ click Conversations
 text Start a chat
 click Watcher
 # The session runs, so the bot hears notices.
-text Message Hub
+text Message Watcher
 click 835 444
 type hello watcher
 key Return

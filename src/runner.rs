@@ -188,6 +188,8 @@ impl EventEmitter<ThreadEvent> for ThreadRunner {}
 pub struct ThreadRunner {
     id: String,
     created: i64,
+    /// When the user last wrote in it or a turn of it last ended ([`ThreadMeta::moved`]).
+    moved: i64,
     pub agents: Vec<DetectedAgent>,
     /// The agent of the thread, among `agents`; fixed once it has started.
     active: usize,
@@ -663,6 +665,7 @@ impl ThreadRunner {
         let mut this = Self {
             id: thread.id,
             created: meta.as_ref().map_or_else(now, |meta| meta.created),
+            moved: meta.as_ref().map_or_else(now, |meta| meta.moved),
             agents,
             active,
             picked: meta.is_some(),
@@ -1009,6 +1012,7 @@ impl ThreadRunner {
             title_source: self.title_source,
             created: self.created,
             updated: now(),
+            moved: self.moved,
             finished_at: self.finished_at,
             session_id: self.transcript.session_id.clone(),
             model: self.model_choice.clone(),
@@ -1732,6 +1736,7 @@ impl ThreadRunner {
         if !self.operators("send the operator's message") {
             return false;
         }
+        self.moved = now();
         self.begin(Participant::Operator, cx);
         // A new message reopens a thread marked done, and goes on past a pause.
         self.finished_at = None;
@@ -1761,6 +1766,7 @@ impl ThreadRunner {
         if !self.operators("queue the operator's message") {
             return;
         }
+        self.moved = now();
         self.begin(Participant::Operator, cx);
         self.finished_at = None;
         let message = Queued {
@@ -3677,6 +3683,9 @@ impl ThreadRunner {
             }
             event => self.transcript.apply(event),
         };
+        if was_busy && !self.transcript.busy {
+            self.moved = now();
+        }
         // The error of a try that failed again isn't shown twice.
         let changed = if retry_in.is_some() {
             if std::mem::replace(&mut self.retry_shown, true)
@@ -7638,6 +7647,28 @@ mod continue_tests {
         assert!(went_on.is_some(), "saved as running when it went on: {saved:?}");
         assert!(after[..went_on.unwrap_or(0)].iter().all(|state| *state == ThreadState::Idle), "{saved:?}");
         assert_eq!(saved.last(), Some(&ThreadState::Idle));
+    }
+
+    #[test]
+    fn a_thread_moves_in_its_list_as_the_user_writes_and_a_turn_ends_but_not_as_its_agent_works() {
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        bench.runner.update(&mut bench.cx, |runner, _| runner.moved = 1);
+        bench.send("slow going");
+        assert!(bench.meta().moved > 1, "written in");
+        bench.runner.update(&mut bench.cx, |runner, _| runner.moved = 1);
+        bench.wait("the agent to be some way in", |runner| {
+            runner
+                .transcript
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Agent { text, .. } if text.contains("step 2.")))
+        });
+        let meta = bench.meta();
+        assert_eq!(meta.moved, 1);
+        assert!(meta.updated > 1, "what says when it was last active goes on");
+        bench.runner.update(&mut bench.cx, ThreadRunner::stop);
+        bench.wait("the turn to end", |runner| !runner.transcript.busy);
+        assert!(bench.meta().moved > 1, "its turn ended");
     }
 
     #[test]

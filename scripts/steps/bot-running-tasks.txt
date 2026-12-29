@@ -6,7 +6,7 @@ click Conversations
 text Start a chat
 click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
-click Message Hub
+click Message Watcher
 type hello watcher
 key Return
 item OK: hello watcher
@@ -23,13 +23,13 @@ shot panel
 # Escape closes it; from the message box, Shift+Tab focuses the pill and Enter opens it.
 key Escape
 notext Open AH-2 · Busy task 2
-click Message Hub
+click Message Watcher
 key shift+Tab Return
 text Open AH-2 · Busy task 2
 # Down moves to the second row, and Enter opens its ticket beside the chat.
 key Down Return
 text Leave a comment…
-text Message Hub
+text Message Watcher
 notext Works for Watcher
 shot ticket
 click Close ticket
@@ -38,7 +38,7 @@ notext Leave a comment…
 click 2 agents working
 click Open AH-1 · Busy task 1
 text Leave a comment…
-text Message Hub
+text Message Watcher
 notext Works for Watcher
 shot ticket-click
 click Close ticket
@@ -56,10 +56,10 @@ notext Open AH-2 · Busy task 2
 shot no-ticket
 click Open Task AH-2: Busy task 2
 text Works for Watcher
-notext Message Hub
+notext Message Watcher
 shot thread
 click Back
-text Message Hub
+text Message Watcher
 # It goes with the last.
 sh python3 scripts/mcp-call.py "hello watcher" thread_stop '{"thread": "@Task AH-2: Busy task 2"}' "Stopped thread"
 notext 1 agent working

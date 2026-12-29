@@ -3,7 +3,7 @@
 # the answer says. `default_agent` says it's `default_model` now.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 click Watcher
-click Message Hub
+click Message Watcher
 type hello watcher
 key Return
 item OK: hello watcher

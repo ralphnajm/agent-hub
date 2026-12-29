@@ -5,7 +5,7 @@
 click Conversations
 text Start a chat
 click Watcher
-text Message Hub
+text Message Watcher
 click 835 444
 type hello watcher PR-1
 key Return

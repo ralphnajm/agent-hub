@@ -188,7 +188,7 @@ impl ChatView {
         let updates_open =
             crate::ui::places::store().read(|state| state.updates_open.get(&id).cloned()).unwrap_or_default();
         let next = runner.read(cx).passes_to().or_else(|| agents.get(active).map(|agent| agent.kind));
-        let placeholder = next.map_or_default(|kind| format!("Message {}", kind.name()));
+        let placeholder = placeholder(runner.read(cx).bot_id(), next, cx);
         let input =
             cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12).submit_on_enter(true).placeholder(placeholder));
         let scroller = cx.new(|cx| MessageScrollerState::new(count, cx));
@@ -232,6 +232,7 @@ impl ChatView {
             this.ownership_changed(window, cx);
             cx.notify();
         }));
+        subscriptions.push(cx.observe_global_in::<crate::ui::avatar::Bots>(window, Self::refresh_placeholder));
         if read_only {
             body_focus.focus(window, cx);
         } else {
@@ -838,9 +839,10 @@ impl ChatView {
         cx.notify();
     }
 
-    /// The message box names the agent the next message goes to: the one picked to go on with, or the thread's.
+    /// The message box names who the next message goes to: the bot whose chat it is, or the agent picked to go on
+    /// with, or the thread's.
     fn refresh_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = self.shown_agent(cx).map_or_default(|kind| format!("Message {}", kind.name()));
+        let placeholder = placeholder(self.thread(cx).bot_id(), self.shown_agent(cx), cx);
         self.input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
     }
 
@@ -959,7 +961,11 @@ impl Render for ChatView {
                 let scroller = MessageScroller::new("transcript", self.scroller.clone(), move |index, _, cx| {
                     let transcript = &view.read(cx).runner.read(cx).transcript;
                     match transcript.items.get(index).cloned() {
-                        Some(item) => render_item(&item, index, &cwd, cx, &view),
+                        Some(item) => {
+                            let clear = view.read(cx).find_clears(index);
+                            let item = render_item(&item, index, &cwd, cx, &view);
+                            if clear { div().pt(px(find::CLEAR)).child(item).into_any_element() } else { item }
+                        }
                         None if view.read(cx).runner.read(cx).is_interrupted() => render_carry_on(&view, cx),
                         None => {
                             let runner = view.read(cx).runner.read(cx);
@@ -967,7 +973,9 @@ impl Render for ChatView {
                                 return div().into_any_element();
                             }
                             let shown = items::running_row_shown(&runner.transcript.items);
-                            render_activity(runner.activity(), view.read(cx).asks_whom(cx), shown, cx)
+                            let chat = view.read(cx);
+                            let space = items::activity_space(chat, cx);
+                            render_activity(runner.activity(), chat.asks_whom(cx), shown, space, cx)
                         }
                     }
                 })
@@ -991,8 +999,7 @@ impl Render for ChatView {
             v_flex()
                 .flex_1()
                 .min_h_0()
-                .children(find)
-                .child(above.flex_1().min_h_0())
+                .child(above.relative().flex_1().min_h_0().children(find))
                 .child(self.render_composer(window, cx))
                 .child(space_below)
                 .into_any_element()
@@ -1113,6 +1120,12 @@ impl ChatView {
         self.scroller.update(cx, |scroller, cx| scroller.remeasure_items(index..index + 1, cx));
         cx.notify();
     }
+}
+
+/// What the empty message box says: who a message goes to, the bot whose chat it is or else the agent.
+fn placeholder(bot: Option<&str>, agent: Option<AgentKind>, cx: &App) -> String {
+    let name = bot.map(|bot| super::avatar::bot_name(bot, cx)).or_else(|| agent.map(|kind| kind.name().to_owned()));
+    name.map_or_default(|name| format!("Message {name}"))
 }
 
 /// Writes `image` to `folder`, named by its contents, and returns its path.

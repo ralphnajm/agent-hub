@@ -120,15 +120,16 @@ impl Row {
 struct ChatKey {
     at: ChatAt,
     id: String,
-    updated: i64,
+    moved: i64,
     finished: i64,
 }
 
-/// The chats under way, most recent first across repos, and the done ones,
+/// The chats under way across repos, the one written in or done with a turn
+/// last first, so none moves while its agent works; and the done ones,
 /// most recently finished first.
 fn sort_chats(chats: Vec<ChatKey>) -> (Vec<ChatKey>, Vec<ChatKey>) {
     let (mut done, mut active): (Vec<_>, Vec<_>) = chats.into_iter().partition(|chat| chat.at.done);
-    active.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| b.id.cmp(&a.id)));
+    active.sort_by(|a, b| b.moved.cmp(&a.moved).then_with(|| b.id.cmp(&a.id)));
     done.sort_by_key(|chat| (Reverse(chat.finished), chat.id.clone()));
     (active, done)
 }
@@ -394,7 +395,7 @@ impl WorkspaceView {
                 keys.push(ChatKey {
                     at: ChatAt { repo: repo.to_path_buf(), index, done },
                     id: thread.id.clone(),
-                    updated: thread.updated,
+                    moved: thread.moved,
                     finished: thread.finished_at(),
                 });
             }
@@ -1050,8 +1051,8 @@ mod tests {
         assert!(chats.contains("context", &operator));
     }
 
-    fn chat(repo: &str, index: usize, id: &str, updated: i64, done: bool) -> ChatKey {
-        ChatKey { at: ChatAt { repo: PathBuf::from(repo), index, done }, id: id.into(), updated, finished: updated }
+    fn chat(repo: &str, index: usize, id: &str, moved: i64, done: bool) -> ChatKey {
+        ChatKey { at: ChatAt { repo: PathBuf::from(repo), index, done }, id: id.into(), moved, finished: moved }
     }
 
     /// The rows as short names: `h:Bots`, `bot:scout`, `draft`, `chat:id`.

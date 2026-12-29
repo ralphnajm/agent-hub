@@ -9,7 +9,7 @@ key Return
 within 20 item OK: hello there
 entity thread "title=hello there" state=idle
 click Watcher
-text Message Hub
+text Message Watcher
 click 835 444
 type hello watcher
 key Return
@@ -47,7 +47,7 @@ sh python3 scripts/mcp-call.py "hello there" thread_send '{"thread": "19d0000000
 within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%"agent"%Your last update: OK:%The index is ready%A review waits%' => 1
 # The user is always answered.
 click Watcher
-text Message Hub
+text Message Watcher
 click 835 800
 type hush please
 key Return

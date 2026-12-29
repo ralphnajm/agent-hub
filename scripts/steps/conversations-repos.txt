@@ -73,7 +73,7 @@ text Show files: demo · main
 click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
 notext Show files: demo · main
-text Message Hub
+text Message Watcher
 shot bot
 # And a chat again, from the list.
 click site chat

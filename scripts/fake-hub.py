@@ -37,6 +37,8 @@ The others mean what they do in scripts/fake-claude.py, in the helper's own mess
     error              settles with an error
     limit              the model's plan refuses it, for an hour, or with `briefly` for 2 s
     whichsetup         "Model: <its model>; effort: <its effort>."
+    paced              words, two calls of one command and a long reply, each held until a file `pace-<n>` (1 to 4) is
+                       in the check's state folder, for telling what moves as each comes
     narrate, busy, slow, hush, serveit, whoami, whereami, status-for-bot, make a trial bot
     background job     a command run in the background, which the app tells it of when it ends: it goes on then; with
                        `until <file>` and `then check` as there
@@ -377,6 +379,8 @@ class Turn:
         if "hush" in lowered:
             self.work("Let me check.", 1)
             return self.reply("NO_REPLY")
+        if "paced" in lowered:
+            return self.paced()
         if "narrate" in lowered:
             last = 30 if "hold" in lowered else 1
             return self.done("The build passes.", self.work(1, 1, claude.NARRATED[0], 1, claude.NARRATED[1], 1, last))
@@ -397,6 +401,23 @@ class Turn:
             if word in lowered:
                 return turn(lowered)
         return self.reply(ok(text))
+
+    def paced(self):
+        def held(number):
+            while not (self.log_folder() / f"pace-{number}").exists():
+                self.rest(0.05)
+        say({"type": "text_start"})
+        words = "I am reading how the parser takes in a line before I change what it does with an empty one. " * 3
+        say({"type": "text", "delta": words})
+        held(1)
+        self.add_message("assistant", words)
+        for number in (2, 3):
+            self.tool("bash", {"command": "cargo test --workspace parser"}, lambda _, number=number: (held(number), ("ok", False))[1])
+        reply = "\n\n".join(f"Point {n} of what I found in the parser." for n in range(1, 31))
+        say({"type": "text_start"})
+        say({"type": "text", "delta": reply})
+        held(4)
+        self.add_message("assistant", reply)
 
     def answer_quietly(self, review, falls_back):
         self.reply("I am checking the work on AH-1.")

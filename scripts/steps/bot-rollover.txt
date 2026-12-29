@@ -12,7 +12,7 @@ click Conversations
 text Start a chat
 click Watcher
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => watcher
-click Message Claude Code
+click Message Watcher
 type the cache fills
 key Return
 item OK: the cache fills

@@ -194,7 +194,32 @@ pub(super) fn leads_to_work(items: &[Item], index: usize, busy: bool, ended: Opt
     matches!(items.get(index + 1), Some(Item::Thinking { .. })) || worked_at(items, index + 1, busy, ended).is_some()
 }
 
+/// Whether the item at `index` is the first a turn shows, below which all of
+/// it comes: what a turn starts with may show nothing, such as a lone call
+/// that sets the plan. `offset` is how many items came before those at hand.
+fn opens_turn(items: &[Item], index: usize, offset: usize, busy: bool, ended: Option<usize>) -> bool {
+    let shows = |at: usize| match &items[at] {
+        _ if worked_at(items, at, busy, ended).is_some() => true,
+        Item::Agent { text, .. } => !super::items::unsaid(text, busy && at + 1 == items.len()),
+        Item::Tool(tool) => place(tool) != Place::Hidden,
+        Item::Thinking { .. } | Item::Compacted { .. } => true,
+        _ => false,
+    };
+    let closes = |item: &Item| ends_turn(item) || matches!(item, Item::Agent { ends_turn: true, .. });
+    let before = items[..index].iter().rposition(closes);
+    // A turn that began before what's at hand opened there.
+    (before.is_some() || offset == 0) && shows(index) && !(before.map_or(0, |at| at + 1)..index).any(shows)
+}
+
 impl ChatView {
+    /// The bot whose name goes above the item at `index`: in a bot's own chat,
+    /// where a turn of it starts, whatever the turn goes on to do.
+    pub(super) fn byline_at(&self, index: usize, cx: &App) -> Option<String> {
+        let bot = self.thread(cx).bot_id()?;
+        let transcript = self.transcript(cx);
+        opens_turn(&transcript.items, index, transcript.offset, transcript.busy, self.ended(cx)).then(|| bot.to_owned())
+    }
+
     /// In a bot's own chat, how many of the items at hand are of turns that
     /// ended, whose notes fold; `None` elsewhere.
     pub(super) fn ended(&self, cx: &App) -> Option<usize> {
@@ -398,7 +423,8 @@ pub(super) fn render(
             .pl_4()
             .border_l_1()
             .border_color(theme.border)
-            .when(first, gpui::Styled::mt_1)
+            // The step shown while it runs keeps its place, whichever it is.
+            .when(first || shows_latest, gpui::Styled::mt_1)
             .when(!last, |this| this.pb(px(STEP_GAP)))
             .child(content)
     });
@@ -617,6 +643,40 @@ mod tests {
             said("It passed.", 140), // 7
         ];
         assert_eq!(rows(&items, 8), [None, Some(1), Some(1), None, Some(4), Some(4), Some(4), None]);
+    }
+
+    #[test]
+    fn a_bots_name_goes_once_where_its_turn_starts() {
+        let mut plan = tool(ToolKind::Other);
+        if let Item::Tool(tool) = &mut plan {
+            tool.server = Some(ar_tools::mcp::SERVER_NAME.into());
+            tool.name = "set_plan".into();
+            tool.label = "set_plan".into();
+        }
+        let reply = Item::Agent { text: "Started the job.".into(), at: Some(110), ends_turn: true };
+        let items = vec![
+            user(100),            // 0
+            said("On it.", 101),  // 1
+            tool(ToolKind::Run),  // 2
+            reply,                // 3
+            tool(ToolKind::Read), // 4: a turn it took by itself
+            said("Done.", 140),   // 5
+            user(150),            // 6
+            plan,                 // 7
+            said("Planned", 160), // 8
+        ];
+        let at = |items: &[Item], offset, busy, ended| {
+            (0..items.len()).filter(|&at| opens_turn(items, at, offset, busy, Some(ended))).collect::<Vec<_>>()
+        };
+        assert_eq!(at(&items, 0, false, 9), [1, 4, 8]);
+        // It stays as the turn goes on, from its first word to its fold.
+        for end in 2..=4 {
+            assert_eq!(at(&items[..end], 0, true, 1), [1], "{end} items");
+        }
+        // A turn that began before what's at hand has it there.
+        assert_eq!(at(&items[1..], 1, false, 8), [3, 7]);
+        // Words that may be its way of saying nothing show nobody.
+        assert_eq!(at(&[user(100), said("NO_RE", 101)], 0, true, 1), [0; 0]);
     }
 
     #[test]

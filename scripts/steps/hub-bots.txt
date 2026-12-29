@@ -15,8 +15,8 @@ shot new-bot
 click Make bot
 entity bot name=Keeper
 sql SELECT json_extract(body, '$.agent') FROM entities WHERE kind = 'bot' AND id = 'keeper' => hub
-text Message Hub
-click Message Hub
+text Message Keeper
+click Message Keeper
 type remember the index
 key Return
 within 30 item OK: remember the index
@@ -28,14 +28,14 @@ settled
 shot picker
 click Small
 key Escape
-click Message Hub
+click Message Keeper
 type hello from small
 key Return
 within 30 item OK: hello from small
 within 30 entity thread agent=hub model=fake/small state=idle
 entity bot name=Keeper model=fake/small
 # Deleting it stops what it left in the background; restored, it goes on with its conversation.
-click Message Hub
+click Message Keeper
 type call bash {"command":"sleep 604","background":true}
 key Return
 within 30 entity process id=p1 status=running
@@ -56,8 +56,8 @@ sql SELECT count(*) FROM entities WHERE kind = 'bot' AND json_extract(body, '$.d
 click Conversations
 settled
 click Keeper
-text Message Hub
-click Message Hub
+text Message Keeper
+click Message Keeper
 type what did I say
 key Return
 within 30 item remember the index
@@ -95,6 +95,6 @@ type Docs keeper
 click Make bot
 entity bot name="Docs keeper"
 sql SELECT json_extract(body, '$.agent') FROM entities WHERE kind = 'bot' AND json_extract(body, '$.name') = 'Docs keeper' => hub
-text Message Hub
+text Message Docs keeper
 item OK: plan the docs
 shot from-chat

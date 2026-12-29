@@ -8,7 +8,7 @@ click Conversations
 text Start a chat
 click Hubie
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => hubie
-click Message Claude Code
+click Message Hubie
 type hello hubie
 key Return
 item OK: hello hubie
@@ -56,7 +56,7 @@ click Ticket options
 click View worker thread
 text Works for Hubie
 click Open Hubie
-text Message Claude Code
+text Message Hubie
 notext Works for Hubie
 click Tickets
 text Leave a comment…
@@ -106,7 +106,7 @@ sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t1", "status":
 entity task "title=Pick a colour" status=cancelled
 click Conversations
 click Hubie
-text Message Claude Code
+text Message Hubie
 rclick Hubie
 click Delete
 text Delete bot?

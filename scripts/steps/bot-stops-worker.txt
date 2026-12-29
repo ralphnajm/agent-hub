@@ -8,7 +8,7 @@
 click Conversations
 text Start a chat
 click Hubie
-text Message Hub
+text Message Hubie
 click 835 444
 type hello hubie
 key Return

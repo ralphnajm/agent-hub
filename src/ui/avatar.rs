@@ -38,7 +38,7 @@ impl Global for People {}
 /// The bots, deleted ones too (history keeps their faces), by id: what draws
 /// them, kept by the workspace from its live query.
 #[derive(Default)]
-struct Bots(HashMap<String, BotFace>);
+pub(super) struct Bots(HashMap<String, BotFace>);
 
 impl Global for Bots {}
 

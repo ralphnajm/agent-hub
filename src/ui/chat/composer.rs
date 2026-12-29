@@ -19,6 +19,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt
 
 use crate::runner::ThreadRunner;
 use crate::ui::attachments::{self, Clipped};
+use crate::ui::avatar::{BotAvatar, bot_name};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sidebar::path_name;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -65,37 +66,32 @@ impl ChatView {
     /// What shows above the message box before the first message.
     pub(super) fn render_welcome(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        // The model it will start on, or the agent of a thread from before.
-        let agent = self.agents.get(self.active(cx)).map(|agent| {
+        let mark = |mark: AnyElement| {
+            div()
+                .size_12()
+                .mb_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(theme.secondary)
+                .child(mark)
+                .into_any_element()
+        };
+        // The bot whose chat it is, else the model it will start on, or the agent of a thread from before.
+        let (face, name) = if let Some(bot) = self.thread(cx).bot_id() {
+            let face = div().mb_1().child(BotAvatar::new(bot, px(48.))).into_any_element();
+            (Some(face), bot_name(bot, cx))
+        } else if let Some(agent) = self.agents.get(self.active(cx)) {
             let model = self.thread(cx).face_model(cx);
-            self.catalog.read(cx).face(agent.kind, model.as_deref())
-        });
-        let name = agent.as_ref().map_or_else(|| "the agent".to_owned(), |(_, name)| name.clone());
-        v_flex()
-            .items_center()
-            .gap_2()
-            .when_some(agent, |this, (mark, _)| {
-                this.child(
-                    div()
-                        .size_12()
-                        .mb_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .bg(theme.secondary)
-                        .child(mark.size(IconSize::Xl.px())),
-                )
-            })
-            .child(
-                div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(format!("Start a chat with {name}"))),
-            )
-            .child(
-                div()
-                    .text(Text::Sm, cx)
-                    .text_color(theme.muted_foreground)
-                    .child("Ask it to inspect code, explain output or make a change."),
-            )
+            let (face, name) = self.catalog.read(cx).face(agent.kind, model.as_deref());
+            (Some(mark(face.size(IconSize::Xl.px()).into_any_element())), name)
+        } else {
+            (None, "the agent".to_owned())
+        };
+        v_flex().items_center().gap_2().children(face).child(
+            div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(format!("Start a chat with {name}"))),
+        )
     }
 
     /// The agent's plan, above the message box: its steps and how far along it is.
@@ -446,13 +442,16 @@ impl ChatView {
         let questionnaire = self.render_questionnaire(window, cx);
         let answering = questionnaire.is_some();
         let thread = self.thread(cx);
-        let can_mark_done = thread.can_mark_done() && !thread.transcript.items.is_empty();
-        let mark_done = can_mark_done.then(|| {
+        // It keeps its place while the agent works.
+        let has_mark_done = thread.bot.is_none() && !thread.transcript.items.is_empty();
+        let can_mark_done = thread.can_mark_done();
+        let mark_done = has_mark_done.then(|| {
             Button::new("mark-done")
                 .icon(icon(IconName::CircleCheck, IconSize::Md))
                 .ghost()
                 .accessibility_label("Mark done")
                 .tooltip("Mark done")
+                .disabled(!can_mark_done)
                 .on_click(cx.listener(|this, _, _, cx| this.mark_done(cx)))
         });
         let toolbar = h_flex()
@@ -489,7 +488,7 @@ impl ChatView {
                     .ml_auto()
                     .gap_1()
                     .children(self.render_model_picker(cx))
-                    .children(self.render_context(cx))
+                    .child(self.render_context(cx))
                     .child(self.render_mic(cx))
                     .child(
                         // One button in one place: while the agent works and the box is empty

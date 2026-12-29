@@ -4,7 +4,8 @@ use std::{collections::BTreeMap, ops::Range};
 
 use gpui::{
     App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Subscription, Window, div, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, px,
 };
 use gpui_base::SelectableText;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -18,7 +19,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::transcript::Item;
 
-use super::{COLUMN, ChatView, fold, links};
+use super::{ChatView, fold, links};
 use crate::runner::ThreadRunner;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,8 +49,13 @@ pub(super) struct Find {
     documents: BTreeMap<usize, Document>,
     matches: Vec<Match>,
     current: usize,
+    /// The item scrolled to the top for its match, which keeps clear of the bar over it.
+    clear: Option<usize>,
     _input: Subscription,
 }
+
+/// The room the bar takes at the top of the conversation it floats over.
+pub(super) const CLEAR: f32 = 48.;
 
 fn matcher(query: &str) -> Option<Regex> {
     if query.is_empty() {
@@ -96,6 +102,7 @@ impl ChatView {
             documents: BTreeMap::new(),
             matches: Vec::new(),
             current: 0,
+            clear: None,
             _input: input_events,
         });
         input.read(cx).focus_handle(cx).focus(window, cx);
@@ -263,7 +270,12 @@ impl ChatView {
                 });
             }
             let item = active.as_ref().map(|hit| hit.item);
-            if previous != item {
+            // One that fits on screen doesn't scroll, so nothing in it moves.
+            let scroller = self.scroller.read(cx);
+            let top = scroller.logical_scroll_top();
+            let scrolls = scroller.is_scrolled_up() || top.item_ix > 0 || top.offset_in_item > px(0.);
+            let cleared = std::mem::replace(&mut find.clear, item.filter(|_| scrolls));
+            if previous != item || cleared != find.clear {
                 for changed in previous.into_iter().chain(item) {
                     self.remeasure_find_item(changed, cx);
                 }
@@ -293,6 +305,11 @@ impl ChatView {
         self.find.as_ref()?.documents.get(&item).map(|doc| &doc.state)
     }
 
+    /// Whether the item at `index` leaves room above it for the bar.
+    pub(super) fn find_clears(&self, index: usize) -> bool {
+        self.find.as_ref().is_some_and(|find| find.clear == Some(index))
+    }
+
     pub(super) fn find_item(&self) -> Option<usize> {
         let find = self.find.as_ref()?;
         find.matches.get(find.current).map(|hit| hit.item)
@@ -313,7 +330,10 @@ impl ChatView {
     pub(super) fn render_find(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let find = self.find.as_ref()?;
         let count = find.matches.len();
-        let label = if count == 0 { "0 matches".to_owned() } else { format!("{} of {count}", find.current + 1) };
+        let label = find.matcher.as_ref().map(|_| match count {
+            0 => "0 matches".to_owned(),
+            _ => format!("{} of {count}", find.current + 1),
+        });
         let theme = cx.theme().clone();
         let step = |id, glyph, tooltip, backwards, cx: &mut Context<Self>| {
             Button::new(id)
@@ -324,45 +344,57 @@ impl ChatView {
                 .disabled(count == 0)
                 .on_click(cx.listener(move |this, _, _, cx| this.step_find(backwards, cx)))
         };
+        // Over the conversation's top right corner, which stays as it is.
         Some(
-            div()
-                .flex_none()
-                .border_b_1()
+            h_flex()
+                .id("chat-find")
+                .occlude()
+                .absolute()
+                .top_1()
+                .right_4()
+                .left_4()
+                .ml_auto()
+                .max_w(px(380.))
+                .p_1()
+                .gap_1()
+                .rounded_md()
+                .border_1()
                 .border_color(theme.border)
+                .bg(theme.popover)
+                .shadow_md()
+                .key_context("ChatFind")
+                .on_action(cx.listener(|this, _: &crate::ui::DismissFind, window, cx| {
+                    this.close_find(window, cx);
+                }))
                 .child(
-                    h_flex()
-                        .w_full()
-                        .max_w(px(COLUMN))
-                        .mx_auto()
-                        .px_4()
-                        .py_2()
-                        .gap_1()
-                        .key_context("ChatFind")
-                        .on_action(cx.listener(|this, _: &crate::ui::DismissFind, window, cx| {
+                    div().flex_1().min_w_0().child(
+                        Input::new(&find.input)
+                            .small()
+                            .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
+                    ),
+                )
+                .children(label.map(|label| {
+                    div()
+                        .id("find-count")
+                        .role(gpui::Role::Label)
+                        .aria_value(label.clone())
+                        .flex_none()
+                        .px_1()
+                        .text(Text::Sm, cx)
+                        .text_color(theme.muted_foreground)
+                        .child(label)
+                }))
+                .child(step("previous-hit", IconName::ChevronUp, "Previous match (Shift+Enter)", true, cx))
+                .child(step("next-hit", IconName::ChevronDown, "Next match (Enter)", false, cx))
+                .child(
+                    Button::new("close-find")
+                        .icon(icon(IconName::X, IconSize::Sm))
+                        .small()
+                        .ghost()
+                        .tooltip("Close find (Esc)")
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.close_find(window, cx);
-                        }))
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&find.input)
-                                    .small()
-                                    .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
-                            ),
-                        )
-                        .child(
-                            div().flex_none().px_1().text(Text::Sm, cx).text_color(theme.muted_foreground).child(label),
-                        )
-                        .child(step("previous-hit", IconName::ChevronUp, "Previous match (Shift+Enter)", true, cx))
-                        .child(step("next-hit", IconName::ChevronDown, "Next match (Enter)", false, cx))
-                        .child(
-                            Button::new("close-find")
-                                .icon(icon(IconName::X, IconSize::Sm))
-                                .small()
-                                .ghost()
-                                .tooltip("Close find (Esc)")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.close_find(window, cx);
-                                })),
-                        ),
+                        })),
                 )
                 .into_any_element(),
         )

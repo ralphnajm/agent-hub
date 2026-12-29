@@ -2425,6 +2425,7 @@ mod tests {
             title_source: TitleSource::FirstLine,
             created: 0,
             updated: 0,
+            moved: 0,
             finished_at: None,
             session_id: None,
             model: None,

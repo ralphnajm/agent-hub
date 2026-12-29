@@ -28,6 +28,10 @@ pub struct ThreadMeta {
     /// When it started and last changed, in Unix seconds.
     pub created: i64,
     pub updated: i64,
+    /// When the user last wrote in it or a turn of it last ended, which is what
+    /// the list of chats goes by: unlike `updated`, it stays as the agent works.
+    #[serde(default)]
+    pub moved: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<i64>,
     /// The agent's id for the conversation, to continue it.
@@ -767,6 +771,7 @@ mod tests {
             title_source: TitleSource::default(),
             created: 0,
             updated,
+            moved: updated,
             finished_at: None,
             session_id: None,
             model: None,

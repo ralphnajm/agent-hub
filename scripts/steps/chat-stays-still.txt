@@ -1,0 +1,96 @@
+# A chat stays still: nothing already on screen moves as a tool starts, as another follows it, as the turn
+# ends, or as Find opens, and the list of chats keeps its order while two of them work.
+# The stand-in's paced turn says something, runs one command twice and replies, each held until a file is there.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
+click Conversations
+text Start a chat
+# In a bot's chat, what names who it's with is the bot.
+click Watcher
+text Message Watcher
+settled
+shot bot-empty
+click 835 444
+type paced watch
+key Return
+within 20 item paced watch
+move 1250 780
+within 1 mark
+sh touch $XDG/state/pace-1
+text Working… · 1 tool
+# A tool starts: the bot's name and its words, wrapped as they were, stay where they are.
+unchanged 467 50 733 210
+shot bot-tool
+sh touch $XDG/state/pace-2 $XDG/state/pace-3 $XDG/state/pace-4
+within 20 entity thread "title=paced watch" state=idle
+sh rm $XDG/state/pace-*
+# The same in a chat of the user's own.
+click Start a chat
+textmatch Choose workspace: .*
+click 835 444
+type paced work
+key Return
+within 20 item paced work
+disabled Mark done
+move 1250 780
+within 1 mark
+shot words
+sh touch $XDG/state/pace-1
+text Working… · 1 tool
+unchanged 467 50 733 195
+shot first-tool
+# The next tool takes the place of the one before: the same command, to the pixel.
+within 1 mark
+sh touch $XDG/state/pace-2
+text Working… · 2 tools
+unchanged 529 298 400 30
+unchanged 467 50 733 195
+# The turn ends below a reply taller than the window, with the message box as it was.
+sh touch $XDG/state/pace-3
+notext Working… · 2 tools
+within 1 mark
+shot replying
+sh touch $XDG/state/pace-4
+enabled Mark done
+entity thread "title=paced work" state=idle
+unchanged 467 50 733 650
+unchanged 905 822 170 34
+shot ended
+# Find floats over the corner, with no count until something is looked for.
+mark
+key ctrl+f
+text Find in thread
+notext 0 matches
+unchanged 467 50 430 650
+type point 3 of
+text 1 of 1
+settled
+shot found
+key Escape
+notext Find in thread
+# Two chats at work keep their order in the list, however often each is saved.
+click Start a chat
+textmatch Choose workspace: .*
+click 835 444
+type slow one
+key Return
+within 20 item slow one
+click Start a chat
+textmatch Choose workspace: .*
+click 835 444
+type slow two
+key Return
+within 20 item slow two
+text slow two
+move 1250 780
+within 1 mark
+shot two-working
+# Nothing is to happen, so there is nothing to wait for but time.
+wait 1300
+unchanged 90 145 200 100
+wait 1300
+unchanged 90 145 200 100
+wait 1300
+unchanged 90 145 200 100
+wait 1300
+unchanged 90 145 200 100
+sql SELECT count(*) FROM entities WHERE kind = 'thread' AND body ->> 'title' LIKE 'slow%' AND body ->> 'state' = 'running' => 2

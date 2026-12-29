@@ -3,7 +3,7 @@
 click Conversations
 text Start a chat
 click Watcher
-click Message Hub
+click Message Watcher
 type make a trial bot
 key Return
 text Trial

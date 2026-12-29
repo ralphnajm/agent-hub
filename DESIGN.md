@@ -146,6 +146,9 @@ icon stands only where no particular bot is meant.
 - Motion explains a change of place; it never decorates. No bounce, no loops except progress
   indicators.
 - Nothing moves under the pointer without the user causing it.
+- **Reserve space.** A control or status that comes and goes keeps its place while it's away.
+- **Streaming text never re-wraps.** Its width and what's above it are the same from the first word to the last.
+- **Lists keep their order** while anything in them is working; only the user's actions and a finished turn move a row.
 - **Orbs** (`ui::orb`, ported from thinking-orbs) show what an agent is doing, in place of
   spinners: in the title bar, beside the running tool, and above the message box with one word
   ("Searching", "Editing", "Waiting for you"). Starting → connecting, thinking → solving,

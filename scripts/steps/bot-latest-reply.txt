@@ -37,7 +37,7 @@ click 2 earlier updates
 settled
 shot closed
 # The user writing starts a new run: its reply gets no note and has nothing before it.
-text Message Hub
+text Message Watcher
 click 600 795
 type thanks
 key Return

@@ -7,7 +7,7 @@ shot start
 # Asker asks the user a question in its own thread.
 click Asker
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => asker
-text Message Hub
+text Message Asker
 click 835 444
 type which colour, a question
 key Return
@@ -29,7 +29,7 @@ entity thread "title=hit the limit" state=paused
 # Away from them all, in Quiet, which has nothing going on.
 click Quiet
 sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'bot' => quiet
-text Message Hub
+text Message Quiet
 # One mark each, no count: the pill, the orb, the paused icon, nothing.
 text Needs you
 # Busy's orb moves while it works.

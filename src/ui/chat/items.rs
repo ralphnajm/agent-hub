@@ -87,7 +87,7 @@ fn hover_copy(
     text: &str,
     view: &Entity<ChatView>,
     cx: &App,
-) -> impl IntoElement + use<> {
+) -> gpui::Div {
     let id = ElementId::from(id);
     let feedback = &view.read(cx).copy_feedback;
     let copied = feedback.read(cx).is_copied(&id);
@@ -223,13 +223,14 @@ pub(super) fn unsaid(text: &str, streaming: bool) -> bool {
     is_no_reply(text) || (streaming && !text.is_empty() && NO_REPLY.starts_with(text))
 }
 
-/// The agent's message, with its copy button below it on hover; beside its
-/// last line instead when `amid` its turn's work, so the message sits as close
-/// to the work after it as to the work before.
-/// The bot's face and name, above its reply, mirroring the user's above theirs.
+/// The bot's face and name, above its turn, mirroring the user's above theirs.
 fn render_bot_byline(bot: &str, cx: &App) -> impl IntoElement + use<> {
     h_flex()
-        .pb_1()
+        .w_full()
+        .max_w(px(COLUMN))
+        .mx_auto()
+        .px_4()
+        .pt_1p5()
         .gap_2()
         .text(Text::Sm, cx)
         .text_color(cx.theme().muted_foreground)
@@ -237,6 +238,10 @@ fn render_bot_byline(bot: &str, cx: &App) -> impl IntoElement + use<> {
         .child(SharedString::from(crate::ui::avatar::bot_name(bot, cx)))
 }
 
+/// The agent's message, with its copy button below it on hover; over the end
+/// of its last line instead when `amid` its turn's work, so the message sits as
+/// close to the work after it as to the work before. The text is as wide either
+/// way: it doesn't wrap again as the agent goes on to a tool.
 pub(super) fn render_agent(
     text: &str,
     index: usize,
@@ -285,13 +290,8 @@ pub(super) fn render_agent(
     let group = SharedString::from(format!("agent-{index}"));
     let copy = hover_copy(&group, ("copy-agent", index), text, view, cx);
     if amid {
-        return h_flex()
-            .group(group)
-            .items_end()
-            .gap_2()
-            .child(div().flex_1().min_w_0().child(markdown))
-            .child(copy)
-            .into_any_element();
+        let copy = copy.absolute().right_0().bottom_0().rounded_md().bg(cx.theme().background);
+        return v_flex().relative().group(group).child(markdown).child(copy).into_any_element();
     }
     v_flex().group(group).gap_1().child(markdown).child(h_flex().child(copy)).into_any_element()
 }
@@ -363,11 +363,42 @@ pub(super) fn render_item(
     render_content(item, index, cwd, cx, view)
 }
 
+/// The item, below the bot's name where a turn of a bot's starts.
 fn render_content(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<ChatView>) -> gpui::AnyElement {
+    let content = render_shown(item, index, cwd, cx, view);
+    match view.read(cx).byline_at(index, cx) {
+        Some(bot) => v_flex().child(render_bot_byline(&bot, cx)).child(content).into_any_element(),
+        None => content,
+    }
+}
+
+/// The space after an item, less of it when compact.
+fn space_after(cx: &App) -> f32 {
+    if crate::ui::settings::prefs(cx).compact() { 20. } else { 38. }
+}
+
+/// How tall the row is that says what the agent is doing, as is the one with Continue that takes its place.
+const ACTIVITY_HEIGHT: f32 = 36.;
+
+/// How much of the space after the last reply is the activity row's, which
+/// keeps it once the agent is done, so the conversation stays where it is as a
+/// turn ends; `None` when something else ends the conversation.
+pub(super) fn activity_space(chat: &ChatView, cx: &App) -> Option<f32> {
+    let transcript = chat.transcript(cx);
+    let last = transcript.items.len().checked_sub(1)?;
+    let Item::Agent { text, .. } = &transcript.items[last] else { return None };
+    let ended = chat.ended(cx);
+    let folded = transcript.review_turn_at(last).is_some()
+        || worked::worked_at(&transcript.items, last, transcript.busy, ended).is_some()
+        || (ended.is_some() && unsaid(text, transcript.busy));
+    (!folded).then(|| space_after(cx).min(ACTIVITY_HEIGHT))
+}
+
+fn render_shown(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<ChatView>) -> gpui::AnyElement {
     let theme = cx.theme();
     // The conversation reads at the size of the message box.
-    // The space after each item is its own, so a folded one takes none; less of it when compact.
-    let after = if crate::ui::settings::prefs(cx).compact() { 20. } else { 38. };
+    // The space after each item is its own, so a folded one takes none.
+    let after = space_after(cx);
     let row = div().w_full().max_w(px(COLUMN)).mx_auto().px_4().pt_1p5().pb(px(after)).text(Text::Base, cx);
     if let Some(label) = old_task_status(item)
         && let Some(workspace) = view.read(cx).workspace.as_ref().and_then(gpui::WeakEntity::upgrade)
@@ -508,10 +539,10 @@ fn render_content(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity
         {
             row.pb_3().child(render_agent(text, index, true, view, cx)).into_any_element()
         }
-        // In a bot's own chat, the reply that closes a turn says whose it is, from its first word.
+        // The last one leaves the activity row its part of the space after it.
         Item::Agent { text, .. } => {
-            let bot = view.read(cx).thread(cx).bot_id().map(str::to_owned);
-            row.when_some(bot, |row, bot| row.child(render_bot_byline(&bot, cx)))
+            let activity = (index + 1 == transcript.items.len()).then(|| activity_space(view.read(cx), cx)).flatten();
+            row.pb(px(after - activity.unwrap_or_default()))
                 .child(render_agent(text, index, false, view, cx))
                 .into_any_element()
         }
@@ -635,22 +666,25 @@ pub(super) fn running_row_shown(items: &[Item]) -> bool {
 /// `bot`: the bot it waits on, by name, when it works for one.
 /// `shown`: a call's row above already says it; the row stays, blank, so
 /// nothing moves as calls come and go.
+/// `space`: what the reply above leaves it ([`activity_space`]), which it keeps.
 pub(super) fn render_activity(
     activity: Option<Activity>,
     bot: Option<SharedString>,
     shown: bool,
+    space: Option<f32>,
     cx: &App,
 ) -> gpui::AnyElement {
-    let Some(activity) = activity else { return div().into_any_element() };
+    let Some(activity) = activity else {
+        return div().when_some(space, |row, space| row.h(px(space))).into_any_element();
+    };
     let row = h_flex()
         .w_full()
         .max_w(px(COLUMN))
         .mx_auto()
         .px_4()
-        .py_1p5()
         .gap_2()
         // As tall blank as with its orb.
-        .min_h(px(OrbSize::Small.px() + 12.))
+        .h(px(space.unwrap_or(ACTIVITY_HEIGHT)))
         .text(Text::Sm, cx)
         .text_color(cx.theme().muted_foreground);
     if shown && matches!(activity, Activity::Tool(_)) {

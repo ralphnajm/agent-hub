@@ -113,6 +113,10 @@ notes of its GitHub release.
 
 ### Fixed
 
+- Chats stay still as agents work. The conversation no longer drops when a reply ends, text doesn't wrap again as a tool starts, a bot's name stays above its whole turn, and Mark done and the context ring keep their places in the message box.
+- The list of chats keeps its order while several work: a chat moves up only when you write in it or a turn of it ends.
+- Find in a chat floats over the corner of the conversation instead of pushing it down, and shows no count until you type.
+- A bot's chat says so: the message box and the empty chat have the bot's name and face, not the agent's or the model's.
 - Headings, selected chats, and bold and bold-italic text in replies show their intended weight on Linux with Adwaita Sans. Bold code shows with Noto Sans Mono, too. Regular text keeps its size and spacing.
 - A bot whose pull request you approve is told to merge it itself in the repo. It was told to pass the merge on to its worker, which can't leave its own worktree.
 - Pull request actions fit on narrow windows and beside a chat. Asking an agent to merge, or discarding a failed GitHub merge, no longer says the work has merged. Files opens without a half-drawn diff, and the Overview shows plain comment previews and no host for local requests.

@@ -73,7 +73,7 @@ named! {
         /// Repos with none open.
         Repos = "repos",
         RepoGraph = "repo.graph",
-        /// A repo's branches, tags and the rest, in the sidebar.
+        /// A repo's branches, tags and the rest, in the dropdown beside its name.
         RepoBranches = "repo.branches",
         RepoFile = "repo.file",
         RepoCommit = "repo.commit",

@@ -1,4 +1,4 @@
-# A repo's branches say what they belong to, in the Branches list and in the graph: the pull
+# A repo's branches say what they belong to, in the branch dropdown and in the graph: the pull
 # request, the ticket (a Linear one too) or the user's own chat, each a click away. The default
 # branch belongs to no chat, and a merge commit names the pull request it merged.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000001a-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Build.' > "$XDG/data/agent-hub/bots/hubie/instructions.md" && python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000001a-1-0 "Hubie"
@@ -25,22 +25,19 @@ shot merge
 click Greet by name
 text Commit Greet by name
 textcount 1 Open pull request PR-2
-# The Branches list, with its worktrees.
-click Show files of demo
-click Branches of demo
+# The dropdown, with its worktrees.
+click Branches: main
 text hub-task-ah-1-check-who-signs-in · no upstream · pull request PR-1 · ticket AH-1
 text signup · 1 ahead of main · ticket WW-9514 · thread Sign up
 text dark · no upstream · thread Try a dark theme
 text greeting · no upstream · pull request PR-2 · ticket AH-2
 text idea · no upstream
 text main · no upstream
-click Worktrees (2)
 textmatch hub-task-ah-1-check-who-signs-in · \.agent-hub/worktrees/\S+ · Agent · pull request PR-1 · ticket AH-1
 settled
 shot branches
-click Worktrees (2)
 # Resting on a link shows its card.
-move 324 246
+move 823 200
 text Pull request PR-1 Check who signs in · Review requested
 shot card
 # Each opens, from the list and from the graph; the others are under "+1".
@@ -50,23 +47,34 @@ settled
 shot pull-request
 key Escape
 click Repos
-click last Open thread Try a dark theme
+notext Search branches
+click Branches: main
+text Local (6)
+settled
+# In the list: the graph under it has the same links.
+click 815 144
 sql SELECT count(*) FROM entities WHERE kind = 'ui_state' AND id = 'chat' AND body LIKE '%19d0000000c-1-0%' => 1
 click Repos
-click last 1 more
+click Branches: main
+type signup
+text Local (1)
+settled
+click 826 116
 settled
 shot more
 click Sign up
 sql SELECT count(*) FROM entities WHERE kind = 'ui_state' AND id = 'chat' AND body LIKE '%19d0000000b-1-0%' => 1
 click Repos
-click last Open ticket WW-9514
+click Branches: main
+type ww-9514
+text Local (1)
+settled
+click 780 116
 text Delete ticket
 text Open thread Sign up
 settled
 shot ticket
 click Repos
-click Hide files of demo
-notext 1 ahead of main
 click Open pull request PR-1
 text Approve
 key Escape

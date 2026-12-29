@@ -30,7 +30,6 @@ use super::repo_history::{HistoryEvent, RepoHistory};
 use super::repo_settings::RepoSettingsView;
 use super::repo_working::{RepoWorking, Showing, WorkingEvent, area_name};
 use super::resize_handle::{Split, pane_visible, show_pane, workspace_width};
-use super::sidebar::path_name;
 use super::sizes::{IconSize, SizeExt as _, Text};
 use super::workspace::WorkspaceView;
 use ar_data::app_usage::How;
@@ -406,7 +405,7 @@ impl WorkspaceView {
     }
 
     /// The tab row of `repo`: History, which has no close button, then each tab with one,
-    /// the one showing highlighted (a middle click closes one), and the repo's settings.
+    /// the one showing highlighted (a middle click closes one).
     fn render_tab_row(&self, repo: &Path, cx: &mut Context<Self>) -> AnyElement {
         let tabs = self.tabs_of(repo);
         let theme = cx.theme().clone();
@@ -462,7 +461,7 @@ impl WorkspaceView {
                     ),
             );
         }
-        let (graph, settings) = (repo.to_path_buf(), repo.to_path_buf());
+        let graph = repo.to_path_buf();
         let history = tabs.active.is_none();
         h_flex()
             .flex_none()
@@ -493,16 +492,6 @@ impl WorkspaceView {
                     .child("History"),
             )
             .child(row)
-            .child(
-                Button::new("repo-settings")
-                    .icon(icon(IconName::Settings, IconSize::Sm))
-                    .ghost()
-                    .small()
-                    // Named apart from the repo menu's Settings.
-                    .accessibility_label(SharedString::from(format!("Settings of {}", path_name(repo))))
-                    .tooltip("Settings")
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_settings_tab(&settings, cx))),
-            )
             .into_any_element()
     }
 

@@ -89,13 +89,12 @@ settled
 key ctrl+f
 type session
 text 2 commits
-click Show files of demo
-click Branches of demo
+click Branches: main
 click last main · no upstream
 notext 2 commits
 text Commit 1500
 # In a file, Ctrl+F isn't the graph's.
-click Files of demo
+click Show files of demo
 click README.md
 text Close README.md
 key ctrl+f

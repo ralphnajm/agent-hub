@@ -1,4 +1,4 @@
-//! Fetching a repo's remotes, over its commit graph: when they were last
+//! Fetching a repo's remotes, in the header over its commit graph: when they were last
 //! fetched or why they couldn't be, and the button that fetches them. While
 //! the graph is on screen and the window is in use, they're fetched by
 //! themselves too. It asks the `git_fetch` connector (`ar_store::git_fetch`)

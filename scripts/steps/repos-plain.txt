@@ -1,5 +1,5 @@
 # A folder that isn't a Git repo says so where the graph would be, its files
-# listed as ever and no branches beside them.
+# listed as ever. Its name opens its settings, and there's nothing to fetch.
 # setup: plain="$(dirname "$REPO")/plain" && mkdir -p "$plain" && printf 'Notes\n' > "$plain/notes.txt" && sed -i "s|\"repos\": \[|\"repos\": [\"$plain\", |" "$XDG/config/agent-hub/settings.json"
 # env: GIT_CEILING_DIRECTORIES=$REPO/..
 click Repos
@@ -7,8 +7,8 @@ click plain
 text Not a Git repo
 click Show files of plain
 text notes.txt
-notext Branches of plain
-click Settings of plain
+notext Fetch
+click Repo settings
 text Remove repo
 click History
 click notes.txt

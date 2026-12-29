@@ -68,6 +68,8 @@ mod pull_request_reviewer_answers;
 mod queued_usage_limit_notices;
 #[path = "2026_12_11_repo_storage_names.rs"]
 mod repo_storage_names;
+#[path = "2026_12_29_repo_views_without_branches.rs"]
+mod repo_views_without_branches;
 #[path = "2026_12_10_review_pins_and_claims_numbered.rs"]
 mod review_pins_and_claims_numbered;
 #[path = "2026_12_09_review_request_versions.rs"]
@@ -207,6 +209,8 @@ pub const SCRIPTS: &[Script] = &[
     history_of_files_only::SCRIPT,
     // Raw thread rows, which every script before reads without it.
     threads_moved::SCRIPT,
+    // Raw UI state.
+    repo_views_without_branches::SCRIPT,
     // Raw rows, last: bots, tickets, settings and views in their current shape.
     all_work_on_hub::SCRIPT,
 ];

@@ -21,7 +21,6 @@ rclick plain · main · Uncommitted changes
 text New chat in this repo
 text Reveal in folder
 shot menu
-# The menu's Settings, not the tab row's (Settings of plain).
 click Settings
 text Remove repo
 shot settings

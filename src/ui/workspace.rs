@@ -238,6 +238,8 @@ pub struct WorkspaceView {
     pub(super) repo_settings_tabs: HashMap<PathBuf, Entity<RepoSettingsView>>,
     /// Each repo's commit graph in Repos, once shown.
     pub(super) repo_graphs: HashMap<PathBuf, Entity<super::repo_graph::RepoGraph>>,
+    /// The branch dropdown in Repos' header while it's open, and the repo it's of.
+    pub(super) branch_picker: Option<(PathBuf, Entity<super::repo_branches::PickerList>)>,
     /// The commit picked in each, shown beside it.
     pub(super) repo_commits: HashMap<PathBuf, Entity<super::repo_commit::RepoCommit>>,
     /// What isn't committed in each, shown beside it.
@@ -618,6 +620,7 @@ impl WorkspaceView {
             repo_diffs: HashMap::new(),
             repo_settings_tabs: HashMap::new(),
             repo_graphs: HashMap::new(),
+            branch_picker: None,
             repo_commits: HashMap::new(),
             repo_workings: HashMap::new(),
             documents,
@@ -2035,7 +2038,7 @@ impl Render for WorkspaceView {
                     }),
             ),
             _ if reviews => Some(self.render_reviews_header(cx)),
-            _ if repos => Some(self.render_repos_header(cx)),
+            _ if repos => Some(self.render_repos_header(window, cx)),
             _ if documents => Some(self.render_documents_header(cx)),
             _ if history => Some(Self::render_history_header(cx)),
             _ if bots => Some(self.render_bots_header(cx)),

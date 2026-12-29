@@ -1,14 +1,15 @@
 //! Repos: the repos added, listed in the sidebar by name with their branch,
-//! each opening onto its files (the file viewer's tree, `ui::files`) or its
-//! branches (`ui::repo_branches`); in the
-//! main area, a repo's commit graph or the file opened from its tree.
+//! each opening onto its files (the file viewer's tree, `ui::files`); in the
+//! header, the repo's name, which opens its settings, and its branches
+//! (`ui::repo_branches`); in the main area, its commit graph or the file
+//! opened from its tree.
 
 use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
@@ -18,7 +19,7 @@ use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use super::board::Rail;
 use super::empty::empty_state;
 use super::files::{FileEvent, FilesPanel};
-use super::resize_handle::{Side, pane_toggle};
+use super::resize_handle::{Side, pane_toggle, workspace_width};
 use super::sidebar::{chevron, path_name};
 use super::workspace::WorkspaceView;
 use crate::app_usage::ran;
@@ -45,6 +46,7 @@ impl WorkspaceView {
         if self.sidebar.repo_page.as_ref().is_some_and(|page| !repos.contains(&page.repo)) {
             self.sidebar.repo_page = None;
         }
+        self.follow_branch_picker();
         let on_screen = self.graph_on_screen();
         for (repo, graph) in &self.repo_graphs {
             let on_screen = on_screen.as_ref() == Some(repo);
@@ -58,16 +60,13 @@ impl WorkspaceView {
             self.folder(repo, cx);
             if self.sidebar.expanded.contains(&SidebarGroup::Repo(repo.clone())) {
                 self.repo_panel(repo, cx);
-                self.repo_graph(repo, cx);
             }
         }
         self.prepare_repo_tabs(cx);
-        // Only where they show: the graph, the commit beside it, and the branches listed.
-        for repo in &repos {
-            let listed = self.sidebar.expanded.contains(&SidebarGroup::Repo(repo.clone())) && self.shows_branches(repo);
-            if listed || on_screen.as_ref() == Some(repo) {
-                self.follow_links(repo, cx);
-            }
+        // Only where they show: the graph, the commit beside it, and the branch dropdown.
+        let listed = self.branch_picker.as_ref().map(|(repo, _)| repo.clone());
+        if let Some(repo) = on_screen.or(listed) {
+            self.follow_links(&repo, cx);
         }
     }
 
@@ -222,13 +221,7 @@ impl WorkspaceView {
                 } else {
                     v_flex().mx_1().children(rows).into_any_element()
                 };
-                let in_git = !self.outside_git(repo, cx);
-                if in_git {
-                    list = list.child(self.render_repo_lists(index, repo, cx));
-                }
-                let under =
-                    if in_git && self.shows_branches(repo) { self.render_repo_branches(repo, cx) } else { tree };
-                list = list.child(div().id(("repo-tree", index)).child(under));
+                list = list.child(div().id(("repo-tree", index)).child(tree));
             }
         }
         list.into_any_element()
@@ -309,7 +302,7 @@ impl WorkspaceView {
                     div()
                         .id("repo-dirty")
                         .flex_none()
-                        .size(gpui::px(6.))
+                        .size(px(6.))
                         .rounded_full()
                         .bg(theme.warning)
                         .tooltip(|window, cx| Tooltip::new("Uncommitted changes").build(window, cx)),
@@ -344,23 +337,58 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// The title bar's header in Repos: the repo shown.
-    pub(super) fn render_repos_header(&self, cx: &App) -> AnyElement {
-        let name = self.sidebar.repo_page.as_ref().map_or_else(|| "Repos".to_owned(), |page| path_name(&page.repo));
-        let beside = self.sidebar.repo_page.as_ref().and_then(|page| self.beside_tab(&page.repo, cx));
-        h_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .pl_4()
+    /// The title bar's header in Repos: the repo shown, whose name opens its settings, the branch
+    /// checked out over the dropdown of the others, and when its remotes were fetched.
+    pub(super) fn render_repos_header(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let bar = h_flex().flex_1().min_w_0().h_full().text(Text::Sm, cx);
+        let muted = cx.theme().muted_foreground;
+        let titled = |name: String| {
+            h_flex()
+                .min_w_0()
+                .gap_2()
+                .child(icon(IconName::FolderGit2, IconSize::Sm).flex_none().text_color(muted))
+                .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
+        };
+        let Some(repo) = self.sidebar.repo_page.as_ref().map(|page| page.repo.clone()) else {
+            return bar.pl_4().child(titled("Repos".to_owned())).into_any_element();
+        };
+        let beside = self.beside_tab(&repo, cx);
+        let narrow = workspace_width(window, cx) < px(720.);
+        let settings = repo.clone();
+        let name = Button::new("repo-name")
+            .ghost()
+            .h_7()
+            // A long branch gives way before the repo's name does.
+            .flex_none()
+            .max_w(px(if narrow { 140. } else { 240. }))
+            .px_2()
+            .accessibility_label("Repo settings")
+            .tooltip("Repo settings")
+            .on_click(cx.listener(move |this, _, _, cx| this.open_settings_tab(&settings, cx)))
+            .child(titled(path_name(&repo)).text(Text::Sm, cx));
+        let fetch = (!self.outside_git(&repo, cx)).then(|| self.render_fetch_slot(&repo, narrow, cx));
+        bar.pl_2()
             .gap_2()
-            .text(Text::Sm, cx)
-            .child(icon(IconName::FolderGit2, IconSize::Sm).text_color(cx.theme().muted_foreground))
-            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
-            .when(self.sidebar.repo_page.is_some(), |bar| {
-                bar.child(div().flex_1()).children(beside.map(|what| pane_toggle(Pane::RepoHistory, Side::Right, what)))
-            })
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_3()
+                    .child(name)
+                    .children(self.render_branch_picker(&repo, cx).into_iter().flatten()),
+            )
+            .children(fetch)
+            .children(beside.map(|what| pane_toggle(Pane::RepoHistory, Side::Right, what)))
             .into_any_element()
+    }
+
+    /// When the remotes were fetched and the button that fetches them, over the graph. Its place is the
+    /// same whatever it says, on every tab, so the branch beside it keeps its room.
+    fn render_fetch_slot(&self, repo: &Path, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+        let width = if narrow { 132. } else { 280. };
+        let graph = self.repo_graphs.get(repo).filter(|_| self.active_tab(repo).is_none()).cloned();
+        let fetch = graph.and_then(|graph| graph.update(cx, |graph, cx| graph.render_fetch(cx)));
+        h_flex().flex_none().w(px(width)).gap_1().justify_end().children(fetch.into_iter().flatten()).into_any_element()
     }
 
     /// Repos' main area: the file open, or the repo's graph.

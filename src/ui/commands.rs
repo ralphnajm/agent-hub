@@ -157,7 +157,7 @@ impl WorkspaceView {
         if self.terminals_open(cx) {
             beside.insert(Place::Terminal);
         }
-        if review.is_none() && self.branches_listed() {
+        if self.branch_picker.is_some() {
             beside.insert(Place::RepoBranches);
         }
         if self.board.new_task.as_ref().is_some_and(|form| form.open) {

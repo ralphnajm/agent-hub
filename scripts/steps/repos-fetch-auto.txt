@@ -18,7 +18,7 @@ text Not fetched yet
 noentity remote_fetch remote=origin
 text main · up to date with origin/main
 # On again, it comes with the graph.
-click Settings of demo
+click Repo settings
 click Fetch while its history is open
 within 10 entity auto_fetch on=true
 noentity remote_fetch remote=origin

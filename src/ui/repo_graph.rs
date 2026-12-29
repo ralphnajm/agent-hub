@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AppContext as _, Bounds, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+    AnyElement, AppContext as _, Bounds, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, PathBuilder, Pixels, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
     Styled as _, Task, UniformListScrollHandle, Window, canvas, div, fill, point, prelude::FluentBuilder as _, px,
     size, uniform_list,
@@ -22,7 +22,7 @@ use gpui::{
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
-use super::repo_branches::{NAMED, upstream_mark, upstream_words};
+use super::repo_branches::NAMED;
 use super::repo_commit::{Picked, files_words};
 use super::repo_links::{self, Link, Links, link, more};
 use super::repo_search::Search;
@@ -206,8 +206,6 @@ pub struct RepoGraph {
     pub(super) search: Search,
     scroll: UniformListScrollHandle,
     swapping: Task<()>,
-    /// How many rows each long section of the Branches list shows, where more were asked for.
-    listed: HashMap<String, usize>,
 }
 
 impl RepoGraph {
@@ -257,7 +255,6 @@ impl RepoGraph {
             search,
             scroll: UniformListScrollHandle::new(),
             swapping: Task::ready(()),
-            listed: HashMap::new(),
         };
         this.refs_moved(cx);
         this.graph_read(cx);
@@ -291,16 +288,6 @@ impl RepoGraph {
             self.links = links;
             self.name_commits(cx);
         }
-    }
-
-    pub fn listed(&self, section: &str) -> usize {
-        self.listed.get(section).copied().unwrap_or(super::repo_branches::LISTED)
-    }
-
-    pub fn list_more(&mut self, section: &str, cx: &mut Context<Self>) {
-        let more = self.listed(section) + super::repo_branches::MORE;
-        self.listed.insert(section.to_owned(), more);
-        cx.notify();
     }
 
     /// Whether it's on screen: only then is its graph kept up to date.
@@ -491,7 +478,6 @@ impl RepoGraph {
 
     /// Picks `commit` and goes to it, or for a stash to `at`, the commit it was made on, leaving the search.
     pub fn go(&mut self, commit: String, at: Option<String>, cx: &mut Context<Self>) {
-        self.search.close();
         self.forget_search(cx);
         self.go_to(commit, at, cx);
     }
@@ -583,44 +569,6 @@ impl RepoGraph {
         let Some(Pick::Commit(picked)) = &self.picked else { return None };
         let stash = self.refs(cx).and_then(|refs| refs.stashes.iter().find(|stash| stash.commit == *picked));
         Some(stash.map_or(picked, |stash| &stash.parent).clone())
-    }
-
-    /// Where the branch checked out stands, and when the remotes were fetched.
-    fn render_head(&self, narrow: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let refs = self.refs(cx)?;
-        let branch = refs.head.branch.as_ref();
-        let name = match (branch, &refs.head.commit) {
-            (Some(branch), _) => branch.clone(),
-            (None, Some(commit)) => format!("Detached at {}", commit.get(..7).unwrap_or(commit)),
-            (None, None) => return None,
-        };
-        let found = branch.and_then(|name| refs.branches.iter().find(|branch| branch.name == *name));
-        let upstream = found.map(|branch| &branch.upstream);
-        let words = upstream.map_or_else(|| name.clone(), |upstream| format!("{name} · {}", upstream_words(upstream)));
-        let head = h_flex()
-            .id("graph-head")
-            .role(gpui::Role::Label)
-            .aria_value(SharedString::from(words.clone()))
-            .tooltip(move |window, cx| Tooltip::new(words.clone()).build(window, cx))
-            .min_w(px(96.))
-            .gap_2()
-            .child(icon(IconName::GitBranch, IconSize::Sm).text_color(cx.theme().primary))
-            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
-            .children(upstream.map(|upstream| upstream_mark(upstream, cx)));
-        Some(
-            h_flex()
-                .flex_none()
-                .h(px(36.))
-                .pl_3()
-                .pr_2()
-                .gap_2()
-                .text(Text::Sm, cx)
-                .child(head)
-                .child(div().flex_1())
-                .children(if narrow { self.render_search_button(cx) } else { None })
-                .children(self.render_fetch(cx).into_iter().flatten())
-                .into_any_element(),
-        )
     }
 
     /// The row of what isn't committed, over the commits.
@@ -975,17 +923,11 @@ impl Render for RepoGraph {
                 .into_any_element()
             }
         };
-        // Its own row, or where it's narrow the head's place once it's opened.
-        let (head, search) = if narrow && self.search_is_open() {
-            (None, self.render_search(true, window, cx))
-        } else {
-            (self.render_head(narrow, cx), if narrow { None } else { self.render_search(false, window, cx) })
-        };
+        let search = self.render_search(window, cx);
         v_flex()
             .size_full()
             .relative()
             .child(self.render_search_rest())
-            .children(head)
             .children(search)
             .child(div().flex_1().min_h_0().child(body))
     }

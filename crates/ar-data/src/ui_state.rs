@@ -665,10 +665,6 @@ pub struct RepoSearch {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RepoView {
-    /// Whether the sidebar lists its branches, rather than its files.
-    pub branches: bool,
-    /// The sections of that list folded or opened by the user, as it names them.
-    pub toggled: BTreeSet<String>,
     /// The commit picked in its graph.
     pub commit: Option<String>,
     /// Whether its uncommitted changes were picked there instead.
@@ -726,7 +722,7 @@ pub struct SidebarState {
     /// The tabs open in each repo in Repos. A repo with none but a file in
     /// `repo_page` (saved before tabs) opens that file as its one tab.
     pub repo_tabs: BTreeMap<PathBuf, RepoTabs>,
-    /// How each repo's branches and graph were left in Repos.
+    /// How each repo's graph was left in Repos.
     pub repo_views: BTreeMap<PathBuf, RepoView>,
     /// The document open in Documents, by its key (such as `DOC-3`).
     pub document: Option<String>,
@@ -1180,8 +1176,6 @@ mod tests {
             repo_views: [(
                 repo.clone(),
                 RepoView {
-                    branches: true,
-                    toggled: ["tags".into()].into(),
                     commit: Some("1a2b3c4d".into()),
                     uncommitted: true,
                     top: Some("5e6f7a8b".into()),

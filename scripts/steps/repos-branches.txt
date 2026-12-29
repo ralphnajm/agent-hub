@@ -1,0 +1,73 @@
+# The branch dropdown beside the repo's name finds one of hundreds of branches, tags, worktrees and
+# stashes by its name, with the keys. Picking one goes to its commit from any tab and checks nothing
+# out. Detached, the button has the commit. The repo's name opens its settings, by the keyboard too.
+# setup: cd "$REPO" && git commit -q --allow-empty -m 'Far away' && far=$(git rev-parse HEAD) && git tag v0.9 && git commit -q --allow-empty -m 'Newer' && for n in $(seq -w 1 400); do echo "create refs/heads/feature/$n-part $far"; echo "create refs/remotes/upstream/feature/$n-part $far"; done | git update-ref --stdin && git checkout -q -b a-branch-whose-name-is-far-too-long-to-fit-in-the-header-of-a-narrow-window
+click Repos
+click demo · a-branch-whose-name-is-far-too-long-to-fit-in-the-header-of-a-narrow-window
+text Current branch a-branch-whose-name-is-far-too-long-to-fit-in-the-header-of-a-narrow-window
+described Branches: a-branch-whose-name-is-far-too-long-to-fit-in-the-header-of-a-narrow-window => a-branch-whose-name-is-far-too-long-to-fit-in-the-header-of-a-narrow-window
+settled
+shot header
+# From a file's tab, one far down the list.
+click Show files of demo
+click README.md
+text Close README.md
+click Branches: a-branch-whose-name-is-far-too-long-to-fit-in-the-header-of-a-narrow-window
+text Local (402)
+settled
+shot open
+type 0-part
+text Local (40)
+text feature/010-part · no upstream
+key ctrl+a
+type 387
+text Local (1)
+text upstream (1)
+settled
+shot found
+key Down Return
+text Commit Far away
+notext Local (1)
+text Close README.md
+sh test "$(git -C "$REPO" branch --show-current)" = a-branch-whose-name-is-far-too-long-to-fit-in-the-header-of-a-narrow-window
+# The first match is picked where nothing local matches, and after a search that found nothing.
+click Newer
+text Commit Newer
+click Branches: a-branch-whose-name-is-far-too-long-to-fit-in-the-header-of-a-narrow-window
+type zzz
+text No matching branches
+key ctrl+a
+type v0.9
+text Tags (1)
+key Return
+text Commit Far away
+# Escape closes it alone.
+click last README.md
+text Close README.md
+click Branches: a-branch-whose-name-is-far-too-long-to-fit-in-the-header-of-a-narrow-window
+text Local (402)
+key Escape
+notext Local (402)
+text README.md
+notext Commit Far away
+# Detached, it's on the commit.
+sh git -C "$REPO" checkout -q --detach
+within 15 textmatch Branches: Detached at [0-9a-f]{7}
+settled
+shot detached
+# By the keyboard: the sidebar's button, the name, then the dropdown, which has the keys again once closed.
+click last README.md
+sh git -C "$REPO" checkout -q main
+within 15 text Branches: main
+text Close README.md
+click History
+text Current branch main
+key Tab Tab Tab
+settled
+shot focus
+key Return
+text Local (402)
+key Escape
+notext Local (402)
+key shift+Tab Return
+text Remove repo

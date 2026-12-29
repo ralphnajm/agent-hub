@@ -1,5 +1,5 @@
 # A long history is read a page at a time as it's scrolled, stays where it was
-# when a commit arrives, and is read on to an old tag picked in the sidebar.
+# when a commit arrives, and is read on to an old tag picked in the branch dropdown.
 # setup: cd "$REPO" && base=$(git rev-parse HEAD) && now=$(date +%s) && { for n in $(seq 1 3000); do s="Commit $n"; printf 'commit refs/heads/main\nmark :%d\ncommitter Demo <demo@example.com> %d +0000\ndata %d\n%s\n' "$n" "$((now - (3001 - n) * 60))" "${#s}" "$s"; if [ "$n" = 1 ]; then echo "from $base"; else echo "from :$((n - 1))"; fi; echo; done; } | git fast-import --quiet --force && git tag old main~2800
 click Repos
 click demo · main
@@ -31,10 +31,10 @@ restart
 settled
 shot restored
 notext Commit 3000
-click Show files of demo
-click Branches of demo
-click Tags (1)
-click old
+click Branches: main
+text Tags (1)
+type old
+key Return
 within 15 text Commit Commit 200
 text Tag old
 entity git_graph commits=3000 more=true

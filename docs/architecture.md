@@ -450,7 +450,7 @@ Repos shows a repo's commit graph, which follows the same path in these parts:
   and in a repo of 30,000 commits it takes less time than git's own path patterns. Case never counts. An author's
   address is searched only for a query with an `@`, as most commits of a repo share a domain. Merges aren't listed
   by path.
-- **Fetching.** The button over the graph asks for a fetch of the repo's remotes (`FetchAction::Ask`, a
+- **Fetching.** The button in the header, while the graph shows, asks for a fetch of the repo's remotes (`FetchAction::Ask`, a
   `fetch_request`). While the graph is on screen in the window in use, so does the view itself, for those last
   fetched over 5 minutes ago (`AskDue`), unless that's off in the repo's settings (`auto_fetch`). A connector of
   its own (`git_fetch`, [`ar_store::git_fetch`](../crates/ar-store/src/git_fetch.rs)) runs them, each remote on a
@@ -475,13 +475,17 @@ Repos shows a repo's commit graph, which follows the same path in these parts:
   diff is open: a `working_diff` entity names it in the cache (`work-<hash>`), where the next takes its place.
   Files over 4 MB are never read for their lines, there or in a commit (`core.bigFileThreshold`). The index is
   never written, and opening a file doesn't wait for the rest.
+- **The branch dropdown.** [`ui::repo_branches`](../src/ui/repo_branches.rs) lists what `git_refs` holds in the header,
+  beside the repo's name, in one searchable list: every section is searched whole, and only the rows on screen are drawn.
+  Picking a row goes to its commit in the graph (`RepoGraph::go`) and never checks anything out, so the button names
+  what `HEAD` is on. While it's open its rows stay as they were, and only what they say follows the refs.
 - **What a branch belongs to.** [`ui::repo_links`](../src/ui/repo_links.rs) matches branches, worktrees and
   commits with pull requests, tickets and threads in one pure function, from the tasks and threads the workspace has
   in memory: nothing is read from Git or a host for it, and nothing is stored. A pull request matches its head
   branch, and the commit it became. A ticket matches where its worker's and planner's threads worked. A thread
   matches its worktree's folder and its last branch, or the branch its `worktree_removal` names once the worktree is
   gone. The default branch matches no thread, and a bot's thread shows as its ticket alone. Branch names count only
-  within the repo. It runs for a repo whose graph or branches show, when the tasks, threads, removals or refs
+  within the repo. It runs for a repo whose graph or branch dropdown shows, when the tasks, threads, removals or refs
   changed since (`From`), and the rows look up what it found.
 
 A file's history is a `git_history` entity per repo and file
@@ -494,8 +498,8 @@ last are kept of a repo. A commit's tab keeps the history it was picked in (`Rep
 neighbours take its place in the tab. What a commit says, with its files and their counts
 (3,000 at most), is `git_content`'s `Info` content (`info-<commit>`), and what it changed in one file its `File`
 content (`file-<commit>-<hash of the path>`), both read by [`ar_repo::commit`](../crates/ar-repo/src/commit.rs)
-against its first parent. The pull request screen keeps to whole ranges and commits (`Range`, `Commit`). The tabs (`repo_tabs`), and where each repo's graph and
-branches were left (`repo_views`), are kept in the sidebar's UI state.
+against its first parent. The pull request screen keeps to whole ranges and commits (`Range`, `Commit`). The tabs (`repo_tabs`), and where each repo's graph
+was left (`repo_views`), are kept in the sidebar's UI state.
 
 What still runs outside the data layer, and why: the agents' sessions (the runner drives each
 agent's CLI under the supervisor; that's what a thread is), the repository watcher (it watches

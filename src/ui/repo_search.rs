@@ -41,8 +41,6 @@ pub(super) struct Search {
     /// As it's typed.
     text: String,
     by: By,
-    /// Whether the field shows where it's narrow, over what the branch checked out says.
-    open: bool,
     /// Made when it's first drawn.
     input: Option<Entity<InputState>>,
     /// Whether the field has yet to take `text`, changed from elsewhere.
@@ -73,7 +71,6 @@ impl Search {
             picked: !left.text.is_empty(),
             text: left.text,
             by: if left.by_path { By::Path } else { By::Text },
-            open: false,
             input: None,
             stale: false,
             asked,
@@ -91,11 +88,6 @@ impl Search {
     /// Whether what it found shows in the graph's place.
     pub(super) fn is_on(&self) -> bool {
         !self.query().is_empty()
-    }
-
-    /// Folds the field away, where it's narrow.
-    pub(super) fn close(&mut self) {
-        self.open = false;
     }
 
     pub(super) fn note(&self) -> Option<RepoSearch> {
@@ -207,10 +199,9 @@ impl RepoGraph {
             .input
             .as_ref()
             .is_some_and(|input| gpui::Focusable::focus_handle(input.read(cx), cx).is_focused(window));
-        if !typing && !self.search.open && self.search.text.is_empty() {
+        if !typing && self.search.text.is_empty() {
             return false;
         }
-        self.search.close();
         self.leave_search(cx);
         self.search.rest.focus(window, cx);
         true
@@ -222,7 +213,6 @@ impl RepoGraph {
             return;
         }
         crate::app_usage::ran(Command::SearchCommits, how);
-        self.search.open = true;
         self.search_input(window, cx).update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
@@ -280,33 +270,8 @@ impl RepoGraph {
         self.pick(Pick::Commit(id), cx);
     }
 
-    /// The button that opens the field where it's `narrow`.
-    pub(super) fn render_search_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.can_search().then(|| {
-            Button::new("search-commits")
-                .icon(icon(IconName::Search, IconSize::Sm))
-                .ghost()
-                .small()
-                .accessibility_label("Search commits")
-                .tooltip("Search commits")
-                .on_click(cx.listener(|this, _, window, cx| this.open_search(How::Button, window, cx)))
-                .into_any_element()
-        })
-    }
-
-    /// Whether the field takes the place of what's over the graph, where it's narrow.
-    pub(super) fn search_is_open(&self) -> bool {
-        self.can_search() && (self.search.open || self.search.is_on())
-    }
-
-    /// The field, with how many it found, and the switch to search by path. Where it's `narrow`
-    /// it can be closed.
-    pub(super) fn render_search(
-        &mut self,
-        narrow: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// The field, with how many it found, and the switch to search by path.
+    pub(super) fn render_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.can_search() {
             return None;
         }
@@ -329,7 +294,7 @@ impl RepoGraph {
         });
         let field = Input::new(&input)
             .small()
-            .cleanable(!narrow)
+            .cleanable(true)
             .aria_label("Search commits")
             .prefix(icon(IconName::Search, IconSize::Sm).text_color(muted))
             .when_some(count, Input::suffix);
@@ -348,17 +313,6 @@ impl RepoGraph {
                 this.search_input(window, cx).update(cx, |input, cx| input.focus(window, cx));
                 cx.notify();
             }));
-        let close = narrow.then(|| {
-            Button::new("close-search")
-                .icon(icon(IconName::X, IconSize::Sm))
-                .ghost()
-                .small()
-                .accessibility_label("Close search")
-                .tooltip("Close")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.close_search(window, cx);
-                }))
-        });
         Some(
             h_flex()
                 .flex_none()
@@ -380,7 +334,6 @@ impl RepoGraph {
                 }))
                 .child(div().flex_1().min_w_0().child(field))
                 .child(path)
-                .children(close)
                 .into_any_element(),
         )
     }

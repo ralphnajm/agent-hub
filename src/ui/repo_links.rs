@@ -3,7 +3,7 @@
 //! there, and the pull request a commit merged. [`links`] matches them, from
 //! what's stored here alone; it runs once for a repo that shows, and again when
 //! something it reads changed ([`From`]), never for a row or a frame. The
-//! Branches list, the graph and the commit panel show what it found with
+//! branch dropdown, the graph and the commit panel show what it found with
 //! [`link`] and [`more`].
 
 use std::cmp::Reverse;
@@ -63,7 +63,7 @@ impl Link {
         }
     }
 
-    fn name(&self) -> &str {
+    pub fn name(&self) -> &str {
         self.key.as_deref().unwrap_or(&self.title)
     }
 

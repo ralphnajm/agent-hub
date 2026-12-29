@@ -1,5 +1,5 @@
 # A repo opens on its commit graph: every branch's commits, a merge's two
-# lines, and the names on them. The sidebar's Branches tab says how each local
+# lines, and the names on them. The branch dropdown says how each local
 # branch stands to its upstream; picking one, a tag or a stash goes to its
 # commit. A commit made elsewhere arrives by itself, and all of it is there
 # after a restart.
@@ -34,24 +34,25 @@ textmatch Close b\.txt @ [0-9a-f]{7}
 # The branches, and how they stand.
 click Show files of demo
 text README.md
-click Branches of demo
-notext README.md
+notext Branches of demo
+click Branches: main
 text main · 2 ahead, 1 behind origin/main
 text gone · origin/gone is gone
 text idea · no upstream
 text origin (1)
-notext v1.0
-click Tags (1)
-click Worktrees (2)
-click Stashes (1)
+text Tags (1)
+text Worktrees (2)
+text Stashes (1)
 text Detached · .claude/worktrees/look · Agent
 settled
 shot branches
 click v1.0
 text Commit Add a page
+click Branches: main
 click On main: Half done
 text Commit On main: Half done
 text d.txt
+click Branches: main
 click gone · origin/gone is gone
 text Commit Try another way
 # Committed elsewhere.
@@ -62,11 +63,10 @@ text main · 3 ahead, 1 behind origin/main
 restart
 text From a terminal
 text Commit Try another way
-text gone · origin/gone is gone
-text v1.0
+notext gone · origin/gone is gone
 sql SELECT count(*) FROM app_usage WHERE name IN ('repo.graph', 'repo.branches') => 2
 # The address is in the settings, without its password.
-click Settings of demo
+click Repo settings
 text origin: https://example.com/demo.git
 text Remove repo
 notext Commit Try another way

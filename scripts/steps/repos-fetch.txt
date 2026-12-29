@@ -1,5 +1,5 @@
-# A repo's remotes are fetched from the button over its graph: what others pushed shows as behind,
-# a branch deleted there is folded away and nothing here is deleted. The bar says how long ago that
+# A repo's remotes are fetched from the button at the end of the header: what others pushed shows as behind,
+# a branch deleted there is folded away and nothing here is deleted. Beside it is how long ago that
 # was, and why a fetch didn't work, without the address. (Opening the graph fetches once by itself.)
 # setup: cd "$REPO" && git init -q --bare -b main ../origin.git && git remote add origin ../origin.git && git push -q -u origin main && git push -q origin main:old main:mine && git clone -q ../origin.git ../other && git -C ../other config remote.origin.url "$REPO/../origin.git"
 click Repos
@@ -16,14 +16,15 @@ notext Remote branch origin/old
 text Fetched just now
 settled
 shot fetched
-click Show files of demo
-click Branches of demo
+click Branches: main
 text origin (2)
-click No longer on origin (1)
+text No longer on origin (1)
 text old
 sh cd "$REPO" && git show-ref --verify -q refs/remotes/origin/old && ! git show-ref --verify -q refs/tags/theirs && test ! -e .git/FETCH_HEAD && test "$(git rev-parse main)" = "$(git rev-list --max-parents=0 main)"
 settled
 shot gone
+key Escape
+notext No longer on origin (1)
 # While a slow one runs, the graph can be used.
 sh cd "$REPO" && git config remote.origin.uploadpack 'sleep 4; git-upload-pack'
 click Fetch

@@ -23,7 +23,8 @@ text Start the demo
 text Current branch main
 text main · no upstream
 shot graph
-click Settings of demo
+# The repo's name opens its settings.
+click Repo settings
 text Remote: None
 click Close Settings
 text Start the demo
@@ -52,6 +53,6 @@ key Escape
 text Start the demo
 text Close main.rs
 notext src/main.rs
-click Branches of demo
-click Worktrees (2)
+click Branches: main
+type worktree-fix
 text worktree-fix · .claude/worktrees/fix · Agent

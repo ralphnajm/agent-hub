@@ -411,6 +411,7 @@ impl MainView {
         let appearance = cx.observe_window_appearance(window, |_, _, cx| theme::apply(cx));
         let geometry = settings.main_window;
         Self::report_newer_files(window, cx);
+        Self::tell_full_access(window, cx);
         let mut away: Option<std::time::Instant> = None;
         let activation = cx.observe_window_activation(window, move |_, window, cx| {
             if window.is_window_active() {
@@ -470,6 +471,27 @@ impl MainView {
             }
         })
         .detach();
+    }
+
+    /// Says once, to someone whose agents asked before they acted, that Hub doesn't.
+    fn tell_full_access(window: &mut Window, cx: &mut Context<Self>) {
+        struct FullAccess;
+        if !places::store().read(|state| state.full_access_notice) {
+            return;
+        }
+        // Once the window is there to show it.
+        cx.defer_in(window, |_, window, cx| {
+            const WAITS: &str = "Your chats, bots and tickets run on Hub now, which acts without asking. Work the \
+                                 update cut off waits until you press Continue in its chat.";
+            let note = gpui_component::notification::Notification::info(WAITS)
+                .title("Hub always has full access")
+                .id::<FullAccess>()
+                .autohide(false);
+            window.push_notification(note, cx);
+            // For the checks: a toast isn't in the accessibility tree.
+            tracing::info!("Said that Hub always has full access");
+            places::store().update(|state| state.full_access_notice = false);
+        });
     }
 
     fn save_geometry(&mut self, window: &Window) {

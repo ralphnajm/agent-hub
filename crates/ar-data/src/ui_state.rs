@@ -249,6 +249,9 @@ pub struct UiState {
     /// How tall the terminals' panel is, once the user resized it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal_height: Option<f32>,
+    /// Whether to say once that Hub has full access, to someone whose agents
+    /// asked first until their work moved to it.
+    pub full_access_notice: bool,
 }
 
 /// How a review lays out the two versions of a diff.
@@ -288,6 +291,7 @@ impl Default for UiState {
             quick_filters: BTreeMap::new(),
             review_layout: ReviewLayout::default(),
             terminal_height: None,
+            full_access_notice: false,
         }
     }
 }

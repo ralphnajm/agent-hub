@@ -1441,8 +1441,7 @@ impl WorkspaceView {
                 continue;
             }
             // Its own agent, or who takes over from it, whose limits then count.
-            let successor = agents::successor(meta.agent, &self.agents);
-            let agent = successor.unwrap_or(meta.agent);
+            let agent = agents::successor(meta.agent, &self.agents).unwrap_or(meta.agent);
             if !self.agents.iter().any(|known| known.kind == agent)
                 || matches!(
                     self.catalog.read(cx).readiness.get(&agent),
@@ -1454,11 +1453,8 @@ impl WorkspaceView {
             }
             let limited = UsageBook::global(cx)
                 .and_then(|book| {
-                    let model = match successor {
-                        Some(_) => self.catalog.read(cx).model.get(&agent).map(String::as_str),
-                        None => meta.model.as_deref(),
-                    };
-                    let plan = agent.plan(model)?;
+                    // Its provider stays, whoever takes over.
+                    let plan = meta.agent.plan(meta.model.as_deref())?;
                     book.read(cx).status(plan).map(|status| status.is_limited(crate::clock::now()))
                 })
                 .unwrap_or(false);

@@ -7,7 +7,7 @@ use ar_store::settings::Settings;
 
 mod nearest;
 
-pub use nearest::{Use, asked, nearest};
+pub use nearest::{Use, asked, moved, nearest};
 
 static CLAUDE: ar_claude::ClaudeAdapter = ar_claude::ClaudeAdapter;
 static CODEX: ar_codex::CodexAdapter = ar_codex::CodexAdapter;

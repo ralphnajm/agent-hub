@@ -32,7 +32,7 @@ use ar_store::thread_data::ThreadAction;
 use ar_store::threads::{Participant, TitleSource, new_thread_id};
 use ar_store::ui_state::Pane;
 use ar_tasks::participants::bot_of;
-use ar_tasks::{Role, ThreadRef};
+use ar_tasks::{AgentSpec, Role, ThreadRef};
 
 /// A bot being made.
 pub struct BotForm {
@@ -153,11 +153,12 @@ impl WorkspaceView {
             let init = ThreadInit { bot: Some(link), ..ThreadInit::new(bot.thread.clone()) };
             let runner = self.add_runner(&home, init, cx);
             // A new thread of a bot whose agent is gone starts on who takes over, when it may by itself.
+            let named = AgentSpec { kind: bot.agent, model: bot.model.clone(), effort: bot.effort.clone() };
             let successor = agents::successor(bot.agent, &self.agents).filter(|_| self.bot_can_take(bot));
-            runner.update(cx, |runner, _| match successor {
-                Some(agent) => runner.choose(agent, None, None),
-                None => runner.choose(bot.agent, bot.model.clone(), bot.effort.clone()),
-            });
+            let models = self.catalog.read(cx).models_of(AgentKind::Hub);
+            let moved = successor.and_then(|_| agents::moved(&named, models, Use::Chat).ok());
+            let spec = moved.unwrap_or(named);
+            runner.update(cx, |runner, _| runner.choose(spec.kind, spec.model, spec.effort));
             runner
         });
         let link = BotLink { store: self.bot_store.clone(), id: bot.id.clone() };

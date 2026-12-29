@@ -146,6 +146,34 @@ pub fn nearest(
     Some((spec(Some(model.id.clone()), lowered(effort, model)), took))
 }
 
+/// What work from before, of `spec` on Claude Code or Codex, goes on with on
+/// Agent Hub's own agent with its `models`: [`nearest`], so its provider stays.
+/// Before its models are known, the same model by its id where that says it,
+/// else the provider's own default.
+///
+/// # Errors
+/// When the provider isn't signed in: another's model is for someone to pick.
+pub fn moved(spec: &AgentSpec, models: &[ModelOption], work: Use) -> Result<AgentSpec, String> {
+    if let Some((spec, _)) = nearest(spec.kind, spec.model.as_deref(), spec.effort.as_deref(), models, work) {
+        return Ok(spec);
+    }
+    let provider = provider_of(spec.kind);
+    if !models.is_empty() {
+        let name = provider.map_or("Its provider", Provider::name);
+        return Err(format!("{name} isn't signed in: sign in under Settings › Models, or pick another model"));
+    }
+    let named = |start: &str| spec.model.as_deref().filter(|model| model.starts_with(start));
+    let model = match provider {
+        Some(Provider::Claude) => Some(format!("claude-code/{}", named("claude-").unwrap_or("default"))),
+        Some(Provider::ChatGpt) => named("gpt-").map(|model| format!("openai-codex/{model}")),
+        None => spec.model.clone(),
+    };
+    // Codex's own levels above the highest there is here.
+    let effort =
+        spec.effort.as_deref().map(|effort| if ["ultra", "persistent"].contains(&effort) { "max" } else { effort });
+    Ok(AgentSpec { kind: AgentKind::Hub, model, effort: effort.map(str::to_owned) })
+}
+
 /// What a tool's `agent`, `model` and `effort` come to, with what to say when
 /// it's another model than the one named.
 ///
@@ -369,6 +397,38 @@ mod tests {
         }
         let plain = [option("claude-code/claude-haiku-4", "Claude Haiku 4", &[])];
         assert_eq!(nearest(CLAUDE, Some("haiku"), Some("high"), &plain, TICKET).unwrap().0.effort, None);
+    }
+
+    #[test]
+    fn work_from_before_keeps_its_provider_or_waits_for_its_sign_in() {
+        let spec = |kind, model: Option<&str>, effort: Option<&str>| AgentSpec {
+            kind,
+            model: model.map(str::to_owned),
+            effort: effort.map(str::to_owned),
+        };
+        let ids = |agent, model, effort, models: &[ModelOption]| {
+            let spec = moved(&spec(agent, model, effort), models, Use::Chat).unwrap();
+            (spec.model, spec.effort)
+        };
+        let is = |model: &str, effort: Option<&str>| (Some(model.to_owned()), effort.map(str::to_owned));
+        assert_eq!(ids(CLAUDE, None, None, &models()), is("claude-code/default", None));
+        assert_eq!(
+            ids(CODEX, Some("gpt-6.2-sol"), Some("ultra"), &models()),
+            is("openai-codex/gpt-6.2-sol", Some("max"))
+        );
+        // A ticket that asks for the strongest gets its own provider's.
+        let strongest = Use::Ticket { strongest: true };
+        assert!(moved(&spec(CLAUDE, None, None), &models(), strongest).unwrap().model.unwrap().contains("fable"));
+        assert!(moved(&spec(CODEX, None, None), &models(), strongest).unwrap().model.unwrap().contains("astra"));
+        // Before Hub's models are known.
+        assert_eq!(ids(CLAUDE, Some("opus"), Some("high"), &[]), is("claude-code/default", Some("high")));
+        assert_eq!(ids(CLAUDE, Some("claude-opus-5-5"), None, &[]), is("claude-code/claude-opus-5-5", None));
+        assert_eq!(ids(CODEX, Some("gpt-6.2-sol"), Some("ultra"), &[]), is("openai-codex/gpt-6.2-sol", Some("max")));
+        assert_eq!(ids(CODEX, None, None, &[]), (None, None));
+        // Signed out, it never goes to the other provider by itself.
+        let gpt: Vec<_> = models().into_iter().filter(|model| model.id.starts_with("openai")).collect();
+        let refused = moved(&spec(CLAUDE, Some("opus"), None), &gpt, Use::Chat).unwrap_err();
+        assert!(refused.starts_with("Claude isn't signed in"), "{refused}");
     }
 
     #[test]

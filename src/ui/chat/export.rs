@@ -155,6 +155,7 @@ mod tests {
                     with: "Codex".into(),
                     from: "Claude Code".into(),
                     reason: Some("Claude Code reached its usage limit".into()),
+                    previous: None,
                 }),
             },
         ];

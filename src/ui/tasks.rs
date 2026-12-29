@@ -501,7 +501,7 @@ impl WorkspaceView {
         let repo = review.repo.clone().filter(|repo| self.workspace.repos().contains(repo))?;
         let ticket = review.ticket().and_then(|ticket| tasks.get(ticket));
         let spec = ticket
-            .and_then(|ticket| ticket.agent.clone())
+            .and_then(|ticket| self.taking(ticket.agent.clone()?, ticket.strongest, cx).ok())
             .filter(|spec| self.agents.iter().any(|agent| agent.kind == spec.kind));
         let ar_tasks::AgentSpec { kind, model, effort } = if let Some(spec) = spec {
             spec
@@ -546,7 +546,7 @@ impl WorkspaceView {
             return Ok(());
         }
         let named = self.assignment(task, cx);
-        let kind = self.taking(named).kind;
+        let kind = self.taking(named, task.strongest, cx)?.kind;
         if !self.agents.iter().any(|agent| agent.kind == kind) {
             return Err(format!("{} isn't one of your agents", kind.name()));
         }
@@ -572,10 +572,16 @@ impl WorkspaceView {
     }
 
     /// The agent a ticket that names `spec` starts on: that one, or who takes
-    /// over from it while it isn't offered, on their own default model, the
-    /// named one's model and effort meaning nothing to them.
-    fn taking(&self, spec: ar_tasks::AgentSpec) -> ar_tasks::AgentSpec {
-        taking(spec, &self.agents)
+    /// over from it while it isn't offered, on the same provider's nearest
+    /// model, the `strongest` when the ticket asks for it. Fails while that
+    /// provider isn't signed in.
+    fn taking(
+        &self,
+        spec: ar_tasks::AgentSpec,
+        strongest: bool,
+        cx: &gpui::App,
+    ) -> Result<ar_tasks::AgentSpec, String> {
+        taking(spec, strongest, &self.agents, self.catalog.read(cx).models_of(AgentKind::Hub))
     }
 
     /// The agent `thread`, paused at its agent's usage limit, could go on
@@ -636,7 +642,7 @@ impl WorkspaceView {
     ) -> Result<ThreadRef, String> {
         let task = self.tasks.tasks().get(id).ok_or_else(|| format!("There's no task {id}"))?.clone();
         let named = self.assignment(&task, cx);
-        let spec = self.taking(named.clone());
+        let spec = self.taking(named.clone(), task.strongest, cx)?;
         let taken_over = spec != named;
         // The agent's own setup for a ticket's work, unless the ticket names a model.
         let model = crate::agents::ticket_model(&spec, task.strongest, self.catalog.read(cx).models_of(spec.kind));
@@ -1008,10 +1014,15 @@ impl task_tools::TaskBase for Base<'_, '_> {
 }
 
 /// [`WorkspaceView::taking`], among `agents`.
-fn taking(spec: ar_tasks::AgentSpec, agents: &[DetectedAgent]) -> ar_tasks::AgentSpec {
+fn taking(
+    spec: ar_tasks::AgentSpec,
+    strongest: bool,
+    agents: &[DetectedAgent],
+    models: &[ar_agents::ModelOption],
+) -> Result<ar_tasks::AgentSpec, String> {
     match crate::agents::successor(spec.kind, agents) {
-        Some(kind) => ar_tasks::AgentSpec { kind, model: None, effort: None },
-        None => spec,
+        Some(_) => crate::agents::moved(&spec, models, crate::agents::Use::Ticket { strongest }),
+        None => Ok(spec),
     }
 }
 
@@ -1025,7 +1036,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_ticket_of_an_agent_thats_gone_starts_on_the_apps_own_without_its_model() {
+    fn a_ticket_of_an_agent_thats_gone_starts_on_the_apps_own_with_its_provider() {
         // The settings are every test's, with every agent on in all of those that set them.
         crate::data::settings().update(|settings| settings.agents = AgentKind::ALL.to_vec());
         let there = |kind| DetectedAgent { kind, path: PathBuf::from("agent"), version: None };
@@ -1035,7 +1046,12 @@ mod tests {
             effort: Some("high".into()),
         };
         let agents = [DetectedAgent::missing(AgentKind::Codex), there(AgentKind::Hub)];
-        let hub = ar_tasks::AgentSpec { kind: AgentKind::Hub, model: None, effort: None };
+        let taking = |spec, agents: &[DetectedAgent]| taking(spec, false, agents, &[]).unwrap();
+        let hub = ar_tasks::AgentSpec {
+            kind: AgentKind::Hub,
+            model: Some("openai-codex/gpt-6.2-sol".into()),
+            effort: Some("high".into()),
+        };
         assert_eq!(taking(named.clone(), &agents), hub);
         // As it is while its agent is offered, or nobody can take over.
         assert_eq!(taking(named.clone(), &[there(AgentKind::Codex), there(AgentKind::Hub)]), named);

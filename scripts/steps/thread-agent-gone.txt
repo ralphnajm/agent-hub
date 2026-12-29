@@ -1,12 +1,10 @@
 # A Codex thread whose agent has been turned off since: after a restart it opens
 # and reads in full, with its messages, its edit as a diff and the folder it
-# worked in, and a quiet line says it continues with Hub. Writing in it carries
+# worked in, and a quiet line says it goes on with the same model on Hub. Writing in it carries
 # it on in Hub, in the same thread and worktree, marked by one line that keeps
 # the handoff. Done, History search finds it by a word Codex wrote.
-# Codex is scripts/fake-codex.py; Hub runs by its real helper on its fake model
-# (no network). Coordinates are for the default 1300x900 display.
-# setup: "$ROOT/scripts/ui-agents.py" codex
-# env: AGENT_HUB_PI_FAKE_MODEL=1
+# Codex is scripts/fake-codex.py and Hub scripts/fake-hub.py. Coordinates are for the default 1300x900 display.
+# setup: "$ROOT/scripts/ui-agents.py" codex --stand-in
 text Message Codex
 click Choose workspace: demo · main
 text Search repos
@@ -28,7 +26,7 @@ within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 
 restart
 # The thread as it was, still Codex's until something is written.
 item Added zirconium to notes.txt.
-text Codex is off · continues with Hub
+text Ran on Codex · goes on with GPT-6.2 Sol
 text Message Hub
 entity thread "title=editfile notes.txt" agent=codex state=idle
 settled
@@ -38,10 +36,10 @@ type and the index
 key Return
 within 30 item OK: and the index
 entity thread "title=editfile notes.txt" agent=hub state=idle
-notext continues with Hub
+notext goes on with
 sql SELECT json_extract(body, '$.session_folder') LIKE '%/.codex/worktrees/%' AND json_extract(body, '$.session_folder') = json_extract(body, '$.workspace') FROM entities WHERE kind = 'thread' => 1
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session' => 1
-sql SELECT json_extract(body, '$.continued.reason') FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session' => Codex is off
+sql SELECT json_extract(body, '$.continued.from') || ' ' || json_extract(body, '$.continued.previous.agent') FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session' => Codex codex
 sql SELECT json_extract(body, '$.handoff') LIKE '%User: editfile notes.txt%Added zirconium to notes.txt.%' FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.type') = 'fresh_session' => 1
 settled
 shot carried
@@ -55,5 +53,5 @@ entity thread "title=editfile notes.txt" state=done
 click 130 848                 # History
 text Conversation history
 type zirconium
-text Added zirconium to notes.txt.
+text editfile notes.txt
 shot found

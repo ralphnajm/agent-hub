@@ -1,0 +1,24 @@
+# The move from Claude Code and Codex of someone whose agents asked first: Hub never asks, which the app says once,
+# and what was cut off isn't taken up until they ask for it. A message they had typed goes, as they sent it.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/keeper"
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'hub' AND body LIKE '%"readiness":"ready"%' => 1
+nolog Said that Hub always has full access
+sh python3 scripts/seed-old-work.py "$XDG" "$REPO"
+restart
+log Said that Hub always has full access
+settled
+shot told
+# A wait, as nothing happens: threads are resumed from 2 s after the start.
+wait 5000
+entity thread "title=bind the notes" agent=claude state=interrupted
+entity thread "title=count the notes" agent=hub model=openai-codex/gpt-6.2-sol state=idle
+click Conversations
+click bind the notes
+item Half bound.
+click Continue
+within 30 entity thread "title=bind the notes" agent=hub model=claude-code/claude-opus-5-5 state=idle
+restart
+click Conversations
+text Start a chat
+sql SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'full_access_notice' => 0
+nolog Could not read

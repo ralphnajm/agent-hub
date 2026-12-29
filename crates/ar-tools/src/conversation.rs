@@ -367,6 +367,7 @@ mod tests {
                     with: "Claude Opus".into(),
                     from: "Codex".into(),
                     reason: Some("Codex reached its usage limit".into()),
+                    previous: None,
                 }),
             },
             agent("Carrying on."),

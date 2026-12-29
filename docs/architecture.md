@@ -1030,7 +1030,7 @@ through the app's own operations, are in [Cards in messages](message-cards.md).
 `AgentKind::Hub` (stored as `hub`; its shown name comes only from `AgentKind::name`) is an agent the app brings along,
 built on [pi](https://github.com/earendil-works/pi). It's always on, and all new work runs on it: what the user picks is a
 [model](#picking-a-model). Threads and bots from before stay on Claude Code or Codex while `Settings::agents` has those
-(there's no switch any more), until a model is picked in them. It runs GPT on the user's
+(there's no switch any more), and the [move to Hub](#the-move-to-hub) turns both off. It runs GPT on the user's
 [ChatGPT plan](#gpt-on-the-chatgpt-plan) once they sign in, and Claude on the plan Claude Code is signed in to
 ([through pi-claude-code](#claude-through-pi-claude-code)). The checks also give it a fake model.
 
@@ -1568,7 +1568,10 @@ conversation is stored here, so the next turn is given it as it is
    the git connector last read it (the branch, the files not committed with their line
    counts, the commits since the base). It stays within `HANDOFF_CAP` characters: older
    entries are shortened first, then tool calls go, then whole entries, counted in a note;
-   the thread's first message and the newest entries stay.
+   the thread's first message and the newest entries stay. It says that what an old agent ran
+   in the background ended with its session, and has a bot reply `NO_REPLY` when nothing is
+   left to do. A bot's session also starts with its last checkpoint, as after any start it
+   didn't hand over to itself.
 2. The old session is ended and no longer heard (`listening`), and what would carry it on
    later is forgotten: the usage limit's pause and its timer, a turn to pick up after a
    restart, and the session's id, model and context (`Transcript::forget_session`). The paused
@@ -1581,7 +1584,8 @@ conversation is stored here, so the next turn is given it as it is
    (`.claude/worktrees/…`); no worktree is made and nothing is copied or patched.
 4. An `Item::FreshSession` marks the place with who went on and why (`Continued`: "Continued
    with Claude Opus · Codex reached its usage limit") and keeps the handoff, which the line
-   opens to. The handoff goes to the new session as an `Origin::Handoff` message, as a bot's
+   opens to. It also keeps the agent, session id and model from before (`PreviousSession`), so
+   that session can still be found. The handoff goes to the new session as an `Origin::Handoff` message, as a bot's
    does: its first message, ahead of what waited, not shown in the conversation.
 5. The ticket the thread works on follows (`WorkspaceView::continue_thread`): `Op::Continue`
    sets its `agent` and records `Change::Continued` in its history, as whoever asked.
@@ -1605,9 +1609,12 @@ stood for by `DetectedAgent::missing`, which keeps the thread's agent its own.
 For this to keep working once an agent is removed, its `AgentKind`, name, logo and `edits`
 parser must stay: without them its old threads don't load or show their diffs.
 
-Writing in such a thread carries it on: the message box has Hub picked, under a line saying
-why ("Codex is off · continues with Hub"). The stored agent changes only then, so there's no
-data migration, and turning the old agent on again is all it takes to keep it.
+Writing in such a thread carries it on, on the same provider: `agents::moved` picks the model it
+ran on, or the nearest to it ([`nearest`](#picking-a-model)), with its effort. The message box has
+that model picked, under a line that says so ("Ran on Codex · goes on with GPT-6.2 Sol"). The
+stored agent changes only then. A bot's thread goes on with the model its record names. While the
+provider isn't signed in, nothing goes to the other one by itself: the line says so, and the
+thread waits for the sign-in or for another model to be picked.
 
 What the app would send by itself goes through the runner: instead of starting the old agent's
 session it emits `PassOn`, and the workspace calls `continue_thread`; what was to be sent
@@ -1617,14 +1624,37 @@ other mode it waits until someone writes, presses Resume or starts the ticket.
 | As the agent stops being offered | What happens |
 |---|---|
 | A turn or background work cut off by a restart | Carried on by `resume_batch`, two at a time, by Hub's limits |
-| Paused at the old agent's usage limit | The limit no longer matters: cut-off or waiting work goes on, else the pause just ends |
+| Paused at the old agent's usage limit | Waits for the reset, as Hub runs on the same plan, then cut-off or waiting work goes on |
 | Paused by someone | Stays paused until resumed |
 | A question held over a restart | Stays answerable; the answers go with the handoff |
 | A ticket comment, review round or thread's message | Carried on (a done thread reopened), then given the message |
 
-A ticket whose agent isn't offered starts on Hub, on Hub's default model, and says so in its
-history; the thread it had is carried on. A thread not started yet just starts on Hub.
-Settings keep what they said of the old agent.
+A ticket whose agent isn't offered starts on Hub the same way (on the provider's strongest when it
+asks for that), and says so in its history; the thread it had is carried on. A thread not started
+yet just starts on Hub.
+
+#### The move to Hub
+
+The data migration `2026_12_29_all_work_on_hub` turns Claude Code and Codex off, which makes all of
+the above happen to every thread, and gives what hasn't started its model on Hub:
+
+| What | Becomes |
+|---|---|
+| Bots, deleted ones too | Hub, on the nearest model and effort; without a model, Claude's default |
+| Open tickets with no thread working on them | The same; without a model, Claude's newest Sonnet, or the provider's strongest |
+| The default agent of earlier versions | That provider's default model, unless a default model is set |
+| Saved ticket views filtering by agent | `codex` is ChatGPT, `hub` both providers and the default model |
+
+Threads, transcripts, queues, automations, closed tickets and those with a thread aren't touched. It
+reads the models Hub listed last from the store, and leaves what it has none for to a later start.
+Someone in Auto mode hears once that Hub always has full access (`UiState::full_access_notice`), and
+what the update cut off waits for their Continue. The rows are in shapes the build before reads, so
+that build opens the data as it is; `scripts/back-from-hub.py` turns the old agents on for it and
+puts each bot back on the session it had. The backup made before it is removed like any other once the
+start went well. The checks that need the old agents (`AR_TEST_AGENT`) skip it. To try it on real
+data, run its ignored test on a copy (`all_work_of_a_real_database_moves`).
+
+#### Folders
 
 Before the handoff, a worktree the app removed is made again. A thread whose folder is gone
 for good gets a new worktree, which the handoff says, and never the repo's own folder.
@@ -2146,8 +2176,8 @@ Existing tickets have no plan; nothing was converted.
   Hub. With none named, `Op::Start` records the [default model](#picking-a-model) as it is
   then, unless the ticket asks for the strongest. With no default set either, the ticket
   names Hub alone and its helper picks: the newest Sol, else Claude's default. A ticket
-  from before that names Claude Code or Codex starts on that agent while it's there; one
-  that isn't [passes to Hub](#when-a-threads-agent-is-no-longer-offered).
+  from before that names Claude Code or Codex
+  [passes to Hub](#when-a-threads-agent-is-no-longer-offered), on the same provider.
 - At a usage limit the thread pauses and goes on when the limit resets.
   [`routing::offer`](../crates/ar-tasks/src/routing.rs) looks for the other provider's
   plan with room, below 85% of each plan window and not limited, among those whose

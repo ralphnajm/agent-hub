@@ -14,6 +14,8 @@
 use ar_data::Hub;
 use ar_data::data_migrations::{self, Script};
 
+#[path = "2026_12_29_all_work_on_hub.rs"]
+mod all_work_on_hub;
 #[path = "2026_12_22_automation_events_with_filters.rs"]
 mod automation_events_with_filters;
 #[path = "2026_12_14_bot_assignees_by_id.rs"]
@@ -205,6 +207,8 @@ pub const SCRIPTS: &[Script] = &[
     history_of_files_only::SCRIPT,
     // Raw thread rows, which every script before reads without it.
     threads_moved::SCRIPT,
+    // Raw rows, last: bots, tickets, settings and views in their current shape.
+    all_work_on_hub::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed; whether none did.

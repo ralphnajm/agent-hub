@@ -196,10 +196,17 @@ impl ChatView {
         let agent = self.agents.get(self.active(cx))?;
         let name = agent.kind.name();
         // Said in one quiet line: writing is all it takes.
-        if let Some(to) = self.takeover(cx)
-            && let Some(why) = self.thread(cx).why_not_offered()
-        {
-            let line = format!("{why} · continues with {}", to.name());
+        if self.takeover(cx).is_some() {
+            let goes_on = match (self.switching(cx), self.thread(cx).goes_on_with(cx)) {
+                (None, Some(Err(why))) => why,
+                (Some(to), _) => {
+                    let model = to.model.as_ref().and_then(|_| self.current_model(cx));
+                    let model = model.as_ref().map_or(to.agent.name(), |model| crate::agents::model_name(&model.name));
+                    format!("goes on with {model}")
+                }
+                (None, _) => format!("goes on with {}", AgentKind::Hub.name()),
+            };
+            let line = format!("Ran on {name} · {goes_on}");
             let muted = cx.theme().muted_foreground;
             return Some(
                 div()

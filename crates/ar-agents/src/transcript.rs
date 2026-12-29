@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::decision::Reply;
 use crate::delivery::Origin;
 use crate::{
-    Answer, Capabilities, ContextUsage, Event, ModelOption, PermissionRequest, PlanStep, Prompt, PromptAnswer,
-    Question, ToolKind,
+    AgentKind, Answer, Capabilities, ContextUsage, Event, ModelOption, PermissionRequest, PlanStep, Prompt,
+    PromptAnswer, Question, ToolKind,
 };
 
 /// The current time in Unix seconds, as items keep it.
@@ -121,13 +121,28 @@ pub struct Continued {
     /// Why, when known: "Codex reached its usage limit".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The session it had with another agent until then, which that agent can
+    /// still resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<PreviousSession>,
+}
+
+/// What a thread ran on before it went on with another agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviousSession {
+    pub agent: AgentKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 impl Continued {
-    /// The mark as one line: who carries on, and why.
+    /// The mark as one line: who carries on, and why, or else what it ran on before.
     pub fn label(&self) -> String {
         match self.reason.as_deref().map(str::trim).filter(|reason| !reason.is_empty()) {
             Some(reason) => format!("Continued with {} · {reason}", self.with),
+            None if self.previous.is_some() => format!("Continued with {} · ran on {} before", self.with, self.from),
             None => format!("Continued with {}", self.with),
         }
     }
@@ -790,10 +805,10 @@ impl Transcript {
 
     /// Whether the agent's session started with what it wrote for itself at
     /// the end of the one before ([`Item::FreshSession`]), as far as the
-    /// items at hand say.
+    /// items at hand say. What the app wrote for an agent taking over isn't that.
     pub fn began_with_handoff(&self) -> bool {
         self.items.iter().rev().find_map(|item| match item {
-            Item::FreshSession { handoff, .. } => Some(handoff.is_some()),
+            Item::FreshSession { handoff, continued, .. } => Some(handoff.is_some() && continued.is_none()),
             _ => None,
         }) == Some(true)
     }
@@ -1486,9 +1501,14 @@ mod tests {
             with: "Claude Opus 5.5".into(),
             from: "Codex".into(),
             reason: Some("Codex reached its usage limit".into()),
+            previous: None,
         };
         assert_eq!(continued.label(), "Continued with Claude Opus 5.5 · Codex reached its usage limit");
         assert_eq!(Continued { reason: None, ..continued.clone() }.label(), "Continued with Claude Opus 5.5");
+        let previous = PreviousSession { agent: AgentKind::Codex, session_id: Some("old".into()), model: None };
+        let moved = Continued { reason: None, previous: Some(previous), ..continued.clone() };
+        assert_eq!(moved.label(), "Continued with Claude Opus 5.5 · ran on Codex before");
+        assert!(serde_json::to_string(&moved).unwrap().contains(r#""previous":{"agent":"codex","session_id":"old"}"#));
         chat.session_id = Some("old".into());
         chat.model = Some("gpt".into());
         chat.forget_session();
@@ -1499,7 +1519,8 @@ mod tests {
             at: None,
             continued: Some(continued),
         });
-        assert!(chat.began_with_handoff());
+        // A bot that moved still starts knowing its own last handoff.
+        assert!(!chat.began_with_handoff());
         let saved = serde_json::to_string(&chat.items[4]).unwrap();
         assert!(saved.contains(
             r#""continued":{"with":"Claude Opus 5.5","from":"Codex","reason":"Codex reached its usage limit"}"#

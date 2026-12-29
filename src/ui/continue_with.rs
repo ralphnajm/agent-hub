@@ -72,7 +72,12 @@ impl WorkspaceView {
     /// Carries `runner`'s thread on with who takes over, its agent no longer
     /// offered and work there for it ([`crate::runner::PassOn`]).
     pub(super) fn pass_on(&mut self, runner: &Entity<ThreadRunner>, cx: &mut Context<Self>) {
-        let Some(to) = runner.update(cx, |runner, _| runner.take_over()) else { return };
+        let to = match runner.update(cx, |runner, cx| runner.take_over(cx)) {
+            Some(Ok(to)) => to,
+            // It stays as it is, and what waits for it: another provider's model is for someone to pick.
+            Some(Err(why)) => return runner.update(cx, |runner, cx| runner.show_error(why, cx)),
+            None => return,
+        };
         let thread = {
             let runner = runner.read(cx);
             ThreadRef { repo: runner.cwd().to_path_buf(), id: runner.id().to_owned() }

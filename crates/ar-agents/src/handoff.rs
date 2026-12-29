@@ -53,6 +53,10 @@ pub struct Continuation<'a> {
     pub folder: Option<&'a str>,
     /// Why it isn't the folder the work was done in, when that one is gone.
     pub moved: Option<&'a str>,
+    /// Whether what `previous` ran in the background ended with its session.
+    pub background_ended: bool,
+    /// Whether it's a bot's own thread, which says nothing of the move to the user.
+    pub bot: bool,
 }
 
 /// How much of the conversation's entries is kept, by how far back they are:
@@ -165,11 +169,23 @@ pub fn continuation_prompt(thread: &Continuation<'_>, cap: usize) -> String {
              so nothing needs applying or copying.",
         ),
     }
+    if thread.background_ended {
+        let _ = write!(
+            head,
+            " Whatever {previous} had running in the background (commands, monitors, subagents) ended with its \
+             session, and nothing of it reports to you: start again what's still needed."
+        );
+    }
     head.push_str(
         " The user sees neither this message nor the notes below, and isn't waiting for an answer to them. Look at \
-         where things stand (the notes, then the folder itself), then carry on from where the work stopped. If it was \
-         finished, or it waits on the user, say where things stand in a few lines instead.",
+         where things stand (the notes, then the folder itself), then carry on from where the work stopped.",
     );
+    head.push_str(if thread.bot {
+        " If nothing is left to do now, reply with NO_REPLY alone. Your earlier conversation is still there: look \
+         things up in it with thread_read, without a thread."
+    } else {
+        " If it was finished, or it waits on the user, say where things stand in a few lines instead."
+    });
     let mut parts = vec![head];
     if let Some(task) = thread.task.map(str::trim).filter(|task| !task.is_empty()) {
         parts.push(format!("## What the thread is for\n\n{}", clip(task, TASK_MOST)));
@@ -418,6 +434,8 @@ mod tests {
                 plan: &plan,
                 folder: Some("/work/demo/.codex/worktrees/t45, on the branch codex-t45\n M src/db.rs | +12 -3"),
                 moved: None,
+                background_ended: false,
+                bot: false,
             },
             HANDOFF_CAP,
         );
@@ -462,7 +480,8 @@ mod tests {
 
     #[test]
     fn earlier_agents_are_named_by_the_conversations_marks() {
-        let continued = Continued { with: "Claude Opus 5.5".into(), from: "Codex".into(), reason: None };
+        let continued =
+            Continued { with: "Claude Opus 5.5".into(), from: "Codex".into(), reason: None, previous: None };
         let items = [
             user("Start"),
             agent("On it."),
@@ -498,6 +517,8 @@ mod tests {
             plan: &plan,
             folder: Some(&folder),
             moved: None,
+            background_ended: true,
+            bot: false,
         };
         let prompt = continuation_prompt(&thread, HANDOFF_CAP);
         assert!(count(&prompt) <= HANDOFF_CAP, "{} characters", count(&prompt));

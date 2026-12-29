@@ -171,13 +171,6 @@ impl Subject for TaskItem<'_> {
                 Some(spec) => {
                     let mut values = model_keys(spec);
                     values.push("any".to_owned());
-                    // Views saved when agents were filtered by still match.
-                    if spec.is_of(AgentKind::Codex) {
-                        values.push("codex".to_owned());
-                    }
-                    if spec.is_of(AgentKind::Hub) {
-                        values.push("hub".to_owned());
-                    }
                     values
                 }
                 None => one("none"),

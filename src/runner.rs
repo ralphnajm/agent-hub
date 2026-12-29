@@ -31,7 +31,7 @@ use ar_agents::delivery::{
 use ar_agents::handoff::{Continuation, HANDOFF_CAP, continuation_prompt};
 use ar_agents::policy::ToolPolicy;
 use ar_agents::title::TitleRequest;
-use ar_agents::transcript::{Activity, Continued, Item, Rewind, ToolStatus, Transcript};
+use ar_agents::transcript::{Activity, Continued, Item, PreviousSession, Rewind, ToolStatus, Transcript};
 use ar_agents::usage::{UsageUpdate, UsedUp};
 use ar_agents::{
     AgentKind, AppToolCall, Attachment, BotSession, DetectedAgent, Event, Image, ModelOption, PermissionMode, PlanStep,
@@ -54,6 +54,7 @@ use ar_store::threads::{
     Draft, FirstStart, Participant, Participants, Pause, PausedBy, Retry, ThreadMeta, ThreadState, ThreadStore,
     TitleSource, title_from, worktree_name,
 };
+use ar_tasks::AgentSpec;
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::gateway::{Caller, Follow, Owner};
 use ar_tools::processes as process_tools;
@@ -1538,6 +1539,7 @@ impl ThreadRunner {
             with: format!("a fresh {name} session"),
             from: name,
             reason: Some("its stored conversation couldn't be read".into()),
+            previous: None,
         };
         let handoff = self.handoff_for(&mark, None, cx);
         self.transcript.session_id = None;
@@ -1576,6 +1578,9 @@ impl ThreadRunner {
                 plan: &self.transcript.plan,
                 folder: state,
                 moved,
+                // Hub's background commands are the app's, and outlive a session.
+                background_ended: self.agent_kind() != Some(AgentKind::Hub),
+                bot: self.bot.is_some(),
             },
             HANDOFF_CAP,
         )
@@ -1697,14 +1702,14 @@ impl ThreadRunner {
             .or_else(|| self.agent_kind().and_then(|kind| self.catalog.read(cx).effort.get(&kind).cloned()))
     }
 
-    pub(crate) fn routing_agent(&self, cx: &App) -> Option<ar_tasks::AgentSpec> {
+    pub(crate) fn routing_agent(&self, cx: &App) -> Option<AgentSpec> {
         let kind = self.agent_kind()?;
         let model = self
             .current_model(cx)
             .map(|model| model.id)
             .or_else(|| self.reported_model())
             .or_else(|| self.model_choice.clone());
-        Some(ar_tasks::AgentSpec { kind, model, effort: self.current_effort(cx) })
+        Some(AgentSpec { kind, model, effort: self.current_effort(cx) })
     }
 
     pub(crate) fn begin_routing_turn(&mut self, moves_from_review: bool, cx: &mut Context<Self>) {
@@ -2127,11 +2132,11 @@ impl ThreadRunner {
         if !pause.is_limit() {
             return false;
         }
-        // Another agent taking over doesn't wait for this one's limit.
-        if self.passes_to().is_some() {
-            return !self.waits_for_someone(pause);
-        }
-        now >= self.resume_after && self.offered() && self.limit_gone(pause, now, cx)
+        // Who takes over runs on the same provider's plan, so its limit counts for them too.
+        !self.waits_for_someone(pause)
+            && now >= self.resume_after
+            && (self.offered() || self.passes_to().is_some())
+            && self.limit_gone(pause, now, cx)
     }
 
     /// Whether the thread's agent is on and its program is there.
@@ -2182,12 +2187,43 @@ impl ThreadRunner {
         true
     }
 
+    /// What the thread's work is on Agent Hub's own agent: its own model there,
+    /// or the nearest of the same provider, or why there's none ([`agents::moved`]).
+    fn moved(&self, cx: &App) -> Result<AgentSpec, String> {
+        // A bot that has moved already says its own.
+        let bot = self.bot.as_ref().and_then(|bot| bot.store.get(&bot.id));
+        if let Some(bot) = bot.filter(|bot| bot.agent == AgentKind::Hub) {
+            return Ok(AgentSpec { kind: bot.agent, model: bot.model, effort: bot.effort });
+        }
+        let work = if self.planner {
+            agents::Use::Plan
+        } else if self.task_party.is_some() {
+            agents::Use::Ticket { strongest: false }
+        } else {
+            agents::Use::Chat
+        };
+        let kind = self.agent_kind().unwrap_or(AgentKind::Hub);
+        let model = self.model_choice.clone().or_else(|| self.reported_model());
+        let spec = AgentSpec { kind, model, effort: self.effort_choice.clone() };
+        agents::moved(&spec, self.catalog.read(cx).models_of(AgentKind::Hub), work)
+    }
+
+    /// With whom the thread goes on as its next message is sent, its agent no
+    /// longer offered, or why it can't yet.
+    pub fn goes_on_with(&self, cx: &App) -> Option<Result<ContinueWith, String>> {
+        let agent = self.passes_to()?;
+        let with = |spec: AgentSpec| ContinueWith { agent, model: spec.model, effort: spec.effort, reason: None };
+        Some(self.moved(cx).map(with))
+    }
+
     /// Whom to carry the thread on with now, as [`PassOn`] asked: nobody once
     /// it has. A done thread is reopened for what came for it.
-    pub fn take_over(&mut self) -> Option<ContinueWith> {
-        let agent = self.passes_to()?;
-        self.finished_at = None;
-        Some(ContinueWith { agent, model: None, effort: None, reason: None })
+    pub fn take_over(&mut self, cx: &App) -> Option<Result<ContinueWith, String>> {
+        let to = self.goes_on_with(cx)?;
+        if to.is_ok() {
+            self.finished_at = None;
+        }
+        Some(to)
     }
 
     /// Sends what `send` sends as asked for by someone, such as by starting a ticket.
@@ -2247,7 +2283,7 @@ impl ThreadRunner {
             }
             return;
         }
-        if self.offered() && now >= self.next_usage_read {
+        if (self.offered() || self.passes_to().is_some()) && now >= self.next_usage_read {
             self.next_usage_read = now + LIMIT_CHECK;
             Self::refresh_usage(self.usage_plan(), cx);
         }
@@ -2266,13 +2302,9 @@ impl ThreadRunner {
             // Someone paused it: it waits to be resumed, whoever sends it something.
             return GoOn::Held { label: pause.label_for_agents(), until: pause.until.filter(|until| *until > now) };
         }
-        if self.passes_to().is_some() {
-            if self.waits_for_someone(&pause) {
-                let label = self.why_not_offered().unwrap_or_default();
-                return GoOn::Held { label, until: None };
-            }
-            self.resume_after_limit(false, cx);
-            return GoOn::WentOn;
+        if self.waits_for_someone(&pause) {
+            let label = self.why_not_offered().unwrap_or_default();
+            return GoOn::Held { label, until: None };
         }
         if let Some(until) = self.credit_hold(cx) {
             return GoOn::Limited { until: Some(until) };
@@ -2496,9 +2528,9 @@ impl ThreadRunner {
             return;
         }
         if self.restart_message.is_some() {
-            self.resume_after_restart(cx);
+            self.resume_cut_off(true, cx);
         } else {
-            self.continue_turn(CARRY_ON_MESSAGE.to_owned(), cx);
+            self.as_asked(cx, |this, cx| this.continue_turn(CARRY_ON_MESSAGE.to_owned(), cx));
         }
     }
 
@@ -2826,11 +2858,12 @@ impl ThreadRunner {
                 cx.notify();
                 return true;
             }
-            // Nothing to hand over yet: it starts on who takes over, on their own default model.
+            // Nothing to hand over yet: it starts on who takes over.
             if Self::may_go_on(asked)
                 && let Some(index) = self.agents.iter().position(|agent| agent.kind == to)
+                && let Ok(spec) = self.moved(cx)
             {
-                (self.active, self.model_choice, self.effort_choice) = (index, None, None);
+                (self.active, self.model_choice, self.effort_choice) = (index, spec.model, spec.effort);
                 self.picked = true;
             }
         }
@@ -4215,9 +4248,12 @@ impl ThreadRunner {
             None => "another agent".to_owned(),
         };
         let reason = to.reason.as_deref().map(str::trim).filter(|reason| !reason.is_empty()).map(str::to_owned);
-        // An agent that's gone is why, whatever had stopped the thread.
-        let reason = reason.or_else(|| self.why_not_offered().filter(|_| previous != Some(to.agent)));
+        // One whose agent is gone only moves, whatever had stopped it.
+        let gone_agent = previous != Some(to.agent) && self.why_not_offered().is_some();
         let reason = reason.or_else(|| {
+            if gone_agent {
+                return None;
+            }
             let agent = previous.map_or("The agent", AgentKind::name);
             match self.state() {
                 ThreadState::Paused => {
@@ -4229,7 +4265,12 @@ impl ThreadRunner {
                 _ => None,
             }
         });
-        let mark = Continued { with: agents::label(to.agent, model.as_ref()), from, reason };
+        let previous = previous.filter(|kind| *kind != to.agent).map(|agent| PreviousSession {
+            agent,
+            session_id: self.transcript.session_id.clone(),
+            model: self.model_choice.clone().or_else(|| self.reported_model()),
+        });
+        let mark = Continued { with: agents::label(to.agent, model.as_ref()), from, reason, previous };
         // Another model of an agent whose conversation the app stores takes that up as it is.
         let stays = self.keeps_conversation(to.agent);
         // It's told to go on with a turn that was cut short; else only what waited goes to it.
@@ -5819,6 +5860,55 @@ mod handoff_tests {
     }
 
     #[test]
+    fn a_bot_moves_with_what_waited_its_conversation_and_its_last_handoff() {
+        let mut bench = Bench::new();
+        bench.send("hello");
+        bench.wait("the bot's reply", |runner| answered(runner, "OK: hello"));
+        // As the move leaves it: the bot is Hub's, its thread not yet, and Claude Code is off.
+        let mut bot = bench.bots.list()[0].clone();
+        (bot.agent, bot.model) = (AgentKind::Hub, Some("claude-code/default".into()));
+        bench.bots.save(&bot).unwrap();
+        bench.bots.set_checkpoint(&bot.id, "Waiting on the index.").unwrap();
+        let hub = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/fake-hub.py");
+        bench.update(|runner, _| {
+            runner.stop_listening();
+            runner.session = None;
+            runner.delivery.ended();
+            runner.agents = vec![
+                DetectedAgent::missing(AgentKind::Claude),
+                DetectedAgent { kind: AgentKind::Hub, path: hub, version: None },
+            ];
+        });
+        TEST_PERMISSION_MODE.set(Some(PermissionMode::FullAccess));
+        let runner = bench.runner.clone();
+        let _passes = bench.cx.update(|cx| {
+            cx.subscribe(&runner, |runner, _: &PassOn, cx| {
+                runner.update(cx, |runner, cx| {
+                    if let Some(to) = runner.take_over(cx) {
+                        runner.continue_with(&to.unwrap(), None, None, cx).unwrap();
+                    }
+                });
+            })
+        });
+        bench.update(|runner, cx| runner.deliver("check the mail".into(), Origin::App, cx));
+        bench.wait("the message's reply", |runner| {
+            let heard = |item: &Item| matches!(item, Item::User { text, .. } if text == "check the mail");
+            runner.transcript.items.iter().any(heard) && answered(runner, "check the mail")
+        });
+        let log = std::fs::read_to_string(bench.bots.home(&bot.id).join("hub-prompts.jsonl")).unwrap();
+        let prompts: Vec<serde_json::Value> = log.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        let first = prompts[0]["text"].as_str().unwrap();
+        assert!(first.contains(ar_agents::handoff::CONTINUATION) && first.contains("User: hello"), "{first}");
+        let who = prompts[0]["bot"].as_str().unwrap();
+        assert!(who.starts_with("You are Keeper") && who.contains("Waiting on the index."), "{who}");
+        // The app's own move is nothing to tell the user of.
+        assert!(first.contains("reply with NO_REPLY") && first.contains("thread_read"), "{first}");
+        assert!(prompts[1]["text"].as_str().unwrap().ends_with("check the mail"), "{}", prompts[1]);
+        let bot = bench.bots.get(&bot.id).unwrap();
+        assert_eq!((bot.agent, bot.model.as_deref()), (AgentKind::Hub, Some("claude-code/default")));
+    }
+
+    #[test]
     fn a_bot_on_the_apps_own_agent_hands_over_in_place() {
         let mut bench = Bench::new();
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/fake-hub.py");
@@ -6821,8 +6911,8 @@ mod continue_tests {
                 // As the workspace does.
                 cx.subscribe(&runner, |runner, _: &PassOn, cx| {
                     runner.update(cx, |runner, cx| {
-                        if let Some(to) = runner.take_over() {
-                            runner.continue_with(&to, None, None, cx).unwrap();
+                        if let Some(to) = runner.take_over(cx) {
+                            runner.continue_with(&to.unwrap(), None, None, cx).unwrap();
                         }
                     });
                 })
@@ -7711,7 +7801,7 @@ mod continue_tests {
         bench.wait("Codex's reply", |runner| answered(runner, "OK: hello"));
         let mark = bench.continue_with(&to(AgentKind::Claude), None).unwrap();
         // Nothing stopped the thread: the mark only says who goes on.
-        assert_eq!(mark.label(), "Continued with Claude Code");
+        assert_eq!(mark.label(), "Continued with Claude Code · ran on Codex before");
         bench.wait("Claude's reply", |runner| answered(runner, "Carrying on after Codex"));
         bench.send("whereami");
         let folder = bench.folder.display().to_string();
@@ -7968,7 +8058,8 @@ mod continue_tests {
         // Asked for, it goes on with Hub: the handoff, then what waited.
         bench.runner.update(&mut bench.cx, ThreadRunner::resume);
         let prompts = hub_had(&mut bench, 2);
-        assert!(prompts[0].contains("in place of Codex (Codex isn't installed)"), "{}", prompts[0]);
+        assert!(prompts[0].contains("in place of Codex."), "{}", prompts[0]);
+        assert!(prompts[0].contains("Whatever Codex had running in the background"), "{}", prompts[0]);
         assert_eq!(prompts[1..], ["add the changelog"]);
         assert_eq!(bench.meta().agent, AgentKind::Hub);
 
@@ -7996,7 +8087,8 @@ mod continue_tests {
             assert_eq!(went, mode == PermissionMode::FullAccess);
             if !went {
                 assert_eq!((bench.meta().agent, texts(&bench).len()), (AgentKind::Claude, 0));
-                bench.runner.update(&mut bench.cx, ThreadRunner::resume);
+                // Continue in the chat asks for it.
+                bench.runner.update(&mut bench.cx, ThreadRunner::carry_on);
             }
             // The handoff alone: it stands for the message about the restart.
             let prompts = hub_had(&mut bench, 1);
@@ -8006,7 +8098,7 @@ mod continue_tests {
     }
 
     #[test]
-    fn a_usage_pause_of_an_agent_thats_gone_is_no_reason_to_wait() {
+    fn a_usage_pause_of_an_agent_thats_gone_waits_for_its_plans_reset() {
         for mode in [PermissionMode::Auto, PermissionMode::FullAccess] {
             let mut bench = codex_thread();
             bench.send("hit the limit");
@@ -8015,6 +8107,15 @@ mod continue_tests {
             waiting(&mut bench);
             bench.reload_without(AgentKind::Codex, mode, None);
             bench.runner.update(&mut bench.cx, ThreadRunner::check_pause);
+            bench.cx.run_until_parked();
+            // Hub goes on with it on the same plan, which takes nothing yet.
+            assert!(bench.read(|runner| runner.pause().is_some()), "{mode:?}");
+            assert_eq!(texts(&bench).len(), 0);
+            bench.runner.update(&mut bench.cx, |runner, cx| {
+                runner.pause.as_mut().unwrap().until = Some(now() - LIMIT_GRACE - 1);
+                runner.resume_after = 0;
+                runner.check_pause(cx);
+            });
             bench.cx.run_until_parked();
             if mode == PermissionMode::Auto {
                 assert!(bench.read(|runner| runner.pause().is_some()));
@@ -8025,6 +8126,72 @@ mod continue_tests {
             assert!(prompts[0].starts_with(ar_agents::handoff::CONTINUATION), "{}", prompts[0]);
             assert!(bench.read(|runner| runner.pause().is_none()));
         }
+    }
+
+    #[test]
+    fn a_thread_whose_agent_is_gone_keeps_its_provider_and_says_what_it_ran_on() {
+        let model = |id: &str| ModelOption {
+            id: id.into(),
+            model: None,
+            name: id.into(),
+            efforts: vec!["low".into(), "high".into()],
+            detail: None,
+        };
+        let (sol, opus) = ("openai-codex/gpt-6.2-sol", "claude-code/claude-opus-5-6");
+        for (from, ran_on, expected) in [
+            (AgentKind::Claude, "opus", opus),
+            (AgentKind::Codex, "gpt-6.2-sol", sol),
+            (AgentKind::Codex, "gpt-5", sol),
+        ] {
+            let mut bench = Bench::new(from, "");
+            bench
+                .runner
+                .update(&mut bench.cx, |runner, _| runner.choose(from, Some(ran_on.into()), Some("high".into())));
+            bench.send("write the notes");
+            bench.wait("the reply", |runner| answered(runner, "write the notes"));
+            let session = bench.session_id();
+            bench.catalog.update(&mut bench.cx, |catalog, _| {
+                catalog.models.insert(AgentKind::Hub, vec![model(sol), model(opus)]);
+            });
+            bench.reload_without(from, PermissionMode::FullAccess, None);
+            bench.deliver("add the changelog");
+            let prompts = hub_had(&mut bench, 2);
+            assert_eq!(prompts[1..], ["add the changelog"]);
+            let meta = bench.meta();
+            assert_eq!((meta.agent, meta.model.as_deref()), (AgentKind::Hub, Some(expected)), "{ran_on}");
+            assert_eq!(meta.effort.as_deref(), Some("high"));
+            // Its old session is on the mark, for the way back.
+            let previous = bench.read(|runner| {
+                runner.transcript.items.iter().find_map(|item| match item {
+                    Item::FreshSession { continued: Some(continued), .. } => continued.previous.clone(),
+                    _ => None,
+                })
+            });
+            let previous = previous.unwrap();
+            assert_eq!((previous.agent, previous.session_id), (from, session));
+            assert_eq!(previous.model.as_deref(), Some(ran_on));
+        }
+    }
+
+    #[test]
+    fn a_thread_whose_provider_is_signed_out_waits_with_its_message() {
+        let mut bench = codex_thread();
+        let opus = ModelOption {
+            id: "claude-code/claude-opus-5-6".into(),
+            model: None,
+            name: "Claude Opus 5.6".into(),
+            efforts: Vec::new(),
+            detail: None,
+        };
+        bench.catalog.update(&mut bench.cx, |catalog, _| {
+            catalog.models.insert(AgentKind::Hub, vec![opus]);
+        });
+        let agents = bench.without(AgentKind::Codex);
+        bench.reload(None, agents);
+        let why = bench.runner.update(&mut bench.cx, |runner, cx| runner.take_over(cx)).unwrap().unwrap_err();
+        assert!(why.starts_with("ChatGPT isn't signed in"), "{why}");
+        // It's still Codex's, until someone signs in or picks another model.
+        assert_eq!(bench.meta().agent, AgentKind::Codex);
     }
 
     #[test]
@@ -8120,6 +8287,7 @@ mod continue_tests {
     fn old_threads_of_a_real_database_read_and_hand_over() {
         let path = PathBuf::from(std::env::var_os("AGENT_HUB_DB_COPY").expect("AGENT_HUB_DB_COPY names a copy"));
         let threads = ar_data::Hub::read_file(&path, thread_data::all).unwrap();
+        let bots = ar_data::Hub::read_file(&path, ar_store::bots::all).unwrap();
         let mut counts = std::collections::BTreeMap::<&str, [usize; 4]>::new();
         for thread in threads.iter().filter(|thread| thread.meta.agent != AgentKind::Hub) {
             let meta = &thread.meta;
@@ -8137,10 +8305,16 @@ mod continue_tests {
                 previous: meta.agent.name(),
                 items: &items,
                 plan: &meta.plan,
+                background_ended: true,
+                bot: bots.iter().any(|bot| bot.thread == meta.id),
                 ..Continuation::default()
             };
             let handoff = continuation_prompt(&continuation, HANDOFF_CAP);
             assert!(handoff.chars().count() <= HANDOFF_CAP, "{}: {}", meta.id, handoff.len());
+            // The bots' to read through by hand, beside the copy.
+            if let Some(bot) = bots.iter().find(|bot| bot.thread == meta.id) {
+                std::fs::write(path.with_extension(format!("{}.txt", bot.id)), &handoff).unwrap();
+            }
             *longest = (*longest).max(handoff.chars().count());
         }
         for (agent, [threads, items, edits, longest]) in counts {

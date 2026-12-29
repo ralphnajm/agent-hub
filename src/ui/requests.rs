@@ -102,14 +102,22 @@ impl WorkspaceView {
         Routed::Bot { thread: bot.thread }
     }
 
+    /// The agent `bot`'s thread is on, which goes on being the one from before
+    /// until it's written to once.
+    fn runs_on(&self, bot: &Bot) -> ar_agents::AgentKind {
+        let home = self.bot_store.home(&bot.id);
+        self.workspace.thread(&home, &bot.thread).map_or(bot.agent, |meta| meta.agent)
+    }
+
     /// Whether `bot` can take what its threads ask: its agent is available, or
     /// who takes over from it may go on by itself.
     pub(super) fn bot_can_take(&self, bot: &Bot) -> bool {
+        let runs_on = self.runs_on(bot);
         let agents = self.enabled_agents();
         let full_access =
             crate::data::settings().read(|settings| settings.permission_mode) == PermissionMode::FullAccess;
-        agents.iter().any(|agent| agent.kind == bot.agent)
-            || (full_access && crate::agents::successor(bot.agent, agents).is_some())
+        agents.iter().any(|agent| agent.kind == runs_on)
+            || (full_access && crate::agents::successor(runs_on, agents).is_some())
     }
 
     /// Why `bot` can't take what its threads ask, and which tickets wait on
@@ -133,9 +141,10 @@ impl WorkspaceView {
             .collect();
         waiting.sort();
         waiting.dedup();
-        let installed = self.agent_installed(bot.agent);
+        let runs_on = self.runs_on(bot);
+        let installed = self.agent_installed(runs_on);
         let waiting: Vec<String> = waiting.into_iter().map(|(_, name)| name).collect();
-        unavailable_line(&bot.name, bot.agent.name(), installed, &waiting)
+        unavailable_line(&bot.name, runs_on.name(), installed, &waiting)
     }
 
     /// Tells the operator that `bot` can't take what its threads ask, once

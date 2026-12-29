@@ -661,8 +661,8 @@ impl ChatView {
     /// takes over from an agent that isn't offered.
     fn switching(&self, cx: &App) -> Option<ContinueWith> {
         self.switch_to.clone().or_else(|| {
-            let agent = self.takeover(cx)?;
-            Some(ContinueWith { agent, model: None, effort: None, reason: None })
+            self.takeover(cx)?;
+            self.thread(cx).goes_on_with(cx)?.ok()
         })
     }
 
@@ -724,6 +724,8 @@ impl ChatView {
             && !self.box_is_empty(cx)
             && !self.agents.is_empty()
             && self.agent_enabled(cx)
+            // One that can't go on with its own provider waits for a sign-in or a pick.
+            && (self.takeover(cx).is_none() || self.switching(cx).is_some())
     }
 
     /// Whether the thread's agent is on and its program is there; without either

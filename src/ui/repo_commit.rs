@@ -137,6 +137,7 @@ impl RepoCommit {
         Some(
             h_flex()
                 .gap_1p5()
+                .text(Text::Xs, cx)
                 .text_color(cx.theme().muted_foreground)
                 .child("Merged")
                 .child(link("commit-pull-request", first, false, cx).text_color(cx.theme().link))
@@ -214,7 +215,6 @@ impl RepoCommit {
                 .tab_index(0)
                 .cursor_pointer()
                 .font_family(theme.mono_font_family.clone())
-                .text(Text::Xs, cx)
                 .text_color(theme.link)
                 .hover(gpui::Styled::underline)
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(CommitEvent::Go { commit: to.clone() })))
@@ -224,6 +224,7 @@ impl RepoCommit {
         let line = h_flex()
             .flex_wrap()
             .gap_x_2()
+            .text(Text::Xs, cx)
             .text_color(theme.muted_foreground)
             .child(word)
             .children(links.collect::<Vec<_>>());
@@ -240,8 +241,7 @@ impl RepoCommit {
         let subject = picked.subject.clone().or_else(|| info.map(|info| info.subject.clone()));
         let subject = SharedString::from(subject.unwrap_or_else(|| short(&picked.id).to_owned()));
         let made = picked.about.clone().or_else(|| info.map(|info| (info.author.name.clone(), info.committer.time)));
-        let about = made.iter().flat_map(|(who, time)| [who.clone(), relative_time(now(), *time)]);
-        let about = about.chain([short(&picked.id).to_owned()]).collect::<Vec<_>>().join(" · ");
+        let about = made.map(|(who, time)| (SharedString::from(who), relative_time(now(), time)));
         let committer = info.filter(|info| {
             !picked.stash && (&info.author.name, &info.author.email) != (&info.committer.name, &info.committer.email)
         });
@@ -263,7 +263,7 @@ impl RepoCommit {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(subject),
             )
-            .child(words("commit-about", &about, cx))
+            .child(render_about(about, short(&picked.id), cx))
             .children(
                 committer.map(|info| words("commit-committer", &format!("Committed by {}", info.committer.name), cx)),
             )
@@ -285,6 +285,25 @@ impl RepoCommit {
     }
 }
 
+/// Who made the commit, when, and its short id, as the graph has them.
+fn render_about(made: Option<(SharedString, String)>, id: &str, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let said = made.iter().flat_map(|(who, age)| [who.to_string(), age.clone()]).chain([id.to_owned()]);
+    let said = said.collect::<Vec<_>>().join(" · ");
+    h_flex()
+        .id("commit-about")
+        .role(gpui::Role::Label)
+        .aria_value(SharedString::from(said))
+        .gap_2()
+        .text(Text::Xs, cx)
+        .text_color(theme.muted_foreground)
+        .children(made.map(|(who, age)| {
+            h_flex().min_w_0().gap_2().child(div().min_w_0().truncate().child(who)).child(div().flex_none().child(age))
+        }))
+        .child(div().flex_none().font_family(theme.mono_font_family.clone()).child(SharedString::from(id.to_owned())))
+        .into_any_element()
+}
+
 /// A muted line of the panel.
 fn words(id: &'static str, text: &str, cx: &App) -> AnyElement {
     let text = SharedString::from(text.to_owned());
@@ -293,6 +312,7 @@ fn words(id: &'static str, text: &str, cx: &App) -> AnyElement {
         .role(gpui::Role::Label)
         .aria_value(text.clone())
         .truncate()
+        .text(Text::Xs, cx)
         .text_color(cx.theme().muted_foreground)
         .child(text)
         .into_any_element()
@@ -317,7 +337,7 @@ pub(super) fn totals(count: usize, listed: &[&Listed], cx: &App) -> AnyElement {
         .h_8()
         .px_3()
         .gap_2()
-        .text(Text::Sm, cx)
+        .text(Text::Xs, cx)
         .text_color(cx.theme().muted_foreground)
         .child(div().flex_1().child(files_words(count)))
         .children(lines.map(|(added, removed)| line_counts(added, removed, cx)))

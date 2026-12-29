@@ -1,0 +1,18 @@
+# A file's history shows its newest commits at once, and the next as its list nears the end.
+# setup: cd "$REPO" && base=$(git rev-parse HEAD) && now=$(date +%s) && { for n in $(seq 1 150); do s="Step $n"; printf 'commit refs/heads/main\nmark :%d\ncommitter Demo <demo@example.com> %d +0000\ndata %d\n%s\n' "$n" "$((now - 9000 + n * 60))" "${#s}" "$s"; if [ "$n" = 1 ]; then echo "from $base"; else echo "from :$((n - 1))"; fi; printf 'M 644 inline steps.txt\ndata %d\n%s\n\n' "${#s}" "$s"; done; } | git fast-import --quiet --force && git reset -q --hard
+click Repos
+click demo · main
+click Show files of demo
+click steps.txt
+text History · steps.txt
+text Step 150
+sql SELECT json_array_length(body, '$.commits') FROM entities WHERE kind = 'git_history' => 100
+settled
+scroll 1140 500 60
+within 15 sql SELECT json_array_length(body, '$.commits') FROM entities WHERE kind = 'git_history' => 150
+settled
+scroll 1140 500 60
+text Step 1
+notext Step 150
+settled
+shot end

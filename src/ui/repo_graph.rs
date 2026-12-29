@@ -48,7 +48,7 @@ const LANE: f32 = 14.;
 const LINE: f32 = 1.5;
 const DOT: f32 = 4.;
 /// Narrower than this, the graph has fewer lanes and labels.
-const NARROW: f32 = 500.;
+pub(super) const NARROW: f32 = 500.;
 /// The least room beside the lanes it shows each commit's short id with, and its author.
 const WITH_ID: f32 = 420.;
 const WITH_AUTHOR: f32 = 540.;

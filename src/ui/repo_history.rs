@@ -13,10 +13,12 @@ use gpui::{
     Subscription, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::clock::now;
 use crate::data::Live;
+use crate::ui::avatar;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::Entity as _;
@@ -150,8 +152,7 @@ impl RepoHistory {
         let (id, path) = (commit.id.clone(), commit.path.clone());
         let open = self.open.as_ref() == Some(&commit.id);
         let (view, in_graph) = (cx.weak_entity(), commit.id.clone());
-        let details = format!("{} · {} · {}", commit.author, relative_time(now(), commit.time), commit.short_id());
-        commit_row(("history-commit", index), commit, details, open, cx)
+        commit_row(("history-commit", index), commit, open, false, cx)
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(HistoryEvent::Open { commit: id.clone(), path: path.clone() });
             }))
@@ -171,7 +172,8 @@ impl RepoHistory {
 impl Render for RepoHistory {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let title = SharedString::from(format!("History · {}", self.of.as_ref().map_or("", |of| of.path.as_str())));
+        // The file is named beside it, but under the name it had in the commit open.
+        let path = SharedString::from(self.of.as_ref().map_or_default(|of| of.path.clone()));
         let header = h_flex()
             .flex_none()
             .h_10()
@@ -184,10 +186,9 @@ impl Render for RepoHistory {
                 div()
                     .id("history-title")
                     .role(gpui::Role::Label)
-                    .aria_value(title.clone())
-                    .min_w_0()
-                    .truncate()
-                    .child(title),
+                    .aria_value(SharedString::from(format!("History · {path}")))
+                    .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
+                    .child("History"),
             );
 
         let history = self.history(cx).cloned();
@@ -221,40 +222,62 @@ impl Render for RepoHistory {
     }
 }
 
-/// The row of a commit in a flat list, its `details` under what it says: the caller's to click.
+/// How tall a commit's row is: a line of the interface, a small one, and room around them.
+pub(super) const COMMIT_ROW: f32 = 56.;
+
+/// The row of a commit in a flat list, the caller's to click: its title, and under it, quietly, who
+/// made it and when. One a search `found` also has the path it matched and the commit's id there.
 pub(super) fn commit_row(
     id: impl Into<gpui::ElementId>,
     commit: &HistoryCommit,
-    details: String,
     picked: bool,
+    found: bool,
     cx: &App,
 ) -> Stateful<gpui::Div> {
     let theme = cx.theme().clone();
-    h_flex()
+    let (subject, short) = (SharedString::from(commit.subject.clone()), commit.short_id().to_owned());
+    let path = Some(commit.path.clone()).filter(|path| found && !path.is_empty());
+    let age = relative_time(now(), commit.time);
+    let details = path.iter().chain([&commit.author, &age, &short]).cloned().collect::<Vec<_>>().join(" · ");
+    let tip = [Some(commit.subject.clone()), path.clone(), Some(short.clone())];
+    let tip = SharedString::from(tip.into_iter().flatten().collect::<Vec<_>>().join("\n"));
+    let author = avatar::author(&commit.id, cx);
+    let who = h_flex()
+        .min_w_0()
+        .gap_1p5()
+        .child(avatar::commit_face(author.as_ref(), &commit.author, &commit.email, IconSize::Md, cx))
+        .child(div().min_w_0().truncate().child(SharedString::from(commit.author.clone())));
+    v_flex()
         .id(id)
         .role(gpui::Role::ListItem)
-        .aria_label(SharedString::from(commit.subject.clone()))
-        .aria_value(SharedString::from(details.clone()))
+        .aria_label(subject.clone())
+        .aria_value(SharedString::from(details))
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).max_w(px(480.)).build(window, cx))
         .w_full()
-        .h(px(48.))
+        .h(px(COMMIT_ROW))
         .px_3()
+        .justify_center()
+        .gap_0p5()
+        .text(Text::Sm, cx)
         .tab_index(0)
         .cursor_pointer()
         .aria_selected(picked)
         .hover(|row| row.bg(theme.list_hover))
         .when(picked, |row| row.bg(theme.list_active))
+        .child(div().truncate().child(subject))
         .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(div().truncate().child(SharedString::from(commit.subject.clone())))
-                .child(
-                    div()
-                        .truncate()
-                        .text(Text::Sm, cx)
-                        .text_color(theme.muted_foreground)
-                        .child(SharedString::from(details)),
-                ),
+            h_flex()
+                .gap_2()
+                .text(Text::Xs, cx)
+                .text_color(theme.muted_foreground)
+                .child(who.when(path.is_some(), |who| who.flex_none().max_w_1_2()))
+                .children(path.map(|path| div().min_w_0().truncate().child(SharedString::from(path))))
+                .child(div().flex_1())
+                .child(div().flex_none().child(SharedString::from(age)))
+                .when(found, |line| {
+                    let id = div().flex_none().w(px(60.)).truncate();
+                    line.child(id.font_family(theme.mono_font_family.clone()).child(SharedString::from(short)))
+                }),
         )
 }
 

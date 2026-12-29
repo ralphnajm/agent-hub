@@ -33,7 +33,12 @@ settled
 shot newest
 key Down
 textmatch session\.rs @ [0-9a-f]{7}
+# Its header says what the file was called.
+text Renamed from src/login.rs
+settled
+shot renamed
 key Down
+notext Renamed from src/login.rs
 # Before the rename, under the name it had.
 textmatch login\.rs @ [0-9a-f]{7}
 notext This commit left the file's lines as they were

@@ -41,6 +41,15 @@ text Close main.rs
 text History · src/main.rs
 settled
 shot commit
+# The header folds the file's lines and opens them again.
+mark
+click Collapse src/main.rs
+text Expand src/main.rs
+within 15 changed 380 120 500 60
+settled
+shot folded
+click Expand src/main.rs
+text Collapse src/main.rs
 click Hide history
 notext History · src/main.rs
 restart

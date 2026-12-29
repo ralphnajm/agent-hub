@@ -21,6 +21,7 @@ use gpui::{
 use gpui_base::SelectableText;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -900,7 +901,6 @@ impl FilesPanel {
                     .aria_label("Loading…")
                     .pl(indent)
                     .h_7()
-                    .text(Text::Xs, cx)
                     .text_color(theme.muted_foreground)
                     .child("Loading…")
                     .into_any_element();
@@ -989,7 +989,6 @@ impl FilesPanel {
         let theme = cx.theme().clone();
         let changed = self.folder.read(cx).changes.diff(&open.path).is_some();
         let (at, count) = self.changed_position(Some(&open.path), cx);
-        let (dir, name) = split_path(&open.path);
         let layout = self.layout_of(open);
 
         // The line asked for, brought into view now that the layout is known.
@@ -1089,27 +1088,7 @@ impl FilesPanel {
                         cx.emit(FileEvent::Back);
                     })),
             )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .id("open-file-name")
-                            .role(gpui::Role::Heading)
-                            .aria_label(SharedString::from(open.path.clone()))
-                            .flex_shrink_0()
-                            .max_w_full()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(SharedString::from(name)),
-                    )
-                    .child(
-                        div().min_w_0().truncate().text_color(theme.muted_foreground).child(SharedString::from(dir)),
-                    ),
-            )
+            .child(path_title("open-file-name", &open.path, cx))
             .children(pill)
             .when(self.histories && !pane_visible(Pane::RepoHistory), |title| {
                 let path = open.path.clone();
@@ -1324,6 +1303,31 @@ impl Render for FilesPanel {
             .child(tabs)
             .child(div().flex_1().min_h_0().child(content))
     }
+}
+
+/// The file at `path` in the title row over it: its name, then its folder, which gives way first.
+pub(super) fn path_title(id: &'static str, path: &str, cx: &App) -> impl IntoElement + use<> {
+    let (dir, name) = split_path(path);
+    let full = SharedString::from(path.to_owned());
+    h_flex()
+        .id(id)
+        .role(gpui::Role::Heading)
+        .aria_label(full.clone())
+        .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .gap_1p5()
+        .text(Text::Sm, cx)
+        .child(
+            div()
+                .flex_shrink_0()
+                .max_w_full()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(SharedString::from(name)),
+        )
+        .child(div().min_w_0().truncate().text_color(cx.theme().muted_foreground).child(SharedString::from(dir)))
 }
 
 /// A menu's way to a file's history.

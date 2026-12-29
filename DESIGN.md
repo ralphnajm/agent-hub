@@ -209,7 +209,15 @@ icon stands only where no particular bot is meant.
   most, then "+3"), its subject, author, time and short id. The author goes first as the room narrows,
   then the id. The commit checked out is a ring, and the branch checked out an accent chip.
   Uncommitted changes are the top row, a ring too, with a dotted line down the first lane to the commit checked out.
-  The search field is a row over it, with **Path** beside it. What it finds takes the graph's place, in the history panel's two-line rows.
+  The search field is a row over it, with **Path** beside it. What it finds takes the graph's place, in the history column's rows, each with the commit's id.
+- **History column** (Repos, beside a file or its diff): a commit is its title (14px), and under it in muted 12px who
+  made it, face and name, with the time at the right edge. Rows are 56px, so there's more room between commits than
+  inside one, and the one open is marked as in the graph. The id is on the tab and in the row's tooltip.
+- **A file's title row** (Repos) is the one place with its path: its name, then its folder in muted text, which gives
+  way first. A diff's has its fold before the name, and after it what became of the file, its lines added and removed,
+  and **Show in graph**, an icon where it's narrow. The diff under it has no header of its own.
+- **A commit's details** (author, time, id, parents, how many files) are muted 12px wherever they show, ids in mono;
+  its title and the names of files are 14px.
 - **Repos header**: the repo's icon and name, one button that opens its settings; apart from it, the branch
   checked out over a searchable dropdown, and how it stands to its upstream; at the end, when the remotes were
   fetched, with Fetch, while the graph shows. The branch gives way first as the room narrows, and what comes from

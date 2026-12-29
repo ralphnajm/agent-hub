@@ -10,8 +10,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -21,11 +21,11 @@ use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_f
 
 use super::board::Rail;
 use super::empty::empty_state;
-use super::files::{history_button, history_item, split_path};
+use super::files::{history_button, history_item, path_title, split_path};
 use super::icons::{IconName, icon};
 use super::repo_commit::{CommitEvent, RepoCommit};
 use super::repo_diff::{DiffOf, RepoDiff};
-use super::repo_graph::RepoGraph;
+use super::repo_graph::{NARROW, RepoGraph};
 use super::repo_history::{HistoryEvent, RepoHistory};
 use super::repo_settings::RepoSettingsView;
 use super::repo_working::{RepoWorking, Showing, WorkingEvent, area_name};
@@ -400,6 +400,8 @@ impl WorkspaceView {
             return diff.clone();
         }
         let diff = cx.new(|cx| RepoDiff::new(repo.to_path_buf(), cx));
+        // Its counts and fold are in the tab's header.
+        cx.observe(&diff, |_, _, cx| cx.notify()).detach();
         self.repo_diffs.insert(repo.to_path_buf(), diff.clone());
         diff
     }
@@ -495,15 +497,16 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// The tab of a diff, `tab`: the file, and `of` which commit or area, over the diff.
-    fn render_diff_tab(&mut self, repo: &Path, tab: &RepoTab, cx: &mut Context<Self>) -> AnyElement {
-        let (of, path, commit) = match tab {
-            RepoTab::Commit { commit, path, .. } => (commit.get(..7).unwrap_or(commit), path, Some(commit)),
-            RepoTab::Working { area, path } => (area_name(*area), path, None),
+    /// The tab of a diff, `tab`: the file's path, what changed in it and the ways on from it, over the
+    /// diff. Which commit or area it's of is on the tab.
+    fn render_diff_tab(&mut self, repo: &Path, tab: &RepoTab, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let (path, commit) = match tab {
+            RepoTab::Commit { commit, path, .. } => (path, Some(commit)),
+            RepoTab::Working { path, .. } => (path, None),
             RepoTab::File { .. } | RepoTab::Settings => return div().into_any_element(),
         };
-        let theme = cx.theme().clone();
-        let (dir, name) = split_path(path);
+        // The path keeps its room: the button's word goes first.
+        let narrow = graph_width(window, cx) < px(NARROW);
         let diff = self.repo_diff(repo, cx);
         let (view, menu_repo, menu_tab) = (cx.weak_entity(), repo.to_path_buf(), tab.clone());
         v_flex()
@@ -513,37 +516,14 @@ impl WorkspaceView {
                 h_flex()
                     .flex_none()
                     .h(px(40.))
-                    .px_3()
+                    .px_2()
                     .gap_2()
                     .items_center()
                     .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .id("diff-path")
-                            .role(gpui::Role::Heading)
-                            .aria_label(SharedString::from(path.clone()))
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(SharedString::from(name.clone())),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text(Text::Sm, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(dir.clone())),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text(Text::Sm, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(of.to_owned())),
-                    )
-                    .child(div().flex_1())
+                    .border_color(cx.theme().border)
+                    .child(diff.read(cx).render_fold(cx))
+                    .child(path_title("diff-path", path, cx))
+                    .children(diff.read(cx).render_counts(cx))
                     .when(!pane_visible(Pane::RepoHistory), |header| {
                         header.child(history_button(|_, window, _| {
                             show_pane(Pane::RepoHistory);
@@ -554,7 +534,12 @@ impl WorkspaceView {
                         let (repo, commit) = (repo.to_path_buf(), commit.clone());
                         Button::new("show-in-graph")
                             .icon(icon(IconName::Network, IconSize::Sm))
-                            .label("Show in graph")
+                            .map(
+                                |button| {
+                                    if narrow { button.tooltip("Show in graph") } else { button.label("Show in graph") }
+                                },
+                            )
+                            .accessibility_label("Show in graph")
                             .ghost()
                             .small()
                             .on_click(cx.listener(move |this, _, _, cx| this.show_in_graph(&repo, commit.clone(), cx)))
@@ -666,7 +651,7 @@ impl WorkspaceView {
     pub(super) fn render_repo_tabs(&mut self, repo: &Path, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let body = match self.active_tab(repo) {
             Some(tab @ (RepoTab::Commit { .. } | RepoTab::Working { .. })) => {
-                Some(self.render_diff_tab(repo, &tab, cx))
+                Some(self.render_diff_tab(repo, &tab, window, cx))
             }
             Some(RepoTab::Settings) => Some(self.render_settings_tab(repo, cx)),
             Some(RepoTab::File { .. }) => {

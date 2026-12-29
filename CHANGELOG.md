@@ -65,6 +65,7 @@ notes of its GitHub release.
 
 ### Changed
 
+- A file's history in Repos is easier to read: each commit is its title, with who made it and when in small text under it, and room between commits. Rest on one for its full title and id. The file's path shows once, over its diff, with the lines added and removed, what it was renamed from and the button that folds it. Text sizes are the same across Repos.
 - On Linux with systemd, what agents run gives way to your other apps: when builds and tests want every CPU, the app you're using gets most of it. That covers agents and their commands, processes and checks, in every repo. Your own terminals aren't affected.
 - A bot on Hub answers you while a command of its own runs. Write to it and the command goes on by itself, listed with a Stop in the bot's Processes, and its result reaches the bot as its next message, behind yours. With nobody writing, that happens after 2 minutes. Quick commands work as before.
 - A pull request, ticket or document beside a chat has a calmer header: its number, before the title, opens it on its own page in place of the **Open full** button. The branches no longer crowd a pull request's Overview and Files tabs, and **Link to ticket** is no longer cut off beside them: both are in the Overview's properties.

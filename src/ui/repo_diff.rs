@@ -4,24 +4,30 @@
 //! `git_working`) and, when a commit's isn't there, asks the git connector for
 //! it: nothing here runs git. One that isn't committed follows the file as it
 //! changes, but once the reader has moved in it, it waits to be told. The tab's
-//! header is the caller's; this is its body.
+//! header is the caller's, with the parts of it that follow the diff made here;
+//! this is its body.
 
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, MouseDownEvent,
-    ParentElement as _, Render, ScrollEvent, Styled as _, Task, Window, canvas, div,
+    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, MouseDownEvent,
+    ParentElement as _, Render, ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    canvas, div,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::diff::{DiffFile, DiffMode, DiffState};
+use gpui_component::diff::{DiffFile, DiffFileStatus, DiffMode, DiffState};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use crate::data::Live;
+use crate::ui::files::line_counts;
+use crate::ui::icons::icon;
 use crate::ui::repo_history::note;
 use crate::ui::repo_working::area_name;
-use crate::ui::sizes::{SizeExt as _, Text};
+use crate::ui::sidebar::chevron;
+use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::{diff_view, places};
 use ar_data::Entity as _;
 use ar_repo::commit::{FilePatch, LeftOut};
@@ -84,6 +90,8 @@ impl RepoDiff {
         .detach();
         let at = root.clone();
         let working = Live::new(&[WorkingDiff::KIND], move |read| git_working::diff(read, &at), cx);
+        // Folded or open, which the tab's header shows.
+        cx.observe(&diff, |_, _, cx| cx.notify()).detach();
         cx.observe(&working, |this, _, cx| {
             if matches!(this.shown, Some(DiffOf::Working(_))) {
                 if !(this.status == Status::Ready && this.moved.get()) {
@@ -160,7 +168,7 @@ impl RepoDiff {
     }
 
     /// The last read of the file shown, when what isn't committed of it is.
-    fn latest(&self, cx: &gpui::App) -> Option<WorkingDiff> {
+    fn latest(&self, cx: &App) -> Option<WorkingDiff> {
         let Some(DiffOf::Working(file)) = &self.shown else { return None };
         self.working.read(cx).get().clone().filter(|read| read.file == *file)
     }
@@ -198,6 +206,54 @@ impl RepoDiff {
             None => Status::Ready,
         };
         self.diff.update(cx, |diff, cx| diff.set_files(files, cx));
+    }
+
+    /// Folds the file's lines or opens them, in the tab's header; its place is kept where there are none.
+    pub fn render_fold(&self, cx: &App) -> impl IntoElement + use<> {
+        let diff = self.diff.read(cx);
+        let file = diff.files().first().filter(|_| self.status == Status::Ready);
+        let fold = file.map(|file| {
+            let (path, folded) = (file.path().clone(), diff.is_file_collapsed(file.path()));
+            let words = if folded { "Expand" } else { "Collapse" };
+            let diff = self.diff.clone();
+            Button::new("fold-file")
+                .icon(icon(chevron(!folded), IconSize::Sm))
+                .ghost()
+                .small()
+                .tooltip(words)
+                .accessibility_label(format!("{words} {path}"))
+                .on_click(move |_, _, cx| diff.update(cx, |diff, cx| diff.set_file_collapsed(&path, !folded, cx)))
+        });
+        h_flex().flex_none().size_7().justify_center().children(fold)
+    }
+
+    /// What became of the file, and its lines added and removed, in the tab's header.
+    pub fn render_counts(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let file = self.diff.read(cx).files().first()?;
+        let count = |lines: usize| u32::try_from(lines).unwrap_or(u32::MAX);
+        let became = match file.status() {
+            DiffFileStatus::Added => Some("Added".to_owned()),
+            DiffFileStatus::Deleted => Some("Deleted".to_owned()),
+            DiffFileStatus::Renamed => file.original_path().map(|from| format!("Renamed from {from}")),
+            DiffFileStatus::Copied => file.original_path().map(|from| format!("Copied from {from}")),
+            _ => None,
+        };
+        let became = became.map(|became| {
+            let became = SharedString::from(became);
+            let full = became.clone();
+            div()
+                .id("diff-became")
+                .role(gpui::Role::Label)
+                .aria_value(became.clone())
+                .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                .min_w_0()
+                .truncate()
+                .text(Text::Xs, cx)
+                .text_color(cx.theme().muted_foreground)
+                .child(became)
+        });
+        let lines = line_counts(count(file.additions()), count(file.deletions()), cx);
+        Some(h_flex().min_w_0().max_w_1_2().gap_2().children(became).child(lines))
     }
 
     /// Over a diff whose file changed since the reader moved in it.
@@ -267,7 +323,8 @@ impl Render for RepoDiff {
                 .absolute()
                 .inset_0()
                 .size_full();
-                let view = diff_view::view(&self.diff).size_full();
+                // The tab's header names the file, counts its lines and folds them.
+                let view = diff_view::view(&self.diff).header_visible(false).size_full();
                 body.child(
                     v_flex()
                         .size_full()

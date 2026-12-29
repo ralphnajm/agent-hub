@@ -15,13 +15,11 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
-use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 
 use super::empty::empty_state;
 use super::repo_graph::{Pick, RepoGraph};
-use super::repo_history::commit_row;
-use crate::clock::now;
+use super::repo_history::{COMMIT_ROW, commit_row};
 use crate::data::Live;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -30,7 +28,6 @@ use ar_data::{Actor, Entity as _};
 use ar_repo::search::By;
 use ar_store::git_history::HistoryCommit;
 use ar_store::git_search::{self, Found, GitSearch, LIMIT, SearchAction};
-use ar_store::threads::relative_time;
 use ar_store::ui_state::{RepoSearch, RepoView};
 
 /// How long after the last key it searches.
@@ -391,7 +388,7 @@ impl RepoGraph {
                 .id("search-limit")
                 .role(gpui::Role::Label)
                 .aria_value(text.clone())
-                .h(px(48.))
+                .h(px(COMMIT_ROW))
                 .px_3()
                 .text(Text::Sm, cx)
                 .text_color(cx.theme().muted_foreground)
@@ -399,12 +396,8 @@ impl RepoGraph {
                 .into_any_element();
         };
         let picked = matches!(&self.picked, Some(Pick::Commit(id)) if *id == commit.id);
-        let made = format!("{} · {} · {}", commit.author, relative_time(now(), commit.time), commit.short_id());
-        let by_path = !commit.path.is_empty();
-        let details = if by_path { format!("{} · {made}", commit.path) } else { made };
-        let (id, path) = (commit.id.clone(), SharedString::from(commit.path.clone()));
-        commit_row(("found-commit", index), &commit, details, picked, cx)
-            .when(by_path, |row| row.tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx)))
+        let id = commit.id.clone();
+        commit_row(("found-commit", index), &commit, picked, true, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.pick_found(id.clone(), cx)))
             .into_any_element()
     }

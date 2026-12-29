@@ -19,7 +19,7 @@ command -v dnf > /dev/null || { echo "Install Xvfb (xorg-x11-server-Xvfb or xvfb
 staging=$(mktemp -d "$dir/unpack.XXXXXX")
 trap 'rm -rf "$staging"' EXIT
 echo "Downloading Xvfb into $dir" >&2
-dnf download -q --destdir "$dir" xorg-x11-server-Xvfb xorg-x11-server-common libXfont2 libfontenc \
+dnf download -q --arch "$(uname -m)" --arch noarch --destdir "$dir" xorg-x11-server-Xvfb xorg-x11-server-common libXfont2 libfontenc \
     libXdmcp libxkbfile xkbcomp
 for rpm in "$dir"/*.rpm; do
     (cd "$staging" && rpm2cpio "$rpm" | cpio -idm --quiet)

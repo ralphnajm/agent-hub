@@ -71,6 +71,8 @@ pub enum Stopped {
     AppQuit,
     /// A script that ran longer than its timeout (in minutes).
     TimedOut { minutes: u32 },
+    /// A command that ran longer than the seconds its agent gave it.
+    Overran { seconds: u64 },
     /// Its bot was paused: its scripts stop, and their automations wait for it to resume.
     BotPaused,
     /// Its bot was deleted.
@@ -94,12 +96,22 @@ pub struct ScriptRun {
 
 /// A command an agent left running in the background: whoever started it is
 /// told when it ends.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wake {
     /// The shell that runs it, its program and arguments, when not the app's
     /// own: the one the agent's other commands run in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shell: Vec<String>,
+    /// The turn that called it still waits on it, and is given its result.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
+    /// For a command a turn called and waited on, how much of its log its agent
+    /// was given; none for one started in the background.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<u64>,
+    /// The seconds it may run, when its agent gave it a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<u64>,
 }
 
 /// What [`start_in`] starts.
@@ -204,6 +216,7 @@ impl Process {
             Status::Exited => Some(match (&self.stopped, self.exit_code) {
                 (Some(Stopped::AppQuit), _) => "Stopped when Agent Hub quit".to_owned(),
                 (Some(Stopped::TimedOut { minutes }), _) => format!("Timed out after {minutes}m"),
+                (Some(Stopped::Overran { seconds }), _) => format!("Timed out after {seconds}s"),
                 (Some(Stopped::BotPaused), _) => "Stopped when its bot was paused".to_owned(),
                 (Some(Stopped::BotDeleted), _) => "Stopped when its bot was deleted".to_owned(),
                 (Some(Stopped::ThreadDone), _) => "Stopped when its thread was done".to_owned(),
@@ -219,6 +232,17 @@ impl Process {
 }
 
 impl Process {
+    /// Whether it's a command a turn called and waited on, or still does: run
+    /// without a terminal, listed only while it runs, and never started again.
+    pub fn is_call(&self) -> bool {
+        self.wake.as_ref().is_some_and(|wake| wake.seen.is_some())
+    }
+
+    /// Whether the turn that called it waits on it.
+    pub fn is_held(&self) -> bool {
+        self.wake.as_ref().is_some_and(|wake| wake.held)
+    }
+
     /// How long it has run, or ran (seconds), at `now`.
     pub fn uptime(&self, now: i64) -> i64 {
         (self.ended.unwrap_or(now) - self.started).max(0)
@@ -287,10 +311,11 @@ pub fn of_thread(read: &Reader<'_>, thread: &str) -> Result<Vec<Process>, Error>
 }
 
 /// The processes to list beside `thread`: its own, but for the runs of a
-/// bot's scripts that ended, which the automation's recent runs tell of.
+/// bot's scripts that ended, which the automation's recent runs tell of, and
+/// the commands its turns called that ended, whose result the thread has.
 pub fn listed(read: &Reader<'_>, thread: &str) -> Result<Vec<Process>, Error> {
     let mut found = of_thread(read, thread)?;
-    found.retain(|process| process.script.is_none() || process.status.is_live());
+    found.retain(|process| process.status.is_live() || (process.script.is_none() && !process.is_call()));
     Ok(found)
 }
 
@@ -305,7 +330,9 @@ pub fn live_in(read: &Reader<'_>, folder: &Path) -> Result<Vec<Process>, Error> 
 /// background: one still live, or ended and not told of yet.
 pub fn awaited(read: &Reader<'_>, thread: &str) -> Result<bool, Error> {
     let found = of_thread(read, thread)?;
-    Ok(found.iter().any(|process| process.wake.is_some() && (process.status.is_live() || process.notice)))
+    Ok(found
+        .iter()
+        .any(|process| process.wake.is_some() && !process.is_held() && (process.status.is_live() || process.notice)))
 }
 
 /// The commands left running in the background that someone waits on: live,
@@ -316,8 +343,41 @@ pub fn background(read: &Reader<'_>) -> Result<Vec<Process>, Error> {
          OR json_extract(body, '$.status') IN ('starting', 'running', 'stopping'))",
         &[],
     )?;
+    // What a turn waits on is told of in its call's answer.
+    found.retain(|process| !process.is_held());
     found.sort_by_key(Process::number);
     Ok(found)
+}
+
+/// Takes the next process id, for a command that's only recorded if it runs on
+/// ([`ProcessAction::Hold`]): its log has its name from its start.
+pub fn reserve(hub: &ar_data::Hub) -> Result<String, Error> {
+    let reserved = Reserve::default();
+    hub.apply(&Actor::App, &reserved)?;
+    let id = reserved.0.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+    id.ok_or_else(|| Error::Refused(Refused::Invalid("There's no id for the command".into())))
+}
+
+/// Takes the next id, kept here once it's applied.
+#[derive(Debug, Default)]
+struct Reserve(std::sync::Mutex<Option<String>>);
+
+impl Action for Reserve {
+    fn name(&self) -> &'static str {
+        "process.reserve"
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        let id = next_id(tx)?;
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(id);
+        Ok(())
+    }
+}
+
+fn next_id(tx: &mut Tx<'_>) -> Result<String, Refused> {
+    let next = tx.read().get::<Counter>("next").map_err(invalid)?.map_or(1, |counter| counter.next);
+    tx.put(&Counter { next: next + 1 });
+    Ok(format!("p{next}"))
 }
 
 /// The folder the processes' logs are kept in.
@@ -330,6 +390,21 @@ pub fn log_file(id: &str) -> PathBuf {
     logs_dir().join(format!("{id}.log"))
 }
 
+/// A command a turn called and waits on, as it's first recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub id: String,
+    pub thread: String,
+    pub command: String,
+    pub folder: PathBuf,
+    pub shell: Vec<String>,
+    pub pid: u32,
+    /// Unix seconds.
+    pub started: i64,
+    /// The seconds it may run.
+    pub timeout: Option<u64>,
+}
+
 /// The changes to processes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProcessAction {
@@ -337,6 +412,11 @@ pub enum ProcessAction {
     Start { thread: String, command: String, folder: PathBuf, name: Option<String>, env: Vec<(String, String)> },
     /// Starts `command` as [`Self::Start`] does, to tell the thread's agent when it ends.
     Background { thread: String, command: String, folder: PathBuf, shell: Vec<String> },
+    /// The command `id` ([`reserve`]) runs on as process `pid`, while the turn that called it waits.
+    Hold(Held),
+    /// The turn no longer waits on the command `id`: its agent was given the first `seen` bytes of
+    /// its log, and is told of its end. Refused once it has ended.
+    HandOver { id: String, seen: u64 },
     /// Stops thread `thread`'s background commands as its bot is deleted, and drops what was to be
     /// told of those that ended: nobody waits on them any more.
     StopBackground { thread: String },
@@ -354,7 +434,8 @@ pub enum ProcessAction {
     Url { id: String, run: u32, url: String },
     /// It ended; `tail` is the last lines of its output, kept for a script's run.
     Exited { id: String, run: u32, code: Option<i32>, signal: Option<String>, tail: Vec<String> },
-    /// A script ran past its timeout (said by the connector): it's stopped.
+    /// A script ran past its timeout (said by the connector): it's stopped. A command that ran past
+    /// its own was stopped already.
     TimedOut { id: String, run: u32 },
     /// Stops thread `thread`'s processes, for `why`.
     StopThread { thread: String, why: Stopped },
@@ -372,6 +453,8 @@ impl Action for ProcessAction {
         match self {
             Self::Start { .. } => "process.start",
             Self::Background { .. } => "process.background",
+            Self::Hold(_) => "process.hold",
+            Self::HandOver { .. } => "process.hand_over",
             Self::Told { .. } => "process.told",
             Self::StopBackground { .. } => "process.stop_background",
             Self::Restart { .. } => "process.restart",
@@ -417,9 +500,44 @@ impl Action for ProcessAction {
                     env: Vec::new(),
                     by: who(&actor),
                     script: None,
-                    wake: Some(Wake { shell: shell.clone() }),
+                    wake: Some(Wake { shell: shell.clone(), ..Wake::default() }),
                 };
                 start_in(tx, spec)?;
+            }
+            Self::Hold(held) => {
+                may_start(&actor, &held.thread)?;
+                let wake = Wake { shell: held.shell.clone(), held: true, seen: Some(0), timeout: held.timeout };
+                tx.put(&Process {
+                    status: Status::Running,
+                    pid: Some(held.pid),
+                    started: held.started,
+                    ..new_process(
+                        held.id.clone(),
+                        StartSpec {
+                            thread: held.thread.clone(),
+                            command: held.command.clone(),
+                            folder: held.folder.clone(),
+                            name: None,
+                            env: Vec::new(),
+                            by: who(&actor),
+                            script: None,
+                            wake: Some(wake),
+                        },
+                    )
+                });
+            }
+            Self::HandOver { id, seen } => {
+                if !by_app {
+                    return Err(Refused::NotAllowed("Only the app hands a command over".into()));
+                }
+                let mut process = found(tx, id)?;
+                if !process.status.is_live() {
+                    return Err(Refused::Invalid(format!("{id} has ended")));
+                }
+                if let Some(wake) = &mut process.wake {
+                    (wake.held, wake.seen) = (false, Some(*seen));
+                }
+                tx.put(&process);
             }
             Self::StopBackground { thread } => {
                 if !by_app {
@@ -451,6 +569,9 @@ impl Action for ProcessAction {
                 may_change(&actor, &process)?;
                 if process.status.is_live() {
                     return Err(Refused::Invalid(format!("{id} is still running: stop it first")));
+                }
+                if process.is_call() {
+                    return Err(Refused::Invalid(format!("{id} was a command of a turn: its agent runs it again")));
                 }
                 if let Some(script) = &process.script {
                     check_script_room(tx, script, Some(&process.id))?;
@@ -523,11 +644,16 @@ impl Action for ProcessAction {
             Self::TimedOut { id, run } => {
                 connector_only(by_connector)?;
                 // Only the run that's running: a run that ended early never stops a later one.
-                if let Some(process) = this_run(tx, id, *run)?
+                if let Some(mut process) = this_run(tx, id, *run)?
                     && process.status == Status::Running
-                    && let Some(script) = process.script.clone()
                 {
-                    stop(tx, process, Stopped::TimedOut { minutes: script.timeout_minutes })?;
+                    if let Some(script) = &process.script {
+                        let minutes = script.timeout_minutes;
+                        stop(tx, process, Stopped::TimedOut { minutes })?;
+                    } else if let Some(seconds) = process.wake.as_ref().and_then(|wake| wake.timeout) {
+                        process.stopped = Some(Stopped::Overran { seconds });
+                        tx.put(&process);
+                    }
                 }
             }
             Self::StopThread { thread, why } => {
@@ -623,7 +749,7 @@ fn stop(tx: &mut Tx<'_>, mut process: Process, why: Stopped) -> Result<(), Refus
 /// # Errors
 /// When the command is empty, the folder isn't absolute or a variable isn't one.
 pub fn start_in(tx: &mut Tx<'_>, spec: StartSpec) -> Result<Process, Refused> {
-    let command = spec.command.trim();
+    let command = spec.command.trim().to_owned();
     if command.is_empty() {
         return Err(Refused::Invalid("command is missing".into()));
     }
@@ -636,13 +762,20 @@ pub fn start_in(tx: &mut Tx<'_>, spec: StartSpec) -> Result<Process, Refused> {
     if let Some(script) = &spec.script {
         check_script_room(tx, script, None)?;
     }
-    let next = tx.read().get::<Counter>("next").map_err(invalid)?.map_or(1, |counter| counter.next);
-    tx.put(&Counter { next: next + 1 });
-    let process = Process {
-        id: format!("p{next}"),
+    let id = next_id(tx)?;
+    let process = Process { started: tx.now(), ..new_process(id, StartSpec { command, ..spec }) };
+    queue(tx, START, &process)?;
+    tx.put(&process);
+    Ok(process)
+}
+
+/// The process `id` that `spec` asks for, not started yet.
+fn new_process(id: String, spec: StartSpec) -> Process {
+    Process {
+        id,
         thread: spec.thread,
         name: spec.name.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned),
-        command: command.to_owned(),
+        command: spec.command,
         folder: spec.folder,
         env: spec.env,
         status: Status::Starting,
@@ -651,7 +784,7 @@ pub fn start_in(tx: &mut Tx<'_>, spec: StartSpec) -> Result<Process, Refused> {
         signal: None,
         error: None,
         stopped: None,
-        started: tx.now(),
+        started: 0,
         ended: None,
         url: None,
         run: 1,
@@ -659,10 +792,7 @@ pub fn start_in(tx: &mut Tx<'_>, spec: StartSpec) -> Result<Process, Refused> {
         script: spec.script,
         wake: spec.wake,
         notice: false,
-    };
-    queue(tx, START, &process)?;
-    tx.put(&process);
-    Ok(process)
+    }
 }
 
 /// How many runs of `bot`'s script `script` are live.
@@ -697,12 +827,13 @@ fn check_script_room(tx: &Tx<'_>, script: &ScriptRun, except: Option<&str>) -> R
 
 /// Notes that a command left in the background ended and is to be told of:
 /// not when whoever started it stopped it, nor when its thread or bot is over.
+/// Nor when a turn waits on it, which has its result.
 /// `was_live` is whether it ran until now, so an end is told of once.
 fn note_end(process: &mut Process, was_live: bool) {
     let unwanted = match &process.stopped {
         Some(Stopped::Asked { who }) => *who == process.by,
         Some(Stopped::ThreadDone | Stopped::ThreadDeleted | Stopped::BotDeleted) => true,
-        _ => false,
+        _ => process.is_held(),
     };
     if was_live && process.wake.is_some() {
         process.notice = !unwanted;
@@ -1041,5 +1172,72 @@ mod tests {
         let live: Vec<_> = hub.read(all).unwrap().into_iter().filter(|process| process.status.is_live()).collect();
         assert_eq!(live.len(), 1, "{live:?} {server}");
         assert_eq!(pending(&hub), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_command_a_turn_waits_on_is_told_of_only_once_its_handed_over() {
+        let hub = Hub::in_memory().unwrap();
+        let bot = Actor::Bot { id: "keeper".into() };
+        let hold = || {
+            let id = reserve(&hub).unwrap();
+            let held = Held {
+                id: id.clone(),
+                thread: "t".into(),
+                command: "make test".into(),
+                folder: PathBuf::from("/work"),
+                shell: Vec::new(),
+                pid: 42,
+                started: 100,
+                timeout: Some(90),
+            };
+            hub.apply(&bot, &ProcessAction::Hold(held)).unwrap();
+            id
+        };
+        let hand_over = |id: &str| hub.apply(&Actor::App, &ProcessAction::HandOver { id: id.into(), seen: 7 });
+        let end = |id: &str| {
+            let end = ProcessAction::Exited { id: id.into(), run: 1, code: Some(0), signal: None, tail: Vec::new() };
+            hub.apply(&connector(), &end).unwrap();
+        };
+        let told = |id: &str| hub.read(background).unwrap().iter().any(|process| process.id == id && process.notice);
+        let waits = || hub.read(|read| awaited(read, "t")).unwrap();
+        let shown = || hub.read(|read| listed(read, "t")).unwrap().len();
+
+        // Only an id so far: a quick command leaves nothing else.
+        assert_eq!(reserve(&hub).unwrap(), "p1");
+        assert_eq!(hub.read(all).unwrap(), Vec::new());
+
+        // It ends while the turn waits: its call is answered, and it leaves the list.
+        let id = hold();
+        assert_eq!((id.as_str(), shown(), waits()), ("p2", 1, false));
+        end(&id);
+        assert_eq!((told(&id), shown()), (false, 0));
+        assert!(hand_over(&id).is_err(), "it has its result");
+
+        // Handed over, it's told of once; it never starts again.
+        let id = hold();
+        assert!(hub.apply(&bot, &ProcessAction::HandOver { id: id.clone(), seen: 7 }).is_err());
+        hand_over(&id).unwrap();
+        assert!(waits() && !told(&id));
+        end(&id);
+        assert!(told(&id) && waits());
+        assert_eq!(process(&hub, &id).wake.unwrap().seen, Some(7));
+        hub.apply(&Actor::App, &ProcessAction::Told { id: id.clone(), run: 1 }).unwrap();
+        end(&id);
+        assert!(!told(&id) && !waits());
+        assert!(hub.apply(&Actor::Operator, &ProcessAction::Restart { id }).is_err());
+
+        // Past its time.
+        let id = hold();
+        hand_over(&id).unwrap();
+        hub.apply(&connector(), &ProcessAction::TimedOut { id: id.clone(), run: 1 }).unwrap();
+        end(&id);
+        assert_eq!((told(&id), process(&hub, &id).outcome().unwrap().as_str()), (true, "Timed out after 90s"));
+
+        // Handed over as it stops, it's told of; the app quitting tells of that one and not of one a turn waits on.
+        let (waited, managed) = (hold(), hold());
+        hub.apply(&Actor::Operator, &ProcessAction::Stop { id: managed.clone() }).unwrap();
+        hand_over(&managed).unwrap();
+        hub.apply(&Actor::App, &ProcessAction::AppQuit).unwrap();
+        assert_eq!((told(&waited), told(&managed)), (false, true));
     }
 }

@@ -54,6 +54,34 @@ pub fn ended(process: &Process, lines: &[String]) -> String {
     text
 }
 
+/// The most of its output a command's result comes with, as `bash` gives it.
+pub const RESULT_LINES: usize = 2000;
+pub const RESULT_BYTES: usize = 50 * 1024;
+
+/// What a bot is told when `process`, a command that outlived the call that started it, ended:
+/// with `lines`, the last of what it wrote since, and where it's all kept (`log`) if they were `cut`.
+pub fn result(process: &Process, lines: &[String], cut: bool, log: &Path) -> String {
+    let Process { id, command, .. } = process;
+    let outcome = match &process.stopped {
+        Some(Stopped::Asked { who }) if who == "operator" => "Stopped by the user".to_owned(),
+        _ => process.outcome().unwrap_or_default(),
+    };
+    let after = short_duration(process.uptime(process.ended.unwrap_or(process.started)));
+    let mut text = format!("Your command {id} ended: {outcome}, after {after}.\n\n```\n{command}\n```");
+    if matches!(process.stopped, Some(Stopped::AppQuit)) {
+        text.push_str("\n\nAgent Hub doesn't run it again by itself.");
+    }
+    if lines.is_empty() {
+        text.push_str("\n\nIt wrote nothing more.");
+        return text;
+    }
+    let _ = write!(text, "\n\nWhat it wrote since:\n\n```\n{}\n```", lines.join("\n"));
+    if cut {
+        let _ = write!(text, "\n\n[Only its last {} lines. Full output: {}]", lines.len(), log.display());
+    }
+    text
+}
+
 /// How many lines `process_logs` gives by default, and at most.
 const LINES: usize = 100;
 const MOST_LINES: usize = 2000;
@@ -258,6 +286,27 @@ mod tests {
             "status": "running", "started": 100, "url": "http://localhost:3000", "run": 1,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_commands_result_says_how_it_ended_and_what_it_wrote_since() {
+        let ended: Process = serde_json::from_value(json!({
+            "id": "p3", "thread": "a", "command": "make test", "folder": "/work", "status": "exited", "exit_code": 2,
+            "started": 100, "ended": 280, "run": 1, "wake": { "seen": 7 },
+        }))
+        .unwrap();
+        let log = Path::new("/logs/p3.log");
+        assert_eq!(
+            result(&ended, &["ok".into(), "failed".into()], false, log),
+            "Your command p3 ended: Exited (2), after 3m.\n\n```\nmake test\n```\n\nWhat it wrote since:\n\n```\nok\nfailed\n```"
+        );
+        assert!(
+            result(&ended, &["ok".into()], true, log).ends_with("[Only its last 1 lines. Full output: /logs/p3.log]")
+        );
+        let stopped = Process { stopped: Some(Stopped::Asked { who: "operator".into() }), ..ended.clone() };
+        assert!(result(&stopped, &[], false, log).starts_with("Your command p3 ended: Stopped by the user, after 3m."));
+        let quit = Process { stopped: Some(Stopped::AppQuit), ..ended };
+        assert!(result(&quit, &[], false, log).ends_with("doesn't run it again by itself.\n\nIt wrote nothing more."));
     }
 
     #[test]

@@ -132,9 +132,9 @@ pub(crate) fn forget(pid: u32) {
     save();
 }
 
-/// A new file for an agent's commands, recorded from now on: to give the
-/// agent as [`COMMANDS_ENV`].
-pub(crate) fn commands_file() -> std::io::Result<PathBuf> {
+/// A new file for an agent's commands, or those the app runs for one, recorded
+/// from now on: to give them as [`COMMANDS_ENV`].
+pub fn commands_file() -> std::io::Result<PathBuf> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let dir = match RECORD.get().and_then(|record| record.parent()) {
         Some(dir) => dir.join("commands"),
@@ -151,7 +151,17 @@ pub(crate) fn commands_file() -> std::io::Result<PathBuf> {
 
 /// Stops what's left of the commands recorded in `file`, with what they started.
 pub(crate) fn end_commands(file: &Path) {
-    let groups = command_groups(file);
+    end_groups(&command_groups(file));
+}
+
+/// Stops what's left of `groups`, some of those recorded in `file`, with what they started.
+pub fn end_some_commands(file: &Path, groups: &[u32]) {
+    let mut found = command_groups(file);
+    found.retain(|(group, _)| groups.contains(group));
+    end_groups(&found);
+}
+
+fn end_groups(groups: &[(u32, Vec<u32>)]) {
     if groups.is_empty() {
         return;
     }
@@ -159,7 +169,7 @@ pub(crate) fn end_commands(file: &Path) {
     let running = processes();
     let started: Vec<Process> =
         groups.iter().flat_map(|(_, members)| members).flat_map(|pid| descendants(&running, *pid)).collect();
-    for (group, _) in &groups {
+    for (group, _) in groups {
         kill_group(*group);
     }
     end(&started);
@@ -681,6 +691,21 @@ mod tests {
         assert!(ends(other));
         kill_group(unrelated.id());
         unrelated.wait().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_the_commands_named_are_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("commands");
+        let (over, managed) = (command(&file, &dir.path().join("over")), command(&file, &dir.path().join("managed")));
+        let groups = command_groups(&file);
+        let group = groups.iter().find(|(_, members)| members.contains(&over)).unwrap().0;
+        end_some_commands(&file, &[group]);
+        assert!(ends(over));
+        assert!(runs_still(managed));
+        end_commands(&file);
+        assert!(ends(managed));
     }
 
     #[cfg(target_os = "linux")]

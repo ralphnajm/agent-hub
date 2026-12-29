@@ -71,6 +71,7 @@ class Talk {
     const { threshold = 150_000, due, request = REQUEST, prompt = "You are Keeper.", model, tools = [] } = how;
     const bot: Bot = { prompt, handoff: { request, threshold, due } };
     const turn = new Turn(this.cwd, { AGENT_HUB_PI_FAKE_LOG: this.log, ...how.env });
+    turn.runsCommands = true;
     turn.send(open(this.cwd, { bot, model, tools, entries: given, sessionId: this.sessionId, ...how.open }));
     turn.send({ type: "prompt", text });
     return turn;

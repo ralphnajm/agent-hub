@@ -275,7 +275,7 @@ fn entries<'a>(items: &'a [Item], previous: &'a str) -> Vec<Entry<'a>> {
                     Origin::Task => "Agent Hub (the task)",
                     Origin::Worker => "Agent Hub (a worker's report)",
                     Origin::Thread => "Another thread",
-                    Origin::App | Origin::Handoff => "Agent Hub",
+                    Origin::App | Origin::Command | Origin::Handoff => "Agent Hub",
                     Origin::Quiet | Origin::ReviewComment { .. } => "User (in a review)",
                 };
                 if !text.trim().is_empty() {

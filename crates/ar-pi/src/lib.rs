@@ -32,15 +32,15 @@ use ar_agents::usage::{
 use ar_agents::{
     AccessToken, Adapter, AgentKind, AppToolCall, Attachment, BACKGROUND_COMMAND, Capabilities, Choice, Compaction,
     ContextEntry, ContextUsage, Decoded, DetectedAgent, Event, FileEdit, ModelOption, PermissionMode,
-    PermissionRequest, Prompt, PromptAnswer, Protocol, Provider, Question, Readiness, Session, StartOptions, ToolCall,
-    ToolContent, ToolKind, WorkUsage, parse_version,
+    PermissionRequest, Prompt, PromptAnswer, Protocol, Provider, Question, RUN_COMMAND, Readiness, Session,
+    StartOptions, ToolCall, ToolContent, ToolKind, WorkUsage, parse_version,
 };
 use wire::FromHelper;
 
 /// Variables of the user's the helper goes without. The first two would send
 /// the user's Claude sign-in, or its traffic, somewhere else (the helper
 /// refuses to run with them); the rest change how its runtime starts.
-const WITHOUT_ENV: &[&str] = &[
+pub const WITHOUT_ENV: &[&str] = &[
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_AUTH_TOKEN",
     "BUN_BE_BUN",
@@ -799,7 +799,9 @@ impl Protocol for Pi {
                 None => decoded.replies.push(tool_result(&id, &said("There's no question to ask in that"), true)),
             },
             FromHelper::ToolCall { id, name, args } => {
-                if name == BACKGROUND_COMMAND || self.options.app_tools.iter().any(|tool| tool.name == name) {
+                if [BACKGROUND_COMMAND, RUN_COMMAND].contains(&name.as_str())
+                    || self.options.app_tools.iter().any(|tool| tool.name == name)
+                {
                     events.push(Event::AppToolCall(AppToolCall { id, name, input: args }));
                 } else {
                     decoded.replies.push(tool_result(&id, &said(&format!("Agent Hub has no tool {name}")), true));

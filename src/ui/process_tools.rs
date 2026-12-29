@@ -16,7 +16,7 @@ use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::data;
 use crate::runner::ThreadRunner;
-use ar_agents::delivery::{BotNotice, MessageCard, NoticeKind, Origin};
+use ar_agents::delivery::{MessageCard, Origin};
 
 impl WorkspaceView {
     /// Follows the commands left running in the background (`commands`, as
@@ -32,27 +32,28 @@ impl WorkspaceView {
         }
     }
 
-    /// Tells the agent that left `command` running that it ended: a bot with
-    /// its batched updates, any other thread with a message from the app. Told
-    /// first, then noted as told: a stop in between tells it twice, never not
-    /// at all.
+    /// Tells the agent that left `command` running that it ended: a bot with a
+    /// message that goes behind what the user wrote, any other thread with one
+    /// from the app. Told first, then noted as told: a stop in between tells it
+    /// twice, never not at all.
     fn tell_command_end(&mut self, command: &Process, cx: &mut Context<Self>) {
-        let lines =
-            ar_pty::log::tail(&processes::log_file(&command.id), tools::ENDED_LINES).map_or_default(|read| read.lines);
-        let text = tools::ended(command, &lines);
+        let log = processes::log_file(&command.id);
+        let text = if let Some(seen) = command.wake.as_ref().and_then(|wake| wake.seen) {
+            let read = ar_pty::log::tail_since(&log, seen, tools::RESULT_LINES, tools::RESULT_BYTES);
+            let (lines, cut) = read.unwrap_or_default();
+            tools::result(command, &lines, cut, &log)
+        } else {
+            let lines = ar_pty::log::tail(&log, tools::ENDED_LINES).map_or_default(|read| read.lines);
+            tools::ended(command, &lines)
+        };
         let card = MessageCard {
             title: format!("{} ended", command.label()),
             text: command.outcome().unwrap_or_default(),
             source: None,
         };
         if let Some(bot) = self.bots.iter().find(|bot| bot.thread == command.thread).cloned() {
-            let notice = BotNotice {
-                group: format!("command: {}", command.id),
-                origin: Origin::App,
-                card,
-                kind: NoticeKind::Message(text),
-            };
-            self.queue_bot_notice(&bot.id, notice, cx);
+            let runner = self.bot_runner(&bot, cx);
+            runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::Command, vec![card], cx));
         } else if let Some(runner) = self.command_runner(&command.thread, cx) {
             runner.update(cx, |runner, cx| runner.deliver_cards(text, Origin::App, vec![card], cx));
         } else {
@@ -110,7 +111,10 @@ impl WorkspaceView {
             Call::List { all } => {
                 let listed =
                     hub.read(|read| if all { processes::all(read) } else { processes::of_thread(read, thread) });
-                Ok(tools::list(&listed.map_err(refused)?, now(), all))
+                let mut listed = listed.map_err(refused)?;
+                // A turn's command that ended has given its result.
+                listed.retain(|process| !process.is_call() || process.status.is_live());
+                Ok(tools::list(&listed, now(), all))
             }
             Call::Logs { id, lines, cursor } => {
                 let process = hub

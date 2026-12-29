@@ -1,0 +1,99 @@
+# A bot's command never holds up its chat: it shows among its processes after a moment, makes way as soon as a message
+# waits, or after a while by itself, and its result comes as the bot's next message, once. A quick one is as in any
+# other chat. The real helper on its fake model (no network), where `call NAME JSON` calls a tool and `calls` several.
+# env: AGENT_HUB_PI_FAKE_MODEL=1
+# env: AGENT_HUB_PI_FAKE_LOG=$XDG_STATE_HOME/requests.jsonl
+# env: AGENT_HUB_COMMAND_WAIT=30
+# setup: "$ROOT/scripts/ui-agents.py" hub
+# setup: mkdir -p "$XDG/data/agent-hub/bots/keeper/memory" && printf '%s' '{"version":3,"id":"keeper","name":"Keeper","agent":"hub","access":"all","thread":"19d0000000d-1-0","created":0}' > "$XDG/data/agent-hub/bots/keeper/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/keeper/instructions.md"
+# setup: now=$(date +%s); printf '{"version":1,"next":2,"items":[{"id":"a1","name":"Check in","trigger":{"type":"every","minutes":100000},"action":{"type":"message","text":"Time to check in"},"runs":0,"last_run":%s,"created":%s}]}' $now $now > "$XDG/data/agent-hub/bots/keeper/automations.json"
+within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'hub' AND body LIKE '%"readiness":"ready"%' => 1
+click Keeper
+text Upcoming
+notext Processes (1)
+# It shows with a Stop while the bot works.
+click Message Hub
+type call bash {"command":"echo begun; sleep 120; echo over"}
+key Return
+within 30 entity process id=p1 status=running
+text Processes (1)
+text Stop echo begun; sleep 120; echo over
+entity thread id=19d0000000d-1-0 state=running
+shot waiting
+# A message is answered at once: the command goes on in the same row, and the bot is free.
+click Message Hub
+type how is it going
+key Return
+within 10 item OK: how is it going
+within 10 entity thread id=19d0000000d-1-0 state=idle
+within 10 item a message is waiting for you
+entity process id=p1 status=running
+text Stop echo begun; sleep 120; echo over
+sh pgrep -f "^sleep 120" >/dev/null
+shot free
+# Its end starts a turn, with what it wrote since.
+sh pkill -f "^sleep 120"
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"agent"%Your command p1 ended: Exited (0)%What it wrote since:%over%' => 1
+within 30 entity thread id=19d0000000d-1-0 state=idle
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"user"%p1 ended%begun\n%' => 0
+notext Processes (1)
+shot result
+# A quick one: its result as in any chat, no process, no log left, no other turn.
+click Message Hub
+type call bash {"command":"echo quick; echo $AGENT_HUB_BOT; echo $AGENT_HUB_KEY > ~/key; exit 3"}
+key Return
+within 30 item Done: quick
+within 30 entity thread id=19d0000000d-1-0 state=idle
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.output') = char(113,117,105,99,107,10) || 'keeper' || char(10,10,10) || 'Command exited with code 3' => 1
+sql SELECT count(*) FROM entities WHERE kind = 'process' => 1
+sh ! test -e "$XDG/data/agent-hub/processes/p2.log"
+# Two at once, each on its own; stopped from its row, the bot hears by whom.
+click Message Hub
+type calls [["bash",{"command":"sleep 121"}],["bash",{"command":"sleep 122"}]]
+key Return
+within 30 entity process id=p3 status=running
+within 30 entity process id=p4 status=running
+text Processes (2)
+click Message Hub
+type and now
+key Return
+within 10 item OK: and now
+within 10 entity thread id=19d0000000d-1-0 state=idle
+shot two
+click Stop sleep 121
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"agent"%command p_ ended: Stopped by the user%sleep 121%' => 1
+sh pgrep -f "^sleep 122" >/dev/null
+within 30 entity thread id=19d0000000d-1-0 state=idle
+# The app quits while one runs: told of once, at the next start.
+restart
+within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"agent"%command p_ ended: Stopped when Agent Hub quit%sleep 122%' => 1
+within 30 entity thread id=19d0000000d-1-0 state=idle
+sh ! pgrep -f "^sleep 122"
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"user"%Stopped by the user%' => 1
+# The app killed while the bot waits on one: it ends, and only the usual restart message comes.
+click Message Hub
+type call bash {"command":"sleep 123"}
+key Return
+within 30 entity process id=p5 status=running
+crash
+within 30 entity process id=p5 status=exited
+sh ! pgrep -f "^sleep 123"
+within 30 item Agent Hub restarted while you were working.
+within 30 entity thread id=19d0000000d-1-0 state=idle
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%p5 ended%' => 0
+# With nobody writing, a long one makes way by itself.
+click Message Hub
+type call bash {"command":"printf 'one\\ntwo\\n'; sleep 124"}
+key Return
+within 60 item so you stay reachable
+within 30 entity thread id=19d0000000d-1-0 state=idle
+sql SELECT count(*) FROM entities WHERE kind = 'process' AND body LIKE '%sleep 124%' AND json_extract(body, '$.status') = 'running' => 1
+# Its output opens as any process's.
+click Show the output of printf 'one\ntwo\n'; sleep 124
+text $ printf 'one\ntwo\n'; sleep 124
+shot log
+click Stop
+within 30 item Stopped by the user
+# Nothing of the bot's key was kept.
+sh test "$(wc -c < "$HOME/key")" -gt 16 && ! grep -rqaF "$(cat "$HOME/key")" "$XDG/data" "$XDG/state"
+shot end

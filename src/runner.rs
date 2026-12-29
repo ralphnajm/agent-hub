@@ -63,6 +63,9 @@ use ar_tools::{ipc, mcp};
 use crate::app_usage::Wait;
 use crate::usage::UsageBook;
 
+mod commands;
+use commands::Commands;
+
 /// Paused runners share one pace for automatic recovery, across repos and agents.
 #[derive(Default)]
 struct LimitResumes {
@@ -206,6 +209,8 @@ pub struct ThreadRunner {
     tool_role: ToolRole,
     /// The calls of the app's tools the session waits on, by their ids.
     app_calls: HashMap<String, CallGuard>,
+    /// The commands a bot's turn runs, which the app may have go on without it.
+    commands: Commands,
     /// The server and tool each tool of the user's MCP servers is, by the
     /// name the app's own agent was given it under.
     server_tools: HashMap<String, (String, String)>,
@@ -670,6 +675,7 @@ impl ThreadRunner {
             app_requests,
             tool_role: ToolRole::Agent,
             app_calls: HashMap::new(),
+            commands: Commands::default(),
             server_tools: HashMap::new(),
             store,
             policies,
@@ -2848,6 +2854,8 @@ impl ThreadRunner {
             }
         }
         self.save_queue();
+        // What was sent into the turn waits for its commands, which make way.
+        self.make_way(cx);
         cx.notify();
         started
     }
@@ -2897,7 +2905,7 @@ impl ThreadRunner {
         self.bot.as_ref()?;
         let from_app = matches!(
             message.origin,
-            Origin::Task | Origin::Worker | Origin::Thread | Origin::App | Origin::ReviewRound
+            Origin::Task | Origin::Worker | Origin::Thread | Origin::App | Origin::Command | Origin::ReviewRound
         );
         // A handoff starts a fresh session, or tells a chat it's now a bot, which goes on from its own words.
         let from_app = from_app
@@ -2954,8 +2962,12 @@ impl ThreadRunner {
     fn end_bot_turn(&mut self, start: usize) {
         let silent = ar_agents::transcript::ends_silently(&self.transcript.items[start..]);
         self.quiet_end = silent && !self.answer_owed;
-        // Its background work brings it back, and a message of theirs that waits gets its own turn.
-        if silent && (self.background_work > 0 || self.delivery.pending().any(|message| message.origin.is_user())) {
+        // Its background work or a command brings it back, and a message of theirs that waits gets its own turn.
+        if silent
+            && (self.background_work > 0
+                || self.awaits_command
+                || self.delivery.pending().any(|message| message.origin.is_user()))
+        {
             return;
         }
         if std::mem::take(&mut self.answer_owed) && silent {
@@ -3198,6 +3210,7 @@ impl ThreadRunner {
         };
         self.tool_role = role;
         self.app_calls.clear();
+        self.commands.end();
         // Its last handoff is the session's first message, or else part of what it starts knowing.
         let handed_over = self.transcript.began_with_handoff();
         let bot_prompt = self.bot.as_ref().and_then(|bot| bot.prompt(handed_over));
@@ -3377,7 +3390,10 @@ impl ThreadRunner {
         let cancel = CallGuard::default();
         let stopped = cancel.0.clone();
         self.app_calls.insert(id.clone(), cancel);
-        // Only Agent Hub's own agent's `bash` asks for this: it's no tool of the others'.
+        // Only Agent Hub's own agent's `bash` asks for these: they're no tools of the others'.
+        if name == ar_agents::RUN_COMMAND && self.agent_kind() == Some(AgentKind::Hub) {
+            return self.run_command(&id, &input, cx);
+        }
         if name == ar_agents::BACKGROUND_COMMAND && self.agent_kind() == Some(AgentKind::Hub) {
             let done = self.run_in_background(&input, cx);
             let is_error = done.is_err();
@@ -3513,6 +3529,7 @@ impl ThreadRunner {
             Event::Handoff { text } => return self.hand_over_in_place(text),
             Event::AppToolCancelled { id } => {
                 self.app_calls.remove(&id);
+                self.commands.cancel(&id);
                 return;
             }
             event => event,
@@ -3712,6 +3729,7 @@ impl ThreadRunner {
         }
         if exited {
             self.session = None;
+            self.commands.end();
         }
         if matches!(thread_event, Some(ThreadEvent::Interrupted)) && !stopped {
             self.interrupted = true;
@@ -3960,6 +3978,7 @@ impl ThreadRunner {
         self.events_task = None;
         self.listening += 1;
         self.app_calls.clear();
+        self.commands.end();
     }
 
     /// Saves the thread after [`STREAM_SAVE`], unless a save is already on its way.
@@ -4608,6 +4627,7 @@ impl ThreadRunner {
         if self.handoff.take().is_some() {
             self.transcript.busy = false;
         }
+        self.commands.end();
         if let Some(session) = self.session.take() {
             cx.background_spawn(async move { session.shutdown(SHUTDOWN_GRACE) }).detach();
         }
@@ -5821,6 +5841,130 @@ mod handoff_tests {
                 .any(|item| matches!(item, Item::Agent { text, .. } if text.contains("The build ended.")))
         };
         bench.wait("the update after the reset", |runner| runner.pause().is_none() && told(runner));
+    }
+
+    /// Moves the bot to the stand-in of Agent Hub's own agent, and has it run `command` in a turn.
+    fn running_on_hub(command: &str) -> Bench {
+        let mut bench = Bench::new();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/fake-hub.py");
+        let claude = bench.read(|runner| runner.agents[0].clone());
+        let hub = DetectedAgent { kind: AgentKind::Hub, path, version: None };
+        bench.update(|runner, _| {
+            runner.know_agents(&[claude, hub]);
+            runner.choose(AgentKind::Hub, None, None);
+        });
+        let asked = serde_json::json!({
+            "command": command, "folder": std::env::temp_dir(), "shell": ["sh", "-c"], "env": {"PI_MODEL": "echo"},
+        });
+        bench.send(&format!("call bash_run {asked}"));
+        bench
+    }
+
+    /// The bot's commands as recorded.
+    fn recorded(bench: &Bench) -> Vec<Process> {
+        let thread = bench.read(|runner| runner.id().to_owned());
+        crate::data::database().read(|read| processes::of_thread(read, &thread)).unwrap()
+    }
+
+    /// Waits until something outside the app has happened.
+    #[track_caller]
+    fn until(bench: &mut Bench, what: &str, done: impl Fn(&Bench) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done(bench) {
+            assert!(Instant::now() < deadline, "waited too long for {what}: {:#?}", bench.lines());
+            bench.cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn waits(bench: &mut Bench, count: usize) {
+        until(bench, "the command", |bench| bench.read(|runner| runner.commands.waiting()) == count);
+    }
+
+    fn pass(bench: &mut Bench, seconds: u64) {
+        bench.cx.executor().advance_clock(Duration::from_secs(seconds));
+        bench.cx.run_until_parked();
+    }
+
+    #[test]
+    fn a_bots_quick_command_is_answered_and_leaves_nothing() {
+        let mut bench = running_on_hub("echo $PI_MODEL; exit 3");
+        bench.wait("the result", |runner| answered(runner, "\"code\":3"));
+        assert!(bench.lines().last().unwrap().contains("\"bytes\":5"), "{:?}", bench.lines());
+        assert_eq!(recorded(&bench), Vec::new());
+        assert!(bench.read(|runner| !runner.awaits_command && runner.app_calls.is_empty()));
+    }
+
+    #[test]
+    fn a_bots_command_makes_way_once_a_message_waits_and_it_has_run_for_a_moment() {
+        let mut bench = running_on_hub("echo first; until test -e \"$HOME/never\"; do sleep 0.05; done");
+        waits(&mut bench, 1);
+        bench.update(|runner, cx| runner.queue_user("still there?".into(), Vec::new(), Vec::new(), cx));
+        assert_eq!(bench.read(|runner| runner.commands.waiting()), 1, "it may end in a moment");
+        pass(&mut bench, 2);
+        assert_eq!(bench.read(|runner| runner.commands.waiting()), 0);
+        bench.wait("the answer", |runner| answered(runner, "OK: still there?"));
+        assert!(bench.lines().iter().any(|line| line.contains("\"waiting\":true")), "{:?}", bench.lines());
+        let [command] = &recorded(&bench)[..] else { panic!("one command") };
+        assert!(!command.is_held() && command.status.is_live());
+        assert!(bench.read(|runner| runner.in_background() && !runner.is_busy()));
+        // It goes on, and its end is there to be told of.
+        ar_pty::run::kill(&command.id);
+        until(&mut bench, "its end", |bench| recorded(bench)[0].notice);
+        assert_eq!(recorded(&bench)[0].exit_code, Some(137));
+    }
+
+    #[test]
+    fn a_bots_shown_command_makes_way_at_once_and_a_long_one_by_itself() {
+        let mut bench = running_on_hub("sleep 60");
+        waits(&mut bench, 1);
+        pass(&mut bench, 10);
+        assert!(recorded(&bench)[0].is_held(), "it shows, and the turn waits on it");
+        bench.update(|runner, cx| runner.queue_user("still there?".into(), Vec::new(), Vec::new(), cx));
+        assert_eq!(bench.read(|runner| runner.commands.waiting()), 0);
+        ar_pty::run::kill(&recorded(&bench)[0].id);
+
+        let mut bench = running_on_hub("sleep 60");
+        waits(&mut bench, 1);
+        pass(&mut bench, 2);
+        pass(&mut bench, 117);
+        assert_eq!(bench.read(|runner| runner.commands.waiting()), 1);
+        pass(&mut bench, 1);
+        bench.wait("the turn's end", |runner| answered(runner, "\"waiting\":false"));
+        ar_pty::run::kill(&recorded(&bench)[0].id);
+    }
+
+    #[test]
+    fn a_stop_ends_the_command_the_bot_waits_on_and_not_one_that_made_way() {
+        let mut bench = running_on_hub("sleep 60");
+        waits(&mut bench, 1);
+        pass(&mut bench, 2);
+        let id = recorded(&bench)[0].id.clone();
+        bench.update(ThreadRunner::stop);
+        until(&mut bench, "its end", |bench| !recorded(bench)[0].status.is_live());
+        assert!(ar_pty::run::running(&id).is_none() && !recorded(&bench)[0].notice);
+        bench.wait("the turn's end", |runner| !runner.is_busy());
+
+        bench.send(&format!(
+            "call bash_run {}",
+            serde_json::json!({"command": "sleep 60", "folder": "/", "shell": [], "env": {}})
+        ));
+        waits(&mut bench, 1);
+        pass(&mut bench, 2);
+        bench.update(|runner, cx| runner.queue_user("busy until stopped".into(), Vec::new(), Vec::new(), cx));
+        bench.wait("the message taken in", |runner| {
+            runner.transcript.items.iter().any(|item| matches!(item, Item::Agent { text, .. } if text == "Working."))
+        });
+        bench.update(ThreadRunner::stop);
+        bench.wait("the turn's end", |runner| !runner.is_busy());
+        let managed = recorded(&bench)[1].clone();
+        assert!(managed.status.is_live() && ar_pty::run::running(&managed.id).is_some());
+        // The bot is stopped: a result waits for the user's next message, and goes behind it.
+        bench.update(|runner, cx| runner.deliver("p2 ended".into(), Origin::Command, cx));
+        assert!(bench.read(|runner| runner.is_held() && !runner.is_busy()));
+        bench.send("go on");
+        bench.wait("both", |runner| answered(runner, "OK: go on") && answered(runner, "OK: p2 ended"));
+        ar_pty::run::kill(&managed.id);
     }
 
     #[test]

@@ -21,7 +21,10 @@ use ar_agents::delivery::{MessageCard, Origin};
 use ar_tasks::{TaskId, ThreadRef};
 
 pub(super) fn is_update(origin: Origin) -> bool {
-    matches!(origin, Origin::Thread | Origin::Task | Origin::App | Origin::Worker | Origin::ReviewRound)
+    matches!(
+        origin,
+        Origin::Thread | Origin::Task | Origin::App | Origin::Command | Origin::Worker | Origin::ReviewRound
+    )
 }
 
 // IDs have a hexadecimal millisecond timestamp, process and counter. Match

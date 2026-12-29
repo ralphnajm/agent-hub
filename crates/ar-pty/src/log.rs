@@ -40,6 +40,45 @@ pub fn tail(path: &Path, count: usize) -> std::io::Result<Read> {
     Ok(Read { lines: lines.split_off(skip), cursor: size, more: false })
 }
 
+/// The last lines the log at `path` gained since `from`, at most `most` of them and `bytes` bytes
+/// in all, and whether there were more before them.
+pub fn tail_since(path: &Path, from: u64, most: usize, bytes: usize) -> std::io::Result<(Vec<String>, bool)> {
+    let Some((mut file, size)) = open(path)? else { return Ok((Vec::new(), false)) };
+    let from = from.min(size);
+    let start = from.max(size.saturating_sub(TAIL_BYTES));
+    let mut lines = screen::plain(&read_range(&mut file, start, size)?);
+    let mut cut = start > from;
+    // Read from the middle of the file, the first line may be cut short.
+    if cut && lines.len() > 1 {
+        lines.remove(0);
+    }
+    let mut room = bytes;
+    let kept = lines.iter().rev().take(most).take_while(|line| {
+        let fits = line.len() < room;
+        room = room.saturating_sub(line.len() + 1);
+        fits
+    });
+    let skip = lines.len() - kept.count();
+    cut |= skip > 0;
+    Ok((lines.split_off(skip), cut))
+}
+
+/// The size of the log at `path`, but for a character at its end that isn't all there yet.
+pub fn whole_size(path: &Path) -> u64 {
+    let size = size(path);
+    let Ok((end, size)) = bytes_from(path, size.saturating_sub(3), 3) else { return size };
+    // The last byte that starts a character, and how long that one is.
+    let Some(at) = end.iter().rposition(|byte| byte & 0xC0 != 0x80) else { return size };
+    let long = match end[at] {
+        0xC0..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF7 => 4,
+        _ => 1,
+    };
+    let there = end.len() - at;
+    if there < long { size - u64::try_from(there).unwrap_or(0) } else { size }
+}
+
 /// What the log at `path` gained since `cursor`, up to a bound.
 pub fn since(path: &Path, cursor: u64) -> std::io::Result<Read> {
     let Some((mut file, size)) = open(path)? else {
@@ -59,6 +98,22 @@ pub fn bytes_from(path: &Path, start: u64, limit: u64) -> std::io::Result<(Vec<u
     let start = if start > size { 0 } else { start };
     let end = size.min(start.saturating_add(limit));
     Ok((read_range(&mut file, start, end)?, end))
+}
+
+/// What a command wrote without a terminal (`bytes`), as one shows it: each new line starts at the
+/// first column.
+pub fn for_terminal(bytes: &[u8]) -> Vec<u8> {
+    let mut shown = Vec::with_capacity(bytes.len() + bytes.len() / 16);
+    for part in bytes.split_inclusive(|byte| *byte == b'\n') {
+        match part {
+            [line @ .., b'\n'] => {
+                shown.extend_from_slice(line);
+                shown.extend_from_slice(b"\r\n");
+            }
+            rest => shown.extend_from_slice(rest),
+        }
+    }
+    shown
 }
 
 /// The size of the log at `path`, 0 before it's written.
@@ -101,5 +156,37 @@ mod tests {
         let next = since(&path, read.cursor).unwrap();
         assert_eq!((next.lines, next.more), (vec!["four".to_owned()], false));
         assert_eq!(since(&path, next.cursor).unwrap().lines, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_last_of_what_came_since_keeps_to_its_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p1.log");
+        std::fs::write(&path, "one\ntwo\nthree\nfour\n").unwrap();
+        let read = |from, most, bytes| tail_since(&path, from, most, bytes).unwrap();
+        assert_eq!(read(4, 10, 100), (vec!["two".into(), "three".into(), "four".into()], false));
+        assert_eq!(read(4, 2, 100), (vec!["three".into(), "four".into()], true));
+        assert_eq!(read(0, 10, 12), (vec!["three".into(), "four".into()], true));
+        assert_eq!(read(19, 10, 100), (Vec::new(), false));
+        assert_eq!(tail_since(&dir.path().join("none"), 0, 1, 1).unwrap(), (Vec::new(), false));
+    }
+
+    #[test]
+    fn a_new_line_starts_at_the_first_column() {
+        assert_eq!(for_terminal(b"one\n\ntwo"), b"one\r\n\r\ntwo");
+        assert_eq!(for_terminal(b""), b"");
+    }
+
+    #[test]
+    fn a_character_only_half_written_isnt_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p1.log");
+        for (bytes, whole) in
+            [(&b"ab"[..], 2), ("aé".as_bytes(), 3), (&"aé".as_bytes()[..2], 1), (&"a😀".as_bytes()[..4], 1)]
+        {
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(whole_size(&path), whole, "{bytes:?}");
+        }
+        assert_eq!(whole_size(&dir.path().join("none")), 0);
     }
 }

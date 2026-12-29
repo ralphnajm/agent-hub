@@ -65,6 +65,12 @@ impl ProcessesSection {
         self.live.read(cx).get().is_empty()
     }
 
+    /// Whether a bot's column opens for what it lists: not for a command of a
+    /// turn alone, which comes and goes as the bot works.
+    pub fn opens_column(&self, cx: &App) -> bool {
+        self.live.read(cx).get().iter().any(|process| !process.is_call())
+    }
+
     fn render_row(process: &Process, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let id = process.id.clone();
@@ -141,8 +147,14 @@ impl Render for ProcessesSection {
         if listed.is_empty() {
             return div().into_any_element();
         }
-        let rows: Vec<_> =
-            listed.iter().rev().map(|process| Self::render_row(process, cx).into_any_element()).collect();
+        // The newest first, and the turns' commands under them as they came: one that starts moves no other's Stop.
+        let (calls, others): (Vec<&Process>, Vec<&Process>) = listed.iter().partition(|process| process.is_call());
+        let rows: Vec<_> = others
+            .into_iter()
+            .rev()
+            .chain(calls)
+            .map(|process| Self::render_row(process, cx).into_any_element())
+            .collect();
         let heading = SharedString::from(format!("Processes ({})", listed.len()));
         let title = div()
             .id("processes-title")
@@ -259,8 +271,10 @@ impl ProcessLog {
     pub fn new(id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let wanted = id.clone();
         let live = Live::new(processes::KINDS, move |read| processes::get(read, &wanted), cx);
-        let folder = live.read(cx).get().as_ref().map_or_else(PathBuf::new, |process| process.folder.clone());
-        let terminal = cx.new(|cx| TerminalView::process(id.clone(), folder, cx));
+        let process = live.read(cx).get().as_ref();
+        let folder = process.map_or_else(PathBuf::new, |process| process.folder.clone());
+        let plain = process.is_some_and(Process::is_call);
+        let terminal = cx.new(|cx| TerminalView::process(id.clone(), folder, plain, cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search the output"));
         let subscriptions = vec![
             cx.observe(&live, |_, _, cx| cx.notify()),
@@ -344,26 +358,28 @@ impl ProcessLog {
             return v_flex().child(h_flex().gap_2().child(back).child(format!("{} is gone", self.id)));
         };
         let id = process.id.clone();
-        let action = if process.status.is_live() {
-            Button::new("process-log-stop")
-                .label("Stop")
-                .icon(icon(IconName::Square, IconSize::Sm))
-                .small()
-                .disabled(process.status == Status::Stopping)
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    data::apply(Actor::Operator, ProcessAction::Stop { id: id.clone() }, cx);
-                }))
-        } else {
-            Button::new("process-log-restart")
-                .label("Restart")
-                .icon(icon(IconName::RotateCcw, IconSize::Sm))
-                .small()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.follow(cx);
-                    window.focus(&this.terminal.focus_handle(cx), cx);
-                    data::apply(Actor::Operator, ProcessAction::Restart { id: id.clone() }, cx);
-                }))
-        };
+        let action = (!process.is_call() || process.status.is_live()).then(|| {
+            if process.status.is_live() {
+                Button::new("process-log-stop")
+                    .label("Stop")
+                    .icon(icon(IconName::Square, IconSize::Sm))
+                    .small()
+                    .disabled(process.status == Status::Stopping)
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        data::apply(Actor::Operator, ProcessAction::Stop { id: id.clone() }, cx);
+                    }))
+            } else {
+                Button::new("process-log-restart")
+                    .label("Restart")
+                    .icon(icon(IconName::RotateCcw, IconSize::Sm))
+                    .small()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.follow(cx);
+                        window.focus(&this.terminal.focus_handle(cx), cx);
+                        data::apply(Actor::Operator, ProcessAction::Restart { id: id.clone() }, cx);
+                    }))
+            }
+        });
         let copied = self.copied.is_some();
         let copy = Button::new("process-log-copy")
             .icon(icon(if copied { IconName::Check } else { IconName::Copy }, IconSize::Sm))
@@ -404,7 +420,7 @@ impl ProcessLog {
                     .when_some(url, |row, url| row.child(div().text(Text::Sm, cx).child(link(url, cx))))
                     .child(div().flex_1())
                     .child(copy)
-                    .child(action),
+                    .children(action),
             )
             .child(
                 v_flex()

@@ -8,7 +8,8 @@
 //! group goes with it. Its output is appended to its log file as it comes.
 //!
 //! The running ones are kept here, by id, until they end; what happens to
-//! each is told to the sink given at its start, on threads of its own.
+//! each is told to the sink given at its start, on threads of its own. Those
+//! [`crate::plain`] runs without a terminal are among them.
 
 use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
@@ -53,19 +54,29 @@ pub enum Event {
 }
 
 /// A running process, as this module follows it.
-struct Live {
-    run: u32,
-    pid: u32,
-    exited: Arc<AtomicBool>,
-    /// What's typed into its terminal, from a view attached to it.
-    input: mpsc::Sender<Vec<u8>>,
-    /// Its terminal, kept open until its last output is read.
-    master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
+pub(crate) struct Live {
+    pub(crate) run: u32,
+    pub(crate) pid: u32,
+    pub(crate) exited: Arc<AtomicBool>,
+    pub(crate) io: Io,
+}
+
+/// How a running process is reached.
+pub(crate) enum Io {
+    Terminal {
+        /// What's typed into its terminal, from a view attached to it.
+        input: mpsc::Sender<Vec<u8>>,
+        /// Its terminal, kept open until its last output is read.
+        master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
+    },
+    /// It has no terminal ([`crate::plain`]). Once `managed`, nobody waits on
+    /// it: what it leaves running ends with it.
+    Plain { managed: Arc<AtomicBool> },
 }
 
 static LIVE: Mutex<BTreeMap<String, Live>> = Mutex::new(BTreeMap::new());
 
-fn live() -> std::sync::MutexGuard<'static, BTreeMap<String, Live>> {
+pub(crate) fn live() -> std::sync::MutexGuard<'static, BTreeMap<String, Live>> {
     LIVE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -111,7 +122,8 @@ pub fn start(spec: Spec, sink: impl Fn(Event) + Send + Sync + 'static) -> Result
     let input = crate::session::writing(format!("process-{}-in", spec.id), writer);
     let master = Arc::new(Mutex::new(pty.master));
     let exited = Arc::new(AtomicBool::new(false));
-    live().insert(spec.id.clone(), Live { run: spec.run, pid, exited: exited.clone(), input, master: master.clone() });
+    let io = Io::Terminal { input, master: master.clone() };
+    live().insert(spec.id.clone(), Live { run: spec.run, pid, exited: exited.clone(), io });
     let sink = Arc::new(sink);
     let (read_all, drained) = mpsc::channel::<()>();
     let output = sink.clone();
@@ -225,6 +237,13 @@ pub fn stop(id: &str, grace: Duration) -> bool {
     true
 }
 
+/// Kills process `id` and all of its group at once. `false` when it isn't running.
+pub fn kill(id: &str) -> bool {
+    let Some(pid) = live().get(id).map(|live| live.pid) else { return false };
+    signal_group(pid, Signal::Kill);
+    true
+}
+
 /// Stops every process, as the app quits: SIGTERM to each group, then
 /// SIGKILL to those still running after `grace`. How many were running.
 pub fn stop_all(grace: Duration) -> usize {
@@ -248,13 +267,20 @@ pub fn stop_all(grace: Duration) -> usize {
 /// Types `bytes` into process `id`'s terminal, as a view attached to it
 /// does (Ctrl+C there interrupts it); `false` when it isn't running.
 pub fn write(id: &str, bytes: Vec<u8>) -> bool {
-    live().get(id).is_some_and(|live| live.input.send(bytes).is_ok())
+    live().get(id).is_some_and(|live| match &live.io {
+        Io::Terminal { input, .. } => input.send(bytes).is_ok(),
+        Io::Plain { .. } => false,
+    })
 }
 
 /// Makes process `id`'s terminal `columns` by `rows`, as the view attached
 /// to it is; what it writes from then on fits that.
 pub fn resize(id: &str, columns: u16, rows: u16) {
-    let Some(master) = live().get(id).map(|live| live.master.clone()) else { return };
+    let master = live().get(id).and_then(|live| match &live.io {
+        Io::Terminal { master, .. } => Some(master.clone()),
+        Io::Plain { .. } => None,
+    });
+    let Some(master) = master else { return };
     let size = PtySize { rows: rows.max(1), cols: columns.max(2), pixel_width: 0, pixel_height: 0 };
     if let Err(err) = master.lock().unwrap_or_else(PoisonError::into_inner).resize(size) {
         tracing::debug!("Couldn't resize {id}'s terminal: {err}");
@@ -266,9 +292,9 @@ pub fn running(id: &str) -> Option<u32> {
     live().get(id).map(|live| live.run)
 }
 
-/// How many processes run.
+/// How many processes run in a terminal of their own, which can be started again.
 pub fn count() -> usize {
-    live().len()
+    live().values().filter(|live| matches!(live.io, Io::Terminal { .. })).count()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

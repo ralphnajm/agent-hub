@@ -5,11 +5,14 @@
 //! start marks those a run that ended without quitting left, and forgets
 //! the processes and logs older than a week.
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use ar_agents::supervisor;
 use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, SyncError};
 use ar_data::{Action, Actor, Effect, Hub};
+use ar_pty::plain::Ended;
 use ar_store::automations;
 use ar_store::processes::{self, CONNECTOR, GRACE, Process, ProcessAction, Status};
 
@@ -125,6 +128,55 @@ fn time_out(hub: Arc<Hub>, id: String, run: u32, limit: Duration) {
     }
 }
 
+/// The file the process groups of the commands run without a terminal are
+/// recorded in, so none outlives a crash: made with the first.
+static COMMANDS: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Starts `command`, one a bot's turn waits on, recorded for the supervisor; its process id.
+pub fn run_command(
+    mut command: ar_pty::plain::Command,
+    ended: impl FnOnce(Ended) + Send + 'static,
+) -> Result<u32, String> {
+    let mut commands = COMMANDS.lock().unwrap_or_else(PoisonError::into_inner);
+    if commands.is_none() {
+        let made = supervisor::commands_file().map_err(|err| format!("Couldn't record the command: {err}"))?;
+        *commands = Some(made);
+    }
+    let file = commands.clone().unwrap_or_default();
+    command.env.push((supervisor::COMMANDS_ENV.to_owned(), file.display().to_string()));
+    let pid = ar_pty::plain::start(command, ended).map_err(|err| format!("{err:#}"))?;
+    let recorded = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, format!("{pid}\n").as_bytes()));
+    if let Err(err) = recorded {
+        tracing::error!("Couldn't record a command: {err}");
+    }
+    Ok(pid)
+}
+
+/// Ends what commands of [`run_command`] left running in their `groups`, off this thread.
+pub fn end_left(groups: Vec<u32>) {
+    let file = COMMANDS.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let Some(file) = file.filter(|_| !groups.is_empty()) else { return };
+    let ending = std::thread::Builder::new()
+        .name("commands-end".into())
+        .spawn(move || supervisor::end_some_commands(&file, &groups));
+    if let Err(err) = ending {
+        tracing::error!("Couldn't end what a turn's commands left running: {err}");
+    }
+}
+
+/// Records how a command of [`run_command`] ended, if it's recorded.
+pub fn command_ended(hub: &Hub, id: &str, ended: Ended) {
+    if ended.timed_out {
+        record(hub, &ProcessAction::TimedOut { id: id.to_owned(), run: 1 });
+    }
+    let code = Some(ended.code);
+    record(hub, &ProcessAction::Exited { id: id.to_owned(), run: 1, code, signal: None, tail: Vec::new() });
+}
+
 /// Records `action` as the connector, from a process's own threads.
 fn record(hub: &Hub, action: &ProcessAction) {
     if let Err(err) = hub.apply(&Actor::Connector { name: CONNECTOR.into() }, action) {
@@ -218,12 +270,12 @@ pub fn quit(hub: &Hub) {
     if let Err(err) = hub.apply(&Actor::App, &ProcessAction::AppQuit) {
         tracing::error!("Could not record the processes stopped as the app quits: {err}");
     }
-    if running == 0 {
-        return;
+    // The commands of turns stop too, which isn't worth a word: nobody starts them again from a panel.
+    if running > 0 {
+        let processes = if running == 1 { "process" } else { "processes" };
+        tracing::info!("Stopping {running} {processes} as Agent Hub quits");
+        tell(format!("Stopped {running} {processes}"));
     }
-    let processes = if running == 1 { "process" } else { "processes" };
-    tracing::info!("Stopping {running} {processes} as Agent Hub quits");
-    tell(format!("Stopped {running} {processes}"));
     ar_pty::run::stop_all(QUIT_GRACE);
 }
 

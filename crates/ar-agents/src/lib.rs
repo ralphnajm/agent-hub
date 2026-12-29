@@ -782,6 +782,10 @@ pub enum ToolContent {
 /// in the background: no tool any agent is offered.
 pub const BACKGROUND_COMMAND: &str = "bash_background";
 
+/// The call it makes in a bot's own thread to run any command, which the app
+/// may answer before the command ends: no tool either.
+pub const RUN_COMMAND: &str = "bash_run";
+
 /// A call of an [`AppTool`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppToolCall {

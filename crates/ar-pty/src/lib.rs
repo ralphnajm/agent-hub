@@ -5,6 +5,8 @@
 //!   group of its own, its output appended to a log file; stopping it (the
 //!   whole group: SIGTERM, then SIGKILL after a grace period); and stopping
 //!   every one as the app quits.
+//! - [`plain`]: running a command without a terminal, its output through a pipe,
+//!   as an agent's own shell tool does.
 //! - [`screen`]: reading a PTY's output into lines of styled text, as a
 //!   terminal would show them (ANSI colours, carriage returns, erased lines).
 //! - [`log`]: a log file's last lines, or what it gained since a cursor, as
@@ -21,6 +23,7 @@
 
 pub mod keys;
 pub mod log;
+pub mod plain;
 pub mod run;
 pub mod screen;
 pub mod session;

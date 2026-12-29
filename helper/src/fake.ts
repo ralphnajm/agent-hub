@@ -63,8 +63,14 @@ export function fakeProvider() {
     // Any tool, as `call <name> <JSON arguments>`.
     const [, name, args] = /^call (\S+)(?: (.+))?$/.exec(said) ?? [];
     if (name) return use(name, JSON.parse(args ?? "{}"));
-    // What the app says of a background command quotes it: nothing to run.
-    if (said.includes("Your background command")) return fauxAssistantMessage(`OK: ${said.slice(0, REPEATED)}`);
+    // Several in one reply, as `calls [[<name>, <arguments>], …]`.
+    const several = /^calls (.+)$/.exec(said)?.[1];
+    if (several) {
+      const calls = (JSON.parse(several) as [string, JsonObject][]).map(([name, args]) => fauxToolCall(name, args));
+      return fauxAssistantMessage(calls, { stopReason: "toolUse" });
+    }
+    // What the app says of a command that ended quotes it: nothing to run.
+    if (/Your (background )?command p\d+ ended/.test(said)) return fauxAssistantMessage(`OK: ${said.slice(0, REPEATED)}`);
     const command = /`(.+)`/.exec(said)?.[1];
     if (command) return use("bash", { command });
     const file = /^read (\S+)$/.exec(said)?.[1];

@@ -98,16 +98,17 @@ pub struct MessageSource {
 }
 
 impl Queued {
-    /// Adds `later` to the end of this message, on a line of its own, with its files and images.
+    /// Adds `later` to the end of this message, on a line of its own, with its files, images and cards.
     fn join(&mut self, later: Self) {
         if !later.text.is_empty() {
             if !self.text.is_empty() {
-                self.text.push('\n');
+                self.text.push_str(if self.origin == Origin::Command { "\n\n" } else { "\n" });
             }
             self.text.push_str(&later.text);
         }
         self.attachments.extend(later.attachments);
         self.images.extend(later.images);
+        self.cards.extend(later.cards);
     }
 }
 
@@ -131,6 +132,9 @@ pub enum Origin {
     Thread,
     /// Agent Hub itself, such as an automation's message to its bot.
     App,
+    /// How a command that outlived its bot's turn ended: it goes behind what
+    /// the user wrote, joined with the others that wait.
+    Command,
     /// What a bot's last session wrote for its next one, which starts with
     /// it: the conversation doesn't show it as a message.
     Handoff,
@@ -150,6 +154,11 @@ impl Origin {
     /// These messages start their own turn rather than joining one already running.
     fn starts_turn(self) -> bool {
         matches!(self, Self::ReviewRound | Self::ReviewComment { .. })
+    }
+
+    /// Whether those that wait go as one.
+    fn joins(self) -> bool {
+        matches!(self, Self::User | Self::Command)
     }
 
     /// Whether the user wrote it: typed it, or answered a review.
@@ -634,29 +643,41 @@ impl Delivery {
                 || self.sent.iter().any(|sent| sent.recall == Some(Recall::Hold)))
     }
 
+    /// Whether something sent into the running turn waits for the agent to take it in.
+    pub fn awaits_taking(&self) -> bool {
+        self.session == Session::Busy && !self.stopping && self.sent.iter().any(|sent| sent.recall.is_none())
+    }
+
     /// Whether a turn runs, or may start for messages sent into the last one.
     pub fn is_busy(&self) -> bool {
         matches!(self.session, Session::Busy | Session::Carried)
     }
 
-    /// Adds `message` to what waits: the user's joins the one of theirs waiting.
+    /// Adds `message` to what waits: the user's joins the one of theirs waiting, and a command's
+    /// result the others. The user's goes ahead of commands' results.
     fn enqueue(&mut self, message: Queued) {
-        let user = message.origin == Origin::User;
-        match self.queue.iter_mut().find(|queued| user && queued.origin == Origin::User) {
-            Some(waiting) => waiting.join(message),
-            None => self.queue.push_back(message),
+        let origin = message.origin;
+        if origin.joins()
+            && let Some(waiting) = self.queue.iter_mut().find(|queued| queued.origin == origin)
+        {
+            waiting.join(message);
+            return;
         }
+        let results = self.queue.iter().position(|queued| origin.is_user() && queued.origin == Origin::Command);
+        self.queue.insert(results.unwrap_or(self.queue.len()), message);
     }
 
-    /// Puts `message`, given back, first in line: the user's joins the one of theirs waiting.
+    /// Puts `message`, given back, first in line, a command's result behind what the user wrote:
+    /// it's joined by what of its kind waits.
     fn put_back(&mut self, mut message: Queued) {
-        if message.origin == Origin::User
-            && let Some(index) = self.queue.iter().position(|queued| queued.origin == Origin::User)
+        if message.origin.joins()
+            && let Some(index) = self.queue.iter().position(|queued| queued.origin == message.origin)
             && let Some(later) = self.queue.remove(index)
         {
             message.join(later);
         }
-        self.queue.push_front(message);
+        let users = self.queue.iter().rposition(|queued| message.origin == Origin::Command && queued.origin.is_user());
+        self.queue.insert(users.map_or(0, |index| index + 1), message);
     }
 
     /// Asks back the messages the agent keeps that `which` picks, not asked back yet.
@@ -877,6 +898,51 @@ mod tests {
         assert_eq!(delivery.observe(&finished(None)), []);
         // Idle: the next goes at once, without starting again.
         assert_eq!(delivery.deliver(message("d")), [Step::Send(message("d"))]);
+    }
+
+    /// Commands' results `ids`, joined into one, as the first's id.
+    fn results(ids: &[&str]) -> Queued {
+        Queued { text: ids.join("\n\n"), ..from(ids[0], Origin::Command) }
+    }
+
+    #[test]
+    fn commands_results_go_as_one_behind_the_users_message() {
+        let mut delivery = one_turn();
+        // The bot is stopped, so all of it waits.
+        delivery.stopped();
+        delivery.observe(&finished(Some("Stopped")));
+        for id in ["r1", "r2"] {
+            assert_eq!(delivery.deliver(from(id, Origin::Command)), []);
+        }
+        delivery.deliver(message("b"));
+        delivery.deliver(from("t", Origin::Thread));
+        delivery.deliver(from("r3", Origin::Command));
+        assert_eq!(ids(&delivery), ["b", "r1", "t"]);
+        assert_eq!(delivery.release()[..2], [Step::Start, Step::Send(message("b"))]);
+        assert!(delivery.awaits_taking());
+        // Not taken in, they wait again as they did, behind what the user wrote meanwhile.
+        delivery.observe(&finished(Some("Usage limit")));
+        assert!(!delivery.awaits_taking());
+        delivery.deliver(message("c"));
+        delivery.deliver(from("r4", Origin::Command));
+        assert_eq!(delivery.waiting()[1], results(&["r1", "r2", "r3", "r4"]));
+        assert_eq!(ids(&delivery), ["c", "r1", "t"]);
+    }
+
+    #[test]
+    fn a_commands_result_starts_a_turn_or_joins_the_running_one() {
+        let result = from("r", Origin::Command);
+        let mut delivery = Delivery::default();
+        assert_eq!(delivery.deliver(result.clone()), [Step::Start, Step::Send(result.clone())]);
+        let mut delivery = one_turn();
+        assert_eq!(delivery.deliver(result.clone()), [Step::Steer(result.clone())]);
+        assert!(delivery.awaits_taking());
+        assert_eq!(delivery.observe(&steered("r", true)), [Step::Taken(result)]);
+        assert!(!delivery.awaits_taking());
+        // One the user took back isn't waited for.
+        delivery.deliver(message("b"));
+        delivery.take("b");
+        assert!(!delivery.awaits_taking());
     }
 
     #[test]

@@ -19,7 +19,7 @@ import {
   SettingsManager,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { BACKGROUND, bash } from "./bash.ts";
+import { BACKGROUND, bash, RUN } from "./bash.ts";
 import { botSection, Handoff } from "./bot.ts";
 import * as claudePlan from "./claude.ts";
 import {
@@ -390,16 +390,24 @@ async function open(open: Open, credentials: AppCredentials, tools: AppTools, se
       };
       webSearch = searcher({ model: model.id, sessionId: sessionManager.getSessionId(), access, plan: chatgpt });
     }
+    let replies = 0;
+    const inApp = {
+      run: ((id, args, signal, onUpdate) => tools.run(RUN, id, args, signal, onUpdate)) as ToolDefinition["execute"],
+      reply: () => replies,
+    };
     const { session } = await createAgentSessionFromServices({
       services,
       sessionManager,
       model: reached,
       thinkingLevel: open.effort,
       customTools: [
-        bash(open.cwd, (id, args, signal) => tools.run(BACKGROUND, id, args, signal)),
+        bash(open.cwd, (id, args, signal) => tools.run(BACKGROUND, id, args, signal), open.bot && inApp),
         ...webTools(webSearch),
         ...open.tools.map((tool) => tools.define(tool)),
       ],
+    });
+    session.subscribe((event) => {
+      if (event.type === "message_start" && event.message.role === "assistant") replies++;
     });
     // A conversation from before there was something to search for goes on with the tools it had.
     if (search) session.setActiveToolsByName([...session.getActiveToolNames(), SEARCH]);

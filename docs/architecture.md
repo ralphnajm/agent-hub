@@ -535,7 +535,9 @@ leading a session and process group of its own ([`ar_pty::run`](../crates/ar-pty
   connector; `Started`, `Failed`, `Url` and `Exited` are the connector's alone, and what it says
   of an earlier run is ignored. `Background` is Hub's `bash` with `background` (see
   [Agent Hub's own agent](#agent-hubs-own-agent)): a process with `wake`, the shell it runs in,
-  whose end sets `notice` until `Told`.
+  whose end sets `notice` until `Told`. A command of a bot's turn that shows is one too, with `held` while the turn
+  waits on it and `seen`, how much of its output the bot was given (`Hold`, `HandOver`): it's listed only while it
+  runs, under the others, doesn't open a bot's column by itself, and is never started again.
 - **The connector** ([`src/processes.rs`](../src/processes.rs)) carries a start out only while
   that run is still starting (a stop before it started ends it at once), spawning it through
   `sh -c` (`cmd /C` on Windows) in its folder with `TERM=xterm-256color`. Its output is appended to
@@ -1076,12 +1078,36 @@ the helper's tree.
 shell pi would have. The app starts it as a [process](#processes) with `wake` set: it shows in the Processes panel,
 its log, Stop and the `process_*` tools cover it, it has no timeout, and a bot's key is added as it starts and never
 stored. Its end writes `notice` on it in the same transaction, so a crash can't lose it, and the app tells the thread
-once, with the command, its outcome, how long it ran and its last lines: a bot with its batched updates, any other
-thread as a message, then clears it. Nothing is told when whoever started it stopped it, or its thread was done or
+once, with the command, its outcome, how long it ran and its last lines, as a message, then clears it. Nothing is told when whoever started it stopped it, or its thread was done or
 deleted, or its bot deleted (which stops the commands of the bot's thread and of the workers it
 stops). While one runs, or waits to be told of, its thread shows as running in the background and
 its ticket counts as at work; that's read from the processes, not from `ThreadMeta::background`, which is for work
 inside an agent's own process. A quit stops it, and its thread hears so at the next start; the app never runs it again.
+
+**A bot's command makes way.** In a bot's own thread the app runs every `bash` command, so the bot stays reachable: the
+helper gives pi's `bash` an `exec` that asks the app (a `tool_call` named `bash_run`, no tool of the model's), and pi
+still cuts the output and says how the command ended. The app runs it without a terminal
+([`ar_pty::plain`](../crates/ar-pty/src/plain.rs)), its output in a log the helper reads. The helper sends only the
+variables it changed (`PATH`, `PI_*`); the app has the rest, adds the bot's key, and stores none of it. The
+runner ([`runner::commands`](../src/runner/commands.rs)) answers the call when the command ends, or before:
+
+- After 2 seconds it's listed among the bot's processes, with a Stop of its own. One that ends sooner leaves no record
+  and no log.
+- From then on it's handed over once a message sent into the turn waits to be taken in (`Delivery::awaits_taking`),
+  and in any case after 2 minutes (`AGENT_HUB_COMMAND_WAIT` seconds in a debug build). The call is answered with the
+  output so far and says that the result comes as a message. Batched updates don't make a command give way: they wait
+  for the turn to end.
+- A later command of the same reply isn't started when pi runs the reply's calls in order, and says so.
+- `HandOver` is written before the call is answered, and refused once the command has ended. The runner decides on its
+  own thread, so a command's end is either the call's result or told of, once.
+- The result carries what it wrote since, within `bash`'s limits. It's an `Origin::Command` message: it starts a turn or
+  joins the running one, goes behind what the user wrote, and those that wait go as one. A `background` command of a
+  bot is told of so too.
+- A stop, or the turn's end, ends what the turn waits on and what its commands left running with `&`, never what was handed over;
+  what that leaves ends with it. The process groups are recorded in one commands file of the app's, so they end with it
+  and after a crash. The bot isn't told of one a turn waited on as the app stopped: the restart message covers that.
+
+Ticket workers and other chats run their commands in the helper.
 
 **Its conversation is stored in Agent Hub alone.** pi's conversation is a chain of entries (messages, tool results,
 model changes, summaries). The helper reports each as pi adds it, the app keeps it beside the chat's items

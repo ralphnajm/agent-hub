@@ -122,6 +122,21 @@ export interface Image {
 
 export type Content = { type: "text"; text: string } | ({ type: "image" } & Image);
 
+/** The app's answer to `bash_run`, as JSON text; where the output is comes before, as `tool_progress`. */
+export interface Ran {
+  /** How much of the output is the call's. */
+  bytes: number;
+  /** The exit code; none for one that still runs. */
+  code?: number;
+  timedOut?: boolean;
+  /** Something it started still runs. */
+  left?: boolean;
+  /** The user stopped it. */
+  stopped?: boolean;
+  /** It still runs, as the app's process `id`, after so long; `waiting` when that's for a message. */
+  handed?: { id: string; after: string; waiting: boolean };
+}
+
 /** A bot's own thread. */
 export interface Bot {
   /** What it's told of itself. */

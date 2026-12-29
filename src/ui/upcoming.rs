@@ -52,11 +52,13 @@ impl WorkspaceView {
         upcoming_held(mine, now(), &TimeZone::system(), &holds)
     }
 
-    /// Whether `bot`'s thread has something for the column beside it: automations or processes.
+    /// Whether `bot`'s thread has something for the column beside it: automations, or processes
+    /// other than its turns' commands.
     pub(super) fn has_bot_column(&self, bot: &Bot, chat: &Entity<ChatView>, cx: &App) -> bool {
         let chat = chat.read(cx);
         // A review beside the chat takes the right side, which the chat keeps to itself.
-        chat.review().is_none() && !(self.upcoming_of(&bot.id, cx).is_empty() && chat.processes().read(cx).is_empty(cx))
+        chat.review().is_none()
+            && (!self.upcoming_of(&bot.id, cx).is_empty() || chat.processes().read(cx).opens_column(cx))
     }
 
     /// The bot's own thread, with its Upcoming beside it when it has

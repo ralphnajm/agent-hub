@@ -134,8 +134,9 @@ impl TerminalView {
     }
 
     /// Process `id`, attached: its log so far, then what it writes as it
-    /// writes it; what's typed goes to it while it runs.
-    pub fn process(id: String, folder: PathBuf, cx: &mut Context<Self>) -> Self {
+    /// writes it; what's typed goes to it while it runs. A `plain` one writes to
+    /// no terminal, whose lines are given the ends one has.
+    pub fn process(id: String, folder: PathBuf, plain: bool, cx: &mut Context<Self>) -> Self {
         let path = processes::log_file(&id);
         let (wake, woken) = async_channel::bounded(1);
         let log_id = id.clone();
@@ -158,6 +159,7 @@ impl TerminalView {
                     .await;
                 let more = end < ar_pty::log::size(&path);
                 if !bytes.is_empty() {
+                    let bytes = if plain { ar_pty::log::for_terminal(&bytes) } else { bytes };
                     let live = caught_up;
                     let fed = this.update(cx, |this, cx| this.feed(&bytes, live, cx));
                     if fed.is_err() {

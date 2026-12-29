@@ -1,6 +1,6 @@
 # Agent Hub's own agent runs a command in the background: its turn ends, the command goes on in Processes, and its
 # thread is told once when it ends: by itself, stopped from the panel, or by a quit (told at the next start). A bot
-# gets it with its updates, and its key reaches the command without being stored. Deleting a thread stops its command.
+# gets it at once rather than with its updates, and its key reaches the command without being stored. Deleting a thread stops its command.
 # The real helper on its fake model (no network), where `call NAME JSON` calls a tool.
 # env: AGENT_HUB_PI_FAKE_MODEL=1
 # env: AGENT_HUB_PI_FAKE_LOG=$XDG_STATE_HOME/requests.jsonl
@@ -49,14 +49,14 @@ sql SELECT count(*) FROM entities WHERE kind = 'process' => 3
 sh ! pgrep -f "^sleep 602"
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"agent"%p1 ended%' => 1
 shot restarted
-# A bot's is told with its updates, and has the bot's key, which nothing stores.
+# A bot is told at once, not with its updates, and its command has the bot's key, which nothing stores.
 click Keeper
 text Message Hub
 click Message Hub
 type call bash {"command":"echo \"$AGENT_HUB_KEY\" > $HOME/key; echo kept","background":true}
 key Return
 within 30 entity process id=p4 status=exited
-within 60 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"agent"%p4 ended: Exited (0)%' => 1
+within 15 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"agent"%p4 ended: Exited (0)%' => 1
 sh test "$(wc -c < "$HOME/key")" -gt 16 && ! grep -rqaF "$(cat "$HOME/key")" "$XDG/data" "$XDG/state" "$XDG/config"
 shot bot
 # Deleting its thread stops a command, and nobody is told.

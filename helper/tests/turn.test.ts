@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
+import type { Open } from "../src/protocol.ts";
 import { ask, folder, open, Turn } from "./helper.ts";
 
 const TOOL = {
@@ -322,4 +323,114 @@ test("a background command is the app's to run, in the shell of the others", asy
   turn.send({ type: "tool_result", id: call.id, content: [{ type: "text", text: "Running as p1" }] });
   await turn.until("settled");
   expect(turn.text()).toBe("Done: Running as p1");
+});
+
+// A bot's commands are the app's to run, which may hand one over before it ends.
+const BOT: Partial<Open> = { bot: { prompt: "You are Keeper.", handoff: { request: "Hand over", threshold: 150_000 } } };
+
+/** A bot's turn on `text`, and the log its command's output goes to. */
+function botTurn(cwd: string, text: string, env: Record<string, string> = {}) {
+  const turn = new Turn(cwd, env);
+  turn.send(open(cwd, BOT));
+  turn.send({ type: "prompt", text });
+  const writes = (id: string, output: string) => {
+    const log = join(cwd, `${id}.log`);
+    writeFileSync(log, output);
+    turn.send({ type: "tool_progress", id, text: log });
+    return Buffer.byteLength(output);
+  };
+  return { turn, writes };
+}
+
+const result = (turn: Turn) => turn.all("tool_end").map(({ output, isError }) => ({ output, isError }));
+
+test("a bot's command gives what it does in any other thread", async () => {
+  using dir = folder();
+  const long = "for i in $(seq 1 3000); do echo line $i; done";
+  for (const command of ["echo hi; echo no >&2", "true", "echo half; exit 3", "exit 1", long]) {
+    const text = `call bash ${JSON.stringify({ command })}`;
+    const plain = await ask(dir.path, text);
+    const bot = new Turn(dir.path);
+    bot.runsCommands = true;
+    bot.send(open(dir.path, BOT));
+    bot.send({ type: "prompt", text });
+    await bot.until("settled");
+    const shown = (turn: Turn) => result(turn).map((one) => ({ ...one, output: one.output.replace(/\/\S+\.log/, "LOG") }));
+    expect(shown(bot)).toEqual(shown(plain));
+  }
+});
+
+test("a bot's command is asked of the app with only what the helper changed of its environment", async () => {
+  using dir = folder();
+  const { turn, writes } = botTurn(dir.path, 'call bash {"command": "make build", "timeout": 5}', { SECRET: "x" });
+  const { id, name, args } = await turn.until("tool_call");
+  const { env, ...rest } = args as { env: Record<string, string>; shell: string[] };
+  expect(name).toBe("bash_run");
+  expect(rest).toMatchObject({ command: "make build", timeout: 5, folder: dir.path });
+  expect(rest.shell.at(-1)).toBe("-c");
+  expect(env.PI_MODEL).toBe("echo");
+  expect(Object.keys(env).filter((name) => name !== "PATH" && !name.startsWith("PI_"))).toEqual([]);
+  turn.answer(id, { bytes: writes(id, "half\n"), code: 137, timedOut: true });
+  await turn.until("settled");
+  expect(result(turn)).toEqual([{ output: "half\n\n\nCommand timed out after 5 seconds", isError: true }]);
+});
+
+test("a command that makes way is answered before the message, and nothing earlier changes", async () => {
+  using dir = folder();
+  const log = join(dir.path, "requests.jsonl");
+  const { turn, writes } = botTurn(dir.path, 'call bash {"command": "make test"}', { AGENT_HUB_PI_FAKE_LOG: log });
+  const { id } = await turn.until("tool_call");
+  turn.send({ type: "steer", id: "m", text: "how is it going" });
+  const bytes = writes(id, "one\ntwo\n");
+  turn.answer(id, { bytes: bytes - 4, handed: { id: "p12", after: "14s", waiting: true } });
+  await turn.until("settled");
+  expect(turn.text()).toBe("OK: how is it going");
+  const [{ output, isError }] = result(turn) as [{ output: string; isError: boolean }];
+  expect(isError).toBe(false);
+  expect(output).toStartWith("one\n");
+  expect(output).not.toContain("two");
+  expect(output).toContain("[Still running after 14s, as p12: a message is waiting for you. Its result comes to you");
+  const [first, second] = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line).messages);
+  expect(second.slice(0, first.length)).toEqual(first);
+  const added = second.slice(first.length).map((message: { role: string }) => message.role);
+  expect(added).toEqual(["assistant", "toolResult", "user"]);
+});
+
+test("a command after one that made way in the same reply isn't started when they go in order", async () => {
+  using dir = folder();
+  const calls = [["bash", { command: "make" }], [TOOL.name, {}], ["bash", { command: "make install" }]];
+  const turn = new Turn(dir.path);
+  turn.send(open(dir.path, { ...BOT, tools: [TOOL] }));
+  turn.send({ type: "prompt", text: `calls ${JSON.stringify(calls)}` });
+  const { id } = await turn.until("tool_call");
+  turn.answer(id, { bytes: 0, handed: { id: "p3", after: "2m", waiting: false } });
+  const own = await turn.until("tool_call", (call) => call.name === TOOL.name);
+  turn.send({ type: "tool_result", id: own.id, content: [{ type: "text", text: "done" }] });
+  await turn.until("settled");
+  const [first, , last] = result(turn);
+  expect(first!.output).toContain("so you stay reachable");
+  expect(last).toMatchObject({ isError: true });
+  expect(last!.output).toContain("Not started: p3");
+  expect(turn.all("tool_call").length).toBe(2);
+});
+
+test("a stop gives what the command wrote so far", async () => {
+  using dir = folder();
+  const { turn, writes } = botTurn(dir.path, 'call bash {"command": "make test"}');
+  const { id } = await turn.until("tool_call");
+  writes(id, "half\n");
+  turn.send({ type: "abort" });
+  await turn.until("settled");
+  expect(turn.all("tool_cancel")).toEqual([{ type: "tool_cancel", id }]);
+  expect(result(turn)[0]!.output).toContain("half\n\n\nCommand aborted");
+});
+
+test("the user's stop and what a command left are said", async () => {
+  using dir = folder();
+  const { turn } = botTurn(dir.path, 'call bash {"command": "server &"}');
+  const { id } = await turn.until("tool_call");
+  turn.answer(id, { bytes: 0, code: 143, stopped: true, left: true });
+  await turn.until("settled");
+  const { output } = result(turn)[0]!;
+  expect(output).toContain("Command exited with code 143\n[The user stopped this command.]\n[This command left something");
 });

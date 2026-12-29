@@ -1,10 +1,10 @@
 // Plays the app's side to the built executable, with the fake model.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
-import type { FromApp, FromHelper, Open } from "../src/protocol.ts";
+import type { FromApp, FromHelper, Open, Ran } from "../src/protocol.ts";
 
 export const HELPER = process.env.HELPER ?? join(import.meta.dir, "../../target/helper/bin/agent-hub-pi");
 
@@ -12,6 +12,8 @@ export type Said<T extends FromHelper["type"]> = Extract<FromHelper, { type: T }
 
 export class Turn {
   readonly said: FromHelper[] = [];
+  /** Runs a bot's commands as the app does, each to its end. */
+  runsCommands = false;
   private readonly child;
   private waiting: (() => void)[] = [];
   private stderr: Promise<string>;
@@ -28,7 +30,9 @@ export class Turn {
     });
     this.stderr = new Response(this.child.stderr).text();
     createInterface({ input: Readable.fromWeb(this.child.stdout as never) }).on("line", (line) => {
-      this.said.push(JSON.parse(line));
+      const said = JSON.parse(line) as FromHelper;
+      this.said.push(said);
+      if (this.runsCommands && said.type === "tool_call" && said.name === "bash_run") this.runCommand(said);
       for (const wake of this.waiting.splice(0)) wake();
     });
     void this.child.exited.then(() => {
@@ -39,6 +43,20 @@ export class Turn {
   send(message: FromApp) {
     this.child.stdin.write(`${JSON.stringify(message)}\n`);
     this.child.stdin.flush();
+  }
+
+  private runCommand({ id, args }: Said<"tool_call">) {
+    const { command, folder, env } = args as { command: string; folder: string; env: Record<string, string> };
+    const done = Bun.spawnSync(["bash", "-c", `{ ${command}\n} 2>&1`], { cwd: folder, env: { ...process.env, ...env } });
+    const log = join(mkdtempSync(join(tmpdir(), "agent-hub-pi-log-")), "p.log");
+    writeFileSync(log, done.stdout);
+    this.send({ type: "tool_progress", id, text: log });
+    this.answer(id, { bytes: done.stdout.length, code: done.exitCode ?? 1 });
+  }
+
+  /** The app's answer to `bash_run`. */
+  answer(id: string, ran: Ran) {
+    this.send({ type: "tool_result", id, content: [{ type: "text", text: JSON.stringify(ran) }] });
   }
 
   close() {

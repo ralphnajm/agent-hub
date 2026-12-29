@@ -841,7 +841,7 @@ impl WorkspaceView {
                     Field::BlockedBy => Pick::BlockedBy(task.id),
                     _ => Pick::Blocking(task.id),
                 };
-                Choice::new(format!("{} {}", task.id, task.title), Mark::Icon(glyph, color), chosen(task), pick)
+                Choice::new(format!("{} {}", task.key(), task.title), Mark::Icon(glyph, color), chosen(task), pick)
             })
             .collect()
     }

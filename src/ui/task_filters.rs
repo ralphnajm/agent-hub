@@ -237,7 +237,7 @@ impl Subject for TaskItem<'_> {
     }
 
     fn text(&self) -> String {
-        format!("{} {} {}", self.task.id, self.task.title, self.task.purpose)
+        format!("{} {} {}", self.task.key(), self.task.title, self.task.purpose)
     }
 }
 

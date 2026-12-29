@@ -470,6 +470,8 @@ impl WorkspaceView {
             self.page_mut(host).mention_picker = None;
             editor.adopt(&store, id, &files);
             input.update(cx, |input, cx| input.set_value("", window, cx));
+            // Setting the box's text tells nobody, so its draft goes here.
+            super::board::keep_comment(id, "");
         }
     }
 

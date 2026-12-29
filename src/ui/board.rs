@@ -1547,7 +1547,7 @@ impl WorkspaceView {
         let names: Vec<_> = blockers
             .into_iter()
             .filter_map(|by| tasks.get(by))
-            .map(|task| format!("{} · {}", task.id, task.title))
+            .map(|task| format!("{} · {}", task.key(), task.title))
             .collect();
         let tip = SharedString::from(format!("Waits for: {}", names.join(", ")));
         Some(

@@ -14,7 +14,7 @@ notext Ticket title
 click AH-1 Login screen
 text Leave a comment…
 click 1105 512                # Blocked by…
-type Hosted on Linear
+type WW-9514
 settled
 key Return
 entity task "title=Login screen" blocked_by='["h1"]'
@@ -38,7 +38,10 @@ shot opened
 click Back to tickets
 click AH-1 Login screen
 notext WW-9514
+# The sent comment isn't in the box again.
+text Leave a comment…
 settled
+shot returned
 # A press needs a frame before its release here, which a click doesn't leave: a drag in place does.
 drag 657 326 658 326          # WW-9514 in "marked it blocked by WW-9514"
 enabled WW-9514

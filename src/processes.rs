@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use ar_agents::supervisor;
+use ar_agents::{background, supervisor};
 use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, SyncError};
 use ar_data::{Action, Actor, Effect, Hub};
 use ar_pty::plain::Ended;
@@ -61,7 +61,7 @@ impl ProcessConnector {
         }
         let log = processes::log_file(&process.id);
         let spec = ar_pty::Spec {
-            shell,
+            shell: background::shell(shell),
             id: process.id.clone(),
             run: process.run,
             command: process.command.clone(),
@@ -144,6 +144,7 @@ pub fn run_command(
     }
     let file = commands.clone().unwrap_or_default();
     command.env.push((supervisor::COMMANDS_ENV.to_owned(), file.display().to_string()));
+    command.shell = background::shell(command.shell);
     let pid = ar_pty::plain::start(command, ended).map_err(|err| format!("{err:#}"))?;
     let recorded = std::fs::OpenOptions::new()
         .create(true)

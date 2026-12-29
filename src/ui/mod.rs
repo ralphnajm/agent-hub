@@ -306,6 +306,8 @@ pub fn run(agents: Vec<DetectedAgent>, repo: Option<PathBuf>) {
             tracing::warn!("Stopped {} {agents} an earlier run left running", reaped.len());
         }
         supervisor::record_in(record);
+        // Looked up before the first agent needs it, which would wait for it.
+        std::thread::spawn(ar_agents::background::prefix);
         cx.on_app_quit(|cx| {
             // What's typed in a document and not yet saved.
             documents::flush_all(cx);

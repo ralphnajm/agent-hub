@@ -586,7 +586,13 @@ mod tests {
     fn reaps_only_what_a_dead_app_left_running() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agents.json");
-        let mut orphan = sleeper(30);
+        // Started as agents are: in the background slice, where there is one.
+        let mut orphan = crate::background::command("sh");
+        let up = dir.path().join("up");
+        orphan.args(["-c", &format!("echo $$ > '{}'; sleep 30 & wait", up.display())]).stdin(Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut orphan, 0);
+        let mut orphan = orphan.spawn().unwrap();
+        assert_eq!(written_pid(&up), orphan.id());
         // A record from an app that's gone, naming a live agent and a reused id.
         let record = Record {
             app: u32::MAX - 1,

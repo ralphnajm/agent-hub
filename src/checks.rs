@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use ar_agents::background;
 use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, SyncError, Trigger};
 use ar_data::{Action, Actor, Effect, Entity as _, Hub};
 use ar_repo::checks::{self, Check};
@@ -177,7 +178,7 @@ impl ChecksConnector {
             folder,
             env,
             log: log_file,
-            shell: Vec::new(),
+            shell: background::shell(Vec::new()),
         };
         // Recorded as running first: a command that ends at once must not be recorded over.
         let running = CheckRun {

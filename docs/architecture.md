@@ -1001,6 +1001,15 @@ process. Shutdown closes agent input and then stops remaining process groups on 
 or process trees on Windows. Crash recovery checks recorded PIDs against their
 programs on Linux before reaping them.
 
+On Linux with a systemd user session, agents give way to the user's apps
+([`ar_agents::background`](../crates/ar-agents/src/background.rs)): a session's process, and the shells of the
+commands, processes and checks the app runs, each start through `systemd-run --scope` in the user's
+`background.slice`, and what they start stays there. That slice's CPU weight is 30 to `app.slice`'s 100, where the
+app's window is. `systemd-run` becomes the program it starts, so process ids and groups, and with them all of the below,
+are as without it. Terminals the user opens stay with the app, and so do the MCP servers it connects to: the
+browser's starts the user's own Chrome when it's closed. (Chrome moves only its main process to `app.slice`, so one an
+agent's command starts is held back; a page it opens in a running Chrome isn't.) Where a scope can't be made (tried once, at the start), commands start directly.
+
 A process group doesn't hold everything an agent starts: Claude Code runs each shell command
 in a session of its own. So the agent's descendants are looked up while it runs, before it's
 asked to finish (`supervisor::started_by`; `/proc` on Linux, `ps` on macOS), and killed with

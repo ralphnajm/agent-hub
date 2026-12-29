@@ -6,6 +6,7 @@
 //! and its protocol, so adding an agent means adding a protocol, in its own
 //! adapter crate. Nothing here knows a particular agent's protocol.
 
+pub mod background;
 pub mod config;
 pub mod decision;
 pub mod delivery;
@@ -1204,7 +1205,7 @@ impl Session {
         cwd: &Path,
         options: &StartOptions,
     ) -> Result<Self> {
-        let mut command = Command::new(&agent.path);
+        let mut command = background::command(&agent.path);
         for name in protocol.env_remove() {
             command.env_remove(name);
         }

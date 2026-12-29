@@ -87,7 +87,7 @@ impl Field {
             Self::BlockedBy | Self::Blocking | Self::Watchers => {
                 Some(format!("Make this change on {}", remote.host.label()).into())
             }
-            Self::Host => Some("Move to Linear… is in the ticket's menu".into()),
+            Self::Host => Some("A ticket's host is chosen when it's made".into()),
             Self::Status | Self::Priority | Self::Assignee | Self::Milestone | Self::Labels => {
                 view.hosted_edit_reason(task, cx)
             }
@@ -709,7 +709,7 @@ impl WorkspaceView {
         let remote = self.linear_remote(target, props, cx);
         let has = ar_tasks::labels::of(labels, &props.labels);
         let mut offered = ar_tasks::labels::offered(labels, remote.as_ref());
-        // One it has that isn't offered (retired, or kept from before it moved) can still come off.
+        // One it has that isn't offered (retired, or made here) can still come off.
         for label in &has {
             if !offered.iter().any(|other| other.is_named(&label.name)) {
                 offered.push(label);

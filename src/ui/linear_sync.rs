@@ -7,18 +7,13 @@ use ar_data::{Actor, Effect, Entity as _, Reader};
 use ar_tasks::connection::Connection;
 use ar_tasks::hosted::linear_edits::{IssueEdit, LinearEditAction};
 use ar_tasks::{Host, Task, TaskId};
-use gpui::{AnyElement, IntoElement as _, ParentElement as _, Styled as _, div, prelude::FluentBuilder as _};
 use gpui::{App, AppContext as _, Context, SharedString};
-use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::notification::Notification;
-use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex};
+use gpui_component::{Sizable as _, WindowExt as _};
 
 use super::notifications::toast;
-use super::task_picker::mark_slot;
 use super::workspace::WorkspaceView;
-use crate::ui::assets::host_icon;
-use crate::ui::sizes::IconSize;
 
 const LINEAR: &str = "linear";
 
@@ -46,80 +41,6 @@ pub(super) fn apply(action: LinearEditAction, cx: &mut App) {
         }
     })
     .detach();
-}
-
-/// Applies `action` as the operator; `done` is the toast when it went through.
-pub(super) fn apply_told(action: LinearEditAction, done: String, cx: &mut App) {
-    let hub = crate::data::hub(cx);
-    let work = cx.background_spawn(async move { hub.apply(&Actor::Operator, &action) });
-    cx.spawn(async move |cx| {
-        let note = match work.await {
-            Ok(_) => Notification::success(done),
-            Err(error) => Notification::error(error.to_string()),
-        };
-        cx.update(|cx| toast(note, cx));
-    })
-    .detach();
-}
-
-impl WorkspaceView {
-    /// Why a ticket can't be moved to Linear, if it can't be.
-    pub(super) fn move_to_linear_reason(&self, task: &Task, cx: &App) -> Option<SharedString> {
-        if task.remote.is_some() {
-            return Some("Already on Linear".into());
-        }
-        if self.linear_teams(cx).is_empty() {
-            return Some("Connect Linear in Settings → Integrations".into());
-        }
-        task.deleted.then(|| "Restore it first".into())
-    }
-
-    /// Moves `id` to Linear's team `team`, with a toast naming the result.
-    pub(super) fn move_to_linear(&self, id: TaskId, team: &str, cx: &mut App) {
-        let key = self.tasks.tasks().get(id).map_or_else(|| id.to_string(), Task::key);
-        let action = LinearEditAction::MoveToLinear { task: id, team: team.to_owned() };
-        apply_told(action, format!("Moved {key} to Linear"), cx);
-    }
-
-    /// "Move to Linear…" in a ticket's page, a menu of the teams that are on.
-    pub(super) fn move_to_linear_button(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let id = task.id;
-        let reason = self.move_to_linear_reason(task, cx);
-        let teams = self.linear_teams(cx);
-        let view = cx.weak_entity();
-        Button::new("move-to-linear")
-            .small()
-            .w_full()
-            .h_8()
-            .px_2()
-            .accessibility_label("Move to Linear…")
-            .disabled(reason.is_some())
-            .when_some(reason, Button::tooltip)
-            .custom(
-                ButtonCustomVariant::new(cx)
-                    .foreground(theme.muted_foreground)
-                    .hover_foreground(theme.foreground)
-                    .hover(theme.secondary)
-                    .active(theme.secondary),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(mark_slot(host_icon(Host::Linear).size(IconSize::Md.px())))
-                    .child(div().font_weight(gpui::FontWeight::NORMAL).child("Move to Linear…")),
-            )
-            .dropdown_menu_with_anchor(gpui::Anchor::BottomLeft, move |menu, _, _| {
-                teams.iter().fold(menu, |menu, team| {
-                    let (view, team_id) = (view.clone(), team.id.clone());
-                    menu.item(PopupMenuItem::new(format!("{} · {}", team.key, team.name)).on_click(move |_, _, cx| {
-                        let _ = view.update(cx, |this, cx| this.move_to_linear(id, &team_id, cx));
-                    }))
-                })
-            })
-            .into_any_element()
-    }
 }
 
 pub(super) fn ticket_key(read: &Reader<'_>, id: TaskId) -> Result<String, ar_data::Error> {

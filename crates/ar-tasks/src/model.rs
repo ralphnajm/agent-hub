@@ -185,7 +185,7 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<Remote>,
     /// Other keys that name it: those its host called it before, and its
-    /// `AH-N` if it was moved there. A hosted ticket is found by them too.
+    /// `AH-N` if it was moved there, as tickets once could be. A hosted ticket is found by them too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
     /// The state it's in on its host, by its own name and colour (`QA`),

@@ -162,6 +162,10 @@ notes of its GitHub release.
 - A thread whose agent was waiting on a command running in the background carries on after Agent Hub restarts, like one that was in the middle of a turn. Idle, stopped and paused threads stay as they are.
 - Commands an agent is running are stopped with it, also those with a session of their own (as Claude Code's background commands have), so quitting Agent Hub or ending a thread's session no longer leaves them running. What was deliberately detached from the agent keeps running. After a crash, or if the agent ended by itself, a command can be left over, and a restarted agent is told to check before running it again. Linux and macOS; Windows stops the agent's process tree as before.
 
+### Removed
+
+- Move to Linear… on tickets and projects: each stays where it was made, which you choose when you make it. What you already moved stays in Linear, and a ticket's AH key still opens it.
+
 ## [2.0.0-alpha.2] - 2026-12-22
 
 Linear and GitHub now work in both directions: tickets, projects, milestones, blockers and estimates sync with Linear, and you can review, comment on and merge GitHub pull requests from Agent Hub. Repos can have required checks that hold a merge, Claude Code and Codex keep themselves up to date, and a bot's chat shows one current update instead of a pile of them.

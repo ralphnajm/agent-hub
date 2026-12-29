@@ -1,4 +1,4 @@
-//! Making tickets for Linear, moving them there, delegating and archiving.
+//! Making tickets for Linear, delegating and archiving.
 #![allow(clippy::redundant_closure_for_method_calls)]
 
 use super::*;
@@ -225,63 +225,6 @@ fn discarding_a_failed_creation_is_keeping_it_local() {
 }
 
 #[test]
-fn moving_a_local_ticket_keeps_its_row_and_key_and_sends_what_was_said_in_order() {
-    let hub = connected();
-    let (id, _) = make(&hub, NewTask { title: "Local one".into(), purpose: "Why".into(), ..NewTask::default() });
-    run(&hub, Op::Comment { id, text: "First".into() }).unwrap();
-    run(&hub, Op::Comment { id, text: "Second".into() }).unwrap();
-    let before = hub.read(|read| crate::data::history(read, id)).unwrap();
-    let moved = hub
-        .apply(&DataActor::Operator, &LinearEditAction::MoveToLinear { task: id, team: "workgenius".into() })
-        .unwrap();
-    assert_eq!(
-        moved.effects.iter().map(|effect| effect.kind.as_str()).collect::<Vec<_>>(),
-        ["issue.create", "comment.create", "comment.create"]
-    );
-    assert_eq!(
-        moved.effects[1..].iter().map(|effect| effect.payload["body"].as_str().unwrap()).collect::<Vec<_>>(),
-        ["First", "Second"]
-    );
-    let moved_task = task(&hub, id);
-    assert_eq!(moved_task.id, id);
-    assert_eq!(moved_task.aliases, [id.to_string()]);
-    assert_eq!(moved_task.remote.as_ref().unwrap().scope.as_deref(), Some("team-ww"));
-    // Its history stays as it was, and the old key still finds it.
-    assert_eq!(hub.read(|read| crate::data::history(read, id)).unwrap(), before);
-    let found = hub.read(|read| crate::keys::resolve_task(read, &id.to_string())).unwrap();
-    assert_eq!(found, Some(id));
-    // Once only.
-    assert!(hub.apply(&DataActor::Operator, &LinearEditAction::MoveToLinear { task: id, team: "WW".into() }).is_err());
-}
-
-#[test]
-fn moving_sends_nothing_for_local_subtasks_or_blockers_and_hands_a_bot_over_as_delegate() {
-    let hub = connected();
-    crate::participants::store_bot(&hub, "hubie", "Hubie");
-    let (parent, _) = make(
-        &hub,
-        NewTask { title: "Parent".into(), assignee: Assignee::Bot { id: "hubie".into() }, ..NewTask::default() },
-    );
-    let (child, _) = make(&hub, NewTask { title: "Child".into(), parent: Some(parent), ..NewTask::default() });
-    let moved =
-        hub.apply(&DataActor::Operator, &LinearEditAction::MoveToLinear { task: parent, team: "WW".into() }).unwrap();
-    assert_eq!(moved.effects.len(), 1);
-    let parent = task(&hub, parent);
-    assert_eq!(parent.delegate, Some(Party::Bot { id: "hubie".into() }));
-    assert_eq!(parent.assignee, Assignee::operator());
-    assert_eq!(task(&hub, child).parent, Some(parent.id));
-    assert_eq!(kinds(&hub), ["issue.create"]);
-}
-
-#[test]
-fn moving_needs_a_connected_team() {
-    let hub = Hub::in_memory().unwrap();
-    let (id, _) = make(&hub, NewTask { title: "Local".into(), ..NewTask::default() });
-    let moved = hub.apply(&DataActor::Operator, &LinearEditAction::MoveToLinear { task: id, team: "WW".into() });
-    assert!(moved.unwrap_err().to_string().contains("Connect Linear"));
-}
-
-#[test]
 fn a_bot_assigned_to_a_hosted_ticket_is_its_delegate_and_linear_hears_only_of_the_operator() {
     let hub = connected();
     crate::participants::store_bot(&hub, "hubie", "Hubie");
@@ -471,19 +414,17 @@ fn what_isnt_sent_to_linear_is_refused_and_working_on_a_ticket_is_allowed() {
 }
 
 #[test]
-fn moving_a_local_ticket_sends_the_operators_comments_and_those_posted_for_them_only() {
+fn a_linear_ticket_sends_the_operators_comments_and_those_posted_for_them_only() {
     let hub = connected();
-    let (id, _) = make(&hub, NewTask { title: "Local one".into(), purpose: "Why".into(), ..NewTask::default() });
+    let (id, _) = make(&hub, linear_task("Ship it"));
     let bot = Role::Bot { id: "hubie".into() };
     let say = |role: &Role, op: Op| hub.apply(&crate::data::actor(role), &TaskAction::new(role.clone(), op)).unwrap();
     say(&Role::Operator, Op::Comment { id, text: "Mine".into() });
     say(&bot, Op::Comment { id, text: "Bot's own".into() });
     say(&bot, Op::CommentForOperator { id, text: "Asked for".into() });
-    let moved = hub
-        .apply(&DataActor::Operator, &LinearEditAction::MoveToLinear { task: id, team: "workgenius".into() })
-        .unwrap();
+    let sent = hub.pending_effects("linear").unwrap();
     assert_eq!(
-        moved.effects[1..].iter().map(|effect| effect.payload["body"].as_str().unwrap()).collect::<Vec<_>>(),
+        sent[1..].iter().map(|effect| effect.payload["body"].as_str().unwrap()).collect::<Vec<_>>(),
         ["Mine", "Asked for"]
     );
 }

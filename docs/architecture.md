@@ -119,8 +119,8 @@ A hosted row doesn't take a local number: its id is in a namespace of its own, t
 shows: what shows is `Task::key()` / `PullRequest::key()` (`AH-155` or the key on the host; a hosted item whose
 host hasn't answered yet shows the host's name), and `Tasks::key_of` / `review_key_of` where only an id is at
 hand. Keys typed at the edge go through `keys::resolve_task` / `resolve_review`: the local forms, then the
-remote key, then a ticket's `aliases` (keys it had on its host, and its `AH-N` if it was moved there). The
-tools resolve their arguments that way before parsing them (`ar_tools::tasks::resolve_keys`) and show
+remote key, then a ticket's `aliases` (keys it had on its host, and its `AH-N` if it was moved there,
+as tickets once could be). The tools resolve their arguments that way before parsing them (`ar_tools::tasks::resolve_keys`) and show
 answers with each hosted id as its key (`show_keys`).
 
 **Files in hosted texts** ([`hosted::files`](../crates/ar-tasks/src/hosted/files.rs)). A host can't read a file

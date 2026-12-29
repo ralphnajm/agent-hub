@@ -29,7 +29,6 @@ use super::tickets_sidebar::{ProjectTab, TicketsPage};
 use super::tickets_view::TicketScope;
 use super::workspace::WorkspaceView;
 use crate::clock::today;
-use crate::ui::assets::host_icon;
 use crate::ui::avatar::party_menu_item;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -818,7 +817,7 @@ impl WorkspaceView {
     }
 
     /// The mark of the tracker a project is on. Where Linear is in play its slot is always there,
-    /// so a project made or moved there doesn't shift its row.
+    /// so a project made there doesn't shift its row.
     pub(super) fn project_host_slot(&self, project: &Project, cx: &mut Context<Self>) -> Option<AnyElement> {
         let slot = !self.linear_teams(cx).is_empty() || self.tasks.projects().iter().any(|p| p.remote.is_some());
         let mark = project.remote.as_ref().map(|remote| host_mark(remote.host, cx));
@@ -870,42 +869,12 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// "Move to Linear…" in a local project's top bar: a menu of the teams that are on.
-    fn move_project_button(&self, id: ProjectId, cx: &mut Context<Self>) -> AnyElement {
-        let teams = self.linear_teams(cx);
-        let view = cx.weak_entity();
-        Button::new("project-move-to-linear")
-            .icon(host_icon(Host::Linear).size(IconSize::Sm.px()))
-            .ghost()
-            .small()
-            .accessibility_label("Move to Linear…")
-            .tooltip("Move to Linear…")
-            .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |menu, _, _| {
-                teams.iter().fold(menu, |menu, team| {
-                    let (view, team_id) = (view.clone(), team.id.clone());
-                    menu.item(PopupMenuItem::new(format!("{} · {}", team.key, team.name)).on_click(move |_, _, cx| {
-                        let _ = view.update(cx, |this, cx| this.move_project_to_linear(id, &team_id, cx));
-                    }))
-                })
-            })
-            .into_any_element()
-    }
-
-    fn move_project_to_linear(&mut self, id: ProjectId, team: &str, cx: &mut Context<Self>) {
-        if self.project_op(Op::MoveToLinear { id, team: team.to_owned() }, cx).is_some() {
-            super::notifications::toast(Notification::success(format!("Moved {id} to Linear")), cx);
-        }
-    }
-
     // ---- the top bar and the page ----
 
     /// The top bar: the screen's name, then the open project's, with what's done to the project.
     pub(super) fn render_projects_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let open = self.open_project().map(|project| (project.id, project.name.clone(), project.archived));
-        // A hosted project is already there; a local one can move when Linear has a team on.
-        let movable = self.open_project().filter(|project| project.remote.is_none() && !project.archived).map(|p| p.id);
-        let movable = movable.filter(|_| !self.linear_teams(cx).is_empty());
         let searching = self.project_tab() == ProjectTab::Tickets;
         h_flex()
             .flex_1()
@@ -953,7 +922,6 @@ impl WorkspaceView {
                             cx.listener(|this, _, window, cx| this.run(Command::NewTicket, How::Button, window, cx)),
                         ),
                 )
-                .children(movable.map(|id| self.move_project_button(id, cx)))
                 .child(
                     Button::new("project-archive")
                         .icon(icon(if archived { IconName::ArchiveRestore } else { IconName::Archive }, IconSize::Sm))

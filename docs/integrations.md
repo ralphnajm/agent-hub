@@ -141,8 +141,8 @@ jump the next local ticket to `AH-9000`.
 - Reading a key at the edge (tools, links in chat, Ctrl+P): `AH-155` and `PR-9` as now; anything
   else that looks like a key is looked up through `entities_by_remote_key`. A ticket also keeps
   `aliases` (as `ReviewRequest::aliases` does for pull requests): the identifiers Linear says it had
-  before, and its `AH-N` if it was moved to Linear (section 6). So chat links `WW-9514` once the
-  ticket is in the store, which it doesn't today.
+  before, and its `AH-N` if it was moved to Linear when that could be done (section 6). So chat links
+  `WW-9514` once the ticket is in the store, which it doesn't today.
 - Documents: a Linear document has no identifier, and agents need a handle for `doc_get`, so it
   takes the next `DOC-N`. Documents are few; the numbers are no loss.
 - Projects go by name in the UI. Tools take a project's name or its id (`P-3`).
@@ -201,9 +201,9 @@ What a host can do is data, not `match` arms in the UI:
 pub struct Capabilities {
     pub tickets: bool, pub projects: bool, pub documents: bool, pub people: bool, pub reviews: bool,
     pub create: bool,        // new items can be made there
-    pub publish: bool,       // a local item can be moved there
+    pub publish: bool,       // a local pull request can be published there
 }
-// Linear: tickets, projects, documents, people, create, publish
+// Linear: tickets, projects, documents, people, create
 // Github: reviews, people, create, publish
 ```
 
@@ -313,7 +313,7 @@ action also queues the effect, so the two commit together.
 | Connector | Effect kind | Queued by |
 | --- | --- | --- |
 | `linear` | `issue.update` (one field each: title, description, state, assignee, priority, labels, project, parent) | `Op::Edit`, `Op::SetStatus`, `Op::Assign`, … on a ticket with a Linear `remote`, through `Tx::sync_field_effect` |
-| `linear` | `issue.create` | Creating in Linear, or moving a local ticket there |
+| `linear` | `issue.create` | Creating in Linear |
 | `linear` | `relation.create`, `relation.delete` (`issueRelationCreate` with a client id, type `blocks`; a delete looks the relation up first) | `Op::Block` and `Op::Unblock` (and a new ticket's `blocked_by`) between two Linear tickets. One field each, `blocked_by:<blocker>`, through `Tx::sync_field_effect`; a blocker that is a local ticket queues nothing |
 | `linear` | `issue.subscribe`, `issue.unsubscribe` (`issueSubscribe` / `issueUnsubscribe` with the person's Linear user) | `Op::SetWatcher` of a person who has a Linear account. One field each, `watcher:<person>`; a bot, or a person without an account, queues nothing |
 | `linear` | `comment.create`, `comment.update` | `Op::Comment` by the operator, and `Op::CommentForOperator` by a bot or agent (`Change::Comment.for_operator`); a bot's or agent's plain comment queues nothing. An edit follows the comment's own `remote` |
@@ -601,10 +601,6 @@ A bot leading a Linear project is the operator there, as a delegate is on a tick
 account is sent as `leadId`, the bot stays the lead here, and a pull that still says that account keeps
 the bot (any other lead replaces it); unsetting the lead here unsets it there.
 
-Move to Linear… on a local project makes it in the chosen team, with its updates and the project of
-its tickets that are in Linear already; its other local tickets stay where they are (move them to
-Linear apart, and they keep their project).
-
 A ticket's `project` is synced when the ticket and the project are on the same host. Putting a
 local ticket into a Linear project, or a Linear ticket into a local one, is kept locally and not
 sent (question 4).
@@ -661,7 +657,7 @@ A local ticket doesn't need `delegate`: its assignee can be a bot directly. The 
 (local). `task_assign` takes `assignee: "bot:hubie"` on a hosted ticket and stores it as the
 delegate.
 
-## 6. Creating and moving
+## 6. Creating and publishing
 
 **New items are local** unless a host is chosen. The choice isn't remembered: the next one is
 local again, as Ralph asked.
@@ -684,23 +680,18 @@ and the baseline. A pull that finds a ticket without a key doesn't count it as g
 for bots and agents too. The create sends the title, description, status, priority, assignee and
 parent, and since ticket 7 the labels.
 
-**Local → host, later: yes, one way.**
+**Between hosts: not offered.** A ticket or a project stays where it was made: there's no use for
+moving one, and unlinking a hosted one would leave the same item in two places going separate ways.
+Tickets and projects could once move to Linear; a ticket that did keeps its `AH-N` in `aliases`, so it
+still opens by it. Deleting a hosted item here archives it on the host (`issue.update` archived,
+`pr.close`), after a confirm that names the host.
 
-- **Move to Linear…** in a ticket's menu (team picker). Sets `remote`, queues `issue.create` with
-  the title, description, status, priority and labels, then `comment.create` for the operator's
-  comments and those a bot or agent posted for them (the others stay local). `AH-155` stays as an alias, so every link, branch name and bot memory that says
-  `AH-155` still opens it. (Built: the row keeps its id and gains `remote` and the alias, which
-  keeps every reference valid without a rename pass; Keep as local doesn't write a history entry.) Its history, plan, files and threads stay as
-  they are, locally.
+**Publishing a pull request: later, one way.**
+
 - **Publish to GitHub** on a local pull request's page. Queues `pr.create` (base, head, title,
   summary). The branch has to be on the remote first: the git connector pushes the head branch to
   `origin`, which is new for the app and is done only on this explicit action (question 5). The
   pull request keeps its threads; the open ones are sent as one review.
-- A local project moves to Linear the same way, with its Linear-capable tickets offered along.
-
-**Host → local: not offered.** Unlinking would leave the same ticket in two places going separate
-ways. Deleting a hosted item here archives it on the host (`issue.update` archived, `pr.close`),
-after a confirm that names the host.
 
 ## 7. Auth and settings
 
@@ -882,13 +873,12 @@ detail is.
 - **Depends on.** 4.
 - **Size.** L.
 
-### 6. Create in Linear, move to Linear, and delegates
+### 6. Create in Linear, and delegates
 
-- **Purpose.** Tickets can start in Linear or move there, and a Linear ticket can be worked on
-  locally (sections 5 "Working a hosted ticket locally" and 6). Add the host and team choice to
-  New ticket and `host`/`team` to `task_create`; `issue.create` with the item shown before Linear
-  answers and Keep as local when it's rejected; Move to Linear… on a local ticket, which keeps its
-  `AH-N` as an alias. Add `delegate` on tickets, make routing read "the party it works for"
+- **Purpose.** Tickets can start in Linear, and a Linear ticket can be worked on locally (sections 5
+  "Working a hosted ticket locally" and 6). Add the host and team choice to New ticket and
+  `host`/`team` to `task_create`; `issue.create` with the item shown before Linear answers and Keep
+  as local when it's rejected. Add `delegate` on tickets, make routing read "the party it works for"
   (`Task::goes_to_assignee`, `Run::first_reviewer`, the thread's participant), group the assignee
   picker into teammates and bots on a hosted ticket, and have `task_assign` store a bot there as
   the delegate. Deleting a hosted ticket archives it in Linear after a confirm.
@@ -916,8 +906,8 @@ detail is.
 - **Built** (AH-245). Label groups, descriptions and a management page are left out. A local ticket
   takes any label, one per name; a Linear ticket only its team's and the workspace's, and can't make
   one. A push sends `addedLabelIds` and `removedLabelIds`, so a label Agent Hub doesn't know stays
-  in Linear. Moving or creating in Linear matches local labels by name; the rest stay on the ticket,
-  unsent. A label made in Linear can take up to 15 minutes (the reference read) to show its name.
+  in Linear. A local label on a ticket moved there before stays on it, unsent. A label made
+  in Linear can take up to 15 minutes (the reference read) to show its name.
 
 ### 8. Projects
 
@@ -934,8 +924,8 @@ detail is.
 
 - **Purpose.** Linear's projects sync both ways and are interchangeable with local ones (section
   4). Pull projects and each issue's project; push project field edits (`project.update`) and a
-  ticket's project; the host choice in New project (`project.create`); move a local project to
-  Linear. A ticket in a project of another host keeps that locally and isn't sent.
+  ticket's project; the host choice in New project (`project.create`). A ticket in a
+  project of another host keeps that locally and isn't sent.
 - **Depends on.** 5 and 8.
 - **Size.** M.
 

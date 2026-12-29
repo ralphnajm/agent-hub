@@ -186,31 +186,6 @@ fn queue_subscriber(tx: &mut Tx<'_>, task: &Task, issue: &str, person: &str, val
     Ok(())
 }
 
-/// Queues a ticket that has just moved to Linear: its blockers and what it blocks that are in
-/// Linear too, and its watchers with an account there.
-pub(crate) fn queue_moved(tx: &mut Tx<'_>, task: &Task) -> Result<(), Refused> {
-    let Some((issue, connection)) = issue_of(task) else { return Ok(()) };
-    let (issue, connection) = (issue.to_owned(), connection.to_owned());
-    let all: Vec<Task> = tx.read().all::<Task>().map_err(invalid)?;
-    let find = |id: TaskId| all.iter().find(|other| other.id == id);
-    for blocker in &task.blocked_by {
-        if let Some(other) = find(*blocker)
-            && let Some(blocker_issue) = in_linear(other, &connection)
-        {
-            queue_relation(tx, task, &issue, other, blocker_issue, true)?;
-        }
-    }
-    for blocked in all.iter().filter(|other| other.blocked_by.contains(&task.id) && !other.deleted) {
-        if let Some(blocked_issue) = in_linear(blocked, &connection) {
-            queue_relation(tx, blocked, blocked_issue, task, &issue, true)?;
-        }
-    }
-    for person in people(task).into_iter().filter(|person| *person != OPERATOR) {
-        queue_subscriber(tx, task, &issue, person, true)?;
-    }
-    Ok(())
-}
-
 /// The effects that are about `task` as a blocker, to drop when it stays local.
 pub(super) fn blocks(row: &ar_data::sync::Unsent, task: TaskId) -> bool {
     row.effect.kind.starts_with("relation.")

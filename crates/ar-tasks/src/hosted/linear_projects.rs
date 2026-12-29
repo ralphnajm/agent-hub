@@ -413,39 +413,6 @@ pub(crate) fn resolve_new_host(read: &Reader<'_>, new: &mut NewProject) -> Resul
     }))
 }
 
-/// Moves a local project to Linear, into `team`, with the tickets of it that already are there.
-pub(crate) fn move_to_linear(tx: &mut Tx<'_>, id: ProjectId, team: &str) -> Result<(), Refused> {
-    let mut project = projects::require(&tx.read(), id)?;
-    if let Some(remote) = &project.remote {
-        return Err(Refused::NotAllowed(format!("{id} is already on {}", remote.host)));
-    }
-    if project.archived {
-        return Err(Refused::NotAllowed(format!("{id} is archived: restore it first")));
-    }
-    let conn = connected(&tx.read())?;
-    let team = resolve_team(&conn, team)?.id.clone();
-    lead_account(&tx.read(), project.lead.as_ref())?;
-    project.remote = Some(Remote {
-        id: Some(uuid::Uuid::new_v4().to_string()),
-        scope: Some(team),
-        ..Remote::new(Host::Linear, &conn.id)
-    });
-    project.updated = tx.now();
-    tx.put(&project);
-    queue_create(tx, &project)?;
-    // Its tickets that are in Linear already join it there; the others stay as they are.
-    for task in projects::tickets(&tx.read(), id).map_err(invalid)? {
-        super::linear_edits::queue_task_project(tx, &task)?;
-    }
-    // What was said here comes with it, oldest first.
-    let mut updates = crate::project_updates::updates(&tx.read(), id).map_err(invalid)?;
-    updates.reverse();
-    for update in updates.iter().filter(|update| update.remote.is_none()) {
-        queue_update(tx, None, update)?;
-    }
-    Ok(())
-}
-
 /// Queues what changed from `before` (none for a new one) to `after` of an update.
 pub(crate) fn queue_update(
     tx: &mut Tx<'_>,

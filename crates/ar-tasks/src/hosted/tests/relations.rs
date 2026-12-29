@@ -145,19 +145,21 @@ fn a_relation_added_in_linear_appears_and_a_pending_removal_survives_a_pull() {
 }
 
 #[test]
-fn moving_to_linear_sends_its_relations_and_subscriptions_and_keeping_it_local_drops_them() {
-    let (hub, one, _, local) = setup();
+fn a_new_tickets_relations_and_subscriptions_follow_its_creation_and_keeping_it_local_drops_them() {
+    let (hub, one, ..) = setup();
     let grace = grace(&hub);
-    run(&hub, Op::Block { id: one, by: local }).unwrap();
-    let id = local;
+    let host = crate::NewHost { host: Some(LINEAR), team: "WW".into(), ..Default::default() };
+    let new = crate::NewTask { title: "Blocker".into(), host: Some(Box::new(host)), ..Default::default() };
+    let create = TaskAction::new(Role::Operator, Op::Create(new));
+    hub.apply(&DataActor::Operator, &create).unwrap();
+    let id = create.take().unwrap().0.created.unwrap();
+    run(&hub, Op::Block { id: one, by: id }).unwrap();
     run(&hub, Op::SetWatcher { id, party: grace, watch: true }).unwrap();
-    // The ticket blocking WW-1 moves to Linear: the relation follows its creation.
-    hub.apply(&DataActor::Operator, &LinearEditAction::MoveToLinear { task: local, team: "WW".into() }).unwrap();
     assert_eq!(kinds(&hub), ["issue.create", "relation.create", "issue.subscribe"]);
     let create = hub.pending_effects("linear").unwrap().remove(0);
     hub.apply(&DataActor::Operator, &LinearEditAction::KeepLocal { id: create.id }).unwrap();
     assert_eq!(kinds(&hub), Vec::<String>::new());
-    assert_eq!(task(&hub, one).blocked_by, [local], "it stays blocked here");
+    assert_eq!(task(&hub, one).blocked_by, [id], "it stays blocked here");
 }
 
 #[test]

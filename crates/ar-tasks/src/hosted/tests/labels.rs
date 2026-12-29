@@ -2,7 +2,7 @@
 
 use super::projects::{connected, effects, kinds, make_ticket, task};
 use super::*;
-use crate::hosted::linear_edits::{IssueCreate, LinearEditAction};
+use crate::hosted::linear_edits::LinearEditAction;
 use crate::labels::{self, CreateLabel, Label, LabelId};
 use crate::{Edit, NewHost, NewTask, Op as TaskOp, Role, TaskAction};
 
@@ -124,7 +124,7 @@ fn a_linear_ticket_takes_only_its_teams_and_the_workspaces_labels() {
 }
 
 #[test]
-fn a_local_label_is_made_once_and_a_ticket_moved_to_linear_takes_the_teams_of_its_name() {
+fn a_local_label_is_made_once_and_one_on_a_linear_ticket_stays_there_unsent() {
     let hub = connected();
     store(&hub, with_labels(workspace()));
     let bug = create_label(&hub, " bug ");
@@ -132,21 +132,15 @@ fn a_local_label_is_made_once_and_a_ticket_moved_to_linear_takes_the_teams_of_it
     assert_eq!(create_label(&hub, "BUG"), bug);
     assert!(bug.is_local() && bug != mine);
 
-    let new = NewTask { title: "Ticket".into(), labels: vec![bug, mine.clone()], ..NewTask::default() };
-    let action = TaskAction::new(Role::Operator, TaskOp::Create(new));
-    hub.apply(&DataActor::Operator, &action).unwrap();
-    let id = action.take().unwrap().0.created.unwrap();
-    let moved = LinearEditAction::MoveToLinear { task: id, team: "WW".into() };
-    let applied = hub.apply(&DataActor::Operator, &moved).unwrap();
-    let create: IssueCreate = serde_json::from_value(applied.effects[0].payload.clone()).unwrap();
-    assert_eq!(create.labels, ["lab-bug"]);
-    // What Linear has no label for stays on the ticket, also once Linear says what it has.
-    assert_eq!(task(&hub, id).labels, [LabelId("lab-bug".into()), mine.clone()]);
-    let mut found = ticket(&create.id, "WW-9", "s-todo");
-    found.labels = create.labels.clone();
-    hub.apply(&connector(), &LinearEditAction::IssueCreated { create, issue: found.clone() }).unwrap();
-    store(&hub, page(vec![found]));
-    assert_eq!(task(&hub, id).labels, [LabelId("lab-bug".into()), mine]);
+    // A Linear ticket can have one from when local tickets could move there.
+    store(&hub, page(vec![issue(&["lab-bug"], 3_000)]));
+    let mut one = task_of(&hub, "i-1");
+    one.labels.push(mine.clone());
+    hub.apply(&DataActor::App, &Put::task(one.clone())).unwrap();
+    store(&hub, page(vec![issue(&["lab-bug"], 4_000)]));
+    assert_eq!(task(&hub, one.id).labels, [LabelId("lab-bug".into()), mine.clone()]);
+    set_labels(&hub, one.id, vec![mine, LabelId("lab-ui".into())]).unwrap();
+    assert_eq!(effects(&hub, "issue.update")[0]["value"], serde_json::json!(["lab-ui"]));
 
     // Made for Linear from the start, its labels go with it.
     let host = Some(Box::new(NewHost { host: Some(LINEAR), team: "WW".into(), ..NewHost::default() }));

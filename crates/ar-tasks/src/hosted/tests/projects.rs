@@ -391,19 +391,20 @@ fn a_new_linear_project_needs_a_connection_and_a_team() {
 }
 
 #[test]
-fn a_local_project_moves_to_linear_with_its_tickets_that_are_there() {
+fn what_names_a_new_linear_project_waits_behind_its_creation_and_goes_with_it() {
     let hub = connected();
-    let local = act(&hub, projects::Op::Create(NewProject { name: "Local".into(), ..NewProject::default() })).unwrap();
-    let id = make_ticket(&hub, "i-1");
-    put_in(&hub, id, Some(local));
-    assert_eq!(kinds(&hub), Vec::<String>::new());
-    act_update(&hub, project_updates::Op::Post { project: local, body: "Going well".into(), health: Health::OnTrack })
+    let (id, remote) = linear_project(&hub, "Website");
+    let ticket = make_ticket(&hub, "i-1");
+    put_in(&hub, ticket, Some(id));
+    act_update(&hub, project_updates::Op::Post { project: id, body: "Going well".into(), health: Health::OnTrack })
         .unwrap();
-
-    act(&hub, projects::Op::MoveToLinear { id: local, team: "WW".into() }).unwrap();
     assert_eq!(kinds(&hub), ["project.create", "issue.update", "project_update.post"]);
-    assert!(project(&hub, local).remote.is_some());
-    assert!(act(&hub, projects::Op::MoveToLinear { id: local, team: "WW".into() }).is_err());
+    assert_eq!(effects(&hub, "issue.update")[0]["value"], remote.as_str());
+
+    let effect = hub.pending_effects("linear").unwrap().remove(0);
+    hub.apply(&DataActor::Operator, &linear_edits::LinearEditAction::Discard { id: effect.id }).unwrap();
+    assert_eq!(kinds(&hub), Vec::<String>::new());
+    assert_eq!(task(&hub, ticket).project, Some(id), "it stays in it here");
 }
 
 #[test]

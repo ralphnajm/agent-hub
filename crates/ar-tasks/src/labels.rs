@@ -114,28 +114,6 @@ pub fn offered<'a>(labels: &'a [Label], remote: Option<&Remote>) -> Vec<&'a Labe
     found
 }
 
-/// What a ticket moving to `team` of Linear's `connection` carries: each label Linear doesn't
-/// take there becomes the one of that name it does, or stays here as it was.
-pub fn for_team(labels: &[Label], ids: &[LabelId], connection: &str, team: &str) -> Vec<LabelId> {
-    let mut found = Vec::new();
-    for id in ids {
-        let same =
-            labels.iter().find(|label| label.id == *id).filter(|label| !label.fits(connection, Some(team))).and_then(
-                |label| {
-                    labels
-                        .iter()
-                        .filter(|other| !other.archived && other.fits(connection, Some(team)))
-                        .find(|other| other.is_named(&label.name))
-                },
-            );
-        let id = same.map_or_else(|| id.clone(), |label| label.id.clone());
-        if !found.contains(&id) {
-            found.push(id);
-        }
-    }
-    found
-}
-
 /// The label `name` says for a ticket that is on `remote` and carries `has`: one it has
 /// already, else one it's offered.
 pub fn named<'a>(labels: &'a [Label], name: &str, remote: Option<&Remote>, has: &[LabelId]) -> Option<&'a Label> {
@@ -276,10 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn a_move_to_a_team_takes_its_labels_of_the_same_name_and_keeps_the_rest() {
-        let carried = ["l1", "l2", "ops-only"].map(|id| LabelId(id.to_owned()));
-        let moved = for_team(&labels(), &carried, "linear", "ww");
-        assert_eq!(moved, ["team-bug", "l2", "ops-only"].map(|id| LabelId(id.to_owned())));
+    fn a_label_made_here_is_told_from_linears_by_its_id() {
         assert!(LabelId("l12".into()).is_local() && !LabelId("label-bug".into()).is_local());
     }
 }

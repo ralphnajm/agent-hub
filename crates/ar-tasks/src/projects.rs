@@ -225,17 +225,9 @@ pub struct ProjectEdit {
 #[derive(Debug)]
 pub enum Op {
     Create(NewProject),
-    Update {
-        id: ProjectId,
-        edit: ProjectEdit,
-    },
+    Update { id: ProjectId, edit: ProjectEdit },
     Archive(ProjectId),
     Restore(ProjectId),
-    /// Moves a local project to Linear, to `team` (an id, key or name).
-    MoveToLinear {
-        id: ProjectId,
-        team: String,
-    },
 }
 
 /// A change to the projects, for `role`, which the action's actor must be.
@@ -264,7 +256,6 @@ impl Action for ProjectAction {
             Op::Update { .. } => "project.update",
             Op::Archive(_) => "project.archive",
             Op::Restore(_) => "project.restore",
-            Op::MoveToLinear { .. } => "project.move",
         }
     }
 
@@ -281,7 +272,7 @@ impl Action for ProjectAction {
 fn run(tx: &mut Tx<'_>, op: &Op) -> Result<ProjectId, Refused> {
     let id = match op {
         Op::Create(new) => return create(tx, new),
-        Op::Update { id, .. } | Op::Archive(id) | Op::Restore(id) | Op::MoveToLinear { id, .. } => *id,
+        Op::Update { id, .. } | Op::Archive(id) | Op::Restore(id) => *id,
     };
     let before = require(&tx.read(), id)?;
     match op {
@@ -294,7 +285,6 @@ fn run(tx: &mut Tx<'_>, op: &Op) -> Result<ProjectId, Refused> {
         }
         Op::Archive(_) => set_archived(tx, id, true)?,
         Op::Restore(_) => set_archived(tx, id, false)?,
-        Op::MoveToLinear { team, .. } => return linear::move_to_linear(tx, id, team).map(|()| id),
         Op::Create(_) => unreachable!(),
     };
     // What changed goes to its host, in the same transaction.

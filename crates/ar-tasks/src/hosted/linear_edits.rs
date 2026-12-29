@@ -568,38 +568,6 @@ pub(crate) fn queue_issue(tx: &mut Tx<'_>, before: &Task, task: &Task) -> Result
     Ok(())
 }
 
-/// Queues the ticket's project to Linear, as when its project moves there after it.
-pub(crate) fn queue_task_project(tx: &mut Tx<'_>, task: &Task) -> Result<(), Refused> {
-    if remote(task).is_none_or(|remote| remote.id.is_none()) {
-        return Ok(());
-    }
-    let field = IssueField::Project;
-    require_connection(&tx.read(), task)?;
-    let Some(value) = field.outgoing(&tx.read(), task, None)? else { return Ok(()) };
-    let target = field.target(task.id);
-    let edits = tx.unsent_field_edits(LINEAR, &target).map_err(invalid)?;
-    let baseline = tx.read().get::<IssueBaseline>(&task.id.key()).map_err(invalid)?;
-    let was = match edits.last() {
-        Some(last) => last.value.clone(),
-        None => json!(baseline.and_then(|baseline| baseline.project)),
-    };
-    if value == was {
-        return Ok(());
-    }
-    let edit = IssueEdit {
-        task: task.id,
-        issue: remote(task).and_then(|remote| remote.id.clone()).unwrap_or_default(),
-        field,
-        value: value.clone(),
-        was,
-        previous: field.local(task),
-        local: field.local(task),
-        unknown_priority: false,
-    };
-    tx.sync_field_effect(LINEAR, "issue.update", json!(edit), target, value);
-    Ok(())
-}
-
 /// Queues `issue.create` for `task`, which carries the remote the create gives it.
 pub(crate) fn queue_create(tx: &mut Tx<'_>, task: &Task) -> Result<(), Refused> {
     let Some(remote) = remote(task) else { return Ok(()) };
@@ -874,11 +842,6 @@ pub enum LinearEditAction {
     KeepLocal {
         id: String,
     },
-    /// Moves a local ticket to Linear, to `team` (an id, key or name).
-    MoveToLinear {
-        task: TaskId,
-        team: String,
-    },
 }
 
 impl Action for LinearEditAction {
@@ -894,7 +857,6 @@ impl Action for LinearEditAction {
             | Self::SubscriberSent { .. }
             | Self::IssueCreated { .. } => "linear.sent",
             Self::KeepLocal { .. } => "linear.keep_local",
-            Self::MoveToLinear { .. } => "linear.move",
         }
     }
 
@@ -927,7 +889,6 @@ impl Action for LinearEditAction {
             Self::SubscriberSent { id, edit } => tx.supersede_field_edits(&edit.target(), id),
             Self::IssueCreated { create, issue } => issue_created(tx, create, issue),
             Self::KeepLocal { id } => keep_local(tx, id),
-            Self::MoveToLinear { task, team } => move_to_linear(tx, *task, team),
         }
     }
 }
@@ -1064,8 +1025,6 @@ fn keep_local(tx: &mut Tx<'_>, id: &str) -> Result<(), Refused> {
     let mut task = ticket(&tx.read(), create.task)?;
     task.remote = None;
     task.remote_state = None;
-    let own = task.id.to_string();
-    task.aliases.retain(|alias| *alias != own);
     // A bot's delegate is its assignee again where nothing is shared with a host.
     if let Some(Party::Bot { id }) = task.delegate.take() {
         task.assignee = Assignee::Bot { id };
@@ -1073,52 +1032,6 @@ fn keep_local(tx: &mut Tx<'_>, id: &str) -> Result<(), Refused> {
     task.updated = tx.now();
     tx.put(&task);
     tx.delete::<IssueBaseline>(&task.id.key());
-    Ok(())
-}
-
-fn move_to_linear(tx: &mut Tx<'_>, id: TaskId, team: &str) -> Result<(), Refused> {
-    let mut task = ticket(&tx.read(), id)?;
-    if let Some(remote) = &task.remote {
-        return Err(Refused::NotAllowed(format!("{} is already on {}", task.key(), remote.host)));
-    }
-    if task.deleted {
-        return Err(Refused::NotAllowed(format!("{} is deleted: restore it first", task.id)));
-    }
-    let conn = connected(&tx.read())?;
-    let team = resolve_team(&conn, team)?.id.clone();
-    assignable(&tx.read(), &task.assignee)?;
-    task.aliases.push(task.id.to_string());
-    task.remote = Some(Remote {
-        id: Some(uuid::Uuid::new_v4().to_string()),
-        scope: Some(team),
-        ..Remote::new(Host::Linear, &conn.id)
-    });
-    // A bot is handed the ticket here and Linear shows the operator, as for a ticket made there.
-    if let Assignee::Bot { id } = task.assignee.clone() {
-        task.assignee = Assignee::operator();
-        task.delegate = Some(Party::Bot { id });
-    }
-    // A label Linear doesn't take there becomes the one of its name it does.
-    let labels = crate::labels::all(&tx.read()).map_err(invalid)?;
-    task.labels = crate::labels::for_team(
-        &labels,
-        &task.labels,
-        &conn.id,
-        task.remote.as_ref().and_then(|remote| remote.scope.as_deref()).unwrap_or_default(),
-    );
-    task.updated = tx.now();
-    tx.put(&task);
-    queue_create(tx, &task)?;
-    linear_relations::queue_moved(tx, &task)?;
-    // What was said here comes with it, in order.
-    let rows: Vec<HistoryEntry> =
-        tx.read().filter("json_extract(body, '$.task') = ?2", &[&task.id.key()]).map_err(invalid)?;
-    let mut comments: Vec<&HistoryEntry> =
-        rows.iter().filter(|row| matches!(row.entry.change, Change::Comment { remote: None, .. })).collect();
-    comments.sort_by_key(|row| row.n);
-    for row in comments {
-        queue_comment(tx, &task, row)?;
-    }
     Ok(())
 }
 

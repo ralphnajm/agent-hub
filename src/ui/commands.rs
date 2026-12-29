@@ -5,7 +5,8 @@
 
 use std::collections::BTreeSet;
 
-use gpui::{App, Context, EntityId, Window};
+use gpui::{App, Context, Entity, EntityId, Window};
+use gpui_component::WindowExt as _;
 
 use super::board::{Rail, Showing};
 use super::pull_request::{PullRequestScreen, ScreenTab};
@@ -92,6 +93,11 @@ impl WorkspaceView {
                     chat.update(cx, |chat, cx| chat.open_find(window, cx));
                 }
             }
+            Command::FindInChanges => {
+                if let Some(review) = self.review_to_search(window, cx) {
+                    review.update(cx, |review, cx| review.open_find(window, cx));
+                }
+            }
             Command::NextPullRequest => self.next_review(window, cx),
             Command::Search => self.toggle_quick_open(window, cx),
             Command::NewTicket => self.new_ticket_here(window, cx),
@@ -115,6 +121,32 @@ impl WorkspaceView {
             | Command::Fetch
             | Command::SearchCommits => {}
         }
+    }
+
+    /// The pull request whose page is on screen, over another or in Pull requests.
+    pub(super) fn review_page(&self) -> Option<&Entity<PullRequestScreen>> {
+        match &self.review_screen {
+            Some(review) if self.rail() != Rail::Settings => Some(review),
+            _ if self.rail() == Rail::Reviews && !self.review_history_showing() => {
+                self.sidebar.review.and_then(|id| self.reviews_page.screen(PullRequestId(id)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The pull request Ctrl+F finds text in, if one shows its Files: the page on screen, unless
+    /// something over it has the keys, or one beside a chat that has them.
+    pub(super) fn review_to_search(&self, window: &mut Window, cx: &mut App) -> Option<Entity<PullRequestScreen>> {
+        let review = match self.review_page() {
+            Some(page) => {
+                let free = !window.has_focused_input(cx);
+                Some(page.clone()).filter(|page| free || page.read(cx).has_focus(window, cx))
+            }
+            None => {
+                (self.visible_chat()?.read(cx).review().cloned()).filter(|review| review.read(cx).has_focus(window, cx))
+            }
+        };
+        review.filter(|review| review.read(cx).tab == ScreenTab::Files)
     }
 
     /// Counts the screens, tabs and panels that came on screen since the window last drew.
@@ -163,7 +195,7 @@ impl WorkspaceView {
         if self.board.new_task.as_ref().is_some_and(|form| form.open) {
             beside.insert(Place::NewTicket);
         }
-        Shown { screen, chat: chat.map(gpui::Entity::entity_id), beside }
+        Shown { screen, chat: chat.map(Entity::entity_id), beside }
     }
 
     /// The rail's section on screen: which of its pages, on which tab.

@@ -1,8 +1,8 @@
 # An agent starts a small server through Agent Hub's process_start tool: the
 # thread's right panel lists it under Processes with the local address it
-# showed; its row opens its log in the conversation's place, with the full
-# command; Stop ends it (its whole process group) and the row says so, with
-# Restart.
+# showed; its row, which has no Stop, opens its log in the conversation's place,
+# under the full command; Stop there ends it (its whole process group) and the
+# row says so, with Restart.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
 click 835 444
 type serveit
@@ -15,12 +15,13 @@ click 1166 19
 text Processes (1)
 text web
 wait 300                     # for the uptime to tick over in the shot
+notext Stop
 shot section
 click Show the output of web
 text $ python3 -u -m http.server 0 --bind 127.0.0.1
 file data/agent-hub/processes/p1.log Serving HTTP on 127.0.0.1
 shot log
-click 834 65                 # Stop
+click Stop
 within 10 entity process id=p1 status=exited
 sql SELECT json_extract(body, '$.stopped.by') FROM entities WHERE kind = 'process' => asked
 text Stopped

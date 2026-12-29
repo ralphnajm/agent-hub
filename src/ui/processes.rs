@@ -1,8 +1,8 @@
 //! A thread's processes, beside its conversation: the Processes section of
 //! the right panel (a row each, with where it stands, how long it has run,
-//! the local address it showed, Stop and Restart), with the commands its
-//! agent's turn runs now, and a process's output in the conversation's
-//! place: a terminal attached to it, with copy and search. Both follow the
+//! the local address it showed, and Restart once it ended), with the commands
+//! its agent's turn runs now, and a process's output in the conversation's
+//! place: a terminal attached to it, with Stop, copy and search. Both follow the
 //! `process` entities (`ar_store::processes`); the output is read from the
 //! log file as it grows. The turn's commands come from its transcript
 //! (`Transcript::running_commands`) and are stored nowhere.
@@ -16,7 +16,6 @@ use gpui::{
     Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
 use ar_agents::transcript::RunningCommand;
@@ -27,6 +26,7 @@ use ar_store::processes::{self, Process, ProcessAction, Status};
 use crate::clock::now;
 use crate::data::{self, Live};
 use crate::runner::ThreadRunner;
+use crate::ui::find_bar::{FindBar, FindEvent};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::terminal::{TerminalEvent, TerminalView};
@@ -107,21 +107,12 @@ impl ProcessesSection {
         self.live.read(cx).get().iter().any(|process| !process.is_call())
     }
 
-    /// A command of the agent's turn: its output is in the conversation, and it ends only with the turn.
-    fn render_command(&self, running: &RunningCommand, now: i64, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// A command of the agent's turn: its output is in the conversation, and it ends only with the turn,
+    /// which the chat stops.
+    fn render_command(running: &RunningCommand, now: i64, cx: &App) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let RunningCommand { id, command, since } = running;
         let state = format!("{} · agent", processes::short_duration(now - since));
-        // A bot's worker isn't the operator's to stop here: its ticket has Pause.
-        let stop = self.runner.read(cx).works_for().is_none().then(|| {
-            Button::new(SharedString::from(format!("stop-command-{id}")))
-                .icon(icon(IconName::Square, IconSize::Sm))
-                .ghost()
-                .small()
-                .tooltip("Stop the turn")
-                .accessibility_label(format!("Stop the turn: {command}"))
-                .on_click(cx.listener(|this, _, _, cx| this.runner.update(cx, ThreadRunner::stop)))
-        });
         h_flex()
             .id(SharedString::from(format!("command-{id}")))
             .px_2()
@@ -139,7 +130,6 @@ impl ProcessesSection {
                             .text_color(theme.muted_foreground),
                     ),
             )
-            .children(stop)
     }
 
     fn render_row(process: &Process, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -151,20 +141,8 @@ impl ProcessesSection {
             _ => process.state(now()),
         };
         let url = process.url.clone().filter(|_| process.status == Status::Running);
-        let action = if process.status.is_live() {
-            let id = id.clone();
-            Button::new(SharedString::from(format!("stop-{id}")))
-                .icon(icon(IconName::Square, IconSize::Sm))
-                .ghost()
-                .small()
-                .tooltip("Stop")
-                .accessibility_label(format!("Stop {label_text}"))
-                .disabled(process.status == Status::Stopping)
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.stop_propagation();
-                    data::apply(Actor::Operator, ProcessAction::Stop { id: id.clone() }, cx);
-                }))
-        } else {
+        // One that runs is stopped on its page.
+        let restart = (!process.status.is_live()).then(|| {
             let id = id.clone();
             Button::new(SharedString::from(format!("restart-{id}")))
                 .icon(icon(IconName::RotateCcw, IconSize::Sm))
@@ -176,7 +154,7 @@ impl ProcessesSection {
                     cx.stop_propagation();
                     data::apply(Actor::Operator, ProcessAction::Restart { id: id.clone() }, cx);
                 }))
-        };
+        });
         h_flex()
             .id(SharedString::from(format!("process-{id}")))
             .role(gpui::Role::Button)
@@ -207,7 +185,7 @@ impl ProcessesSection {
                             .when_some(url, |line, url| line.child(link(url, cx))),
                     ),
             )
-            .child(action)
+            .children(restart)
     }
 }
 
@@ -220,10 +198,10 @@ impl Render for ProcessesSection {
         if listed.is_empty() && commands.is_empty() {
             return div().into_any_element();
         }
-        // Over the processes: the panel's list grows upwards, so one that comes or goes moves no process's Stop.
+        // Over the processes: the panel's list grows upwards, so one that comes or goes moves no process's row.
         let commands: Vec<_> =
-            commands.iter().map(|running| self.render_command(running, now, cx).into_any_element()).collect();
-        // The newest first, and the turns' commands under them as they came: one that starts moves no other's Stop.
+            commands.iter().map(|running| Self::render_command(running, now, cx).into_any_element()).collect();
+        // The newest first, and the turns' commands under them as they came: one that starts moves no other.
         let (calls, others): (Vec<&Process>, Vec<&Process>) = listed.iter().partition(|process| process.is_call());
         let heading = SharedString::from(format!("Processes ({})", listed.len() + commands.len()));
         let processes =
@@ -328,14 +306,15 @@ fn link(url: String, cx: &App) -> impl IntoElement + use<> {
 }
 
 /// A process's output, in the conversation's place: a terminal attached to
-/// it (`TerminalView`), live while it runs, which takes what's typed (Ctrl+C
-/// stops it), under its name, state, command and folder, Stop or Restart,
-/// copying and searching its output.
+/// it (`TerminalView`), live while it runs, which starts with its command and
+/// takes what's typed (Ctrl+C stops it), under its name, state and folder,
+/// Stop or Restart and copying its output. Ctrl+F finds text in it.
 pub struct ProcessLog {
     id: String,
     live: Entity<Live<Option<Process>>>,
     terminal: Entity<TerminalView>,
-    search: Entity<InputState>,
+    /// The bar that finds text in the output, while it's open.
+    find: Option<(Entity<FindBar>, Subscription)>,
     copied: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
     _tick: Task<()>,
@@ -355,20 +334,16 @@ impl ProcessLog {
         let live = Live::new(processes::KINDS, move |read| processes::get(read, &wanted), cx);
         let process = live.read(cx).get().as_ref();
         let folder = process.map_or_else(PathBuf::new, |process| process.folder.clone());
+        let command = process.map_or_default(|process| process.command.clone());
         let plain = process.is_some_and(Process::is_call);
-        let terminal = cx.new(|cx| TerminalView::process(id.clone(), folder, plain, cx));
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search the output"));
+        let terminal = cx.new(|cx| TerminalView::process(id.clone(), command, folder, plain, cx));
         let subscriptions = vec![
             cx.observe(&live, |_, _, cx| cx.notify()),
-            cx.subscribe(&terminal, |_, _, event, cx| {
+            cx.subscribe(&terminal, |this, _, event, cx| {
                 if *event == TerminalEvent::Changed {
+                    this.show_place(cx);
                     cx.notify();
                 }
-            }),
-            cx.subscribe_in(&search, window, |this, _, event, _, cx| match event {
-                InputEvent::Change => this.search_again(cx),
-                InputEvent::PressEnter { secondary: false, .. } => this.step(1, cx),
-                _ => {}
             }),
         ];
         // The keys go to the process, as in a terminal.
@@ -377,7 +352,7 @@ impl ProcessLog {
             id,
             live,
             terminal,
-            search,
+            find: None,
             copied: None,
             _subscriptions: subscriptions,
             _tick: tick(
@@ -389,22 +364,65 @@ impl ProcessLog {
         }
     }
 
+    /// Puts the keys in the output.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.terminal.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
     /// The process it shows.
     pub fn id(&self) -> &str {
         &self.id
     }
 
-    /// Finds the search's text in the output again, going to the last match.
-    fn search_again(&mut self, cx: &mut Context<Self>) {
-        let query = self.search.read(cx).value().trim().to_owned();
-        self.terminal.update(cx, |terminal, cx| terminal.find(&query, cx));
+    /// Opens the bar that finds text in the output, or goes to it.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((bar, _)) = &self.find {
+            FindBar::focus(bar, window, cx);
+            return;
+        }
+        let bar = FindBar::open("Find in output", window, cx);
+        let events = cx.subscribe_in(&bar, window, |this, bar, event, window, cx| match event {
+            FindEvent::Changed => {
+                // Goes to the last match, as output is read from its end.
+                let query = bar.read(cx).query(cx).trim().to_owned();
+                this.terminal.update(cx, |terminal, cx| terminal.find(&query, cx));
+                this.show_place(cx);
+                cx.notify();
+            }
+            FindEvent::Next => this.step(1, cx),
+            FindEvent::Previous => this.step(-1, cx),
+            FindEvent::Close => {
+                this.close_find(window, cx);
+            }
+        });
+        self.find = Some((bar, events));
         cx.notify();
+    }
+
+    /// Closes the bar and gives the keyboard back; false if it wasn't open.
+    pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((bar, _)) = self.find.take() else { return false };
+        self.terminal.update(cx, |terminal, cx| terminal.find("", cx));
+        if !FindBar::give_back(&bar, window, cx) {
+            window.focus(&self.terminal.focus_handle(cx), cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Tells the bar where the output is among its matches.
+    fn show_place(&self, cx: &mut Context<Self>) {
+        let Some((bar, _)) = &self.find else { return };
+        let (count, current) = self.terminal.read(cx).matches();
+        bar.update(cx, |bar, cx| {
+            let place = (!bar.query(cx).trim().is_empty()).then_some((current, count));
+            bar.show(place, cx);
+        });
     }
 
     /// Goes `by` matches on (or back), around.
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         self.terminal.update(cx, |terminal, cx| terminal.step_match(by, cx));
-        cx.notify();
     }
 
     /// Back to the newest output.
@@ -471,17 +489,6 @@ impl ProcessLog {
             .accessibility_label(if copied { "Copied" } else { "Copy the output" })
             .on_click(cx.listener(|this, _, _, cx| this.copy(cx)));
         let url = process.url.clone().filter(|_| process.status == Status::Running);
-        let (found, current) = self.terminal.read(cx).matches();
-        let count = if found == 0 { String::new() } else { format!("{}/{found}", current + 1) };
-        let following = !self.terminal.read(cx).is_scrolled_up();
-        let step = |id: &'static str, glyph, tip: &'static str, by: isize, cx: &mut Context<Self>| {
-            Button::new(id)
-                .icon(icon(glyph, IconSize::Sm))
-                .ghost()
-                .small()
-                .tooltip(tip)
-                .on_click(cx.listener(move |this, _, _, cx| this.step(by, cx)))
-        };
         v_flex()
             .flex_none()
             .gap_1()
@@ -493,9 +500,15 @@ impl ProcessLog {
                     .gap_2()
                     .child(back)
                     .child(dot(process, cx))
-                    .child(label("process-log-name", process.label()).font_weight(FontWeight::SEMIBOLD))
+                    .child(
+                        label("process-log-name", process.label())
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
                     .child(
                         label("process-log-state", process.state(now()))
+                            .flex_none()
                             .text(Text::Sm, cx)
                             .text_color(theme.muted_foreground),
                     )
@@ -505,51 +518,11 @@ impl ProcessLog {
                     .children(action),
             )
             .child(
-                v_flex()
+                label("process-log-folder", format!("in {}", process.folder.display()))
                     .pl(px(36.))
-                    .min_w_0()
+                    .text(Text::Xs, cx)
                     .text_color(theme.muted_foreground)
-                    .child(
-                        label("process-log-command", format!("$ {}", process.command))
-                            .text(Text::Sm, cx)
-                            .font_family(theme.mono_font_family.clone()),
-                    )
-                    .child(
-                        label("process-log-folder", format!("in {}", process.folder.display()))
-                            .text(Text::Xs, cx)
-                            .truncate(),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .pl(px(36.))
-                    .gap_1()
-                    .child(
-                        div().w(px(280.)).child(
-                            Input::new(&self.search)
-                                .small()
-                                .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .px_1()
-                            .text(Text::Sm, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(count)),
-                    )
-                    .child(step("process-log-previous", IconName::ChevronUp, "Previous match", -1, cx))
-                    .child(step("process-log-next", IconName::ChevronDown, "Next match (Enter)", 1, cx))
-                    .when(!following, |row| {
-                        row.child(div().flex_1()).child(
-                            Button::new("process-log-follow")
-                                .label("Follow output")
-                                .icon(icon(IconName::ChevronDown, IconSize::Sm))
-                                .ghost()
-                                .small()
-                                .on_click(cx.listener(|this, _, _, cx| this.follow(cx))),
-                        )
-                    }),
+                    .truncate(),
             )
     }
 }
@@ -559,6 +532,27 @@ impl Render for ProcessLog {
         let theme = cx.theme().clone();
         let process = self.live.read(cx).get().clone();
         let header = self.render_header(process.as_ref(), cx);
+        // Over the output's bottom while it's scrolled up, so it moves nothing as it comes and goes.
+        let follow = self.terminal.read(cx).is_scrolled_up().then(|| {
+            h_flex().absolute().bottom_2().left_0().right_0().justify_center().child(
+                div()
+                    .id("process-log-follow-pill")
+                    .occlude()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.popover)
+                    .shadow_md()
+                    .child(
+                        Button::new("process-log-follow")
+                            .label("Follow output")
+                            .icon(icon(IconName::ChevronDown, IconSize::Sm))
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| this.follow(cx))),
+                    ),
+            )
+        });
         v_flex()
             .id("process-log")
             .size_full()
@@ -567,7 +561,16 @@ impl Render for ProcessLog {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(header)
-            .child(div().id("process-log-output").flex_1().min_h_0().child(self.terminal.clone()))
+            .child(
+                div()
+                    .id("process-log-output")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.terminal.clone())
+                    .children(follow)
+                    .children(self.find.as_ref().map(|(bar, _)| bar.clone())),
+            )
     }
 }
 

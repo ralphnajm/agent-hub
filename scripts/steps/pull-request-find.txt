@@ -1,0 +1,76 @@
+# Ctrl+F in a pull request's Files finds text in all its files' lines, in the bar chats have, floating over the
+# changes: an unchanged line counts once in both layouts, stepping scrolls to a match, also past a line's end, and opens
+# a collapsed file. Escape closes the bar before the page. The Overview has no such search.
+# setup: seq 90 | sed 's/^/Demo line /' > "$REPO/README.md" && { printf 'fn main() {\n    println!("demo");\n}\n'; seq 60 | sed 's/.*/\/\/ Comment & goes on well past the edge of a column, as some do, to say at its end what a wide needle_& is/'; } > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
+# env: AR_TEST_REVIEW=Check the greeting|Greets by name now.|src/main.rs
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+text Approve
+key ctrl+f
+# Nothing to wait for: this checks that no bar comes on the Overview.
+wait 500
+notext Find in changes
+click Files
+text Filter files
+text Demo line 5
+# The diff viewer prepares its highlights off the UI thread; nothing tells when they're in.
+wait 1000
+settled
+mark
+shot files
+key ctrl+f
+text Find in changes
+unchanged 60 90 280 700
+unchanged 360 150 900 700
+type demo line 9
+text 1 of 2
+shot found
+key Return
+text 2 of 2
+text Demo line 90
+# Around, and back.
+key Return
+text 1 of 2
+key shift+Return
+text 2 of 2
+# The line that didn't change counts once.
+key ctrl+a
+type fn main
+text 1 of 1
+text fn main() {
+click Unified
+text 1 of 1
+# In a file folded as Viewed, which opens at the match, scrolled sideways to it.
+click Side by side
+key Escape
+notext Find in changes
+# The keyboard is the page's again: its keys work.
+key v
+text 1 / 2 viewed
+notext fn main() {
+text Expand src/main.rs
+key ctrl+f
+type NEEDLE_4
+text 1 of 11
+key Return
+text 2 of 11
+text Collapse src/main.rs
+settled
+shot sideways
+key ctrl+a
+type nowhere at all
+text 0 matches
+key Escape
+notext Find in changes
+text Filter files
+# A new commit while the bar is open: what's found is of the changes as they are now.
+key ctrl+f
+type a line more
+text 0 matches
+sh printf 'A line more.\n' >> "$REPO/README.md"
+sh scripts/commit-work.sh "$REPO" "Add a line"
+within 20 text 1 of 1
+shot updated
+key Escape
+notext Find in changes
+key Escape
+notext Filter files

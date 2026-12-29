@@ -11,13 +11,13 @@ within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 
 click Keeper
 text Upcoming
 notext Processes (1)
-# It shows with a Stop while the bot works.
+# It shows while the bot works.
 click Message Keeper
 type call bash {"command":"echo begun; sleep 120; echo over"}
 key Return
 within 30 entity process id=p1 status=running
 text Processes (1)
-text Stop echo begun; sleep 120; echo over
+text Show the output of echo begun; sleep 120; echo over
 entity thread id=19d0000000d-1-0 state=running
 shot waiting
 # A message is answered at once: the command goes on in the same row, and the bot is free.
@@ -28,7 +28,7 @@ within 10 item OK: how is it going
 within 10 entity thread id=19d0000000d-1-0 state=idle
 within 10 item a message is waiting for you
 entity process id=p1 status=running
-text Stop echo begun; sleep 120; echo over
+text Show the output of echo begun; sleep 120; echo over
 sh pgrep -f "^sleep 120" >/dev/null
 shot free
 # Its end starts a turn, with what it wrote since.
@@ -47,7 +47,7 @@ within 30 entity thread id=19d0000000d-1-0 state=idle
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.output') = char(113,117,105,99,107,10) || 'keeper' || char(10,10,10) || 'Command exited with code 3' => 1
 sql SELECT count(*) FROM entities WHERE kind = 'process' => 1
 sh ! test -e "$XDG/data/agent-hub/processes/p2.log"
-# Two at once, each on its own; stopped from its row, the bot hears by whom.
+# Two at once, each on its own; stopped on its page, the bot hears by whom.
 click Message Keeper
 type calls [["bash",{"command":"sleep 121"}],["bash",{"command":"sleep 122"}]]
 key Return
@@ -60,7 +60,9 @@ key Return
 within 10 item OK: and now
 within 10 entity thread id=19d0000000d-1-0 state=idle
 shot two
-click Stop sleep 121
+click Show the output of sleep 121
+click Stop
+click Back to the conversation
 within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"agent"%command p_ ended: Stopped by the user%sleep 121%' => 1
 sh pgrep -f "^sleep 122" >/dev/null
 within 30 entity thread id=19d0000000d-1-0 state=idle

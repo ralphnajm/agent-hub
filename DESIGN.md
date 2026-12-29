@@ -204,6 +204,12 @@ icon stands only where no particular bot is meant.
 - **Navigation rail** (Surface, 52px): Conversations and Tickets at the top, profile and Settings at
   the bottom; a badge counts what waits on you. Its section sidebar has a search on top (with
   **+** for what the section makes) and the list below.
+- **Find bar** (Ctrl+F: a chat, a process's output, a pull request's files): searching within a page is this
+  floating bar, never a field that's always there. It floats over the page's top right corner and moves nothing as it comes and goes:
+  the field, "3 of 12", previous, next and close. Enter and Shift+Enter step, Escape closes it and gives the keyboard
+  back. Matches are marked in the warning color, the current one stronger.
+- **Process page**: the name, state and folder over a terminal whose first line is the command. **Follow output** floats over
+  its end while it's scrolled up. Stop is here, not on the rows of the Processes list.
 - **Commit graph** (Repos, a repo's History tab): rows of 28px with the lanes (14px each, at most 10, or 5
   where it's narrow; the ones beyond share the last, dotted), the names on the commit as chips (two at
   most, then "+3"), its subject, author, time and short id. The author goes first as the room narrows,

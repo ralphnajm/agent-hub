@@ -186,7 +186,7 @@ pub struct WorkspaceView {
     pub(super) automations: Entity<Live<Vec<ar_store::automations::StoredAutomation>>>,
     /// The latest runs of each automation, as `<bot>/<automation>`, for its details.
     pub(super) automation_runs: Entity<Live<HashMap<String, Vec<ar_store::automations::Run>>>>,
-    /// Gives the chat shown the keys when what had them is gone.
+    /// Gives the pull request or chat shown the keys when what had them is gone.
     _focus_lost: Subscription,
     /// The commands left running in the background that are waited on, followed while this is kept.
     _commands: Entity<Live<Vec<ar_store::processes::Process>>>,
@@ -442,10 +442,14 @@ impl WorkspaceView {
         // Such as the box of the chat a new one replaced: a click right after New chat, before it's drawn,
         // still lands there, and what's typed next would go nowhere.
         let focus_lost = cx.on_focus_lost(window, |this: &mut Self, window, cx| {
-            if window.focused(cx).is_some()
-                && let Some(chat) = this.visible_chat().cloned()
-            {
-                chat.update(cx, |chat, cx| chat.focus_input(window, cx));
+            if window.focused(cx).is_none() {
+                return;
+            }
+            // Or the button that collapsed a pull request's file, which is another once it did.
+            if let Some(review) = this.review_page().cloned() {
+                review.update(cx, |review, cx| review.focus(window, cx));
+            } else if let Some(chat) = this.visible_chat().cloned() {
+                chat.update(cx, |chat, cx| chat.take_focus(window, cx));
             }
         });
         let commands = Live::new(ar_store::processes::KINDS, ar_store::processes::background, cx);
@@ -2209,7 +2213,13 @@ impl Render for WorkspaceView {
                     this.focus_history(window, cx);
                     return;
                 }
-                if find_key && this.visible_chat().is_some() {
+                if find_key && this.review_to_search(window, cx).is_some() {
+                    cx.stop_propagation();
+                    this.run(Command::FindInChanges, How::Shortcut, window, cx);
+                    return;
+                }
+                // Not in a chat under a pull request's page, where nothing would show.
+                if find_key && this.review_screen.is_none() && this.visible_chat().is_some() {
                     cx.stop_propagation();
                     this.run(Command::FindInChat, How::Shortcut, window, cx);
                     return;

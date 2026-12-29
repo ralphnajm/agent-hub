@@ -102,7 +102,10 @@ named! {
         PreviousChat = "previous_chat",
         /// The first to ninth chat, by its number.
         NumberedChat = "numbered_chat",
+        /// Finding text in a chat, or in a process's output in its place.
         FindInChat = "find_in_chat",
+        /// Finding text in a pull request's changes.
+        FindInChanges = "find_in_changes",
         StopAgent = "stop_agent",
         VoiceInput = "voice_input",
         NextPullRequest = "next_pull_request",

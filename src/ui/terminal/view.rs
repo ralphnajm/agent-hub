@@ -38,6 +38,8 @@ const POLL: Duration = Duration::from_millis(40);
 /// How long it can go undrawn before it's taken to be hidden, and stops
 /// looking until it's drawn again (a running process's log redraws each second).
 const HIDDEN: Duration = Duration::from_secs(3);
+/// How long what changes is gathered before the search looks at it.
+const FIND_AGAIN: Duration = Duration::from_millis(150);
 /// The room around the cells.
 const PADDING: Pixels = px(8.);
 /// Lines are this much taller than the text.
@@ -79,6 +81,10 @@ pub struct TerminalView {
     /// When it was last drawn, and what wakes its log reading when it is.
     drawn: Option<Instant>,
     wake: async_channel::Sender<()>,
+    /// What's being found in it.
+    query: String,
+    /// Finds it again in what came since.
+    finding: Option<Task<()>>,
     _io: Task<()>,
 }
 
@@ -133,10 +139,10 @@ impl TerminalView {
         Self::with(terminal, Source::Shell(session), folder, io, async_channel::bounded(1).0, cx)
     }
 
-    /// Process `id`, attached: its log so far, then what it writes as it
+    /// Process `id`, attached: the `command` it runs, its log so far, then what it writes as it
     /// writes it; what's typed goes to it while it runs. A `plain` one writes to
     /// no terminal, whose lines are given the ends one has.
-    pub fn process(id: String, folder: PathBuf, plain: bool, cx: &mut Context<Self>) -> Self {
+    pub fn process(id: String, command: String, folder: PathBuf, plain: bool, cx: &mut Context<Self>) -> Self {
         let path = processes::log_file(&id);
         let (wake, woken) = async_channel::bounded(1);
         let log_id = id.clone();
@@ -146,6 +152,14 @@ impl TerminalView {
                 if woken.recv().await.is_err() {
                     return;
                 }
+            }
+            let started = this.update(cx, |this, cx| {
+                this.terminal.start_with(&command);
+                cx.emit(TerminalEvent::Changed);
+                cx.notify();
+            });
+            if started.is_err() {
+                return;
             }
             let mut from = ar_pty::log::size(&path).saturating_sub(START_FROM);
             // Its answers to what the log asked before the view attached went long ago.
@@ -209,6 +223,8 @@ impl TerminalView {
             wake,
             selecting: false,
             wheel: Pixels::ZERO,
+            query: String::new(),
+            finding: None,
             _io: io,
         }
     }
@@ -229,19 +245,37 @@ impl TerminalView {
         }
     }
 
-    /// All of its output, as plain text.
+    /// All of its output, as plain text; not the command a process's starts with.
     pub fn text(&self) -> String {
         self.terminal.text()
     }
 
     /// Finds `query` in it (the scrollback too), marking the matches; how many.
     pub fn find(&mut self, query: &str, cx: &mut Context<Self>) -> usize {
+        query.clone_into(&mut self.query);
+        self.finding = None;
         let found = self.terminal.find(query);
         if found > 0 {
             self.terminal.show_match();
         }
         cx.notify();
         found
+    }
+
+    /// Finds its query again soon, once for all that changes until then.
+    fn find_again(&mut self, cx: &mut Context<Self>) {
+        if self.query.is_empty() || self.finding.is_some() {
+            return;
+        }
+        self.finding = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FIND_AGAIN).await;
+            let _ = this.update(cx, |this, cx| {
+                this.finding = None;
+                this.terminal.find_again(&this.query);
+                cx.emit(TerminalEvent::Changed);
+                cx.notify();
+            });
+        }));
     }
 
     /// How many matches the search has, and which it's at.
@@ -284,6 +318,7 @@ impl TerminalView {
     /// Parses what the program wrote; `live` answers what it asks.
     fn feed(&mut self, bytes: &[u8], live: bool, cx: &mut Context<Self>) {
         let fed = self.terminal.feed(bytes);
+        self.find_again(cx);
         if live && !fed.reply.is_empty() {
             self.write(fed.reply);
         }
@@ -308,7 +343,7 @@ impl TerminalView {
     }
 
     /// The terminal takes the view's size: `bounds`, in cells of `cell`.
-    fn fit(&mut self, bounds: Bounds<Pixels>, cell: gpui::Size<Pixels>) {
+    fn fit(&mut self, bounds: Bounds<Pixels>, cell: gpui::Size<Pixels>, cx: &mut Context<Self>) {
         if cell.width <= Pixels::ZERO || cell.height <= Pixels::ZERO {
             return;
         }
@@ -320,6 +355,7 @@ impl TerminalView {
         if !self.terminal.resize(wanted) {
             return;
         }
+        self.find_again(cx);
         let size = self.terminal.size();
         let (columns, rows) =
             (u16::try_from(size.columns).unwrap_or(u16::MAX), u16::try_from(size.rows).unwrap_or(u16::MAX));
@@ -333,6 +369,13 @@ impl TerminalView {
         let keystroke = &event.keystroke;
         let held = keystroke.modifiers;
         let key = keystroke.key.as_str();
+        // Ctrl+F finds text in a process's output, wherever the keys are; a shell's goes to it.
+        if key == "f"
+            && held == (gpui::Modifiers { control: true, ..Default::default() })
+            && matches!(self.source, Source::Process { .. })
+        {
+            return;
+        }
         // Copying and pasting: Ctrl+Shift+C and V (⌘C and ⌘V on macOS), Shift+Insert.
         let clipboard_keys = if cfg!(target_os = "macos") {
             held.platform && !held.control && !held.alt
@@ -476,8 +519,8 @@ impl TerminalView {
         let font_id = window.text_system().resolve_font(&font);
         let width = window.text_system().advance(font_id, font_size, 'm').map_or(font_size * 0.6, |size| size.width);
         let cell = size(width, px((f32::from(font_size) * LINE_HEIGHT).round()));
-        self.fit(bounds, cell);
-        let origin = bounds.origin + point(PADDING, PADDING);
+        self.fit(bounds, cell, cx);
+        let origin = bounds.origin + point(PADDING, PADDING + cell.height * cells(self.terminal.lines_above()));
         self.grid = Some(Grid { origin, cell });
         self.drawn = Some(Instant::now());
         let _ = self.wake.try_send(());
@@ -696,6 +739,7 @@ impl Render for TerminalView {
         let view = cx.entity();
         // Its lines for screen readers (and the UI checks), each where it shows.
         let line_height = self.grid.map_or(px(19.), |grid| grid.cell.height);
+        let above = self.terminal.lines_above();
         let lines = self.terminal.visible_lines().into_iter().enumerate().filter(|(_, line)| !line.trim().is_empty());
         let labels = lines.map(|(row, line)| {
             div()
@@ -703,7 +747,7 @@ impl Render for TerminalView {
                 .absolute()
                 .left(PADDING)
                 .right(PADDING)
-                .top(PADDING + line_height * cells(row))
+                .top(PADDING + line_height * cells(above + row))
                 .h(line_height)
                 .role(gpui::Role::Label)
                 .aria_value(SharedString::from(line))

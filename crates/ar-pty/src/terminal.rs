@@ -12,7 +12,7 @@ use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use alacritty_terminal::event::{Event, EventListener};
-use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::grid::{Dimensions, Row, Scroll};
 use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::{Cell as GridCell, Flags};
@@ -22,6 +22,8 @@ use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor};
 
 /// The most matches a search marks.
 const MOST_MATCHES: usize = 10_000;
+/// The lines kept above a match brought into view, which the search's bar floats over.
+const CLEAR_LINES: usize = 3;
 
 /// A colour as the program asked for it, for the view to take from its theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +156,19 @@ pub enum Selecting {
     Lines,
 }
 
+/// The command a terminal starts with, shown before its output but not part of it.
+struct Command {
+    /// What was written for it.
+    written: Vec<u8>,
+    /// Its lines, as the terminal reads back.
+    lines: Vec<String>,
+    /// Its rows at the width they were last laid out for.
+    rows: Vec<Row<GridCell>>,
+    columns: usize,
+    /// Whether it's still at the top: a program can clear it or write over it.
+    shown: bool,
+}
+
 /// A terminal's screen and scrollback.
 pub struct Terminal {
     term: Term<Events>,
@@ -164,6 +179,9 @@ pub struct Terminal {
     /// The search's matches, in order, and which one it's at.
     matches: Vec<RangeInclusive<Point>>,
     current: usize,
+    /// How many lines the scrollback keeps.
+    scrollback: usize,
+    command: Option<Command>,
 }
 
 impl std::fmt::Debug for Terminal {
@@ -186,12 +204,62 @@ impl Terminal {
             title: None,
             matches: Vec::new(),
             current: 0,
+            scrollback,
+            command: None,
         }
+    }
+
+    /// Starts it with `$ command`, in full, as a shell shows what was typed: before any output,
+    /// which goes on the line below. It stays first when the scrollback drops its oldest lines,
+    /// and isn't in [`Self::text`].
+    pub fn start_with(&mut self, command: &str) {
+        let command = command.trim_end().replace("\r\n", "\n").replace('\t', "    ");
+        // Only its text: an escape in it is the command's, not this terminal's.
+        let text: String = command.chars().filter(|ch| *ch == '\n' || !ch.is_control()).collect();
+        let written = format!("$ {}", text.replace('\n', "\r\n")).into_bytes();
+        self.parser.advance(&mut self.term, &written);
+        self.parser.advance(&mut self.term, b"\r\n");
+        let lines = self.read_lines(text.split('\n').count());
+        self.command = Some(Command { written, lines, rows: Vec::new(), columns: 0, shown: true });
+        self.keep_command();
+    }
+
+    /// Puts the command back on the first lines when a full scrollback dropped it, in place of
+    /// the oldest output, unless the program had removed it.
+    fn keep_command(&mut self) {
+        // The whole-screen programs' screen has no scrollback: the output is under it.
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+        let Some(mut command) = self.command.take() else { return };
+        let history = self.term.grid().history_size();
+        if command.shown && history > 0 && history >= self.scrollback {
+            let columns = self.size.columns;
+            if command.columns != columns {
+                command.rows = laid_out(&command.written, columns);
+                command.columns = columns;
+            }
+            let top = self.term.topmost_line();
+            let grid = self.term.grid_mut();
+            for (index, row) in command.rows.iter().take(history).enumerate() {
+                grid[top + index] = row.clone();
+            }
+        } else {
+            command.shown = self.read_lines(command.lines.len()) == command.lines;
+        }
+        self.command = Some(command);
     }
 
     /// Parses what the program wrote.
     pub fn feed(&mut self, bytes: &[u8]) -> Fed {
+        let history = self.term.grid().history_size();
         self.parser.advance(&mut self.term, bytes);
+        // The matches go up with their lines; past a full scrollback, until they're found again.
+        let scrolled = self.term.grid().history_size().saturating_sub(history);
+        for found in &mut self.matches {
+            *found = up(*found.start(), scrolled)..=up(*found.end(), scrolled);
+        }
+        self.keep_command();
         let events = std::mem::take(&mut *self.events.0.lock().unwrap_or_else(PoisonError::into_inner));
         let mut fed = Fed::default();
         for event in events {
@@ -234,9 +302,26 @@ impl Terminal {
         if size == self.size {
             return false;
         }
+        let had_history = self.term.grid().history_size() > 0;
         self.size = size;
         self.term.resize(size);
+        // Rewrapping keeps the cursor's line where it was, which pushes the first lines out of
+        // sight over an empty rest of the screen: those of a command stay in sight.
+        if self.command.is_some() && !had_history && !self.term.mode().contains(TermMode::ALT_SCREEN) {
+            let cursor = self.term.grid().cursor.point.line;
+            let last = (cursor.0..i32::try_from(size.rows).unwrap_or(i32::MAX))
+                .rev()
+                .find(|line| *line == cursor.0 || !self.term.grid()[Line(*line)].is_clear())
+                .unwrap_or(cursor.0);
+            let blank = size.rows.saturating_sub(usize::try_from(last).unwrap_or(0) + 1);
+            let back = blank.min(self.term.grid().history_size());
+            if back > 0 {
+                self.term.resize(Size { rows: size.rows + back, ..size });
+                self.term.resize(size);
+            }
+        }
         self.matches.clear();
+        self.keep_command();
         true
     }
 
@@ -335,6 +420,15 @@ impl Terminal {
         self.matches.len()
     }
 
+    /// Finds `query` again after the output or the size changed, staying at the match it's at.
+    pub fn find_again(&mut self, query: &str) {
+        let (count, current) = self.matches();
+        let found = self.find(query);
+        if count > 0 {
+            self.current = current.min(found.saturating_sub(1));
+        }
+    }
+
     /// How many matches the search found, and which it's at.
     pub fn matches(&self) -> (usize, usize) {
         (self.matches.len(), self.current)
@@ -354,7 +448,21 @@ impl Terminal {
     pub fn show_match(&mut self) {
         if let Some(found) = self.matches.get(self.current) {
             self.term.scroll_to_point(*found.start());
+            self.scroll(i32::try_from(self.covered_lines()).unwrap_or(0));
         }
+    }
+
+    /// How many lines the match the search is at is short of being clear of the bar over the top.
+    fn covered_lines(&self) -> usize {
+        let Some(found) = self.matches.get(self.current) else { return 0 };
+        let row = found.start().line.0 + i32::try_from(self.scrolled()).unwrap_or(0);
+        usize::try_from(row).map_or(0, |row| CLEAR_LINES.saturating_sub(row))
+    }
+
+    /// How many lines to draw the screen further down, for a match so near the start that
+    /// scrolling can't bring it clear of the search's bar.
+    pub fn lines_above(&self) -> usize {
+        if self.scrolled() == self.term.grid().history_size() { self.covered_lines() } else { 0 }
     }
 
     /// What's on the screen, as scrolled; `focused` draws the cursor solid.
@@ -493,17 +601,27 @@ impl Terminal {
             .collect()
     }
 
-    /// Everything in it, scrollback first, as plain text.
+    /// All of the output in it, scrollback first, as plain text, without the command it starts with.
     pub fn text(&self) -> String {
-        self.all_lines().join("\n")
+        let command = self.command.as_ref().filter(|command| command.shown).map_or(0, |command| command.lines.len());
+        self.all_lines().into_iter().skip(command).collect::<Vec<_>>().join("\n")
     }
 
     fn all_lines(&self) -> Vec<String> {
+        let mut lines = self.read_lines(usize::MAX);
+        while lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
+        lines
+    }
+
+    /// Its first `most` lines, scrollback first: wrapped lines joined, trailing spaces left out.
+    fn read_lines(&self, most: usize) -> Vec<String> {
         let grid = self.term.grid();
         let mut lines: Vec<String> = Vec::new();
         let mut joining = false;
         let mut line = self.term.topmost_line();
-        while line <= self.term.bottommost_line() {
+        while line <= self.term.bottommost_line() && (joining || lines.len() < most) {
             let row = &grid[line];
             let mut text = String::new();
             for column in 0..self.size.columns {
@@ -525,11 +643,26 @@ impl Terminal {
             joining = wraps;
             line += 1;
         }
-        while lines.last().is_some_and(String::is_empty) {
-            lines.pop();
-        }
         lines
     }
+}
+
+/// `point`, `lines` further up.
+fn up(point: Point, lines: usize) -> Point {
+    Point::new(point.line - lines, point.column)
+}
+
+/// The rows `written` takes in a terminal `columns` wide.
+fn laid_out(written: &[u8], columns: usize) -> Vec<Row<GridCell>> {
+    let lines = written.split(|byte| *byte == b'\n').count();
+    // As if each byte were a wide character, one column short of the edge.
+    let rows = lines + (written.len() * 2).div_ceil(columns.saturating_sub(1).max(1));
+    let size = Size { columns, rows };
+    let mut term = Term::new(Config { scrolling_history: 0, ..Config::default() }, &size, Events::default());
+    let mut parser: Processor = Processor::new();
+    parser.advance(&mut term, written);
+    let last = term.grid().cursor.point.line;
+    (0..=last.0).map(|line| term.grid()[Line(line)].clone()).collect()
 }
 
 /// A named colour as a [`Paint`]: the first sixteen by number, the dim ones
@@ -652,8 +785,89 @@ mod tests {
         assert_eq!(screen.rows[1][0].found, Found::Current);
         terminal.step_match(1);
         assert_eq!(terminal.matches(), (2, 0));
+        // The first line can't scroll clear of the bar over it.
+        assert_eq!(terminal.lines_above(), 3);
         assert_eq!(terminal.find("A.B"), 1);
+        assert_eq!(terminal.lines_above(), 2);
         assert_eq!(terminal.find(""), 0);
+        assert_eq!(terminal.lines_above(), 0);
+    }
+
+    fn started(command: &str, size: Size, scrollback: usize) -> Terminal {
+        let mut terminal = Terminal::new(size, scrollback);
+        terminal.start_with(command);
+        terminal
+    }
+
+    #[test]
+    fn a_command_is_the_first_line_but_not_output() {
+        let mut terminal = started("npm run dev", Size { columns: 20, rows: 4 }, 100);
+        assert_eq!(terminal.text(), "");
+        terminal.feed(b"ready\r\nnpm notice\r\n");
+        assert_eq!(terminal.visible_lines(), ["$ npm run dev", "ready", "npm notice", ""]);
+        assert_eq!(terminal.text(), "ready\nnpm notice");
+        assert_eq!(terminal.find("npm"), 2);
+        terminal.select(0, 0, false, Selecting::Lines);
+        assert_eq!(terminal.selected_text().as_deref(), Some("$ npm run dev"));
+        // It scrolls away with the output.
+        terminal.feed(b"one\r\ntwo\r\n");
+        assert_eq!(terminal.visible_lines()[0], "npm notice");
+        assert_eq!(terminal.lines(10)[0], "$ npm run dev");
+    }
+
+    #[test]
+    fn a_command_wraps_and_stays_in_sight_when_narrowed() {
+        let mut terminal = started("cargo test --workspace\n\techo \x1b[31mdone", Size { columns: 40, rows: 6 }, 100);
+        terminal.feed(b"ok");
+        assert_eq!(terminal.visible_lines()[..3], ["$ cargo test --workspace", "    echo [31mdone", "ok"]);
+        terminal.resize(Size { columns: 12, rows: 6 });
+        assert_eq!(terminal.visible_lines()[0], "$ cargo test");
+        assert_eq!(terminal.scrolled(), 0);
+        assert_eq!(terminal.text(), "ok");
+        terminal.resize(Size { columns: 40, rows: 6 });
+        assert_eq!(terminal.visible_lines()[..3], ["$ cargo test --workspace", "    echo [31mdone", "ok"]);
+    }
+
+    #[test]
+    fn a_command_stays_first_when_old_output_is_dropped() {
+        let mut terminal = started("a long command here", Size { columns: 10, rows: 3 }, 5);
+        for number in 1..=20 {
+            terminal.feed(format!("line {number}\r\n").as_bytes());
+        }
+        let first = |terminal: &Terminal| terminal.lines(100)[..2].to_vec();
+        assert_eq!(first(&terminal), ["$ a long command here", "line 17"]);
+        assert_eq!(terminal.text(), "line 17\nline 18\nline 19\nline 20");
+        // Once, also when the lines came all together, and at another width.
+        terminal.feed("more\r\n".repeat(30).as_bytes());
+        assert_eq!(terminal.lines(100).iter().filter(|line| line.contains("command")).count(), 1);
+        terminal.resize(Size { columns: 30, rows: 3 });
+        terminal.feed("more\r\n".repeat(30).as_bytes());
+        assert_eq!(first(&terminal), ["$ a long command here", "more"]);
+    }
+
+    #[test]
+    fn a_program_can_clear_the_command() {
+        let mut terminal = started("watch ls", Size { columns: 20, rows: 3 }, 5);
+        terminal.feed(b"\x1b[?1049hfull screen");
+        assert_eq!(terminal.text(), "full screen");
+        terminal.feed(b"\x1b[?1049l");
+        assert_eq!(terminal.lines(5), ["$ watch ls"]);
+        terminal.feed(b"\x1b[H\x1b[2J\x1b[3Jfresh\r\n");
+        assert_eq!(terminal.text(), "fresh");
+        terminal.feed("more\r\n".repeat(30).as_bytes());
+        assert!(terminal.lines(100).iter().all(|line| line == "more"));
+    }
+
+    #[test]
+    fn matches_follow_the_output() {
+        let mut terminal = terminal("hit\r\nhit\r\n");
+        assert_eq!(terminal.find("hit"), 2);
+        terminal.step_match(1);
+        terminal.feed(b"one\r\ntwo\r\nhit\r\n");
+        terminal.scroll(10);
+        assert_eq!(terminal.screen(true).rows[0][0].found, Found::Current);
+        terminal.find_again("hit");
+        assert_eq!(terminal.matches(), (3, 0));
     }
 
     #[test]

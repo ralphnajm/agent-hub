@@ -68,6 +68,7 @@ impl PullRequestScreen {
                         cx.open_url(url);
                     } else {
                         this.tab = ScreenTab::Overview;
+                        this.find = None;
                         this.show_empty_checks = true;
                         this.keep_place.jump_to("checks");
                         this.focus.focus(window, cx);

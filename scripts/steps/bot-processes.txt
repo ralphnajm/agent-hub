@@ -1,6 +1,6 @@
 # A bot's thread lists the processes it started in the column beside it, as
 # its Upcoming does its automations: a bot with no automations gets the column
-# once it starts one, and its row stops it.
+# once it starts one. Its row opens its page, which stops it.
 # setup: mkdir -p "$XDG/data/agent-hub/bots/watcher/memory" && printf '%s' '{"version":3,"id":"watcher","name":"Watcher","agent":"hub","access":"all","thread":"19d0000000a-1-0","created":0}' > "$XDG/data/agent-hub/bots/watcher/bot.json" && printf 'Watch.' > "$XDG/data/agent-hub/bots/watcher/instructions.md"
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
 click Conversations
@@ -15,9 +15,12 @@ within 15 entity process id=p1 thread=19d0000000a-1-0 status=running by=bot:watc
 text Processes (1)
 text web
 shot column
-click 1272 106               # the row's Stop
+notext Stop
+click Show the output of web
+click Stop
 within 10 entity process id=p1 status=exited
 text Restart web
+click Back to the conversation
 shot stopped
 # The commands its turns run aren't listed as an agent's: on Hub they're processes of its own (hub-bot-commands.txt).
 click Message Watcher
@@ -26,5 +29,5 @@ key Return
 item sleep 20
 # Nothing to wait for: this checks that no row comes, which another chat lists after 2 seconds.
 wait 4000
-notext Stop the turn: sleep 20
+notext sleep 20
 text Processes (1)

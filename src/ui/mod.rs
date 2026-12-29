@@ -23,6 +23,7 @@ mod documents;
 mod empty;
 pub(crate) mod files;
 mod filter;
+mod find_bar;
 mod grouping;
 mod host_mark;
 mod hover_card;
@@ -148,6 +149,7 @@ actions!(
         StopTurn,
         /// Records the message while the keys are held; a quick press starts and stops.
         VoiceInput,
+        /// Closes the bar that finds text on the page.
         DismissFind,
         /// Skips the agent's questions, from their questionnaire.
         SkipQuestions,
@@ -228,7 +230,7 @@ fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     for (number, action) in (1..).zip(threads) {
         bindings.extend(KeyBinding::load(&schema::secondary(&number.to_string()), action, None, false, None, cx).ok());
     }
-    bindings.push(KeyBinding::new("escape", DismissFind, Some("ChatFind")));
+    bindings.push(KeyBinding::new("escape", DismissFind, Some("FindBar")));
     // In the search, Ctrl+N and Ctrl+P move through the results (before the app's own Ctrl+N and Ctrl+P).
     bindings.push(KeyBinding::new("ctrl-n", QuickOpenNext, Some("QuickOpen")));
     bindings.push(KeyBinding::new("ctrl-p", QuickOpenPrevious, Some("QuickOpen")));

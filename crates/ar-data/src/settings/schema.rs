@@ -257,7 +257,7 @@ pub fn shortcuts() -> Vec<(&'static str, &'static str, String)> {
         ("next_review", "Next pull request waiting on you", secondary("shift-r")),
         ("quick_open", "Search", secondary("p")),
         ("fixed.filter_tasks", "Filter tasks", "f".into()),
-        ("fixed.search_tasks", "Find in thread or search tasks", "ctrl-f".into()),
+        ("fixed.search_tasks", "Find on the page or search tasks", "ctrl-f".into()),
     ]
 }
 

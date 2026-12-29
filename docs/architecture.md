@@ -561,19 +561,20 @@ leading a session and process group of its own ([`ar_pty::run`](../crates/ar-pty
 - **Views.** A thread's right panel lists its processes under its files (a bot's thread, which has
   no files, lists them under its Upcoming in the column beside it; its scripts' runs only while they
   run, `processes::listed`), following the entities: a dot
-  for where each stands, how long it has run, its address (which opens in the browser), Stop and
-  Restart
+  for where each stands, how long it has run, its address (which opens in the browser), and
+  Restart once it ended
   ([`ui::processes`](../src/ui/processes.rs)). A row opens it in the conversation's place, as a
   terminal attached to it (see Terminals): the log file read as it grows (the last 2 MB at first,
-  20,000 lines of scrollback) at the view's size, which becomes its PTY's, with the full command,
-  copy and search. What's typed there goes to its PTY (`ar_pty::run::write`), so Ctrl+C
+  20,000 lines of scrollback) at the view's size, which becomes its PTY's, with Stop,
+  copy and search (Ctrl+F). Its first line is the command, which only the view has (`Terminal::start_with`): it's in
+  no log and no copy of the output, and stays first when the scrollback drops its oldest lines. What's typed there goes to its PTY (`ar_pty::run::write`), so Ctrl+C
   interrupts it. Log lines stay in files, never in the database.
 - **The turn's commands.** Over its processes, the panel also lists the commands the thread's turn is running
   and waits on (Hub's `bash`, Claude Code's `Bash`, Codex's commands), marked "agent". They come from the
   transcript (`Transcript::running_commands`: the running turn's calls of kind `Run`), are kept in memory only, and
   go with the call or the turn. One is listed once it has run for 2 seconds, so quick ones don't flash by. Their
-  output is in the conversation, so they have no log; Stop ends the whole turn, as an agent has no way to end one
-  command, and a bot's worker thread, which the operator only reads, has none. A bot's own commands are processes
+  output is in the conversation, so they have no log, and no Stop: the chat's ends the whole turn, as an agent has no way to end one
+  command. A bot's own commands are processes
   already (`Process::is_call`), so its column lists only those. What Claude Code leaves running after a turn
   isn't listed.
 
@@ -1112,7 +1113,7 @@ still cuts the output and says how the command ended. The app runs it without a 
 variables it changed (`PATH`, `PI_*`); the app has the rest, adds the bot's key, and stores none of it. The
 runner ([`runner::commands`](../src/runner/commands.rs)) answers the call when the command ends, or before:
 
-- After 2 seconds it's listed among the bot's processes, with a Stop of its own. One that ends sooner leaves no record
+- After 2 seconds it's listed among the bot's processes, with Stop on its page. One that ends sooner leaves no record
   and no log.
 - From then on it's handed over once a message sent into the turn waits to be taken in (`Delivery::awaits_taking`),
   and in any case after 2 minutes (`AGENT_HUB_COMMAND_WAIT` seconds in a debug build). The call is answered with the

@@ -1003,7 +1003,7 @@ impl Render for ChatView {
                     .when(!self.read_only(cx), |space| space.child(self.render_welcome(cx)))
             };
             let space_below = Self::composer_space(started, self.is_recording(), window, cx);
-            let find = self.render_find(cx);
+            let find = self.find_bar();
             v_flex()
                 .flex_1()
                 .min_h_0()
@@ -1079,6 +1079,14 @@ impl ChatView {
     /// The thread's processes, for a bot's column to list.
     pub fn processes(&self) -> &Entity<ProcessesSection> {
         &self.processes
+    }
+
+    /// Puts the keys in what shows in the chat: a process's output, or the message box.
+    pub fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.log {
+            Some((log, _)) => log.update(cx, |log, cx| log.focus(window, cx)),
+            None => self.focus_input(window, cx),
+        }
     }
 
     /// Shows process `id`'s log in the conversation's place, closing a file shown there.

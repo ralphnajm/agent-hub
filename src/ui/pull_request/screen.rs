@@ -14,6 +14,7 @@
 //! add another.
 
 mod checks;
+mod find;
 
 use ar_tasks::PullRequestHost;
 use ar_tasks::hosted::files::{HostedFiles, review_refusal};
@@ -712,6 +713,8 @@ pub struct PullRequestScreen {
     overview_scroll: ScrollHandle,
     keep_place: KeepPlace,
     add_drag: Rc<AddDrag>,
+    /// The search of the changes, while its bar is open.
+    find: Option<find::Find>,
     focus: FocusHandle,
     loading: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -835,6 +838,7 @@ impl PullRequestScreen {
             overview_scroll: ScrollHandle::new(),
             keep_place: KeepPlace::default(),
             add_drag: Rc::default(),
+            find: None,
             focus: cx.focus_handle(),
             loading: Task::ready(()),
             _subscriptions: subscriptions,
@@ -921,6 +925,7 @@ impl PullRequestScreen {
             // Nothing pinned: it's being pinned, or it shows no commits.
             self.loaded = if updating { None } else { Some(Ok(Loaded::default())) };
             self.lands = None;
+            self.find_in_changes(false, cx);
             cx.notify();
             return;
         };
@@ -933,6 +938,7 @@ impl PullRequestScreen {
             (None, None) => {
                 if !updating {
                     self.loaded = Some(git.and_then(|git| git.error).map_or_else(|| Ok(Loaded::default()), Err));
+                    self.find_in_changes(false, cx);
                 }
                 cx.notify();
                 return;
@@ -974,6 +980,7 @@ impl PullRequestScreen {
                             this.waiting = None;
                             this.loaded = Some(Err(error));
                             this.viewed.clear();
+                            this.find_in_changes(false, cx);
                         }
                         // Not in the cache: the git connector reads it, and it's shown then.
                         _ if this.waiting.as_deref() != Some(key.as_str()) => {
@@ -1025,6 +1032,7 @@ impl PullRequestScreen {
                 this.loaded =
                     Some(Ok(Loaded { key, files, versions, old_versions, commits, places, diffs, patch, commit }));
                 this.sync_viewed(cx);
+                this.find_in_changes(false, cx);
                 cx.notify();
             });
         });
@@ -1549,6 +1557,7 @@ impl PullRequestScreen {
         self.commit = Some(commit);
         self.tab = ScreenTab::Files;
         self.loaded = None;
+        self.find_in_changes(true, cx);
         self.load(cx);
         cx.notify();
     }
@@ -1769,6 +1778,8 @@ impl PullRequestScreen {
         let layout = if mode == DiffMode::Unified { ReviewLayout::Unified } else { ReviewLayout::Split };
         crate::ui::places::store().update(|state| state.review_layout = layout);
         self.diff.update(cx, |diff, cx| diff.set_mode(mode, cx));
+        // The diff lets go of its place sideways: the match is gone to again.
+        self.show_match(true, cx);
         cx.notify();
     }
 
@@ -1786,7 +1797,7 @@ impl PullRequestScreen {
                 self.cancel_comment(window, cx);
             } else if self.reply.is_some() {
                 self.cancel_reply(window, cx);
-            } else {
+            } else if !self.close_find(window, cx) {
                 cx.emit(ScreenEvent::Close);
             }
             return;
@@ -2175,6 +2186,9 @@ impl PullRequestScreen {
             Button::new(id).label(label).ghost().small().selected(self.tab == tab).on_click(cx.listener(
                 move |this, _, window, cx| {
                     this.tab = tab;
+                    if tab != ScreenTab::Files {
+                        this.close_find(window, cx);
+                    }
                     // Out of a box the other tab doesn't show.
                     this.focus.focus(window, cx);
                     cx.notify();
@@ -2578,6 +2592,7 @@ impl PullRequestScreen {
         let diff = crate::ui::diff_view::view(&self.diff)
             .size_full()
             .annotations(annotations)
+            .span_highlights(self.find_marks(cx))
             // The lines the comment box is on stay tinted while it's open, as are those
             // an add button is dragged over: the rows only, where the diff's own selection
             // would also mark their text, and goes when the box takes focus.
@@ -2681,6 +2696,7 @@ impl PullRequestScreen {
         let entity = cx.entity_id();
         let follow = canvas(
             move |bounds, window, cx| {
+                view.update(cx, |this, cx| this.scroll_sideways(bounds, window, cx)).ok();
                 if bounds.size.width > px(0.) && bounds.size.height > px(0.) && !scroll.painted.replace(true) {
                     // The diff measured itself in this frame and asks for the next, which is
                     // lost when notes were drawn in it: ask again once this one is done.
@@ -3612,6 +3628,10 @@ impl Render for PullRequestScreen {
                 .as_ref()
                 .and_then(|loaded| loaded.as_ref().ok())
                 .is_some_and(|loaded| loaded.commits > 0 && !loaded.files.is_empty());
+        // The first pass has only gutters. Let the diff measure its viewport
+        // in prepaint without drawing anything until the next layout.
+        let unready = self.loaded.is_none() || measuring;
+        let unseen = |part: gpui::Div| part.when(unready, gpui::Styled::invisible);
         let content = match self.tab {
             ScreenTab::Overview => {
                 self.scroll_selection.painted.set(false);
@@ -3619,18 +3639,27 @@ impl Render for PullRequestScreen {
             }
             ScreenTab::Files => v_flex()
                 .size_full()
-                // The first pass has only gutters. Let the diff measure its viewport
-                // in prepaint without drawing anything until the next layout.
-                .when(self.loaded.is_none() || measuring, gpui::Styled::invisible)
-                .children(self.render_commit_bar(cx))
-                .children(self.render_stranded(cx))
+                .child(unseen(
+                    div().flex_none().children(self.render_commit_bar(cx)).children(self.render_stranded(cx)),
+                ))
                 .child(
                     h_flex()
                         .flex_1()
                         .min_h_0()
                         .w_full()
-                        .children((!self.pane).then(|| self.render_file_list(cx)))
-                        .child(div().flex_1().min_w_0().h_full().child(self.render_files(&self.viewed, cx))),
+                        .children(
+                            (!self.pane).then(|| unseen(div().flex_none().h_full().child(self.render_file_list(cx)))),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .child(unseen(div().size_full().child(self.render_files(&self.viewed, cx))))
+                                // It stays, with what's typed, while files load.
+                                .children(self.find_bar()),
+                        ),
                 )
                 .into_any_element(),
         };

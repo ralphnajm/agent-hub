@@ -2,21 +2,13 @@
 
 use std::{collections::BTreeMap, ops::Range};
 
-use gpui::{
-    App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px,
-};
+use gpui::{App, AppContext as _, Context, ElementId, Entity, HighlightStyle, Hsla, Subscription, Window, px};
 use gpui_base::SelectableText;
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::text::{RangeHighlight, RenderedText, TextViewState};
-use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex};
-use regex::{Regex, RegexBuilder};
+use regex::Regex;
 
 use crate::runner::AppPrompt;
-use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::find_bar::{FindBar, FindEvent, mark, matcher};
 use ar_agents::transcript::Item;
 
 use super::{ChatView, fold, links};
@@ -43,47 +35,39 @@ struct Document {
 }
 
 pub(super) struct Find {
-    input: Entity<InputState>,
-    previous_focus: Option<FocusHandle>,
+    bar: Entity<FindBar>,
     matcher: Option<Regex>,
     documents: BTreeMap<usize, Document>,
     matches: Vec<Match>,
     current: usize,
     /// The item scrolled to the top for its match, which keeps clear of the bar over it.
     clear: Option<usize>,
-    _input: Subscription,
+    _events: Subscription,
 }
 
 /// The room the bar takes at the top of the conversation it floats over.
 pub(super) const CLEAR: f32 = 48.;
 
-fn matcher(query: &str) -> Option<Regex> {
-    if query.is_empty() {
-        return None;
-    }
-    RegexBuilder::new(&regex::escape(query)).case_insensitive(true).build().ok()
-}
-
-fn color(active: bool, cx: &App) -> Hsla {
-    cx.theme().warning.opacity(if active { 0.55 } else { 0.26 })
-}
-
 impl ChatView {
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((log, _)) = &self.log {
+            log.update(cx, |log, cx| log.open_find(window, cx));
+            return;
+        }
         if self.file_open {
             self.panel.update(cx, super::FilesPanel::close);
         }
         if let Some(find) = &self.find {
-            find.input.read(cx).focus_handle(cx).focus(window, cx);
+            FindBar::focus(&find.bar, window, cx);
             return;
         }
         // The whole thread is searched: what's earlier comes to hand first.
         self.runner.update(cx, ThreadRunner::load_all);
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in thread"));
-        let input_events = cx.subscribe_in(&input, window, |this, input, event, _, cx| match event {
-            InputEvent::Change => {
+        let bar = FindBar::open("Find in thread", window, cx);
+        let events = cx.subscribe_in(&bar, window, |this, bar, event, window, cx| match event {
+            FindEvent::Changed => {
                 if let Some(find) = &mut this.find {
-                    find.matcher = matcher(&input.read(cx).value());
+                    find.matcher = matcher(&bar.read(cx).query(cx));
                 }
                 if this.find.as_ref().is_some_and(|find| find.documents.is_empty() || find.matcher.is_none()) {
                     this.update_find_documents(0, true, cx);
@@ -91,32 +75,34 @@ impl ChatView {
                     this.refresh_find(true, cx);
                 }
             }
-            InputEvent::PressEnter { shift, secondary: false } => this.step_find(*shift, cx),
-            _ => {}
+            FindEvent::Next => this.step_find(false, cx),
+            FindEvent::Previous => this.step_find(true, cx),
+            FindEvent::Close => {
+                this.close_find(window, cx);
+            }
         });
-        let previous_focus = window.focused(cx);
         self.find = Some(Find {
-            input: input.clone(),
-            previous_focus,
+            bar,
             matcher: None,
             documents: BTreeMap::new(),
             matches: Vec::new(),
             current: 0,
             clear: None,
-            _input: input_events,
+            _events: events,
         });
-        input.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
     pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // A process's output has its own, in the conversation's place.
+        if let Some((log, _)) = &self.log {
+            return log.update(cx, |log, cx| log.close_find(window, cx));
+        }
         let Some(find) = self.find.take() else { return false };
         if let Some(hit) = find.matches.get(find.current) {
             self.remeasure_find_item(hit.item, cx);
         }
-        if let Some(focus) = find.previous_focus {
-            focus.focus(window, cx);
-        } else {
+        if !FindBar::give_back(&find.bar, window, cx) {
             self.focus_input(window, cx);
         }
         cx.notify();
@@ -246,13 +232,15 @@ impl ChatView {
 
     fn apply_find(&mut self, previous: Option<usize>, reveal: bool, cx: &mut Context<Self>) {
         let Some(find) = &mut self.find else { return };
+        let place = find.matcher.as_ref().map(|_| (find.current, find.matches.len()));
+        find.bar.update(cx, |bar, cx| bar.show(place, cx));
         let active = find.matches.get(find.current).cloned();
         for (index, doc) in &mut find.documents {
             let first = find.matches.partition_point(|hit| hit.item < *index);
             let marks: Vec<_> = find.matches[first..]
                 .iter()
                 .take_while(|hit| hit.item == *index)
-                .map(|hit| RangeHighlight::new(hit.range.clone(), color(Some(hit) == active.as_ref(), cx)))
+                .map(|hit| RangeHighlight::new(hit.range.clone(), mark(Some(hit) == active.as_ref(), cx)))
                 .collect();
             if marks != doc.highlights {
                 doc.state.update(cx, |state, cx| {
@@ -323,81 +311,12 @@ impl ChatView {
             .take_while(|hit| hit.item == item)
             .enumerate()
             .filter(|(_, hit)| hit.part == part)
-            .map(|(offset, hit)| (hit.range.clone(), color(start + offset == find.current, cx)))
+            .map(|(offset, hit)| (hit.range.clone(), mark(start + offset == find.current, cx)))
             .collect()
     }
 
-    pub(super) fn render_find(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let find = self.find.as_ref()?;
-        let count = find.matches.len();
-        let label = find.matcher.as_ref().map(|_| match count {
-            0 => "0 matches".to_owned(),
-            _ => format!("{} of {count}", find.current + 1),
-        });
-        let theme = cx.theme().clone();
-        let step = |id, glyph, tooltip, backwards, cx: &mut Context<Self>| {
-            Button::new(id)
-                .icon(icon(glyph, IconSize::Sm))
-                .small()
-                .ghost()
-                .tooltip(tooltip)
-                .disabled(count == 0)
-                .on_click(cx.listener(move |this, _, _, cx| this.step_find(backwards, cx)))
-        };
-        // Over the conversation's top right corner, which stays as it is.
-        Some(
-            h_flex()
-                .id("chat-find")
-                .occlude()
-                .absolute()
-                .top_1()
-                .right_4()
-                .left_4()
-                .ml_auto()
-                .max_w(px(380.))
-                .p_1()
-                .gap_1()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .shadow_md()
-                .key_context("ChatFind")
-                .on_action(cx.listener(|this, _: &crate::ui::DismissFind, window, cx| {
-                    this.close_find(window, cx);
-                }))
-                .child(
-                    div().flex_1().min_w_0().child(
-                        Input::new(&find.input)
-                            .small()
-                            .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
-                    ),
-                )
-                .children(label.map(|label| {
-                    div()
-                        .id("find-count")
-                        .role(gpui::Role::Label)
-                        .aria_value(label.clone())
-                        .flex_none()
-                        .px_1()
-                        .text(Text::Sm, cx)
-                        .text_color(theme.muted_foreground)
-                        .child(label)
-                }))
-                .child(step("previous-hit", IconName::ChevronUp, "Previous match (Shift+Enter)", true, cx))
-                .child(step("next-hit", IconName::ChevronDown, "Next match (Enter)", false, cx))
-                .child(
-                    Button::new("close-find")
-                        .icon(icon(IconName::X, IconSize::Sm))
-                        .small()
-                        .ghost()
-                        .tooltip("Close find (Esc)")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.close_find(window, cx);
-                        })),
-                )
-                .into_any_element(),
-        )
+    pub(super) fn find_bar(&self) -> Option<Entity<FindBar>> {
+        self.find.as_ref().map(|find| find.bar.clone())
     }
 }
 
@@ -437,18 +356,4 @@ pub(super) fn styled_text(
         rendered = rendered.reveal_range(hit.range.clone());
     }
     rendered
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn matches_literal_unicode_text_with_original_byte_offsets() {
-        let original = "A [Å] and [å]";
-        let matcher = matcher("[å]").unwrap();
-        let found: Vec<_> = matcher.find_iter(original).map(|hit| &original[hit.range()]).collect();
-        assert_eq!(found, ["[Å]", "[å]"]);
-        assert!(super::matcher("").is_none());
-    }
 }

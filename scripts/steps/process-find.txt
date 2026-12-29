@@ -1,0 +1,89 @@
+# Ctrl+F on a process's page finds text in its output, in the bar chats have, floating over the output: also while the
+# terminal has the keyboard, which gets it back on Escape. The output starts with its command, which is only shown:
+# copying the output and process_logs leave it out. "Follow output" floats over the end while it's scrolled up.
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+sh python3 scripts/mcp-call.py "review the demo" process_start '{"command":"seq -f Line-%g 60; echo A warning; cat"}'
+within 10 entity process id=p1 status=running
+click 1166 19
+click Show the output of seq -f Line-%g 60; echo A warning; cat
+text A warning
+text Stop
+notext Search the output
+notext Find in output
+notext Follow output
+settled
+mark
+shot page
+key ctrl+f
+text Find in output
+notext 0 matches
+# The bar moves nothing: the header's name and the output beside it stay.
+unchanged 380 45 200 60
+unchanged 385 125 80 690
+type line-60
+text 1 of 1
+notext Follow output
+shot found
+key ctrl+a
+type line-2
+text 11 of 11
+key Return
+text 1 of 11
+text Line-2
+text Follow output
+key shift+Return
+text 11 of 11
+text Line-29
+# Ctrl+F goes back to the field, also from the terminal, which would send other keys to the process.
+click Terminal
+key ctrl+f
+key ctrl+a
+type $ seq
+text 1 of 1
+text $ seq -f Line-%g 60; echo A warning; cat
+shot command
+key ctrl+a
+type nowhere
+text 0 matches
+key Escape
+notext Find in output
+click Follow output
+notext Follow output
+restored 385 125 480 600
+# The keyboard is the terminal's again.
+type typed to it
+key Return
+file data/agent-hub/processes/p1.log typed to it
+# What comes while the bar is open is found too.
+key ctrl+f
+type typed to
+text 2 of 2
+click Terminal
+type typed to it again
+key Return
+text 2 of 4
+key ctrl+f
+key Escape
+notext Find in output
+# The command is in no log and in no copy of the output.
+click Copy the output
+text Copied
+sh ! grep -q 'seq -f' "$XDG/data/agent-hub/processes/p1.log"
+sh python3 scripts/mcp-call.py "review the demo" process_logs '{"id":"p1","lines":3}' "typed to it again"
+# Stopped on its page, it's still the first line, also when the page opens again.
+click Stop
+within 10 entity process id=p1 status=exited
+text Restart
+click Back to the conversation
+notext Copy the output
+text Restart seq -f Line-%g 60; echo A warning; cat
+click Show the output of seq -f Line-%g 60; echo A warning; cat
+text A warning
+key ctrl+f
+type $ seq
+text 1 of 1
+shot ended

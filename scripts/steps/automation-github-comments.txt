@@ -15,9 +15,7 @@
 window
 within 30 entity review remote.key=demo#17 on.type=unlinked
 click Pull requests
-text demo#17 Import the demo patch
-key j
-key Return
+click demo#17 Import the demo patch
 text Add a comment…
 sql SELECT count(*) FROM entities WHERE kind = 'automation_pending' => 0
 click Add a comment…

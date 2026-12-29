@@ -31,6 +31,7 @@ make check
 | Command | What it does |
 | --- | --- |
 | `make build` | Compile the debug binary and the Hub agent's helper |
+| `make worktree-hook` | Have new worktrees start with the dependencies built in the main checkout (once per clone) |
 | `make helper`, `make check-helper` | Build the helper into `target/helper`, or also check its types and notices and run its tests |
 | `make`, `make all`, `make release` | Compile the locked, optimised release build (thin LTO and stripped) |
 | `make run ARGS=path/to/repo` | Open the debug app on your desktop |
@@ -70,6 +71,20 @@ ImageMagick's `import`. It saves `target/headless/thread.png` and
 `target/headless/thread.log`, keeps app data under `target/headless/xdg`, and
 stops the app and display when it finishes. See [the script](../scripts/screenshot.sh)
 for options including `WAIT`, `SIZE` and `HEADLESS_XDG`.
+
+### Dependencies in new worktrees
+
+Every worktree has its own `target`, so its first build would compile every dependency again. Run `make worktree-hook`
+once in a clone to avoid that: it links `scripts/seed-target.sh` as Git's `post-checkout` hook, and each worktree made
+after it gets a copy of the main checkout's built debug dependencies, never of this repo's own crates.
+
+- The copy shares its data with the original (`cp --reflink=always`), so it takes about a second and hardly any disk. It
+  needs Linux and a filesystem that can do that, such as Btrfs or XFS; elsewhere the worktree starts empty, as without
+  the hook.
+- It's made in the background and appears whole. While a build runs in the main checkout it waits for it, up to 15
+  minutes. If the worktree's own build starts first, that one goes on and the copy is dropped.
+- `make worktree-hook` fails if the clone has a `post-checkout` hook already: call the script from yours, with its
+  arguments. Remove `.git/hooks/post-checkout` to stop it.
 
 ## The Hub agent's helper
 

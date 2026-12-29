@@ -1178,6 +1178,14 @@ as the thread's `session_folder`. If it can't be made, or is gone later and can'
 an error; it never falls back to the main checkout. The folder is one of `AGENT_FOLDERS`, so removing, restoring and
 sweeping it is the same as for the other agents' ([Git state](#git-state)).
 
+**What a repo sets up in a new worktree** is left to Git's `post-checkout` hook, which `git worktree add` runs in the
+new folder (its first argument is all zeros then) whether the app makes the worktree, makes a removed one again, or the
+user does in a terminal. The app has no setting of its own for it and runs no script a
+repo ships: a hook is there only because the user installed it. Git waits for the hook, and the app for Git on the UI
+thread, so slow work belongs in the background. This repo's hook, [`seed-target.sh`](../scripts/seed-target.sh), gives
+the worktree a copy-on-write copy of the dependencies built in the main checkout
+([Development](development.md#dependencies-in-new-worktrees)).
+
 **Instructions and skills** ([`instructions.ts`](../helper/src/instructions.ts)). pi loads the `AGENTS.md`, else the
 `CLAUDE.md`, of the folder and of each one above it; a worktree's file replaces its main checkout's. pi doesn't follow
 `@path` imports, so the helper adds each imported file after the one that names it: outside code, up to five deep, each

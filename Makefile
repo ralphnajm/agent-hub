@@ -9,6 +9,7 @@
 #   make check                         format, lint, test, validate data files and release notes,
 #                                      and reject conflict markers
 #   make helper                        build the Hub agent's helper (helper/) into target/helper
+#   make worktree-hook                 have Git start new worktrees with the dependencies built here
 #   make licenses                      regenerate the bundled third-party notices
 #   make check-cross                   compile-check installed Windows and macOS targets
 #   make install PREFIX=~/.local       install for the current user (shows up in app search)
@@ -43,7 +44,7 @@ define owner_only
 	fi
 endef
 
-.PHONY: all build release helper check-helper run dev hot screenshot check-ui test fmt fmt-check lint validate check-conflict-markers check-version install-cargo-about licenses check-licenses check check-cross install uninstall uninstall-app appimage install-appimage uninstall-appimage clean
+.PHONY: all build release worktree-hook helper check-helper run dev hot screenshot check-ui test fmt fmt-check lint validate check-conflict-markers check-version install-cargo-about licenses check-licenses check check-cross install uninstall uninstall-app appimage install-appimage uninstall-appimage clean
 
 all: release
 
@@ -52,6 +53,11 @@ build: helper
 
 release: helper
 	$(CARGO) build --release --locked
+
+# Once per clone, for every worktree made after it (scripts/seed-target.sh). A post-checkout hook
+# that's there already is kept, and this fails.
+worktree-hook:
+	ln -s ../../scripts/seed-target.sh "$$(git rev-parse --path-format=absolute --git-common-dir)/hooks/post-checkout"
 
 # The Hub agent's helper: downloads its pinned tools the first time, and does nothing while
 # it's up to date. Where there's no pinned Bun, the app builds without it.

@@ -267,6 +267,7 @@ impl WorkspaceView {
             agent: props.agent,
             strongest: props.strongest,
             priority: props.priority,
+            labels: props.labels.clone(),
             parent: props.parent,
             blocked_by: props.blocked_by.clone(),
             host: props
@@ -432,6 +433,21 @@ impl WorkspaceView {
                     .and_then(|id| self.tasks.project(id))
                     .map_or_else(|| "Project".to_owned(), |project| project.name.clone()),
                 props.in_project.is_none(),
+                cx,
+            ),
+            chip(
+                self,
+                Field::Labels,
+                match ar_tasks::labels::of(self.tasks.tasks().labels(), &props.labels).as_slice() {
+                    [one] => crate::ui::labels::dot(&one.color, cx).into_any_element(),
+                    _ => icon(IconName::Tag, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
+                },
+                match ar_tasks::labels::of(self.tasks.tasks().labels(), &props.labels).as_slice() {
+                    [] => "Labels".to_owned(),
+                    [one] => one.name.clone(),
+                    many => format!("{} labels", many.len()),
+                },
+                props.labels.is_empty(),
                 cx,
             ),
             chip(

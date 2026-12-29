@@ -28,6 +28,8 @@ type It began here
 key ctrl+Return
 within 10 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.change.type') = 'comment' AND body LIKE '%It began here%' => 1
 shot before-move
+scroll 1150 600 10
+settled
 click Move to Linear…
 text WW · Workgenius
 shot teams

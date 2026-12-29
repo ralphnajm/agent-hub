@@ -532,6 +532,7 @@ fn on(
         purpose: String::new(),
         milestone: None,
         estimate: None,
+        labels: Vec::new(),
         repo: row.repo.clone(),
         assignee: Assignee::operator(),
         delegate: None,

@@ -59,6 +59,7 @@ notes of its GitHub release.
 - Shift+P sets the project of the ticket you have open, and Shift+M its milestone.
 - A local project's milestones can be added, renamed and removed on its page, and every project's page shows its milestones with how much of each is done.
 - Settings › Storage shows how much disk old scratch pads take: the builds, repo copies and logs agents left behind, from 14 days after their ticket closed. **Clean up** removes them, now and daily from then on, and nothing goes before you click it the first time. Documents, pictures and what you pasted into a chat always stay, and a pad that a ticket, comment, message, document or bot's file names is left whole. Chats with no ticket and bots' chats are never touched.
+- Tickets have labels, as in Linear. Press L on a ticket or pick them in New ticket; typing a new name on a local ticket makes a label. They show on rows and cards, the Label filter narrows by them, and agents can set and filter by them. A Linear ticket gets its labels from Linear, offers its team's and the workspace's, and sends what you add or remove.
 
 ### Changed
 

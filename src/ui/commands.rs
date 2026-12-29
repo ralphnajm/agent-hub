@@ -111,6 +111,7 @@ impl WorkspaceView {
             | Command::TicketModel
             | Command::TicketProject
             | Command::TicketMilestone
+            | Command::TicketLabels
             | Command::Fetch
             | Command::SearchCommits => {}
         }

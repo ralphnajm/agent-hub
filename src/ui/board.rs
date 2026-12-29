@@ -1032,6 +1032,17 @@ impl WorkspaceView {
         }
     }
 
+    /// A card's last line: its project's chip and its labels, wrapping where they don't fit.
+    fn card_chips(&self, task: &Task, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let project = self.project_chip(task, cx);
+        let labels = ar_tasks::labels::of(self.tasks.tasks().labels(), &task.labels);
+        if project.is_none() && labels.is_empty() {
+            return None;
+        }
+        let labels = crate::ui::labels::chips(&format!("card-labels-{}", task.id), &labels, 3, cx);
+        Some(h_flex().flex_wrap().min_w_0().gap_1().children(project).children(labels).into_any_element())
+    }
+
     /// The project of a ticket, which opens it; not shown inside that project, or under its heading.
     fn project_chip(&self, task: &Task, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = self.board.view();
@@ -1638,7 +1649,7 @@ impl WorkspaceView {
                         task.repo.as_deref().map(|repo| div().truncate().child(SharedString::from(path_name(repo)))),
                     ),
             )
-            .children(self.project_chip(task, cx).map(|chip| h_flex().min_w_0().child(chip)))
+            .children(self.card_chips(task, cx))
             .context_menu(Self::task_menu(id, false, false, cx.weak_entity()))
             .into_any_element()
     }
@@ -1744,6 +1755,16 @@ impl WorkspaceView {
         let id = task.id;
         let selected = self.board.view().page.selected == Some(id);
         let review = self.tasks.tasks().open_review_of(id).cloned();
+        // Named where the title keeps its room beside them, else their dots.
+        let labels = ar_tasks::labels::of(self.tasks.tasks().labels(), &task.labels);
+        let labels = (!labels.is_empty()).then(|| {
+            let id = format!("row-labels-{id}");
+            if columns.label_names {
+                h_flex().flex_none().gap_1().children(crate::ui::labels::chips(&id, &labels, 2, cx)).into_any_element()
+            } else {
+                crate::ui::labels::dots(id, &labels, cx)
+            }
+        });
         h_flex()
             .id(SharedString::from(format!("row-{id}")))
             .role(gpui::Role::Button)
@@ -1776,7 +1797,9 @@ impl WorkspaceView {
                     .when(task.idle_for_operator(), |this| this.child(idle_mark(cx)))
                     .children(self.paused_mark(task, cx))
                     .children(self.blockers_mark(id, cx))
-                    .children(self.waiting_mark(task, cx)),
+                    .children(self.waiting_mark(task, cx))
+                    // Level with each other down the list, at the title's far end.
+                    .children(labels.map(|labels| h_flex().flex_1().justify_end().child(labels))),
             )
             .when(columns.project, |row| {
                 row.child(h_flex().w(px(PROJECT_WIDTH)).flex_none().children(self.project_chip(task, cx)))
@@ -1882,6 +1905,8 @@ const PRIORITY_WIDTH: f32 = 20.;
 const UPDATED_WIDTH: f32 = 56.;
 /// What a list row's title and its marks keep before another column gives way.
 const TITLE_WIDTH: f32 = 320.;
+/// Two label chips and the count of the rest.
+const LABELS_WIDTH: f32 = 320.;
 
 /// Which of a list row's columns there's room for beside the title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1892,21 +1917,24 @@ struct ListColumns {
     /// The assignee's name beside their face.
     assignee_name: bool,
     updated: bool,
+    /// Labels by name rather than as dots.
+    label_names: bool,
 }
 
 impl ListColumns {
     /// The columns of a list `width` wide, with one for projects where `project` has them: the
     /// repo goes first, then the assignee's name, then the project, then when the ticket changed.
     fn for_width(width: Pixels, project: bool) -> Self {
-        let full = Self { repo: true, project, assignee_name: true, updated: true };
+        let full = Self { repo: true, project, assignee_name: true, updated: true, label_names: false };
         let no_repo = Self { repo: false, ..full };
         let no_name = Self { assignee_name: false, ..no_repo };
         let no_project = Self { project: false, ..no_name };
         let least = Self { updated: false, ..no_project };
-        [full, no_repo, no_name, no_project]
+        let chosen = [full, no_repo, no_name, no_project]
             .into_iter()
             .find(|columns| px(columns.taken() + TITLE_WIDTH) <= width)
-            .unwrap_or(least)
+            .unwrap_or(least);
+        Self { label_names: px(chosen.taken() + TITLE_WIDTH + LABELS_WIDTH) <= width, ..chosen }
     }
 
     /// The width of a row but for its title: the key, these columns, the gaps and the padding.

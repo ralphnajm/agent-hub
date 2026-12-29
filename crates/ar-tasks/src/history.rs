@@ -122,6 +122,8 @@ pub enum Field {
     Milestone,
     /// How big it is.
     Estimate,
+    /// Its labels, by id.
+    Labels,
     Assignee,
     /// The local party a hosted ticket is handed to: a bot, kept here only.
     Delegate,

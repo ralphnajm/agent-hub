@@ -1,0 +1,58 @@
+# Linear's labels arrive with the pull and show on the ticket and its row. The picker offers only
+# the team's and the workspace's and makes none; picking goes out through the outbox as what was
+# added and removed. Recorded responses only (scripts/fake-curl.sh).
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+settled
+click Enable Linear
+type lin_api_good
+key Return
+within 15 entity connection id=linear viewer.login=ada on=true
+text Done
+click Sync Workgenius
+within 60 entity task remote.key=WW-1 labels.0=label-bug labels.1=label-design
+entity label id=label-bug name=Bug
+click Done
+click Tickets
+click All tickets
+settled
+shot list
+click WW-1 Sync the board
+text Leave a comment…
+settled
+shot ticket
+key l
+text Add labels…
+text Customer-reported regression in the onboarding flow
+notext Infrastructure
+notext Triage rota
+settled
+shot picker
+# A name Linear doesn't have can't be made here.
+type Onboarding chores
+notext Create “Onboarding chores”
+key ctrl+a BackSpace
+click Design
+entity task remote.key=WW-1 labels.0=label-bug
+within 30 sql SELECT count(*) FROM outbox WHERE kind = 'issue.update' AND state = 'done' => 1
+sh grep -q '"removedLabelIds": \["label-design"\]' "$XDG/state/linear-mutations.jsonl"
+click Customer-reported regression in the onboarding flow
+entity task remote.key=WW-1 labels.1=label-long
+within 30 sql SELECT count(*) FROM outbox WHERE kind = 'issue.update' AND state = 'done' => 2
+sh grep -q '"addedLabelIds": \["label-long"\]' "$XDG/state/linear-mutations.jsonl"
+# One Linear refuses goes along with the next, which would otherwise retire it unsent.
+sh printf reject > "$XDG/state/linear-send-mode"
+click Design
+within 30 sql SELECT count(*) FROM outbox WHERE kind = 'issue.update' AND state = 'failed' => 1
+sh rm "$XDG/state/linear-send-mode"
+click Bug
+within 30 sql SELECT count(*) FROM outbox WHERE kind = 'issue.update' AND state = 'done' => 4
+sh tail -1 "$XDG/state/linear-mutations.jsonl" | grep -q '"addedLabelIds": \["label-design"\], "removedLabelIds": \["label-bug"\]'
+sql SELECT group_concat(value) FROM (SELECT value FROM entities, json_each(body, '$.labels') WHERE kind = 'task' AND json_extract(body, '$.remote.key') = 'WW-1' ORDER BY value) => label-design,label-long
+key Escape
+settled
+shot picked
+text removed the label Design

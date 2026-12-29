@@ -129,6 +129,8 @@ fn input(field: IssueField) -> &'static str {
         IssueField::Project => "projectId",
         IssueField::Milestone => "projectMilestoneId",
         IssueField::Estimate => "estimate",
+        // Sent as what was added and taken off.
+        IssueField::Labels => "labelIds",
         // Archiving is its own mutation, not a field of the update.
         IssueField::Archived => "archived",
     }
@@ -201,7 +203,7 @@ pub(super) fn send(
         }
         Edit::New(create) => ("IssueCreate", ISSUE_CREATE, json!({"input": create_input(create)}), "issueCreate"),
         Edit::Issue(edit) => {
-            ("IssueUpdate", ISSUE, json!({"id": edit.issue, "input": {input(edit.field): edit.value}}), "issueUpdate")
+            ("IssueUpdate", ISSUE, json!({"id": edit.issue, "input": update_input(edit)}), "issueUpdate")
         }
         Edit::Create(edit) => (
             "CommentCreate",
@@ -279,6 +281,20 @@ pub(super) fn send(
     Ok(Outcome::Done)
 }
 
+/// The one field an edit changes. Labels go as what was added and taken off, never as the
+/// whole set, so one Linear has that isn't known here stays on the issue.
+fn update_input(edit: &IssueEdit) -> Value {
+    if edit.field != IssueField::Labels {
+        return json!({ input(edit.field): edit.value });
+    }
+    let ids = |value: &Value| -> Vec<Value> { value.as_array().cloned().unwrap_or_default() };
+    let (value, was) = (ids(&edit.value), ids(&edit.was));
+    let but = |from: &[Value], other: &[Value]| -> Vec<Value> {
+        from.iter().filter(|id| !other.contains(id)).cloned().collect()
+    };
+    json!({ "addedLabelIds": but(&value, &was), "removedLabelIds": but(&was, &value) })
+}
+
 /// The fields of a new issue, those it has none of left out. Its id is ours.
 fn create_input(create: &IssueCreate) -> Value {
     let mut input = json!({
@@ -298,6 +314,9 @@ fn create_input(create: &IssueCreate) -> Value {
     }
     if let Some(estimate) = create.estimate {
         input["estimate"] = json!(estimate);
+    }
+    if !create.labels.is_empty() {
+        input["labelIds"] = json!(create.labels);
     }
     input
 }
@@ -521,6 +540,7 @@ mod tests {
             project: project.map(str::to_owned),
             milestone: milestone.map(str::to_owned),
             estimate,
+            labels: Vec::new(),
         }
     }
 
@@ -534,6 +554,16 @@ mod tests {
         // Left out when it has none.
         let input = create_input(&create(None, None, None));
         assert!(input.get("projectMilestoneId").is_none() && input.get("estimate").is_none());
+    }
+
+    #[test]
+    fn labels_are_sent_as_what_was_added_and_removed() {
+        let edit: IssueEdit = serde_json::from_value(json!({
+            "task": "h1", "issue": "i", "field": "labels", "value": ["b", "c"], "was": ["a", "b"],
+            "previous": [], "local": [],
+        }))
+        .unwrap();
+        assert_eq!(update_input(&edit), json!({"addedLabelIds": ["c"], "removedLabelIds": ["a"]}));
     }
 
     #[test]

@@ -1,15 +1,14 @@
 //! What tasks can be filtered on, for the filter menu, chips and quick
 //! filters (`ui::filter`): each field, a task's values in it, the choices
 //! the menu offers, and the Tasks section's default quick filters.
-//!
-//! Tasks have no labels, so there's no Labels field.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use ar_agents::{AgentKind, Provider};
 use ar_tasks::{
-    Actor, AgentSpec, Assignee, Host, Party, Priority, Project, ProjectId, Status, Task, TaskId, Tasks, ThreadRef,
+    Actor, AgentSpec, Assignee, Host, Label, LabelId, Party, Priority, Project, ProjectId, Status, Task, TaskId, Tasks,
+    ThreadRef,
 };
 
 use crate::ui::filter::{
@@ -22,7 +21,7 @@ const fn field(key: &'static str, label: &'static str, icon: IconName, kind: Kin
 }
 
 /// The fields, in the menu's order and groups.
-pub const FIELDS: [Field; 18] = [
+pub const FIELDS: [Field; 19] = [
     field("review", "To review", IconName::Eye, Kind::Toggle, 0),
     field("waiting", "Waiting on me", IconName::Inbox, Kind::Toggle, 0),
     field("involves", "Involving me", IconName::User, Kind::Choices, 0),
@@ -31,6 +30,7 @@ pub const FIELDS: [Field; 18] = [
     field("agent", "Model", IconName::Sparkles, Kind::Choices, 1),
     field("creator", "Creator", IconName::UserPen, Kind::Choices, 1),
     field("priority", "Priority", IconName::SignalHigh, Kind::Choices, 1),
+    field("label", "Label", IconName::Tag, Kind::Choices, 1),
     field("relations", "Relations", IconName::Network, Kind::Choices, 1),
     field("created", "Created", IconName::CalendarPlus, Kind::Dates, 2),
     field("updated", "Updated", IconName::CalendarClock, Kind::Dates, 2),
@@ -80,6 +80,9 @@ fn model_keys(spec: &AgentSpec) -> Vec<String> {
 
 /// The tickets that name no model, among those with an agent.
 const DEFAULT_MODEL: &str = "default";
+
+/// The tickets without a label.
+const NO_LABEL: &str = "no-label";
 
 /// A linked thread, as filters see it.
 #[derive(Debug, Clone, Default)]
@@ -188,6 +191,15 @@ impl Subject for TaskItem<'_> {
                 Actor::Host { .. } => one("host"),
             },
             "priority" => one(priority_key(task.priority)),
+            // By name: a local label and Linear's of the same name are one here.
+            "label" => {
+                let labels = ar_tasks::labels::of(self.facts.tasks.labels(), &task.labels);
+                if labels.is_empty() {
+                    one(NO_LABEL)
+                } else {
+                    labels.iter().map(|label| label.name.to_lowercase()).collect::<BTreeSet<_>>().into_iter().collect()
+                }
+            }
             "host" => one(host_key(task.remote.as_ref().map(|remote| remote.host))),
             "relations" => {
                 let tasks = self.facts.tasks;
@@ -353,6 +365,18 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
         .chain([Choice::new("none", "No project", icon(IconName::CircleDashed, Tone::Muted))])
         .collect();
 
+    // Those offered anywhere, and those retired that a ticket still has.
+    let used: HashSet<&LabelId> = items.iter().flat_map(|item| &item.task.labels).collect();
+    let mut named: BTreeMap<String, &Label> = BTreeMap::new();
+    for label in facts.tasks.labels().iter().filter(|label| !label.archived || used.contains(&label.id)) {
+        named.entry(label.name.to_lowercase()).or_insert(label);
+    }
+    let labels = named
+        .into_iter()
+        .map(|(name, label)| Choice::new(name, label.name.clone(), Mark::Dot(label.color.clone())))
+        .chain([Choice::new(NO_LABEL, "No label", icon(IconName::CircleDashed, Tone::Muted))])
+        .collect();
+
     let places: BTreeSet<String> = facts.threads.values().filter_map(|thread| thread.place.clone()).collect();
     let branch = places
         .into_iter()
@@ -420,6 +444,7 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
                 Choice::new(host_key(Some(Host::Linear)), Host::Linear.label(), Mark::Host(Host::Linear)),
             ],
         ),
+        ("label", labels),
         ("project", grouped),
         ("repo", repo),
         ("branch", branch),

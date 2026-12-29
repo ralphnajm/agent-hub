@@ -128,6 +128,9 @@ pub struct Task {
     /// How big it is: a whole number on its team's scale ([`crate::estimates`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<u32>,
+    /// Its labels ([`crate::labels`]), in the order they were put on it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<crate::labels::LabelId>,
     #[serde(default)]
     pub assignee: Assignee,
     /// On a hosted ticket, the local party it's handed to (a bot): never synced, so the host

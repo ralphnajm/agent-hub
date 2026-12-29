@@ -32,6 +32,7 @@ use crate::connection::{Connection, ProjectStatusDef, WorkflowState, connection}
 use crate::data::{HistoryEntry, append_history, invalid};
 use crate::history::{Change, Entry, Field};
 use crate::keys::next_hosted_task;
+use crate::labels::{Label, LabelId};
 use crate::milestones;
 use crate::model::{Actor, Assignee, Party, Priority, RemoteState, Status, Task, TaskId, TaskThreads};
 use crate::people::Person;
@@ -92,6 +93,8 @@ pub struct PulledTicket {
     pub milestone: Option<String>,
     /// Its estimate, a whole number.
     pub estimate: Option<u32>,
+    /// Its labels (their remote ids).
+    pub labels: Vec<String>,
     /// Unix seconds.
     pub created: i64,
     pub updated: i64,
@@ -119,6 +122,19 @@ pub struct PulledMilestone {
 
 // The sort order is a number from JSON, never NaN.
 impl Eq for PulledMilestone {}
+
+/// A label of a team or of the whole workspace, as a pull saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PulledLabel {
+    pub id: String,
+    pub name: String,
+    /// `#eb5757`.
+    pub color: String,
+    /// Its team's id; none for one of the workspace.
+    pub team: Option<String>,
+    /// Archived or retired there.
+    pub archived: bool,
+}
 
 /// A project's status, as a pull saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,6 +210,8 @@ pub struct Pulled {
     pub projects: Vec<PulledProject>,
     pub project_updates: Vec<PulledProjectUpdate>,
     pub milestones: Vec<PulledMilestone>,
+    /// Every label of the workspace, when the page read them all.
+    pub labels: Option<Vec<PulledLabel>>,
     /// The workspace's project statuses, when the page read them.
     pub project_statuses: Vec<ProjectStatusDef>,
     /// Remote ids of projects the host no longer returns: archived here, never deleted.
@@ -223,6 +241,7 @@ impl Pulled {
             projects: Vec::new(),
             project_updates: Vec::new(),
             milestones: Vec::new(),
+            labels: None,
             project_statuses: Vec::new(),
             missing_projects: Vec::new(),
             missing_milestones: Vec::new(),
@@ -378,6 +397,9 @@ fn store(tx: &mut Tx<'_>, host: Host, pulled: &Pulled) -> Result<(), Refused> {
         tx.put(&conn);
     }
     let people = store_people(tx, host, &pulled.people, pulled.viewer.as_ref())?;
+    if let Some(labels) = &pulled.labels {
+        store_labels(tx, host, &conn, labels)?;
+    }
     // What a page asked before its team was turned off is not stored.
     let tickets: Vec<&PulledTicket> = pulled
         .tickets
@@ -443,6 +465,38 @@ fn learn_states(conn: &mut Connection, pulled: &Pulled) {
             map.merge(states);
         }
     }
+}
+
+/// The workspace's labels as `pulled` lists them: one gone from the list is archived, so the
+/// tickets that have it go on naming it.
+fn store_labels(tx: &mut Tx<'_>, host: Host, conn: &Connection, pulled: &[PulledLabel]) -> Result<(), Refused> {
+    let stored = tx.read().all::<Label>().map_err(invalid)?;
+    let ids: BTreeSet<&str> = pulled.iter().map(|label| label.id.as_str()).collect();
+    for found in pulled {
+        let id = LabelId(found.id.clone());
+        let label = Label {
+            id: id.clone(),
+            name: found.name.clone(),
+            color: found.color.clone(),
+            archived: found.archived,
+            remote: Some(Remote {
+                id: Some(found.id.clone()),
+                scope: found.team.clone(),
+                ..Remote::new(host, &conn.id)
+            }),
+        };
+        if stored.iter().find(|label| label.id == id) != Some(&label) {
+            tx.put(&label);
+        }
+    }
+    for label in stored {
+        let gone = label.remote.as_ref().is_some_and(|remote| remote.host == host && remote.connection == conn.id)
+            && !ids.contains(label.id.0.as_str());
+        if gone && !label.archived {
+            tx.put(&Label { archived: true, ..label });
+        }
+    }
+    Ok(())
 }
 
 /// Our people by the ids of their accounts on `host`.
@@ -711,6 +765,9 @@ fn store_ticket(
     if accepts(IssueField::Estimate)? {
         task.estimate = ticket.estimate;
     }
+    if accepts(IssueField::Labels)? {
+        task.labels = merged_labels(&task.labels, &ticket.labels);
+    }
     if accepts(IssueField::Archived)? {
         task.deleted = ticket.archived;
     }
@@ -772,6 +829,20 @@ fn store_ticket(
     append_history(tx, id, &entries)
 }
 
+/// The labels `had` with the host's word on its own: the ones made here stay, and the order
+/// holds while the host's set does.
+fn merged_labels(had: &[LabelId], pulled: &[String]) -> Vec<LabelId> {
+    let mut labels: Vec<LabelId> =
+        had.iter().filter(|label| label.is_local() || pulled.contains(&label.0)).cloned().collect();
+    for id in pulled {
+        let id = LabelId(id.clone());
+        if !labels.contains(&id) {
+            labels.push(id);
+        }
+    }
+    labels
+}
+
 fn new_task(id: TaskId, created_by: Actor, ticket: &PulledTicket) -> Task {
     Task {
         id,
@@ -781,6 +852,7 @@ fn new_task(id: TaskId, created_by: Actor, ticket: &PulledTicket) -> Task {
         project: None,
         milestone: None,
         estimate: None,
+        labels: Vec::new(),
         assignee: Assignee::Unassigned,
         delegate: None,
         agent: None,
@@ -828,6 +900,7 @@ fn changes(host: Host, old: &Task, new: &Task) -> Vec<Entry> {
     set(Field::Project, json!(old.project), json!(new.project));
     set(Field::Milestone, json!(old.milestone), json!(new.milestone));
     set(Field::Estimate, json!(old.estimate), json!(new.estimate));
+    set(Field::Labels, json!(old.labels), json!(new.labels));
     set(Field::BlockedBy, json!(old.blocked_by), json!(new.blocked_by));
     if old.status != new.status {
         entries.push(host_entry(host, at, Change::Status { from: old.status, to: new.status, cause: None }));

@@ -11,6 +11,8 @@ notext Ticket title
 click AH-1 Remove the old logs
 text Delete ticket
 shot sidebar-delete
+scroll 1150 600 10
+settled
 click 1081 834                # Delete task at the foot of the sidebar
 text Delete ticket?
 text Cancel

@@ -97,6 +97,7 @@ linear() {
         Workspace) answer ar-linear viewer_and_teams.json 200 ;;
         Reference) answer ar-linear reference.json 200 ;;
         States) answer ar-linear states.json 200 ;;
+        Labels) answer ar-linear labels.json 200 ;;
         ProjectStatuses) answer ar-linear project_statuses.json 200 ;;
         # The projects: the import is two pages (cursor-p1 is the second), the changes none
         # until Linear says `updated` (Website relaunch renamed, a new update on it).

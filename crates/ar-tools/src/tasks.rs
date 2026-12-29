@@ -32,6 +32,7 @@ use ar_tasks::{
     NewPullRequest, NewTask, Op, Party, Priority, Project, ProjectId, ProjectMilestone, PullRequest, PullRequestId,
     PullRequestOn, PullRequestRef, Role, Status, Task, TaskId, Tasks, ThreadRef,
 };
+use ar_tasks::{CreateLabel, LabelId, Remote};
 
 /// Who the tool server serves, for which tools it lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,6 +203,8 @@ pub enum Call {
         mine: bool,
         /// A project's name or id, looked up when the call is answered.
         project: Option<String>,
+        /// Label names, looked up when the call is answered.
+        labels: Vec<String>,
     },
     Create {
         new: NewTask,
@@ -211,6 +214,8 @@ pub enum Call {
         milestone: Option<String>,
         /// A number or a size's label (`S`), read on the team's scale when the call is answered.
         estimate: Option<String>,
+        /// Label names, looked up when the call is answered.
+        labels: Vec<String>,
     },
     Delete {
         id: TaskId,
@@ -377,6 +382,8 @@ pub enum Change {
     Milestone(Option<String>),
     /// Its estimate, a number or a size's label (`None` clears it).
     Estimate(Option<String>),
+    /// All its labels, by name.
+    Labels(Vec<String>),
     Parent(Option<TaskId>),
     Block(TaskId),
     Unblock(TaskId),
@@ -409,8 +416,8 @@ impl Change {
             Self::Edit(edit) => Op::Edit { id, edit },
             Self::Status { status, comment } => Op::SetStatus { id, status, comment },
             Self::Assign { assignee, agent } => Op::Assign { id, assignee, agent },
-            Self::Project(_) | Self::Milestone(_) | Self::Estimate(_) => {
-                bail!("A project, milestone or estimate is looked up before the change is made")
+            Self::Project(_) | Self::Milestone(_) | Self::Estimate(_) | Self::Labels(_) => {
+                bail!("A project, milestone, estimate or label is looked up before the change is made")
             }
             Self::Parent(parent) => Op::SetParent { id, parent },
             Self::Block(by) => Op::Block { id, by },
@@ -642,16 +649,19 @@ fn answer(
                 store.path(id, &file).display()
             ))
         }
-        Call::List { mut filter, mine, project } => {
+        Call::List { mut filter, mine, project, labels } => {
             if mine {
                 filter.created_by = Some(role.actor());
             }
             if let Some(project) = project {
                 filter.project = Some(Some(project_named(base.hub(), &project)?));
             }
+            if !labels.is_empty() {
+                filter.labels = labels_listed(base.hub(), &labels)?;
+            }
             Ok(lines(&base.tasks().list(&filter)))
         }
-        Call::Create { mut new, project, milestone, estimate } => {
+        Call::Create { mut new, project, milestone, estimate, labels } => {
             refuse_inactive(base.hub(), &new.assignee)?;
             let took = picked(base, &mut new.agent, new.strongest)?;
             if let Some(project) = project {
@@ -672,6 +682,13 @@ fn answer(
                     None => None,
                 };
                 new.estimate = Some(estimate_named(base.hub(), team.as_deref(), &estimate)?);
+            }
+            if !labels.is_empty() {
+                let remote = match &new.host {
+                    Some(target) => new_remote(base.hub(), &target.team)?,
+                    None => None,
+                };
+                new.labels = labels_named(base.hub(), role, &labels, remote.as_ref(), &[])?;
             }
             let store = base.files();
             let upload = upload(&store, base.tasks().hosted_files(), &new.purpose, folder, None, role)?;
@@ -986,6 +1003,59 @@ fn estimate_named(hub: &ar_data::Hub, team: Option<&str>, text: &str) -> std::re
     })
 }
 
+/// Where a ticket made for Linear team `team` (a name, key or id) will be, to pick its labels.
+fn new_remote(hub: &ar_data::Hub, team: &str) -> std::result::Result<Option<Remote>, String> {
+    hub.read(|read| {
+        let team = ar_tasks::connection::team_named(read, team)?;
+        let conn = ar_tasks::connection::connection(read, Host::Linear)?;
+        Ok(conn.map(|conn| Remote { scope: team, ..Remote::new(Host::Linear, &conn.id) }))
+    })
+    .map_err(|err| err.to_string())
+}
+
+/// The labels a tool's `names` say for a ticket on `remote` that carries `has`. On a local
+/// ticket a name that's new makes its label; a Linear ticket takes only Linear's.
+fn labels_named(
+    hub: &ar_data::Hub,
+    role: &Role,
+    names: &[String],
+    remote: Option<&Remote>,
+    has: &[LabelId],
+) -> std::result::Result<Vec<LabelId>, String> {
+    let labels = hub.read(ar_tasks::labels::all).map_err(|err| err.to_string())?;
+    let mut ids = Vec::new();
+    for name in names {
+        let id = if let Some(label) = ar_tasks::labels::named(&labels, name, remote, has) {
+            label.id.clone()
+        } else if remote.is_some() {
+            let offered: Vec<&str> =
+                ar_tasks::labels::offered(&labels, remote).iter().map(|label| label.name.as_str()).collect();
+            let offered = if offered.is_empty() { "there are none".to_owned() } else { offered.join(", ") };
+            return Err(format!("{name:?} isn't a label of this ticket's Linear team or workspace: {offered}"));
+        } else {
+            let action = CreateLabel::new(role.clone(), name.as_str());
+            hub.apply(&ar_tasks::data::actor(role), &action).map_err(|err| err.to_string())?;
+            action.take().ok_or("The label wasn't made")?
+        };
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+/// Every label one of `names` says, to list the tickets that carry any of them.
+fn labels_listed(hub: &ar_data::Hub, names: &[String]) -> std::result::Result<Vec<LabelId>, String> {
+    let labels = hub.read(ar_tasks::labels::all).map_err(|err| err.to_string())?;
+    let mut ids = Vec::new();
+    for name in names {
+        let before = ids.len();
+        ids.extend(labels.iter().filter(|label| label.is_named(name)).map(|label| label.id.clone()));
+        if ids.len() == before {
+            return Err(format!("There's no label {name:?}"));
+        }
+    }
+    Ok(ids)
+}
+
 /// The project a tool's argument names (its name or id), or why there's none.
 fn project_named(hub: &ar_data::Hub, text: &str) -> std::result::Result<ProjectId, String> {
     crate::projects::named(hub, text)
@@ -1178,6 +1248,13 @@ fn apply_change(
             };
             Op::Edit { id, edit: Edit { estimate: Some(estimate), ..Edit::default() } }
         }
+        (Change::Labels(names), _) => {
+            let task = base.tasks().get(id).ok_or_else(|| format!("There's no task {id}"))?;
+            let remote = task.remote.clone().filter(|remote| remote.host == Host::Linear);
+            let has = task.labels.clone();
+            let labels = labels_named(base.hub(), role, &names, remote.as_ref(), &has)?;
+            Op::Edit { id, edit: Edit { labels: Some(labels), ..Edit::default() } }
+        }
         (Change::Edit(mut edit), Some(upload)) => {
             edit.purpose = Some(upload.text.clone());
             base.apply(role, Op::Edit { id, edit })?;
@@ -1319,9 +1396,15 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 statuses,
                 parent: args.task("parent")?,
                 created_by: None,
+                labels: Vec::new(),
                 text: args.text("text").map(str::to_owned),
             };
-            Call::List { filter, mine: args.flag("mine").unwrap_or(false), project: args.project() }
+            Call::List {
+                filter,
+                mine: args.flag("mine").unwrap_or(false),
+                project: args.project(),
+                labels: args.labels()?.unwrap_or_default(),
+            }
         }
         "task_create" => {
             let (assignee, agent) = assignment(&args)?;
@@ -1351,6 +1434,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 project: args.project(),
                 milestone: args.text("milestone").map(str::to_owned),
                 estimate: args.estimate()?,
+                labels: args.labels()?.unwrap_or_default(),
             }
         }
         "task_update" => {
@@ -1375,6 +1459,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                 project: None,
                 milestone: None,
                 estimate: None,
+                labels: None,
             };
             if edit != Edit::default() {
                 changes.push(Change::Edit(edit));
@@ -1382,6 +1467,7 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
             changes.extend(args.project_change()?);
             changes.extend(args.milestone_change()?);
             changes.extend(args.estimate_change()?);
+            changes.extend(args.labels()?.map(Change::Labels));
             if arguments.get("parent").is_some() {
                 changes.push(Change::Parent(args.task("parent")?));
             }
@@ -1774,6 +1860,20 @@ impl Args<'_> {
             }
             Some(_) => bail!("estimate is a whole number, or a size such as S, or null to clear it"),
         })
+    }
+
+    /// The `labels` argument: names, the whole set.
+    fn labels(&self) -> Result<Option<Vec<String>>> {
+        let Some(value) = self.0.get("labels") else { return Ok(None) };
+        let names = value.as_array().context("labels is a list of label names")?;
+        names
+            .iter()
+            .map(|name| {
+                let name = name.as_str().map(str::trim).filter(|name| !name.is_empty());
+                name.map(str::to_owned).context("labels is a list of label names")
+            })
+            .collect::<Result<_>>()
+            .map(Some)
     }
 
     fn flag(&self, key: &str) -> Option<bool> {
@@ -2241,6 +2341,11 @@ fn full_in(tasks: &Tasks, task: &Task, extras: Extras<'_>, history: &[Entry], fi
             write!(text, "\nEstimate: {shown} ({estimate})")
         };
     }
+    if !task.labels.is_empty() {
+        let names: Vec<&str> =
+            ar_tasks::labels::of(tasks.labels(), &task.labels).iter().map(|label| label.name.as_str()).collect();
+        let _ = write!(text, "\nLabels: {}", names.join(", "));
+    }
     let _ = write!(text, "\nCreated by: {}", actor_name(&task.created_by));
     if !task.watchers.is_empty() {
         let _ = write!(text, "\nWatched by: {}", task.watchers.iter().map(party_name).collect::<Vec<_>>().join(", "));
@@ -2328,7 +2433,7 @@ fn full_in(tasks: &Tasks, task: &Task, extras: Extras<'_>, history: &[Entry], fi
         .iter()
         .enumerate()
         .filter(|(at, entry)| *at >= recent || matches!(entry.change, Changed::Comment { .. }))
-        .filter_map(|(_, entry)| entry_line(entry, &dir, files, tasks.hosted_files()))
+        .filter_map(|(_, entry)| entry_line(entry, &dir, files, tasks))
         .collect();
     if !shown.is_empty() {
         let _ = write!(text, "\n\nHistory:\n{}", shown.join("\n"));
@@ -2338,7 +2443,8 @@ fn full_in(tasks: &Tasks, task: &Task, extras: Extras<'_>, history: &[Entry], fi
 
 /// An entry of a task's history in a line, its comment linking the task's
 /// files by their paths from `dir`, the task's folder.
-fn entry_line(entry: &Entry, dir: &Path, files: &FileStore, hosted: &HostedFiles) -> Option<String> {
+fn entry_line(entry: &Entry, dir: &Path, files: &FileStore, tasks: &Tasks) -> Option<String> {
+    let hosted = tasks.hosted_files();
     let who = actor_name(&entry.actor);
     let what = match &entry.change {
         Changed::Created => "created it".to_owned(),
@@ -2382,6 +2488,9 @@ fn entry_line(entry: &Entry, dir: &Path, files: &FileStore, hosted: &HostedFiles
             Some(estimate) => format!("set the estimate to {estimate}"),
             None => "cleared the estimate".into(),
         },
+        Changed::Set { field: ar_tasks::history::Field::Labels, from, to } => {
+            ar_tasks::labels::changed(tasks.labels(), from, to)
+        }
         Changed::Set { field, to, .. } => {
             format!("set {} to {to}", serde_json::to_string(field).ok()?.trim_matches('"'))
         }
@@ -2481,6 +2590,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "text": id("Words that must all appear in the title or purpose."),
                     "repo": id("Only this repo's tasks, by its folder."),
                     "project": id("Only the tasks in this project, by its name or id (P-3); project_list shows them."),
+                    "labels": { "type": "array", "items": { "type": "string" }, "description": "Only the tasks with any of these labels, by name." },
                     "mine": { "type": "boolean", "description": "Only the tasks you created." },
                 },
             },
@@ -2514,6 +2624,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "project": id("The project it's part of, by its name or id (P-3); project_list shows them. A project is not a repo: give a repo's folder as repo."),
                     "milestone": id("Its milestone, by name or id (M-3), one of the project's: project_get lists them. It needs project."),
                     "estimate": { "type": ["integer", "string"], "description": "How big it is: a whole number on the team's scale or, where the scale is t-shirt sizes, a size such as S (S is 2: XS 1, S 2, M 3, L 5, XL 8). On a Linear ticket it must be one of the scale of its team; a local ticket takes any whole number." },
+                    "labels": { "type": "array", "items": { "type": "string" }, "description": "Its labels, by name. A new name makes a label on a local ticket; a Linear ticket takes only the labels of its team or workspace." },
                     "review": id("Deprecated: an agent's finished work goes to the task's assignee, waiting in review on them. A party given here (operator or bot:<name>) is added as a watcher instead; none adds nobody."),
                     "host": { "type": "string", "enum": ["local", "linear"], "default": "local", "description": "Where the ticket lives: local (default), or linear to make it a Linear issue, which replaces creating it through the Linear MCP: it appears here at once and gets its key (WW-9514) when Linear answers. It needs Linear connected in Settings → Integrations; its repo, agent and plan stay local. A Linear ticket's parent must be a Linear ticket too, but a local ticket can be a subtask of a Linear one (it stays here). A Linear ticket is worked directly, like any ticket: assign it to the operator or a bot, give it a repo and move it to planning or in_development; its plan, worktree and pull request are its own. Don't make an Agent Hub ticket to stand for a Linear one. A bot given as assignee is kept here as the delegate, and Linear shows the operator." },
                     "team": id("With host linear: the Linear team's key (WW), name or id; it may be left out when only one team is on."),
@@ -2551,6 +2662,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                     "project": { "type": ["string", "null"], "description": "Put the task in this project, by its name or id (P-3), or take it out of its project with null. A project is not a repo: give a repo's folder as repo." },
                     "milestone": { "type": ["string", "null"], "description": "Put the task in this milestone, by name or id (M-3), one of the project it's in (project_get lists them), or take it out of its milestone with null. Changing the project takes it out of a milestone the new project doesn't have." },
                     "estimate": { "type": ["integer", "string", "null"], "description": "How big it is: a whole number on the team's scale or, where the scale is t-shirt sizes, a size such as S (S is 2: XS 1, S 2, M 3, L 5, XL 8); null clears it. On a Linear ticket it must be one of the scale of its team." },
+                    "labels": { "type": "array", "items": { "type": "string" }, "description": "Its labels, by name, in place of those it has; [] takes them all off. A new name makes a label on a local ticket; a Linear ticket takes only the labels of its team or workspace." },
                     "priority": { "type": "string", "enum": ["urgent", "high", "normal", "low"] },
                     "strongest": strongest("Whether it runs the strongest model, from its next start"),
                     "outcome": id("What the work ended with so far."),
@@ -3744,6 +3856,29 @@ mod tests {
         assert!(run("task_list", json!({"project": "/work/wg"})).is_err());
         assert_eq!(base.tasks().get(id).unwrap().repo, Some(PathBuf::from("/work/wg")));
         assert!(parse("task_update", &json!({"id": id.to_string(), "project": ""})).is_err());
+    }
+
+    #[test]
+    fn labels_are_named_made_on_a_local_ticket_listed_by_and_replaced() {
+        let hub = std::sync::Arc::new(ar_data::Hub::in_memory().unwrap());
+        let mut base = HubTasks::new(hub.clone()).unwrap();
+        let home = ThreadRef { repo: "/bots/hubie".into(), id: "hubie".into() };
+        let bot = Role::Bot { id: "hubie".into() };
+        let mut run = |tool: &str, args: Value| {
+            carry_out(&mut base, &bot, &home, &home.repo, parse(tool, &args).unwrap()).unwrap()
+        };
+        run("task_create", json!({"title": "Sign it", "labels": ["Bug", "Design"]})).unwrap();
+        run("task_create", json!({"title": "Other", "labels": ["bug"]})).unwrap();
+        let got = run("task_get", json!({"id": "AH-1"})).unwrap();
+        assert!(got.contains("Labels: Bug, Design"), "{got}");
+        let listed = run("task_list", json!({"labels": ["DESIGN"]})).unwrap();
+        assert!(listed.contains("Sign it") && !listed.contains("Other"), "{listed}");
+        assert!(run("task_list", json!({"labels": ["Nope"]})).unwrap_err().contains("no label"));
+        run("task_update", json!({"id": "AH-1", "labels": ["Design"]})).unwrap();
+        let got = run("task_get", json!({"id": "AH-1"})).unwrap();
+        assert!(got.contains("Labels: Design") && got.contains("removed the label Bug"), "{got}");
+        run("task_update", json!({"id": "AH-1", "labels": []})).unwrap();
+        assert!(!run("task_get", json!({"id": "AH-1"})).unwrap().contains("Labels:"));
     }
 
     #[test]

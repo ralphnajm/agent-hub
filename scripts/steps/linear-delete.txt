@@ -19,6 +19,8 @@ click All tickets
 click WW-1 Sync the board
 settled
 enabled Delete ticket
+scroll 1150 600 10
+settled
 click Delete ticket
 text Delete ticket?
 # The shot shows its note that Linear archives it too (plain text isn't in the accessibility tree).

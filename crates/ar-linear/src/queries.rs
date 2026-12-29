@@ -48,8 +48,16 @@ pub const STATES: &str = "query States($after: String) {
   }
 }";
 
+/// The labels of every team and of the workspace, archived ones too, a page at a time.
+pub const LABELS: &str = "query Labels($after: String) {
+  issueLabels(first: 100, after: $after, includeArchived: true) {
+    nodes { id name color isGroup archivedAt team { id } }
+    pageInfo { hasNextPage endCursor }
+  }
+}";
+
 const ISSUE_FIELDS: &str = "fragment IssueFields on Issue {
-  id identifier url title description priority estimate createdAt updatedAt archivedAt trashed
+  id identifier url title description priority estimate labelIds createdAt updatedAt archivedAt trashed
   team { id }
   state { id name type color }
   assignee { id } creator { id } parent { id } project { id } projectMilestone { id }
@@ -162,6 +170,10 @@ pub fn workspace(key: &str) -> Request {
 
 pub fn reference(after: Option<&str>, key: &str) -> Request {
     request("Reference", REFERENCE, &json!({ "after": after }), key)
+}
+
+pub fn labels(after: Option<&str>, key: &str) -> Request {
+    request("Labels", LABELS, &json!({ "after": after }), key)
 }
 
 pub fn states(after: Option<&str>, key: &str) -> Request {

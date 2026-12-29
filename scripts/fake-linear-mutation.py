@@ -47,11 +47,21 @@ elif operation == "IssueUpdate":
     # What the issue is said to be afterwards: its estimate, project and milestone are echoed by
     # the next read of it (fake-linear-overlay.py), as Linear would, and its description.
     # (Real Linear keeps what was sent; the recorded answer would put the old text back.)
-    sent = {k: v for k, v in variables["input"].items() if k in ("description", "estimate", "projectMilestoneId", "projectId")}
+    sent = {
+        k: v
+        for k, v in variables["input"].items()
+        if k in ("description", "estimate", "projectMilestoneId", "projectId", "addedLabelIds", "removedLabelIds")
+    }
     if sent:
         overlay = state / "linear-issue-overlay.json"
         kept = json.loads(overlay.read_text()) if overlay.exists() else {}
-        kept.setdefault(variables["id"], {}).update(sent)
+        issue = kept.setdefault(variables["id"], {})
+        # Labels add up over the edits: what was put on and taken off so far.
+        for gained, lost in (("addedLabelIds", "removedLabelIds"), ("removedLabelIds", "addedLabelIds")):
+            ids = sent.pop(gained, [])
+            issue[lost] = [i for i in issue.get(lost, []) if i not in ids]
+            issue[gained] = sorted(set(issue.get(gained, []) + ids))
+        issue.update(sent)
         overlay.write_text(json.dumps(kept))
     fixture("issue_update.json")
 elif operation == "CommentUpdate":

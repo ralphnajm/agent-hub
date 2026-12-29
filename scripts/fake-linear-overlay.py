@@ -13,6 +13,9 @@ if overlay_path.exists():
         sent = overlay.get(node["id"], {})
         if "description" in sent:
             node["description"] = sent["description"]
+        if sent.get("addedLabelIds") or sent.get("removedLabelIds"):
+            had = [i for i in node.get("labelIds", []) if i not in sent.get("removedLabelIds", [])]
+            node["labelIds"] = had + [i for i in sent.get("addedLabelIds", []) if i not in had]
         if "estimate" in sent:
             node["estimate"] = sent["estimate"]
         if "projectMilestoneId" in sent:

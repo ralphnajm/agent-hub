@@ -26,8 +26,8 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::{AgentKind, Provider};
 use ar_data::app_usage::{Command, How};
 use ar_tasks::{
-    AgentChange, AgentSpec, Assignee, Edit, EstimateScale, MilestoneId, Op, Party, Priority, ProjectId, Status, Task,
-    TaskId,
+    AgentChange, AgentSpec, Assignee, Edit, EstimateScale, LabelId, MilestoneId, Op, Party, Priority, ProjectId,
+    Remote, Status, Task, TaskId,
 };
 
 /// A property a chip shows and its picker sets.
@@ -44,6 +44,7 @@ pub enum Field {
     Milestone,
     /// How big it is, on its team's scale (on a ticket's page only).
     Estimate,
+    Labels,
     BlockedBy,
     Blocking,
     /// The people and bots who watch a task (on its page only).
@@ -62,6 +63,7 @@ impl Field {
             Self::Agent => Command::TicketModel,
             Self::Project => Command::TicketProject,
             Self::Milestone => Command::TicketMilestone,
+            Self::Labels => Command::TicketLabels,
             Self::Repo | Self::Estimate | Self::BlockedBy | Self::Blocking | Self::Watchers | Self::Host => {
                 return None;
             }
@@ -86,7 +88,9 @@ impl Field {
                 Some(format!("Make this change on {}", remote.host.label()).into())
             }
             Self::Host => Some("Move to Linear… is in the ticket's menu".into()),
-            Self::Status | Self::Priority | Self::Assignee | Self::Milestone => view.hosted_edit_reason(task, cx),
+            Self::Status | Self::Priority | Self::Assignee | Self::Milestone | Self::Labels => {
+                view.hosted_edit_reason(task, cx)
+            }
         }
     }
 
@@ -101,6 +105,7 @@ impl Field {
             Self::Project => "Add to project…",
             Self::Milestone => "Set milestone…",
             Self::Estimate => "Set estimate…",
+            Self::Labels => "Add labels…",
             Self::BlockedBy => "Blocked by…",
             Self::Blocking => "Blocking…",
             Self::Watchers => "Change watchers…",
@@ -117,13 +122,14 @@ impl Field {
             Self::Agent => Some("G"),
             Self::Project => Some("Shift+P"),
             Self::Milestone => Some("Shift+M"),
+            Self::Labels => Some("L"),
             _ => None,
         }
     }
 
     /// Whether choosing leaves the picker open, for fields with several values.
     fn stays_open(self) -> bool {
-        matches!(self, Self::BlockedBy | Self::Blocking | Self::Watchers)
+        matches!(self, Self::Labels | Self::BlockedBy | Self::Blocking | Self::Watchers)
     }
 }
 
@@ -164,6 +170,7 @@ pub struct Props {
     pub milestone: Option<MilestoneId>,
     /// How big it is (set on its page only).
     pub estimate: Option<u32>,
+    pub labels: Vec<LabelId>,
     pub blocked_by: Vec<TaskId>,
     pub parent: Option<TaskId>,
     /// A Linear team's id when it's made in Linear; none is local. Not remembered after a create.
@@ -182,6 +189,7 @@ impl Default for Props {
             in_project: None,
             milestone: None,
             estimate: None,
+            labels: Vec::new(),
             blocked_by: Vec::new(),
             parent: None,
             linear_team: None,
@@ -207,6 +215,10 @@ enum Pick {
     Project(Option<ProjectId>),
     Milestone(Option<MilestoneId>),
     Estimate(Option<u32>),
+    /// Puts the labels of this name on, or takes them off.
+    Label(String),
+    /// Makes a label of this name and puts it on.
+    NewLabel(String),
     BlockedBy(TaskId),
     Blocking(TaskId),
     /// Starts or stops `party` watching.
@@ -222,6 +234,8 @@ enum Mark {
     /// A person's or bot's face.
     Party(Party),
     Host(ar_tasks::Host),
+    /// A label's colour.
+    Dot(String),
 }
 
 /// An entry of a picker.
@@ -306,6 +320,7 @@ impl WorkspaceView {
                     in_project: task.project,
                     milestone: task.milestone,
                     estimate: task.estimate,
+                    labels: task.labels.clone(),
                     blocked_by: task.blocked_by.clone(),
                     parent: task.parent,
                     linear_team: None,
@@ -537,6 +552,10 @@ impl WorkspaceView {
             }))
             .collect(),
             Field::Estimate => self.estimate_choices(picker.target, &props, &query, cx),
+            Field::Labels => {
+                let typed = picker.search.read(cx).value().trim().to_owned();
+                self.label_choices(picker.target, &props, &typed, cx)
+            }
             Field::Host => self.host_choices(&props, cx),
             Field::BlockedBy | Field::Blocking => self.relation_choices(picker, &props, cx),
             Field::Watchers => match picker.target {
@@ -546,7 +565,9 @@ impl WorkspaceView {
         };
         let mut shown: Vec<Choice> = choices
             .into_iter()
-            .filter(|choice| matches!(choice.pick, Pick::Back) || matches_query(&query, &[&choice.label]))
+            .filter(|choice| {
+                matches!(choice.pick, Pick::Back | Pick::NewLabel(_)) || matches_query(&query, &[&choice.label])
+            })
             .collect();
         // Each group's heading shows once, above its first entry left.
         let mut previous = None;
@@ -663,6 +684,73 @@ impl WorkspaceView {
             ));
         }
         choices
+    }
+
+    /// Where `target` is on Linear, as far as its labels care: none for a local ticket.
+    fn linear_remote(&self, target: Target, props: &Props, cx: &App) -> Option<Remote> {
+        match target {
+            Target::Task(id) => {
+                let remote = self.tasks.tasks().get(id)?.remote.as_ref();
+                remote.filter(|remote| remote.host == ar_tasks::Host::Linear).cloned()
+            }
+            Target::Draft => {
+                let team = props.linear_team.clone()?;
+                let conn = self.linear_connection.read(cx).get();
+                let conn = conn.as_ref()?;
+                Some(Remote { scope: Some(team), ..Remote::new(ar_tasks::Host::Linear, &conn.id) })
+            }
+        }
+    }
+
+    /// The labels offered, those the ticket has checked, and on a local ticket a new one of
+    /// the name `typed` when there's none.
+    fn label_choices(&self, target: Target, props: &Props, typed: &str, cx: &App) -> Vec<Choice> {
+        let labels = self.tasks.tasks().labels();
+        let remote = self.linear_remote(target, props, cx);
+        let has = ar_tasks::labels::of(labels, &props.labels);
+        let mut offered = ar_tasks::labels::offered(labels, remote.as_ref());
+        // One it has that isn't offered (retired, or kept from before it moved) can still come off.
+        for label in &has {
+            if !offered.iter().any(|other| other.is_named(&label.name)) {
+                offered.push(label);
+            }
+        }
+        offered.sort_by_key(|label| label.name.to_lowercase());
+        let mut choices: Vec<Choice> = offered
+            .iter()
+            .map(|label| {
+                Choice::new(
+                    label.name.clone(),
+                    Mark::Dot(label.color.clone()),
+                    has.iter().any(|had| had.is_named(&label.name)),
+                    Pick::Label(label.name.clone()),
+                )
+            })
+            .collect();
+        if remote.is_none() && !typed.is_empty() && !offered.iter().any(|label| label.is_named(typed)) {
+            let mark = Mark::Icon(IconName::Plus, cx.theme().muted_foreground);
+            choices.push(Choice::new(format!("Create “{typed}”"), mark, false, Pick::NewLabel(typed.to_owned())));
+        }
+        choices
+    }
+
+    /// What `target`'s labels become once `name` is picked: its labels of that name come
+    /// off, or the one offered goes on.
+    fn labels_after(&self, target: Target, props: &Props, name: &str, cx: &App) -> Vec<LabelId> {
+        let labels = self.tasks.tasks().labels();
+        let remote = self.linear_remote(target, props, cx);
+        let mut after = props.labels.clone();
+        let had: Vec<&LabelId> = ar_tasks::labels::of(labels, &props.labels)
+            .into_iter()
+            .filter(|label| label.is_named(name))
+            .map(|label| &label.id)
+            .collect();
+        if had.is_empty() {
+            after.extend(ar_tasks::labels::named(labels, name, remote.as_ref(), &[]).map(|label| label.id.clone()));
+        } else {
+            after.retain(|id| !had.contains(&id));
+        }
+        after
     }
 
     /// The Linear teams that are on, as the places a new ticket can be made besides here.
@@ -860,6 +948,25 @@ impl WorkspaceView {
                 picker.search.update(cx, |search, cx| search.set_value("", window, cx));
             }
         };
+        // The labels as the pick leaves them.
+        let labels = match &pick {
+            Pick::Label(name) => Some(self.labels_after(target, &props, name, cx)),
+            Pick::NewLabel(name) => match self.tasks.create_label(name) {
+                Ok(made) => {
+                    // The search is done with: the whole list shows again, the new one checked.
+                    if let Some(picker) = &mut self.board.picker {
+                        picker.highlighted = 0;
+                        picker.search.update(cx, |search, cx| search.set_value("", window, cx));
+                    }
+                    Some(props.labels.iter().cloned().chain([made]).collect())
+                }
+                Err(err) => {
+                    super::notifications::toast(gpui_component::notification::Notification::error(err.to_string()), cx);
+                    return;
+                }
+            },
+            _ => None,
+        };
         let chosen = props.agent.as_ref();
         let agent_change = match &pick {
             Pick::Back => {
@@ -914,6 +1021,9 @@ impl WorkspaceView {
                     Pick::Estimate(estimate) if estimate != props.estimate => {
                         Some(Op::Edit { id, edit: Edit { estimate: Some(estimate), ..Edit::default() } })
                     }
+                    Pick::Label(_) | Pick::NewLabel(_) => labels
+                        .filter(|labels| *labels != props.labels)
+                        .map(|labels| Op::Edit { id, edit: Edit { labels: Some(labels), ..Edit::default() } }),
                     Pick::BlockedBy(by) if props.blocked_by.contains(&by) => Some(Op::Unblock { id, by }),
                     Pick::BlockedBy(by) => Some(Op::Block { id, by }),
                     Pick::Blocking(other) => {
@@ -948,6 +1058,7 @@ impl WorkspaceView {
                         Pick::Repo(repo) => form.props.repo = repo,
                         Pick::Host(team) => {
                             form.props.linear_team = team;
+                            form.props.labels.clear();
                             // A teammate or bot is a choice of the other place: start over.
                             form.props.assignee = Assignee::Unassigned;
                         }
@@ -958,6 +1069,7 @@ impl WorkspaceView {
                             form.props.in_project = project;
                         }
                         Pick::Milestone(milestone) => form.props.milestone = milestone,
+                        Pick::Label(_) | Pick::NewLabel(_) => form.props.labels = labels.unwrap_or_default(),
                         Pick::BlockedBy(by) => {
                             if let Some(at) = form.props.blocked_by.iter().position(|known| *known == by) {
                                 form.props.blocked_by.remove(at);
@@ -1082,6 +1194,7 @@ impl WorkspaceView {
                     Mark::Provider(provider) => provider_icon(provider).size(IconSize::Md.px()).into_any_element(),
                     Mark::Party(party) => self.party_mark(&party, IconSize::Md, cx),
                     Mark::Host(host) => crate::ui::assets::host_icon(host).size(IconSize::Md.px()).into_any_element(),
+                    Mark::Dot(color) => mark_slot(crate::ui::labels::dot(&color, cx)).into_any_element(),
                 };
                 let (hover, chosen) = (view.clone(), view.clone());
                 let pick = choice.pick.clone();
@@ -1243,6 +1356,7 @@ mod tests {
             in_project: Some(ProjectId(2)),
             milestone: None,
             estimate: None,
+            labels: Vec::new(),
             blocked_by: vec![TaskId(3)],
             parent: Some(TaskId(1)),
             linear_team: Some("team-ww".into()),

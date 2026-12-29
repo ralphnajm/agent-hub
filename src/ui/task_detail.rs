@@ -539,6 +539,7 @@ impl WorkspaceView {
             "p" => Field::Priority,
             "a" => Field::Assignee,
             "g" => Field::Agent,
+            "l" => Field::Labels,
             "shift-p" => Field::Project,
             // Only a ticket in a project has a milestone.
             "shift-m" if self.tasks.tasks().get(id).is_some_and(|task| task.project.is_some()) => Field::Milestone,
@@ -1439,6 +1440,9 @@ impl WorkspaceView {
                 None => "took it out of its milestone".into(),
             };
         }
+        if let Change::Set { field: ar_tasks::history::Field::Labels, from, to } = change {
+            return ar_tasks::labels::changed(self.tasks.tasks().labels(), from, to);
+        }
         describe_with(change, &|kept| self.shown_key(kept))
     }
 
@@ -1592,6 +1596,10 @@ impl WorkspaceView {
                 cx,
             )
         });
+        // The row that opens the picker leads, so putting a label on doesn't move it.
+        let add_label = chip(self, Field::Labels, muted_icon(IconName::Tag), "Add labels…".to_owned(), true, cx);
+        let labels = ar_tasks::labels::of(self.tasks.tasks().labels(), &task.labels);
+        let label_chips: Vec<AnyElement> = labels.iter().map(|label| crate::ui::labels::full_chip(label, cx)).collect();
         let work = self.render_work_row(task, cx);
         let watchers = self.watcher_rows(task, cx);
         let blockers: Vec<Task> =
@@ -1645,6 +1653,11 @@ impl WorkspaceView {
                     .child(repo)
                     .child(in_project)
                     .children(milestone),
+            )
+            .child(
+                v_flex().child(property_heading("Labels", cx)).child(add_label).when(!label_chips.is_empty(), |this| {
+                    this.child(h_flex().flex_wrap().gap_1().px_2().pt_1().children(label_chips))
+                }),
             )
             .child(v_flex().child(property_heading("Watching", cx)).children(watchers))
             .child(
@@ -1857,6 +1870,8 @@ fn describe_with(change: &Change, shown: &dyn Fn(&str) -> String) -> String {
             (Field::Milestone, _) => "took it out of its milestone".into(),
             (Field::Estimate, Value::Number(estimate)) => format!("set the estimate to {estimate}"),
             (Field::Estimate, _) => "cleared the estimate".into(),
+            // Named where the labels are known ([`WorkspaceView::describe_change`]).
+            (Field::Labels, _) => "changed the labels".into(),
             (Field::Priority, Value::String(priority)) => format!("set the priority to {priority}"),
             (Field::Priority, _) => "changed the priority".into(),
             (Field::Parent, Value::String(parent)) => format!("made it a subtask of {}", shown(parent)),

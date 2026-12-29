@@ -100,6 +100,7 @@ pub const KINDS: &[&str] = &[
     crate::projects::Project::KIND,
     crate::project_updates::ProjectUpdate::KIND,
     crate::milestones::ProjectMilestone::KIND,
+    crate::labels::Label::KIND,
     crate::hosted::files::HostedFile::KIND,
 ];
 
@@ -120,6 +121,7 @@ pub fn load(read: &Reader<'_>) -> Result<Tasks, Error> {
         .map(|milestone| (milestone.id, milestone.project));
     Ok(Tasks::new(read.all::<Task>()?, next)
         .with_milestones(milestones)
+        .with_labels(crate::labels::all(read)?)
         .with_reviews(read.all::<PullRequest>()?, next_review)
         .with_plans(plans)
         .with_projects(projects.map(|project| project.id))

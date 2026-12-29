@@ -1,0 +1,72 @@
+# Labels on local tickets: L on a ticket's page opens the picker, where a new name makes a
+# label; picking one again takes it off. Rows and cards show the chips (+N past what fits),
+# New ticket takes labels, and the Label filter narrows the list.
+click Tickets
+text Search tickets
+click New ticket
+text Ticket title
+type Sign documents in the app
+key ctrl+Return
+entity task "title=Sign documents in the app"
+notext Ticket title
+click AH-1 Sign documents in the app
+text Leave a comment…
+key l
+text Add labels…
+type Bug
+key Return
+entity label id=l1 name=Bug
+entity task "title=Sign documents in the app" labels.0=l1
+# The search cleared and the picker stayed: the next name makes another.
+type Design
+key Return
+entity label id=l2 name=Design
+type Onboarding
+key Return
+type Customer-reported regression in the onboarding flow
+key Return
+type Infrastructure
+key Return
+sql SELECT json_array_length(body, '$.labels') FROM entities WHERE kind = 'task' => 5
+settled
+shot picker
+# Picking one it has takes it off.
+click Design
+sql SELECT json_array_length(body, '$.labels') FROM entities WHERE kind = 'task' => 4
+key Escape
+notext Create “Design”
+settled
+shot page
+text added the label Design
+text removed the label Design
+# New ticket carries what's picked in it.
+key Escape
+text Search tickets
+click New ticket
+text Ticket title
+type A second ticket with a title long enough to have to be cut short in the list beside its labels
+click 347 357                     # the Labels chip
+text Add labels…
+click Bug
+key Escape
+settled
+shot new-ticket
+key ctrl+Return
+entity task "title=A second ticket with a title long enough to have to be cut short in the list beside its labels" labels.0=l1
+notext Ticket title
+wait 7000                         # the toast covers the filter button until it has faded
+settled
+shot board
+click All tickets
+settled
+shot list
+# The filter keeps the tickets with the label.
+key f
+text Status
+click Label
+click Label: Design
+key Escape Escape
+notext AH-1 Sign documents in the app
+notext AH-2 A second ticket with a title long enough to have to be cut short in the list beside its labels
+settled
+shot filtered

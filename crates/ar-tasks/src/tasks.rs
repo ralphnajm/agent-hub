@@ -31,6 +31,7 @@ use ar_store::threads::{Participant, ThreadMeta, ThreadState};
 
 use crate::PullRequestHost;
 use crate::history::{Cause, Change, Entry, Field, PlanEvent};
+use crate::labels::{Label, LabelId};
 use crate::milestones::MilestoneId;
 use crate::model::{
     Actor, AgentSpec, Assignee, CommentThread, LineRange, MergeCommit, Party, PinState, Priority, PullRequestChange,
@@ -59,6 +60,7 @@ pub struct NewTask {
     pub milestone: Option<MilestoneId>,
     /// How big it is.
     pub estimate: Option<u32>,
+    pub labels: Vec<LabelId>,
     pub assignee: Assignee,
     pub agent: Option<AgentSpec>,
     /// Runs its agent's strongest model, unless it names a model.
@@ -107,6 +109,8 @@ pub struct Edit {
     /// milestone the new project doesn't have.
     pub milestone: Option<Option<MilestoneId>>,
     pub estimate: Option<Option<u32>>,
+    /// All its labels, in place of those it has.
+    pub labels: Option<Vec<LabelId>>,
     pub priority: Option<Priority>,
     pub outcome: Option<Option<String>>,
     /// Whether it runs its agent's strongest model.
@@ -540,6 +544,8 @@ pub struct Tasks {
     projects: BTreeSet<ProjectId>,
     /// The milestones not removed, with the project each is in.
     milestones: BTreeMap<MilestoneId, ProjectId>,
+    /// The labels a ticket may carry.
+    labels: Vec<Label>,
     /// The files hosts have of the texts here.
     hosted_files: crate::hosted::files::HostedFiles,
 }
@@ -564,6 +570,7 @@ impl Tasks {
             plans: BTreeMap::new(),
             projects: BTreeSet::new(),
             milestones: BTreeMap::new(),
+            labels: Vec::new(),
             hosted_files: crate::hosted::files::HostedFiles::default(),
         }
     }
@@ -598,6 +605,39 @@ impl Tasks {
     pub fn with_milestones(mut self, milestones: impl IntoIterator<Item = (MilestoneId, ProjectId)>) -> Self {
         self.milestones = milestones.into_iter().collect();
         self
+    }
+
+    /// These tasks with the `labels` tickets carry.
+    #[must_use]
+    pub fn with_labels(mut self, labels: Vec<Label>) -> Self {
+        self.labels = labels;
+        self
+    }
+
+    /// Every label, offered or not.
+    pub fn labels(&self) -> &[Label] {
+        &self.labels
+    }
+
+    /// Refuses a label `added` to a ticket that can't carry it: an unknown one and, on a
+    /// Linear ticket (its connection and team), one that isn't the team's or the workspace's.
+    fn check_labels<'a>(
+        &self,
+        added: impl IntoIterator<Item = &'a LabelId>,
+        linear: Option<(&str, Option<&str>)>,
+    ) -> Result<(), Refused> {
+        for id in added {
+            let Some(label) = self.labels.iter().find(|label| label.id == *id) else {
+                return Err(Refused::Invalid(format!("There's no label {id}")));
+            };
+            if linear.is_some_and(|(connection, team)| !label.fits(connection, team)) {
+                return Err(Refused::Invalid(format!(
+                    "{} isn't a label of this ticket's Linear team or workspace",
+                    label.name
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Refuses a milestone a ticket in `project` can't be put in: it needs a project, and the
@@ -1449,6 +1489,15 @@ impl Run<'_> {
             self.tasks.check_milestone(milestone, new.project, TaskId(self.tasks.next))?;
         }
         let id = TaskId(self.tasks.next);
+        let mut labels = Vec::new();
+        for label in std::mem::take(&mut new.labels) {
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
+        let linear = new.host.as_ref().filter(|target| target.host == Some(Host::Linear));
+        self.tasks
+            .check_labels(&labels, linear.map(|target| (target.connection.as_str(), Some(target.team.as_str()))))?;
         if new.agent.is_some() {
             new.assignee = self.party_for_agent(new.assignee);
         }
@@ -1476,6 +1525,7 @@ impl Run<'_> {
             project: new.project,
             milestone: new.milestone,
             estimate: new.estimate,
+            labels,
             assignee: new.assignee,
             delegate,
             agent: new.agent,
@@ -2194,6 +2244,22 @@ impl Run<'_> {
         if let Some(estimate) = edit.estimate {
             let from = std::mem::replace(&mut self.task_mut(id).estimate, estimate);
             self.set_if_changed(id, Field::Estimate, &from, &estimate);
+        }
+        if let Some(wanted) = edit.labels {
+            let task = &self.tasks.tasks[&id];
+            let mut labels = Vec::new();
+            for label in wanted {
+                if !labels.contains(&label) {
+                    labels.push(label);
+                }
+            }
+            let linear = task.remote.as_ref().filter(|remote| remote.host == Host::Linear);
+            self.tasks.check_labels(
+                labels.iter().filter(|label| !task.labels.contains(label)),
+                linear.map(|remote| (remote.connection.as_str(), remote.scope.as_deref())),
+            )?;
+            let from = std::mem::replace(&mut self.task_mut(id).labels, labels.clone());
+            self.set_if_changed(id, Field::Labels, &from, &labels);
         }
         if let Some(priority) = edit.priority {
             let from = std::mem::replace(&mut self.task_mut(id).priority, priority);

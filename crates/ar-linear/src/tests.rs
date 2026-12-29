@@ -218,12 +218,16 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
     let cursor = pull(&hub, &http, Cursor::default(), NOW, Vec::new()).unwrap();
     assert_eq!(
         asked(dir.path()),
-        ["Workspace", "Reference", "States", "ProjectStatuses", "Issues", "ProjectsById", "IssuesById"]
+        ["Workspace", "Reference", "States", "Labels", "ProjectStatuses", "Issues", "ProjectsById", "IssuesById"]
     );
     assert_eq!(cursor.import.as_ref().and_then(|import| import.after.as_deref()), Some("cursor-1"));
     assert!(cursor.teams.is_empty(), "the import isn't done");
     let one = task(&hub, "iss-1").unwrap();
     assert_eq!((one.key().as_str(), one.status), ("WW-1", Status::InDevelopment));
+    assert_eq!(one.labels.iter().map(|label| label.0.as_str()).collect::<Vec<_>>(), ["label-bug", "label-design"]);
+    let labels = hub.read(ar_tasks::labels::all).unwrap();
+    // The group isn't a label to put on a ticket; the archived one isn't offered.
+    assert_eq!((labels.len(), labels.iter().filter(|label| label.archived).count()), (5, 1));
     let linked = hub.read(|read| connection(read, Host::Linear)).unwrap().unwrap();
     assert_eq!(linked.viewer.as_ref().and_then(|viewer| viewer.login.as_deref()), Some("ada"));
     assert_eq!(linked.states[WW].states.len(), 7);
@@ -237,14 +241,14 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
     // The comments of that page are read next, apart from its issues; mid-import the key isn't
     // asked about again.
     let cursor = pull(&hub, &http, cursor, NOW + 1, Vec::new()).unwrap();
-    assert_eq!(&asked(dir.path())[7..], ["IssueComments"]);
+    assert_eq!(&asked(dir.path())[8..], ["IssueComments"]);
     assert!(cursor.import.as_ref().is_some_and(|import| import.comments.is_none()));
     // Then the next page of issues, and its comments finish the import.
     let cursor = pull(&hub, &http, cursor, NOW + 2, Vec::new()).unwrap();
-    assert_eq!(&asked(dir.path())[8..], ["Issues"]);
+    assert_eq!(&asked(dir.path())[9..], ["Issues"]);
     assert!(cursor.import.as_ref().is_some_and(|import| import.issues_done && import.comments.is_some()));
     let cursor = pull(&hub, &http, cursor, NOW + 3, Vec::new()).unwrap();
-    assert_eq!(&asked(dir.path())[9..], ["IssueComments"]);
+    assert_eq!(&asked(dir.path())[10..], ["IssueComments"]);
     assert!(cursor.import.is_none() && cursor.teams.contains(WW) && cursor.issues_after.is_some());
     // WW-1's project came by id with it, so the ticket is in a project already.
     let project = hub.read(|read| project_by_remote(read, Host::Linear, "proj-1")).unwrap().unwrap();
@@ -565,6 +569,7 @@ fn every_query_stays_under_a_quarter_of_linears_complexity_cap() {
         queries::workspace(key),
         queries::reference(Some("c"), key),
         queries::states(Some("c"), key),
+        queries::labels(Some("c"), key),
         queries::import_page(&teams, "2026-09-15T00:00:00Z", Some("c"), key),
         queries::changed_issues(&teams, "2026-09-15T00:00:00Z", Some("c"), key),
         queries::changed_comments(&teams, "2026-09-15T00:00:00Z", Some("c"), key),
@@ -735,6 +740,7 @@ fn stored_ticket(id: &str, n: u32) -> PulledTicket {
         project: None,
         milestone: None,
         estimate: None,
+        labels: Vec::new(),
         created: 1_000,
         updated: 2_000,
         archived: false,
@@ -842,7 +848,7 @@ fn projects_statuses_and_updates_are_read_from_their_answers() {
 #[test]
 fn a_cursor_from_before_projects_loads_and_starts_their_import() {
     let old = serde_json::json!({
-        "teams": [WW], "issues_after": 5, "comments_after": 5, "reference_at": 5, "issue_fields": 1,
+        "teams": [WW], "issues_after": 5, "comments_after": 5, "reference_at": 5, "issue_fields": ISSUE_FIELDS_VERSION,
     });
     let cursor = Cursor::of(Some(&old));
     assert_eq!((cursor.projects_after, cursor.projects_import.clone(), cursor.updates_after), (None, None, None));

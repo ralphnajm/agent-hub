@@ -259,6 +259,7 @@ mod tests {
                 project: None,
                 milestone: None,
                 estimate: None,
+                labels: Vec::new(),
                 created: self.now - 600,
                 updated: self.now - 300,
                 archived: false,

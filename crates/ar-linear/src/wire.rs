@@ -8,8 +8,8 @@ use ar_tasks::connection::ProjectStatusDef;
 use ar_tasks::connection::WorkflowState;
 use ar_tasks::estimates::{EstimateKind, EstimateScale};
 use ar_tasks::hosted::{
-    PulledComment, PulledMilestone, PulledPerson, PulledProject, PulledProjectStatus, PulledProjectUpdate, PulledTeam,
-    PulledTicket,
+    PulledComment, PulledLabel, PulledMilestone, PulledPerson, PulledProject, PulledProjectStatus, PulledProjectUpdate,
+    PulledTeam, PulledTicket,
 };
 use serde_json::Value;
 
@@ -75,6 +75,31 @@ pub fn reference(data: &Value) -> Reference {
         users: nodes(&data["users"]).filter_map(person).collect(),
         next_users: next(&data["users"]["pageInfo"]),
     }
+}
+
+/// A page of labels.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Labels {
+    pub found: Vec<PulledLabel>,
+    pub next: Option<String>,
+}
+
+/// A page of labels. A label group is left out: it isn't put on an issue.
+pub fn labels(data: &Value) -> Labels {
+    let connection = &data["issueLabels"];
+    let found = nodes(connection)
+        .filter(|node| node["isGroup"].as_bool() != Some(true))
+        .filter_map(|node| {
+            Some(PulledLabel {
+                id: text(&node["id"])?,
+                name: text(&node["name"])?,
+                color: text(&node["color"]).unwrap_or_default(),
+                team: text(&node["team"]["id"]),
+                archived: node["archivedAt"].is_string(),
+            })
+        })
+        .collect();
+    Labels { found, next: next(&connection["pageInfo"]) }
 }
 
 /// A workflow state, the team it's of, and where it is in the team's order.
@@ -185,6 +210,7 @@ fn ticket(node: &Value) -> Option<PulledTicket> {
         milestone: text(&node["projectMilestone"]["id"]),
         // Linear keeps it as a float, but a scale's values are whole numbers.
         estimate: node["estimate"].as_f64().filter(|value| *value >= 0.0).map(estimate_of),
+        labels: node["labelIds"].as_array().into_iter().flatten().filter_map(text).collect(),
         previous_keys: node["previousIdentifiers"].as_array().into_iter().flatten().filter_map(text).collect(),
         created,
         updated: seconds(&node["updatedAt"]).unwrap_or(created),

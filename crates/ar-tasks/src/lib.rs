@@ -19,6 +19,7 @@
 //! - [`projects`]: groups of tickets with a lead, a status and dates.
 //! - [`project_updates`]: a written update on a project with a health, the latest giving the project's.
 //! - [`milestones`]: the steps of a project that its tickets belong to.
+//! - [`labels`]: the labels tickets carry.
 //! - [`estimates`]: the scale a ticket's estimate is chosen from.
 //! - [`data`]: the tasks in the data layer, changed by [`TaskAction`]s.
 //! - [`pull_request_threads`]: a review's comment threads through its updates.
@@ -41,6 +42,7 @@ pub mod history;
 pub mod hosted;
 pub mod hosted_keys;
 pub mod keys;
+pub mod labels;
 pub mod legacy;
 pub mod legacy_reviews;
 pub mod mentions;
@@ -86,6 +88,7 @@ pub use data::TaskAction;
 pub use estimates::{EstimateKind, EstimateScale};
 pub use files::FileStore;
 pub use hosted::{HostedAction, Pulled};
+pub use labels::{CreateLabel, Label, LabelId};
 pub use milestones::{MilestoneAction, MilestoneId, ProjectMilestone};
 pub use model::{
     Actor, AgentSpec, Assignee, OPERATOR, Party, Priority, Ran, Status, Task, TaskFile, TaskId, ThreadRef,

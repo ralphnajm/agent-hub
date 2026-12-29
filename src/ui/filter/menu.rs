@@ -26,7 +26,7 @@ use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::app_usage::{Command, How};
 
 const PANEL_WIDTH: f32 = 248.;
-const LIST_HEIGHT: f32 = 480.;
+const LIST_HEIGHT: f32 = 504.;
 /// Values listed at most when "Add filter…" finds them across fields.
 const MAX_FOUND: usize = 40;
 
@@ -661,6 +661,9 @@ pub fn mark(mark: Mark, cx: &App) -> Option<AnyElement> {
         Mark::None => None,
         Mark::Bot(id) => Some(BotAvatar::new(id, IconSize::Md.px()).into_any_element()),
         Mark::Provider(provider) => Some(provider_icon(provider).size(IconSize::Md.px()).into_any_element()),
+        Mark::Dot(color) => {
+            Some(crate::ui::task_picker::mark_slot(crate::ui::labels::dot(&color, cx)).into_any_element())
+        }
         Mark::Host(host) => Some(
             crate::ui::assets::host_icon(host)
                 .size(IconSize::Md.px())

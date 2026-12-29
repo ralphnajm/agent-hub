@@ -49,6 +49,8 @@ pub struct Filter {
     /// Any of these; all statuses when empty.
     pub statuses: Vec<Status>,
     pub parent: Option<TaskId>,
+    /// Any of these labels; every ticket when empty.
+    pub labels: Vec<crate::labels::LabelId>,
     pub created_by: Option<Actor>,
     /// Words that must all appear in the title or purpose, ignoring case.
     pub text: Option<String>,
@@ -84,6 +86,7 @@ impl Filter {
             && self.assignee.as_ref().is_none_or(|assignee| assignee.matches(task))
             && self.agent.is_none_or(|kind| task.agent.as_ref().is_some_and(|agent| agent.is_of(kind)))
             && (self.statuses.is_empty() || self.statuses.contains(&task.status))
+            && (self.labels.is_empty() || self.labels.iter().any(|label| task.labels.contains(label)))
             && self.parent.is_none_or(|parent| task.parent == Some(parent))
             && self.created_by.as_ref().is_none_or(|actor| task.created_by == *actor)
             && self.text.as_deref().is_none_or(|text| contains_words(task, text))

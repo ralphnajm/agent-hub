@@ -74,6 +74,8 @@ pub enum Mark {
     Provider(Provider),
     /// A host's logo.
     Host(ar_tasks::Host),
+    /// A label's colour.
+    Dot(String),
 }
 
 /// A theme color, by its meaning.

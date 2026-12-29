@@ -19,7 +19,7 @@ use ar_tasks::people::{self, Person};
 use ar_tasks::project_updates::{self, Health, ProjectUpdate, ProjectUpdateAction, ProjectUpdateId};
 use ar_tasks::projects::{self, Project, ProjectAction, ProjectId};
 use ar_tasks::reviews::ReviewAction;
-use ar_tasks::{Applied, Op, ProjectMilestone, PullRequestId, Role, TaskId, Tasks};
+use ar_tasks::{Applied, CreateLabel, LabelId, Op, ProjectMilestone, PullRequestId, Role, TaskId, Tasks};
 
 /// Every task as last committed, and the people they can be for, with the
 /// change log's position it was read at.
@@ -291,6 +291,17 @@ impl TaskBook {
         self.snapshot = self.hub.read(snapshot)?;
         self.reindex();
         Ok(())
+    }
+
+    /// Makes a local label named `name` for the operator (the one of that name, if there
+    /// is one already): committed before it returns, the view refreshed.
+    pub fn create_label(&mut self, name: &str) -> Result<LabelId, TaskError> {
+        let action = CreateLabel::new(Role::Operator, name);
+        self.hub.apply(&stored::actor(&Role::Operator), &action)?;
+        let id = action.take().ok_or_else(|| TaskError::Data("the label wasn't made".into()))?;
+        self.snapshot = self.hub.read(snapshot)?;
+        self.reindex();
+        Ok(id)
     }
 
     /// The updates on project `id`, newest first.

@@ -262,8 +262,8 @@ pub struct Cursor {
 
 /// What an issue is read with, counted: when it's more than what the cursor says the stored
 /// tickets were read with, every team is imported again, page by page, once. (1: the estimate
-/// and the project milestone.)
-pub const ISSUE_FIELDS_VERSION: u32 = 1;
+/// and the project milestone. 2: the labels.)
+pub const ISSUE_FIELDS_VERSION: u32 = 2;
 
 /// The import of the milestones: every one of the teams' projects, a page at a time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -412,6 +412,8 @@ pub fn run(net: &Net<'_>, env: &mut Env<'_>) -> Result<Vec<Box<dyn Action>>, Fai
         env.cursor.import = None;
         env.cursor.issues_page = None;
         env.cursor.comments_page = None;
+        // What the issues refer to by id is read before them.
+        env.cursor.reference_at = 0;
     }
     let mut wanted = env.connection.scope.teams.clone();
     let mid_work = env.cursor.busy(&wanted) && env.connection.viewer.is_some();
@@ -764,6 +766,18 @@ fn read_reference(net: &Net<'_>) -> Result<HostedAction, Failure> {
         }
     }
     reference.teams = wire::teams(states);
+    let mut labels = Vec::new();
+    let mut after: Option<String> = None;
+    for _ in 0..queries::REFERENCE_PAGES {
+        let page = wire::labels(&net.call(&queries::labels(after.as_deref(), net.key))?);
+        labels.extend(page.found);
+        after = page.next;
+        if after.is_none() {
+            // Only a whole list tells which are gone.
+            reference.labels = Some(labels);
+            break;
+        }
+    }
     if let Some(dir) = net.avatars {
         avatars::keep(net.http, net.key, dir, &mut reference.people);
     }

@@ -116,6 +116,7 @@ named! {
         TicketModel = "ticket_model",
         TicketProject = "ticket_project",
         TicketMilestone = "ticket_milestone",
+        TicketLabels = "ticket_labels",
         ToggleSidebar = "toggle_sidebar",
         ToggleTerminal = "toggle_terminal",
         /// Fetching a repo's remotes, not those fetched by themselves.

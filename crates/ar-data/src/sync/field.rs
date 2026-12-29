@@ -13,6 +13,7 @@ pub struct FieldEdit {
     pub payload: Value,
     pub value: Value,
     pub running: bool,
+    pub failed: bool,
 }
 
 /// A field this connector owns remotely. The domain still decides how to
@@ -183,7 +184,13 @@ fn field_edits(read: &Reader<'_>, connector: &str, field: &RemoteField) -> Resul
         let (id, payload, value, state) = row?;
         let parse =
             |json| serde_json::from_str(json).map_err(|error| Error::Corrupt(format!("outbox field {id}: {error}")));
-        Ok(FieldEdit { payload: parse(&payload)?, value: parse(&value)?, id, running: state == "running" })
+        Ok(FieldEdit {
+            payload: parse(&payload)?,
+            value: parse(&value)?,
+            id,
+            running: state == "running",
+            failed: state == "failed",
+        })
     })
     .collect()
 }

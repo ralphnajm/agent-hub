@@ -38,12 +38,14 @@ pub enum IssueField {
     Project,
     /// The milestone of its project it's in. After the project, so a move goes out first.
     Milestone,
+    /// Its labels: those Linear has, sent as what was added and taken off.
+    Labels,
     /// Deleted here, archived there.
     Archived,
 }
 
 impl IssueField {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Title,
         Self::Description,
         Self::State,
@@ -53,6 +55,7 @@ impl IssueField {
         Self::Parent,
         Self::Project,
         Self::Milestone,
+        Self::Labels,
         Self::Archived,
     ];
 
@@ -67,6 +70,7 @@ impl IssueField {
             Self::Parent => "Parent",
             Self::Project => "Project",
             Self::Milestone => "Milestone",
+            Self::Labels => "Labels",
             Self::Archived => "Archive",
         }
     }
@@ -82,6 +86,7 @@ impl IssueField {
             Self::Parent => "parent",
             Self::Project => "project",
             Self::Milestone => "milestone",
+            Self::Labels => "labels",
             Self::Archived => "deleted",
         };
         RemoteField::new::<Task>(task.key(), field)
@@ -98,6 +103,7 @@ impl IssueField {
             Self::Parent => json!(task.parent),
             Self::Project => json!(task.project),
             Self::Milestone => json!(task.milestone),
+            Self::Labels => json!(task.labels),
             Self::Archived => json!(task.deleted),
         }
     }
@@ -138,6 +144,7 @@ impl IssueField {
             Self::Parent => task.parent = decode(previous)?,
             Self::Project => task.project = decode(previous)?,
             Self::Milestone => task.milestone = decode(previous)?,
+            Self::Labels => task.labels = decode(previous)?,
             Self::Archived => task.deleted = decode(previous)?,
         }
         Ok(())
@@ -182,6 +189,7 @@ impl IssueField {
                     None => return Ok(None),
                 },
             },
+            Self::Labels => json!(linear_labels(task)),
             Self::Title | Self::Description | Self::Estimate | Self::Archived => self.local(task),
         }))
     }
@@ -221,6 +229,7 @@ impl IssueField {
                 },
             },
             Self::Estimate => json!(baseline.map_or(task.estimate, |baseline| baseline.estimate)),
+            Self::Labels => json!(baseline.map_or_else(|| linear_labels(task), |baseline| baseline.labels.clone())),
             Self::Title | Self::Description | Self::Archived => self.local(task),
         })
     }
@@ -236,6 +245,7 @@ impl IssueField {
             Self::Parent => json!(ticket.parent),
             Self::Project => json!(ticket.project),
             Self::Milestone => json!(ticket.milestone),
+            Self::Labels => json!(sorted(ticket.labels.clone())),
             Self::Archived => json!(ticket.archived),
         }
     }
@@ -265,6 +275,9 @@ pub(super) struct IssueBaseline {
     milestone: Option<String>,
     #[serde(default)]
     estimate: Option<u32>,
+    /// The labels' ids in Linear, sorted.
+    #[serde(default)]
+    labels: Vec<String>,
 }
 
 impl Entity for IssueBaseline {
@@ -303,6 +316,7 @@ impl IssueBaseline {
             project: ticket.project.clone(),
             milestone: ticket.milestone.clone(),
             estimate: ticket.estimate,
+            labels: sorted(ticket.labels.clone()),
         };
         if tx.read().get::<Self>(&task.key()).map_err(invalid)?.as_ref() != Some(&value) {
             tx.put(&value);
@@ -370,6 +384,9 @@ pub struct IssueCreate {
     pub milestone: Option<String>,
     #[serde(default)]
     pub estimate: Option<u32>,
+    /// The labels' ids there.
+    #[serde(default)]
+    pub labels: Vec<String>,
 }
 
 /// Matches a create that reached Linear but whose acknowledgement was interrupted.
@@ -476,6 +493,17 @@ fn remote_milestone_id(
         .and_then(|remote| remote.id))
 }
 
+/// The labels of `task` Linear holds (not those made here), sorted.
+fn linear_labels(task: &Task) -> Vec<String> {
+    sorted(task.labels.iter().filter(|label| !label.is_local()).map(|label| label.0.clone()).collect())
+}
+
+fn sorted(mut ids: Vec<String>) -> Vec<String> {
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
 fn priority(priority: Priority) -> u8 {
     match priority {
         Priority::Urgent => 1,
@@ -519,6 +547,12 @@ pub(crate) fn queue_issue(tx: &mut Tx<'_>, before: &Task, task: &Task) -> Result
         if value == was {
             continue;
         }
+        // Labels go out as what was added and removed, and accepting this edit retires the ones that
+        // failed before it: it takes their changes with it, counting from where the first began.
+        let was = match edits.iter().find(|edit| edit.failed) {
+            Some(failed) if field == IssueField::Labels => failed.payload["was"].clone(),
+            _ => was,
+        };
         let edit = IssueEdit {
             task: task.id,
             issue: remote.id.clone().unwrap_or_default(),
@@ -601,6 +635,7 @@ pub(crate) fn queue_create(tx: &mut Tx<'_>, task: &Task) -> Result<(), Refused> 
             None => None,
         },
         estimate: task.estimate,
+        labels: linear_labels(task),
     };
     check_estimate(&conn, task)?;
     if task.parent.is_some() && create.parent.is_none() {
@@ -958,6 +993,7 @@ fn issue_sent(tx: &mut Tx<'_>, id: &str, edit: &IssueEdit) -> Result<(), Refused
             IssueField::Project => baseline.project = decode(edit.value.clone())?,
             IssueField::Milestone => baseline.milestone = decode(edit.value.clone())?,
             IssueField::Estimate => baseline.estimate = decode(edit.value.clone())?,
+            IssueField::Labels => baseline.labels = decode(edit.value.clone())?,
             _ => return Ok(()),
         }
         tx.put(&baseline);
@@ -989,6 +1025,7 @@ fn issue_created(tx: &mut Tx<'_>, create: &IssueCreate, issue: &PulledTicket) ->
         project: create.project.clone(),
         milestone: create.milestone.clone(),
         estimate: create.estimate,
+        labels: create.labels.clone(),
     });
     Ok(())
 }
@@ -1061,6 +1098,14 @@ fn move_to_linear(tx: &mut Tx<'_>, id: TaskId, team: &str) -> Result<(), Refused
         task.assignee = Assignee::operator();
         task.delegate = Some(Party::Bot { id });
     }
+    // A label Linear doesn't take there becomes the one of its name it does.
+    let labels = crate::labels::all(&tx.read()).map_err(invalid)?;
+    task.labels = crate::labels::for_team(
+        &labels,
+        &task.labels,
+        &conn.id,
+        task.remote.as_ref().and_then(|remote| remote.scope.as_deref()).unwrap_or_default(),
+    );
     task.updated = tx.now();
     tx.put(&task);
     queue_create(tx, &task)?;

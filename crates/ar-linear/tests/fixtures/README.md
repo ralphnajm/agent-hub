@@ -16,3 +16,7 @@ Milestones and estimates are hand-written the same way (`project_milestones*.jso
 `issueEstimation*` fields in `viewer_and_teams.json`), from the schema's `ProjectMilestone`,
 `Issue.estimate`, `Issue.projectMilestone`, `Team.issueEstimationType` and
 `IssueUpdateInput.projectMilestoneId`.
+
+Labels (`labels.json`, and the `labelIds` of the issue files) are hand-written the same way, from
+the schema's `IssueLabel`, `Query.issueLabels`, `Issue.labelIds`,
+`IssueUpdateInput.addedLabelIds` and `removedLabelIds`, and `IssueCreateInput.labelIds`.

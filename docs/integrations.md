@@ -42,7 +42,7 @@ Everything below was read on `gpui-rewrite` at `2a4b4742`.
 | HTTP | `curl` and `gh` as subprocesses ([`ar-profiles`](../crates/ar-profiles), `src/update.rs`, `ar-voice`, the gateway's client). No HTTP crate, no async runtime | |
 | Settings → Integrations | `Tab::Integrations` in [`settings/schema.rs`](../crates/ar-data/src/settings/schema.rs), hidden while it has no settings | Empty |
 
-Not there yet: labels on tickets, projects as things of their own, a pull request on neither a ticket nor
+Not there yet: projects as things of their own, a pull request on neither a ticket nor
 a thread (`PullRequestOn` has `Ticket` and `Thread`), and any code that talks to Linear or to GitHub's
 pull requests.
 
@@ -682,7 +682,7 @@ settled by asking Linear for that id. The ack (`LinearEditAction::IssueCreated`)
 and the baseline. A pull that finds a ticket without a key doesn't count it as gone. The host control
 (New ticket) is a chip beside Repo; `task_create` takes `host: "linear"` and `team` (id, key or name),
 for bots and agents too. The create sends the title, description, status, priority, assignee and
-parent; labels follow with ticket 7.
+parent, and since ticket 7 the labels.
 
 **Local → host, later: yes, one way.**
 
@@ -913,6 +913,11 @@ detail is.
   `issue.update` field.
 - **Depends on.** 5.
 - **Size.** M.
+- **Built** (AH-245). Label groups, descriptions and a management page are left out. A local ticket
+  takes any label, one per name; a Linear ticket only its team's and the workspace's, and can't make
+  one. A push sends `addedLabelIds` and `removedLabelIds`, so a label Agent Hub doesn't know stays
+  in Linear. Moving or creating in Linear matches local labels by name; the rest stay on the ticket,
+  unsent. A label made in Linear can take up to 15 minutes (the reference read) to show its name.
 
 ### 8. Projects
 

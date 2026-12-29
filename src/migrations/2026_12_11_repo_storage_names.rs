@@ -343,9 +343,11 @@ mod tests {
         assert_eq!(watch["watched"]["repo"], "/repo");
         assert_eq!(body("task_purge_cleanup", "r1")["review_repo"], "/repo");
         assert_eq!(body("policy", "hash"), json!({"repo": "/repo", "repo_key": "hash", "other_field": 42}));
-        for kind in ["catalog_request", "operator_profile", "author_profile", "profile_request"] {
+        for kind in ["catalog_request", "operator_profile", "profile_request"] {
             assert_eq!(body(kind, "existing-id"), json!({"repo": "/repo", "other_field": 42}));
         }
+        // Renamed too, then grouped by address (`git_authors_by_email`): this one has none.
+        assert!(all("author_profile").is_empty());
         // Renamed with the rest, then dropped by the last script (the app signs in itself now).
         assert!(all("mcp_sign_in").is_empty());
         let settings = hub.read(ar_data::settings::read).unwrap();

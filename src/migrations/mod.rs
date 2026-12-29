@@ -32,6 +32,8 @@ mod done_ticket_plans_archived;
 mod drop_done_fold;
 #[path = "2026_12_09_general_comments_as_comments.rs"]
 mod general_comments_as_comments;
+#[path = "2026_12_29_git_authors_by_email.rs"]
+mod git_authors_by_email;
 #[path = "2026_12_15_github_repo_sync_per_repo.rs"]
 mod github_repo_sync_per_repo;
 #[path = "2026_12_28_history_of_files_only.rs"]
@@ -142,6 +144,8 @@ pub const SCRIPTS: &[Script] = &[
     // accounts, then the accounts as lists.
     person_external_as_accounts::SCRIPT,
     person_accounts_as_lists::SCRIPT,
+    // Raw rows, which nothing else here reads but `repo_storage_names`, before it.
+    git_authors_by_email::SCRIPT,
     // Normalize old states before scripts that read typed threads, tasks and
     // history: those fail on a state the app no longer knows. Both scripts
     // read raw rows only, so they need nothing before them.
@@ -310,6 +314,24 @@ mod tests {
         people.iter().map(|person| (person.0["id"].as_str().unwrap_or_default().to_owned(), of(&person.0))).collect()
     }
 
+    /// Prints how many rows and addresses there are of commits' authors, by commit as before and by address.
+    #[expect(clippy::print_stdout, reason = "part of the dry run")]
+    fn count_authors(hub: &Hub) {
+        let rows = hub.read(|read| data_migrations::EntityRow::matching(read, "author_profile", "1", &[])).unwrap();
+        let of = |row: &data_migrations::EntityRow| row.body["profile"]["email"].as_str().map(str::to_lowercase);
+        let addresses: std::collections::BTreeSet<_> = rows.iter().filter_map(of).collect();
+        let authors = hub.read(ar_profiles::data::authors).unwrap();
+        println!(
+            "  authors by commit: {} rows, {} addresses, {} rows without one; by address: {} rows, {} with a GitHub account, {} with a picture",
+            rows.len(),
+            addresses.len(),
+            rows.iter().filter(|row| of(row).is_none()).count(),
+            authors.len(),
+            authors.iter().filter(|author| author.github.is_some()).count(),
+            authors.iter().filter(|author| author.picture.is_some()).count()
+        );
+    }
+
     /// Every script on a copy of a real database, saying what it held before
     /// and after: `AR_MIGRATE_DB=~/.local/share/agent-hub/hub.db cargo test
     /// --bin agent-hub dry_run -- --ignored --nocapture`. The database named
@@ -370,6 +392,7 @@ mod tests {
         };
         println!("Before: {:?}", counts(&hub));
         let people = people_of(&hub);
+        count_authors(&hub);
         let (with_general, to_convert, summaries) = general(&hub);
         println!(
             "  general threads: {to_convert} to make comments, in {with_general} reviews with a thread on no file; \
@@ -388,6 +411,7 @@ mod tests {
         }
         let after = counts(&hub);
         println!("After: {after:?}");
+        count_authors(&hub);
         for (id, now) in people_of(&hub) {
             let was = people.get(&id);
             if was.is_none_or(|was| was != &now) {
@@ -431,6 +455,7 @@ mod tests {
         let converted: Vec<_> =
             again.outcomes.iter().map(|(name, outcome)| (*name, outcome.as_ref().ok().copied())).collect();
         println!("Again: {converted:?}");
+        count_authors(&hub);
         assert!(converted.iter().all(|(name, outcome)| *outcome == Some(0) || name.contains("branch_pairs")));
     }
 }

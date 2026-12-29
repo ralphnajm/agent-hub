@@ -6,15 +6,17 @@ pub mod data;
 mod github;
 pub mod picture;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use ar_tasks::people::address;
+use ar_tasks::{GitAuthor, GithubAuthor};
 use async_channel::{Receiver, Sender};
 use cache::{Cache, Entry};
-use github::{Account, Repository};
+use github::Account;
 
 /// The GitHub repository a folder's `origin` is, as `owner/name`, if it's on github.com.
 pub fn github_repository(folder: &Path) -> Option<String> {
@@ -51,12 +53,19 @@ pub enum Avatar {
     },
 }
 
+/// The author of a commit, as Git has them.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CommitAuthor {
     pub sha: String,
     pub name: String,
-    /// An empty address is treated as unknown.
     pub email: String,
+}
+
+/// One commit for each address in `commits`, the last of those with it: the oldest, in a list with
+/// the newest first, so the likeliest to be on GitHub. None for a commit without an address.
+pub fn one_each(commits: impl IntoIterator<Item = CommitAuthor>) -> Vec<CommitAuthor> {
+    let by_address = commits.into_iter().filter_map(|commit| Some((address(&commit.email)?, commit)));
+    by_address.collect::<BTreeMap<_, _>>().into_values().collect()
 }
 
 /// An immediate snapshot and replacement snapshots in order. The channel closes
@@ -96,9 +105,6 @@ struct Inner {
 #[derive(Default)]
 struct Memory {
     operators: HashMap<PathBuf, Profile>,
-    repos: HashMap<PathBuf, Repository>,
-    logins: HashMap<Repository, HashMap<String, String>>,
-    avatars: HashMap<String, PathBuf>,
     /// The pictures of accounts that couldn't be fetched, and when.
     failed: HashMap<String, Instant>,
 }
@@ -141,13 +147,90 @@ impl Profiles {
         self.lookup(initial, move |inner, update| inner.operator(&repo, refresh, update))
     }
 
-    /// Resolve a history page in input order. For GitHub repositories, the
-    /// worker batches commit lookups and infers GitHub noreply logins locally.
-    pub fn resolve_authors(&self, repo_dir: &Path, authors: &[CommitAuthor]) -> Lookup<Vec<Profile>> {
-        let initial = self.inner.memory().authors(repo_dir, authors);
-        let repo = repo_dir.to_owned();
-        let authors = authors.to_owned();
-        self.lookup(initial, move |inner, update| inner.authors(&repo, &authors, update))
+    /// Who made each of `commits` of `repo`, one for each address that's due to be looked up, going
+    /// by what's `known` of them (by address) at `now` (Unix seconds). GitHub is asked only about an
+    /// address it hasn't named an account for, by one commit made with it; an account's picture is
+    /// fetched again once a day. An author GitHub couldn't be asked about is left out, as is everyone
+    /// in a repo that isn't on GitHub. Blocks.
+    pub fn authors(
+        &self,
+        repo: &Path,
+        commits: &[CommitAuthor],
+        known: &HashMap<String, GitAuthor>,
+        now: i64,
+    ) -> Vec<GitAuthor> {
+        let mut commit_of: HashMap<String, String> = HashMap::new();
+        let mut authors: BTreeMap<String, GitAuthor> = BTreeMap::new();
+        for commit in one_each(commits.iter().cloned()) {
+            let Some(new) = GitAuthor::new(&commit.email) else { continue };
+            let mut author = known.get(&new.email).cloned().unwrap_or(new);
+            if author.is_due(now) {
+                author.called(&commit.name);
+                author.asked_at = now;
+                commit_of.extend(github::commit_key(&commit.sha).map(|sha| (author.email.clone(), sha)));
+                authors.insert(author.email.clone(), author);
+            }
+        }
+        if authors.is_empty() {
+            return Vec::new();
+        }
+        let Some(remote) = github::repository(repo) else { return Vec::new() };
+
+        let mut unknown = Vec::new();
+        for author in authors.values_mut().filter(|author| author.github.is_none()) {
+            author.github = github::from_noreply(&author.email);
+            if author.github.is_none() {
+                unknown.push(author.email.clone());
+            }
+        }
+        for batch in unknown.chunks(github::BATCH_SIZE) {
+            let shas: Vec<String> = batch.iter().filter_map(|email| commit_of.get(email).cloned()).collect();
+            let answers: HashMap<_, _> = if shas.is_empty() {
+                HashMap::new()
+            } else {
+                github::commit_accounts(self.inner.runner.as_ref(), repo, &remote, &shas).into_iter().collect()
+            };
+            for email in batch {
+                match commit_of.get(email).and_then(|sha| answers.get(sha)) {
+                    Some(account) => {
+                        if let Some(author) = authors.get_mut(email) {
+                            author.github = account.as_ref().and_then(Account::author);
+                        }
+                    }
+                    // Not answered: still unknown.
+                    None => {
+                        authors.remove(email);
+                    }
+                }
+            }
+        }
+
+        // One download for an account with several addresses, and few at a time.
+        let accounts: BTreeMap<_, _> = authors
+            .values()
+            .filter_map(|author| author.github.as_ref())
+            .map(|github| (&github.login, github))
+            .collect();
+        let accounts: Vec<&GithubAuthor> = accounts.into_values().collect();
+        thread::scope(|scope| {
+            for chunk in accounts.chunks(accounts.len().div_ceil(4).max(1)) {
+                scope.spawn(move || {
+                    for account in chunk {
+                        self.inner.refresh_avatar(&account.login, github::picture_url(account), false);
+                    }
+                });
+            }
+        });
+        for author in authors.values_mut() {
+            let kept = author.github.as_ref().and_then(|github| self.inner.cache.avatar(&github.login));
+            author.picture = kept.map(|(path, _)| path);
+        }
+        authors.into_values().collect()
+    }
+
+    /// Removes the answers kept by commit, from before authors were known by their address.
+    pub(crate) fn forget_commits(&self) {
+        self.inner.cache.remove_commits();
     }
 
     /// The file of `account`'s GitHub picture at `url`, fetched the first time and kept from then
@@ -242,132 +325,21 @@ impl Inner {
             publish(Some(account), GithubStatus::SignedIn, update, false);
         }
         if let Some(account) = refreshed.as_ref().or(cached_account) {
-            let avatar_refreshed = self.refresh_avatar(account, refresh);
+            let login = github::normalize_login(&account.login);
+            let avatar_refreshed =
+                login.is_some_and(|login| self.refresh_avatar(&login, account.avatar_url(), refresh));
             publish(Some(account), GithubStatus::SignedIn, update, avatar_refreshed);
         }
     }
 
-    fn authors(&self, folder: &Path, authors: &[CommitAuthor], update: &mut Update<Vec<Profile>>) {
-        let Some(repo) = github::repository(folder) else {
-            self.memory().repos.remove(folder);
-            let snapshot = self.memory().authors(folder, authors);
-            update.send(snapshot, false);
-            return;
-        };
-        let keys: BTreeSet<_> = authors
-            .iter()
-            .filter(|author| Account::from_noreply(&author.email).is_none())
-            .filter_map(|author| github::commit_key(&author.sha))
-            .collect();
-        let mut pending = Vec::new();
-        let mut accounts = HashMap::new();
-        for key in keys {
-            let entry: Option<Entry<Option<Account>>> = self.cache.read(&Cache::commit_path(&repo, &key));
-            if !entry.as_ref().is_some_and(Entry::fresh) {
-                pending.push(key.clone());
-            }
-            if let Some(entry) = entry {
-                accounts.insert(key, entry.value);
-            }
-        }
-        self.publish_authors(folder, &repo, authors, &accounts, update, false);
-        for batch in pending.chunks(github::BATCH_SIZE) {
-            for (key, account) in github::commit_accounts(self.runner.as_ref(), folder, &repo, batch) {
-                self.cache.save(&Cache::commit_path(&repo, &key), &account);
-                accounts.insert(key, account);
-            }
-        }
-        let avatars = self.publish_authors(folder, &repo, authors, &accounts, update, false);
-        // Bound simultaneous downloads for histories containing many unique authors.
-        let avatar_refreshed = thread::scope(|scope| {
-            let mut workers = Vec::new();
-            for chunk in avatars.chunks(avatars.len().div_ceil(4).max(1)) {
-                workers.push(scope.spawn(move || {
-                    let mut refreshed = false;
-                    for account in chunk {
-                        refreshed |= self.refresh_avatar(account, false);
-                    }
-                    refreshed
-                }));
-            }
-            let mut refreshed = false;
-            for worker in workers {
-                refreshed |= worker.join().unwrap_or_default();
-            }
-            refreshed
-        });
-        self.publish_authors(folder, &repo, authors, &accounts, update, avatar_refreshed);
-    }
-
-    fn publish_authors(
-        &self,
-        folder: &Path,
-        repo: &Repository,
-        authors: &[CommitAuthor],
-        accounts: &HashMap<String, Option<Account>>,
-        update: &mut Update<Vec<Profile>>,
-        avatar_refreshed: bool,
-    ) -> Vec<Account> {
-        let mut avatars = HashMap::new();
-        for author in authors {
-            let key = github::commit_key(&author.sha);
-            let account = Account::from_noreply(&author.email).or_else(|| accounts.get(key.as_ref()?)?.clone());
-            if let Some((login, account)) =
-                account.and_then(|account| Some((github::normalize_login(&account.login)?, account)))
-            {
-                avatars.entry(login).or_insert(account);
-            }
-        }
-        let cached: Vec<_> =
-            avatars.keys().map(|login| (login.clone(), self.cache.avatar(login).map(|(path, _)| path))).collect();
-        let mut memory = self.memory();
-        memory.repos.insert(folder.to_owned(), repo.clone());
-        let repo_logins = memory.logins.entry(repo.clone()).or_default();
-        for (sha, account) in accounts {
-            if let Some(login) = account.as_ref().and_then(|account| github::normalize_login(&account.login)) {
-                repo_logins.insert(sha.clone(), login);
-            } else {
-                repo_logins.remove(sha);
-            }
-        }
-        for (login, path) in cached {
-            if let Some(path) = path {
-                memory.avatars.insert(login, path);
-            } else {
-                memory.avatars.remove(&login);
-            }
-        }
-        let snapshot = memory.authors(folder, authors);
-        drop(memory);
-        update.send(snapshot, avatar_refreshed);
-        avatars.into_values().collect()
-    }
-
-    fn refresh_avatar(&self, account: &Account, refresh: bool) -> bool {
-        let Some(login) = github::normalize_login(&account.login) else { return false };
-        if !refresh && self.cache.avatar(&login).is_some_and(|(_, fresh)| fresh) {
+    /// Fetches the picture of `login` at `url` where the one kept is a day old, or at once to
+    /// `refresh` it; whether there's a new one.
+    fn refresh_avatar(&self, login: &str, url: Option<url::Url>, refresh: bool) -> bool {
+        if !refresh && self.cache.avatar(login).is_some_and(|(_, fresh)| fresh) {
             return false;
         }
-        let png = account.avatar_url().and_then(|url| github::avatar_png(self.runner.as_ref(), &url));
-        png.and_then(|png| self.cache.save_avatar(&login, &png)).is_some()
-    }
-}
-
-impl Memory {
-    fn authors(&self, repo: &Path, authors: &[CommitAuthor]) -> Vec<Profile> {
-        let repo = self.repos.get(repo);
-        authors
-            .iter()
-            .map(|author| {
-                let login = repo.and_then(|repo| {
-                    Account::from_noreply(&author.email)
-                        .map(|account| account.login)
-                        .or_else(|| self.logins.get(repo)?.get(&github::commit_key(&author.sha)?).cloned())
-                });
-                let avatar = login.as_ref().and_then(|login| self.avatars.get(login)).cloned();
-                profile(Some(&author.name), Some(&author.email), login, avatar)
-            })
-            .collect()
+        let png = url.and_then(|url| github::avatar_png(self.runner.as_ref(), &url));
+        png.and_then(|png| self.cache.save_avatar(login, &png)).is_some()
     }
 }
 

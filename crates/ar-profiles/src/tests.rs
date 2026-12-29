@@ -183,8 +183,16 @@ fn stale_operator_and_avatar_survive_an_offline_restart() {
     assert_eq!(offline_fake.calls.avatars.lock().unwrap().len(), 1);
 }
 
+/// Everyone known of `authors`, by address.
+fn known(authors: &[GitAuthor]) -> HashMap<String, GitAuthor> {
+    authors.iter().map(|author| (author.email.clone(), author.clone())).collect()
+}
+
+const DAY: i64 = 24 * 60 * 60;
+const NOW: i64 = 1_800_000_000;
+
 #[test]
-fn batches_unique_commits_and_preserves_input_order_and_noreply_logins() {
+fn each_address_is_asked_about_by_one_commit_and_noreply_ones_name_their_account() {
     let repo = repo("Git Name", "git@example.test", "git@github.com:Acme/DEMO.git");
     let cache = tempfile::tempdir().unwrap();
     let fake = Fake::new(|args| {
@@ -193,26 +201,38 @@ fn batches_unique_commits_and_preserves_input_order_and_noreply_logins() {
         assert!(args[5].contains(r#"c0: object(expression: "aaaa")"#));
         assert!(args[5].contains(r#"c1: object(expression: "bbbb")"#));
         Some(json!({"data": {"repository": {
-            "c0": {"author": {"user": {"login": "Ada", "avatarUrl": "https://avatars.githubusercontent.com/u/10?s=64"}}},
+            "c0": {"author": {"user": {"login": "Ada", "avatarUrl": "https://avatars.githubusercontent.com/u/10?s=64&v=4"}}},
             "c1": {"author": {"user": null}}
         }}}))
     }).with_avatar();
-    let authors = [
+    let commits = [
         author("XX", "Build Bot", "12345+Build[bot]@users.noreply.github.com"),
-        author("bbbb", "Other Person", "other@example.test"),
+        author("bbbc", "other", "other@example.test"),
         author("aaaa", "Ada Commit", "ada@example.test"),
-        author("bbbb", "Original Other", "other@example.test"),
+        author("bbbb", "Other Person", "Other@Example.test"),
         author("cccc", "Legacy", "legacy@users.noreply.github.com"),
+        author("dddd", "Nobody", ""),
+        // No commit to ask with.
+        author("--all", "Odd", "odd@example.test"),
     ];
     let profiles = Profiles::with_runner(cache.path(), fake.clone());
-    let out = finish(profiles.resolve_authors(repo.path(), &authors));
-    assert_eq!(
-        out.iter().map(|p| p.github_login.as_deref()).collect::<Vec<_>>(),
-        [Some("build[bot]"), None, Some("ada"), None, Some("legacy")]
-    );
-    assert_eq!(out[2].name, "Ada Commit");
-    assert_eq!(out[2].avatar, Avatar::Image(cache.path().join("avatars/ada.png")));
-    assert_eq!(out[3].name, "Original Other");
+    let out = profiles.authors(repo.path(), &commits, &HashMap::new(), NOW);
+    let of = |out: &[GitAuthor]| -> Vec<_> {
+        out.iter()
+            .map(|a| (a.email.clone(), a.github.as_ref().map(|github| (github.login.clone(), github.number))))
+            .collect()
+    };
+    let expected = [
+        ("12345+build[bot]@users.noreply.github.com", Some(("build[bot]", Some(12_345)))),
+        ("ada@example.test", Some(("ada", Some(10)))),
+        ("legacy@users.noreply.github.com", Some(("legacy", None))),
+        ("other@example.test", None),
+    ];
+    let expected = expected.map(|(email, github)| (email.to_owned(), github.map(|(login, n)| (login.to_owned(), n))));
+    assert_eq!(of(&out), expected);
+    assert_eq!((out[1].name.as_str(), out[1].asked_at), ("Ada Commit", NOW));
+    assert_eq!(out[1].picture, Some(cache.path().join("avatars/ada.png")));
+    assert_eq!((out[3].name.as_str(), &out[3].picture), ("Other Person", &None));
     assert_eq!(fake.calls.gh.lock().unwrap().len(), 1);
     let mut avatar_urls = fake.calls.avatars.lock().unwrap().clone();
     avatar_urls.sort();
@@ -225,24 +245,43 @@ fn batches_unique_commits_and_preserves_input_order_and_noreply_logins() {
         ]
     );
 
+    // Not again today.
     let offline = Fake::new(|_| None);
     let restarted = Profiles::with_runner(cache.path(), offline.clone());
-    assert_eq!(finish(restarted.resolve_authors(repo.path(), &authors)), out);
-    assert!(offline.calls.gh.lock().unwrap().is_empty());
+    assert_eq!(restarted.authors(repo.path(), &commits, &known(&out), NOW + DAY - 1), []);
+    // Tomorrow, only about who has no account yet; offline, the others keep what they have.
+    let next = restarted.authors(repo.path(), &commits, &known(&out), NOW + DAY);
+    let kept: Vec<GitAuthor> = out[..3].iter().cloned().map(|a| GitAuthor { asked_at: NOW + DAY, ..a }).collect();
+    assert_eq!(next, kept);
+    let calls = offline.calls.gh.lock().unwrap();
+    assert_eq!((calls.len(), calls[0][5].matches("object(expression:").count()), (1, 1));
     assert!(offline.calls.avatars.lock().unwrap().is_empty());
-    let remote = github::repository(repo.path()).unwrap();
-    age_record(&cache.path().join(Cache::commit_path(&remote, "aaaa")));
-    assert_eq!(finish(restarted.resolve_authors(repo.path(), &authors)), out);
-    assert_eq!(offline.calls.gh.lock().unwrap().len(), 1);
-
-    run_git(repo.path(), &["remote", "set-url", "origin", "https://github.com.example.test/acme/demo"]);
-    let local = finish(restarted.resolve_authors(repo.path(), &authors));
-    assert!(local.iter().all(|p| p.github_login.is_none() && matches!(p.avatar, Avatar::Initials { .. })));
-    assert_eq!(offline.calls.gh.lock().unwrap().len(), 1);
 }
 
 #[test]
-fn history_batches_have_bounded_size_and_retry_partial_errors() {
+fn a_known_accounts_picture_is_fetched_again_the_next_day_without_asking() {
+    let repo = repo("Git Name", "git@example.test", "https://github.com/acme/demo.git");
+    let cache = tempfile::tempdir().unwrap();
+    let fake = Fake::new(|_| None).with_avatar();
+    let profiles = Profiles::with_runner(cache.path(), fake.clone());
+    // Brought over from before, two addresses of one account.
+    let ada = |email: &str| GitAuthor {
+        github: Some(GithubAuthor { login: "ada".into(), name: None, number: None }),
+        ..GitAuthor::new(email).unwrap()
+    };
+    let known = known(&[ada("ada@example.test"), ada("ada@home.test")]);
+    let commits = [author("aaaa", "Ada", "ada@example.test"), author("bbbb", "Ada", "ada@home.test")];
+    let out = profiles.authors(repo.path(), &commits, &known, NOW);
+    let png = cache.path().join("avatars/ada.png");
+    assert!(out.len() == 2 && out.iter().all(|author| author.picture.as_ref() == Some(&png)));
+    std::fs::File::options().write(true).open(&png).unwrap().set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    profiles.authors(repo.path(), &commits, &known, NOW);
+    assert_eq!(*fake.calls.avatars.lock().unwrap(), ["https://github.com/ada.png?s=64"; 2]);
+    assert!(fake.calls.gh.lock().unwrap().is_empty());
+}
+
+#[test]
+fn authors_are_asked_about_in_bounded_batches_and_an_error_leaves_theirs_unknown() {
     let repo = repo("Git Name", "git@example.test", "ssh://git@ssh.github.com:443/acme/demo.git");
     let cache = tempfile::tempdir().unwrap();
     let fake = Fake::new(|args| {
@@ -253,45 +292,26 @@ fn history_batches_have_bounded_size_and_retry_partial_errors() {
             })
         })
     });
-    let authors: Vec<_> = (0..27).map(|i| author(&format!("{i:04x}"), "Name", "other@example.test")).collect();
+    let commits: Vec<_> =
+        (0..27).map(|i| author(&format!("{i:04x}"), "Name", &format!("a{i:02}@example.test"))).collect();
     let profiles = Profiles::with_runner(cache.path(), fake.clone());
-    let out = finish(profiles.resolve_authors(repo.path(), &authors));
-    assert_eq!(out[25].github_login.as_deref(), Some("octocat"));
-    assert!(matches!(out[25].avatar, Avatar::Initials { .. }));
-    assert!(out[26].github_login.is_none());
+    let out = profiles.authors(repo.path(), &commits, &HashMap::new(), NOW);
+    assert_eq!(out.iter().map(|author| author.email.as_str()).collect::<Vec<_>>(), ["a25@example.test"]);
+    assert_eq!(out[0].github.as_ref().unwrap().login, "octocat");
     let calls = fake.calls.gh.lock().unwrap();
-    assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0][5].matches("object(expression:").count(), 25);
-    assert_eq!(calls[1][5].matches("object(expression:").count(), 2);
-    drop(calls);
-
-    let retry = Fake::new(|args| {
-        assert_eq!(args[5].matches("object(expression:").count(), 1);
-        assert!(args[5].contains(r#"c0: object(expression: "001a")"#));
-        None
-    });
-    let online = Profiles::with_runner(cache.path(), retry.clone());
-    assert_eq!(finish(online.resolve_authors(repo.path(), &authors[25..])), out[25..]);
-    assert_eq!(retry.calls.gh.lock().unwrap().len(), 1);
+    let sizes: Vec<_> = calls.iter().map(|args| args[5].matches("object(expression:").count()).collect();
+    assert_eq!(sizes, [25, 2]);
 }
 
 #[test]
-fn initials_use_git_name_and_stable_email_color_for_non_github_remotes() {
-    let repo = repo("Git Name", "git@example.test", "https://gitlab.example.test/acme/demo");
+fn nobody_is_asked_about_in_a_repo_that_is_not_on_github() {
+    let repo = repo("Git Name", "git@example.test", "https://github.com.example.test/acme/demo");
     let cache = tempfile::tempdir().unwrap();
     let fake = Fake::new(|_| None);
     let profiles = Profiles::with_runner(cache.path(), fake.clone());
-    let authors = [
-        author("aaaa", "Éva von Berg", "a@Example.test"),
-        author("bbbb", "Eva Doe", "a@example.test"),
-        author("cccc", "Jane Doe", "123+jane@users.noreply.github.com"),
-    ];
-    let out = finish(profiles.resolve_authors(repo.path(), &authors));
-    let Avatar::Initials { text, color_index } = &out[0].avatar else { panic!("expected initials") };
-    assert_eq!(text, "ÉB");
-    assert!(*color_index < 12);
-    assert_eq!(out[1].avatar, Avatar::Initials { text: "ED".to_owned(), color_index: *color_index });
-    assert_eq!(out[2].github_login, None);
+    let commits =
+        [author("aaaa", "Eva Doe", "a@example.test"), author("cccc", "Jane", "123+jane@users.noreply.github.com")];
+    assert_eq!(profiles.authors(repo.path(), &commits, &HashMap::new(), NOW), []);
     assert!(fake.calls.gh.lock().unwrap().is_empty());
     assert!(fake.calls.avatars.lock().unwrap().is_empty());
 }

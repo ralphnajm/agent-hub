@@ -81,6 +81,12 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// An email address as addresses are compared: in any case, without spaces around it; none for an
+/// empty one.
+pub fn address(email: &str) -> Option<String> {
+    Some(email.trim().to_lowercase()).filter(|email| !email.is_empty())
+}
+
 /// Whether a name is really an email address, which Linear has for a member who gave no name.
 fn is_address(name: &str) -> bool {
     name.contains('@') && !name.contains(char::is_whitespace)

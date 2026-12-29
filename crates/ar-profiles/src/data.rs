@@ -1,9 +1,9 @@
-//! People in the data layer: who the operator is in each repo and who
-//! made each commit, as the profile connector (git config and the GitHub CLI,
-//! on the sync engine) last resolved them. The app asks
-//! ([`ProfileAction::Ask`]) and the views follow the entities; avatars stay
-//! image files in the cache, which the profiles name.
+//! People in the data layer: who the operator is in each repo ([`OperatorProfile`]) and who makes
+//! commits, by address ([`GitAuthor`]), as the profile connector (git config and the GitHub CLI,
+//! on the sync engine) last resolved them. The app asks ([`ProfileAction::Ask`]) and the views
+//! follow the entities; pictures stay image files in the cache, which the entities name.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -12,7 +12,10 @@ use serde::{Deserialize, Serialize};
 use ar_data::sync::{Connector, ConnectorStatus, Context, Outcome, Schedule, SyncError, Trigger};
 use ar_data::{Action, Actor, Effect, Entity, Error, Reader, Refused, Tx};
 
-use crate::{CommitAuthor, Lookup, Profile, Profiles};
+use ar_tasks::GitAuthor;
+use ar_tasks::people::address;
+
+use crate::{CommitAuthor, Lookup, Profile, Profiles, one_each};
 
 /// The connector's name.
 pub const CONNECTOR: &str = "github-profile";
@@ -34,28 +37,13 @@ impl Entity for OperatorProfile {
     }
 }
 
-/// Who made a commit of a repo.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthorProfile {
-    pub repo: PathBuf,
-    pub sha: String,
-    pub profile: Profile,
-}
-
-impl Entity for AuthorProfile {
-    const KIND: &'static str = "author_profile";
-    fn id(&self) -> String {
-        format!("{}@{}", self.repo.display(), self.sha)
-    }
-}
-
 /// What's asked of the connector.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Ask {
     /// The operator in the repo; `refresh` looks the GitHub account up again now.
     Operator { refresh: bool },
-    /// Who made these commits.
+    /// Who made these commits, one for each address.
     Authors { authors: Vec<CommitAuthor> },
 }
 
@@ -93,21 +81,20 @@ pub fn operators(read: &Reader<'_>) -> Result<Vec<OperatorProfile>, Error> {
     read.all::<OperatorProfile>()
 }
 
-/// The commit authors of `repo` resolved so far.
-pub fn authors(read: &Reader<'_>, repo: &Path) -> Result<Vec<AuthorProfile>, Error> {
-    let repo = repo.display().to_string();
-    read.filter::<AuthorProfile>("json_extract(body, '$.repo') = ?2", &[&repo])
+/// Everyone known to make commits, by address.
+pub fn authors(read: &Reader<'_>) -> Result<Vec<GitAuthor>, Error> {
+    read.all::<GitAuthor>()
 }
 
 /// The changes to profiles.
 #[derive(Debug, Clone)]
 pub enum ProfileAction {
-    /// Asks the connector for `ask` in `repo`.
+    /// Asks the connector for `ask` in `repo`; authors join those already asked for there.
     Ask { repo: PathBuf, ask: Ask },
     /// The operator in `repo`, as resolved for a request at `asked_at`.
     Operator { repo: PathBuf, profile: Profile, asked_at: i64 },
-    /// The authors of commits of `repo`, by commit.
-    Authors { repo: PathBuf, profiles: Vec<(String, Profile)>, asked_at: i64 },
+    /// The authors found of those `asked` for (their addresses) in `repo`.
+    Authors { repo: PathBuf, asked: Vec<String>, authors: Vec<GitAuthor> },
 }
 
 impl Action for ProfileAction {
@@ -130,7 +117,19 @@ impl Action for ProfileAction {
                 if !matches!(tx.actor(), Actor::Operator | Actor::App) {
                     return Err(Refused::NotAllowed("Only the app asks for profiles".into()));
                 }
-                tx.put(&ProfileRequest { repo: repo.clone(), ask: ask.clone(), at: tx.now() });
+                let mut request = ProfileRequest { repo: repo.clone(), ask: ask.clone(), at: tx.now() };
+                if let Ask::Authors { authors } = &mut request.ask {
+                    let waiting = tx.read().get::<ProfileRequest>(&request_id(repo, ask)).map_err(invalid)?;
+                    let waiting = match waiting.map(|request| request.ask) {
+                        Some(Ask::Authors { authors }) => authors,
+                        _ => Vec::new(),
+                    };
+                    *authors = one_each(waiting.iter().chain(&*authors).cloned());
+                    if *authors == waiting {
+                        return Ok(());
+                    }
+                }
+                tx.put(&request);
             }
             Self::Operator { repo, profile, asked_at } => {
                 let entity = OperatorProfile { repo: repo.clone(), profile: profile.clone() };
@@ -139,14 +138,24 @@ impl Action for ProfileAction {
                 }
                 retire(tx, &request_id(repo, &Ask::Operator { refresh: false }), *asked_at)?;
             }
-            Self::Authors { repo, profiles, asked_at } => {
-                for (sha, profile) in profiles {
-                    let entity = AuthorProfile { repo: repo.clone(), sha: sha.clone(), profile: profile.clone() };
-                    if tx.read().get::<AuthorProfile>(&entity.id()).map_err(invalid)?.as_ref() != Some(&entity) {
-                        tx.put(&entity);
+            Self::Authors { repo, asked, authors } => {
+                for author in authors {
+                    if tx.read().get::<GitAuthor>(&author.id()).map_err(invalid)?.as_ref() != Some(author) {
+                        tx.put(author);
                     }
                 }
-                retire(tx, &request_id(repo, &Ask::Authors { authors: Vec::new() }), *asked_at)?;
+                // Those asked for meanwhile still wait.
+                let id = request_id(repo, &Ask::Authors { authors: Vec::new() });
+                if let Some(mut request) = tx.read().get::<ProfileRequest>(&id).map_err(invalid)?
+                    && let Ask::Authors { authors } = &mut request.ask
+                {
+                    authors.retain(|author| address(&author.email).is_some_and(|email| !asked.contains(&email)));
+                    if authors.is_empty() {
+                        tx.delete::<ProfileRequest>(&id);
+                    } else {
+                        tx.put(&request);
+                    }
+                }
             }
         }
         Ok(())
@@ -178,11 +187,13 @@ pub struct ProfileConnector {
     profiles: Profiles,
     /// When the operators were last looked up on schedule (Unix seconds).
     last_round: std::cell::Cell<i64>,
+    /// Whether what was kept by commit is still to be removed.
+    commits_kept: std::cell::Cell<bool>,
 }
 
 impl ProfileConnector {
     pub fn new(profiles: Profiles) -> Self {
-        Self { profiles, last_round: std::cell::Cell::new(0) }
+        Self { profiles, last_round: std::cell::Cell::new(0), commits_kept: std::cell::Cell::new(true) }
     }
 }
 
@@ -211,6 +222,9 @@ impl Connector for ProfileConnector {
     }
 
     fn pull(&self, ctx: &mut Context<'_>) -> Result<Vec<Box<dyn Action>>, SyncError> {
+        if self.commits_kept.replace(false) {
+            self.profiles.forget_commits();
+        }
         let started = now();
         let mut requests = ctx.read(requests)?;
         // On schedule, every operator known is looked up again.
@@ -222,6 +236,11 @@ impl Connector for ProfileConnector {
                     requests.push(ProfileRequest { repo: known.repo, ask, at: started });
                 }
             }
+        }
+        // With what this round finds, so an address is asked about once whichever repo it's in.
+        let mut known: HashMap<String, GitAuthor> = HashMap::new();
+        if requests.iter().any(|request| matches!(request.ask, Ask::Authors { .. })) {
+            known.extend(ctx.read(authors)?.into_iter().map(|author| (author.id(), author)));
         }
         let mut actions: Vec<Box<dyn Action>> = Vec::new();
         for request in requests {
@@ -236,10 +255,11 @@ impl Connector for ProfileConnector {
                     let profile = settle(lookup);
                     actions.push(Box::new(ProfileAction::Operator { repo, profile, asked_at: started }));
                 }
-                Ask::Authors { authors } => {
-                    let profiles = settle(self.profiles.resolve_authors(&repo, &authors));
-                    let profiles = authors.into_iter().map(|author| author.sha).zip(profiles).collect();
-                    actions.push(Box::new(ProfileAction::Authors { repo, profiles, asked_at: started }));
+                Ask::Authors { authors: commits } => {
+                    let authors = self.profiles.authors(&repo, &commits, &known, started);
+                    known.extend(authors.iter().map(|author| (author.id(), author.clone())));
+                    let asked = commits.iter().filter_map(|commit| address(&commit.email)).collect();
+                    actions.push(Box::new(ProfileAction::Authors { repo, asked, authors }));
                 }
             }
         }
@@ -253,10 +273,20 @@ impl Connector for ProfileConnector {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::time::Instant;
+
     use ar_data::Hub;
+    use ar_data::sync::Engine;
+    use ar_tasks::GithubAuthor;
 
     use super::*;
-    use crate::{Avatar, GithubStatus};
+    use crate::{Avatar, CommandError, CommandRunner, GithubStatus};
+
+    fn commit(sha: &str, email: &str) -> CommitAuthor {
+        CommitAuthor { sha: sha.into(), name: "Sam".into(), email: email.into() }
+    }
 
     fn person(name: &str) -> Profile {
         Profile {
@@ -274,8 +304,7 @@ mod tests {
         let repo = PathBuf::from("/p");
         let ask = |ask| ProfileAction::Ask { repo: repo.clone(), ask };
         hub.apply(&Actor::App, &ask(Ask::Operator { refresh: false })).unwrap();
-        let author = CommitAuthor { sha: "abc".into(), name: "Sam".into(), email: String::new() };
-        hub.apply(&Actor::App, &ask(Ask::Authors { authors: vec![author] })).unwrap();
+        hub.apply(&Actor::App, &ask(Ask::Authors { authors: vec![commit("abc", "Sam@example.test")] })).unwrap();
         let asked = hub.read(requests).unwrap();
         assert_eq!(asked.len(), 2);
         let connector = Actor::Connector { name: CONNECTOR.into() };
@@ -283,14 +312,93 @@ mod tests {
         // Only the connector answers.
         assert!(hub.apply(&Actor::App, &answer).is_err());
         hub.apply(&connector, &answer).unwrap();
-        let authors = ProfileAction::Authors {
-            repo: repo.clone(),
-            profiles: vec![("abc".into(), person("Sam"))],
-            asked_at: asked[0].at,
-        };
-        hub.apply(&connector, &authors).unwrap();
         assert_eq!(hub.read(operators).unwrap()[0].profile.name, "Ada");
-        assert_eq!(hub.read(|read| super::authors(read, &repo)).unwrap()[0].sha, "abc");
+
+        // Another view asks before the first is answered: both wait, and one asked for again is one.
+        hub.apply(&Actor::App, &ask(Ask::Authors { authors: vec![commit("def", "kay@example.test")] })).unwrap();
+        hub.apply(&Actor::App, &ask(Ask::Authors { authors: vec![commit("abd", "SAM@example.test")] })).unwrap();
+        let waiting = || match hub.read(requests).unwrap().pop().map(|request| request.ask) {
+            Some(Ask::Authors { authors }) => authors.into_iter().map(|author| author.sha).collect(),
+            _ => Vec::new(),
+        };
+        assert_eq!(waiting(), ["def", "abd"]);
+        let sam = GitAuthor::new("sam@example.test").unwrap();
+        let found =
+            |asked: &str, authors| ProfileAction::Authors { repo: repo.clone(), asked: vec![asked.into()], authors };
+        assert!(hub.apply(&Actor::App, &found(&sam.email, vec![sam.clone()])).is_err());
+        hub.apply(&connector, &found(&sam.email, vec![sam.clone()])).unwrap();
+        assert_eq!(waiting(), ["def"]);
+        // One who couldn't be asked about waits no longer either, and isn't stored.
+        hub.apply(&connector, &found("kay@example.test", Vec::new())).unwrap();
+        assert_eq!(hub.read(authors).unwrap(), [sam]);
         assert_eq!(hub.read(requests).unwrap(), []);
+        // Without an address there's nothing to ask.
+        hub.apply(&Actor::App, &ask(Ask::Authors { authors: vec![commit("abc", " ")] })).unwrap();
+        assert_eq!(hub.read(requests).unwrap(), []);
+    }
+
+    /// GitHub's word on every commit asked about, or no connection; counts the questions.
+    #[derive(Clone)]
+    struct Gh {
+        online: Arc<AtomicBool>,
+        questions: Arc<AtomicUsize>,
+    }
+
+    impl CommandRunner for Gh {
+        fn gh(&self, _: &Path, args: &[&str]) -> Result<Vec<u8>, CommandError> {
+            self.questions.fetch_add(1, SeqCst);
+            assert_eq!(args[1], "graphql");
+            assert_eq!(args[5].matches("object(expression:").count(), 1, "one commit stands for the author");
+            let answer = r#"{"data": {"repository": {"c0": {"author": {"user": {"login": "Kay-U", "name": "Kay",
+                "avatarUrl": "https://avatars.githubusercontent.com/u/77?v=4"}}}}}}"#;
+            if self.online.load(SeqCst) { Ok(answer.into()) } else { Err(CommandError::Failed) }
+        }
+        fn download_avatar(&self, _: &str) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    #[test]
+    fn fifty_commits_by_one_unknown_author_are_one_question_and_none_is_lost_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let repos = ["one", "two"].map(|name| dir.path().join(name));
+        for repo in &repos {
+            let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).status().unwrap().success());
+            git(&["init", "--quiet", &repo.display().to_string()]);
+            let at = repo.display().to_string();
+            git(&["-C", &at, "remote", "add", "origin", "https://github.com/acme/demo.git"]);
+        }
+        std::fs::create_dir_all(dir.path().join("cache/commits")).unwrap();
+        std::fs::write(dir.path().join("cache/commits/0a.json"), "{}").unwrap();
+        let gh = Gh { online: Arc::default(), questions: Arc::default() };
+        let hub = Arc::new(Hub::open(&dir.path().join("hub.db")).unwrap());
+        let profiles = Profiles::with_runner(dir.path().join("cache"), gh.clone());
+        let engine = Engine::start(&hub, vec![Box::new(ProfileConnector::new(profiles))]).unwrap();
+        let ask = |repo: &Path| {
+            let commits = (0..50).map(|n| commit(&format!("{n:040x}"), "Kay@Example.test")).collect();
+            let ask = ProfileAction::Ask { repo: repo.into(), ask: Ask::Authors { authors: commits } };
+            hub.apply(&Actor::App, &ask).unwrap();
+            let started = Instant::now();
+            while !hub.read(requests).unwrap().is_empty() {
+                assert!(started.elapsed() < Duration::from_secs(30), "the request wasn't answered");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            hub.read(authors).unwrap()
+        };
+
+        // Offline: it's tried, nothing is made up, and it's asked again later.
+        assert_eq!(ask(&repos[0]), []);
+        assert_eq!(gh.questions.load(SeqCst), 1);
+        assert!(!dir.path().join("cache/commits").exists());
+        gh.online.store(true, SeqCst);
+        let known = ask(&repos[0]);
+        assert_eq!(gh.questions.load(SeqCst), 2);
+        let github = GithubAuthor { login: "kay-u".into(), name: Some("Kay".into()), number: Some(77) };
+        assert_eq!((known.len(), &known[0].email[..], &known[0].name[..]), (1, "kay@example.test", "Sam"));
+        assert_eq!((known[0].github.as_ref(), known[0].picture.as_ref()), (Some(&github), None));
+        // Known now, in any repo.
+        assert_eq!((ask(&repos[0]), ask(&repos[1])), (known.clone(), known));
+        assert_eq!(gh.questions.load(SeqCst), 2);
+        engine.shutdown();
     }
 }

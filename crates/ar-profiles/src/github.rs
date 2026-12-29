@@ -4,6 +4,7 @@ use std::io::Cursor;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use ar_tasks::GithubAuthor;
 use image::{ImageFormat, ImageReader, Limits};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -13,7 +14,7 @@ use crate::{CommandError, CommandRunner};
 pub(crate) const BATCH_SIZE: usize = 25;
 const AVATAR_SIZE: u32 = 64;
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Repository {
     pub owner: String,
     pub name: String,
@@ -28,26 +29,37 @@ pub(crate) struct Account {
 }
 
 impl Account {
-    pub fn from_noreply(email: &str) -> Option<Self> {
-        let (local, domain) = email.rsplit_once('@')?;
-        if !domain.eq_ignore_ascii_case("users.noreply.github.com") {
-            return None;
-        }
-        let (id, name) = local.split_once('+').map_or((None, local), |(id, name)| (Some(id), name));
-        let login = normalize_login(name)?;
-        let avatar_url = match id {
-            Some(id) if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) => {
-                format!("https://avatars.githubusercontent.com/u/{id}")
-            }
-            Some(_) => return None,
-            None => format!("https://github.com/{login}.png"),
-        };
-        Some(Self { login, name: None, avatar_url: Some(avatar_url) })
+    /// The account as an author has it; none when its login can't be one.
+    pub fn author(&self) -> Option<GithubAuthor> {
+        // Its picture's address has the account's number, which the question doesn't ask for.
+        let number = self.avatar_url().and_then(|url| url.path().strip_prefix("/u/")?.parse().ok());
+        Some(GithubAuthor { login: normalize_login(&self.login)?, name: self.name.clone(), number })
     }
 
     pub fn avatar_url(&self) -> Option<Url> {
         avatar_url(self.avatar_url.as_deref()?)
     }
+}
+
+/// The account a GitHub noreply address names.
+pub(crate) fn from_noreply(email: &str) -> Option<GithubAuthor> {
+    let (local, domain) = email.rsplit_once('@')?;
+    if !domain.eq_ignore_ascii_case("users.noreply.github.com") {
+        return None;
+    }
+    let (number, login) = match local.split_once('+') {
+        Some((number, login)) => (Some(number.parse().ok()?), login),
+        None => (None, local),
+    };
+    Some(GithubAuthor { login: normalize_login(login)?, name: None, number })
+}
+
+/// Where GitHub serves the picture of `account`.
+pub(crate) fn picture_url(account: &GithubAuthor) -> Option<Url> {
+    avatar_url(&match account.number {
+        Some(number) => format!("https://avatars.githubusercontent.com/u/{number}"),
+        None => format!("https://github.com/{}.png", account.login),
+    })
 }
 
 /// The address `url` of a picture GitHub serves, at the size kept; none for one anywhere else.

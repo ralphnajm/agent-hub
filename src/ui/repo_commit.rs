@@ -174,7 +174,17 @@ impl RepoCommit {
             let read = read.await;
             let _ = this.update(cx, |this, cx| {
                 match (read, &this.info) {
-                    (Some(info), _) => this.info = Info::Read(Box::new(info)),
+                    (Some(info), _) => {
+                        // One opened from elsewhere can be of nobody the graph has listed yet.
+                        let by = &info.author;
+                        let by = ar_profiles::CommitAuthor {
+                            sha: info.id.clone(),
+                            name: by.name.clone(),
+                            email: by.email.clone(),
+                        };
+                        avatar::look_up_authors(&this.root, [by], cx);
+                        this.info = Info::Read(Box::new(info));
+                    }
                     (None, Info::Reading { asked: false }) => {
                         this.info = Info::Reading { asked: true };
                         crate::data::apply(ar_data::Actor::App, GitContentAction::Ask { root, content }, cx);

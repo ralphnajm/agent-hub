@@ -482,8 +482,6 @@ pub struct FilesPanel {
     focus: FocusHandle,
     want_focus: bool,
     subscriptions: [Subscription; 2],
-    /// The commits whose authors were asked for last.
-    authors_of: Vec<String>,
     /// Highlighting the open file, off the UI thread.
     highlighting: Option<Task<()>>,
     /// How the file open before a restart showed, and the row at its top, until it opens again.
@@ -508,7 +506,6 @@ impl FilesPanel {
             focus: cx.focus_handle(),
             want_focus: false,
             subscriptions,
-            authors_of: Vec::new(),
             highlighting: None,
             left: None,
             histories: false,
@@ -764,27 +761,15 @@ impl FilesPanel {
         self.open.as_ref().map(|open| open.path.as_str())
     }
 
-    /// Asks who made the commits since the base branch: their GitHub
-    /// pictures and names come through the people the workspace follows,
-    /// initials until then.
+    /// Asks who made the commits since the base branch.
     fn look_up_authors(&mut self, cx: &mut Context<Self>) {
-        let commits = self.folder.read(cx).changes.commits.clone();
-        let shas: Vec<String> = commits.iter().map(|commit| commit.id.clone()).collect();
-        if shas == self.authors_of || shas.is_empty() {
-            return;
-        }
-        self.authors_of.clone_from(&shas);
-        let authors: Vec<ar_profiles::CommitAuthor> = commits
-            .iter()
-            .map(|commit| ar_profiles::CommitAuthor {
-                sha: commit.id.clone(),
-                name: commit.author.clone(),
-                email: commit.email.clone(),
-            })
-            .collect();
-        let ask = ar_profiles::data::Ask::Authors { authors };
-        let action = ar_profiles::data::ProfileAction::Ask { repo: self.repo.clone(), ask };
-        crate::data::apply(Actor::App, action, cx);
+        let commits = self.folder.read(cx).changes.commits.iter().map(|commit| ar_profiles::CommitAuthor {
+            sha: commit.id.clone(),
+            name: commit.author.clone(),
+            email: commit.email.clone(),
+        });
+        let commits: Vec<_> = commits.collect();
+        crate::ui::avatar::look_up_authors(&self.repo, commits, cx);
     }
 
     /// The commits since the base branch, each with its author's face.

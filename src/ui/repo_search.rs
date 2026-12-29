@@ -19,8 +19,9 @@ use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_
 
 use super::empty::empty_state;
 use super::repo_graph::{Pick, RepoGraph};
-use super::repo_history::{COMMIT_ROW, commit_row};
+use super::repo_history::{COMMIT_ROW, author_of, commit_row};
 use crate::data::Live;
+use crate::ui::avatar;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::app_usage::{Command, How};
@@ -62,7 +63,13 @@ enum Standing<'a> {
 impl Search {
     pub(super) fn new(root: std::path::PathBuf, view: &RepoView, cx: &mut Context<RepoGraph>) -> Self {
         let asked = Live::new(&[GitSearch::KIND], move |read| git_search::search(read, &root), cx);
-        cx.observe(&asked, |_, _, cx| cx.notify()).detach();
+        cx.observe(&asked, |this: &mut RepoGraph, _, cx| {
+            // Often further down than the graph is read.
+            let found: Vec<_> = this.search.found(cx).iter().map(author_of).collect();
+            avatar::look_up_authors(&this.root, found, cx);
+            cx.notify();
+        })
+        .detach();
         let left = view.search.clone().unwrap_or_default();
         Self {
             picked: !left.text.is_empty(),

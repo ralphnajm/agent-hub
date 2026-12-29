@@ -628,6 +628,10 @@ Tools: `project_list`, `project_get`, `project_create` (`name`, `lead`, `status`
   `is_app_account` tells from its id, login or address. It's in no picker, and never one with a human.
 - The same human on both hosts is one person when their emails match (Linear gives it), unless both
   accounts are in use on the same host. Otherwise they're two people for now.
+- Who makes commits is no person of their own but a `git_author`, one for each address, with the GitHub
+  account it's of once GitHub was asked about one of its commits (see
+  [Profiles and avatars](architecture.md#profiles-and-avatars)). It's asked about a person's address
+  too: the answer says which GitHub account is theirs. Nothing joins the two yet.
 - **The operator.** A connection's `viewer` is who the token belongs to. Its account is written to
   the `operator` person's `accounts`, with its address and picture, so an
   issue assigned to Ralph in Linear is assigned to the operator here, lands in My tickets, and a

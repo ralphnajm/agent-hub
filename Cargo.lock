@@ -417,6 +417,7 @@ version = "0.1.0"
 dependencies = [
  "ar-data",
  "ar-store",
+ "ar-tasks",
  "async-channel",
  "image",
  "serde",

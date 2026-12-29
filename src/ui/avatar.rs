@@ -7,7 +7,9 @@
 //! People are round and bots are rounded squares.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, FontWeight, Global, Hsla, InteractiveElement as _, IntoElement, ObjectFit,
@@ -19,12 +21,12 @@ use gpui_component::{ActiveTheme as _, h_flex};
 
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_profiles::{Avatar, Profile, UNKNOWN};
+use ar_profiles::{Avatar, CommitAuthor, Profile, UNKNOWN};
 use ar_store::bot_avatar::{self, Look};
 use ar_store::bots::{Bot, BotStore};
 use ar_tasks::model::OPERATOR;
-use ar_tasks::people::Person;
-use ar_tasks::{Actor, Party};
+use ar_tasks::people::{Person, address};
+use ar_tasks::{Actor, GitAuthor, Party};
 
 /// What the operator is called, wherever a person is named.
 pub const YOU: &str = "You";
@@ -50,15 +52,17 @@ impl<'a> Who<'a> {
     }
 }
 
-/// The people the app knows: who the operator is in each repo and the pictures
-/// of commit authors, as the profile connector resolved them
+/// The people the app knows: who the operator is in each repo and who makes
+/// commits, as the profile connector resolved them
 /// (`ar_profiles::data`), and the people of the tickets. Kept by the workspace
 /// from its live queries.
 #[derive(Default)]
 pub struct People {
     operators: HashMap<PathBuf, Profile>,
-    /// The GitHub pictures of commit authors, by address.
-    pictures: HashMap<String, PathBuf>,
+    /// Who makes commits, by address.
+    authors: HashMap<String, GitAuthor>,
+    /// When the author with an address was last asked for in a repo, whether or not there was an answer.
+    asked: HashMap<(PathBuf, String), Instant>,
     /// The people of the tickets, by id.
     by_id: HashMap<String, Person>,
     /// Whose id each address is.
@@ -67,10 +71,8 @@ pub struct People {
 
 impl Global for People {}
 
-/// An email address as addresses are compared: in any case; none for an empty one.
-fn address(email: &str) -> Option<String> {
-    Some(email.trim().to_lowercase()).filter(|email| !email.is_empty())
-}
+/// How long an author who couldn't be looked up, such as offline, isn't asked for again.
+const ASK_AGAIN: Duration = Duration::from_hours(1);
 
 /// What a person's face shows.
 #[derive(Debug, PartialEq)]
@@ -88,15 +90,30 @@ impl People {
         self.index();
     }
 
-    /// Takes the pictures of the commit authors resolved.
-    pub fn set_authors<'a>(&mut self, authors: impl IntoIterator<Item = &'a Profile>) {
-        self.pictures = authors
-            .into_iter()
-            .filter_map(|author| match &author.avatar {
-                Avatar::Image(path) => Some((address(author.email.as_deref()?)?, path.clone())),
-                Avatar::Initials { .. } => None,
-            })
-            .collect();
+    /// Takes everyone known to make commits.
+    pub fn set_authors(&mut self, authors: &[GitAuthor]) {
+        self.authors = authors.iter().map(|author| (author.email.clone(), author.clone())).collect();
+    }
+
+    /// Those of `commits` of `repo` to ask about: one for each author who's due to be looked up at
+    /// `now` (Unix seconds) and wasn't just asked for.
+    fn due(&mut self, repo: &Path, commits: impl IntoIterator<Item = CommitAuthor>, now: i64) -> Vec<CommitAuthor> {
+        let mut due = ar_profiles::one_each(commits);
+        due.retain(|commit| {
+            let Some(email) = address(&commit.email) else { return false };
+            if self.authors.get(&email).is_some_and(|author| !author.is_due(now)) {
+                return false;
+            }
+            let asked = self.asked.entry((repo.to_path_buf(), email));
+            match asked {
+                Entry::Occupied(at) if at.get().elapsed() < ASK_AGAIN => false,
+                asked => {
+                    asked.insert_entry(Instant::now());
+                    true
+                }
+            }
+        });
+        due
     }
 
     pub fn set_people(&mut self, people: &[Person]) {
@@ -159,7 +176,7 @@ impl People {
     }
 
     fn portrait(&self, who: Who<'_>) -> Portrait {
-        let of_address = |email: &str| self.pictures.get(&address(email)?).cloned();
+        let of_address = |email: &str| self.authors.get(&address(email)?)?.picture.clone();
         let Some(id) = self.person(who) else {
             // Nobody known: as Git has them, a person icon where it has no name.
             let Who::Commit { name, email } = who else {
@@ -371,6 +388,18 @@ pub fn ask_operator(repo: &Path, refresh: bool, cx: &mut App) {
     );
 }
 
+/// Asks the profile connector who made `commits` of `repo`, the newest first, for their GitHub
+/// pictures: once for each author nothing is known of yet, whatever is on screen. The workspace
+/// follows the answers; initials until then.
+pub fn look_up_authors(repo: &Path, commits: impl IntoIterator<Item = CommitAuthor>, cx: &mut App) {
+    let authors = cx.default_global::<People>().due(repo, commits, crate::clock::now());
+    if !authors.is_empty() {
+        let ask = ar_profiles::data::Ask::Authors { authors };
+        let action = ar_profiles::data::ProfileAction::Ask { repo: repo.to_path_buf(), ask };
+        crate::data::apply(ar_data::Actor::App, action, cx);
+    }
+}
+
 /// The face of `who` at `size`: a bot's tile, or a person's picture, else their initials, else
 /// a person icon. Every surface draws people and bots with this. One their host has
 /// deactivated is muted, and says so on hover.
@@ -553,14 +582,29 @@ mod tests {
         assert_eq!(people.portrait(Who::commit("", "")).initials, None);
         assert_eq!(people.person_of_commit("  "), None);
         // A picture GitHub had for one commit is on all of theirs, and on a person without their own.
-        let face = |path: &str| Avatar::Image(path.into());
-        people.set_authors([
-            &profile("Kay", "kay@example.test", face("/kay.png")),
-            &profile("ghopper", "grace@example.test", face("/grace.png")),
-        ]);
+        let face = |email: &str, path: &str| GitAuthor { picture: Some(path.into()), ..GitAuthor::new(email).unwrap() };
+        people.set_authors(&[face("kay@example.test", "/kay.png"), face("grace@example.test", "/grace.png")]);
         assert_eq!(people.portrait(commit).picture, Some("/kay.png".into()));
         let grace = Party::Person { id: "grace".into() };
         assert_eq!(people.portrait(of(&grace)).picture, Some("/grace.png".into()));
+    }
+
+    #[test]
+    fn an_author_is_asked_for_once_whatever_shows_their_commits() {
+        const NOW: i64 = 1_800_000_000;
+        let mut people = known();
+        let commit = |sha: &str, email: &str| CommitAuthor { sha: sha.into(), name: "K".into(), email: email.into() };
+        let page = [commit("c", "Kay@example.test"), commit("b", ""), commit("a", "kay@example.test")];
+        let repo = Path::new("/b");
+        assert_eq!(people.due(repo, page.clone(), NOW), [page[2].clone()]);
+        // No answer, such as offline: the next page and the next view don't ask again at once.
+        assert_eq!(people.due(repo, page.clone(), NOW), []);
+        // Known: nowhere, until a day later.
+        people.set_authors(&[GitAuthor { asked_at: NOW, ..GitAuthor::new("kay@example.test").unwrap() }]);
+        assert_eq!(people.due(Path::new("/c"), page.clone(), NOW), []);
+        assert_eq!(people.due(Path::new("/c"), page, NOW + 86_400).len(), 1);
+        // A person's address too: GitHub's word on it isn't known.
+        assert_eq!(people.due(repo, [commit("d", "grace@example.test")], NOW).len(), 1);
     }
 
     #[test]

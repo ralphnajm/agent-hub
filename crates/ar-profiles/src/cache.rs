@@ -6,8 +6,6 @@ use std::time::{Duration, SystemTime};
 use ar_store::durable;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::github::Repository;
-
 const VERSION: u32 = 1;
 const MAX_AGE: Duration = Duration::from_hours(24);
 
@@ -27,11 +25,6 @@ impl<T> Entry<T> {
 }
 
 impl Cache {
-    pub fn commit_path(repo: &Repository, sha: &str) -> PathBuf {
-        let key = format!("{}/{}:{sha}", repo.owner, repo.name);
-        Path::new("commits").join(format!("{}.json", sha1_smol::Sha1::from(key.as_bytes()).digest()))
-    }
-
     pub fn read<T: DeserializeOwned>(&self, path: &Path) -> Option<Entry<T>> {
         let bytes = fs::read(self.0.join(path)).ok()?;
         let entry: Entry<T> = serde_json::from_slice(&bytes).ok()?;
@@ -59,6 +52,16 @@ impl Cache {
         let path = avatar_path(login);
         self.write(&path, png).ok()?;
         Some(self.0.join(path))
+    }
+
+    /// Removes the answers this kept for each commit once.
+    pub fn remove_commits(&self) {
+        match fs::remove_dir_all(self.0.join("commits")) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                tracing::warn!("Could not remove the commit authors kept from before: {err}");
+            }
+            _ => {}
+        }
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {

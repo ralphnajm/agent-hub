@@ -295,7 +295,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-video`](../crates/ar-video) | What kind of video a file's bytes are, and, through the machine's `ffmpeg`, its length and a still of it. | None |
 | [`ar-syntax`](../crates/ar-syntax) | Syntax highlighting for every view that shows code: languages from file names, code fences, shebangs and commands; syntect's parse named with the theme's highlight names; a cache by content, parsing that carries on as a text grows, and diff rows with each hunk side parsed apart. The app colors it from the theme (`ui::syntax`). | None |
 | [`ar-doc`](../crates/ar-doc) | The document model behind the rich-text editor (`ui::doc_editor`): a document as a flat list of blocks (paragraphs, headings, list items, quotes, code, rules; tables, HTML and the rest ride along as source) with inline marks, read from Markdown (`parse`) and written back (`serialize`), and an `Editor`: a document with a selection, undo history, and the editing operations (typing, Markdown shortcuts, Enter, Backspace, marks, links, indent, copy and paste). | None |
-| [`ar-profiles`](../crates/ar-profiles) | Repo Git identities, GitHub commit author lookup and avatar caching. | `ar-store` |
+| [`ar-profiles`](../crates/ar-profiles) | Repo Git identities, GitHub commit author lookup and avatar caching. | `ar-data`, `ar-store`, `ar-tasks` |
 | [`ar-voice`](../crates/ar-voice) | Voice input: recording the microphone with the system's recorder command (`recorder`), WAV sizes and checks (`wav`), the `Transcriber` trait with a fake for tests, which transcriber the picked agent gets (`choose`: no agent offers speech-to-text to other apps, so it's OpenAI with the user's key), and OpenAI's transcription and cleanup through `curl`, the key on its standard input (`openai`). | `ar-agents` |
 | [`agent-hub`](../Cargo.toml) | Desktop startup, the processes connector (`src/processes.rs`), repo discovery, adapter selection, thread runners, the workspace and its GPUI views, the system keyring (`src/keyring.rs`), the MCP servers' secret values and import (`src/mcp.rs`), voice input's OpenAI key and recorder (`src/voice.rs`), and the entry points of the app's MCP tool server (`--mcp-tools`), gateway (`--mcp-gateway`) and server launcher (`--mcp-env`). | `ar-agents`, `ar-claude`, `ar-codex`, `ar-pi`, `ar-orbs`, `ar-pty`, `ar-repo`, `ar-doc`, `ar-store`, `ar-syntax`, `ar-tasks`, `ar-tools`, `ar-video`, `ar-voice` |
 
@@ -305,23 +305,28 @@ Claude-specific wire types stay in [`ar-claude`](../crates/ar-claude/src/wire.rs
 
 ## Profiles and avatars
 
-[`ar-profiles`](../crates/ar-profiles) returns an immediate profile snapshot and an
-async channel for later snapshots. It reads effective Git configuration, disk
-cache entries and GitHub data on background threads. Operator profiles use the
-repo's Git name and email and enrich them with the account returned by
+[`ar-profiles`](../crates/ar-profiles) returns an immediate snapshot of the
+operator's profile and an async channel for later ones. It reads effective Git
+configuration, disk cache entries and GitHub data on background threads. Operator
+profiles use the repo's Git name and email and enrich them with the account returned by
 `gh api user`. The GitHub display name fills in an unset Git name. The library
 uses the GitHub CLI's existing credentials.
 
-History profiles preserve the name and email in each commit. When a repo has
-a github.com fetch remote, the library resolves commit SHAs in GraphQL batches
-through `gh`, preferring the `origin` remote. GitHub noreply addresses provide
-their login directly. Initials are generated locally with a stable palette
-index derived from a key the caller gives.
+Who makes commits is known by address, not by commit: a `git_author` entity
+([`ar_tasks::git_authors`](../crates/ar-tasks/src/git_authors.rs)) for each one, in lower case, with
+the first full name seen in its commits, the GitHub account (login, name and number) if GitHub knows
+it, that account's picture and when it was last looked up. `Profiles::authors` finds them. In a repo
+with a github.com fetch remote (`origin` before others) it takes one commit for each address without
+an account, the oldest listed, as the newest may not be pushed yet, and asks GitHub whose they are, in
+GraphQL batches of 25 through `gh`. The account's number is read from its picture's address. A
+GitHub noreply address names its account itself. An address is looked up at most once a day; one whose
+account is known only has its picture fetched again. Without an answer (offline, no `gh`, signed out)
+nothing is stored. An author isn't a person: nobody can assign them, and they're in no picker.
+Initials are generated locally with a stable palette index derived from a key the caller gives.
 
-The caller supplies the cache directory. It holds versioned JSON records for the
-signed-in account and per-repository commit lookups, and 64-pixel PNGs under
-`avatars/<login>.png`. Avatar downloads use `curl`. Successful lookups and images
-are refreshed after one day, with stale entries available offline. The library
+The caller supplies the cache directory. It holds a versioned JSON record of the
+signed-in account, and 64-pixel PNGs under `avatars/<login>.png`. Avatar downloads use `curl`.
+The account and images are refreshed after one day, with stale entries available offline. The library
 reuses the store's atomic file writes. An update can repeat an image path when
 the image at that path has been refreshed.
 `Profiles::picture` keeps the picture of an account at an address GitHub gave
@@ -330,20 +335,21 @@ that file as a person's avatar when it reads a pull request.
 
 The app reaches it only through the data layer ([`ar_profiles::data`](../crates/ar-profiles/src/data.rs)):
 it asks (`ProfileAction::Ask`, a `profile_request` for the operator in a repo, again now
-on Settings' refresh, or for the authors of commits), and the `github-profile` connector on
-the sync engine answers each request, waiting for its lookup to settle, as `operator_profile`
-and `author_profile` entities; it also looks every known operator up again each hour. The
-workspace follows both through `Live` queries into the people every view draws
-(`ui::avatar::People`); the pictures stay files in the cache, which the profiles name.
+on Settings' refresh, or for the authors of commits, which join those still waiting there), and the
+`github-profile` connector on the sync engine answers each request as `operator_profile` and
+`git_author` entities; it also looks every known operator up again each hour. The graph, a commit's
+panel, a file's history, the commit search, Files and a pull request all ask through
+`ui::avatar::look_up_authors`, which passes on only the addresses due, and one without an answer again
+after an hour at the earliest. The workspace follows both through `Live` queries into the people
+every view draws (`ui::avatar::People`); the pictures stay files in the cache, which the entities name.
 
 Who someone is on screen has one answer, in [`ui::avatar`](../src/ui/avatar.rs): `name` and `face`
 take a `Who`, either a party (a person or bot of a ticket or pull request) or a commit's author as
 Git has them. An author's address, in any case, is looked up among all the people's `emails` and the
 operator's own (each repo's `user.email`); a match is drawn as that person. The operator is "You" everywhere,
 with one face for every repo, and `name_in_full` adds their Git name for hover cards and tooltips.
-Any other author keeps the name in the commit, with the picture GitHub gave for a commit from the
-same address, if any. A person's own picture comes first, then the one of their address, then
-initials, whose color goes by the person's id, or by the address of an author nobody knows.
+Any other author keeps the name in the commit, with the picture of their `git_author`, if any.
+A person's own picture comes first, then the one of their address, then initials, whose color goes by the person's id, or by the address of an author nobody knows.
 
 A bot's avatar is its own: a tile drawn from its id ([`ar_store::bot_avatar`](../crates/ar-store/src/bot_avatar.rs):
 one of 240 looks, from an FNV-1a hash of the id, so renaming keeps it), another of those looks,

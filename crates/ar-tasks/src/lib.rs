@@ -13,6 +13,7 @@
 //! - [`history`]: what happened to a task.
 //! - [`mentions`]: the parties a comment mentions, asking them to respond.
 //! - [`people`]: the people tasks are for and watched by.
+//! - [`git_authors`]: who makes commits, by the address in them.
 //! - [`plan`]: a ticket's Plan, a document kept in versions and approved by its assignee.
 //! - [`events`]: what happens to them, as the events bots' automations wait for.
 //! - [`files`]: the files kept with tasks, and how their text embeds them.
@@ -38,6 +39,7 @@ pub mod documents;
 pub mod estimates;
 pub mod events;
 pub mod files;
+pub mod git_authors;
 pub mod history;
 pub mod hosted;
 pub mod hosted_keys;
@@ -87,6 +89,7 @@ pub use connection::{Connection, ConnectionAction, LearnPlanning, LearnTriage, u
 pub use data::TaskAction;
 pub use estimates::{EstimateKind, EstimateScale};
 pub use files::FileStore;
+pub use git_authors::{GitAuthor, GithubAuthor};
 pub use hosted::{HostedAction, Pulled};
 pub use labels::{CreateLabel, Label, LabelId};
 pub use milestones::{MilestoneAction, MilestoneId, ProjectMilestone};

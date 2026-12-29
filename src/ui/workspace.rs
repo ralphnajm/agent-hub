@@ -60,7 +60,7 @@ use ar_data::Entity as _;
 use ar_data::app_usage::{Command, How};
 use ar_data::catalog::{AgentOffer, Asked, CatalogAction, RepoOffer};
 use ar_profiles::Profile;
-use ar_profiles::data::{AuthorProfile, OperatorProfile};
+use ar_profiles::data::OperatorProfile;
 use ar_store::bots::{Bot, BotStore};
 use ar_store::git_data;
 use ar_store::policy::PolicyStore;
@@ -68,6 +68,7 @@ use ar_store::settings::{self, Settings};
 use ar_store::thread_data::{self, StoredThread, ThreadAction};
 use ar_store::threads::{Draft, ThreadMeta, ThreadState, ThreadStore, TitleSource, Workspace, new_thread_id};
 use ar_store::ui_state::{PageStep, RepoPick, SidebarState};
+use ar_tasks::GitAuthor;
 use ar_tasks::sync::ThreadEvent;
 use ar_tools::ipc;
 
@@ -2373,15 +2374,15 @@ fn enabled(detected: &[DetectedAgent], settings: &Settings) -> Vec<DetectedAgent
         .collect()
 }
 
-/// The live queries of who the operator is and who made commits.
-type People = (Entity<Live<Vec<OperatorProfile>>>, Entity<Live<Vec<AuthorProfile>>>);
+/// The live queries of who the operator is and who makes commits.
+type People = (Entity<Live<Vec<OperatorProfile>>>, Entity<Live<Vec<GitAuthor>>>);
 
-/// Follows who the operator is in each repo and who made each commit, as
+/// Follows who the operator is in each repo and who makes commits, as
 /// the profile connector resolves them: kept in [`crate::ui::avatar::People`]
 /// for every view that shows them.
 fn follow_people(cx: &mut Context<WorkspaceView>) -> People {
     let operators = Live::new(&[<OperatorProfile as ar_data::Entity>::KIND], ar_profiles::data::operators, cx);
-    let authors = Live::new(&[<AuthorProfile as ar_data::Entity>::KIND], data::all::<AuthorProfile>, cx);
+    let authors = Live::new(&[<GitAuthor as ar_data::Entity>::KIND], ar_profiles::data::authors, cx);
     let take_operators = |this: &mut WorkspaceView, operators: &[OperatorProfile], cx: &mut Context<WorkspaceView>| {
         for known in operators {
             remember_operator(&known.repo, &known.profile, cx);
@@ -2413,11 +2414,10 @@ fn follow_people(cx: &mut Context<WorkspaceView>) -> People {
     (operators, authors)
 }
 
-/// Keeps the pictures of commit authors, for every view that shows them.
-fn remember_authors(authors: &Entity<Live<Vec<AuthorProfile>>>, cx: &mut App) {
+/// Keeps who makes commits, for every view that shows them.
+fn remember_authors(authors: &Entity<Live<Vec<GitAuthor>>>, cx: &mut App) {
     let known = authors.read(cx).get().clone();
-    let known = known.iter().map(|author| &author.profile);
-    cx.default_global::<crate::ui::avatar::People>().set_authors(known);
+    cx.default_global::<crate::ui::avatar::People>().set_authors(&known);
 }
 
 /// Keeps who the operator is in `repo`, for every view that shows them.

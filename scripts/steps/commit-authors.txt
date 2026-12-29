@@ -1,0 +1,53 @@
+# Who makes commits is known by address: 50 commits by someone nobody knows are one question to
+# GitHub, from the graph, and none from the file's history, the search or the next start. Offline
+# the commits show as Git has them, and it's asked again at the next start. Made-up people, and
+# stand-ins for `gh` and `curl` in the fixture's PATH: nothing reaches GitHub.
+# setup: cd "$REPO" && git remote add origin https://github.com/fixture/demo.git && for n in $(seq 50); do echo "$n" >> README.md && git commit -qa --author='Kay Unknown <Kay@Example.test>' -m "Moth $n"; done
+# setup: mkdir -p "$XDG/cache/agent-hub/profiles/commits" && echo '{}' > "$XDG/cache/agent-hub/profiles/commits/0a.json"
+# setup: python3 -c 'import struct, sys, zlib; chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data)); sys.stdout.buffer.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 64, 64, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress((b"\0" + b"\xff\x80\0" * 64) * 64)) + chunk(b"IEND", b""))' > "$XDG/state/kay.png"
+# setup: printf '#!/bin/sh\n[ "$2" = graphql ] || exit 1\necho "$6" >> "%s/state/questions"\n[ -e "%s/state/online" ] || exit 1\necho '"'"'{"data": {"repository": {"c0": {"author": {"user": null}}, "c1": {"author": {"user": {"login": "kay-u", "name": "Kay", "avatarUrl": "https://avatars.githubusercontent.com/u/77?v=4"}}}}}}'"'"'\n' "$XDG" "$XDG" > "$XDG/../bin/gh"
+# setup: printf '#!/bin/sh\nfor url; do :; done\necho "$url" >> "%s/state/pictures"\ncat "%s/state/kay.png"\n' "$XDG" "$XDG" > "$XDG/../bin/curl" && chmod +x "$XDG/../bin/curl"
+window
+click Repos
+click demo · main
+text Moth 50
+text By Kay Unknown
+file state/questions c1: object
+settled
+shot offline
+sql SELECT count(*) FROM entities WHERE kind = 'git_author' => 0
+sql SELECT count(*) FROM entities WHERE kind = 'profile_request' => 0
+sh test "$(wc -l < "$XDG/state/questions")" = 1
+# What was kept for each commit is gone.
+sh test ! -e "$XDG/cache/agent-hub/profiles/commits"
+sh touch "$XDG/state/online"
+restart
+click Repos
+click demo · main
+text Moth 50
+entity git_author email=kay@example.test name="Kay Unknown" github.login=kay-u github.number=77
+sql SELECT count(*) FROM entities WHERE kind = 'git_author' => 2
+file state/pictures https://avatars.githubusercontent.com/u/77?s=64
+text By Kay Unknown
+settled
+shot online
+# One commit stood for each of the two addresses.
+sh test "$(wc -l < "$XDG/state/questions")" = 2 && ! grep -q 'c2: object' "$XDG/state/questions"
+# Nobody asks again.
+key ctrl+f
+type kay
+text 50 commits
+key Escape
+settled
+click Show files of demo
+click README.md
+text History · README.md
+text Moth 49
+settled
+shot history
+restart
+text History · README.md
+text Moth 49
+settled
+sh test "$(wc -l < "$XDG/state/questions")" = 2 && test "$(wc -l < "$XDG/state/pictures")" = 1
+sql SELECT count(*) FROM entities WHERE kind = 'person' AND json_extract(body, '$.name') LIKE 'Kay%' => 0

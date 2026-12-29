@@ -689,8 +689,6 @@ pub struct PullRequestScreen {
     editing_was: String,
     /// The one commit Files shows, opened from the Overview; none for all the work.
     commit: Option<PullRequestCommit>,
-    /// The commits whose authors were asked for, to show their faces.
-    authors_of: Vec<String>,
     /// The resolved and outdated threads opened by hand.
     expanded: HashSet<u64>,
     /// The threads opened in place in the Overview.
@@ -822,7 +820,6 @@ impl PullRequestScreen {
             press: None,
             editing_was: String::new(),
             commit: None,
-            authors_of: Vec::new(),
             expanded: HashSet::new(),
             overview_open: HashSet::new(),
             reply: None,
@@ -1507,8 +1504,7 @@ impl PullRequestScreen {
         }
     }
 
-    /// Asks the profile connector who wrote the review's commits, as it keeps
-    /// them, for their faces in the Overview: initials until it knows.
+    /// Asks who wrote the review's commits, for their faces in the Overview.
     fn look_up_authors(&mut self, cx: &mut Context<Self>) {
         // The commits the Overview lists: a pull request's are what git read of it.
         let reviews = self.reviews.read(cx);
@@ -1518,22 +1514,13 @@ impl PullRequestScreen {
         } else {
             self.requested.as_ref().map_or(&[][..], |snapshot| snapshot.commits.as_slice())
         };
-        let shas: Vec<String> = commits.iter().map(|commit| commit.id.clone()).collect();
-        if shas.is_empty() || shas == self.authors_of {
-            return;
-        }
-        let authors = commits
-            .iter()
-            .map(|commit| ar_profiles::CommitAuthor {
-                sha: commit.id.clone(),
-                name: commit.author.clone(),
-                email: commit.email.clone(),
-            })
-            .collect();
-        self.authors_of = shas;
-        let ask = ar_profiles::data::Ask::Authors { authors };
-        let action = ar_profiles::data::ProfileAction::Ask { repo: self.repo.clone(), ask };
-        crate::data::apply(ar_data::Actor::App, action, cx);
+        let commits = commits.iter().map(|commit| ar_profiles::CommitAuthor {
+            sha: commit.id.clone(),
+            name: commit.author.clone(),
+            email: commit.email.clone(),
+        });
+        let commits: Vec<_> = commits.collect();
+        crate::ui::avatar::look_up_authors(&self.repo, commits, cx);
     }
 
     /// Shows what `commit` changed on its own in Files.

@@ -432,7 +432,7 @@ impl RepoGraph {
         self.pages.clear();
         self.shown = Some(ready.graph);
         for (index, page) in ready.pages {
-            self.keep(index, page);
+            self.keep(index, page, cx);
         }
         if ready.moved != 0 {
             let handle = self.scroll.0.borrow().base_handle.clone();
@@ -446,7 +446,13 @@ impl RepoGraph {
         cx.notify();
     }
 
-    fn keep(&mut self, index: usize, page: Page) {
+    fn keep(&mut self, index: usize, page: Page, cx: &mut Context<Self>) {
+        let commits = page.rows.iter().map(|row| ar_profiles::CommitAuthor {
+            sha: row.id.clone(),
+            name: row.author.clone(),
+            email: row.email.clone(),
+        });
+        avatar::look_up_authors(&self.root, commits, cx);
         self.width = page.rows.iter().map(GraphRow::width).fold(self.width, usize::max);
         self.pages.insert(index, Rc::new(page));
     }
@@ -552,7 +558,7 @@ impl RepoGraph {
                 }
                 if let Some(page) = page {
                     this.mending = false;
-                    this.keep(index, page);
+                    this.keep(index, page, cx);
                     cx.notify();
                 } else if !this.mending {
                     // Gone from the cache (cleared, say): it's read again.

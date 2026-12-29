@@ -22,6 +22,7 @@ use crate::ui::avatar::{self, Who};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::Entity as _;
+use ar_profiles::CommitAuthor;
 use ar_store::git_history::{self, GitHistory, GitHistoryAction, HistoryCommit, HistoryRequest};
 use ar_store::threads::relative_time;
 use ar_store::ui_state::HistoryOf;
@@ -84,6 +85,7 @@ impl RepoHistory {
             let root = self.root.clone();
             let history = Live::new(&[GitHistory::KIND], move |read| git_history::history(read, &root, &of), cx);
             self.following = Some(cx.observe(&history, |this, _, cx| {
+                this.look_up_authors(cx);
                 this.scroll_to_open(cx);
                 cx.notify();
             }));
@@ -91,6 +93,7 @@ impl RepoHistory {
             // As deep as it is, so the connector has nothing to add to it.
             let kept = history.read(cx).get().as_ref().map_or(0, |history| history.commits.len());
             self.history = Some(history);
+            self.look_up_authors(cx);
             self.asked = kept.max(git_history::PAGE);
             self.ask(self.asked, cx);
         }
@@ -102,6 +105,12 @@ impl RepoHistory {
         let Some(of) = self.of.clone() else { return };
         let action = GitHistoryAction::Ask { root: self.root.clone(), of, want };
         crate::data::apply(ar_data::Actor::App, action, cx);
+    }
+
+    fn look_up_authors(&self, cx: &mut Context<Self>) {
+        let commits: Vec<_> =
+            self.history(cx).map_or_default(|history| history.commits.iter().map(author_of).collect());
+        avatar::look_up_authors(&self.root, commits, cx);
     }
 
     /// Scrolls to the commit open, once it's listed.
@@ -220,6 +229,11 @@ impl Render for RepoHistory {
         };
         v_flex().size_full().child(header).child(div().flex_1().min_h_0().font_weight(FontWeight::NORMAL).child(body))
     }
+}
+
+/// Who made `commit`, to look up.
+pub(super) fn author_of(commit: &HistoryCommit) -> CommitAuthor {
+    CommitAuthor { sha: commit.id.clone(), name: commit.author.clone(), email: commit.email.clone() }
 }
 
 /// How tall a commit's row is: a line of the interface, a small one, and room around them.

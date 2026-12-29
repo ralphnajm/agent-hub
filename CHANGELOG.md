@@ -112,6 +112,7 @@ notes of its GitHub release.
 
 - Headings, selected chats, and bold and bold-italic text in replies show their intended weight on Linux with Adwaita Sans. Bold code shows with Noto Sans Mono, too. Regular text keeps its size and spacing.
 - A bot whose pull request you approve is told to merge it itself in the repo. It was told to pass the merge on to its worker, which can't leave its own worktree.
+- Pull request actions fit on narrow windows and beside a chat. Asking an agent to merge, or discarding a failed GitHub merge, no longer says the work has merged. Files opens without a half-drawn diff, and the Overview shows plain comment previews and no host for local requests.
 - Approving a GitHub pull request counts at once. The button kept saying Approve until GitHub confirmed it, some seconds later, and a second click sent a second approval.
 - A sent comment no longer comes back in the comment box when you return to its ticket.
 - **Blocked by…** and **Blocking…** list Linear tickets with their own keys, such as WW-9514, and find them by it.

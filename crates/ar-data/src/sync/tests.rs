@@ -252,6 +252,32 @@ fn push_completes_effects_in_insertion_order() {
 }
 
 #[test]
+fn a_discarded_effect_is_not_a_confirmed_effect() {
+    struct Discard(String);
+    impl Action for Discard {
+        fn name(&self) -> &'static str {
+            "effect.discard"
+        }
+        fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+            tx.discard_unsent(CONNECTOR, &self.0)
+        }
+    }
+
+    let hub = hub();
+    let effects = hub.apply(&Actor::App, &Queue(2)).unwrap().effects;
+    let (discarded, sent) = (&effects[0], &effects[1]);
+    hub.apply(&Actor::Operator, &Discard(discarded.id.clone())).unwrap();
+    let _engine = FakeConnector::new().start(&hub);
+    eventually(|| effect_row(&hub, &sent.id).0 == "done");
+    hub.read(|read| {
+        assert_eq!(read.sent_effect(CONNECTOR, &discarded.id)?, None);
+        assert_eq!(read.sent_effect(CONNECTOR, &sent.id)?.as_ref(), Some(sent));
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn retry_persists_exponential_backoff_and_holds_the_queue_head() {
     use crate::hub::now_ms;
 

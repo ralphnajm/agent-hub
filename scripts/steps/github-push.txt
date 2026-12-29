@@ -14,9 +14,10 @@
 window
 within 30 entity review remote.key=demo#17 on.type=unlinked
 click Pull requests
-text demo#17 Import the demo patch
-key j
-key Return
+# The second page adds a row above #17. Wait for it before clicking #17.
+within 30 text demo#19 Bring the notes up to date
+click demo#17 Import the demo patch
+text demo#17
 text Approve
 text Add a comment…
 # The Overview comment goes to GitHub, once, with the hidden marker.
@@ -61,11 +62,13 @@ click Merge
 # The toast names the refusal and offers Retry; the Merge button offers Retry merge.
 text Retry
 text Retry merge
+notext Merged #17 on GitHub
 notext Merging…
 sql SELECT state || ' ' || error FROM outbox WHERE connector = 'github' AND kind = 'pr.merge' => failed Base branch policy prohibits the merge.
 entity review remote.key=demo#17 status=open
 # Allowed again, Retry in the toast merges: the review is merged.
 sh rm "$XDG/state/github-merge-refuse"
 click Retry
+within 30 text Merged #17 on GitHub
 within 30 entity review remote.key=demo#17 status=closed request.merged.commit=cccccccccccccccccccccccccccccccccccccccc
 sh grep -q '^mutation Merge$' "$XDG/state/fake-github.ops"

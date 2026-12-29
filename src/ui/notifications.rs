@@ -6,8 +6,11 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
-use gpui::{App, AppContext as _, Context, IntoElement, Styled as _, Window, div, px};
-use gpui_component::notification::Notification;
+use gpui::{
+    App, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
+};
+use gpui_component::notification::{Notification, NotificationType};
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 
 use ar_agents::Prompt;
@@ -29,6 +32,21 @@ pub(super) fn toast(note: Notification, cx: &mut App) {
         let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else { return };
         let _ = window.update(cx, |_, window, cx| window.push_notification(note, cx));
     });
+}
+
+/// A short success message that also exposes its outcome to assistive technology.
+pub(super) fn success_status(message: impl Into<SharedString>) -> Notification {
+    let message = message.into();
+    Notification::new().with_type(NotificationType::Success).content(move |_, _, cx| {
+        use super::sizes::{SizeExt as _, Text};
+        div()
+            .id("success-status")
+            .role(gpui::Role::Status)
+            .aria_label(message.clone())
+            .text(Text::Sm, cx)
+            .child(message.clone())
+            .into_any_element()
+    })
 }
 
 pub(super) fn unread_dot(cx: &App) -> impl IntoElement {

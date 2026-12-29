@@ -15,7 +15,9 @@ text Open PR-1 in full
 text Close pull request
 # Without a ticket, it's linked from the properties, which the narrow tab row leaves room for.
 textcount 1 Link to ticket
-text Approve
+fits Overview | Files | Merge | Approve
+notext main ← work
+notext Updating…
 text Message Hub
 shot beside
 # The message box takes typing while the review is open.
@@ -24,7 +26,9 @@ type still here
 sql SELECT json_extract(body, '$.draft.text') FROM entities WHERE kind = 'thread_draft' => still here
 # The Files tab has no file list or layout choice in the narrow pane.
 click Files
-text Merge
+text fn main() {
+fits Overview | Files | Merge | Approve
+notext Copy work
 notext Link to ticket
 notext 0 / 2 viewed
 notext Filter files

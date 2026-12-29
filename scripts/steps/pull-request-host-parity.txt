@@ -16,7 +16,7 @@ click Pull requests
 textmatch (demo#17|PR-1) Import the demo patch
 key j
 key Return
-textmatch Host (Local|GitHub)
+notext Host Local
 within 60 text Checks passing
 click Link to ticket
 type AH-1

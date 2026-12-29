@@ -13,7 +13,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::notification::Notification;
 use gpui_component::{Sizable as _, WindowExt as _};
 
-use super::notifications::toast;
+use super::notifications::{success_status, toast};
 use super::workspace::WorkspaceView;
 
 struct FailedNotice;
@@ -64,6 +64,7 @@ pub(super) fn retry_button(id: impl Into<gpui::ElementId>, effect: String) -> Bu
 /// What a change in the data was about.
 enum Read {
     Row(String, Option<Unsent>),
+    Sent(Effect),
     /// A pull request's key, whose thread GitHub changed under an unsent change.
     Override(String),
 }
@@ -95,8 +96,8 @@ pub(super) fn watch(cx: &mut Context<WorkspaceView>) -> gpui::Task<()> {
         .filter(|row| row.failed)
         .map(|row| row.effect.id)
         .collect();
-    // Merges and closes seen going out: one that's gone without a failure went through.
-    let mut sending: std::collections::BTreeMap<String, (String, Option<u64>)> = std::collections::BTreeMap::new();
+    // Several queued changes can see the same completed effect when they're read.
+    let mut confirmed = BTreeSet::new();
     cx.spawn(async move |_, cx| {
         while let Ok(commit) = changes.recv().await {
             if !commit.touches(Unsent::KIND) && !commit.touches(OverrideNote::KIND) {
@@ -111,7 +112,13 @@ pub(super) fn watch(cx: &mut Context<WorkspaceView>) -> gpui::Task<()> {
                             match change.kind {
                                 Unsent::KIND => {
                                     let row = read.unsent_effect(GITHUB, &change.id)?;
-                                    notices.push(Read::Row(change.id, row));
+                                    if row.is_none()
+                                        && let Some(sent) = read.sent_effect(GITHUB, &change.id)?
+                                    {
+                                        notices.push(Read::Sent(sent));
+                                    } else {
+                                        notices.push(Read::Row(change.id, row));
+                                    }
                                 }
                                 OverrideNote::KIND => {
                                     if let Some(note) =
@@ -146,6 +153,15 @@ pub(super) fn watch(cx: &mut Context<WorkspaceView>) -> gpui::Task<()> {
                         continue;
                     }
                     Read::Row(id, row) => (id, row),
+                    Read::Sent(effect) => {
+                        if let Some(text) = done_text(&effect.kind, effect.payload["target"]["number"].as_u64())
+                            && confirmed.insert(effect.id.clone())
+                        {
+                            notices.push(Notice::Done(text));
+                        }
+                        notices.push(Notice::ClearFailure(effect.id));
+                        continue;
+                    }
                 };
                 match row {
                     Some(row) if row.failed => {
@@ -168,21 +184,7 @@ pub(super) fn watch(cx: &mut Context<WorkspaceView>) -> gpui::Task<()> {
                             text: format!("Couldn't {what} {number} on GitHub: {reason}"),
                         });
                     }
-                    Some(row) => {
-                        notices.push(Notice::ClearFailure(id.clone()));
-                        if row.running {
-                            sending
-                                .insert(id, (row.effect.kind.clone(), row.effect.payload["target"]["number"].as_u64()));
-                        }
-                    }
-                    None => {
-                        notices.push(Notice::ClearFailure(id.clone()));
-                        if let Some((kind, number)) = sending.remove(&id)
-                            && let Some(text) = done_text(&kind, number)
-                        {
-                            notices.push(Notice::Done(text));
-                        }
-                    }
+                    Some(_) | None => notices.push(Notice::ClearFailure(id)),
                 }
             }
             cx.update(|cx| {
@@ -196,7 +198,7 @@ pub(super) fn watch(cx: &mut Context<WorkspaceView>) -> gpui::Task<()> {
                                 .action(move |_, _, _| retry_button(retry_id.clone(), id.clone()));
                             toast(note, cx);
                         }
-                        Notice::Done(text) => toast(Notification::success(text), cx),
+                        Notice::Done(text) => toast(success_status(text), cx),
                         Notice::Overridden(text) => toast(Notification::warning(text), cx),
                         Notice::ClearFailure(id) if told.remove(&id) => {
                             for window in cx.windows() {

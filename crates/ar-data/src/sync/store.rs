@@ -118,6 +118,23 @@ impl Reader<'_> {
             .transpose()
     }
 
+    /// One effect the connector confirmed, not merely one that's no longer unsent.
+    pub fn sent_effect(&self, connector: &str, id: &str) -> Result<Option<Effect>, Error> {
+        self.conn
+            .query_row(
+                "SELECT kind, payload FROM outbox WHERE connector = ?1 AND id = ?2 AND state = 'done'",
+                params![connector, id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .map(|(kind, json)| {
+                let payload =
+                    serde_json::from_str(&json).map_err(|err| Error::Corrupt(format!("outbox effect {id}: {err}")))?;
+                Ok(Effect { id: id.to_owned(), connector: connector.to_owned(), kind, payload })
+            })
+            .transpose()
+    }
+
     /// Persisted status snapshots for all known connectors, by name.
     pub fn connector_states(&self) -> Result<Vec<ConnectorState>, Error> {
         let mut statement = self.conn.prepare("SELECT name, state FROM connectors ORDER BY name")?;

@@ -37,6 +37,9 @@ text Filter files
 text Merge
 shot files
 click Merge
+text Asked for the merge of PR-1
+notext Merged PR-1
+shot asked
 within 30 entity task id=t1 status=done
 entity review id=r1 status=closed
 sql SELECT json_extract(body, '$.request.merged.subject') FROM entities WHERE kind = 'review' AND id = 'r1' => Merge the work of work

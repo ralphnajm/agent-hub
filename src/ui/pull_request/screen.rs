@@ -92,6 +92,9 @@ const HEADER_SLACK: f32 = 48.;
 /// face, or a small row's icon, centered on it.
 const GUTTER: f32 = 32.;
 
+/// Room for the full toolbar, including a useful share for the branch names.
+const TOOLBAR_WITH_BRANCHES: Pixels = px(880.);
+
 /// The header's answer button, wide enough for "Request changes · 99".
 const ANSWER_WIDTH: f32 = 188.;
 /// The width of Merge, so the bar doesn't shift while it says Merging… or Retry merge after GitHub refused.
@@ -636,7 +639,7 @@ struct ScrollSelection {
     held: RefCell<Option<HeaderPositions>>,
     input: Cell<bool>,
     dragging_scrollbar: Cell<bool>,
-    /// The diff was drawn once: it knows how wide it is from then on.
+    /// The diff measured its width in prepaint and can be shown on the next frame.
     painted: Cell<bool>,
 }
 
@@ -900,11 +903,6 @@ impl PullRequestScreen {
         let reviews = self.reviews.read(cx);
         let snapshot = reviews.request(self.id).and_then(|request| request.snapshot.clone());
         (snapshot, reviews.git(self.id).cloned(), reviews.is_updating(self.id))
-    }
-
-    /// Whether the git connector is reading the review, or the diff to show, now.
-    fn updating(&self) -> bool {
-        self.seen.as_ref().is_some_and(|(_, _, updating)| *updating) || self.waiting.is_some()
     }
 
     /// Shows what the git connector last read of the review (the branches'
@@ -1876,18 +1874,14 @@ impl PullRequestScreen {
                 .id("review-lands")
                 .role(gpui::Role::Group)
                 .aria_label(format!("{} ← {}", lands.base, lands.head))
-                .flex_shrink(1.)
+                .flex_1()
                 .min_w_0()
                 .ml_2()
                 .gap_1()
+                .overflow_hidden()
                 .child(CopyFeedback::chip(&self.copy, "review-base-branch".into(), lands.base.clone(), cx))
                 .child(icon(IconName::ArrowLeft, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
-                // The head branch gives way first, ending in an ellipsis.
-                .child(
-                    CopyFeedback::chip(&self.copy, "review-head-branch".into(), lands.head.clone(), cx)
-                        .flex_shrink(1.)
-                        .min_w_0(),
-                ),
+                .child(CopyFeedback::chip(&self.copy, "review-head-branch".into(), lands.head.clone(), cx)),
         )
     }
 
@@ -2000,6 +1994,9 @@ impl PullRequestScreen {
         let theme = cx.theme().clone();
         h_flex()
             .flex_none()
+            .flex_wrap()
+            .max_w_full()
+            .justify_end()
             .gap_2()
             .when_some(pinning.clone().filter(|_| open), |this, pinning| {
                 let tip = pinning.clone();
@@ -2168,7 +2165,7 @@ impl PullRequestScreen {
     }
 
     /// The tabs, diff controls, viewed count and review actions.
-    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_tabs(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let files = self.files();
         let total = files.len();
@@ -2194,55 +2191,53 @@ impl PullRequestScreen {
                 .tooltip(tip)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
         };
+        let tabs = h_flex()
+            .flex_none()
+            .gap_1()
+            .child(tab("review-tab-overview", "Overview", ScreenTab::Overview, cx))
+            .child(tab("review-tab-files", "Files", ScreenTab::Files, cx))
+            .when(additions + deletions > 0 && !self.pane, |this| this.child(line_counts(additions, deletions, cx)));
+        let branches = (!self.pane && workspace_width(window, cx) >= TOOLBAR_WITH_BRANCHES)
+            .then(|| self.render_lands(cx))
+            .flatten();
+        let has_branches = branches.is_some();
+        let diff_controls =
+            h_flex()
+                .flex_none()
+                .gap_1()
+                .when(self.tab == ScreenTab::Files, |this| {
+                    this.child(mode("review-split", IconName::Columns2, "Side by side", DiffMode::Split, cx))
+                        .child(mode("review-unified", IconName::Rows2, "Unified", DiffMode::Unified, cx))
+                })
+                .when(total > 0, |this| {
+                    let label = SharedString::from(format!("{viewed} / {total} viewed"));
+                    this.child(
+                        div()
+                            .id("review-viewed-count")
+                            .role(gpui::Role::Status)
+                            .aria_label(label.clone())
+                            .px_2()
+                            .text(Text::Xs, cx)
+                            .text_color(theme.muted_foreground)
+                            .child(label),
+                    )
+                });
         h_flex()
             .flex_none()
-            .h(px(44.))
+            .flex_wrap()
+            .content_center()
+            .justify_end()
+            .min_h(px(44.))
             .px_3()
+            .py_1()
             .gap_1()
             .border_b_1()
             .border_color(theme.border)
-            .child(tab("review-tab-overview", "Overview", ScreenTab::Overview, cx))
-            .child(tab("review-tab-files", "Files", ScreenTab::Files, cx))
-            .when(additions + deletions > 0 && !self.pane, |this| this.child(line_counts(additions, deletions, cx)))
-            // Beside a chat the tabs stand alone: the Overview's properties list the branches.
-            .when(!self.pane, |this| this.children(self.render_lands(cx)))
-            // The git connector is reading the review again: what shows is what it read last.
-            .when(self.updating() && self.loaded.is_some(), |this| {
-                this.child(
-                    div()
-                        .id("review-updating")
-                        .role(gpui::Role::Status)
-                        .aria_label("Updating…")
-                        .px_2()
-                        .text(Text::Xs, cx)
-                        .text_color(theme.muted_foreground)
-                        .child("Updating…"),
-                )
-            })
-            .child(div().flex_1())
-            .when(self.tab == ScreenTab::Files && !self.pane, |this| {
-                this.child(mode("review-split", IconName::Columns2, "Side by side", DiffMode::Split, cx)).child(mode(
-                    "review-unified",
-                    IconName::Rows2,
-                    "Unified",
-                    DiffMode::Unified,
-                    cx,
-                ))
-            })
-            // The pane is too narrow for it beside the answer; each file's box shows it.
-            .when(total > 0 && !self.pane, |this| {
-                let label = SharedString::from(format!("{viewed} / {total} viewed"));
-                this.child(
-                    div()
-                        .id("review-viewed-count")
-                        .role(gpui::Role::Status)
-                        .aria_label(label.clone())
-                        .px_2()
-                        .text(Text::Xs, cx)
-                        .text_color(theme.muted_foreground)
-                        .child(label),
-                )
-            })
+            .child(tabs)
+            // Branches give way before controls wrap; they're also in the Overview.
+            .children(branches)
+            .when(!has_branches, |this| this.child(div().flex_1()))
+            .when(!self.pane && (self.tab == ScreenTab::Files || total > 0), |this| this.child(diff_controls))
             .child(self.render_actions(cx))
     }
 
@@ -2545,7 +2540,7 @@ impl PullRequestScreen {
     fn render_files(&self, viewed: &HashSet<String>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         match &self.loaded {
-            None => return centered("Updating…", cx),
+            None => return div().into_any_element(),
             Some(Err(err)) => {
                 return v_flex()
                     .size_full()
@@ -2686,7 +2681,7 @@ impl PullRequestScreen {
         let entity = cx.entity_id();
         let follow = canvas(
             move |bounds, window, cx| {
-                if !scroll.painted.replace(true) {
+                if bounds.size.width > px(0.) && bounds.size.height > px(0.) && !scroll.painted.replace(true) {
                     // The diff measured itself in this frame and asks for the next, which is
                     // lost when notes were drawn in it: ask again once this one is done.
                     window.defer(cx, move |_, cx| cx.notify(entity));
@@ -3039,16 +3034,21 @@ impl PullRequestScreen {
                 .child("No ticket")
                 .into_any_element(),
         };
-        let branches = self.lands.as_ref().map(|lands| {
-            v_flex()
-                .child(property_heading("Branches", cx))
-                .child(property_row(muted(IconName::GitBranch), cx).id("review-branches-head").child(
-                    CopyFeedback::chip(&self.copy, "review-props-head".into(), lands.head.clone(), cx).min_w_0(),
-                ))
-                .child(property_row(muted(IconName::GitMerge), cx).id("review-branches-base").child(
-                    CopyFeedback::chip(&self.copy, "review-props-base".into(), lands.base.clone(), cx).min_w_0(),
-                ))
-        });
+        let branches =
+            self.lands.as_ref().map(|lands| {
+                v_flex()
+                    .child(property_heading("Branches", cx))
+                    .child(
+                        property_row(muted(IconName::GitBranch), cx)
+                            .id("review-branches-head")
+                            .child(CopyFeedback::chip(&self.copy, "review-props-head".into(), lands.head.clone(), cx)),
+                    )
+                    .child(
+                        property_row(muted(IconName::GitMerge), cx)
+                            .id("review-branches-base")
+                            .child(CopyFeedback::chip(&self.copy, "review-props-base".into(), lands.base.clone(), cx)),
+                    )
+            });
         let detail = |id: &'static str, glyph, text: String| {
             property_row(muted(glyph), cx)
                 .id(id)
@@ -3067,21 +3067,17 @@ impl PullRequestScreen {
                     .child(property_heading("Status", cx))
                     .child(h_flex().h_8().px_2().child(status_chip(review, cx))),
             )
-            .child(
-                v_flex().child(property_heading("Host", cx)).child(
-                    property_row(
-                        review.host().remote().map_or_else(
-                            || muted(IconName::Folder),
-                            |host| crate::ui::host_mark::host_mark(host, cx).into_any_element(),
-                        ),
-                        cx,
-                    )
-                    .id("review-host-property")
-                    .role(gpui::Role::ListItem)
-                    .aria_label(SharedString::from(format!("Host {}", review.host().label())))
-                    .child(review.host().label()),
-                ),
-            )
+            .when_some(review.host().remote(), |this, host| {
+                this.child(
+                    v_flex().child(property_heading("Host", cx)).child(
+                        property_row(crate::ui::host_mark::host_mark(host, cx), cx)
+                            .id("review-host-property")
+                            .role(gpui::Role::ListItem)
+                            .aria_label(SharedString::from(format!("Host {}", review.host().label())))
+                            .child(review.host().label()),
+                    ),
+                )
+            })
             .child(v_flex().child(property_heading("Author", cx)).child(author_row))
             .child(self.render_reviewers(review, cx))
             .child(v_flex().child(property_heading("Ticket", cx)).child(ticket))
@@ -3308,13 +3304,7 @@ impl PullRequestScreen {
         current.outdated = self.live_thread(thread).outdated;
         let status = thread_status(&current);
         let first = thread.comments.first();
-        let said = first.map_or_default(|comment| {
-            if comment.deleted {
-                "Deleted".to_owned()
-            } else {
-                comment.text.lines().next().unwrap_or_default().to_owned()
-            }
-        });
+        let said = thread_preview(thread);
         let face = first.map(|comment| face(&comment.by, &self.repo, IconSize::Md, cx));
         let label = if status.is_empty() {
             format!("Thread on {}: {said}", thread.place())
@@ -3616,10 +3606,22 @@ impl PullRequestScreen {
 impl Render for PullRequestScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let measuring = !self.scroll_selection.painted.get()
+            && self
+                .loaded
+                .as_ref()
+                .and_then(|loaded| loaded.as_ref().ok())
+                .is_some_and(|loaded| loaded.commits > 0 && !loaded.files.is_empty());
         let content = match self.tab {
-            ScreenTab::Overview => self.render_overview(window, cx),
+            ScreenTab::Overview => {
+                self.scroll_selection.painted.set(false);
+                self.render_overview(window, cx)
+            }
             ScreenTab::Files => v_flex()
                 .size_full()
+                // The first pass has only gutters. Let the diff measure its viewport
+                // in prepaint without drawing anything until the next layout.
+                .when(self.loaded.is_none() || measuring, gpui::Styled::invisible)
                 .children(self.render_commit_bar(cx))
                 .children(self.render_stranded(cx))
                 .child(
@@ -3666,7 +3668,7 @@ impl Render for PullRequestScreen {
             .bg(theme.background)
             .text(Text::Sm, cx)
             .when(self.pane, |this| this.child(self.render_pane_header(cx)))
-            .child(self.render_tabs(cx))
+            .child(self.render_tabs(window, cx))
             .child(div().flex_1().min_h_0().child(content))
     }
 }
@@ -3687,15 +3689,20 @@ fn set_files(diff: &Entity<DiffState>, files: Vec<DiffFile>, cx: &mut App) {
     diff.update(cx, |diff, cx| diff.set_files(files, cx));
 }
 
-fn centered(text: &'static str, cx: &App) -> AnyElement {
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(cx.theme().muted_foreground)
-        .child(text)
-        .into_any_element()
+/// The first line of the rendered comment, without its Markdown formatting.
+fn comment_preview(text: &str) -> String {
+    let Ok(root) = markdown::to_mdast(text, &markdown::ParseOptions::gfm()) else { return String::new() };
+    root.children()
+        .into_iter()
+        .flatten()
+        .find_map(|block| block.to_string().lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned))
+        .unwrap_or_default()
+}
+
+fn thread_preview(thread: &CommentThread) -> String {
+    thread.comments.first().map_or_else(String::new, |comment| {
+        if comment.deleted { "Deleted".to_owned() } else { comment_preview(&comment.text) }
+    })
 }
 
 /// The stream's left column, with `child` centered on its line.
@@ -4054,11 +4061,10 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<PullRequestScreen>, cx: &A
     }
     if !card.expanded {
         // Folded: how it started, in a line.
-        let first = thread.comments.first().map_or_default(|comment| {
-            if comment.deleted { "Deleted" } else { comment.text.lines().next().unwrap_or_default() }
-        });
         return body
-            .child(div().truncate().text_color(theme.muted_foreground).child(SharedString::from(first.to_owned())))
+            .child(
+                div().truncate().text_color(theme.muted_foreground).child(SharedString::from(thread_preview(thread))),
+            )
             .into_any_element();
     }
     if let Some(code) = thread.code.as_ref().filter(|_| thread.outdated || card.inline) {
@@ -4377,6 +4383,14 @@ mod tests {
 
     fn change(path: &str, kind: ChangeKind) -> FileChange {
         FileChange { path: path.to_owned(), kind, additions: 2, deletions: 1 }
+    }
+
+    #[test]
+    fn a_comment_preview_uses_the_rendered_words() {
+        assert_eq!(
+            comment_preview("Use **the `offset`** from [the result](https://example.com).\n\nMore."),
+            "Use the offset from the result."
+        );
     }
 
     #[test]

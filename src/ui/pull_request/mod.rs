@@ -30,6 +30,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_tasks::PullRequestHost;
 use ar_tasks::model::{PullRequestItem, PullRequestState};
+use ar_tasks::pull_request::PullRequestNews;
 use ar_tasks::pull_request_git::{self, ClaimOutcome, Claimed, MergeClaim, PinAsk, PullRequestGitAction};
 use ar_tasks::pull_request_threads::Texts;
 use ar_tasks::{Actor, NewPullRequest, Op, Party, PullRequest, PullRequestId, PullRequestRef, Role, TaskId, ThreadRef};
@@ -534,15 +535,27 @@ impl WorkspaceView {
                     let done = match &answer.verdict {
                         Verdict::Approved => Some(format!("Approved {id}")),
                         Verdict::ChangesRequested => Some(format!("Requested changes on {id}")),
-                        Verdict::Merge => Some(format!("Merged {id}")),
+                        Verdict::Merge => applied
+                            .reviews
+                            .iter()
+                            .any(|(review, _, news)| {
+                                review == id && matches!(news, PullRequestNews::Answered { ask_to_merge: true, .. })
+                            })
+                            .then(|| format!("Asked for the merge of {id}")),
                         Verdict::Closed => Some(format!("Closed {id}")),
                         Verdict::Chose(choice) => Some(format!("Answered {id}: {choice}")),
                         Verdict::Commented => None,
                     };
-                    // Said where the answer leaves the review in place: the Reviews screen.
+                    // The merge request is asynchronous in any view. Other answers only
+                    // need a toast where they leave the review in place.
                     let beside = self.rail() == super::board::Rail::Reviews && self.sidebar.review == Some(id.0);
-                    if let Some(done) = done.filter(|_| beside) {
-                        window.push_notification(Notification::success(done), cx);
+                    if let Some(done) = done.filter(|_| beside || answer.verdict == Verdict::Merge) {
+                        let note = if answer.verdict == Verdict::Merge {
+                            super::notifications::success_status(done)
+                        } else {
+                            Notification::success(done)
+                        };
+                        window.push_notification(note, cx);
                     }
                     // A plain comment (not offered in the UI) keeps the screen open.
                     if screen.is_some() && !unsent && answer.verdict != Verdict::Commented {

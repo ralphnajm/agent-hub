@@ -25,6 +25,7 @@ click 700 131
 # It opens on the Overview, not the files, and the branches are in the tab row.
 text Demo pushed 1 commit
 notext Filter files
+notext Host Local
 text Copy main
 text Copy work
 click Files
@@ -38,7 +39,7 @@ text Copy work
 wait 1000
 click 847 261
 text Comment
-type Say hi instead?
+type Say **hi** instead?
 key ctrl+Return
 text Request changes · 1
 click Request changes · 1
@@ -55,10 +56,12 @@ click 700 131
 text Copy main
 # Compact: the first comment and the reply count, not the reply.
 text Thread on src/main.rs:7: Say hi instead? · Outdated
+notext Thread on src/main.rs:7: Say **hi** instead? · Outdated
 notext Hub: Kept hello: it matches the README.
+shot preview
 click Thread on src/main.rs:7: Say hi instead? · Outdated
 text Hub: Kept hello: it matches the README.
-text You: Say hi instead?
+text You: Say **hi** instead?
 text Show in Files
 text Reply
 # The lines it was written on are in its card.

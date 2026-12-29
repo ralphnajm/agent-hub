@@ -491,7 +491,10 @@ impl Sender<'_> {
                 if let Some(head) = &land.head {
                     input["expectedHeadOid"] = json!(head);
                 }
-                self.graphql("Merge", MERGE, &json!({"input": input}))?;
+                let data = self.graphql("Merge", MERGE, &json!({"input": input}))?;
+                if data["mergePullRequest"]["pullRequest"]["merged"].as_bool() != Some(true) {
+                    return Err(Stop::Error(SyncError::Failed("GitHub didn't confirm the merge".into())));
+                }
                 Outcome::Done
             }
         };

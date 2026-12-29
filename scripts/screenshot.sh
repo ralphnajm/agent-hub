@@ -205,7 +205,7 @@ else
 fi
 x() { env -u WAYLAND_DISPLAY DISPLAY="$display" XAUTHORITY="$auth" "$@"; }
 if [ -n "${INPUT:-}" ] &&
-    grep -E '^[[:space:]]*(within [^ ]+ )?(text|notext|textcount|textmatch|enabled|disabled|[rd]?click) ' "$INPUT" |
+    grep -E '^[[:space:]]*(within [^ ]+ )?(text|notext|textcount|textmatch|enabled|disabled|fits|[rd]?click) ' "$INPUT" |
         grep -Ev '^[[:space:]]*(within [^ ]+ )?[rd]?click -?[0-9]+[[:space:]]+-?[0-9]+[[:space:]]*(#.*)?$' >/dev/null; then
     # Register AT-SPI on this run's bus before GPUI creates its window.
     launcher=$(sed -n 's/^Exec=//p' /usr/share/dbus-1/services/org.a11y.Bus.service)

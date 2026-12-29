@@ -17,6 +17,7 @@ in the window, from its top left, in pixels:
     notext some text          wait for it to be absent from the accessibility tree
     textcount N some text     wait for exactly N matches in the accessibility tree
     textmatch regex           wait for an accessibility name matching the entire regex
+    fits A | B | C            wait for these named controls to fit without overlapping
     enabled name              wait for an enabled accessible button with this name
     disabled name             wait for a disabled accessible button with this name
     described name => text    wait for a visible button with this name whose accessible
@@ -515,6 +516,33 @@ def center_of(name, lowest=False):
     return x + width // 2, y + height // 2
 
 
+def fit_controls(window, names):
+    """The named controls are whole in the window and don't cover one another."""
+    import pyatspi
+    from gi.repository import GLib
+
+    frame = WindowAttributes()
+    if not attributes_of(display, window, c.byref(frame)):
+        return "no window bounds"
+    placed = []
+    try:
+        nodes = accessible_nodes() or []
+        for name in names:
+            boxes = [node.queryComponent().getExtents(pyatspi.WINDOW_COORDS) for node in nodes if node.name == name]
+            if len(boxes) != 1:
+                return f"{len(boxes)} visible nodes are named {name!r}"
+            x, y, w, h = boxes[0]
+            if w <= 0 or h <= 0 or x < 0 or y < 0 or x + w > frame.width or y + h > frame.height:
+                return f"{name!r} at {(x, y, w, h)} doesn't fit in {frame.width}x{frame.height}"
+            for other, (ox, oy, ow, oh) in placed:
+                if max(x, ox) < min(x + w, ox + ow) and max(y, oy) < min(y + h, oy + oh):
+                    return f"{name!r} overlaps {other!r}"
+            placed.append((name, (x, y, w, h)))
+    except GLib.Error as err:
+        return str(err)
+    return None
+
+
 def query(sql):
     try:
         with sqlite3.connect(f"file:{ENV['HUB']}?mode=ro", uri=True, timeout=0) as db:
@@ -603,7 +631,7 @@ def run(steps, window, out, name):
                 sys.exit(f"{source}:{number}: {original}: {err}")
         verbatim = line.lstrip().startswith(("type ", "clipboard ", "sql ", "file ", "log ", "sh ", "entity ",
                                              "noentity ", "item ", "noitem ", "text ", "notext ", "textcount ",
-                                             "textmatch ", "enabled ", "disabled "))
+                                             "textmatch ", "enabled ", "disabled ", "fits "))
         line = line.rstrip("\n") if verbatim else re.split(r"(?:^|\s)#", line, maxsplit=1)[0].rstrip()
         if not line.strip():
             continue
@@ -642,6 +670,10 @@ def run(steps, window, out, name):
                         return f"no {verb} button named {label!r}"
                     return f"{label!r} is {'still visible' if found else 'not visible'}"
                 if error := eventually(check, timeout):
+                    raise AssertionError(error)
+            elif verb == "fits":
+                names = [name.strip() for name in rest.split("|")]
+                if error := eventually(lambda: fit_controls(window, names), timeout):
                     raise AssertionError(error)
             elif verb == "described":
                 from gi.repository import GLib

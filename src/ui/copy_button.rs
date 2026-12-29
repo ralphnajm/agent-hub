@@ -84,7 +84,7 @@ impl CopyFeedback {
                 }
             })
             .child(text);
-        Self::confirmed(copied, chip, cx)
+        Self::confirmed(copied, chip, cx).flex_shrink(1.).min_w_0()
     }
 
     fn render(feedback: &Entity<Self>, button: Button, id: ElementId, text: String, cx: &App) -> Div {

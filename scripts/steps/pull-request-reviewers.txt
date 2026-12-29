@@ -34,8 +34,8 @@ type Look at Review r1
 key Return
 item OK: Look at Review r1
 click last Review r1           # in the reply
-text Open full
-click Open full
+text Open PR-1 in full
+click Open PR-1 in full
 text Approve
 click 102 61                  # Overview
 text Reviewer Watcher

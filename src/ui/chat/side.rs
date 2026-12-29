@@ -1,9 +1,9 @@
 //! The side view of a chat: a review, a ticket or a document read (and, for the last two,
-//! edited) beside the conversation, in the files panel's place, with Open full and Close.
+//! edited) beside the conversation, in the files panel's place. Its key opens it on its own page.
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EntityId, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Render, SharedString, Styled as _, Subscription, WeakEntity, Window, div, px,
+    App, AppContext as _, Context, Entity, EntityId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
@@ -11,6 +11,7 @@ use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use super::ChatView;
 use crate::ui::board::PageHost;
 use crate::ui::documents::DocPane;
+use crate::ui::host_mark::key_button;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::pull_request::{PullRequestScreen, ScreenEvent};
 use crate::ui::sizes::IconSize;
@@ -269,28 +270,16 @@ impl ChatView {
                     .h(px(40.))
                     .pl_3()
                     .pr_2()
-                    .gap_2()
+                    .gap_1()
                     .border_b_1()
                     .border_color(theme.border)
                     .child(icon(mark, IconSize::Sm).text_color(theme.muted_foreground))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(SharedString::from(key)),
-                    )
-                    .children(menu)
-                    .child(
-                        Button::new("side-open-full")
-                            .icon(icon(IconName::Maximize2, IconSize::Md))
-                            .label("Open full")
-                            .ghost()
-                            .small()
-                            .tooltip("Open on its own page")
+                        key_button("side-open-full", &key, cx)
                             .on_click(cx.listener(|this, _, window, cx| this.open_side_full(window, cx))),
                     )
+                    .child(div().flex_1())
+                    .children(menu)
                     .child(
                         Button::new("side-close")
                             .icon(icon(IconName::X, IconSize::Md))

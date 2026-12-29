@@ -14,8 +14,8 @@ type Look at Review r1
 key Return
 item OK: Look at Review r1
 click 600 395
-text Open full
-click Open full
+text Open PR-1 in full
+click Open PR-1 in full
 click Files
 text Filter files
 click 102 61

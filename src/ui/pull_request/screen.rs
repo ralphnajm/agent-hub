@@ -54,6 +54,7 @@ use crate::ui::attachments::{Clipped, cursor_to_end, editor_content};
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::empty::empty_state;
 use crate::ui::files::{Folder, kind_color, line_counts, split_path};
+use crate::ui::host_mark::key_button;
 use crate::ui::hover_card::{HoverCardExt as _, Target as Link, hover_link};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::keep_place::KeepPlace;
@@ -1732,10 +1733,12 @@ impl PullRequestScreen {
         cx.notify();
     }
 
-    /// The pane's header: the ticket and title, Open full and Close.
+    /// The pane's header: its key, which opens its own page, the title and Close.
     fn render_pane_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let title = self.reviews.read(cx).get(self.id).map_or_default(|task| task.title.clone());
+        let review = self.reviews.read(cx).get(self.id);
+        let title = review.map_or_default(|review| review.title.clone());
+        let key = review.map_or_default(PullRequest::key);
         h_flex()
             .flex_none()
             .h(px(40.))
@@ -1745,16 +1748,11 @@ impl PullRequestScreen {
             .border_b_1()
             .border_color(theme.border)
             .child(
-                div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title)),
+                key_button("review-open-full", &key, cx)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ScreenEvent::OpenFull))),
             )
             .child(
-                Button::new("review-open-full")
-                    .icon(icon(IconName::Maximize2, IconSize::Md))
-                    .label("Open full")
-                    .ghost()
-                    .small()
-                    .tooltip("Open on its own page")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ScreenEvent::OpenFull))),
+                div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(title)),
             )
             .child(
                 Button::new("review-close")
@@ -2104,7 +2102,8 @@ impl PullRequestScreen {
                         .on_click(cx.listener(|this, _, _, cx| this.answer_round(cx))),
                 )
             })
-            .when(task.as_ref().is_some_and(|r| r.ticket().is_none()), |this| {
+            // Beside a chat there's no room for it: the Overview's properties have it.
+            .when(!self.pane && task.as_ref().is_some_and(|r| r.ticket().is_none()), |this| {
                 this.child(
                     Button::new("link-review-ticket")
                         .icon(icon(IconName::Link, IconSize::Sm))
@@ -2205,7 +2204,8 @@ impl PullRequestScreen {
             .child(tab("review-tab-overview", "Overview", ScreenTab::Overview, cx))
             .child(tab("review-tab-files", "Files", ScreenTab::Files, cx))
             .when(additions + deletions > 0 && !self.pane, |this| this.child(line_counts(additions, deletions, cx)))
-            .children(self.render_lands(cx))
+            // Beside a chat the tabs stand alone: the Overview's properties list the branches.
+            .when(!self.pane, |this| this.children(self.render_lands(cx)))
             // The git connector is reading the review again: what shows is what it read last.
             .when(self.updating() && self.loaded.is_some(), |this| {
                 this.child(
@@ -3022,6 +3022,15 @@ impl PullRequestScreen {
                     )
                     .into_any_element()
             }
+            None if self.pane => property_row(muted(IconName::Link), cx)
+                .id("link-review-ticket")
+                .role(gpui::Role::Button)
+                .aria_label("Link to ticket")
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.secondary))
+                .on_click(cx.listener(|this, _, window, cx| this.link_ticket(window, cx)))
+                .child("Link to ticket")
+                .into_any_element(),
             None => property_row(muted(IconName::SquareKanban), cx)
                 .id("review-no-ticket")
                 .role(gpui::Role::ListItem)

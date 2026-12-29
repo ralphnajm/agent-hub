@@ -1,6 +1,6 @@
 # An agent asks for a review from a plain chat, of work on no ticket: the
 # review is on the thread that asked, and no ticket is made for it. A link to
-# it opens beside the chat, and Open full shows it on its own screen.
+# it opens beside the chat, and its key shows it on its own screen.
 # setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$REPO/src/main.rs" && printf 'Notes\n' > "$REPO/tips.md" && "$ROOT/scripts/commit-work.sh" "$REPO"
 click 835 444
 type hello there
@@ -15,8 +15,8 @@ key Return
 item OK: Look at Review r1
 shot asked
 click 600 395                 # the reply's Review PR-1
-text Open full
-click Open full
+text Open PR-1 in full
+click Open PR-1 in full
 text Approve
 click Files
 text Filter files

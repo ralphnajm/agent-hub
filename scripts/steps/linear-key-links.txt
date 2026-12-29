@@ -32,7 +32,7 @@ textcount 2 WW-1
 notext ISO-9001
 click last WW-1
 text Close ticket
-text Open full
+text Open WW-1 in full
 shot ticket
 click Close ticket
 click Linear cards

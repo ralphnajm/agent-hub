@@ -1,5 +1,5 @@
 # A DOC link and a ticket link in a chat open beside it: the document is typed into and saved as a
-# version, Open full lands in Documents (the ticket's page for a ticket), and Close or Esc go back.
+# version, its key lands in Documents (the ticket's page for a ticket), and Close or Esc go back.
 # setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e00000031-1-0 "Doc links" "" idle "Ready."
 # env: AR_TEST_THREAD=19e00000031-1-0
 item Ready.
@@ -18,7 +18,7 @@ move 800 600
 notext Document DOC-1 Release guide
 # Clicking it opens it beside the chat, which stays.
 click last DOC-1
-text Open full
+text Open DOC-1 in full
 text Close document
 notext Archive
 text Message Hub
@@ -28,8 +28,8 @@ click Document
 type More text
 within 9000 sql SELECT count(*) FROM entities WHERE kind = 'doc_version' AND json_extract(body, '$.document') = 'DOC-1' => 2
 sql SELECT json_extract(body, '$.text') LIKE '%More text%' FROM entities WHERE kind = 'doc_version' AND id = 'DOC-1.0000000002' => 1
-# Open full is the Documents screen, with the document's history.
-click Open full
+# its key is the Documents screen, with the document's history.
+click Open DOC-1 in full
 text Version 2
 notext Close document
 shot full
@@ -38,12 +38,12 @@ click Conversations
 click Doc links
 click last AH-1
 text Close ticket
-text Open full
+text Open AH-1 in full
 text Leave a comment…
 text Add subtask
 shot ticket
-# Open full is the ticket's own page.
-click Open full
+# its key is the ticket's own page.
+click Open AH-1 in full
 notext Close ticket
 text Leave a comment…
 click Conversations

@@ -5,8 +5,8 @@ text Approve
 click 392 19
 notext Filter files
 click 620 106
-text Open full
-click Open full
+text Open PR-1 in full
+click Open PR-1 in full
 text Approve
 click Files
 text Filter files

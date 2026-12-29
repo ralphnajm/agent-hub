@@ -1,5 +1,5 @@
 # A review clicked in a chat opens beside it: the chat stays, its message box
-# takes typing, Files and Close work, and Open full shows the whole-app page.
+# takes typing, Files and Close work, and its key shows the whole-app page.
 # setup: printf 'fn main() {\n    println!("demo, changed");\n    greet("you");\n}\n\nfn greet(name: &str) {\n    println!("hello {name}");\n}\n' > "$REPO/src/main.rs" && printf 'Notes\n' > "$REPO/tips.md" && "$ROOT/scripts/commit-work.sh" "$REPO"
 click 835 444
 type hello there
@@ -11,8 +11,10 @@ type Look at Review r1
 key Return
 item OK: Look at Review r1
 click 600 395                 # the reply's Review PR-1
-text Open full
+text Open PR-1 in full
 text Close pull request
+# Without a ticket, it's linked from the properties, which the narrow tab row leaves room for.
+textcount 1 Link to ticket
 text Approve
 text Message Hub
 shot beside
@@ -23,29 +25,30 @@ sql SELECT json_extract(body, '$.draft.text') FROM entities WHERE kind = 'thread
 # The Files tab has no file list or layout choice in the narrow pane.
 click Files
 text Merge
+notext Link to ticket
 notext 0 / 2 viewed
 notext Filter files
 notext Side by side
 shot files
 # Closing it gives the chat its width back.
 click Close pull request
-notext Open full
+notext Open PR-1 in full
 text Message Hub
 shot closed
-# Open full shows today's whole-app page; Escape goes back to the chat.
+# its key shows today's whole-app page; Escape goes back to the chat.
 click 600 395
-text Open full
-click Open full
+text Open PR-1 in full
+click Open PR-1 in full
 click Files
 text Filter files
 text Side by side
-notext Open full
+notext Open PR-1 in full
 key Escape
 notext Filter files
 text Message Hub
 # Escape in the side view closes it too.
 click 600 395
-text Open full
+text Open PR-1 in full
 key Escape
-notext Open full
+notext Open PR-1 in full
 text Message Hub

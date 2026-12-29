@@ -40,6 +40,18 @@ pub fn host_chip(id: ElementId, remote: &Remote, label: &str) -> impl IntoElemen
         })
 }
 
+/// The key in a side view's header (`PR-12`, `AH-42`, `DOC-3`): it opens the item on its own page.
+pub fn key_button(id: &'static str, key: &str, cx: &App) -> Button {
+    Button::new(id)
+        .label(SharedString::from(key.to_owned()))
+        .ghost()
+        .small()
+        .flex_none()
+        .text_color(cx.theme().muted_foreground)
+        .accessibility_label(format!("Open {key} in full"))
+        .tooltip("Open on its own page")
+}
+
 /// A ticket's key as rows show it: its host's mark when it's hosted, then its key there (or `AH-N`).
 /// It takes the text style of where it's put.
 pub fn ticket_key(task: &ar_tasks::Task, cx: &App) -> impl IntoElement + use<> {

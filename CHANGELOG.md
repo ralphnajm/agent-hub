@@ -61,6 +61,7 @@ notes of its GitHub release.
 
 ### Changed
 
+- A pull request, ticket or document beside a chat has a calmer header: its number, before the title, opens it on its own page in place of the **Open full** button. The branches no longer crowd a pull request's Overview and Files tabs, and **Link to ticket** is no longer cut off beside them: both are in the Overview's properties.
 - The graph takes the place of a repo's overview in Repos. The repo's path and remotes are in its settings, a gear at the end of its tabs, and its worktrees are in the Branches tab. Escape goes back to the graph from a file or a diff and leaves its tab open.
 - You pick a model, not an agent. Every picker (chats, tickets, bots, Settings) has a tab for Claude and one for ChatGPT, each with its logo and models, and a provider that isn't signed in has its Sign in there. Chats, tickets, bots and hover cards show the model they run on, before they start too.
 - Settings > Agents is now Models: the default model, then Claude (account, usage, and the Claude Code program with its command, version and updates) and ChatGPT (account and usage). The switches for agents and the permission mode are gone.

@@ -3253,6 +3253,9 @@ impl ThreadRunner {
                     }
                 }
                 match &bot_prompt {
+                    Some(bot) if agent.kind == AgentKind::Claude => {
+                        format!("{context}\n\n{bot}\n\n{BOT_COMMANDS}")
+                    }
                     Some(bot) if !own => format!("{context}\n\n{bot}"),
                     _ => context,
                 }
@@ -5130,6 +5133,10 @@ fn retry_delay(attempt: u32, thread: &str) -> Option<Duration> {
     };
     Some(Duration::from_secs(base + jitter))
 }
+
+/// For bots on Claude Code, whose commands otherwise keep the user's messages waiting.
+const BOT_COMMANDS: &str = "Run any command that may take over 10 seconds with `run_in_background: true` and end your turn: you're \
+                            woken when it ends, and the user can reach you meanwhile.";
 
 /// How every restart message opens, those sent by earlier versions too.
 const RESTART_OPENING: &str = "Agent Hub restarted while you were working.";

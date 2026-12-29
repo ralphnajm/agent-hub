@@ -1115,9 +1115,10 @@ pub fn answer_message(review: &crate::pull_request::PullRequest, behind: usize, 
         && review.awaits_agent_merge()
         && let Some((branch, base)) = request.merges()
     {
-        // A review of a named branch merges in its repo, not wherever the agent is.
-        let merge_repo = repo.filter(|_| request.pin.as_ref().is_some_and(|pin| pin.branch.is_some()));
-        let hand_over = if by_bot { "Have your agent do this (thread_send):\n" } else { "" };
+        // A bot works outside the repo, and a review of a named branch merges in its repo, not wherever the agent is.
+        let named_branch = request.pin.as_ref().is_some_and(|pin| pin.branch.is_some());
+        let merge_repo = repo.filter(|_| by_bot || named_branch);
+        let hand_over = if by_bot { BOT_MERGES } else { "" };
         let _ = write!(text, "\n\n{hand_over}");
         if behind > 0 {
             let commits = if behind == 1 { "commit" } else { "commits" };
@@ -1150,6 +1151,10 @@ pub fn answer_message(review: &crate::pull_request::PullRequest, behind: usize, 
 /// What a bot is told along with the answer to a review it asked for.
 const BOT_LEARNS: &str = "Note in your memory anything this shows about how they want work done, then hand what \
                           needs doing to your worker.";
+
+/// What goes before the merge instructions for a bot: its worker can't merge, as it's kept to its own worktree.
+const BOT_MERGES: &str = "Merge it yourself, in the repo's main checkout: your worker is kept to its own worktree. Only a \
+                          rebase of the branch goes to your worker (thread_send).\n";
 
 /// How the agent merges the approved work of review `id`: `branch` into `base`, as one commit.
 pub fn merge_instructions(id: PullRequestId, branch: &str, base: &str, repo: Option<&Path>) -> String {
@@ -2373,6 +2378,22 @@ mod tests {
         let effects = effects_of(&tasks, &applied);
         assert_eq!(heard_the_outcome(&effects), []);
         assert!(reaches(&effects, &thread("hubie")), "{effects:?}");
+    }
+
+    #[test]
+    fn a_bot_whose_work_is_approved_is_told_to_merge_it_itself() {
+        let mut tasks = Tasks::default();
+        let for_bot = NewTask { assignee: Assignee::Bot { id: "hubie".into() }, ..new("Fix login") };
+        let work = started(&mut tasks, &Role::Operator, for_bot, "worker");
+        let mut ask = review_of_branch("Login fix");
+        let Op::RequestReview { review: new, .. } = &mut ask else { unreachable!() };
+        new.ticket = Some(work);
+        new.thread = Some(thread("hubie"));
+        new.repo = Some("/work/wg".into());
+        let id = tasks.apply(&Role::Bot { id: "hubie".into() }, ask, 3).unwrap().review.unwrap();
+        tasks.apply(&Role::Operator, Op::Answer { id, answer: approval() }, 4).unwrap();
+        let text = answer_message(tasks.review(id).unwrap(), 0, true);
+        assert!(text.contains(&format!("{BOT_MERGES}In /work/wg: Squash-merge fix into main")), "{text}");
     }
 
     #[test]

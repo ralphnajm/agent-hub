@@ -110,6 +110,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- A bot whose pull request you approve is told to merge it itself in the repo. It was told to pass the merge on to its worker, which can't leave its own worktree.
 - Approving a GitHub pull request counts at once. The button kept saying Approve until GitHub confirmed it, some seconds later, and a second click sent a second approval.
 - A sent comment no longer comes back in the comment box when you return to its ticket.
 - **Blocked by…** and **Blocking…** list Linear tickets with their own keys, such as WW-9514, and find them by it.

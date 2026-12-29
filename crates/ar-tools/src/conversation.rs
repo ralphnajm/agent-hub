@@ -71,6 +71,9 @@ fn entries<'a>(items: impl IntoIterator<Item = &'a Item>, own: bool) -> Vec<Entr
             Item::Agent { text, .. } if !text.trim().is_empty() && !ar_agents::transcript::is_no_reply(text) => {
                 message(&mut entries, if own { "you" } else { "agent" }, text, turn_at, session);
             }
+            Item::Error { text, detail: Some(detail), .. } => {
+                message(&mut entries, "error", &format!("{text} ({detail})"), turn_at, session);
+            }
             Item::Error { text, .. } => message(&mut entries, "error", text, turn_at, session),
             Item::Compacted { .. } => entries.push(Entry::Mark(if own {
                 "— Your context was summarized here: your session went on from a summary of the above —".into()

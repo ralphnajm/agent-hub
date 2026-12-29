@@ -4,7 +4,7 @@
 // scripts/fake-claude.py; anything else is answered with "OK: <message>".
 // Each request is added to the file AGENT_HUB_PI_FAKE_LOG names, if it's set:
 // the messages as a real provider would be sent them.
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import type { JsonObject, Message } from "@earendil-works/pi-ai";
 import { transformMessages } from "@earendil-works/pi-ai/api/transform-messages";
 import {
@@ -92,6 +92,9 @@ export function fakeProvider() {
     if (said === "flaky") return fauxAssistantMessage("It is most likely forty-two.");
     const own = tools.find((name) => name.startsWith("mcp__"));
     if (said.includes("app tool") && own) return use(own, { asked: said });
+    // As without a network, until a file `online` is in its folder.
+    if (said === "offline" && !existsSync("online"))
+      return fauxAssistantMessage([], { stopReason: "error", errorMessage: "getaddrinfo ENOTFOUND api.example.com" });
     if (said.includes("fail")) return fauxAssistantMessage([], { stopReason: "error", errorMessage: "The fake model failed" });
     if (said.includes("think")) return fauxAssistantMessage([fauxThinking("Let me think."), fauxText("I thought.")]);
     if (said.includes("what did I say")) return fauxAssistantMessage(`You said: ${asked.slice(0, -1).join(", ")}`);

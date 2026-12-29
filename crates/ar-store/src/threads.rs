@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use serde::{Deserialize, Serialize};
 
 use ar_agents::transcript::Item;
-use ar_agents::{AgentKind, PlanStep};
+use ar_agents::{AgentKind, PassingError, PlanStep};
 use ar_repo::hash;
 
 use crate::durable;
@@ -234,6 +234,9 @@ pub struct Retry {
     pub attempt: u32,
     /// When it is tried, in Unix seconds.
     pub at: i64,
+    /// What it failed on.
+    #[serde(default)]
+    pub why: PassingError,
 }
 
 /// Who paused a thread, and why.

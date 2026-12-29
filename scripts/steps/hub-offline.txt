@@ -1,0 +1,49 @@
+# The network goes: a turn that can't reach its model waits, says so in its banner and goes on by itself once it's
+# back, the message there once. Retry on a turn that failed runs it again in its place.
+# env: AGENT_HUB_RETRY_DELAYS=3
+sh touch "$XDG/state/offline"
+click 835 444
+type look around
+key Return
+entity thread "title=look around" state=retrying
+textmatch No connection · next try \d\d:\d\d
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"error"%reach OpenAI. Check the connection.%ENOTFOUND%' => 1
+text Retry now
+notext Retry
+shot waiting
+# It keeps trying, for longer than the three tries other errors get.
+sh for n in $(seq 80); do test "$(grep -c '"text": "look around"' "$XDG/state/hub-prompts.jsonl")" -ge 5 && exit 0; sleep 0.5; done; exit 1
+sh rm "$XDG/state/offline"
+within 30 item OK: look around
+entity thread "title=look around" state=idle
+notext Retry now
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"look around"%' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"error"%' => 0
+shot back
+# Stopped while it waits, it stays stopped; Retry then runs the turn again in its place.
+sh touch "$XDG/state/offline"
+click 835 795
+type once more
+key Return
+textmatch No connection · next try \d\d:\d\d
+click Stop
+notext Retry now
+entity thread "title=look around" state=idle
+text Retry
+shot stopped
+sh rm "$XDG/state/offline"
+click Retry
+item OK: once more
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"once more"%' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"error"%' => 0
+# A turn that failed on something else.
+type fail please
+key Return
+entity thread "title=look around" state=failed
+text Retry
+click Retry
+sh for n in $(seq 80); do test "$(grep -c '"text": "fail please"' "$XDG/state/hub-prompts.jsonl")" = 2 && exit 0; sleep 0.5; done; exit 1
+entity thread "title=look around" state=failed
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"text":"fail please"%' => 1
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND body LIKE '%"type":"error"%' => 1
+shot failed

@@ -40,6 +40,7 @@ import { AppCredentials } from "./credentials.ts";
 import { prepare } from "./environment.ts";
 import { FAKE_MODEL, fakeProvider } from "./fake.ts";
 import { instructions, skillFolders, withSkill } from "./instructions.ts";
+import { passing } from "./passing.ts";
 import type { AppTool, Content, FromApp, FromHelper, Image, Limits, ModelInfo, Open } from "./protocol.ts";
 import { type Search, webTools } from "./web.ts";
 
@@ -537,6 +538,8 @@ function failure(session: AgentSession): string | undefined {
   if (last?.stopReason === "aborted") return "Stopped";
 }
 
+const settledWith = (error?: string): FromHelper => ({ type: "settled", error, passing: error ? passing(error) : undefined });
+
 /** Runs the turn the app asks for on stdin. */
 export async function run(): Promise<void> {
   registerBunOAuthFlows();
@@ -615,13 +618,13 @@ export async function run(): Promise<void> {
       expandPromptTemplates: false,
       preflightResult: () => started.resolve(),
     });
-    send({ type: "settled", error: failure(session) });
+    send(settledWith(failure(session)));
   };
 
   try {
     await turn();
   } catch (error) {
-    send({ type: "settled", error: message(error) });
+    send(settledWith(message(error)));
   }
   steers?.close();
   if (session?.model?.provider === CLAUDE) {

@@ -210,7 +210,7 @@ impl ChatView {
                     }
                     Item::User { text, .. } | Item::Notice { text } => add(Part::Text, text),
                     Item::Thinking { text, .. } => add(Part::Text, text.trim()),
-                    Item::Error { text, hint } => {
+                    Item::Error { text, hint, .. } => {
                         add(Part::Text, text);
                         if let Some(hint) = hint.as_ref().filter(|_| hints) {
                             add(Part::Hint, hint);

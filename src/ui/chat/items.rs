@@ -17,10 +17,11 @@ use std::sync::Arc;
 
 use gpui::{
     App, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    Styled as _, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::text::{MarkdownExtensions, SelectionFormat, TextView};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_component::{Disableable as _, Sizable as _};
 
@@ -146,17 +147,18 @@ impl ChatView {
     }
 }
 
-/// Retry, on the failed or stopped turn that ends the thread: sends the
-/// user's last message again.
+/// Retry, on the failed or stopped turn that ends the thread.
 fn retry_button(index: usize, view: &Entity<ChatView>, cx: &App) -> Option<Button> {
     let thread = view.read(cx).thread(cx);
     let transcript = &thread.transcript;
-    // A thread a usage limit paused goes on by itself, or with the banner's Resume now.
+    // One that a usage limit paused, or that waits to try again, goes on by itself or with its banner's button.
     if view.read(cx).read_only(cx)
         || thread.is_done()
         || transcript.busy
         || index + 1 != transcript.items.len()
         || thread.pause().is_some()
+        || thread.retry_pending().is_some()
+        || !thread.can_retry()
     {
         return None;
     }
@@ -574,7 +576,7 @@ fn render_shown(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<C
                     .children(retry_button(index, view, cx)),
             )
             .into_any_element(),
-        Item::Error { text: error, hint } => {
+        Item::Error { text: error, hint, detail } => {
             let (needed, buttons) = sign_in_buttons(error, index, view, cx);
             let waiting = needed.and_then(|which| subscriptions::waiting(which, cx)).map(|(line, _)| line);
             row.child(
@@ -593,7 +595,15 @@ fn render_shown(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<C
                             .flex_1()
                             .min_w_0()
                             .gap_1()
-                            .child(find::text(("error", index), error, index, Part::Text, view, cx))
+                            .child(
+                                div()
+                                    .id(("error-text", index))
+                                    .child(find::text(("error", index), error, index, Part::Text, view, cx))
+                                    // What the agent said of it, where the line puts that in plain words.
+                                    .when_some(detail.clone().map(SharedString::from), |this, detail| {
+                                        this.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
+                                    }),
+                            )
                             // While a sign-in waits, what to do about it.
                             .when_some(waiting.as_deref(), |this, line| {
                                 this.child(div().text_color(theme.muted_foreground).child(line.to_owned()))

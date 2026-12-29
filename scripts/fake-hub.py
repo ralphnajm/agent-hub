@@ -27,6 +27,8 @@ A word in the message picks the turn. Those that go only by the start of the mes
                        request failed, and replies "Whole."
     die                ends without settling
     fail               settles with an error
+    unplugged          a bash call, and then the network is gone: makes the file `offline` (below)
+    unavailable        the provider answers with an error of its own, each time
 
 The others mean what they do in scripts/fake-claude.py, in the helper's own messages (it asks for no permission):
 
@@ -50,11 +52,14 @@ The others mean what they do in scripts/fake-claude.py, in the helper's own mess
 
 and so does what it says to the app's own messages: a restart, a limit's reset, a worker's request, a handoff.
 
+While a file `offline` is where the prompts are logged, every turn ends as without a network, its message in the
+conversation.
+
 A message sent into the turn is taken in once the running tool call ends, or else after the reply.
 
 Its conversation is an entry each for a message and a reply, after a first one that's neither. Each prompt is added to
 `hub-prompts.jsonl` in the folder it works in, with its process, the model and the messages of the entries it was
-given. As the app's helper in a check (`AR_TEST_HUB_HELPER`), both files are in the check's `$XDG_STATE_HOME` instead,
+given, and how many images came with it. As the app's helper in a check (`AR_TEST_HUB_HELPER`), both files are in the check's `$XDG_STATE_HOME` instead,
 since a repo's folder would show them as changes; so is `fake-hub-<bot>.json`, a bot's environment, for bot-shell.py.
 """
 
@@ -292,15 +297,16 @@ class Turn:
         say({"type": "ready", "sessionId": opened.get("sessionId") or f"hub-session-{os.urandom(4).hex()}",
              "model": self.model, "effort": self.effort, "models": models})
         # None comes when the app only asks for the models.
-        text = self.read()["text"]
-        self.log(opened, text, before)
+        prompt = self.read()
+        text = prompt["text"]
+        self.log(opened, prompt, before)
         if not self.entries:
             self.add("model_change")
         if text.startswith("lost"):
             sys.exit(3)
         self.add_message("user", text)
         try:
-            error = self.answer(text)
+            error = self.offline() or self.answer(text)
             # What came too late for the turn's calls goes on in it, as pi does.
             while not error and self.steers:
                 error = self.answer("\n".join(self.take_in()))
@@ -308,20 +314,37 @@ class Turn:
             error = "Stopped"
         if not error:
             say({"type": "usage", "tokens": 10, "costUsd": 0, "context": {"used": 10, "max": 100}})
-        say({"type": "settled", **({"error": error} if error else {})})
+        passing = {self.UNREACHED: "unreachable", self.UNAVAILABLE: "busy"}.get(error)
+        say({"type": "settled", **({"error": error} if error else {}), **({"passing": passing} if passing else {})})
         # The app has let go of this process by now: nothing it says from here on is heard.
         say({"type": "text", "delta": "late"})
+
+    # What the helper passes on without a network, and of a provider that has trouble.
+    UNREACHED = ("Claude Code upstream connection lost before a response (status unknown, capture incomplete, relay "
+                 "failure Error: getaddrinfo ENOTFOUND api.anthropic.com)")
+    UNAVAILABLE = "Claude Code upstream server error (status 529, capture incomplete)"
+
+    def offline(self):
+        return self.UNREACHED if (self.log_folder() / "offline").exists() else None
+
+    def unplugged(self, _):
+        self.bash("make", 0.1, "Built")
+        (self.log_folder() / "offline").touch()
+        return self.offline()
+
+    def unavailable(self, _):
+        return self.UNAVAILABLE
 
     def log_folder(self):
         return Path(os.environ["XDG_STATE_HOME"] if "AR_TEST_HUB_HELPER" in os.environ else self.cwd)
 
-    def log(self, opened, text, before):
+    def log(self, opened, prompt, before):
         bot = opened.get("bot") or {}
         if "AR_TEST_HUB_HELPER" in os.environ and (name := os.environ.get("AGENT_HUB_BOT")):
             (self.log_folder() / f"fake-hub-{name}.json").write_text(json.dumps(dict(os.environ)))
         with open(self.log_folder() / "hub-prompts.jsonl", "a", encoding="utf-8") as log:
             log.write(json.dumps({
-                "text": text, "pid": os.getpid(), "session": opened.get("sessionId"), "model": opened.get("model"),
+                "text": prompt["text"], "images": len(prompt.get("images") or []), "pid": os.getpid(), "session": opened.get("sessionId"), "model": opened.get("model"),
                 "effort": opened.get("effort"), "before": before, "cwd": os.getcwd(),
                 "system": opened["systemPrompt"], "bot": bot.get("prompt"),
                 "handoff": bot.get("handoff", {}).get("due"), "readOnly": opened.get("readOnly"),
@@ -341,7 +364,7 @@ class Turn:
             self.wait_for_go()
         turns = {"charged": self.charged, "refused": self.refused, "expired": self.expired, "fills": self.fills,
                  "call ": self.call, "race": self.race, "take": self.take, "drops": self.drops,
-                 "die": self.die, "fail ": self.fail}
+                 "die": self.die, "fail ": self.fail, "unplugged": self.unplugged, "unavailable": self.unavailable}
         for word, turn in turns.items():
             if (text + " ").startswith(word):
                 return turn(text)

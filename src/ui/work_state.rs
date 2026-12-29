@@ -13,7 +13,7 @@ use super::conversations::state_mark;
 use super::task_detail::property_row;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
-use crate::runner::{RETRY_ATTEMPTS, ThreadRunner};
+use crate::runner::{ThreadRunner, retry_text};
 use crate::ui::chat::activity_orb;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
@@ -262,14 +262,9 @@ impl WorkspaceView {
             }
             WorkState::Retrying => {
                 let retry = runner?.retry_pending()?;
-                Some(
-                    format!(
-                        "Sign-in renewal failed · next try {} ({} of {RETRY_ATTEMPTS})",
-                        clock_time(retry.at, now()),
-                        retry.attempt
-                    )
-                    .into(),
-                )
+                let mut text = retry_text(&retry, now());
+                text[..1].make_ascii_uppercase();
+                Some(text.into())
             }
             _ => None,
         }

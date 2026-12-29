@@ -81,7 +81,22 @@ pub enum FromHelper {
     /// The turn is over, and so is the process: always the last message.
     Settled {
         error: Option<String>,
+        /// The error passes by itself.
+        passing: Option<Passing>,
     },
+    #[serde(other)]
+    Unknown,
+}
+
+/// Why the model's provider failed the turn, when trying again can help.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Passing {
+    /// It couldn't be reached.
+    Unreachable,
+    /// It answered with an error of its own, such as being overloaded.
+    Busy,
+    /// A kind from a newer helper: the turn just fails.
     #[serde(other)]
     Unknown,
 }

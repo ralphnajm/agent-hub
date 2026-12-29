@@ -238,5 +238,8 @@ export type FromHelper =
    * after, none when it couldn't. Answered with `handoff_done`.
    */
   | { type: "handoff"; text?: string }
-  /** The turn is over and so is this process: always the last message. */
-  | { type: "settled"; error?: string };
+  /** The turn is over and so is this process: always the last message. `passing` when trying again can help. */
+  | { type: "settled"; error?: string; passing?: Passing };
+
+/** Why the model's provider failed the turn: it couldn't be reached, or answered with an error of its own. */
+export type Passing = "unreachable" | "busy";

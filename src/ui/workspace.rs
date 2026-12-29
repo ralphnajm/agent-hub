@@ -2305,13 +2305,14 @@ impl Render for WorkspaceView {
 
 /// Whether `thread` is loaded as the app starts, to go on with what waited
 /// for its agent (`queued` says whether messages or notices wait for it):
-/// paused ones too, to go on when their agent's usage limit resets. Its agent
+/// paused ones too, to go on when their agent's usage limit resets, and those
+/// that wait to try again. Its agent
 /// must be on, or Agent Hub's own to take over.
 fn waits_at_start(thread: &ThreadMeta, enabled: &[AgentKind], queued: impl FnOnce() -> bool) -> bool {
     !thread.resume_on_start
         && !matches!(thread.state, ThreadState::Failed | ThreadState::Done)
         && (enabled.contains(&thread.agent) || enabled.contains(&AgentKind::Hub))
-        && (thread.paused.is_some() || queued())
+        && (thread.paused.is_some() || thread.retry.is_some() || queued())
 }
 
 /// The agents a thread on `kind` knows: the `enabled` ones, and its own when
@@ -2465,6 +2466,12 @@ mod tests {
         // Nor is a thread that's done.
         let done = ThreadMeta { state: ThreadState::Done, ..own.clone() };
         assert!(!waits_at_start(&done, &[AgentKind::Codex], nothing_queued));
+        // One that waits to try again is taken up too; one that failed isn't.
+        let retry = Some(ar_store::threads::Retry { attempt: 1, at: 100, why: ar_agents::PassingError::Unreachable });
+        let waiting = ThreadMeta { state: ThreadState::Retrying, paused: None, retry, ..own.clone() };
+        assert!(waits_at_start(&waiting, &[AgentKind::Claude], nothing_queued));
+        let failed = ThreadMeta { state: ThreadState::Failed, retry: None, ..waiting };
+        assert!(!waits_at_start(&failed, &[AgentKind::Claude], nothing_queued));
         // With Agent Hub's own agent on, it takes over, so the thread is taken up.
         assert!(waits_at_start(&own, &[AgentKind::Hub], nothing_queued));
     }

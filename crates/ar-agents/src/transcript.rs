@@ -71,6 +71,9 @@ pub enum Item {
         /// What the user can do about it, when known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hint: Option<String>,
+        /// What the agent said of it, where `text` puts that in plain words.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     /// What the agent thought before it went on. Agents may keep the text to
     /// themselves, so it can be empty.
@@ -322,6 +325,8 @@ pub struct Transcript {
     text_started: bool,
     /// When the thinking in progress began.
     thinking_since: Option<std::time::Instant>,
+    /// What the agent said of the error the turn is about to finish with ([`Event::PassingError`]).
+    error_detail: Option<String>,
     /// When the running turn's commands started, in Unix seconds, by their calls' ids; not kept.
     running_since: HashMap<String, i64>,
 }
@@ -547,6 +552,7 @@ impl Transcript {
             None if !replied && self.session_id.is_none() => Some(Rewind::Start),
             None => None,
         };
+        self.error_detail = None;
         self.start_turn();
         self.items.push(Item::User { text, attachments, images, rewind, origin, cards, at: now() });
         self.busy = true;
@@ -708,11 +714,21 @@ impl Transcript {
                     status: ToolStatus::Asking(request),
                 }))))
             }
+            Event::PassingError { detail, .. } => {
+                self.error_detail = Some(detail);
+                None
+            }
             Event::TurnFinished { error } => {
-                let ended = self.end_turn();
                 self.busy = false;
-                let error = error.map(|error| self.push(Item::Error { text: error, hint: None }));
-                ended.or(error)
+                let detail = self.error_detail.take();
+                match error {
+                    Some(text) => {
+                        // Words cut off by an error aren't what the turn ended with.
+                        self.turn = None;
+                        Some(self.push(Item::Error { text, hint: None, detail }))
+                    }
+                    None => self.end_turn(),
+                }
             }
             Event::Models(models) => {
                 self.models = models;
@@ -789,7 +805,7 @@ impl Transcript {
                 self.turn = None;
                 self.interrupt(false);
                 let error = error.unwrap_or_else(|| "The agent has stopped.".to_owned());
-                Some(self.push(Item::Error { text: error, hint: None }))
+                Some(self.push(Item::Error { text: error, hint: None, detail: None }))
             }
         }
     }
@@ -1859,7 +1875,7 @@ mod tests {
         chat.push_user("hi".into(), Vec::new(), Vec::new(), Origin::User, Vec::new());
         chat.apply(Event::Exited { error: Some("Not logged in".into()) });
         assert!(!chat.busy);
-        assert_eq!(chat.items.last(), Some(&Item::Error { text: "Not logged in".into(), hint: None }));
+        assert_eq!(chat.items.last(), Some(&Item::Error { text: "Not logged in".into(), hint: None, detail: None }));
     }
 
     #[test]

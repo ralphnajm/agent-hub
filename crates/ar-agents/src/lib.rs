@@ -518,6 +518,13 @@ pub enum Event {
     },
     /// The agent asks whether it may call a tool; answer with [`Session::answer`].
     PermissionRequest(PermissionRequest),
+    /// The turn is about to finish with an error that passes by itself
+    /// ([`Event::TurnFinished`] follows, saying so in a sentence); `detail` is
+    /// what the agent said of it.
+    PassingError {
+        why: PassingError,
+        detail: String,
+    },
     /// The agent finished its turn and waits for the next message.
     TurnFinished {
         error: Option<String>,
@@ -625,6 +632,19 @@ pub enum Event {
     BackgroundWork {
         running: usize,
     },
+}
+
+/// Why a turn failed that goes through once that has passed: the app tries it again.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PassingError {
+    /// The agent's sign-in was being renewed by another process ([`Adapter::transient_error`]).
+    #[default]
+    SignIn,
+    /// The model's provider couldn't be reached, as without a network.
+    Unreachable,
+    /// The provider answered with an error of its own, such as being overloaded.
+    Busy,
 }
 
 impl Event {

@@ -417,7 +417,7 @@ mod tests {
             tool("Shell", "cargo test", "test result: FAILED. 1 failed", ToolStatus::Failed),
             agent("One test fails; fixing it."),
             user("Keep the old column too"),
-            Item::Error { text: "Your workspace is out of credits.".into(), hint: None },
+            Item::Error { text: "Your workspace is out of credits.".into(), hint: None, detail: None },
         ];
         let plan = [
             PlanStep { text: "Add the index".into(), status: StepStatus::Done },

@@ -363,10 +363,11 @@ impl WorkspaceView {
                 runner.deliver_cards(text, Origin::Thread, vec![card], cx);
             }
             // A turn another thread (or the user) stopped goes on with a message from another thread.
-            if go_on == crate::runner::GoOn::NotPaused {
-                runner.release_stopped(cx);
+            if go_on != crate::runner::GoOn::NotPaused {
+                return go_on;
             }
-            go_on
+            runner.release_stopped(cx);
+            runner.why_held().map_or(go_on, crate::runner::GoOn::Waits)
         })
     }
 

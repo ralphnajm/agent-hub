@@ -34,8 +34,8 @@ use ar_agents::title::TitleRequest;
 use ar_agents::transcript::{Activity, Continued, Item, PreviousSession, Rewind, ToolStatus, Transcript};
 use ar_agents::usage::{UsageUpdate, UsedUp};
 use ar_agents::{
-    AgentKind, AppToolCall, Attachment, BotSession, DetectedAgent, Event, Image, ModelOption, PermissionMode, PlanStep,
-    PromptAnswer, Provider, Session, StartOptions, ToolContent,
+    AgentKind, AppToolCall, Attachment, BotSession, DetectedAgent, Event, Image, ModelOption, PassingError,
+    PermissionMode, PlanStep, PromptAnswer, Provider, Session, StartOptions, ToolContent,
 };
 use ar_data::Entity as _;
 use ar_data::app_usage::{Answerer, Count};
@@ -321,10 +321,14 @@ pub struct ThreadRunner {
     /// Set while the agent's usage limit holds the thread; it goes on when the limit resets.
     pause: Option<Pause>,
     /// Set while the app waits to try again a turn that failed on a passing
-    /// error (the agent's sign-in being renewed by another process).
+    /// error (no network, or the agent's sign-in being renewed by another process).
     retry: Option<Retry>,
+    /// The passing error the agent says its turn is about to finish with.
+    passing: Option<PassingError>,
+    /// What the turns counted in `retry_attempts` failed on.
+    retry_why: PassingError,
     /// How many times in a row the thread's turn was tried again; the next
-    /// is `retry_attempts + 1`, up to [`RETRY_ATTEMPTS`].
+    /// is `retry_attempts + 1`, up to [`RETRY_ATTEMPTS`] unless it waits for the network.
     retry_attempts: u32,
     /// Whether the conversation shows the error that is being retried: it
     /// shows once, until a turn goes through or the retries are used up.
@@ -437,6 +441,8 @@ pub enum GoOn {
     Limited { until: Option<i64> },
     /// Someone paused it ([`Pause::label`] says who), until it's resumed or `until`.
     Held { label: String, until: Option<i64> },
+    /// What was sent to it waits, for this reason ([`ThreadRunner::why_held`]).
+    Waits(String),
 }
 
 impl GoOn {
@@ -453,6 +459,7 @@ impl GoOn {
                 )),
             )),
             Self::NotPaused => None,
+            Self::Waits(why) => Some(why),
             Self::WentOn => Some("Its agent's usage limit had paused it; the limit is gone, so it went on.".into()),
             Self::Limited { until: Some(until) } => Some(format!(
                 "It's paused by its agent's usage limit, which resets at {} local time (in {}); it goes on by itself then.",
@@ -730,6 +737,8 @@ impl ThreadRunner {
             limit_shown: pause.as_ref().is_some_and(Pause::is_limit),
             pause,
             retry: meta.as_ref().and_then(|meta| meta.retry).filter(|_| agent_enabled),
+            passing: None,
+            retry_why: meta.as_ref().and_then(|meta| meta.retry).map_or_default(|retry| retry.why),
             retry_attempts: meta
                 .as_ref()
                 .and_then(|meta| meta.retry)
@@ -1830,6 +1839,44 @@ impl ThreadRunner {
         }
     }
 
+    /// Lets what waits go once something new was sent to a thread whose turn
+    /// failed: what comes from a thread, a bot or the app has it go on. One
+    /// that someone stopped or paused, or that waits for its next try, still waits.
+    fn release_failed(&mut self, cx: &mut Context<Self>) {
+        if self.state() == ThreadState::Failed
+            && !self.turn_stopped
+            && self.restart_message.is_none()
+            && self.delivery.is_paused()
+        {
+            let steps = self.delivery.release();
+            self.run(steps, cx);
+        }
+    }
+
+    /// Why what was just sent to the thread waits, for whoever sent it, when
+    /// neither a pause nor a usage limit says so ([`Self::go_on_if_free`]).
+    pub fn why_held(&self) -> Option<String> {
+        if let Some(retry) = self.retry {
+            return Some(format!(
+                "Your message is held: the thread's last turn failed ({}). It tries again by itself, and gets your \
+                 message then.",
+                retry_text(&retry, now())
+            ));
+        }
+        if !self.delivery.is_paused() {
+            return None;
+        }
+        Some(match self.transcript.items.last() {
+            Some(Item::Error { text, .. }) if !self.turn_stopped => {
+                format!("Your message is held: the thread couldn't go on ({text}).")
+            }
+            _ if self.restart_message.is_some() => {
+                "Your message is held: the app's restart cut the thread off, and it goes on with that first.".to_owned()
+            }
+            _ => "Your message is held: the thread was stopped, and gets it when it's resumed.".to_owned(),
+        })
+    }
+
     /// Takes back a waiting review answer.
     pub fn take_waiting(&mut self, id: &str, cx: &mut Context<Self>) -> Option<Queued> {
         let (message, steps) = self.delivery.take(id);
@@ -2467,6 +2514,11 @@ impl ThreadRunner {
         if !self.operators("take a message back") {
             return None;
         }
+        self.take_back(index, &ar_data::Actor::Operator, cx)
+    }
+
+    /// [`Self::rewind`], by `actor`.
+    fn take_back(&mut self, index: usize, actor: &ar_data::Actor, cx: &mut Context<Self>) -> Option<Queued> {
         let message = match self.transcript.items.get(index) {
             Some(Item::User { text, images, .. }) if self.transcript.rewind_point(index).is_some() => {
                 let sent = self.last_sent.as_ref().filter(|sent| &sent.text == text);
@@ -2503,7 +2555,7 @@ impl ThreadRunner {
             Rewind::After(id) => Some(id),
             Rewind::Start => None,
         };
-        self.cut_saved(index, &ar_data::Actor::Operator);
+        self.cut_saved(index, actor);
         if let Some(updates) = updates {
             self.delivery.put_back_notices(updates);
             self.save_queue();
@@ -2590,24 +2642,106 @@ impl ThreadRunner {
         cx.emit(SaveThread);
     }
 
-    /// Sends the last message again, after its turn failed or was stopped;
-    /// what waits goes after it. It goes as what it was: the operator's own,
-    /// or a ticket's, another thread's or the app's.
+    /// Runs the thread's last turn again, after it failed or was stopped, as
+    /// [`Again`] has it; what waits goes after it.
     pub fn retry(&mut self, cx: &mut Context<Self>) {
         if !self.operators("retry it") {
             return;
         }
-        let Some(last) = self.last_message() else { return };
-        if last.origin == Origin::User {
-            self.send_user(last.text, last.attachments, last.images, cx);
-            return;
-        }
+        let Some(again) = self.again() else { return };
+        self.moved = now();
         self.finished_at = None;
         self.end_pause(cx);
-        self.asked = true;
-        let steps = self.delivery.deliver_first(Queued { id: message_id(), ..last });
-        self.run(steps, cx);
-        self.asked = false;
+        self.retry_attempts = 0;
+        if self.last_message().is_some_and(|last| last.origin == Origin::User) {
+            self.wait.ask(Instant::now());
+        }
+        self.as_asked(cx, |this, cx| this.go_again(again, cx));
+    }
+
+    /// Whether there's a failed or stopped turn at the thread's end to try again.
+    pub fn can_retry(&self) -> bool {
+        self.again().is_some()
+    }
+
+    /// How the failed or stopped turn that ends the thread goes on; `None` without one.
+    fn again(&self) -> Option<Again> {
+        let items = &self.transcript.items;
+        let end = failure_start(items);
+        if end == items.len() {
+            return None;
+        }
+        let waits = self.delivery.pending().next().is_some();
+        let Some(at) = self.transcript.last_message_index() else {
+            // Nothing was sent yet, or it's further back than what's at hand.
+            let began = self.transcript.offset > 0 || end > 0;
+            return if waits { Some(Again::Release) } else { began.then_some(Again::CarryOn) };
+        };
+        let Item::User { text, attachments, origin, .. } = &items[at] else { return None };
+        // The updates that went along with it go again with it.
+        let along = usize::from(matches!(items.get(at + 1), Some(Item::User { text, origin, cards, .. })
+            if !origin.is_user() && ar_agents::delivery::is_batch(text, cards)));
+        let turn = &items[(at + 1 + along).min(end)..end];
+        // That turn went through: what failed is the start of the one for what waits.
+        if waits && matches!(turn.last(), Some(Item::Agent { ends_turn: true, .. })) {
+            return Some(Again::Release);
+        }
+        let only_words = |item: &Item| {
+            matches!(item, Item::Agent { ends_turn: false, .. } | Item::Thinking { .. } | Item::Error { .. })
+        };
+        // Since a restart, its files are only known to the agent, by their names here; as is
+        // what a restart's own message told it besides what shows.
+        let whole = (attachments.is_empty()
+            || self.last_sent.as_ref().is_some_and(|sent| sent.text == *text && sent.origin == *origin))
+            && AppPrompt::of(text, *origin) != Some(AppPrompt::Restarted);
+        let in_place = whole && turn.iter().all(only_words) && self.transcript.rewind_point(at).is_some();
+        Some(if in_place { Again::InPlace(at) } else { Again::CarryOn })
+    }
+
+    /// Has the turn that ends the thread go on as `again` says. The line
+    /// saying it failed or was stopped goes.
+    fn go_again(&mut self, again: Again, cx: &mut Context<Self>) {
+        self.retry_shown = false;
+        if let Again::InPlace(at) = again {
+            self.start_over_turn(at, cx);
+            return;
+        }
+        // Not kept over a restart, which the wait may have outlasted.
+        self.answer_owed |= self.bot.is_some() && ar_agents::transcript::owes_answer(&self.transcript.items);
+        let end = failure_start(&self.transcript.items);
+        self.transcript.items.truncate(end);
+        self.drop_saved(end);
+        cx.emit(ItemsChanged(end));
+        if matches!(again, Again::CarryOn) {
+            self.continue_turn(CARRY_ON_MESSAGE.to_owned(), cx);
+        } else {
+            let steps = self.delivery.release();
+            self.run(steps, cx);
+            cx.emit(SaveThread);
+        }
+    }
+
+    /// Takes back the message at `at` with what followed it, in the thread and
+    /// in the agent's conversation, and sends it again as what it was: both have it once.
+    fn start_over_turn(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(last) = self.last_message() else { return };
+        let origin = match last.origin {
+            Origin::ReviewComment { review, .. } => Origin::ReviewComment { review, folded: None },
+            origin => origin,
+        };
+        let message = Queued { id: message_id(), origin, ..last };
+        if self.take_back(at, &ar_data::Actor::App, cx).is_none() {
+            return;
+        }
+        // Saved as waiting until its session has it: it's nowhere else now.
+        let _ = self.delivery.stopped();
+        self.delivery.wait_first(message.clone());
+        self.save_queue();
+        let steps = self.delivery.release();
+        if !self.run(steps, cx) && !self.delivery.pending().any(|waiting| waiting.id == message.id) {
+            self.delivery.wait_first(message);
+            self.save_queue();
+        }
     }
 
     /// Sends a message from the app (a task, a comment, a review answer) as
@@ -2628,6 +2762,7 @@ impl ThreadRunner {
         };
         let steps = self.delivery.deliver(message);
         self.run(steps, cx);
+        self.release_failed(cx);
         // Held by a usage limit that's gone by now: it goes on with this message rather than at the next tick.
         self.check_pause(cx);
     }
@@ -2638,6 +2773,7 @@ impl ThreadRunner {
 
     pub fn queue_bot_notice(&mut self, notice: BotNotice, cx: &mut Context<Self>) {
         self.delivery.queue_notice(message_id, notice_clock(), notice);
+        self.release_failed(cx);
         self.save_queue();
         self.arm_notice_timer(cx);
     }
@@ -2675,6 +2811,7 @@ impl ThreadRunner {
             hub.apply(&ar_data::Actor::App, &Take { id: &id, queue: Some(&queue) })?;
             self.saved_notices = notices;
             self.delivery.queue_notice(|| id, at, notice);
+            self.release_failed(cx);
             self.arm_notice_timer(cx);
         } else {
             let message = Queued {
@@ -2695,6 +2832,7 @@ impl ThreadRunner {
             self.saved_queue.0.push(message.clone());
             let steps = self.delivery.deliver(message);
             self.run(steps, cx);
+            self.release_failed(cx);
             self.check_pause(cx);
         }
         Ok(())
@@ -2779,6 +2917,7 @@ impl ThreadRunner {
         };
         let steps = self.delivery.deliver(message);
         self.run(steps, cx);
+        self.release_failed(cx);
         self.check_pause(cx);
     }
 
@@ -2797,6 +2936,7 @@ impl ThreadRunner {
         };
         let steps = self.delivery.deliver(message);
         self.run(steps, cx);
+        self.release_failed(cx);
     }
 
     /// The sign-in gate lets what waited go: it goes through the gate again, as it came.
@@ -2890,6 +3030,7 @@ impl ThreadRunner {
                     };
                     if !self.start_session(&first, cx) {
                         started = false;
+                        self.turn_stopped = false;
                         // Queued work waits for another try. A message typed
                         // to start a turn stays in the message box.
                         self.keep_waiting(steps.pop_front(), self.limit_reset_note);
@@ -3551,6 +3692,9 @@ impl ThreadRunner {
         if let Event::Started { folder: Some(folder), .. } = &event {
             self.follow_folder(folder, cx);
         }
+        if let Event::PassingError { why, .. } = &event {
+            self.passing = Some(*why);
+        }
         if let Event::PermissionMode(mode) = event {
             self.session_mode = Some(mode);
         }
@@ -3623,21 +3767,31 @@ impl ThreadRunner {
             _ => None,
         };
         // A turn that failed on a passing error is tried again by itself, while tries are left.
-        let transient = match &event {
+        let ended = matches!(event, Event::TurnFinished { .. } | Event::Exited { .. });
+        let told = if ended { self.passing.take() } else { None };
+        let failed = match &event {
             Event::TurnFinished { error: Some(error) } => Some(error.as_str()),
             Event::Exited { error: Some(error) } if self.transcript.busy || self.retry.is_some() => {
                 Some(error.as_str())
             }
             _ => None,
-        }
-        .is_some_and(|error| {
-            refused.is_none()
-                && !self.stopping
-                && self.plan_adapter().is_some_and(|adapter| adapter.transient_error(error))
+        };
+        let why = failed.filter(|_| refused.is_none() && !self.stopping).and_then(|error| {
+            let sign_in = || self.plan_adapter().is_some_and(|adapter| adapter.transient_error(error));
+            told.or_else(|| sign_in().then_some(PassingError::SignIn))
         });
+        let transient = why.is_some();
+        if let Some(why) = why
+            && std::mem::replace(&mut self.retry_why, why) != why
+        {
+            // Each kind has its own tries.
+            self.retry_attempts = 0;
+        }
         // The process's own exit, after the turn's error that is already waiting on its retry.
         let swallow_exit = transient && matches!(event, Event::Exited { .. }) && self.retry.is_some();
-        let retry_in = (transient && !swallow_exit).then(|| retry_delay(self.retry_attempts + 1, &self.id)).flatten();
+        let retry_in = why
+            .filter(|_| !swallow_exit)
+            .and_then(|why| retry_delay(why, self.retry_attempts.saturating_add(1), &self.id));
         self.time_answer(&event, retry_in.is_some() || swallow_exit);
         if matches!(event, Event::TurnFinished { .. } | Event::Exited { .. }) {
             self.finish_routing_turn(refused.is_some(), cx);
@@ -3884,12 +4038,13 @@ impl ThreadRunner {
         cx.background_spawn(async move { session.shutdown(SHUTDOWN_GRACE) }).detach();
     }
 
-    /// Waits `delay` and then goes on in the same session, after a turn failed on a passing error.
+    /// Waits `delay` and then tries again, after a turn failed on a passing error.
     fn begin_retry(&mut self, delay: Duration, cx: &mut Context<Self>) {
-        let attempt = self.retry_attempts + 1;
+        let attempt = self.retry_attempts.saturating_add(1);
         let at = now() + i64::try_from(delay.as_secs()).unwrap_or(i64::MAX / 2);
-        tracing::info!(thread = %self.id, attempt, ?delay, "A turn failed on a passing error; trying again");
-        self.retry = Some(Retry { attempt, at });
+        let why = self.retry_why;
+        tracing::info!(thread = %self.id, attempt, ?delay, ?why, "A turn failed on a passing error; trying again");
+        self.retry = Some(Retry { attempt, at, why });
         let steps = self.delivery.stopped();
         self.run(steps, cx);
         self.arm_retry(cx);
@@ -3921,12 +4076,21 @@ impl ThreadRunner {
         self.retry_timer = None;
     }
 
-    /// Tries again now rather than at the retry's time: the agent is told to go on where it left off.
+    /// Tries again now rather than at the retry's time: the turn as [`Again`] has it, or after a
+    /// sign-in error the agent is told, in its session, to go on where it left off.
     pub fn retry_now(&mut self, cx: &mut Context<Self>) {
         let Some(retry) = self.retry else { return };
         self.end_retry();
         self.retry_attempts = retry.attempt;
         tracing::info!(thread = %self.id, attempt = retry.attempt, "Trying again");
+        if retry.why != PassingError::SignIn {
+            if let Some(again) = self.again() {
+                self.go_again(again, cx);
+            }
+            cx.emit(SaveThread);
+            cx.notify();
+            return;
+        }
         let steps = self.delivery.deliver_alone(Queued {
             id: message_id(),
             text: RETRY_MESSAGE.to_owned(),
@@ -3941,12 +4105,25 @@ impl ThreadRunner {
         cx.notify();
     }
 
-    /// Gives up the retry: the thread stays failed, with what waits held for the user.
+    /// Gives up the retry, for the user: what waits stays held for them.
     pub fn stop_retry(&mut self, cx: &mut Context<Self>) {
-        if self.retry.is_some() {
+        self.give_up_retry(None, cx);
+    }
+
+    /// Gives up the retry, which ends the turn as stopping it does, with a line saying `note`, or
+    /// "Stopped". A failed sign-in isn't the turn's to stop: the thread stays failed on it.
+    fn give_up_retry(&mut self, note: Option<String>, cx: &mut Context<Self>) {
+        if let Some(retry) = self.retry {
             self.end_retry();
             self.retry_attempts = 0;
             self.retry_shown = false;
+            self.turn_stopped = true;
+            if retry.why != PassingError::SignIn {
+                self.answer_owed = false;
+                let changed = self.transcript.stopped_with(note.unwrap_or_else(|| "Stopped".to_owned()));
+                self.changed(changed, cx);
+                cx.emit(ThreadEvent::Interrupted);
+            }
             cx.emit(SaveThread);
             cx.notify();
         }
@@ -4495,7 +4672,10 @@ impl ThreadRunner {
     }
 
     fn push_error(&mut self, error: String) -> usize {
-        self.transcript.items.push(Item::Error { text: error, hint: None });
+        // Tried again to no avail, it says so once.
+        if !matches!(self.transcript.items.last(), Some(Item::Error { text, .. }) if *text == error) {
+            self.transcript.items.push(Item::Error { text: error, hint: None, detail: None });
+        }
         self.transcript.items.len() - 1
     }
 
@@ -4620,7 +4800,7 @@ impl ThreadRunner {
     fn add_hint(&mut self) {
         let adapter = self.agent_kind().and_then(agents::adapter);
         let plan = self.plan_adapter();
-        if let (Some(adapter), Some(Item::Error { text, hint: hint @ None })) =
+        if let (Some(adapter), Some(Item::Error { text, hint: hint @ None, .. })) =
             (adapter, self.transcript.items.last_mut())
         {
             // What the agent knows of its own errors, else what the plan's does.
@@ -4661,7 +4841,7 @@ impl ThreadRunner {
     fn stop_with(&mut self, note: Option<String>, cx: &mut Context<Self>) {
         self.wait.forget();
         if self.retry.is_some() {
-            self.stop_retry(cx);
+            self.give_up_retry(note, cx);
             return;
         }
         if !self.gated_steps.is_empty() {
@@ -5231,23 +5411,64 @@ const UNANSWERED_MESSAGE: &str = "Your turn ended without a reply to the user's 
 /// How many times a turn is tried again after a passing error.
 pub const RETRY_ATTEMPTS: u32 = 3;
 
-/// How long before try number `attempt` (from 1), in seconds: 30, 60, then 120; none after.
-/// Debug builds take `AGENT_HUB_RETRY_DELAYS` (seconds, comma separated) instead, for the UI checks.
-fn retry_base(attempt: u32) -> Option<u64> {
-    if attempt == 0 || attempt > RETRY_ATTEMPTS {
+/// How the failed or stopped turn that ends a thread goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Again {
+    /// It did nothing yet but talk: the message at this place goes again, in place of the one there.
+    InPlace(usize),
+    /// Its work stays, and the agent is told to carry on ([`CARRY_ON_MESSAGE`]).
+    CarryOn,
+    /// It never started: what it was for still waits, and goes.
+    Release,
+}
+
+/// Where the lines that say the last turn failed or was stopped start: the end, without any.
+fn failure_start(items: &[Item]) -> usize {
+    let says_so = |item: &Item| match item {
+        Item::Error { .. } => true,
+        Item::Notice { text } => text.starts_with("Stopped"),
+        _ => false,
+    };
+    items.iter().rposition(|item| !says_so(item)).map_or(0, |at| at + 1)
+}
+
+/// What a thread waits out before it tries again, and when that is, in a few words.
+pub fn retry_text(retry: &Retry, now: i64) -> String {
+    let at = crate::usage::clock_time(retry.at, now);
+    let of = |what: &str| format!("{what} · next try {at} ({} of {RETRY_ATTEMPTS})", retry.attempt);
+    match retry.why {
+        PassingError::SignIn => of("sign-in renewal failed"),
+        PassingError::Busy => of("the provider had an error"),
+        PassingError::Unreachable => format!("no connection · next try {at}"),
+    }
+}
+
+/// How long before try number `attempt` (from 1), in seconds. Without a network: 5, 10, 20, 40, then
+/// 55 each time, for as long as it takes. Else 30, 60, then 120, and none after.
+/// Debug builds take `AGENT_HUB_RETRY_DELAYS` (seconds, comma separated) instead, for the UI checks,
+/// the last one for all that follow without a network.
+fn retry_base(why: PassingError, attempt: u32) -> Option<u64> {
+    let forever = why == PassingError::Unreachable;
+    if attempt == 0 || (attempt > RETRY_ATTEMPTS && !forever) {
         return None;
     }
     #[cfg(debug_assertions)]
     if let Ok(delays) = std::env::var("AGENT_HUB_RETRY_DELAYS") {
-        return delays.split(',').nth(attempt as usize - 1)?.trim().parse().ok();
+        let mut delays = delays.split(',');
+        let last = delays.clone().next_back().filter(|_| forever);
+        return delays.nth(attempt as usize - 1).or(last)?.trim().parse().ok();
+    }
+    if forever {
+        // With what's added by thread, at most a minute.
+        return Some((5 << (attempt - 1).min(4)).min(55));
     }
     Some(30 << (attempt - 1))
 }
 
 /// The wait before try `attempt` of `thread`: its base and up to 5 s more, which
 /// differs per thread, so threads that failed together don't come back together.
-fn retry_delay(attempt: u32, thread: &str) -> Option<Duration> {
-    let base = retry_base(attempt)?;
+fn retry_delay(why: PassingError, attempt: u32, thread: &str) -> Option<Duration> {
+    let base = retry_base(why, attempt)?;
     let jitter = if cfg!(debug_assertions) && std::env::var_os("AGENT_HUB_RETRY_DELAYS").is_some() {
         0
     } else {
@@ -6289,48 +6510,91 @@ mod handoff_tests {
     }
 
     #[test]
-    fn retry_sends_a_tickets_message_again_as_the_tickets() {
+    fn retry_runs_a_tickets_message_again_in_its_place_as_the_tickets() {
         let mut bench = Bench::new();
         bench.update(|runner, cx| {
             runner.bot = None;
             runner.set_task_party(Some(Participant::Operator), cx);
         });
         let card = MessageCard { title: "AH-1".into(), text: "Do the work".into(), source: None };
-        bench.update(|runner, cx| runner.deliver_cards("the ticket".into(), Origin::Task, vec![card.clone()], cx));
-        bench.wait("the reply", |runner| answered(runner, "OK: the ticket"));
+        bench.update(|runner, cx| runner.deliver_cards("an error".into(), Origin::Task, vec![card.clone()], cx));
+        let failed = |runner: &ThreadRunner| runner.state() == ThreadState::Failed;
+        bench.wait("the failure", failed);
         // In this run of the app, then as after a restart, when nothing sent is at hand.
-        for replies in [2, 3] {
+        for _ in 0..2 {
             bench.update(ThreadRunner::retry);
-            bench.wait("the reply to the retry", |runner| {
-                let answers = runner.transcript.items.iter().filter(|item| matches!(item, Item::Agent { .. }));
-                !runner.transcript.busy && answers.count() == replies
-            });
+            assert!(bench.read(ThreadRunner::is_busy));
+            bench.wait("the next failure", failed);
             bench.update(|runner, _| runner.last_sent = None);
         }
         bench.read(|runner| {
             assert_eq!(*runner.participants(), Participants::started_by(Participant::Operator));
-            let sent: Vec<_> = runner
-                .transcript
-                .items
-                .iter()
-                .filter_map(|item| match item {
-                    Item::User { text, origin, cards, .. } => Some((text.as_str(), *origin, cards.clone())),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(sent, vec![("the ticket", Origin::Task, vec![card.clone()]); 3]);
+            let [Item::User { text, origin, cards, .. }, Item::Error { .. }] = &runner.transcript.items[..] else {
+                panic!("{:#?}", runner.transcript.items)
+            };
+            assert_eq!((text.as_str(), *origin, cards), ("an error", Origin::Task, &vec![card]));
         });
     }
 
     #[test]
-    fn retry_sends_the_operators_own_message_again_as_theirs() {
+    fn retry_does_nothing_after_a_turn_that_went_through() {
         let mut bench = Bench::new();
         bench.send("hello");
         bench.wait("the reply", |runner| answered(runner, "OK: hello"));
+        assert!(!bench.read(ThreadRunner::can_retry));
         bench.update(ThreadRunner::retry);
-        bench.wait("the reply to the retry", |runner| !runner.transcript.busy && runner.transcript.items.len() == 4);
-        assert_eq!(bench.lines(), ["User: hello", "Agent: OK: hello", "User: hello", "Agent: OK: hello"]);
-        assert!(bench.read(|runner| runner.participants().has_operator()));
+        assert!(!bench.read(ThreadRunner::is_busy));
+        assert_eq!(bench.lines(), ["User: hello", "Agent: OK: hello"]);
+    }
+
+    /// The network goes, or comes back, for the bot on the stand-in of Agent Hub's own agent.
+    fn offline(bench: &Bench, gone: bool) {
+        let file = bench.bots.home(&bench.bots.list()[0].id).join("offline");
+        if gone { std::fs::write(file, "").unwrap() } else { std::fs::remove_file(file).unwrap() }
+    }
+
+    #[test]
+    fn a_bots_updates_wait_out_a_lost_network_and_go_once() {
+        let mut bench = running_on_hub("true");
+        bench.wait("the first turn", |runner| answered(runner, "\"code\":0"));
+        offline(&bench, true);
+        let failures = std::rc::Rc::new(std::cell::RefCell::new(0));
+        let _events = bench.cx.update(|cx| {
+            let failures = failures.clone();
+            cx.subscribe(&bench.runner, move |_, event: &ThreadEvent, _| {
+                *failures.borrow_mut() += usize::from(matches!(event, ThreadEvent::Failed { .. }));
+            })
+        });
+        let notice = BotNotice {
+            group: "AH-1".into(),
+            origin: Origin::Task,
+            card: MessageCard { title: "AH-1".into(), text: "The index is ready".into(), source: None },
+            kind: NoticeKind::Comment,
+        };
+        // As their time comes.
+        bench.update(|runner, cx| {
+            runner.queue_bot_notice(notice, cx);
+            let steps = runner.delivery.wake_notices(i64::MAX);
+            runner.run(steps, cx);
+        });
+        let waits = |runner: &ThreadRunner| runner.state() == ThreadState::Retrying;
+        bench.wait("the wait for the network", waits);
+        let shown = "Task: Updates\n\nAH-1\n- The index is ready";
+        for _ in 0..4 {
+            assert_eq!(bench.lines().iter().filter(|line| *line == shown).count(), 1);
+            bench.update(ThreadRunner::retry_now);
+            bench.wait("the next wait", waits);
+        }
+        offline(&bench, false);
+        bench.update(ThreadRunner::retry_now);
+        bench.wait("the reply", |runner| answered(runner, "The index is ready"));
+        assert_eq!(*failures.borrow(), 0);
+        let lines = bench.lines();
+        assert_eq!((lines.len(), lines[3].as_str()), (5, shown), "{lines:#?}");
+        assert!(lines[4].starts_with("Agent: OK: "), "{lines:#?}");
+        let log = std::fs::read_to_string(bench.bots.home(&bench.bots.list()[0].id).join("hub-prompts.jsonl")).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert!(!last["before"].to_string().contains("The index is ready"), "{last}");
     }
 
     /// What the agent of a bot's worker asks, waiting: its only request, and its item.
@@ -6747,7 +7011,10 @@ mod handoff_tests {
         bench.wait("the end of its process", ended);
         bench.update(ThreadRunner::retry);
         bench.wait("the end of the next", ended);
-        assert_eq!(given()[1], format!("{UNHEARD_NOTE}\n\n{ALONG}\n\n{UNHEARD_END}\n\nlost and found"));
+        assert_eq!(given()[1], format!("lost and found\n\n{ALONG}"));
+        let shown = "Task: Updates\n\nAH-1\n- The index is ready";
+        assert_eq!(bench.lines()[..2], ["User: lost and found", shown]);
+        assert_eq!(bench.lines().iter().filter(|line| *line == shown).count(), 1);
     }
 
     #[test]
@@ -8518,7 +8785,7 @@ mod continue_tests {
         bench.send("write the notes");
         bench.wait("the reply", |runner| answered(runner, "OK: write the notes"));
         bench.runner.update(&mut bench.cx, |runner, cx| {
-            runner.retry = Some(Retry { attempt: 1, at: now() + 3600 });
+            runner.retry = Some(Retry { attempt: 1, at: now() + 3600, why: PassingError::SignIn });
             runner.pause_for(PausedBy::operator(), None, cx);
             assert_eq!(runner.state(), ThreadState::Paused);
             assert!(runner.resume_pause(cx));
@@ -8737,17 +9004,233 @@ mod continue_tests {
         assert_eq!(bench.meta().retry, None);
     }
 
+    /// The network goes, or comes back, for the stand-in of Agent Hub's own agent.
+    fn offline(bench: &Bench, gone: bool) {
+        let file = bench.folder.join("offline");
+        if gone { std::fs::write(file, "").unwrap() } else { std::fs::remove_file(file).unwrap() }
+    }
+
+    fn waits(runner: &ThreadRunner) -> bool {
+        runner.retry_pending().is_some_and(|retry| retry.why == PassingError::Unreachable)
+    }
+
+    fn update<R>(bench: &mut Bench, act: impl FnOnce(&mut ThreadRunner, &mut Context<ThreadRunner>) -> R) -> R {
+        bench.runner.update(&mut bench.cx, act)
+    }
+
+    const UNREACHED: &str = "Error: Couldn't reach the model's provider. Check the connection.";
+
+    #[test]
+    fn retry_shows_and_sends_the_message_once_with_its_images() {
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        bench.send("one");
+        bench.wait("the reply", |runner| answered(runner, "OK: one"));
+        let picture = bench.folder.join("shot.png");
+        std::fs::write(&picture, b"png").unwrap();
+        let files = vec![bench.folder.join("notes.txt")];
+        update(&mut bench, |runner, cx| {
+            assert!(runner.send_user("fail with this".into(), files, vec![picture.clone()], cx));
+        });
+        for _ in 0..2 {
+            bench.wait("the failure", |runner| runner.state() == ThreadState::Failed);
+            assert!(bench.read(ThreadRunner::can_retry));
+            update(&mut bench, ThreadRunner::retry);
+        }
+        bench.wait("the failure", |runner| runner.state() == ThreadState::Failed);
+        assert_eq!(
+            bench.lines(),
+            ["User: one", "Agent: OK: one", "User: fail with this", "Error: The fake model failed"]
+        );
+        let log = std::fs::read_to_string(bench.folder.join("hub-prompts.jsonl")).unwrap();
+        for line in log.lines().skip(1) {
+            let prompt: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert_eq!((&prompt["before"], &prompt["images"]), (&serde_json::json!(["one", "OK: one"]), &1.into()));
+            assert!(prompt["text"].as_str().unwrap().contains("notes.txt"), "{prompt}");
+        }
+        assert_eq!(log.lines().count(), 4);
+        // Saved as it shows.
+        reopen(&mut bench);
+        assert_eq!(bench.lines().len(), 4);
+        // Its files are only with the agent since: that goes on from what it has.
+        update(&mut bench, ThreadRunner::retry);
+        bench.wait("the agent to carry on", |runner| answered(runner, CARRY_ON_MESSAGE));
+        assert_eq!(
+            given(&bench).0,
+            ["one", "OK: one", "fail with this\n\nAttached files:\n".to_owned().as_str()].map(|text| {
+                if text.starts_with("fail") {
+                    format!("{text}{}", bench.folder.join("notes.txt").display())
+                } else {
+                    text.to_owned()
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn two_threads_wait_out_a_lost_network_and_both_go_on() {
+        let mut benches = [Bench::new(AgentKind::Hub, ""), Bench::new(AgentKind::Hub, "")];
+        // One in the middle of its work, one that hadn't started.
+        benches[0].send("unplugged");
+        offline(&benches[1], true);
+        benches[1].send("hello");
+        for bench in &mut benches {
+            for attempt in 1..=6 {
+                bench.wait("the wait", |runner| {
+                    waits(runner) && runner.retry_pending().is_some_and(|retry| retry.attempt == attempt)
+                });
+                let at = bench.read(ThreadRunner::retry_pending).unwrap().at;
+                assert!(at <= now() + 60);
+                assert_eq!(bench.lines().last().map(String::as_str), Some(UNREACHED));
+                assert_eq!(bench.lines().iter().filter(|line| *line == UNREACHED).count(), 1);
+                update(bench, ThreadRunner::retry_now);
+            }
+            bench.wait("the wait", waits);
+            offline(bench, false);
+            // As the timer finds it.
+            update(bench, |runner, cx| {
+                runner.retry.as_mut().unwrap().at = now();
+                runner.check_retry(cx);
+            });
+        }
+        let [worked, fresh] = &mut benches;
+        // Its work stays, and it was asked to carry on once.
+        worked.wait("it to carry on", |runner| answered(runner, CARRY_ON_MESSAGE));
+        let carried = format!("App: {CARRY_ON_MESSAGE}");
+        assert_eq!(worked.lines(), ["User: unplugged", "Other", &carried, &format!("Agent: OK: {CARRY_ON_MESSAGE}")]);
+        assert_eq!(given(worked).0, ["unplugged"]);
+        fresh.wait("the reply", |runner| answered(runner, "OK: hello"));
+        assert_eq!(fresh.lines(), ["User: hello", "Agent: OK: hello"]);
+        assert_eq!(given(fresh).0, [""; 0]);
+        assert_eq!(fresh.meta().retry, None);
+    }
+
+    #[test]
+    fn stop_while_waiting_for_the_network_ends_the_turn_as_stopped() {
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        offline(&bench, true);
+        bench.send("hello");
+        bench.wait("the wait", waits);
+        update(&mut bench, ThreadRunner::stop_retry);
+        assert_eq!(bench.read(ThreadRunner::state), ThreadState::Idle);
+        assert_eq!(bench.lines()[1..], [UNREACHED, "Other"]);
+        // As after any stop: the app's messages wait, and Retry runs the turn again in its place.
+        bench.deliver("later");
+        assert!(bench.read(|runner| runner.is_held() && !runner.is_busy()));
+        offline(&bench, false);
+        update(&mut bench, ThreadRunner::retry);
+        bench.wait("both replies", |runner| answered(runner, "OK: hello") && answered(runner, "OK: later"));
+        assert_eq!(texts(&bench), ["hello", "hello", "later"]);
+        assert_eq!(bench.lines()[..2], ["User: hello", "Agent: OK: hello"]);
+    }
+
+    #[test]
+    fn a_wait_for_the_network_goes_on_after_a_restart() {
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        offline(&bench, true);
+        bench.send("hello");
+        bench.wait("the wait", waits);
+        let retry = bench.read(ThreadRunner::retry_pending);
+        reopen(&mut bench);
+        assert_eq!((bench.read(ThreadRunner::state), bench.meta().retry), (ThreadState::Retrying, retry));
+        offline(&bench, false);
+        update(&mut bench, |runner, cx| {
+            runner.retry.as_mut().unwrap().at = now();
+            runner.check_retry(cx);
+        });
+        bench.wait("the reply", |runner| answered(runner, "OK: hello"));
+        assert_eq!(bench.lines(), ["User: hello", "Agent: OK: hello"]);
+        assert_eq!(given(&bench).0, [""; 0]);
+    }
+
+    #[test]
+    fn a_provider_in_trouble_is_tried_again_a_few_times() {
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        offline(&bench, true);
+        bench.send("unavailable");
+        bench.wait("the wait", waits);
+        offline(&bench, false);
+        update(&mut bench, ThreadRunner::retry_now);
+        for attempt in 1..=RETRY_ATTEMPTS {
+            bench.wait("a retry", |runner| {
+                runner.retry_pending().is_some_and(|retry| (retry.why, retry.attempt) == (PassingError::Busy, attempt))
+            });
+            update(&mut bench, ThreadRunner::retry_now);
+        }
+        bench.wait("the failure", |runner| runner.state() == ThreadState::Failed);
+        assert_eq!(bench.lines().len(), 2);
+        let detail = bench.read(|runner| match runner.transcript.items.last() {
+            Some(Item::Error { detail, .. }) => detail.clone(),
+            _ => None,
+        });
+        assert!(detail.unwrap().contains("status 529"));
+    }
+
+    #[test]
+    fn a_message_starts_a_failed_thread_and_not_a_stopped_paused_or_waiting_one() {
+        // Failed, with something held: both go.
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        bench.send("on go fail");
+        bench.wait("the turn", |runner| runner.transcript.busy);
+        bench.runner.update(&mut bench.cx, |runner, cx| runner.deliver("held one".into(), Origin::ReviewRound, cx));
+        std::fs::write(bench.folder.join("go"), "").unwrap();
+        bench.wait("the failure", |runner| runner.state() == ThreadState::Failed);
+        assert!(bench.read(ThreadRunner::is_held));
+        bench.deliver("go on");
+        assert!(!bench.read(ThreadRunner::is_held));
+        assert_eq!(bench.read(ThreadRunner::why_held), None);
+        bench.wait("what was sent", |runner| answered(runner, "OK: go on"));
+        assert_eq!(texts(&bench), ["on go fail", "held one", "go on"]);
+
+        // Stopped: what the app sends waits.
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        bench.send("slow");
+        bench.wait("the turn to run", working);
+        update(&mut bench, ThreadRunner::stop);
+        bench.wait("the stop", |runner| !runner.transcript.busy);
+        bench.deliver("go on");
+        assert!(bench.read(|runner| runner.is_held() && !runner.is_busy()));
+        assert!(bench.read(ThreadRunner::why_held).unwrap().contains("was stopped"));
+
+        // Paused, also after its turn failed.
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        bench.send("fail");
+        bench.wait("the failure", |runner| runner.state() == ThreadState::Failed);
+        update(&mut bench, |runner, cx| runner.pause_for(hubie("pausing all work"), None, cx));
+        bench.deliver("go on");
+        assert!(bench.read(|runner| runner.is_held() && !runner.is_busy()));
+        assert!(matches!(update(&mut bench, ThreadRunner::go_on_if_free), GoOn::Held { .. }));
+
+        // Waiting for the network: it goes with the next try, and whoever sent it is told.
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        offline(&bench, true);
+        bench.send("hello");
+        bench.wait("the wait", waits);
+        bench.deliver("go on");
+        assert!(bench.read(|runner| waits(runner) && runner.is_held()));
+        let why = bench.read(ThreadRunner::why_held).unwrap();
+        assert!(why.contains("no connection") && why.contains("by itself"), "{why}");
+        offline(&bench, false);
+        update(&mut bench, ThreadRunner::retry_now);
+        bench.wait("both", |runner| answered(runner, "OK: hello") && answered(runner, "OK: go on"));
+    }
+
     #[test]
     fn the_retry_schedule_is_30_60_and_120_seconds_and_then_none() {
-        assert_eq!([1, 2, 3].map(retry_base), [Some(30), Some(60), Some(120)]);
-        assert_eq!(retry_base(0), None);
-        assert_eq!(retry_base(4), None);
+        for why in [PassingError::SignIn, PassingError::Busy] {
+            assert_eq!([0, 1, 2, 3, 4].map(|n| retry_base(why, n)), [None, Some(30), Some(60), Some(120), None]);
+        }
         // Up to 5 s more, by thread.
         for thread in ["a", "1a2993a0a34", "t86"] {
-            let delay = retry_delay(1, thread).unwrap().as_secs();
+            let delay = retry_delay(PassingError::SignIn, 1, thread).unwrap().as_secs();
             assert!((30..=35).contains(&delay), "{delay}");
         }
-        assert_eq!(retry_delay(4, "a"), None);
+        assert_eq!(retry_delay(PassingError::SignIn, 4, "a"), None);
+        // Without a network it goes on for as long as it takes, at most a minute apart.
+        let base = |attempt| retry_base(PassingError::Unreachable, attempt);
+        assert_eq!([1, 2, 3, 4, 5, 6].map(base), [5, 10, 20, 40, 55, 55].map(Some));
+        for thread in ["a", "1a2993a0a34", "t86"] {
+            assert!(retry_delay(PassingError::Unreachable, u32::MAX, thread).unwrap().as_secs() <= 60);
+        }
     }
 
     #[test]

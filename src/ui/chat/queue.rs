@@ -13,6 +13,7 @@ use super::{ChatView, TOOL_RADIUS};
 use crate::runner::ThreadRunner;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use ar_agents::PassingError;
 use ar_agents::delivery::{Origin, Queued};
 
 impl ChatView {
@@ -221,13 +222,14 @@ impl ChatView {
         let retry = self.thread(cx).retry_pending()?;
         let theme = cx.theme().clone();
         let now = crate::clock::now();
-        let when: SharedString = format!(
-            "sign-in renewal failed · next try {} ({} of {})",
-            crate::usage::clock_time(retry.at, now),
-            retry.attempt,
-            crate::runner::RETRY_ATTEMPTS
-        )
-        .into();
+        let text = crate::runner::retry_text(&retry, now);
+        // Without a network, that's what it says first.
+        let (title, when) = match text.split_once(" · ") {
+            Some((_, when)) if retry.why == PassingError::Unreachable => ("No connection", when.to_owned()),
+            _ => ("Retrying", text),
+        };
+        let label = if title == "Retrying" { when.clone() } else { format!("{title} · {when}") };
+        let when = SharedString::from(when);
         Some(
             h_flex()
                 .id("retrying")
@@ -239,12 +241,12 @@ impl ChatView {
                 .border_color(theme.warning)
                 .text(Text::Sm, cx)
                 .child(icon(IconName::RotateCw, IconSize::Sm).text_color(theme.warning))
-                .child(div().font_weight(FontWeight::MEDIUM).child("Retrying"))
+                .child(div().font_weight(FontWeight::MEDIUM).child(title))
                 .child(
                     div()
                         .id("retrying-why")
                         .role(gpui::Role::Status)
-                        .aria_label(when.clone())
+                        .aria_label(label)
                         .flex_1()
                         .min_w_0()
                         .truncate()

@@ -31,7 +31,7 @@ use ar_agents::usage::{
 };
 use ar_agents::{
     AccessToken, Adapter, AgentKind, AppToolCall, Attachment, BACKGROUND_COMMAND, Capabilities, Choice, Compaction,
-    ContextEntry, ContextUsage, Decoded, DetectedAgent, Event, FileEdit, ModelOption, PermissionMode,
+    ContextEntry, ContextUsage, Decoded, DetectedAgent, Event, FileEdit, ModelOption, PassingError, PermissionMode,
     PermissionRequest, Prompt, PromptAnswer, Protocol, Provider, Question, RUN_COMMAND, Readiness, Session,
     StartOptions, ToolCall, ToolContent, ToolKind, WorkUsage, parse_version,
 };
@@ -484,6 +484,8 @@ pub struct Pi {
     folder: PathBuf,
     /// The turn is over: nothing goes to the helper any more.
     settled: bool,
+    /// The model it runs on, once it has said.
+    model: Option<String>,
     /// The sign-in's token it opens with.
     token: Option<AccessToken>,
     /// The `claude` command for turns on Claude.
@@ -766,6 +768,7 @@ impl Protocol for Pi {
         let events = &mut decoded.events;
         match message {
             FromHelper::Ready { session_id, model, effort, models } => {
+                self.model.clone_from(&model);
                 if let Some(home) = &self.home {
                     let commands = config::skills(&self.folder, home);
                     events.push(Event::Capabilities(Capabilities { commands, subagents: Vec::new() }));
@@ -820,8 +823,20 @@ impl Protocol for Pi {
                 events.push(Event::Compacted(Compaction { manual: false, tokens_before, tokens_after }));
             }
             FromHelper::Handoff { text } => events.push(Event::Handoff { text }),
-            FromHelper::Settled { error } => {
+            FromHelper::Settled { error, passing } => {
                 self.settled = true;
+                let why = passing.and_then(|passing| match passing {
+                    wire::Passing::Unreachable => Some(PassingError::Unreachable),
+                    wire::Passing::Busy => Some(PassingError::Busy),
+                    wire::Passing::Unknown => None,
+                });
+                let error = match (error, why) {
+                    (Some(detail), Some(why)) => {
+                        events.push(Event::PassingError { why, detail });
+                        Some(said_of(why, self.model.as_deref()))
+                    }
+                    (error, _) => error,
+                };
                 events.push(Event::TurnFinished { error });
             }
             FromHelper::TokenNeeded { provider, refused } => {
@@ -842,6 +857,21 @@ impl Protocol for Pi {
             FromHelper::Unknown => {}
         }
         decoded
+    }
+}
+
+/// An error that passes, in plain words: whose it is goes by the turn's `model`.
+fn said_of(why: PassingError, model: Option<&str>) -> String {
+    let who = match model.and_then(|model| model.split('/').next()) {
+        Some(CLAUDE) => "Anthropic",
+        Some(account::PROVIDER) => "OpenAI",
+        _ => "the model's provider",
+    };
+    match why {
+        PassingError::Unreachable => format!("Couldn't reach {who}. Check the connection."),
+        PassingError::SignIn | PassingError::Busy => {
+            format!("The turn failed on an error at {who}. It usually passes in a moment.")
+        }
     }
 }
 

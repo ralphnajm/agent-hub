@@ -1699,8 +1699,8 @@ that party and asks the new assignee what still waits.
 So a thread is a bot's or the operator's, never both (`participants::bot_of`), and the operator
 is never in a bot's worker thread. `ThreadRunner` refuses, with a line in the log, what only a
 thread's operator may do there (`operators`): send or queue a message, answer, rewind, retry,
-continue, reopen. What the bot decides and what the app delivers goes through. Retry sends the
-last message again with the origin and cards it had.
+continue, reopen. What the bot decides and what the app delivers goes through. Retry runs
+the last turn again ([A turn that failed](#a-turn-that-failed)).
 
 The chat of such a thread is for reading ([`ui::chat::read_only`](../src/ui/chat/read_only.rs)):
 a bar naming the bot, which opens its chat, takes the message box's place, and nothing that
@@ -2530,11 +2530,30 @@ around it:
   a time: the next waits (`ThreadRunner::gated_steps`, the thread showing as working) until the one before
   reached the API (`Event::from_model`), the expiry moved, or 60 s passed. The Claude plan's usage read also
   waits for an open gate.
-- **The retry.** `Adapter::transient_error` recognises such a failure; the runner then doesn't fail the
+- **The retry.** `Adapter::transient_error` recognises such a failure (for Hub's own errors, see
+  [A turn that failed](#a-turn-that-failed)); the runner then doesn't fail the
   turn but sets `ThreadMeta::retry` (`ThreadState::Retrying`, a banner with Retry now and Stop) and sends
   an app prompt in the same session after 30 s, 60 s and 2 min (`retry_delay`). Once those are used up it
   fails as any error does, and a ticket's worker or planner that fails tells the ticket's owner
   (`sync::thread_notices`), a bot's own failed thread the operator.
+
+### A turn that failed
+
+- **What passes by itself.** Hub's helper tells an error's kind once pi's own tries are used up
+  (`helper/src/passing.ts`; `passing` of `settled`): `unreachable` without a network, `busy` when the
+  provider answers with an error of its own. A refused sign-in and a usage limit are neither. The
+  adapter says it in a sentence (`Item::Error::text`, the original in `detail`) and announces it with
+  `Event::PassingError`. The runner retries both (`Retry::why`): `busy` three times as after a sign-in
+  error, `unreachable` for as long as it takes, at most a minute apart. Nobody is told it failed
+  meanwhile, and the wait goes on after a restart of the app (`waits_at_start`). Stop ends the turn as
+  stopped.
+- **Going again** (`ThreadRunner::again`), for the Retry button and these tries alike. A turn that only
+  talked runs again in its place: its message is taken back from the chat and from the agent's
+  conversation, as when it's edited, and sent as what it was, with its files, images and cards. A turn
+  that ran tools keeps its work, and the agent is told to carry on. The error line goes either way.
+- **Messages to it.** What a thread, a bot or the app sends to a thread whose turn failed has it go on,
+  with what was held (`release_failed`). One that was stopped or paused keeps holding, and `thread_send`
+  says when a message is held (`why_held`).
 
 ## Storage and versions
 

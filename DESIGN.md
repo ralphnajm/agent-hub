@@ -5,9 +5,8 @@ document disagree, one of them is a bug.
 
 ## Feel
 
-**Frosted glass over deep blue.** The window is a pane of tinted glass: the desktop shows
-through, blurred, and everything in the app is a lighter layer of the same glass. Blue is the
-only hue the chrome uses; other colors mean something (success, warning, danger).
+**Calm grey, one blue.** The window is a flat, opaque slate grey, and panels are a step lighter.
+Blue is the only hue the chrome uses; other colors mean something (success, warning, danger).
 
 **Negative space.** A screen has one focal point and room around it. Space separates groups
 before borders or backgrounds do. When in doubt, remove.
@@ -23,43 +22,41 @@ decide (setup, empty states). Flat, sharp edges, no ornament.
 Dark comes first. All values live in the theme (`themes/agent-hub.json`); code never
 hard-codes a color.
 
-### Glass layers
+The tables give the dark theme and its light counterpart, with their token in the theme file.
 
-The app is built from four layers, each a step lighter. On glass the layers are white tints
-over the blurred base; without blur they are the same colors, opaque.
+### Layers
 
-| Layer | Use | Glass | Opaque |
-|---|---|---|---|
-| Base | the window | `#0E1420` at 80% | `#111826` |
-| Surface | title bar, panels, sidebar | white 4% | `#1A2130` |
-| Raised | cards, the message box, chips | white 7% | `#1F2737` |
-| Overlay | menus, popovers, dialogs | `#1A2333` at 94% | `#1A2333` |
+| Layer | Use | Dark | Light | Token |
+|---|---|---|---|---|
+| Base | the window, content, lists | `#282c33` | `#f7f8fa` | `background` |
+| Surface | title bar, sidebar, panels, group boxes | `#2f343e` | `#eef0f4` | `title_bar`, `sidebar`, `muted` |
+| Raised | secondary buttons, chips, the message box | `#363c46` | `#e4e8ee` | `secondary`, `accent` |
+| Overlay | menus, popovers, dialogs | `#2f343e` | `#ffffff` | `popover` |
 
-Hover adds white 4% to a layer; pressed adds 8%. Selected uses the accent at 15%.
+Hover is a step of grey (`list.hover`, `secondary.hover`), never the accent. Selected is the accent
+tint (`list.active`), and keeps it under the pointer.
 
 ### Ink
 
-| Token | Value | Use |
-|---|---|---|
-| Text | `#E6EDF7` | content, names, primary labels |
-| Text muted | `#9AA8BF` | metadata: paths, versions, timestamps |
-| Text faint | `#66748C` | placeholders, disabled labels |
-| Hairline | white 8% | borders between layers |
-| Hairline strong | white 14% | input and card borders |
+| Use | Dark | Light | Token |
+|---|---|---|---|
+| Content, names, primary labels | `#dce0e5` | `#1f2430` | `foreground` |
+| Metadata: paths, versions, timestamps | `#a9afbc` | `#5d6675` | `muted.foreground` |
+| Hairlines between layers | `#3b404a` | `#d5dae2` | `border` |
+| Input borders | `#464b57` | `#c6ccd6` | `input.border` |
 
 ### Accent and meaning
 
-| Token | Value | Use |
-|---|---|---|
-| Accent | `#5B9CFF` | primary actions, focus ring, selection, links |
-| Accent hover / pressed | `#7AB0FF` / `#4A88EB` | |
-| Accent subtle | `#5B9CFF` at 15% | selected rows and cards |
-| Info | `#5FD0E6` | neutral highlights, running state |
-| Success | `#5CC8A0` | done, added lines |
-| Warning | `#E8C26A` | asks for permission, modified |
-| Danger | `#F07A8A` | failed, removed lines, destructive actions |
+| Name | Dark | Light | Use |
+|---|---|---|---|
+| Accent (`primary`) | `#74ade8` | `#2f6fd6` | primary actions, focus ring, links, running state |
+| Accent hover / pressed | `#88baec` / `#5f9bd8` | `#3f7fe6` / `#255fbe` | |
+| Accent tint (`list.active`) | `#74ade8` at 12% | `#2f6fd6` at 12% | selected rows and cards |
+| Success | `#a1c181` | `#2f8f5b` | done, added lines |
+| Warning | `#dec184` | `#b7861c` | asks for permission, modified |
+| Danger | `#d07277` | `#c9404f` | failed, removed lines, destructive actions |
 
-Text on the accent is `#0B1220`. Meaning colors are for icons, small text and thin borders;
+Text on the accent is `primary.foreground` (`#1b1e23` dark, white light). Meaning colors are for icons, small text and thin borders;
 never for large fills.
 
 The lanes of a repo's commit graph take the theme's `chart.1` to `chart.5` in turn: data colors, which
@@ -75,16 +72,11 @@ text color. Every color reads on the code background and on the added and remove
 tints, which stay as they are underneath. Unknown languages, very large files and very long
 lines show plain.
 
-## Glass in GPUI
+## Telling layers apart
 
-- The window uses `WindowBackgroundAppearance::Blurred` where the platform blurs behind
-  windows: macOS, Windows 11, and Wayland compositors with `ext-background-effect` or KDE's
-  blur. Elsewhere (X11, compositors without it) it is opaque and uses the opaque column above.
-  A theme or setting can turn glass off.
-- GPUI cannot blur what is behind an element inside the window, so overlays stay nearly
-  opaque (94%) to keep text readable over busy content.
-- Layers are told apart by tint and a hairline border, not by shadow. Only overlays cast a
-  shadow: `0 8px 24px` black at 35%.
+- Layers differ by tint and a hairline border, not by shadow. Only what floats over the page (menus,
+  popovers, dialogs) casts one.
+- The window is opaque. Nothing in the app is see-through or blurred.
 
 ## Space
 
@@ -110,9 +102,9 @@ lines show plain.
 
 ## Shape and elevation
 
-- Radius: 6 for controls (buttons, inputs, chips), 10 for cards and the message box, 14 for
-  dialogs, full for icon buttons, people's avatars and agent marks. A bot's avatar is a rounded
-  square, its corners a quarter of its size.
+- Radius: the theme's `radius` (4) for controls (buttons, inputs, chips) and `radius.lg` (6) for
+  cards, the message box and dialogs; full for icon buttons, people's avatars and agent marks. A
+  bot's avatar is a rounded square, its corners a quarter of its size.
 - Borders are 1px hairlines. A focused or selected element gets the accent as its border
   instead of a thicker one.
 
@@ -197,7 +189,7 @@ icon stands only where no particular bot is meant.
 
 - **Title bar** (Surface, 40px): thread and workspace on the left; panel toggle and window controls on the right. Icons are 16px, and buttons have 32px square hit areas. It is
   the only bar.
-- **Message box** (Raised, radius 10): the text, with attachments and references as chips in it, then a row with
+- **Message box** (Raised, radius 6): the text, with attachments and references as chips in it, then a row with
   **+** on the left and a round accent **Send** on the right. Beside **+**, a regular chat's repo
   chip shows "repo · branch". Before the first message it opens a searchable menu of repos (No repo and Add repo…
   included); a repo opens its checkout and a new worktree where available in the same popover,
@@ -220,7 +212,7 @@ icon stands only where no particular bot is meant.
   repo. **History** is pinned below the list and opens the full history page. Its rows show the
   conversation title, repo, agent, date and a one-line message excerpt. Secondary actions on
   active chats live in context menus.
-- **Questions** take the message box's place while the agent waits on them (Raised, radius 10,
+- **Questions** take the message box's place while the agent waits on them (Raised, radius 6,
   a warning edge): the question's header and progress dots, the question, then its options as
   rows (number key, radio or checkbox, label, muted description; selected rows in the accent at
   15%), with the user's own answer as the last row. Back, Skip, and Next (Send on the last) below.
@@ -232,7 +224,7 @@ icon stands only where no particular bot is meant.
   questions asked and pull request cards stay outside it.
 - **Selectable card** (Raised): mark, name, one line of muted metadata, and its checkbox; the
   accent border when selected.
-- **Chip** (Raised, radius 6): icon or thumbnail, a name, and an × that appears on hover.
+- **Chip** (Raised, radius 4): icon or thumbnail, a name, and an × that appears on hover.
 - **Buttons**: one primary (accent fill) per view; everything else ghost. Icon buttons are
   round.
 - **Empty state** (`ui::empty::empty_state`): centred, a muted 24px icon, what's missing (16px),

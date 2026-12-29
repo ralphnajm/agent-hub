@@ -619,10 +619,9 @@ fn commented(
         });
     }
     let ticket = review.ticket().and_then(|ticket| tasks.get(ticket));
-    let assignee = ticket.and_then(|ticket| ticket.works_for().actor());
     let watching = ticket.map_or_default(|ticket| watchers(tasks, ticket, actor));
     let mut told: Vec<Actor> = author.into_iter().collect();
-    for to in review.reviewer_actors().into_iter().chain(assignee).chain(watching) {
+    for to in comment_audience(review, ticket, actor).into_iter().chain(watching) {
         if audience.same(&to, actor) || told.iter().any(|other| audience.same(&to, other)) {
             continue;
         }
@@ -631,6 +630,18 @@ fn commented(
         effects.push(Effect::ReviewNotify { review: id, to, text });
     }
     effects
+}
+
+/// The people and bots who hear of what `actor` says on `review`, on `ticket`: its reviewers, and its
+/// ticket's assignee and watchers.
+pub(crate) fn comment_audience(
+    review: &crate::pull_request::PullRequest,
+    ticket: Option<&Task>,
+    actor: &Actor,
+) -> Vec<Actor> {
+    let assignee = ticket.and_then(|ticket| ticket.works_for().actor());
+    let watching = ticket.map_or_default(|ticket| party_watchers(ticket, actor));
+    review.reviewer_actors().into_iter().chain(assignee).chain(watching).collect()
 }
 
 /// Who hears that `actor` answered `review` with `verdict`, besides the
@@ -678,7 +689,7 @@ fn answered(applied: &Applied, id: TaskId, actor: &Actor) -> bool {
 
 /// Whose `task` is: its assignee, or the operator when it has none. Its
 /// status is theirs (or the agent's working on it for them) to change.
-fn owner(task: &Task) -> Actor {
+pub(crate) fn owner(task: &Task) -> Actor {
     task.works_for().actor().unwrap_or(Actor::Operator)
 }
 
@@ -763,7 +774,7 @@ fn in_review_hint(id: &str) -> String {
 }
 
 /// What to tell about `task` reaching `status`, if anything.
-fn status_notice(task: &Task, status: Status) -> Option<String> {
+pub(crate) fn status_notice(task: &Task, status: Status) -> Option<String> {
     let name = format!("{} ({})", task.known_key(), task.title);
     let outcome = task.outcome.as_deref().map_or_default(|outcome| format!(": {outcome}"));
     match status {
@@ -814,7 +825,7 @@ fn watchers(tasks: &Tasks, task: &Task, actor: &Actor) -> Vec<Actor> {
 
 /// The people and bots who hear about a task: its watchers who are here,
 /// and the bot it's for; but not `actor`.
-fn party_watchers(task: &Task, actor: &Actor) -> Vec<Actor> {
+pub(crate) fn party_watchers(task: &Task, actor: &Actor) -> Vec<Actor> {
     let mut watchers: Vec<Actor> = Vec::new();
     let bot = task.works_for().actor().filter(|assignee| matches!(assignee, Actor::Bot { .. }));
     for watcher in task.watchers.iter().filter_map(crate::model::Party::actor).chain(bot) {

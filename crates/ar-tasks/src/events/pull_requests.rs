@@ -50,7 +50,7 @@ pub(super) fn observe(tx: &mut Tx<'_>, touched: &[Touched]) -> Result<(), Refuse
 
 /// What an [`Item`] of a review is.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum What<'a> {
+pub(crate) enum What<'a> {
     /// On its conversation.
     Comment,
     /// The comment at `index` of thread `thread`.
@@ -82,15 +82,15 @@ impl What<'_> {
 
 /// Something someone said or did on a review.
 #[derive(Debug, Clone, Copy)]
-struct Item<'a> {
-    what: What<'a>,
-    at: i64,
-    by: &'a Actor,
-    text: &'a str,
+pub(crate) struct Item<'a> {
+    pub(crate) what: What<'a>,
+    pub(crate) at: i64,
+    pub(crate) by: &'a Actor,
+    pub(crate) text: &'a str,
     /// Its id on the review's host, once it's there.
-    remote: Option<&'a str>,
+    pub(crate) remote: Option<&'a str>,
     /// Where it is in the timeline; none for a comment in a thread.
-    event: Option<usize>,
+    pub(crate) event: Option<usize>,
 }
 
 fn items(review: &PullRequest) -> Vec<Item<'_>> {
@@ -127,7 +127,7 @@ fn items(review: &PullRequest) -> Vec<Item<'_>> {
 /// The items of `after` that `before` didn't have. One on the host is known by its id there. One that's only here
 /// is by who said it when, as its text can be edited; and one new from the host is known when the same was only
 /// here and now isn't: it was sent, and comes back as the operator's whoever wrote it.
-fn new_items<'a>(before: Option<&'a PullRequest>, after: &'a PullRequest) -> Vec<Item<'a>> {
+pub(crate) fn new_items<'a>(before: Option<&'a PullRequest>, after: &'a PullRequest) -> Vec<Item<'a>> {
     let before = before.map_or_default(items);
     let on_host: BTreeSet<&str> = before.iter().filter_map(|item| item.remote).collect();
     let mut only_here: Vec<Item<'_>> = before.iter().filter(|item| item.remote.is_none()).copied().collect();
@@ -359,7 +359,7 @@ impl Known<'_> {
 }
 
 /// The comments in threads the answer `what` brought, as (thread, index).
-fn in_round(what: &PullRequestChange) -> BTreeSet<(u64, usize)> {
+pub(crate) fn in_round(what: &PullRequestChange) -> BTreeSet<(u64, usize)> {
     match what {
         PullRequestChange::Submitted { round: Some(round), .. } => {
             round.iter().map(|said| (said.thread, said.index)).collect()

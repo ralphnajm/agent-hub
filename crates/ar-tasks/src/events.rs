@@ -4,7 +4,7 @@
 
 mod documents;
 mod projects;
-mod pull_requests;
+pub(crate) mod pull_requests;
 #[cfg(test)]
 mod rest_tests;
 mod sign_ins;

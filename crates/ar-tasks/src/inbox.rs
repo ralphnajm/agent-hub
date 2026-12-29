@@ -1,0 +1,372 @@
+//! The operator's inbox: what's new for them, one entry for each ticket and pull request.
+//!
+//! An entry says what happened last, who did it and where in its subject, and opens the subject itself. News
+//! about the same subject takes the entry over, makes it unread and moves it up. Entries are made from what each
+//! action changed, in its transaction ([`observe`]), whoever did it: the operator's bots and agents here, or a
+//! host's pull. What the operator did themselves never makes one, and marks the subject's entry read.
+//!
+//! The rules for what's news are in [`tickets`] and [`pull_requests`]. An [`InboxAction`] writes entries only:
+//! deleting one changes nothing about its subject, and nothing here goes to a host.
+
+mod pull_requests;
+mod seed;
+#[cfg(test)]
+mod tests;
+mod tickets;
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::str::FromStr;
+
+use ar_data::{Action, Actor as DataActor, Entity, Error, Hub, Reader, Refused, Tx};
+use ar_store::automation_events::one_line;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::data::{HistoryEntry, invalid};
+use crate::model::Verdict;
+use crate::pull_request_edit::CommentRef;
+use crate::{Actor, PullRequest, PullRequestHost, PullRequestId, Status, Task, TaskId};
+
+pub use seed::{Seed, seeded};
+
+/// How long an entry stays after its last news once it's read, in seconds.
+pub const KEEP_READ: i64 = 30 * 24 * 3600;
+
+/// What was said or answered longer ago than this isn't news when it's first seen, in seconds. Longer than an
+/// automation's event has: it only tells the operator, who finds it there after some days with the app closed.
+const NEWS_FOR: i64 = 7 * 24 * 3600;
+
+/// The longest an excerpt gets, in characters.
+const EXCERPT: usize = 200;
+
+/// The kinds a view of the inbox follows.
+pub const KINDS: &[&str] = &[InboxEntry::KIND];
+
+/// What [`observe`] finds the news in.
+const OBSERVED: &[&str] = &[Task::KIND, HistoryEntry::KIND, PullRequest::KIND];
+
+/// What an entry is about; there's one entry for each. Stored as `ticket:t42` or `pull_request:r9`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Subject {
+    Ticket(TaskId),
+    PullRequest(PullRequestId),
+}
+
+impl fmt::Display for Subject {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ticket(id) => write!(f, "ticket:{}", id.key()),
+            Self::PullRequest(id) => write!(f, "pull_request:{}", id.key()),
+        }
+    }
+}
+
+impl FromStr for Subject {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text.split_once(':') {
+            Some(("ticket", id)) => id.parse().map(Self::Ticket),
+            Some(("pull_request", id)) => id.parse().map(Self::PullRequest),
+            _ => Err(format!("{text} isn't what an inbox entry is about")),
+        }
+    }
+}
+
+impl Serialize for Subject {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Subject {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)?.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+/// What happened; the interface has the words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum What {
+    /// The ticket is the operator's now, and theirs to do.
+    Assigned,
+    /// A comment asks them something, and the ticket is blocked on their answer.
+    Question,
+    /// A comment mentions them.
+    Mentioned,
+    /// A version of the ticket's plan waits on their approval.
+    PlanReady,
+    /// The ticket's finished work waits for them to look at it.
+    ToReview,
+    /// Whom their blocked ticket waited on answered: it's theirs to move on.
+    Answered,
+    /// A ticket they watch moved.
+    Moved { to: Status },
+    /// Someone commented on a ticket they watch, or on a pull request.
+    Commented,
+    /// The pull request waits on their review.
+    ReviewRequested,
+    /// Someone reviewed the pull request.
+    Reviewed { verdict: Verdict },
+}
+
+/// Where in its subject something happened, for the page to open at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "at", rename_all = "snake_case")]
+pub enum Place {
+    /// The ticket's comment that's entry `n` of its history ([`HistoryEntry::n`]).
+    Comment(u64),
+    /// This version of the ticket's plan.
+    Plan(u32),
+    /// This comment or answer on the pull request.
+    Said(CommentRef),
+}
+
+/// Something that happened to a subject, to tell the operator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct News {
+    pub subject: Subject,
+    pub what: What,
+    /// None when nobody is known to have done it.
+    pub by: Option<Actor>,
+    /// What was said, if something was; kept as one short line.
+    pub excerpt: String,
+    pub place: Option<Place>,
+    /// Unix seconds.
+    pub at: i64,
+}
+
+/// An entry of the inbox: the last news about its subject.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxEntry {
+    pub subject: Subject,
+    pub what: What,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<Actor>,
+    /// The start of what was said, on one line.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub excerpt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
+    /// When it happened, in Unix seconds.
+    pub at: i64,
+    pub unread: bool,
+    /// How many times there was news about it: it only goes up, so what's followed by it is told once.
+    pub n: u64,
+    /// The operator deleted it: it's in no list, until there's news again or it's restored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+}
+
+impl Entity for InboxEntry {
+    const KIND: &'static str = "inbox_entry";
+    fn id(&self) -> String {
+        self.subject.to_string()
+    }
+}
+
+impl InboxEntry {
+    /// The entry of `news`, taking the place of `last`, the one its subject has.
+    fn of(news: News, last: Option<&Self>) -> Self {
+        Self {
+            subject: news.subject,
+            what: news.what,
+            by: news.by,
+            excerpt: one_line(&crate::mentions::shown(&news.excerpt), EXCERPT),
+            place: news.place,
+            // What a host tells late still moves it up, never down.
+            at: last.map_or(news.at, |last| last.at.max(news.at)),
+            unread: true,
+            n: last.map_or(0, |last| last.n) + 1,
+            deleted: false,
+        }
+    }
+
+    /// Whether the entry says `news` already: what's in a place of its own happens there once.
+    fn says(&self, news: &News) -> bool {
+        news.place.is_some() && self.place == news.place && self.what == news.what
+    }
+}
+
+/// The inbox as it's shown.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Inbox {
+    /// The entries not deleted, newest first.
+    pub entries: Vec<InboxEntry>,
+    /// How many of them are unread.
+    pub unread: usize,
+}
+
+/// The inbox as it is now.
+pub fn load(read: &Reader<'_>) -> Result<Inbox, Error> {
+    let mut entries = read.filter::<InboxEntry>("json_extract(body, '$.deleted') IS NOT 1", &[])?;
+    entries.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| b.subject.cmp(&a.subject)));
+    let unread = entries.iter().filter(|entry| entry.unread).count();
+    Ok(Inbox { entries, unread })
+}
+
+/// A change to the inbox: the operator's, but for [`Self::Happened`], which the app says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboxAction {
+    Read(Subject),
+    Unread(Subject),
+    /// Takes the entry out of the inbox. Its subject stays as it is.
+    Delete(Subject),
+    /// Takes back [`Self::Delete`].
+    Restore(Subject),
+    ReadAll,
+    /// Deletes every read entry.
+    DeleteRead,
+    /// Something happened that isn't in the data layer, where [`observe`] would find it, such as in a thread.
+    /// Said again of the same place, as after a restart, it does nothing.
+    Happened(News),
+}
+
+impl Action for InboxAction {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Read(_) => "inbox.read",
+            Self::Unread(_) => "inbox.unread",
+            Self::Delete(_) => "inbox.delete",
+            Self::Restore(_) => "inbox.restore",
+            Self::ReadAll => "inbox.read_all",
+            Self::DeleteRead => "inbox.delete_read",
+            Self::Happened(_) => "inbox.happened",
+        }
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        let (by, says) = match self {
+            Self::Happened(_) => (DataActor::App, "Only the app says what happened"),
+            _ => (DataActor::Operator, "The inbox is the operator's"),
+        };
+        if *tx.actor() != by {
+            return Err(Refused::NotAllowed(says.into()));
+        }
+        match self {
+            Self::Read(subject) => change(tx, subject, |entry| entry.unread = false),
+            Self::Unread(subject) => change(tx, subject, |entry| entry.unread = true),
+            Self::Delete(subject) => change(tx, subject, |entry| entry.deleted = true),
+            Self::Restore(subject) => change(tx, subject, |entry| entry.deleted = false),
+            Self::ReadAll => change_all(tx, |entry| entry.unread = false),
+            Self::DeleteRead => change_all(tx, |entry| entry.deleted |= !entry.unread),
+            Self::Happened(news) => tell(tx, news.clone()),
+        }
+    }
+}
+
+fn change(tx: &mut Tx<'_>, subject: &Subject, change: impl Fn(&mut InboxEntry)) -> Result<(), Refused> {
+    let entry = tx.read().get::<InboxEntry>(&subject.to_string()).map_err(invalid)?;
+    let entry = entry.ok_or_else(|| Refused::NotFound("This inbox entry is gone".into()))?;
+    put_changed(tx, entry, change);
+    Ok(())
+}
+
+fn change_all(tx: &mut Tx<'_>, change: impl Fn(&mut InboxEntry)) -> Result<(), Refused> {
+    for entry in load(&tx.read()).map_err(invalid)?.entries {
+        put_changed(tx, entry, &change);
+    }
+    Ok(())
+}
+
+/// Writes `entry` as `change` leaves it, if that's another: what stays as it was wakes no view.
+fn put_changed(tx: &mut Tx<'_>, mut entry: InboxEntry, change: impl Fn(&mut InboxEntry)) {
+    let before = entry.clone();
+    change(&mut entry);
+    if entry != before {
+        tx.put(&entry);
+    }
+}
+
+/// Makes `news` its subject's entry.
+fn tell(tx: &mut Tx<'_>, news: News) -> Result<(), Refused> {
+    let last = tx.read().get::<InboxEntry>(&news.subject.to_string()).map_err(invalid)?;
+    if !last.as_ref().is_some_and(|last| last.says(&news)) {
+        tx.put(&InboxEntry::of(news, last.as_ref()));
+    }
+    Ok(())
+}
+
+/// Marks `subject`'s entry read, if it has one, for what the operator did with it at `at`: what happened after
+/// that is still new to them.
+fn seen(tx: &mut Tx<'_>, subject: &Subject, at: i64) -> Result<(), Refused> {
+    if let Some(entry) = tx.read().get::<InboxEntry>(&subject.to_string()).map_err(invalid)?
+        && entry.at <= at
+    {
+        put_changed(tx, entry, |entry| entry.unread = false);
+    }
+    Ok(())
+}
+
+/// Has every change to `hub`, whoever makes it, make its entries with it. Once, after what converts or imports
+/// data from before: none of that is news.
+pub fn observe(hub: &Hub) {
+    hub.observe(OBSERVED, |tx, touched| {
+        tickets::observe(tx, touched)?;
+        pull_requests::observe(tx, touched)
+    });
+}
+
+/// Whether there's still something to open for `subject`: it isn't deleted, nor is the ticket of a local
+/// pull request.
+fn is_there(read: &Reader<'_>, subject: &Subject) -> Result<bool, Error> {
+    let ticket = |id: TaskId| Ok(read.get::<Task>(&id.key())?.is_some_and(|task| !task.deleted));
+    match subject {
+        Subject::Ticket(id) => ticket(*id),
+        Subject::PullRequest(id) => match read.get::<PullRequest>(&id.key())? {
+            None => Ok(false),
+            Some(review) if review.host() == PullRequestHost::Github => Ok(true),
+            Some(review) => review.ticket().map_or(Ok(true), ticket),
+        },
+    }
+}
+
+/// The entries whose subject is gone.
+fn gone(read: &Reader<'_>) -> Result<BTreeSet<String>, Error> {
+    let mut gone = BTreeSet::new();
+    for entry in read.all::<InboxEntry>()? {
+        if !is_there(read, &entry.subject)? {
+            gone.insert(entry.id());
+        }
+    }
+    Ok(gone)
+}
+
+/// The entries to forget at `now`: those read (or deleted) whose last news is older than [`KEEP_READ`], and
+/// those whose subject is gone.
+fn stale(read: &Reader<'_>, now: i64) -> Result<BTreeSet<String>, Error> {
+    let old = read.filter::<InboxEntry>(
+        "json_extract(body, '$.at') < ?2
+         AND (json_extract(body, '$.unread') IS NOT 1 OR json_extract(body, '$.deleted') IS 1)",
+        &[&(now - KEEP_READ)],
+    )?;
+    let mut stale = gone(read)?;
+    stale.extend(old.iter().map(Entity::id));
+    Ok(stale)
+}
+
+/// Forgets the entries that are old and read, or about something that's gone: at start and once a day. How many.
+pub fn prune(hub: &Hub) -> Result<usize, Error> {
+    let count = hub.read(|read| stale(read, hub.now()))?.len();
+    if count > 0 {
+        hub.apply(&DataActor::App, &Prune)?;
+    }
+    Ok(count)
+}
+
+#[derive(Debug)]
+struct Prune;
+
+impl Action for Prune {
+    fn name(&self) -> &'static str {
+        "inbox.prune"
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        for id in stale(&tx.read(), tx.now()).map_err(invalid)? {
+            tx.delete::<InboxEntry>(&id);
+        }
+        Ok(())
+    }
+}

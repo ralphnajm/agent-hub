@@ -135,6 +135,16 @@ impl Reader<'_> {
             .transpose()
     }
 
+    /// Whether the connector confirmed an effect of `kind` whose payload has `value` at `path` (`$.target.review`).
+    pub fn was_sent(&self, connector: &str, kind: &str, path: &str, value: &str) -> Result<bool, Error> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM outbox
+             WHERE connector = ?1 AND state = 'done' AND kind = ?2 AND json_extract(payload, ?3) = ?4)",
+            params![connector, kind, path, value],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Persisted status snapshots for all known connectors, by name.
     pub fn connector_states(&self) -> Result<Vec<ConnectorState>, Error> {
         let mut statement = self.conn.prepare("SELECT name, state FROM connectors ORDER BY name")?;

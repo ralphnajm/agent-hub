@@ -439,6 +439,10 @@ mod tests {
         // What follows is news.
         bench.pull(&issue, vec![bench.said("c2", "grace", 10, "And now")]);
         assert_eq!(bench.told(), ["commented: Grace commented on WW-1 (\"Sync\"). > And now"]);
+        // A day, though the inbox has a week: an event starts work.
+        let hours = |id: &str, hours: i64| bench.said(id, "grace", hours * 3600, "Before");
+        bench.pull(&issue, vec![hours("c3", 23), hours("c4", 25), hours("c5", 3 * 24)]);
+        assert_eq!(bench.told(), ["commented: Grace commented on WW-1 (\"Sync\"). > Before"]);
         let old = PulledTicket { id: "i-2".into(), key: "WW-2".into(), created: bench.now - NEWS_FOR, ..bench.issue() };
         bench.pull(&old, Vec::new());
         assert_eq!(bench.told(), NONE);

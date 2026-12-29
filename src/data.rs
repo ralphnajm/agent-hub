@@ -92,6 +92,8 @@ pub fn open() -> Result<(), Error> {
     MIGRATED.store(crate::migrations::run(&hub), Ordering::Release);
     // From here on a change to a review raises its events: neither the imports nor the migrations did.
     ar_tasks::events::observe(&hub);
+    // And its entries in the operator's inbox.
+    ar_tasks::inbox::observe(&hub);
     if let Err(err) = ar_tasks::trash::purge_expired(&hub, &ar_tasks::FileStore::of_hub(&hub), crate::clock::now()) {
         tracing::error!("Could not purge expired tasks: {err}");
     }
@@ -130,12 +132,17 @@ fn import_bots(hub: &Hub, dir: &Path, data_dir: &Path) -> Result<(), ImportError
 /// A one-time import of files from before the data layer.
 type Import = fn(&Hub, &Path, &Path) -> Result<(), ImportError>;
 
-/// Forgets the action log's old entries ([`Hub::prune`]), so it stays bounded.
+/// Forgets the action log's old entries ([`Hub::prune`]) and the inbox's, so they stay bounded.
 fn prune(hub: &Hub) {
     match hub.prune() {
         Ok(0) => {}
         Ok(pruned) => tracing::info!(pruned, "Pruned the action log"),
         Err(err) => tracing::error!("Could not prune the action log: {err}"),
+    }
+    match ar_tasks::inbox::prune(hub) {
+        Ok(0) => {}
+        Ok(pruned) => tracing::info!(pruned, "Pruned the inbox"),
+        Err(err) => tracing::error!("Could not prune the inbox: {err}"),
     }
 }
 

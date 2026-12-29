@@ -99,6 +99,62 @@ fn contains_words(task: &Task, text: &str) -> bool {
     text.to_lowercase().split_whitespace().all(|word| haystack.contains(word))
 }
 
+/// What a ticket waits on the operator for by itself. Its pull request and the thread on it, which can
+/// need them too, are apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitsFor {
+    /// To approve its plan, or send it back.
+    Plan,
+    /// To answer a comment, which it's blocked on.
+    Answer,
+    /// To answer a comment that mentions them.
+    Mention,
+    /// To look at the finished work.
+    Review,
+    /// To move it on: it was blocked, and answered.
+    MovingOn,
+    /// To do it: it's theirs, and no agent is at work on it.
+    Work,
+}
+
+impl Task {
+    /// Whether it's the operator's, or nobody's: unassigned work comes back to them too.
+    fn comes_back_to_operator(&self) -> bool {
+        self.is_operators() || self.works_for() == Assignee::Unassigned
+    }
+
+    /// What it waits on the operator for, the most pressing first; nothing when it doesn't, or is closed.
+    /// `reviewed`: it has an open pull request, which is what waits then for a look at the work.
+    pub fn waits_on_operator(&self, reviewed: bool) -> Vec<WaitsFor> {
+        let mut waits = Vec::new();
+        if !self.is_open() {
+            return waits;
+        }
+        if self.asked.contains(&Party::operator()) {
+            waits.push(match self.status {
+                Status::Blocked if self.in_plan_flow() && self.answered.is_empty() => WaitsFor::Plan,
+                Status::Blocked => WaitsFor::Answer,
+                _ => WaitsFor::Mention,
+            });
+        }
+        if self.status == Status::InReview && !reviewed && self.comes_back_to_operator() {
+            waits.push(WaitsFor::Review);
+        }
+        if !self.answered().is_empty() && self.threads.executing.is_none() && self.comes_back_to_operator() {
+            waits.push(WaitsFor::MovingOn);
+        }
+        let to_do = match self.status {
+            Status::ToDo => true,
+            Status::InDevelopment => self.threads.executing.is_none() && (!self.has_agent() || self.idle),
+            _ => false,
+        };
+        if to_do && self.is_operators() {
+            waits.push(WaitsFor::Work);
+        }
+        waits
+    }
+}
+
 impl Tasks {
     /// The tasks that match `filter`: most urgent first, then the most
     /// recently changed.
@@ -143,18 +199,10 @@ impl Tasks {
             .all()
             .filter(|task| task.is_open())
             .filter(|task| {
-                // Theirs, or nobody's: unassigned work comes back to them too.
-                let mine = task.is_operators() || task.works_for() == Assignee::Unassigned;
-                let at_work = task.status == Status::InDevelopment && task.threads.executing.is_some();
-                let theirs = task.is_operators()
-                    && !matches!(task.status, Status::Backlog | Status::Planning | Status::InReview | Status::Blocked)
-                    && !at_work
-                    && (!task.has_agent() || task.idle || task.status == Status::ToDo);
-                let to_review = self.awaits_operator_review(task);
-                let thread = mine && task.threads.executing.as_ref().is_some_and(&thread_needs_user);
-                let asked = task.asked.contains(&Party::operator());
-                let answered = mine && !task.answered().is_empty() && task.threads.executing.is_none();
-                theirs || to_review || thread || asked || answered
+                let review = self.open_review_of(task.id);
+                !task.waits_on_operator(review.is_some()).is_empty()
+                    || review.is_some_and(PullRequest::awaits_operator)
+                    || task.comes_back_to_operator() && task.threads.executing.as_ref().is_some_and(&thread_needs_user)
             })
             .collect();
         sort(&mut tasks);
@@ -176,10 +224,9 @@ impl Tasks {
     /// waits on nobody here), or it's their work in review and its agent
     /// asked for no review, which would be what's waiting.
     fn awaits_operator_review(&self, task: &Task) -> bool {
-        let mine = task.is_operators() || task.works_for() == Assignee::Unassigned;
         match self.open_review_of(task.id) {
             Some(review) => review.awaits_operator(),
-            None => task.status == Status::InReview && mine,
+            None => task.waits_on_operator(false).contains(&WaitsFor::Review),
         }
     }
 

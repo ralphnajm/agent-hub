@@ -1,10 +1,10 @@
 //! The database: one writer connection, read connections, and the
 //! subscribers that hear each commit.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_channel::{Receiver, Sender};
@@ -89,7 +89,7 @@ pub struct Hub {
     /// The database in memory, for tests: reads go through the writer.
     in_memory: bool,
     subscribers: Mutex<Vec<Subscriber>>,
-    observer: OnceLock<Observer>,
+    observers: RwLock<Vec<Observer>>,
     pub(crate) sync_active: AtomicBool,
     /// The last commit the subscribers heard of (its `seq`).
     published: AtomicI64,
@@ -128,7 +128,7 @@ impl Hub {
             readers: Mutex::new(Vec::new()),
             in_memory: false,
             subscribers: Mutex::new(Vec::new()),
-            observer: OnceLock::new(),
+            observers: RwLock::new(Vec::new()),
             sync_active: AtomicBool::new(false),
             published: AtomicI64::new(published),
             watch: Mutex::new(None),
@@ -159,7 +159,7 @@ impl Hub {
             readers: Mutex::new(Vec::new()),
             in_memory: true,
             subscribers: Mutex::new(Vec::new()),
-            observer: OnceLock::new(),
+            observers: RwLock::new(Vec::new()),
             sync_active: AtomicBool::new(false),
             published: AtomicI64::new(0),
             watch: Mutex::new(None),
@@ -228,14 +228,14 @@ impl Hub {
                 actor,
                 now,
                 error: None,
-                observed: self.observer.get().map_or(&[], |observer| observer.kinds),
+                observed: self.observed_kinds(),
                 touched: BTreeMap::new(),
             };
             action.apply(&mut tx).map_err(Error::Refused)?;
             if let Some(err) = tx.error.take() {
                 return Err(err);
             }
-            self.run_observer(&mut tx, action.name())?;
+            self.run_observers(&mut tx, action.name())?;
             let Tx { tx, mut changes, mut effects, fields, .. } = tx;
             let actor_json = serde_json::to_string(actor).map_err(|err| Error::Corrupt(err.to_string()))?;
             tx.execute(
@@ -277,36 +277,37 @@ impl Hub {
 
     /// Has `observer` see, from now on, what each action wrote or removed of `kinds`: after the action, in its
     /// transaction, so what it writes commits with it. An observer that fails is logged and what it wrote is
-    /// undone, while the action's own changes still commit. One a hub: the first stays.
+    /// undone, while the action's own changes and what the other observers wrote still commit. They run in the
+    /// order they were added, and none sees what another writes.
     pub fn observe(
         &self,
         kinds: &'static [&'static str],
         observer: impl Fn(&mut Tx<'_>, &[Touched]) -> Result<(), Refused> + Send + Sync + 'static,
     ) {
-        if self.observer.set(Observer { kinds, run: Box::new(observer) }).is_err() {
-            tracing::error!("The data layer has an observer already");
-        }
+        let mut observers = self.observers.write().unwrap_or_else(PoisonError::into_inner);
+        observers.push(Observer { kinds, run: Box::new(observer) });
     }
 
-    /// Runs the observer on what `tx`'s action, called `action`, wrote.
-    fn run_observer(&self, tx: &mut Tx<'_>, action: &str) -> Result<(), Error> {
-        let Some(observer) = self.observer.get() else { return Ok(()) };
+    /// The kinds the observers want, each once.
+    fn observed_kinds(&self) -> Vec<&'static str> {
+        let observers = self.observers.read().unwrap_or_else(PoisonError::into_inner);
+        let kinds: BTreeSet<&'static str> = observers.iter().flat_map(|observer| observer.kinds).copied().collect();
+        kinds.into_iter().collect()
+    }
+
+    /// Runs each observer on what `tx`'s action, called `action`, wrote of its kinds.
+    fn run_observers(&self, tx: &mut Tx<'_>, action: &str) -> Result<(), Error> {
         let touched = tx.take_touched();
         if touched.is_empty() {
             return Ok(());
         }
-        let (changes, effects, fields) = (tx.changes.len(), tx.effects.len(), tx.fields.len());
-        tx.tx.execute_batch("SAVEPOINT observer")?;
-        let ran = (observer.run)(tx, &touched).map_err(Error::Refused);
-        let failed = tx.error.take();
-        if let Err(err) = ran.and_then(|()| failed.map_or(Ok(()), Err)) {
-            tracing::error!("What follows from {action} couldn't be worked out: {err}");
-            tx.tx.execute_batch("ROLLBACK TO observer")?;
-            tx.changes.truncate(changes);
-            tx.effects.truncate(effects);
-            tx.fields.truncate(fields);
+        for observer in self.observers.read().unwrap_or_else(PoisonError::into_inner).iter() {
+            let wanted: Vec<Touched> =
+                touched.iter().filter(|touched| observer.kinds.contains(&touched.kind)).cloned().collect();
+            if !wanted.is_empty() {
+                run_observer(observer, tx, &wanted, action)?;
+            }
         }
-        tx.tx.execute_batch("RELEASE observer")?;
         Ok(())
     }
 
@@ -484,6 +485,23 @@ impl Hub {
         }
         Ok(effects)
     }
+}
+
+/// Runs `observer` in a savepoint of its own, so what it wrote is undone alone when it fails.
+fn run_observer(observer: &Observer, tx: &mut Tx<'_>, touched: &[Touched], action: &str) -> Result<(), Error> {
+    let (changes, effects, fields) = (tx.changes.len(), tx.effects.len(), tx.fields.len());
+    tx.tx.execute_batch("SAVEPOINT observer")?;
+    let ran = (observer.run)(tx, touched).map_err(Error::Refused);
+    let failed = tx.error.take();
+    if let Err(err) = ran.and_then(|()| failed.map_or(Ok(()), Err)) {
+        tracing::error!("What follows from {action} couldn't be worked out: {err}");
+        tx.tx.execute_batch("ROLLBACK TO observer")?;
+        tx.changes.truncate(changes);
+        tx.effects.truncate(effects);
+        tx.fields.truncate(fields);
+    }
+    tx.tx.execute_batch("RELEASE observer")?;
+    Ok(())
 }
 
 /// How many idle read connections are kept: the sync workers all read at once.

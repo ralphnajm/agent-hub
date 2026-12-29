@@ -1,6 +1,7 @@
 //! Actions: the only way anything is written.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use rusqlite::{OptionalExtension as _, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -108,12 +109,12 @@ pub struct Applied {
     pub effects: Vec<Effect>,
 }
 
-/// An entity an action wrote or removed, as [`crate::Hub::observe`]'s observer sees it.
+/// An entity an action wrote or removed, as [`crate::Hub::observe`]'s observers see it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Touched {
     pub kind: &'static str,
     pub id: String,
-    before: Option<String>,
+    before: Option<Arc<str>>,
 }
 
 impl Touched {
@@ -132,9 +133,9 @@ pub struct Tx<'a> {
     pub(crate) actor: &'a Actor,
     pub(crate) now: i64,
     pub(crate) error: Option<Error>,
-    /// The kinds the observer wants, whose rows are kept in `touched` as they were before their first write.
-    pub(crate) observed: &'static [&'static str],
-    pub(crate) touched: BTreeMap<(&'static str, String), Option<String>>,
+    /// The kinds the observers want, whose rows are kept in `touched` as they were before their first write.
+    pub(crate) observed: Vec<&'static str>,
+    pub(crate) touched: BTreeMap<(&'static str, String), Option<Arc<str>>>,
 }
 
 impl std::fmt::Debug for Tx<'_> {
@@ -165,38 +166,40 @@ impl Tx<'_> {
     }
 
     /// [`Self::put`], for something from before that's only now brought in, such as by a first import: the
-    /// observer doesn't hear of it, as it's no news.
+    /// observers don't hear of it, as it's no news.
     pub fn put_unobserved<T: Entity>(&mut self, entity: &T) {
         self.put(entity);
         self.touched.remove(&(T::KIND, entity.id()));
     }
 
-    /// From here on, nothing this action writes is news to the observer: all of it is brought in from before, such
+    /// From here on, nothing this action writes is news to the observers: all of it is brought in from before, such
     /// as by a first import.
     pub fn unobserved(&mut self) {
-        self.observed = &[];
+        self.observed.clear();
     }
 
-    /// Keeps entity `id` as it is, before the action's first write to it, when the observer wants its kind.
+    /// Keeps entity `id` as it is, before the action's first write to it, when an observer wants its kind.
     fn touch(&mut self, kind: &'static str, id: &str) {
         if !self.observed.contains(&kind) || self.touched.contains_key(&(kind, id.to_owned())) {
             return;
         }
         let before = self
             .tx
-            .query_row("SELECT body FROM entities WHERE kind = ?1 AND id = ?2", params![kind, id], |row| row.get(0))
+            .query_row("SELECT body FROM entities WHERE kind = ?1 AND id = ?2", params![kind, id], |row| {
+                row.get::<_, String>(0)
+            })
             .optional();
         match before {
             Ok(before) => {
-                self.touched.insert((kind, id.to_owned()), before);
+                self.touched.insert((kind, id.to_owned()), before.map(Arc::from));
             }
             Err(err) => self.fail(err.into()),
         }
     }
 
-    /// What the action wrote of the kinds the observer wants; from here on nothing more is noted.
+    /// What the action wrote of the kinds the observers want; from here on nothing more is noted.
     pub(crate) fn take_touched(&mut self) -> Vec<Touched> {
-        self.observed = &[];
+        self.observed.clear();
         let touched = std::mem::take(&mut self.touched);
         touched.into_iter().map(|((kind, id), before)| Touched { kind, id, before }).collect()
     }

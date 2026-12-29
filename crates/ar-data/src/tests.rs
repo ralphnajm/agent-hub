@@ -614,6 +614,32 @@ fn an_observer_that_fails_keeps_nothing_and_stops_nothing() {
     assert_eq!(seen(&hub), [["a: bad -> good"]]);
 }
 
+/// A second observer beside [`observed`]'s, which fails on a text that ends in `fail`.
+#[test]
+fn each_observer_sees_its_own_kinds_and_fails_alone() {
+    let hub = observed("bad");
+    hub.observe(&["note", "seen"], |tx, touched| {
+        assert!(touched.iter().all(|touched| touched.kind == "note"), "not what another observer wrote");
+        let note = tx.read().get::<Note>(&touched[0].id).unwrap().unwrap();
+        let failing = note.text.ends_with("worse");
+        tx.put(&Seen { n: 100, lines: vec![note.text] });
+        tx.effect("sync", "second", serde_json::json!({}));
+        if failing { Err(Refused::Invalid("no".into())) } else { Ok(()) }
+    });
+    hub.observe(&["seen"], |_, _| panic!("nobody wrote one before the observers ran"));
+    let effects = |hub: &Hub| -> Vec<String> {
+        hub.pending_effects("sync").unwrap().into_iter().map(|effect| effect.kind).collect()
+    };
+    // The first fails, and the second still writes.
+    hub.apply(&Actor::Operator, &Write(vec![note("a", "bad")])).unwrap();
+    assert_eq!((seen(&hub), effects(&hub)), (vec![vec!["bad".to_owned()]], vec!["second".to_owned()]));
+    // The second fails, and the first's stays.
+    hub.apply(&Actor::Operator, &Write(vec![note("a", "worse")])).unwrap();
+    assert_eq!(hub.read(|read| read.get::<Seen>("1")).unwrap().unwrap().lines, ["a: bad -> worse"]);
+    assert_eq!(hub.read(|read| read.get::<Seen>("100")).unwrap().unwrap().lines, ["bad"]);
+    assert_eq!(effects(&hub), ["second", "seen"]);
+}
+
 #[test]
 fn what_is_only_brought_in_isnt_observed() {
     struct BringIn;

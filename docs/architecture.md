@@ -99,7 +99,7 @@ The action log (`actions` with their `changes`) is pruned at start and once a da
 (`Hub::prune`): the operator's, agents' and bots' actions after 30 days, everything else
 (connectors' reads, the app's own asks such as reading git again) after 24 hours, never past
 the last commit the subscribers were told of, which the cross-process catch-up reads from.
-The entities themselves stay; only the record of how they changed goes. Freed pages go back
+The entities themselves stay (but for [the inbox](#the-inbox)'s old entries, forgotten at the same time); only the record of how they changed goes. Freed pages go back
 with `PRAGMA incremental_vacuum` (the file is in incremental auto-vacuum since schema 5).
 
 ### Hosted items
@@ -1787,6 +1787,45 @@ takes the place of the stop notice when the reply reached that bot's thread. A n
 opens the thread or ticket. Restoring
 where the app left off does not repeat existing notifications.
 
+### The inbox
+
+The operator's inbox ([`ar_tasks::inbox`](../crates/ar-tasks/src/inbox.rs)) says what's new for them. So far it's only
+the data: nothing shows it yet, and the notifications above are as they were (the plan is DOC-139).
+
+- **One entry a subject.** An `inbox_entry` has its subject as its id (`ticket:t42`, `pull_request:r9`), what happened
+  (`What`, worded by the interface), who did it, a short excerpt, the place in the subject to open at (a comment, a
+  plan's version), when, `unread`, and `n`, which goes up with each piece of news. News takes the subject's entry over,
+  makes it unread and moves it up. Deleting one only marks it, so that Undo has it back and `n` never starts again.
+- **With the change.** `inbox::observe` is an observer (see [Events](#events-that-set-automations-off)): it finds the
+  news in what each action wrote, in its transaction, whoever acted. What isn't in the data layer, such as what happens
+  in a thread, the app says with `InboxAction::Happened`; said again of the same place it does nothing.
+- **Tickets** (`inbox/tickets.rs`). `Task::waits_on_operator` says what a ticket waits on the operator for, and is
+  compared before and after the change: a question or mention, finished work to look at, a ticket that's theirs now. A
+  plan proposed to them and an answer to their blocked ticket come from the new history rows, as do moves and comments
+  on a ticket they watch, by the rules `sync` notifies by (`party_watchers`, `status_notice`). One action makes one
+  entry: the most pressing.
+- **Pull requests** (`inbox/pull_requests.rs`), compared as their events are (`new_items`): a review newly asked of
+  them, or asked again; answers on those they opened or review; comments, for whoever `sync` tells of them. A
+  request is the pull request's entry and not its ticket's too; once it's merged, the ticket's Done is the entry.
+- **From hosts.** An import makes none (`Tx::unobserved`, `put_unobserved`), nor does a comment or answer more than 7
+  days old (`inbox::NEWS_FOR`). That's longer than the 24 hours of automations' events, which start work: what was said
+  while the app was closed for a weekend still shows. A pull request first seen later, after its repo's first listing,
+  is one entry at most: that it waits on their review, else (when they opened or review it) the last verdict of those 7
+  days that came after their own last word, or with none the last comment.
+  Linear brings an assignment, a mention (`@login`, or a link to their profile) and comments on tickets
+  they watch, but not moves: it doesn't say who made them. It doesn't say who assigned an issue either, so one they
+  took there themselves is an entry. GitHub brings requests, and answers and comments on pull requests they opened
+  or review. It doesn't say who merged one: a merge they asked for here is known from the outbox.
+- **Their own doing** makes none, also when it comes back from a host, and marks the subject's entry read, unless
+  something happened after it.
+- **How long.** `inbox::prune`, at start and daily with the action log, forgets read and deleted entries 30 days after
+  their last news, and those whose subject is gone. Unread ones stay. An entry goes at once when its ticket is deleted.
+- **The first one** is made by `2026_12_29_inbox_from_what_waits`: what asks them something then, dated when it last
+  changed. The `imported` marker `inbox` keeps it from being made again.
+
+A view follows `inbox::KINDS` and reads `inbox::load`: the entries newest first, and the unread count. An `InboxAction`
+writes entries and nothing else, and nothing goes to a host.
+
 ### Tickets' people
 
 A ticket's people are parties ([`ar_tasks::Party`](../crates/ar-tasks/src/model.rs)): a person
@@ -1974,9 +2013,10 @@ still read, and `2026_12_23_pull_request_events` rewrites the stored ones.
 | `files changed` | `watch_files`, on the scheduler's tick | The repos automations name |
 | `app started` | `app_started`, once per process as the workspace is made | An automation made later waits for the next start |
 
-- **With the change.** `Hub::observe` (`ar-data`) takes one observer, installed by `data::open` after the imports and
+- **With the change.** `Hub::observe` (`ar-data`) adds an observer, installed by `data::open` after the imports and
   migrations: after an action applies and before it commits, it sees each row of the kinds the events come from that the action wrote,
-  with the row from before. `ar_tasks::events` finds what happened and raises it in that transaction, so no event is lost
+  with the row from before. The events have one and [the inbox](#the-inbox) another, each in a savepoint of its own, so
+  one that fails undoes neither the change nor what the other wrote. `ar_tasks::events` finds what happened and raises it in that transaction, so no event is lost
   or told twice. It stops after one query when no automation waits for such an event, and one that fails is logged
   and undone (a savepoint) while the change still commits.
 - **One way in.** `ar_tasks::events` makes the events (`ar_store` those of files and the app). What isn't in the data

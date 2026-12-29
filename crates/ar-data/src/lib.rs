@@ -14,8 +14,8 @@
 //! - **Reads**: [`Hub::read`] gives a [`Reader`] over a read connection.
 //! - **Changes**: [`Hub::subscribe`] hears every commit's changed entities,
 //!   so views re-read what they show.
-//! - **Observer**: [`Hub::observe`] installs the one function that sees, inside
-//!   the transaction, each entity of its kinds an action wrote with what it was
+//! - **Observers**: [`Hub::observe`] adds a function that sees, inside the
+//!   transaction, each entity of its kinds an action wrote with what it was
 //!   before, so what follows from a change is written with it.
 //! - **Versions**: the schema carries its version; opening an older file
 //!   backs it up first, then migrates it (see [`migrate`]); the copy goes once

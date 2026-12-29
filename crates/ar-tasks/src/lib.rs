@@ -16,6 +16,7 @@
 //! - [`git_authors`]: who makes commits, by the address in them.
 //! - [`plan`]: a ticket's Plan, a document kept in versions and approved by its assignee.
 //! - [`events`]: what happens to them, as the events bots' automations wait for.
+//! - [`inbox`]: what's new for the operator, one entry a ticket or pull request.
 //! - [`files`]: the files kept with tasks, and how their text embeds them.
 //! - [`projects`]: groups of tickets with a lead, a status and dates.
 //! - [`project_updates`]: a written update on a project with a health, the latest giving the project's.
@@ -43,6 +44,7 @@ pub mod git_authors;
 pub mod history;
 pub mod hosted;
 pub mod hosted_keys;
+pub mod inbox;
 pub mod keys;
 pub mod labels;
 pub mod legacy;
@@ -91,6 +93,7 @@ pub use estimates::{EstimateKind, EstimateScale};
 pub use files::FileStore;
 pub use git_authors::{GitAuthor, GithubAuthor};
 pub use hosted::{HostedAction, Pulled};
+pub use inbox::{Inbox, InboxAction, InboxEntry};
 pub use labels::{CreateLabel, Label, LabelId};
 pub use milestones::{MilestoneAction, MilestoneId, ProjectMilestone};
 pub use model::{
@@ -103,6 +106,6 @@ pub use pull_request::{
     NewPullRequest, PullRequest, PullRequestHost, PullRequestId, PullRequestOn, PullRequestRef, PullRequestStatus,
     Reviewer,
 };
-pub use query::{PullRequestInbox, review_activity};
+pub use query::{PullRequestInbox, WaitsFor, review_activity};
 pub use remote::{Account, Host, Remote, RemoteId};
 pub use tasks::{AgentChange, Applied, Edit, NewHost, NewTask, Op, Refused, Tasks};

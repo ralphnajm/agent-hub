@@ -38,6 +38,8 @@ mod git_authors_by_email;
 mod github_repo_sync_per_repo;
 #[path = "2026_12_28_history_of_files_only.rs"]
 mod history_of_files_only;
+#[path = "2026_12_29_inbox_from_what_waits.rs"]
+mod inbox_from_what_waits;
 #[path = "2026_12_09_interrupted_usage_pauses.rs"]
 mod interrupted_usage_pauses;
 #[path = "2026_12_14_linear_local_status_choices.rs"]
@@ -228,8 +230,10 @@ pub const SCRIPTS: &[Script] = &[
     repo_views_without_branches::SCRIPT,
     // Raw UI state too: after the scripts that name repos and projects as they're named now.
     paths_opened::SCRIPT,
-    // Raw rows, last: bots, tickets, settings and views in their current shape.
+    // Raw rows: bots, tickets, settings and views in their current shape.
     all_work_on_hub::SCRIPT,
+    // Last: reads tickets, plans and pull requests as stored now.
+    inbox_from_what_waits::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed; whether none did.
@@ -449,6 +453,12 @@ mod tests {
         for name in std::env::var("AR_MIGRATE_REVIEWS").unwrap_or_default().split(',').filter(|n| !n.is_empty()) {
             let named: PullRequestRef = name.trim().parse().unwrap();
             assert!(tasks.review_records().any(|review| review.is_named(named)), "{name} names a review");
+        }
+        for entry in hub.read(ar_tasks::inbox::load).unwrap().entries {
+            println!(
+                "inbox: {} {:?} at {} by {:?}: {:?}",
+                entry.subject, entry.what, entry.at, entry.by, entry.excerpt
+            );
         }
         // Once: a second start finds nothing to do.
         let again = data_migrations::run(&hub, SCRIPTS);

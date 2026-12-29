@@ -171,11 +171,29 @@ pub fn plain_name(party: &Party) -> String {
 
 /// `text` with its mentions as agents read and write them ([`plain_name`]).
 pub fn plain(text: &str) -> String {
+    worded(text, |mention| plain_name(&mention.party))
+}
+
+/// `text` with its mentions as they were shown when it was written: `@You`, `@Hubie`.
+pub fn shown(text: &str) -> String {
+    worded(text, |mention| mention.label.clone())
+}
+
+/// Whether `text`, written on a host, mentions the account called `login` there: as `@ada`, or by a
+/// link to its profile, as Linear has it.
+pub fn names_account(text: &str, login: &str) -> bool {
+    let account = Mentionable { party: Party::operator(), names: vec![login.to_owned()] };
+    resolve(text, &[account]) != text
+        || text.split("/profiles/").skip(1).any(|rest| !login.is_empty() && starts_with_word(rest, login))
+}
+
+/// `text` with each mention as `word` has it.
+fn worded(text: &str, word: impl Fn(&Mention) -> String) -> String {
     let mut plain = String::with_capacity(text.len());
     let mut copied = 0;
     for mention in find(text) {
         plain.push_str(&text[copied..mention.range.start]);
-        plain.push_str(&plain_name(&mention.party));
+        plain.push_str(&word(&mention));
         copied = mention.range.end;
     }
     plain.push_str(&text[copied..]);

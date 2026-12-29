@@ -1,6 +1,6 @@
 //! The parts of the settings tabs the app draws itself, after the tab's
-//! declared settings: the MCP servers, each repo's setup and reviewed marks, the deleted
-//! bots to restore, and who the user is.
+//! declared settings: each repo's reviewed marks, the deleted bots to restore, and who the
+//! user is. The MCP servers are a declared row it draws whole.
 
 use std::path::{Path, PathBuf};
 
@@ -34,9 +34,8 @@ const COLUMN: f32 = 720.;
 
 impl SettingsPage {
     /// What the app draws in `tab` after its settings.
-    pub(super) fn render_sections(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn render_sections(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match self.tab {
-            Tab::Models => self.render_servers(cx),
             Tab::Tasks => Self::render_reviewed(cx),
             Tab::Storage => Self::render_deleted_bots(cx),
             _ => Vec::new(),
@@ -44,9 +43,9 @@ impl SettingsPage {
     }
 
     /// The MCP servers every session gets.
-    fn render_servers(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn render_servers(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let view = self.servers_view.get_or_insert_with(|| cx.new(McpServersView::new));
-        vec![column(div().pt_6().child(view.clone())).into_any_element()]
+        column(div().pt_6().child(view.clone())).into_any_element()
     }
 
     /// The deleted bots, kept for a while to restore. Nothing when there are none.

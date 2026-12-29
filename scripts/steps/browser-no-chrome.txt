@@ -1,0 +1,20 @@
+# Setting up Browser where Chrome isn't found and has no profiles to read: nothing is held back. Its extension's page
+# opens in the user's browser instead (a stand-in that writes the address down), and the token can be pasted.
+# setup: printf '#!/bin/sh\necho "$*" >> "%s/browser.log"\n' "$XDG" > "$XDG/../bin/stand-in-browser" && chmod +x "$XDG/../bin/stand-in-browser"
+# env: AR_TEST_SETTINGS=integrations
+# env: AR_TEST_CHROME=$REPO/../bin/no-chrome
+# env: AR_TEST_BROWSER=$REPO/../bin/stand-in-browser
+click Enable Browser
+enabled Show the token in Chrome
+click Get the extension
+sh for n in $(seq 50); do grep -q '^https://chromewebstore.google.com/detail/playwright-extension/' "$XDG/browser.log" && exit 0; sleep 0.1; done; exit 1
+settled
+shot not-found
+click Show the token in Chrome
+sh test "$(wc -l < "$XDG/browser.log")" = 1
+disabled Connect
+click Token
+type tok-1
+enabled Connect
+click Cancel
+noentity mcp_server name=browser

@@ -37,16 +37,18 @@ impl SettingsPage {
         let wide = matches!(def.kind, Kind::List);
         // An integration that's on says how it's doing where its description was.
         let host = integrations::host_of(&def.kind);
+        let browser = def.kind == Kind::Browser;
         // A subscription's row says its state.
         let subscription = subscriptions::of(&def.kind).map(|which| self.subscription_line(which, cx));
         let description = subscription
             .as_ref()
             .map(|(line, _)| line.clone())
             .or_else(|| host.and_then(|host| self.integration_line(host, cx)))
+            .or_else(|| browser.then(|| self.browser.read(cx).line(cx)).flatten())
             .unwrap_or_else(|| def.description.clone());
         let color = subscription.map_or(theme.muted_foreground, |(_, tone)| tone.color(&theme));
         // These stay one line, so the row doesn't change size.
-        let one_line = host.is_some() || subscriptions::of(&def.kind).is_some();
+        let one_line = host.is_some() || browser || subscriptions::of(&def.kind).is_some();
         let text = v_flex()
             .flex_1()
             .min_w_0()
@@ -55,14 +57,23 @@ impl SettingsPage {
             .when(!description.is_empty(), |this| {
                 this.child(
                     div()
+                        .id(SharedString::from(format!("about-{}", def.id)))
                         .text(Text::Xs, cx)
                         .text_color(color)
                         .when(one_line, gpui::Styled::truncate)
+                        // How it stands, to find it by.
+                        .when(browser, |this| {
+                            this.role(Role::Status)
+                                .aria_label(SharedString::from(format!("{} · {description}", def.label)))
+                        })
                         .child(SharedString::from(description)),
                 )
             });
         // Its logo leads the row; a subscription's is on its group.
-        let logo = host.map(|host| crate::ui::assets::host_icon(host).text_color(theme.foreground));
+        let logo = host
+            .map(crate::ui::assets::host_icon)
+            .or_else(|| browser.then(|| icon(IconName::Globe, IconSize::Lg)))
+            .map(|logo| logo.text_color(theme.foreground));
         let text = match logo {
             Some(logo) => {
                 h_flex().flex_1().min_w_0().gap_3().child(logo.size(IconSize::Lg.px())).child(text).into_any_element()
@@ -318,6 +329,9 @@ impl SettingsPage {
                 Some(host) => self.render_integration_control(host, cx),
                 None => div().into_any_element(),
             },
+            Kind::Browser => self.browser.read(cx).control(cx),
+            // The page draws the list in the row's place.
+            Kind::McpServers => div().into_any_element(),
             // Wraps, so what it says is read whole.
             Kind::Info => div()
                 .max_w(px(360.))
@@ -604,7 +618,8 @@ impl SettingsPage {
                 let on = self.connection(host, cx).is_some_and(|connection| connection.on);
                 if on { "Enabled" } else { "Not enabled" }.to_owned()
             }),
-            Kind::Subscription(_) | Kind::Action { .. } => None,
+            Kind::Browser => Some(if self.browser.read(cx).set_up(cx) { "Enabled" } else { "Not enabled" }.to_owned()),
+            Kind::McpServers | Kind::Subscription(_) | Kind::Action { .. } => None,
         }
     }
 }

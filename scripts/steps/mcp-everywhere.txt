@@ -13,13 +13,12 @@
 text Message Claude Code
 click Demo · Settings
 text Search settings
-click Models settings
-text Import from Claude Code and Codex
-scroll 800 500 30             # the MCP servers, under the agents
-click Add
-text Command, or URL
+click Integrations settings
+text Add MCP
+click Add MCP
+click Add manually
 type docs
-key Tab
+click Program
 type python3 ${HOME}/fake-mcp.py
 click Variable
 type TOKEN
@@ -81,9 +80,8 @@ sh test -z "$(git -C "$REPO" status --porcelain)"
 # Turned off in Settings, a new chat's session hasn't it.
 click Demo · Settings
 text Search settings
-click Models settings
-text Import from Claude Code and Codex
-scroll 800 500 30
+click Integrations settings
+text Add MCP
 click Use docs
 entity mcp_server name=docs enabled=false
 text docs · Off

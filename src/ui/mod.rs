@@ -34,6 +34,7 @@ mod new_task;
 mod app_tools;
 mod github_sync;
 mod linear_sync;
+mod mcp_dialog;
 mod mcp_import;
 mod mcp_servers;
 mod mentions;

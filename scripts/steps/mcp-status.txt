@@ -10,27 +10,26 @@
 text Message Hub
 click Demo · Settings
 text Search settings
-click Models settings
-text Import from Claude Code and Codex
-scroll 800 500 30             # the MCP servers, under the agents
-click Add
-text Command, or URL
+click Integrations settings
+text Add MCP
+click Add MCP
+click Add manually
 type oauth-docs
-key Tab
+click URL
 type http://127.0.0.1:${FREE_PORT}/mcp
 click Add
 entity mcp_server name=oauth-docs transport.type=remote
-click Add
-text Command, or URL
+click Add MCP
+click Add manually
 type broken-tracker
-key Tab
+click URL
 type http://127.0.0.1:47819/mcp
 click Add
 entity mcp_server name=broken-tracker transport.type=remote
-click Add
-text Command, or URL
+click Add MCP
+click Add manually
 type notes
-key Tab
+click Program
 type python3 ${HOME}/fake-mcp.py
 click Add
 entity mcp_server name=notes transport.type=stdio
@@ -49,8 +48,7 @@ click Use notes
 within 30 textmatch notes · Connected
 # The screen opened anew (another tab and back) checks again.
 click General settings
-click Models settings
-scroll 800 500 30
+click Integrations settings
 within 30 textmatch oauth-docs · Needs sign-in.*
 within 30 textmatch broken-tracker · Failed · .+
 within 30 textmatch notes · Connected

@@ -10,13 +10,12 @@
 text Message Claude Code
 click Demo · Settings
 text Search settings
-click Models settings
-text Import from Claude Code and Codex
-scroll 800 500 30             # the MCP servers, under the agents
-click Add
-text Command, or URL
+click Integrations settings
+text Add MCP
+click Add MCP
+click Add manually
 type notes
-key Tab
+click URL
 type http://127.0.0.1:${FREE_PORT}/mcp
 click Add
 entity mcp_server name=notes transport.type=remote
@@ -26,8 +25,7 @@ within 30 textmatch notes · Connected
 # The token has run out when the screen is opened again: the check refreshes
 # it, and the server stays connected.
 click General settings
-click Models settings
-scroll 800 500 30
+click Integrations settings
 within 30 sh grep -q grant=refresh_token "$XDG/oauth.log"
 within 30 textmatch notes · Connected
 notext Sign in

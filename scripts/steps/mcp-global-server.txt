@@ -6,26 +6,23 @@
 # the same of Codex. The stand-in says which servers it was started with
 # (`whichservers`).
 # setup: "$ROOT/scripts/ui-agents.py" claude
-# env: AR_TEST_SETTINGS=models
+# env: AR_TEST_SETTINGS=integrations
 text Search settings
-scroll 800 500 30             # the MCP servers, under the agents
-click Add
-text Command, or URL
+click Add MCP
+click Add manually
 type issues
-key Tab
+click URL
 type https://issues.example.com/mcp
 click Header
 type Authorization
 key Tab
 type Bearer tok-123
-scroll 800 500 30
 shot form
 click Add
 entity mcp_server name=issues transport.type=remote transport.kind=http transport.url=https://issues.example.com/mcp transport.headers.0=Authorization enabled=true
 sh ! grep -a -q tok-123 "$HUB"
 # The app checks it itself, once for both agents (nothing answers at the address here).
 within 30 sql SELECT json_extract(body, '$.health') FROM entities WHERE kind = 'mcp_state' => failed
-scroll 800 500 30
 shot added
 # Servers only Claude Code's own files name, from now on: the user's and this repo's.
 sh printf '{"mcpServers":{"stray":{"command":"stray-mcp"}},"projects":{"%s":{"mcpServers":{"mine":{"command":"mine-mcp"}}}}}' "$REPO" > "$HOME/.claude.json" && cp "$HOME/.claude.json" "$XDG/claude-own"

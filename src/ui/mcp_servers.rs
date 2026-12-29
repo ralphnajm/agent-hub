@@ -1,34 +1,31 @@
-//! The MCP servers the app gives sessions (`ar_store::mcp`), in Settings, to
-//! add, change, turn off and delete: one list, every server of which every
-//! session gets (each chat, ticket worker and bot, in every repo). How each
-//! is doing is what the app's own probe last found, the same for every agent
-//! (`crate::mcp_probe`, read from `ar_store::mcp::McpState`); a change
-//! reaches new sessions and a thread's next resume. Settings also imports servers from the agents' own files
-//! ([`crate::ui::mcp_import`]), as the user chooses.
+//! The MCP servers the app gives sessions (`ar_store::mcp`), in Settings: one
+//! list, every server of which every session gets (each chat, ticket worker
+//! and bot, in every repo), to turn on and off, sign in to and open. Adding
+//! and changing one is [`crate::ui::mcp_dialog`]'s; the user's own Chrome
+//! isn't listed, being an integration of its own (`crate::ui::settings`). How
+//! each server is doing is what the app's own probe last found, the same for
+//! every agent (`crate::mcp_probe`, read from `ar_store::mcp::McpState`); a
+//! change reaches new sessions and a thread's next resume.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
+    px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputState};
-use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_component::button::Button;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
 use crate::data::{self, Live};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::mcp_import::{self, Choice};
+use crate::ui::mcp_dialog::{self, McpDialog};
+use crate::ui::mcp_import;
 use crate::ui::repo_settings::{list, mono, muted, name as name_label, row};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_agents::mcp::RemoteKind;
 use ar_data::Actor;
-use ar_store::mcp::{self as store, Health, McpAction, McpServer, McpState, Own, SignInStatus, Transport};
-use ar_tools::gateway::browser;
+use ar_store::mcp::{self as store, Health, McpAction, McpServer, McpState, SignInStatus, Transport};
 
 pub struct McpServersView {
     servers: Entity<Live<Vec<McpServer>>>,
@@ -36,44 +33,7 @@ pub struct McpServersView {
     states: Entity<Live<BTreeMap<String, McpState>>>,
     /// How many times the probe was asked to check: a state older than the last ask is being checked again.
     asked: Entity<Live<u64>>,
-    /// The server being added or changed.
-    form: Option<Form>,
-    /// What's wrong with the form.
-    error: Option<String>,
-    /// The import from the agents' own files, while it's open.
-    import: Option<Import>,
     _subscriptions: Vec<Subscription>,
-}
-
-/// The import from the agents' own files.
-enum Import {
-    Looking,
-    Found(Vec<Choice>),
-}
-
-/// The fields of a server.
-struct Form {
-    /// The server being changed; none for a new one.
-    original: Option<McpServer>,
-    name: Entity<InputState>,
-    /// A command, or a URL.
-    target: Entity<InputState>,
-    /// The folder a command starts in.
-    folder: Entity<InputState>,
-    /// Its environment variables, or headers.
-    values: Vec<ValueRow>,
-    /// Whether every thread of the app's own agent has the one connection to it.
-    shared: bool,
-    /// The profiles of the user's Chrome, once the command is the browser's; none until they're read.
-    profiles: Option<browser::Profiles>,
-    /// Draws the form again as the target is typed: a command has a folder, a URL headers.
-    _target_typed: Subscription,
-}
-
-struct ValueRow {
-    name: Entity<InputState>,
-    /// Hidden as typed; empty keeps the value the name had.
-    value: Entity<InputState>,
 }
 
 /// How a server is doing, as the probe found.
@@ -99,10 +59,9 @@ impl McpServersView {
             cx.observe(&asked, |_, _, cx| cx.notify()),
             cx.observe(&found, |_, _, cx| cx.notify()),
         ];
-        let view =
-            Self { servers, states, asked, form: None, error: None, import: None, _subscriptions: subscriptions };
-        // New servers in the agents' own files show up as rows to import.
-        crate::mcp::scan(Self::repos(), cx);
+        let view = Self { servers, states, asked, _subscriptions: subscriptions };
+        // How many of the agents' own servers are new, for the dialog to say.
+        crate::mcp::scan(mcp_dialog::repos(), cx);
         // How the servers are doing now: what the probe found before may be old.
         data::apply(Actor::App, McpAction::Check, cx);
         view
@@ -121,213 +80,6 @@ impl McpServersView {
         }
     }
 
-    fn open_form(&mut self, original: Option<McpServer>, window: &mut Window, cx: &mut Context<Self>) {
-        let field = |placeholder: &'static str, value: String, window: &mut Window, cx: &mut Context<Self>| {
-            cx.new(|cx| {
-                let mut input = InputState::new(window, cx).placeholder(placeholder);
-                if !value.is_empty() {
-                    input.set_value(value, window, cx);
-                }
-                input
-            })
-        };
-        let (name, target, folder, names) = match &original {
-            Some(server) => {
-                let (target, folder) = match &server.transport {
-                    Transport::Stdio { command, args, cwd, .. } => (
-                        join_words(std::iter::once(command).chain(args)),
-                        cwd.as_ref().map_or_default(|cwd| cwd.display().to_string()),
-                    ),
-                    Transport::Remote { url, .. } => (url.clone(), String::new()),
-                };
-                (server.name.clone(), target, folder, server.transport.secret_names().to_vec())
-            }
-            None => Default::default(),
-        };
-        let name = field("Name", name, window, cx);
-        let target = field("Command, or URL", target, window, cx);
-        let folder = field("Folder it starts in", folder, window, cx);
-        let kept = original.as_ref().map_or_default(|server| crate::mcp::valued(&server.id));
-        let values = names
-            .into_iter()
-            .map(|name| {
-                let kept = kept.contains(&name);
-                Self::value_row(name, kept, window, cx)
-            })
-            .collect();
-        if original.is_none() {
-            name.update(cx, |name, cx| name.focus(window, cx));
-        }
-        let typed = cx.observe_in(&target, window, |this, _, window, cx| {
-            this.find_profiles(window, cx);
-            cx.notify();
-        });
-        let shared = original.as_ref().is_some_and(|server| server.shared);
-        self.form = Some(Form { original, name, target, folder, values, shared, profiles: None, _target_typed: typed });
-        self.import = None;
-        self.error = None;
-        self.find_profiles(window, cx);
-        cx.notify();
-    }
-
-    fn value_row(name: String, kept: bool, window: &mut Window, cx: &mut Context<Self>) -> ValueRow {
-        let name = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("Name");
-            if !name.is_empty() {
-                input.set_value(name, window, cx);
-            }
-            input
-        });
-        let placeholder = if kept { "Unchanged" } else { "Value" };
-        let value = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).masked(true));
-        ValueRow { name, value }
-    }
-
-    /// Fills the form in for the user's own Chrome: all but its token.
-    fn fill_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let token = Self::value_row(browser::TOKEN.to_owned(), false, window, cx);
-        let Some(form) = &mut self.form else { return };
-        let (command, args) = browser::command();
-        form.name.update(cx, |name, cx| name.set_value(browser::NAME, window, cx));
-        let target = join_words(std::iter::once(&command).chain(&args));
-        form.target.update(cx, |input, cx| input.set_value(target, window, cx));
-        token.value.update(cx, |value, cx| value.focus(window, cx));
-        form.values = vec![token];
-        self.read_profiles(true, window, cx);
-        cx.notify();
-    }
-
-    /// Reads the user's Chrome profiles when the form's command is the browser's and they aren't read yet.
-    fn find_profiles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let wanted = self.form.as_ref().is_some_and(|form| {
-            form.profiles.is_none() && browser::is(&split_words(form.target.read(cx).value().trim()))
-        });
-        if wanted {
-            self.read_profiles(false, window, cx);
-        }
-    }
-
-    /// Reads the user's Chrome profiles in the background; `pick` has the form take the one used last.
-    fn read_profiles(&mut self, pick: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = &mut self.form else { return };
-        form.profiles = Some(browser::Profiles::default());
-        let target = form.target.entity_id();
-        let read = cx.background_spawn(async { browser::profiles() });
-        cx.spawn_in(window, async move |this, cx| {
-            let profiles = read.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                // Another form may have opened since.
-                let Some(form) = this.form.as_mut().filter(|form| form.target.entity_id() == target) else { return };
-                let last_used = profiles.last_used.clone().filter(|_| pick);
-                form.profiles = Some(profiles);
-                if let Some(folder) = last_used {
-                    this.set_profile(&folder, window, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Has the form's command connect to the Chrome profile in `folder`.
-    fn set_profile(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = &self.form else { return };
-        let words = split_words(form.target.read(cx).value().trim());
-        if !browser::is(&words) {
-            return;
-        }
-        let target = join_words(browser::with_profile(&words, folder).iter());
-        form.target.update(cx, |input, cx| input.set_value(target, window, cx));
-    }
-
-    /// The Chrome profile the browser's server connects to, to pick; none when there's no choice.
-    fn render_profile(form: &Form, words: &[String], cx: &mut Context<Self>) -> Option<AnyElement> {
-        let all = form.profiles.as_ref().map(|profiles| profiles.all.clone()).filter(|all| all.len() > 1)?;
-        let chosen = browser::profile(words).to_owned();
-        let current =
-            all.iter().find(|profile| profile.folder == chosen).map_or(&chosen, |profile| &profile.name).clone();
-        let view = cx.weak_entity();
-        let menu = Button::new("chrome-profile")
-            .accessibility_label(SharedString::from(format!("Chrome profile: {current}")))
-            .child(
-                h_flex()
-                    .gap_1p5()
-                    .child(SharedString::from(current))
-                    .child(icon(IconName::ChevronDown, IconSize::Sm).text_color(cx.theme().muted_foreground)),
-            )
-            .small()
-            .outline()
-            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |menu, _, _| {
-                all.iter().fold(menu, |menu, profile| {
-                    let (view, folder) = (view.clone(), profile.folder.clone());
-                    menu.item(
-                        PopupMenuItem::new(SharedString::from(profile.name.clone()))
-                            .checked(profile.folder == chosen)
-                            .on_click(move |_, window, cx| {
-                                let _ = view.update(cx, |this, cx| this.set_profile(&folder, window, cx));
-                            }),
-                    )
-                })
-            });
-        Some(
-            h_flex()
-                .gap_2()
-                .child("Chrome profile")
-                .child(menu)
-                .child(muted("The extension goes in this profile".into(), cx))
-                .into_any_element(),
-        )
-    }
-
-    fn save(&mut self, cx: &mut Context<Self>) {
-        let Some(form) = &self.form else { return };
-        let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
-        let (mut names, mut values) = (Vec::new(), BTreeMap::new());
-        for row in &form.values {
-            let (name, value) = (text(&row.name), row.value.read(cx).value().to_string());
-            if name.is_empty() && value.is_empty() {
-                continue;
-            }
-            // Pasted with its name, as the browser's extension copies it.
-            let value = value.trim().strip_prefix(&format!("{name}=")).map(str::to_owned).unwrap_or(value);
-            if !value.is_empty() {
-                values.insert(name.clone(), value);
-            }
-            names.push(name);
-        }
-        let original = form.original.as_ref();
-        let Some(transport) = transport_of(&text(&form.target), names, &text(&form.folder), original) else {
-            self.error = Some("A server needs a name, and a command or a URL.".into());
-            cx.notify();
-            return;
-        };
-        let server = McpServer {
-            id: original.map_or_else(store::new_id, |server| server.id.clone()),
-            name: text(&form.name),
-            transport,
-            enabled: original.is_none_or(|server| server.enabled),
-            shared: form.shared,
-            created: original.map_or_else(crate::clock::now, |server| server.created),
-            imported_from: original.and_then(|server| server.imported_from),
-        };
-        if let Err(err) = store::validate(&server, self.servers.read(cx).get()) {
-            self.error = Some(err);
-            cx.notify();
-            return;
-        }
-        crate::mcp::save(server, values, cx);
-        self.form = None;
-        self.error = None;
-        cx.notify();
-    }
-
-    fn delete(&mut self, cx: &mut Context<Self>) {
-        let Some(server) = self.form.take().and_then(|form| form.original) else { return };
-        crate::mcp::delete(&server.id, cx);
-        self.error = None;
-        cx.notify();
-    }
-
     fn set_enabled(id: String, enabled: bool, cx: &mut App) {
         data::apply(Actor::Operator, McpAction::SetEnabled { id, enabled }, cx);
     }
@@ -335,280 +87,6 @@ impl McpServersView {
     /// Signs in to `server` in the browser.
     fn sign_in(server: String, cx: &mut App) {
         data::apply(Actor::Operator, McpAction::SignIn { server }, cx);
-    }
-
-    /// The repos whose agents' files are read: every repo's.
-    fn repos() -> Vec<PathBuf> {
-        data::settings().read(|settings| settings.repos.clone())
-    }
-
-    /// Opens the import: looks in the agents' files for what it could bring in.
-    fn open_import(&mut self, cx: &mut Context<Self>) {
-        self.import = Some(Import::Looking);
-        self.form = None;
-        cx.notify();
-        let found = crate::mcp::candidates(Self::repos(), cx);
-        cx.spawn(async move |this, cx| {
-            let found = found.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(import) = &mut this.import {
-                    *import = Import::Found(mcp_import::choices(found));
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn toggle_choice(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(Import::Found(choices)) = &mut self.import
-            && let Some(choice) = choices.get_mut(index)
-            && !choice.candidate.listed
-        {
-            choice.chosen = !choice.chosen;
-            cx.notify();
-        }
-    }
-
-    fn import_chosen(&mut self, cx: &mut Context<Self>) {
-        let Some(Import::Found(choices)) = self.import.take() else { return };
-        let (chosen, shown) = mcp_import::chosen(&choices);
-        crate::mcp::import_chosen(&chosen, &shown, &Self::repos(), cx);
-        cx.notify();
-    }
-
-    fn render_import(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let import = self.import.as_ref()?;
-        let theme = cx.theme().clone();
-        let count = match import {
-            Import::Found(choices) => choices.iter().filter(|choice| choice.chosen).count(),
-            Import::Looking => 0,
-        };
-        // Found some, and every one is in Agent Hub already: nothing to import.
-        let all_in = matches!(import, Import::Found(choices) if !choices.is_empty() && !mcp_import::any_new(choices));
-        let body: Vec<AnyElement> = match import {
-            Import::Looking => {
-                vec![row(cx).child(muted("Looking in Claude Code and Codex…".into(), cx)).into_any_element()]
-            }
-            Import::Found(choices) if choices.is_empty() => vec![
-                row(cx).child(muted("No MCP servers found in Claude Code or Codex.".into(), cx)).into_any_element(),
-            ],
-            Import::Found(choices) => mcp_import::rows(choices, Self::toggle_choice, cx),
-        };
-        Some(
-            v_flex()
-                .py_1()
-                .border_b_1()
-                .border_color(theme.border.opacity(0.5))
-                .child(
-                    row(cx)
-                        .pb_1()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Import from Claude Code and Codex")),
-                )
-                .children(body)
-                .child(
-                    h_flex()
-                        .px_3()
-                        .py_2()
-                        .gap_1()
-                        .child(div().flex_1().min_w_0().when(all_in, |this| {
-                            this.child(muted(
-                                "Everything from Claude Code and Codex is already in Agent Hub.".into(),
-                                cx,
-                            ))
-                        }))
-                        .child(
-                            Button::new("cancel-import")
-                                .label(if all_in { "Close" } else { "Cancel" })
-                                .ghost()
-                                .small()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.import = None;
-                                    cx.notify();
-                                })),
-                        )
-                        .when(!all_in, |this| {
-                            this.child(
-                                Button::new("import-chosen")
-                                    .label(if count > 0 { format!("Import {count}") } else { "Import".to_owned() })
-                                    .primary()
-                                    .small()
-                                    .disabled(count == 0)
-                                    .on_click(cx.listener(|this, _, _, cx| this.import_chosen(cx))),
-                            )
-                        }),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// The servers of the agents' own files to offer: the user's, and every repo's.
-    fn found() -> Vec<Own> {
-        let mut found = crate::mcp::found();
-        let mut keys = std::collections::BTreeSet::new();
-        found.retain(|own| keys.insert(own.key()));
-        found
-    }
-
-    fn render_found(index: usize, own: &Own, cx: &mut Context<Self>) -> AnyElement {
-        let (import, ignore) = (own.key(), own.key());
-        let name = &own.found.name;
-        row(cx)
-            .child(icon(IconName::Plug, IconSize::Sm).text_color(cx.theme().muted_foreground))
-            .child(muted(format!("New MCP server found in {}'s config:", own.agent.name()), cx))
-            .child(name_label(&own.found.name))
-            .child(div().flex_1())
-            .child(
-                Button::new(("import-found", index))
-                    .label("Import")
-                    .accessibility_label(SharedString::from(format!("Import {name}")))
-                    .small()
-                    .on_click(cx.listener(move |_, _, _, cx| crate::mcp::import_found(&import, cx))),
-            )
-            .child(
-                Button::new(("ignore-found", index))
-                    .icon(icon(IconName::X, IconSize::Sm))
-                    .ghost()
-                    .small()
-                    .tooltip("Leave it there")
-                    .accessibility_label(SharedString::from(format!("Leave {name} there")))
-                    .on_click(cx.listener(move |_, _, _, cx| crate::mcp::ignore_found(&ignore, cx))),
-            )
-            .into_any_element()
-    }
-
-    fn render_form(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let form = self.form.as_ref()?;
-        let theme = cx.theme().clone();
-        let target = form.target.read(cx).value().trim().to_owned();
-        let remote = is_url(&target);
-        let words = split_words(&target);
-        let in_chrome = browser::is(&words);
-        let profile = if in_chrome { Self::render_profile(form, &words, cx) } else { None };
-        let has_browser = self.servers.read(cx).get().iter().any(|server| match &server.transport {
-            Transport::Stdio { args, .. } => browser::is(args),
-            Transport::Remote { .. } => false,
-        });
-        let values = form.values.iter().enumerate().map(|(index, value)| {
-            h_flex()
-                .gap_2()
-                .child(div().w(px(200.)).flex_none().child(Input::new(&value.name)))
-                .child(div().flex_1().child(Input::new(&value.value)))
-                .child(
-                    Button::new(("remove-value", index))
-                        .icon(icon(IconName::X, IconSize::Sm))
-                        .ghost()
-                        .small()
-                        .tooltip("Remove")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(form) = &mut this.form
-                                && index < form.values.len()
-                            {
-                                form.values.remove(index);
-                            }
-                            cx.notify();
-                        })),
-                )
-        });
-        Some(
-            v_flex()
-                .px_3()
-                .py_2p5()
-                .gap_2()
-                .border_b_1()
-                .border_color(theme.border.opacity(0.5))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().w(px(200.)).flex_none().child(Input::new(&form.name)))
-                        .child(div().flex_1().child(Input::new(&form.target))),
-                )
-                .when(!remote, |this| this.child(Input::new(&form.folder)))
-                .children(values)
-                .children(profile)
-                .when(in_chrome, |this| {
-                    this.child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("get-extension")
-                                    .icon(icon(IconName::ExternalLink, IconSize::Sm))
-                                    .label("Get the extension")
-                                    .small()
-                                    .on_click(|_, _, cx| cx.open_url(browser::EXTENSION_URL)),
-                            )
-                            .child(muted("Then copy the token from its icon in Chrome".into(), cx)),
-                    )
-                    .child(muted("Agents use your own Chrome, signed in as you".into(), cx))
-                })
-                .child(h_flex().child(
-                    Switch::new("share-server").label("Share between threads").checked(form.shared).on_click(
-                        cx.listener(|this, on: &bool, _, cx| {
-                            if let Some(form) = &mut this.form {
-                                form.shared = *on;
-                            }
-                            cx.notify();
-                        }),
-                    ),
-                ))
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .child(
-                            Button::new("add-value")
-                                .icon(icon(IconName::Plus, IconSize::Sm))
-                                .label(if remote { "Header" } else { "Variable" })
-                                .ghost()
-                                .small()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let row = Self::value_row(String::new(), false, window, cx);
-                                    row.name.update(cx, |name, cx| name.focus(window, cx));
-                                    if let Some(form) = &mut this.form {
-                                        form.values.push(row);
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .when(form.original.is_none() && !in_chrome && !has_browser, |this| {
-                            this.child(
-                                Button::new("add-browser")
-                                    .icon(icon(IconName::Globe, IconSize::Sm))
-                                    .label("Browser")
-                                    .ghost()
-                                    .small()
-                                    .tooltip("Your own Chrome")
-                                    .on_click(cx.listener(|this, _, window, cx| this.fill_browser(window, cx))),
-                            )
-                        })
-                        .child(div().flex_1())
-                        .when(form.original.is_some(), |this| {
-                            this.child(
-                                Button::new("delete-server")
-                                    .icon(icon(IconName::Trash, IconSize::Sm))
-                                    .label("Delete")
-                                    .danger()
-                                    .ghost()
-                                    .small()
-                                    .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
-                            )
-                        })
-                        .child(Button::new("cancel-server").label("Cancel").ghost().small().on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.form = None;
-                                this.error = None;
-                                cx.notify();
-                            },
-                        )))
-                        .child(
-                            Button::new("save-server")
-                                .label(if form.original.is_some() { "Save" } else { "Add" })
-                                .primary()
-                                .small()
-                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                        ),
-                )
-                .into_any_element(),
-        )
     }
 
     fn render_server(&self, index: usize, server: &McpServer, cx: &mut Context<Self>) -> AnyElement {
@@ -649,7 +127,7 @@ impl McpServersView {
             .aria_label(SharedString::from(named))
             .cursor_pointer()
             .hover(|this| this.bg(theme.secondary.opacity(0.5)))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_form(Some(edited.clone()), window, cx)))
+            .on_click(move |_, window, cx| McpDialog::edit(edited.clone(), window, cx))
             .child(div().size(px(8.)).flex_none().rounded_full().bg(color))
             .child(name_label(&server.name))
             .child(div().flex_1().min_w_0().child(mono(server.transport.summary(), cx)))
@@ -697,25 +175,12 @@ impl McpServersView {
 impl Render for McpServersView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let servers = self.servers.read(cx).get().clone();
-        let editing = self.form.as_ref().and_then(|form| form.original.as_ref()).map(|server| server.id.clone());
-        let mut rows: Vec<AnyElement> = Vec::new();
-        rows.extend(self.render_import(cx));
-        if editing.is_none() {
-            rows.extend(self.render_form(cx));
-        }
-        // The import, while open, lists them already.
-        let found = if self.import.is_some() { Vec::new() } else { Self::found() };
-        for (index, own) in found.iter().enumerate() {
-            rows.push(Self::render_found(index, own, cx));
-        }
-        for (index, server) in servers.iter().enumerate() {
-            if editing.as_deref() == Some(server.id.as_str()) {
-                rows.extend(self.render_form(cx));
-                continue;
-            }
-            rows.push(self.render_server(index, server, cx));
-        }
+        let mut servers = self.servers.read(cx).get().clone();
+        // The Browser row's; another one like it stays here.
+        let browser = crate::mcp::browser(&servers).map(|server| server.id.clone());
+        servers.retain(|server| Some(&server.id) != browser.as_ref());
+        let rows: Vec<AnyElement> =
+            servers.iter().enumerate().map(|(index, server)| self.render_server(index, server, cx)).collect();
         // Why a sign-in failed, while the server still needs one.
         let failed = servers.iter().filter(|server| server.enabled).find_map(|server| {
             let state = self.states.read(cx).get().get(&server.id)?;
@@ -726,177 +191,31 @@ impl Render for McpServersView {
                 _ => None,
             }
         });
-        let empty = rows.is_empty();
-        let in_file = crate::mcp::kept() == crate::mcp::Kept::File;
+        let applies = if crate::mcp::kept() == crate::mcp::Kept::File {
+            "Changes apply to new sessions and a thread's next resume. No keyring was found: secret values are in a file only you can read."
+        } else {
+            "Changes apply to new sessions and a thread's next resume."
+        };
         v_flex()
             .gap_2()
             .text(Text::Sm, cx)
             .child(
                 h_flex()
                     .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).text(Text::Base, cx).child("MCP servers"))
-                    .when(self.form.is_none() && self.import.is_none(), |this| {
-                        this.child(
-                            Button::new("open-import")
-                                .label("Import from Claude Code and Codex")
-                                .ghost()
-                                .small()
-                                .on_click(cx.listener(|this, _, _, cx| this.open_import(cx))),
-                        )
-                    })
-                    .when(self.form.is_none(), |this| {
-                        this.child(
-                            Button::new("open-add")
-                                .icon(icon(IconName::Plus, IconSize::Sm))
-                                .label("Add")
-                                .ghost()
-                                .small()
-                                .on_click(cx.listener(|this, _, window, cx| this.open_form(None, window, cx))),
-                        )
-                    }),
+                    .child(
+                        Button::new("open-add")
+                            .icon(icon(IconName::Plus, IconSize::Sm))
+                            .label("Add MCP")
+                            .small()
+                            .outline()
+                            .on_click(|_, window, cx| McpDialog::add(window, cx)),
+                    ),
             )
-            .when_some(self.error.clone().or(failed), |this, error| {
+            .when_some(failed, |this, error| {
                 this.child(div().text_color(theme.danger).child(SharedString::from(error)))
             })
-            .child(list(empty, rows.into_iter(), cx))
+            .child(list(rows.is_empty(), rows.into_iter(), cx))
             .child(mcp_import::connectors_note(cx))
-            .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(if in_file {
-                "Changes apply to new sessions and a thread's next resume. No keyring was found: secret values are kept in a file only you can read."
-            } else {
-                "Changes apply to new sessions and a thread's next resume."
-            }))
-    }
-}
-
-fn is_url(target: &str) -> bool {
-    target.starts_with("http://") || target.starts_with("https://")
-}
-
-/// How the form's server is reached: a URL is a remote server, anything else
-/// a command with its arguments (split on spaces, quotes kept together).
-/// `names` are its headers or environment variables.
-fn transport_of(target: &str, names: Vec<String>, folder: &str, original: Option<&McpServer>) -> Option<Transport> {
-    if target.is_empty() {
-        return None;
-    }
-    if is_url(target) {
-        // The kind it had, unless it's another server now.
-        let kind = match original.map(|server| &server.transport) {
-            Some(Transport::Remote { kind, url, .. }) if url == target => *kind,
-            _ => RemoteKind::of_url(target),
-        };
-        return Some(Transport::Remote { kind, url: target.to_owned(), headers: names });
-    }
-    let mut words = split_words(target).into_iter();
-    let cwd = Some(folder).filter(|folder| !folder.is_empty()).map(PathBuf::from);
-    Some(Transport::Stdio { command: words.next()?, args: words.collect(), env: names, cwd })
-}
-
-/// `text` split on whitespace, with quoted parts kept whole.
-fn split_words(text: &str) -> Vec<String> {
-    let (mut words, mut word, mut quote, mut started) = (Vec::new(), String::new(), None, false);
-    for c in text.chars() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (None, '"' | '\'') => {
-                quote = Some(c);
-                started = true;
-            }
-            (None, c) if c.is_whitespace() => {
-                if started {
-                    words.push(std::mem::take(&mut word));
-                    started = false;
-                }
-            }
-            (_, c) => {
-                word.push(c);
-                started = true;
-            }
-        }
-    }
-    if started {
-        words.push(word);
-    }
-    words
-}
-
-/// `words` as one line [`split_words`] reads back: one with a space or a quote is quoted.
-fn join_words<'a>(words: impl Iterator<Item = &'a String>) -> String {
-    words
-        .map(|word| {
-            if word.is_empty() || word.contains(char::is_whitespace) || word.contains(['"', '\'']) {
-                let quote = if word.contains('"') { '\'' } else { '"' };
-                format!("{quote}{word}{quote}")
-            } else {
-                word.clone()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_form_makes_a_server() {
-        let stdio = transport_of("npx -y \"docs mcp\"", vec!["TOKEN".into()], "/work", None).unwrap();
-        assert_eq!(
-            stdio,
-            Transport::Stdio {
-                command: "npx".into(),
-                args: vec!["-y".into(), "docs mcp".into()],
-                env: vec!["TOKEN".into()],
-                cwd: Some("/work".into()),
-            }
-        );
-        let remote = transport_of("https://docs.example.com/sse", vec!["Authorization".into()], "", None).unwrap();
-        assert_eq!(
-            remote,
-            Transport::Remote {
-                kind: RemoteKind::Sse,
-                url: "https://docs.example.com/sse".into(),
-                headers: vec!["Authorization".into()],
-            }
-        );
-        assert!(transport_of("", Vec::new(), "", None).is_none());
-    }
-
-    #[test]
-    fn the_browsers_command_reads_back_as_it_was() {
-        let (command, args) = browser::command();
-        let typed = join_words(std::iter::once(&command).chain(&args));
-        let Some(Transport::Stdio { command: read, args: same, .. }) = transport_of(&typed, Vec::new(), "", None)
-        else {
-            panic!("a program")
-        };
-        assert_eq!((&read, &same), (&command, &args));
-        // Also with a profile whose folder has a space.
-        let words = browser::with_profile(&split_words(&typed), "Profile 4");
-        assert_eq!(browser::profile(&split_words(&join_words(words.iter()))), "Profile 4");
-    }
-
-    #[test]
-    fn a_changed_server_reads_back_as_it_was() {
-        let words: Vec<String> = ["npx", "-y", "docs mcp", "say \"hi\"", ""].map(String::from).to_vec();
-        assert_eq!(split_words(&join_words(words.iter())), words);
-        // A remote server keeps how it's spoken to while its URL stays.
-        let server = McpServer {
-            id: "m1".into(),
-            name: "docs".into(),
-            transport: Transport::Remote {
-                kind: RemoteKind::Sse,
-                url: "https://docs.example.com/mcp".into(),
-                headers: Vec::new(),
-            },
-            enabled: true,
-            shared: false,
-            created: 0,
-            imported_from: None,
-        };
-        let same = transport_of("https://docs.example.com/mcp", Vec::new(), "", Some(&server)).unwrap();
-        assert!(matches!(same, Transport::Remote { kind: RemoteKind::Sse, .. }));
-        let moved = transport_of("https://other.example.com/mcp", Vec::new(), "", Some(&server)).unwrap();
-        assert!(matches!(moved, Transport::Remote { kind: RemoteKind::Http, .. }));
+            .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(applies))
     }
 }

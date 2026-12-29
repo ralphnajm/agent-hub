@@ -11,13 +11,12 @@
 text Message Hub
 click Demo · Settings
 text Search settings
-click Models settings
-text Import from Claude Code and Codex
-scroll 800 500 30             # the MCP servers, under the agents
-click Add
-text Command, or URL
+click Integrations settings
+text Add MCP
+click Add MCP
+click Add manually
 type oauth-docs
-key Tab
+click URL
 type http://127.0.0.1:${FREE_PORT}/mcp
 click Add
 entity mcp_server name=oauth-docs transport.type=remote

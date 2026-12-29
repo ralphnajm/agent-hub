@@ -1,0 +1,87 @@
+# Settings › Integrations › Add MCP: the two ways by the keyboard, Back, and the form. A command line pasted as the
+# command fills in the arguments too, a pasted URL goes to the URL's field, and a value is never shown. Enter in a field
+# saves. A click on a server opens the same form, with Delete. The settings' search finds the servers there, and Models
+# has nothing of them. `docs-mcp` is no program: only what's saved counts here.
+# setup: printf '%s' 'docs-mcp -y "my docs" --level=2' > "$XDG/line" && printf '%s' 'https://docs.example.com/mcp' > "$XDG/url"
+# env: AR_TEST_SETTINGS=models
+text Search settings
+text Choose default model
+notext Add MCP
+click Search settings
+type mcp
+text Search settings
+key Return
+text Add MCP
+settled
+shot found
+click Add MCP
+text Add manually
+settled
+shot ways
+# Arrows and Enter.
+key Down Return
+text Search servers
+click Back
+key Down Up Return
+text Program
+settled
+shot form
+# Without a name it can't be added: a toast, and the form stays.
+click Add
+text Program
+copy UTF8_STRING $XDG/line
+click Program
+key ctrl+v
+settled
+click Name
+type docs
+click Variable
+type TOKEN
+key Tab
+type s3cret-docs
+click More options
+click Start folder
+type /tmp
+click Share between threads
+settled
+shot filled
+click Name
+key Return
+entity mcp_server name=docs transport.command=docs-mcp transport.args.0=-y transport.args.2=--level=2 transport.env.0=TOKEN transport.cwd=/tmp shared=true enabled=true
+sql SELECT json_extract(body, '$.transport.args[1]') FROM entities WHERE kind = 'mcp_server' => my docs
+sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 1
+sh ! grep -a -q s3cret-docs "$HUB"
+notext Program
+# A pasted URL.
+click Add MCP
+click Add manually
+type site
+copy UTF8_STRING $XDG/url
+click Program
+key ctrl+v
+text Server URL
+notext Program
+settled
+shot url
+click Add
+entity mcp_server name=site transport.type=remote transport.url=https://docs.example.com/mcp
+# Edited: what was set shows, the value but its name, which stays without typing it again.
+within 30 textmatch docs · Failed.*
+click Use docs
+click docs · Off
+text Start folder
+settled
+shot edit
+click Variable name
+key ctrl+a
+type DOCS_TOKEN
+click Name
+key ctrl+a
+type papers
+click Save
+entity mcp_server name=papers transport.args.0=-y shared=true enabled=false
+click papers · Off
+click Delete
+noentity mcp_server name=papers
+sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 1
+nolog s3cret-docs

@@ -87,7 +87,9 @@ pub struct SettingsPage {
     pub(super) profiles_asked: std::collections::HashSet<PathBuf>,
     /// The connections and the connectors' states, in the Integrations tab.
     pub(super) connections: Entity<crate::data::Live<super::sections::Integrations>>,
-    /// The MCP servers every session gets, in the Models tab.
+    /// The user's own Chrome, in the Integrations tab.
+    pub(super) browser: Entity<super::browser::BrowserRow>,
+    /// The MCP servers every session gets, in the Integrations tab.
     pub(super) servers_view: Option<Entity<crate::ui::mcp_servers::McpServersView>>,
     search: Entity<InputState>,
     query: String,
@@ -127,6 +129,7 @@ impl SettingsPage {
         crate::integrations::read_soon(cx);
         let connections = super::sections::watch_connections(cx);
         let scratch_pads = super::sections::watch_scratch_pads(cx);
+        let browser = cx.new(super::browser::BrowserRow::new);
         let mut subscriptions = vec![
             cx.subscribe_in(&search, window, |this, search, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
@@ -147,6 +150,7 @@ impl SettingsPage {
             cx.observe(&tokens, |_, _, cx| cx.notify()),
             cx.observe(&connections, |_, _, cx| cx.notify()),
             cx.observe(&scratch_pads, |_, _, cx| cx.notify()),
+            cx.observe(&browser, |_, _, cx| cx.notify()),
         ];
         if let Some(changes) = changes(cx) {
             subscriptions.push(cx.subscribe_in(&changes, window, |this, _, change: &Change, window, cx| {
@@ -213,6 +217,7 @@ impl SettingsPage {
         Self {
             profiles_asked: std::collections::HashSet::new(),
             connections,
+            browser,
             servers_view: None,
             tab: crate::ui::places::store().read(|state| state.settings_tab),
             search,
@@ -634,6 +639,10 @@ impl SettingsPage {
                 }
                 group = def.group.as_deref();
                 children.push(Self::render_group(def, cx));
+            }
+            if def.kind == Kind::McpServers {
+                children.push(self.render_servers(cx));
+                continue;
             }
             children.push(
                 div()

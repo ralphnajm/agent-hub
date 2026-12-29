@@ -331,7 +331,7 @@ impl SetupView {
 
     fn render_mcp(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let rows = mcp_import::rows(&self.mcp, Self::toggle_mcp, cx);
+        let rows = mcp_import::rows(&self.mcp, "", Self::toggle_mcp, cx);
         let list = v_flex()
             .id("mcp-servers")
             .max_h(px(320.))

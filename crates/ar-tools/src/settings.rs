@@ -54,6 +54,8 @@ fn kind_name(kind: &Kind) -> &'static str {
         Kind::Info => "info",
         Kind::Secret { .. } => "secret",
         Kind::Integration(_) => "integration",
+        Kind::Browser => "browser",
+        Kind::McpServers => "mcp_servers",
         Kind::Subscription(_) => "subscription",
     }
 }
@@ -101,6 +103,10 @@ fn entry(store: &Store, options: &Options, def: &Def) -> Value {
                 "note".into(),
                 format!("Read and change it with integration_get and integration_update ({key}).").into(),
             );
+            return Value::Object(out);
+        }
+        Kind::Browser | Kind::McpServers => {
+            out.insert("note".into(), "Only the user changes it, in Settings › Integrations.".into());
             return Value::Object(out);
         }
         // What the app works out, or does: nothing to read or set.

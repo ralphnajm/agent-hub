@@ -1,13 +1,14 @@
 //! The user's own Chrome as an MCP server: Playwright's
 //! (<https://github.com/microsoft/playwright-mcp>), which reaches the tabs of
-//! a running Chrome through Playwright's extension. This is the server the
-//! settings offer to add; once added it's one like any other.
+//! a running Chrome through Playwright's extension. The settings set it up as an
+//! integration of its own; to the sessions it's a server like any other.
 //!
 //! Each thread's connection has tabs of its own there, in a tab group named
 //! after the thread, and finds them again after a break.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -18,6 +19,12 @@ pub const TOKEN: &str = "PLAYWRIGHT_MCP_EXTENSION_TOKEN";
 /// Where the user gets the extension.
 pub const EXTENSION_URL: &str =
     "https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm";
+/// The extension's own page, which shows its token.
+pub const TOKEN_URL: &str = "chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm/manage.html";
+/// The extension's id: the name of its folder in a profile.
+const EXTENSION: &str = "mmlmfjhmonkocbjadbfplnigmagldckm";
+/// Set (in debug builds) to the program started instead of the user's Chrome, for the UI checks.
+const TEST_CHROME: &str = "AR_TEST_CHROME";
 
 const PACKAGE: &str = "@playwright/mcp";
 /// The version tried with the extension (0.7.0) and with [`INIT`]: try both again before changing it.
@@ -124,6 +131,74 @@ pub struct Profiles {
     pub all: Vec<Profile>,
     /// The folder of the one used last.
     pub last_used: Option<String>,
+}
+
+impl Profiles {
+    /// What the user calls the profile in `folder`; the folder itself when it isn't known.
+    pub fn name<'a>(&'a self, folder: &'a str) -> &'a str {
+        self.all.iter().find(|profile| profile.folder == folder).map_or(folder, |profile| &profile.name)
+    }
+
+    /// The folder of the profile to set the browser up in: the one used last, unless only others have the
+    /// extension already (`has`).
+    pub fn suggested(&self, has: impl Fn(&str) -> bool) -> String {
+        let last = self.last_used.as_deref();
+        last.into_iter()
+            .chain(self.all.iter().map(|profile| profile.folder.as_str()))
+            .find(|folder| has(folder))
+            .or(last)
+            .or_else(|| self.all.first().map(|profile| profile.folder.as_str()))
+            .unwrap_or(DEFAULT_PROFILE)
+            .to_owned()
+    }
+}
+
+/// Whether the extension is in the Chrome profile in `folder`; none when that can't be told.
+pub fn has_extension(folder: &str) -> Option<bool> {
+    extension_in(&user_data()?.join(folder))
+}
+
+/// [`has_extension`], by the extension's folder in `profile`, of which nothing is read.
+fn extension_in(profile: &Path) -> Option<bool> {
+    match std::fs::metadata(profile.join("Extensions").join(EXTENSION)) {
+        Ok(found) => Some(found.is_dir()),
+        // Without the profile itself, this isn't where Chrome keeps it.
+        Err(err) if err.kind() == ErrorKind::NotFound && profile.is_dir() => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// The user's Chrome, where Playwright looks for it.
+pub fn chrome() -> Option<PathBuf> {
+    if cfg!(debug_assertions)
+        && let Some(program) = std::env::var_os(TEST_CHROME)
+    {
+        return Some(PathBuf::from(program)).filter(|program| program.is_file());
+    }
+    let places = if cfg!(target_os = "macos") {
+        vec![PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")]
+    } else if cfg!(windows) {
+        ["LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .map(|folder| PathBuf::from(folder).join("Google").join("Chrome").join("Application").join("chrome.exe"))
+            .collect()
+    } else {
+        vec![PathBuf::from("/opt/google/chrome/chrome")]
+    };
+    places.into_iter().find(|program| program.is_file())
+}
+
+/// What Chrome is started with to open `url` in the profile in `folder`.
+pub fn open_args(folder: &str, url: &str) -> [String; 2] {
+    [format!("--profile-directory={folder}"), url.to_owned()]
+}
+
+/// The token in `pasted`: alone, or with its variable's name before it, as the extension copies it.
+pub fn token(pasted: &str) -> &str {
+    let pasted = pasted.trim();
+    let value = pasted.strip_prefix(TOKEN).and_then(|rest| rest.trim_start().strip_prefix('=')).unwrap_or(pasted);
+    value.trim().trim_matches(['"', '\''])
 }
 
 /// Reads the profiles from the user's Chrome; none when its file can't be read.
@@ -236,6 +311,51 @@ mod tests {
             ]
         );
         assert_eq!(read.last_used.as_deref(), Some("Profile 4"));
+    }
+
+    #[test]
+    fn the_profile_with_the_extension_is_preferred_and_then_the_one_used_last() {
+        let profile = |folder: &str, name: &str| Profile { folder: folder.into(), name: name.into() };
+        let all = vec![profile("Profile 4", "Acme"), profile("Default", "Personal"), profile("Profile 1", "Side")];
+        let profiles = Profiles { all, last_used: Some("Default".into()) };
+        assert_eq!(profiles.suggested(|_| false), "Default");
+        assert_eq!(profiles.suggested(|folder| folder == "Profile 1"), "Profile 1");
+        assert_eq!(profiles.suggested(|folder| folder != "Profile 1"), "Default");
+        assert_eq!(Profiles { last_used: None, ..profiles.clone() }.suggested(|_| false), "Profile 4");
+        assert_eq!(Profiles::default().suggested(|_| false), DEFAULT_PROFILE);
+        assert_eq!((profiles.name("Profile 4"), profiles.name("Profile 9")), ("Acme", "Profile 9"));
+    }
+
+    #[test]
+    fn the_extension_is_found_by_its_folder() {
+        let chrome = tempfile::tempdir().unwrap();
+        let profile = chrome.path().join("Profile 4");
+        assert_eq!(extension_in(&profile), None, "no such profile: it can't be told");
+        std::fs::create_dir(&profile).unwrap();
+        assert_eq!(extension_in(&profile), Some(false));
+        std::fs::create_dir_all(profile.join("Extensions").join("another")).unwrap();
+        assert_eq!(extension_in(&profile), Some(false));
+        std::fs::create_dir(profile.join("Extensions").join(EXTENSION)).unwrap();
+        assert_eq!(extension_in(&profile), Some(true));
+        assert!(EXTENSION_URL.ends_with(EXTENSION) && TOKEN_URL.contains(EXTENSION));
+    }
+
+    #[test]
+    fn chrome_opens_a_page_in_the_profile() {
+        assert_eq!(open_args("Profile 4", TOKEN_URL), ["--profile-directory=Profile 4", TOKEN_URL]);
+    }
+
+    #[test]
+    fn the_token_is_taken_alone_or_with_its_name() {
+        for pasted in [
+            "tok-1_a",
+            " tok-1_a\n",
+            "PLAYWRIGHT_MCP_EXTENSION_TOKEN=tok-1_a",
+            "PLAYWRIGHT_MCP_EXTENSION_TOKEN = \"tok-1_a\"",
+        ] {
+            assert_eq!(token(pasted), "tok-1_a", "{pasted}");
+        }
+        assert_eq!(token("PLAYWRIGHT_MCP_EXTENSION_TOKEN="), "");
     }
 
     #[test]

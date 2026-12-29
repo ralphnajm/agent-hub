@@ -1,67 +1,113 @@
-# The user's own Chrome for Hub: Settings fills in Playwright's MCP server but for the extension's token, which is
-# pasted as the extension copies it, with its name. A thread's connection is its own: its tabs are named after it, the
-# first answer says how the browser is used, and a screenshot reaches the model. Hub's real helper runs on its fake
-# model; `npx` is a stand-in that runs scripts/fake-mcp.py, so nothing is downloaded and no Chrome is touched.
+# The user's own Chrome for Hub, set up in Settings › Integrations without a word of MCP: the dialog opens the
+# extension's page in the picked Chrome profile, sees by itself when the extension is there, opens the extension's own
+# page for the token, and takes the token as the extension copies it, with its name. Once set up it's the Browser row,
+# not in the list of MCP servers, and Manage changes its profile and token, turns it off and removes it. A thread's
+# connection is its own: its tabs are named after it, the first answer says how the browser is used, and a screenshot
+# reaches the model. Hub's real helper runs on its fake model; `npx` is a stand-in that runs scripts/fake-mcp.py, and
+# Chrome one that writes down what it was started with, so nothing is downloaded and no real Chrome is touched.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
 # setup: "$ROOT/scripts/ui-agents.py" hub
 # setup: printf '#!/bin/sh\nexec python3 "%s/scripts/fake-mcp.py" --playwright "$@"\n' "$ROOT" > "$XDG/../bin/npx" && chmod +x "$XDG/../bin/npx"
-# A made-up Chrome with three profiles, one of which is picked; the command keeps its folder's space.
-# setup: mkdir -p "$XDG/config/google-chrome" && printf '{"profile":{"info_cache":{"Default":{"name":"Personal"},"Profile 1":{"name":"Side project"},"Profile 4":{"name":"Acme work"}},"last_used":"Profile 1"}}' > "$XDG/config/google-chrome/Local State"
+# setup: printf '#!/bin/sh\necho "$*" >> "%s/chrome.log"\n' "$XDG" > "$XDG/../bin/stand-in-chrome" && chmod +x "$XDG/../bin/stand-in-chrome"
+# A made-up Chrome with three profiles, none with the extension; the command keeps a folder's space.
+# setup: mkdir -p "$XDG/config/google-chrome/Default" "$XDG/config/google-chrome/Profile 1" "$XDG/config/google-chrome/Profile 4" && printf '{"profile":{"info_cache":{"Default":{"name":"Personal"},"Profile 1":{"name":"Side project"},"Profile 4":{"name":"Acme work"}},"last_used":"Profile 1"}}' > "$XDG/config/google-chrome/Local State"
 # env: AGENT_HUB_PI_FAKE_MODEL=1
 # env: AGENT_HUB_PI_FAKE_LOG=$REPO/.git/requests.jsonl
-# env: AR_TEST_SETTINGS=models
+# env: AR_TEST_SETTINGS=integrations
+# env: AR_TEST_CHROME=$REPO/../bin/stand-in-chrome
 text Search settings
 within 20 sql SELECT body LIKE '%"readiness":"ready"%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
-scroll 800 500 30
-click Add
-text Command, or URL
-click Browser
-text Get the extension
-# The one used last, until another is picked.
+text Browser · Agents use your own Chrome, signed in as you
+shot row
+click Enable Browser
+# The profile used last, until another is picked; without the extension there, no token to paste yet.
 text Chrome profile: Side project
-type PLAYWRIGHT_MCP_EXTENSION_TOKEN=tok-chrome-1
-scroll 800 500 30
+disabled Show the token in Chrome
+disabled Connect
 settled
+shot setup
 click Chrome profile: Side project
 settled
 shot profiles
 click Acme work
 text Chrome profile: Acme work
+click Get the extension
+sh for n in $(seq 50); do grep -qx -- '--profile-directory=Profile 4 https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm' "$XDG/chrome.log" && exit 0; sleep 0.1; done; exit 1
+# Added in Chrome: the dialog sees it, and the token's field has the focus.
+sh mkdir -p "$XDG/config/google-chrome/Profile 4/Extensions/mmlmfjhmonkocbjadbfplnigmagldckm"
+within 10 enabled Show the token in Chrome
+notext Get the extension
+click Show the token in Chrome
+sh for n in $(seq 50); do grep -qx -- '--profile-directory=Profile 4 chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm/manage.html' "$XDG/chrome.log" && exit 0; sleep 0.1; done; exit 1
+type PLAYWRIGHT_MCP_EXTENSION_TOKEN=tok-chrome-1
+enabled Connect
 settled
-shot form
-click Add
+shot token
+key Return
 entity mcp_server name=browser transport.type=stdio transport.command=npx transport.env.0=PLAYWRIGHT_MCP_EXTENSION_TOKEN enabled=true
+sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' => 1
 sh ! grep -a -q tok-chrome-1 "$HUB"
 within 30 sql SELECT json_array_length(body, '$.tools') FROM entities WHERE kind = 'mcp_tools' => 2
 sql SELECT count(*) FROM entities, json_each(body, '$.transport.args') WHERE kind = 'mcp_server' AND json_each.value = '--profile-dir-name=Profile 4' => 1
-# Another can be picked later: Chrome's own default needs no option.
-click browser · Connected
+# It's the Browser row, and not in the list under it.
+text Browser · On · Acme work
+notext browser · Connected
+notext Use browser
+settled
+shot added
+# Another profile has an extension and a token of its own: both are asked for again.
+click Manage Browser
+settled
 text Chrome profile: Acme work
+enabled Replace token
+settled
+shot manage
 click Chrome profile: Acme work
 settled
 click Personal
 text Chrome profile: Personal
-scroll 800 500 30
+text Get the extension
+disabled Save
 settled
-click last Save
+shot manage-profile
+sh mkdir -p "$XDG/config/google-chrome/Default/Extensions/mmlmfjhmonkocbjadbfplnigmagldckm"
+within 10 enabled Show the token in Chrome
+type tok-chrome-2
+click Save
+# Chrome's own default needs no option.
 sql SELECT count(*) FROM entities, json_each(body, '$.transport.args') WHERE kind = 'mcp_server' AND json_each.value LIKE '--profile-dir-name%' => 0
-click browser · Connected
+text Browser · On · Personal
+click Manage Browser
+settled
 click Chrome profile: Personal
 settled
 click Acme work
-text Chrome profile: Acme work
-scroll 800 500 30
+# The extension is there: only its token is wanted.
+enabled Show the token in Chrome
+notext Get the extension
+type tok-chrome-3
+click Save
+text Browser · On · Acme work
+# A new token for the same profile, and the switch.
+click Manage Browser
 settled
-click last Save
-sql SELECT count(*) FROM entities, json_each(body, '$.transport.args') WHERE kind = 'mcp_server' AND json_each.value LIKE '--profile-dir-name%' => 1
-within 30 text browser · Connected
-# There's one: the form no longer offers it.
-scroll 800 500 30
-click Add
-text Command, or URL
-notext Browser
-click Cancel
-shot added
+click Replace token
+enabled Show the token in Chrome
+type tok-chrome-1
+click Save
+text Browser · On · Acme work
+file data/agent-hub/mcp-secrets.json tok-chrome-1
+sh ! grep -q -e tok-chrome-2 -e tok-chrome-3 "$XDG/data/agent-hub/mcp-secrets.json"
+click Manage Browser
+settled
+click Use Browser
+entity mcp_server name=browser enabled=false
+settled
+shot off
+click Use Browser
+entity mcp_server name=browser enabled=true
+click Done
+text Browser · On · Acme work
 click Conversations
 settled
 text Message Hub
@@ -89,3 +135,12 @@ sh grep -q '"mimeType":"image/png"' "$REPO/.git/requests.jsonl"
 sh test -z "$(find "$REPO" -name .playwright-mcp -o -name init.cjs)"
 shot used
 nolog tok-chrome-1
+# Removed, the row offers it again, and its token is gone.
+click Demo · Settings
+click Integrations settings
+click Manage Browser
+settled
+click Remove Browser
+text Enable Browser
+noentity mcp_server name=browser
+sh ! grep -q tok-chrome-1 "$XDG/data/agent-hub/mcp-secrets.json"

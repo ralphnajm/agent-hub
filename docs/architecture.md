@@ -1281,17 +1281,30 @@ and shown as `WebFetch` (and `WebSearch`) as the other agents' are.
   in the app's state. The gateway's servers get the same.
 
 **The browser** is one of those servers, [Playwright's](https://github.com/microsoft/playwright-mcp) in the user's own
-Chrome through Playwright's extension. Settings fills it in ([`gateway::browser`](../crates/ar-tools/src/gateway/browser.rs):
-a pinned version, its options and the name of the token's variable), and from then on it's a server like any other.
+Chrome through Playwright's extension. [`gateway::browser`](../crates/ar-tools/src/gateway/browser.rs) has
+its command (a pinned version, its options and the name of the token's variable). To the sessions it's a server like any
+other; Settings › Integrations shows it as an integration, Browser, instead of in the list of MCP servers
+([`src/ui/settings/browser.rs`](../src/ui/settings/browser.rs); the first added, should there be more, as
+`src/mcp.rs::browser` finds it).
+
+- *Setting it up* asks for the extension and then its token, never for a command. The dialog starts Chrome, found where
+  Playwright looks for it, with `--profile-directory` and the page: the extension's in the Chrome Web Store, or its own
+  `manage.html`, which shows the token. Whether the extension is there is whether its folder is in the profile's
+  `Extensions` (nothing in it is read), looked at every 2 seconds while the dialog asks for it; when that can't be told,
+  nothing is held back. On Wayland Chrome may open behind the app: GPUI gives an activation token only to the pages it
+  opens itself, which can't name a profile. The checks have a stand-in for Chrome (`AR_TEST_CHROME`, debug builds only).
+- *The row says* On with the profile, Off, or why the server didn't start, and not that it's connected: the probe reaches
+  neither Chrome nor the extension, so it doesn't prove the token.
 
 - *Tabs are a thread's own.* The extension gives each connection its own tabs and tab group, and it reaches no
   others. `--session-name` names the group after the thread, and `--resume-session` takes a free group of that name up
   again, so tabs outlive the 10 idle minutes and a restart. The token (`PLAYWRIGHT_MCP_EXTENSION_TOKEN`) connects
   without a dialog.
 - *The Chrome profile* is the one the extension is in: `--profile-dir-name` with its folder (`Default` when left out).
-  The form reads the profiles' names, and which was used last, from Chrome's `Local State` (`gateway::browser::profiles`,
-  where Playwright looks for it, and nothing else from it), and changes the option in the command. A new server gets the
-  one used last. With one profile, or no file to read, there's nothing to pick.
+  The dialog reads the profiles' names, and which was used last, from Chrome's `Local State` (`gateway::browser::profiles`,
+  where Playwright looks for it, and nothing else from it), and changes the option in the command. A new one gets the
+  profile used last, unless only another has the extension. With one profile, or no file to read, there's nothing to
+  pick. Each profile's extension has a token of its own, so another profile asks for its token too.
 - *Screenshots bring their tab to the front.* Chrome (157) draws no tab that isn't in front of its window, so with two
   threads in one window most screenshots timed out. The script given with `--init-page`
   ([`browser_init.cjs`](../crates/ar-tools/src/gateway/browser_init.cjs)) has each bring its tab forward first and try
@@ -2237,7 +2250,7 @@ Names are unique. The app never writes `~/.claude.json`, `.mcp.json`, `.claude/s
 **Every session gets every server.** Each chat, ticket worker and bot, in every repo or none, is
 given every server that's on (`ar_store::mcp::applying`): behind the gateway, a server costs a
 session a few tokens a call, not its tool list, so there's nothing to save by scoping one to a repo
-or a bot. There's no per-repo or per-bot list or switch; a server's own switch, in Settings › Models,
+or a bot. There's no per-repo or per-bot list or switch; a server's own switch, in Settings › Integrations,
 is the only one. The runner gives a session the list as it is each time it starts or resumes one
 (`src/mcp.rs::for_thread`), so a change reaches new sessions and a thread's next resume; running
 sessions are left alone. Servers used to have a scope (every repo, one repo, one bot); the data
@@ -2339,7 +2352,7 @@ ask the app for another token over the IPC socket (`Request::McpToken`, naming t
 refused with, 30 seconds to answer; the app's socket reaches it as `AGENT_HUB_APP_SOCKET`); the app
 refreshes (once at a time per server, so a rotated refresh token is never spent twice) and answers
 the new token, or that the server needs a sign-in, which the gateway says in its answer
-("Settings → MCP servers → Sign in"). It repeats the refused request once.
+("Settings → Integrations → MCP servers → Sign in"). It repeats the refused request once.
 
 **Secret values.** The values of environment variables and headers are all treated as secrets.
 `hub.db` holds only their names; the values are one item in the system keyring (the Secret Service
@@ -2388,14 +2401,16 @@ writer; a value never goes into an action, an effect, a log line or `hub.db`.
 **The agents' own servers.** Nothing comes in by itself. The servers of the agents' files (Claude
 Code's user, repo and local scopes; Codex's user and repo `config.toml`) are listed
 (`src/mcp.rs::candidates`, each marked when `ar_store::mcp::listed` finds it in the list already)
-in setup's last step (skipped when there are none; all selected, Import or Skip) and by **Import
-from Claude Code and Codex** in Settings (`src/ui/mcp_import.rs`). The chosen ones are brought in
+in setup's last step (skipped when there are none; all selected, Import or Skip) and by **Add MCP ›
+Import from local settings** in Settings › Integrations (`src/ui/mcp_dialog.rs`, with the rows of
+`src/ui/mcp_import.rs`). The chosen ones are brought in
 (`ar_store::mcp::plan_import`, `McpAction::Import`) after those files are copied to
 `backup-<date>/mcp/` with their whole paths (as they were, values included, readable only by the
 user): the user's and the repos' alike become every session's, with their values moved to the
 keyring and on or off as they were. Two agents' identical servers become one; the same name with a
 different setup gets the agent's name added. Every server shown is noted in `mcp_seen`; later, a
-server that shows up in an agent's file and isn't there is offered as a row to import or leave.
+server that shows up in an agent's file and isn't there is counted as new in that dialog
+(`src/mcp.rs::found_new`).
 
 ## Usage limits
 

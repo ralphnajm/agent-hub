@@ -10,7 +10,7 @@
 
 use std::ffi::OsStr;
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
@@ -45,6 +45,20 @@ pub fn open(url: &str) -> Result<(), ar_oauth::Error> {
         return Ok(());
     }
     ar_oauth::open_in_browser(url)
+}
+
+/// Opens `url` in the profile in `folder` of the user's Chrome, `chrome`. On Wayland the page may stay behind: GPUI
+/// has no activation token to give but to the pages it opens itself ([`open`]), which go to no profile in particular.
+pub fn open_in_chrome(chrome: &Path, folder: &str, url: &str) -> std::io::Result<()> {
+    let mut command = Command::new(chrome);
+    command.args(ar_tools::gateway::browser::open_args(folder, url));
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command.spawn()?;
+    // It ends at once when Chrome runs already; otherwise it's Chrome itself.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// Opens the pages a command asks its browser for, until dropped.

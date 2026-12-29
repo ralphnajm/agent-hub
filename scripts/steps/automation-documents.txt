@@ -17,13 +17,12 @@ within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND 
 within 30 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%(Posted): Look%posted an update on the project "Site" (on track). % wrote:' || char(10) || '> Going well.%' => 1
 click Demo · Settings
 text Search settings
-click Models settings
-text Import from Claude Code and Codex
-scroll 800 500 30             # the MCP servers, under the agents
-click Add
-text Command, or URL
+click Integrations settings
+text Add MCP
+click Add MCP
+click Add manually
 type oauth-docs
-key Tab
+click URL
 type http://127.0.0.1:${FREE_PORT}/mcp
 click Add
 within 30 textmatch oauth-docs · Needs sign-in.*

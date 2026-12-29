@@ -1,4 +1,4 @@
-# Settings › Import from Claude Code and Codex leaves the servers already in
+# Settings › Integrations › Add MCP › Import from local settings leaves the servers already in
 # Agent Hub unchecked and disabled, checking only the ones it can bring in, and
 # says so when there's nothing left to import instead of offering a greyed-out
 # Import. The repo's server it brought in (from the repo's .mcp.json) is every
@@ -8,27 +8,26 @@
 text Message Claude Code
 click Demo · Settings
 text Search settings
-click Models settings
-# Both are offered: the user's and the repo's.
-text Import notes
-text Import docs
-scroll 800 500 30
-shot settings
-click Import from Claude Code and Codex
+click Integrations settings
+click Add MCP
+# Both are new: the user's and the repo's.
+described Import from local settings => Claude Code and Codex · 2 new
+click Import from local settings
 text Import 2
-scroll 800 500 30
+settled
 shot list
 click docs · Claude Code, repo demo
 text Import 1
 click Import 1
 entity mcp_server name=notes imported_from=claude
-scroll 800 500 30
+settled
 shot imported
 # Listed again: notes is in Agent Hub, unchecked and not to be checked; docs is checked.
-click Import from Claude Code and Codex
+click Add MCP
+click Import from local settings
 text notes · Claude Code, user · In Agent Hub
 text Import 1
-scroll 800 500 30
+settled
 shot one-new
 click notes · Claude Code, user · In Agent Hub
 wait 300                      # nothing to observe: the count mustn't change
@@ -36,16 +35,17 @@ text Import 1
 click Import 1
 entity mcp_server name=docs imported_from=claude
 sql SELECT count(*) FROM entities WHERE kind = 'mcp_server' AND json_type(body, '$.scope') IS NOT NULL => 0
-scroll 800 500 30
+settled
 shot repo-server
 # The repo's server turns on from Settings' list as any other.
 click Use docs
 entity mcp_server name=docs enabled=true
 # Everything found is in Agent Hub now: the import says so, with no Import to press.
-click Import from Claude Code and Codex
+click Add MCP
+click Import from local settings
 text docs · Claude Code, repo demo · In Agent Hub
 notext Import 1
-scroll 800 500 30
+settled
 shot all-in
-click Close
-text Import from Claude Code and Codex
+click last Close
+notext Search servers

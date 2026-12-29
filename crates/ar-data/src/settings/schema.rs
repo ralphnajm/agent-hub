@@ -115,6 +115,11 @@ pub enum Kind {
     /// A service the app syncs with (the host's key: `linear`): a row with Enable or Manage,
     /// which opens its setup. Nothing of it is a setting in the file.
     Integration(&'static str),
+    /// The user's own Chrome for the agents: a row with Enable or Manage, as an integration's,
+    /// but nothing is synced. Nothing of it is a setting in the file.
+    Browser,
+    /// The list of MCP servers every session gets. They're the data layer's, not settings in the file.
+    McpServers,
     /// A subscription (`chatgpt`, `claude`): a row saying whether it's signed
     /// in, with Sign in and Sign out. Nothing of it is a setting in the file.
     Subscription(&'static str),
@@ -162,7 +167,13 @@ impl Def {
     pub fn stored(&self) -> bool {
         !matches!(
             self.kind,
-            Kind::Action { .. } | Kind::Info | Kind::Secret { .. } | Kind::Integration(_) | Kind::Subscription(_)
+            Kind::Action { .. }
+                | Kind::Info
+                | Kind::Secret { .. }
+                | Kind::Integration(_)
+                | Kind::Browser
+                | Kind::McpServers
+                | Kind::Subscription(_)
         ) && !self.fixed_shortcut()
     }
 
@@ -201,9 +212,12 @@ impl Def {
                 "keys such as ctrl-shift-k, with a modifier unless a function key".into()
             }
             Kind::Shortcut { rebindable: false } => "fixed: it can't be changed".into(),
-            Kind::Action { .. } | Kind::Info | Kind::Integration(_) | Kind::Subscription(_) => {
-                "nothing: it can't be set here".into()
-            }
+            Kind::Action { .. }
+            | Kind::Info
+            | Kind::Integration(_)
+            | Kind::Browser
+            | Kind::McpServers
+            | Kind::Subscription(_) => "nothing: it can't be set here".into(),
             Kind::Secret { .. } => "nothing: only the user enters it, in Settings".into(),
         }
     }
@@ -438,6 +452,10 @@ fn build() -> Vec<Def> {
             .describe("Sync tickets and projects with your Linear workspace"),
         Def::new("integrations.github", Integrations, "GitHub", Kind::Integration("github"))
             .describe("Pull requests and reviews from your GitHub repos"),
+        Def::new("integrations.browser", Integrations, "Browser", Kind::Browser)
+            .describe("Agents use your own Chrome, signed in as you"),
+        Def::new("integrations.mcp_servers", Integrations, "MCP servers", Kind::McpServers)
+            .describe("Tools for every agent"),
     ]);
     for (id, label, keys) in shortcuts() {
         let rebindable = !id.starts_with("fixed.");
@@ -584,6 +602,15 @@ mod tests {
             ["integrations.linear"]
         );
         assert!(search("pull requests").iter().any(|def| def.id == "integrations.github"));
+    }
+
+    #[test]
+    fn the_browser_and_the_mcp_servers_are_found_in_integrations() {
+        for (query, id) in [("chrome", "integrations.browser"), ("mcp", "integrations.mcp_servers")] {
+            let found = search(query);
+            assert_eq!(found.iter().map(|def| def.id.as_str()).collect::<Vec<_>>(), [id]);
+            assert!(found[0].tab == Tab::Integrations && !found[0].stored());
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! themselves, what each is and where it's kept, are in
 //! [`ar_data::settings::schema`].
 
+mod browser;
 mod controls;
 mod integrations;
 pub(crate) use controls::keys_element;

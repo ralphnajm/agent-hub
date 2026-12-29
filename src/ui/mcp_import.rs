@@ -14,11 +14,12 @@ use crate::mcp::Candidate;
 use crate::ui::assets::agent_icon;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::config::Scope as FileScope;
+use ar_agents::mcp::Transport;
 use ar_store::mcp::Own;
 
 /// What's said wherever servers are imported: the account's connectors don't come along.
-pub const CONNECTORS: &str = "Claude account connectors (claude.ai) aren't used in Agent Hub sessions. \
-     To use one, add an equivalent MCP server to Agent Hub's list.";
+pub const CONNECTORS: &str =
+    "Claude account connectors (claude.ai) aren't used in Agent Hub: add an MCP server instead.";
 
 /// A found server, and whether it's chosen to come in.
 #[derive(Debug, Clone)]
@@ -55,9 +56,27 @@ pub fn source(own: &Own) -> String {
     }
 }
 
-/// A row for each of `choices`; a click on a row (or its checkbox) calls `toggle` with its index.
+/// Its command line or URL.
+fn summary(own: &Own) -> String {
+    match &own.found.transport {
+        Transport::Stdio { command, args, .. } => {
+            std::iter::once(command).chain(args).map(String::as_str).collect::<Vec<_>>().join(" ")
+        }
+        Transport::Remote { url, .. } => url.clone(),
+    }
+}
+
+/// Whether every word of `query` is in the server's name, where it was found or how it's reached.
+fn matches(own: &Own, query: &str) -> bool {
+    let text = format!("{} {} {}", own.found.name, source(own), summary(own)).to_lowercase();
+    query.to_lowercase().split_whitespace().all(|word| text.contains(word))
+}
+
+/// A row for each of `choices` that matches `query`; a click on a row (or its checkbox) calls `toggle` with its
+/// index among them all.
 pub fn rows<V: 'static>(
     choices: &[Choice],
+    query: &str,
     toggle: fn(&mut V, usize, &mut Context<V>),
     cx: &mut Context<V>,
 ) -> Vec<AnyElement> {
@@ -65,6 +84,7 @@ pub fn rows<V: 'static>(
     choices
         .iter()
         .enumerate()
+        .filter(|(_, choice)| matches(&choice.candidate.own, query))
         .map(|(index, choice)| {
             let own = &choice.candidate.own;
             let listed = choice.candidate.listed;
@@ -101,11 +121,20 @@ pub fn rows<V: 'static>(
                 )
                 .child(
                     div()
-                        .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_color(theme.muted_foreground)
                         .child(SharedString::from(source(own))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(theme.mono_font_family.clone())
+                        .text(Text::Xs, cx)
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(summary(own))),
                 )
                 .when(listed, |this| {
                     this.child(
@@ -135,7 +164,7 @@ mod tests {
     use std::path::PathBuf;
 
     use ar_agents::AgentKind;
-    use ar_agents::mcp::{Found, Transport};
+    use ar_agents::mcp::Found;
 
     use super::*;
 
@@ -150,6 +179,17 @@ mod tests {
                 enabled: true,
             },
         }
+    }
+
+    #[test]
+    fn the_filter_looks_at_the_name_the_source_and_the_command() {
+        let mut found = own(AgentKind::Claude, FileScope::Project, Some("/w/demo"));
+        found.found.transport =
+            Transport::Stdio { command: "npx".into(), args: vec!["notes-mcp".into()], env: Vec::new(), cwd: None };
+        for query in ["", "DOCS", "claude", "repo demo", "notes-mcp", "docs npx"] {
+            assert!(matches(&found, query), "{query}");
+        }
+        assert!(!matches(&found, "codex") && !matches(&found, "docs codex"));
     }
 
     #[test]

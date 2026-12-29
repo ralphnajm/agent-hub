@@ -2,8 +2,8 @@
 //! values of their environment variables and headers, kept in the system's
 //! keyring (or, without one, a file only the user reads); what each session
 //! is started with; and the servers of the agents' own files, which come in
-//! only when the user imports them (from Settings or setup, choosing which)
-//! and are offered when new ones show up. The app never writes the agents' files.
+//! only when the user imports them (from Settings or setup, choosing which),
+//! Settings saying how many are new. The app never writes the agents' files.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -114,9 +114,21 @@ pub fn valued(server: &str) -> Vec<String> {
     state().secrets.of(server).map_or_default(|values| values.keys().cloned().collect())
 }
 
-/// The servers of the agents' own files that aren't the app's yet.
-pub fn found() -> Vec<Own> {
-    state().found.clone()
+/// How many servers of the agents' own files are new: neither offered before nor in `servers`.
+pub fn found_new(servers: &[McpServer]) -> usize {
+    let state = state();
+    let new = state.found.iter().filter(|own| !store::reserved(&own.found.name) && !store::listed(own, servers));
+    new.map(Own::key).collect::<std::collections::BTreeSet<_>>().len()
+}
+
+/// The one of `servers` that is the user's own Chrome, which Settings shows as an integration instead of in the
+/// list: the first added, should there be more.
+pub fn browser(servers: &[McpServer]) -> Option<&McpServer> {
+    let is = |server: &&McpServer| match &server.transport {
+        Transport::Stdio { args, .. } => ar_tools::gateway::browser::is(args),
+        Transport::Remote { .. } => false,
+    };
+    servers.iter().filter(is).min_by_key(|server| server.created)
 }
 
 /// Gives `options` the app's gateway with every server of `hub`'s list
@@ -868,20 +880,6 @@ pub fn scan(repos: Vec<PathBuf>, cx: &mut App) {
     .detach();
 }
 
-/// Brings the found server with `key` into the app's list.
-pub fn import_found(key: &str, cx: &mut App) {
-    let own: Vec<Own> = state().found.iter().filter(|found| found.key() == key).cloned().collect();
-    let repos = data::settings().read(|settings| settings.repos.clone());
-    import_chosen(&own, &own, &repos, cx);
-}
-
-/// Leaves the found server with `key` where it is, for good.
-pub fn ignore_found(key: &str, cx: &mut App) {
-    state().found.retain(|found| found.key() != key);
-    data::apply(Actor::App, McpAction::Import { servers: Vec::new(), seen: vec![key.to_owned()] }, cx);
-    changed(cx);
-}
-
 /// Saves `server` (a new one, or one changed), with `values` for its
 /// environment variables or headers: a name without one keeps the value it had.
 pub fn save(server: McpServer, values: BTreeMap<String, String>, cx: &mut App) {
@@ -966,6 +964,18 @@ mod tests {
             created: 1,
             imported_from: None,
         }
+    }
+
+    #[test]
+    fn the_browser_is_the_first_added_of_its_kind() {
+        let chrome = |name: &str, created| {
+            let (command, args) = ar_tools::gateway::browser::command();
+            let transport = Transport::Stdio { command, args, env: Vec::new(), cwd: None };
+            McpServer { transport, created, ..server(name, true) }
+        };
+        assert_eq!(browser(&[server("notes", true)]), None);
+        let servers = [chrome("another", 9), server("notes", true), chrome("browser", 3)];
+        assert_eq!(browser(&servers), Some(&servers[2]));
     }
 
     fn connected(hub: &Hub, server: &McpServer, tools: &[&str]) {

@@ -59,7 +59,7 @@ const ALSO: usize = 15;
 const BRIEF: usize = 120;
 
 /// What the user does about a server that needs a sign-in.
-const SIGN_IN_HINT: &str = "it needs a sign-in: Settings → MCP servers → Sign in";
+const SIGN_IN_HINT: &str = "it needs a sign-in: Settings → Integrations → MCP servers → Sign in";
 
 const PROTOCOL_VERSIONS: [&str; 4] = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 

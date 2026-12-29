@@ -1691,6 +1691,15 @@ impl WorkspaceView {
             })
             .collect();
         let empty = groups.is_empty();
+        // Nothing hides a ticket there: say what comes in.
+        let all_decided = view.active().id == task_filters::TRIAGE
+            && view.view_edits().is_empty()
+            && self.section_query(Rail::Tasks).is_empty();
+        let none = if all_decided {
+            "Nothing to decide on. Tickets in Linear's Triage come in here, and those agents and bots file for nobody."
+        } else {
+            "No tickets"
+        };
         div()
             .id("task-list")
             .flex_1()
@@ -1703,7 +1712,7 @@ impl WorkspaceView {
                     .p_4()
                     .gap_4()
                     .text(Text::Sm, cx)
-                    .when(empty, |this| this.child(div().p_3().text_color(theme.muted_foreground).child("No tickets")))
+                    .when(empty, |this| this.child(div().p_3().text_color(theme.muted_foreground).child(none)))
                     .children(groups),
             )
             .into_any_element()

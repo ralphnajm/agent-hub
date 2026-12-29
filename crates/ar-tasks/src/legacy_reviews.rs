@@ -553,6 +553,7 @@ fn on(
         remote: None,
         aliases: Vec::new(),
         remote_state: None,
+        triaged: false,
         project: None,
         files: Vec::new(),
         outcome: None,

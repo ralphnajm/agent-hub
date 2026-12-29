@@ -41,7 +41,15 @@ pub struct WorkflowState {
     pub color: Option<String>,
 }
 
+/// The type of the states new tickets wait in to be decided on.
+pub(crate) const TRIAGE: &str = "triage";
+
 impl WorkflowState {
+    /// Whether tickets wait there to be decided on. No status is sent as such a state.
+    pub fn is_triage(&self) -> bool {
+        self.kind == TRIAGE
+    }
+
     /// Whether it's a started state named for planning: the status Planning is that, and sent as it.
     pub fn is_planning(&self) -> bool {
         self.kind == "started" && self.name.trim().eq_ignore_ascii_case("planning")
@@ -102,7 +110,7 @@ impl StateMap {
                 continue;
             }
             // The first state of the matching type; In review only for a state named for it.
-            let state = fresh.iter().find(|state| self.into.get(&state.id) == Some(&status));
+            let state = fresh.iter().find(|state| self.into.get(&state.id) == Some(&status) && !state.is_triage());
             // Planning without a state of its own is the team's first started state.
             let state =
                 state.or_else(|| fresh.iter().find(|state| status == Status::Planning && state.kind == "started"));
@@ -111,6 +119,20 @@ impl StateMap {
             }
         }
         self.states = fresh;
+    }
+
+    /// Whether Backlog is sent as a triage state though the team has a backlog one, as it was where
+    /// Triage comes first.
+    pub fn sends_backlog_to_triage(&self) -> bool {
+        self.outgoing(Status::Backlog).and_then(|id| self.state(id)).is_some_and(WorkflowState::is_triage)
+            && self.states.iter().any(|state| self.into.get(&state.id) == Some(&Status::Backlog) && !state.is_triage())
+    }
+
+    /// Sends Backlog as the team's backlog state again.
+    fn learn_backlog(&mut self) {
+        self.out.retain(|(status, _)| *status != Status::Backlog);
+        let states = self.states.clone();
+        self.merge(states);
     }
 
     pub fn outgoing(&self, status: Status) -> Option<&str> {
@@ -322,6 +344,72 @@ impl Action for LearnPlanning {
                 task.status = Status::Planning;
                 tx.put(&task);
             }
+        }
+        Ok(())
+    }
+}
+
+/// The connections whose Linear teams send Backlog as Triage ([`StateMap::sends_backlog_to_triage`]).
+fn backlog_as_triage(read: &Reader<'_>) -> Result<Vec<Connection>, Error> {
+    Ok(read
+        .all::<Connection>()?
+        .into_iter()
+        .filter(|connection| connection.states.values().any(StateMap::sends_backlog_to_triage))
+        .collect())
+}
+
+/// The tickets kept before their state's type was, each with its type from the connections' states.
+fn states_without_kind(read: &Reader<'_>) -> Result<Vec<crate::model::Task>, Error> {
+    let mut tasks = read.filter::<crate::model::Task>(
+        "json_extract(body, '$.remote_state.id') IS NOT NULL AND json_extract(body, '$.remote_state.kind') IS NULL",
+        &[],
+    )?;
+    if tasks.is_empty() {
+        return Ok(tasks);
+    }
+    let connections = read.all::<Connection>()?;
+    let kinds: BTreeMap<&str, &str> = connections
+        .iter()
+        .flat_map(|connection| connection.states.values())
+        .flat_map(|map| &map.states)
+        .map(|state| (state.id.as_str(), state.kind.as_str()))
+        .collect();
+    // A state the team no longer has stays without: its next pull says.
+    tasks.retain_mut(|task| {
+        let Some(state) = task.remote_state.as_mut() else { return false };
+        state.kind = kinds.get(state.id.as_str()).map(|kind| (*kind).to_owned());
+        state.kind.is_some()
+    });
+    Ok(tasks)
+}
+
+/// How many connections and tickets [`LearnTriage`] would change.
+pub fn without_triage(read: &Reader<'_>) -> Result<usize, Error> {
+    Ok(backlog_as_triage(read)?.len() + states_without_kind(read)?.len())
+}
+
+/// Keeps the type of the state each hosted ticket is in, which says whether it's in Triage, and
+/// has no team send Backlog as Triage.
+#[derive(Debug)]
+pub struct LearnTriage;
+
+impl Action for LearnTriage {
+    fn name(&self) -> &'static str {
+        "connection.learn_triage"
+    }
+
+    fn apply(&self, tx: &mut Tx<'_>) -> Result<(), Refused> {
+        let invalid = |err: Error| Refused::Invalid(err.to_string());
+        for mut connection in backlog_as_triage(&tx.read()).map_err(invalid)? {
+            connection
+                .states
+                .values_mut()
+                .filter(|map| map.sends_backlog_to_triage())
+                .for_each(StateMap::learn_backlog);
+            tx.put(&connection);
+        }
+        for task in states_without_kind(&tx.read()).map_err(invalid)? {
+            tx.put(&task);
         }
         Ok(())
     }
@@ -581,8 +669,12 @@ impl Action for ConnectionAction {
                 map.out.retain(|(from, _)| from != status);
                 map.local.retain(|from| from != status);
                 if let Some(state) = state {
-                    if map.state(state).is_none() {
-                        return Err(Refused::NotFound("Linear workflow state".into()));
+                    let known = map.state(state).ok_or_else(|| Refused::NotFound("Linear workflow state".into()))?;
+                    if known.is_triage() {
+                        return Err(Refused::Invalid(format!(
+                            "{} is where new tickets wait to be decided on: no status is sent as it",
+                            known.name
+                        )));
                     }
                     map.out.push((*status, state.clone()));
                 } else {

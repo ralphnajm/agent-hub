@@ -2107,8 +2107,9 @@ pub fn line(task: &Task) -> String {
         format!(", waiting on {}", mentions::plain_list(task.waiting_on()))
     };
     let estimate = task.estimate.map_or_else(String::new, |estimate| format!(", est. {estimate}"));
+    let triage = if task.in_triage() { ", in triage" } else { "" };
     format!(
-        "{} [{}{waiting}{priority}{estimate}{idle}] {} ({assignment})",
+        "{} [{}{triage}{waiting}{priority}{estimate}{idle}] {} ({assignment})",
         task.key(),
         status_name(task.status),
         task.title
@@ -2450,6 +2451,7 @@ fn entry_line(entry: &Entry, dir: &Path, files: &FileStore, tasks: &Tasks) -> Op
         Changed::Created => "created it".to_owned(),
         Changed::Deleted => "deleted it".to_owned(),
         Changed::Restored => "restored it".to_owned(),
+        Changed::Accepted => "accepted it to the backlog".to_owned(),
         Changed::Status { to: Status::Blocked, cause: Some(Cause::WaitingOn { parties }), .. } => {
             format!("blocked it: waiting on {}", mentions::plain_list(parties))
         }
@@ -2654,7 +2656,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "id": id(own),
-                    "status": { "type": "string", "enum": statuses },
+                    "status": { "type": "string", "enum": statuses, "description": "Its new status. A task shown as \"in triage\" came in and nobody has decided on it: a bot that sets it to backlog accepts it there (in Linear too, for a Linear ticket), as moving it on or cancelling it decides on it." },
                     "comment": id("Why it changed, or a note on it. Moving it to blocked needs one that mentions whom it waits on (@you, @hubie) and asks them."),
                     "title": id("A new title."),
                     "purpose": id("A new purpose."),

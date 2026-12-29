@@ -305,6 +305,11 @@ impl Props {
 }
 
 impl WorkspaceView {
+    /// Whether `target` is a ticket in Triage.
+    fn target_in_triage(&self, target: Target) -> bool {
+        matches!(target, Target::Task(id) if self.tasks.tasks().get(id).is_some_and(Task::in_triage))
+    }
+
     /// The properties of `target`, as a new task would have them.
     pub(super) fn props_of(&self, target: Target) -> Option<Props> {
         match target {
@@ -463,12 +468,15 @@ impl WorkspaceView {
         let Some(props) = self.props_of(picker.target) else { return Vec::new() };
         let query = picker.search.read(cx).value().trim().to_lowercase();
         let theme = cx.theme();
+        let triage = self.target_in_triage(picker.target);
         let choices: Vec<Choice> = match picker.field {
             Field::Status => Status::ALL
                 .into_iter()
                 .map(|status| {
                     let (glyph, color) = status_icon(status, cx);
-                    Choice::new(status.label(), Mark::Icon(glyph, color), props.status == status, Pick::Status(status))
+                    // In Triage none is picked yet: Backlog is a choice too, which accepts it.
+                    let checked = props.status == status && !triage;
+                    Choice::new(status.label(), Mark::Icon(glyph, color), checked, Pick::Status(status))
                 })
                 .collect(),
             Field::Priority => [Priority::Urgent, Priority::High, Priority::Normal, Priority::Low]
@@ -1005,7 +1013,9 @@ impl WorkspaceView {
                         self.start_blocking(id, window, cx);
                         return;
                     }
-                    Pick::Status(status) if status != props.status => Some(Op::SetStatus { id, status, comment: None }),
+                    Pick::Status(status) if status != props.status || self.target_in_triage(target) => {
+                        Some(Op::SetStatus { id, status, comment: None })
+                    }
                     Pick::Priority(priority) if priority != props.priority => {
                         Some(Op::Edit { id, edit: Edit { priority: Some(priority), ..Edit::default() } })
                     }

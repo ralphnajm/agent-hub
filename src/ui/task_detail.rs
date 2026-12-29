@@ -1513,7 +1513,11 @@ impl WorkspaceView {
         let theme = cx.theme().clone();
         let id = task.id;
         let target = Target::Task(id);
-        let (status_glyph, status_color) = status_icon(task.status, cx);
+        let (status_glyph, status_color) = if task.in_triage() {
+            (super::task_filters::TRIAGE_ICON, theme.muted_foreground)
+        } else {
+            status_icon(task.status, cx)
+        };
         let (priority_glyph, priority_color) = priority_mark(task.priority, cx);
         let chip = |this: &Self, field, mark: AnyElement, label: String, muted: bool, cx: &mut Context<Self>| {
             let content = Self::chip_content(mark, label, muted, cx);
@@ -1524,7 +1528,7 @@ impl WorkspaceView {
             self,
             Field::Status,
             icon(status_glyph, IconSize::Md).text_color(status_color).into_any_element(),
-            task.status.label().to_owned(),
+            task.status_label().to_owned(),
             false,
             cx,
         );
@@ -1846,6 +1850,7 @@ fn describe_with(change: &Change, shown: &dyn Fn(&str) -> String) -> String {
         Change::Created => "created the ticket".into(),
         Change::Deleted => "deleted it".into(),
         Change::Restored => "restored it".into(),
+        Change::Accepted => "accepted it to Backlog".into(),
         Change::Set { field, from, to } => match (field, to) {
             (Field::Title, Value::String(title)) if title.len() < 60 => format!("renamed it to {title}"),
             (Field::Title, _) => "renamed it".into(),

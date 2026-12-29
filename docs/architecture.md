@@ -2691,6 +2691,14 @@ change that dropping a card on one makes, are in [`src/ui/grouping.rs`](../src/u
 `project` parameters of `task_create`, `task_update` (`null` takes a ticket out of its project) and
 `task_list`.
 
+**Triage** is a filter, not a status: a ticket in it is in Backlog. `Task::in_triage` is the one rule, for the view, its
+count, the page and the tools: a hosted ticket whose `remote_state.kind` is `triage`, or a local one an agent or a bot
+made that nobody owns and that has no parent, until `Task.triaged` says someone decided. A move to any status but
+Backlog and Blocked sets it, and so does the operator or a bot setting Backlog (`Change::Accepted` in the history). While
+a hosted ticket is undecided, `queue_issue` sends its other edits and holds its state back, so blocking it to ask about it
+doesn't move it there; no status is ever sent as a triage state. Linear putting the ticket back in Triage clears
+`triaged`, and discarding the unsent decision does too.
+
 #### Ticket and pull request keys
 
 A ticket is `AH-155` (Agent Hub) and a pull request `PR-9` wherever (one on GitHub is `repo#123`) people and agents

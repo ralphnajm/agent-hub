@@ -484,6 +484,41 @@ fn agents_make_subtasks_of_their_own_task_by_default_and_file_the_rest_for_triag
 }
 
 #[test]
+fn what_an_agent_or_a_bot_files_for_nobody_is_in_triage_until_someone_decides() {
+    let bot = Role::Bot { id: "hubie".into() };
+    let idle = Role::Agent { thread: thread("idle") };
+    let move_to = |tasks: &mut Tasks, role: &Role, id, status| {
+        tasks.apply(role, Op::SetStatus { id, status, comment: None }, 2).unwrap();
+        tasks.get(id).unwrap().in_triage()
+    };
+    let mut tasks = Tasks::default();
+    let new = |title: &str| NewTask { ready: false, ..new(title) };
+    let mine = create(&mut tasks, &Role::Operator, new("The operator's own"));
+    let owned = create(&mut tasks, &bot, NewTask { assignee: Assignee::operator(), ..new("Handed over") });
+    let subtask = create(&mut tasks, &bot, NewTask { parent: Some(mine), ..new("Part of it") });
+    let ready = create(&mut tasks, &bot, NewTask { ready: true, ..new("To do already") });
+    for id in [mine, owned, subtask, ready] {
+        assert!(!tasks.get(id).unwrap().in_triage(), "{id}");
+    }
+    for role in [&bot, &idle] {
+        let filed = create(&mut tasks, role, new("Flaky test in CI"));
+        assert!(tasks.get(filed).unwrap().in_triage());
+        // The agent that filed it doesn't decide by saying its status again.
+        assert!(move_to(&mut tasks, &idle, filed, Status::Backlog));
+        assert!(!move_to(&mut tasks, &Role::Operator, filed, Status::Backlog));
+    }
+    // Moved on, and back to Backlog.
+    let filed = create(&mut tasks, &idle, new("Slow start"));
+    assert!(!move_to(&mut tasks, &Role::Operator, filed, Status::ToDo));
+    assert!(!move_to(&mut tasks, &idle, filed, Status::Backlog));
+    // Somebody's, it's decided on.
+    let filed = create(&mut tasks, &idle, new("Old icons"));
+    let assign = Op::Assign { id: filed, assignee: Some(Assignee::operator()), agent: AgentChange::Keep };
+    tasks.apply(&Role::Operator, assign, 2).unwrap();
+    assert!(!tasks.get(filed).unwrap().in_triage());
+}
+
+#[test]
 fn agents_change_any_task_in_their_repo() {
     let mut tasks = Tasks::default();
     let own = create(&mut tasks, &Role::Operator, NewTask { agent: Some(agent()), ..new("Mine") });

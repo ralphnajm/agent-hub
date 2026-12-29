@@ -58,6 +58,7 @@ answer() {
 
 # Linear: the answer follows the operation named in the body. A step switches what Linear says
 # by writing a word to $XDG_STATE_HOME/linear-stage: `updated` (WW-1 moved to QA, a new comment),
+# `triage` (a team with a Triage state and issues of its own, whose state and assignee follow what's sent),
 # `ratelimited`, or `limit-once` (the second page of the import is answered with HTTP 429 and
 # Retry-After once, then all is as normal).
 linear() {
@@ -84,6 +85,17 @@ linear() {
     if [ "$stage" = many-comments ] && [ "$op" = IssueComments ] && grep -q 'iss-1' <<< "$config"; then
         if grep -q comments-2 <<< "$config"; then answer ar-linear issue_comments_many_2.json 200; else answer ar-linear issue_comments_many_1.json 200; fi
         return
+    fi
+    if [ "$stage" = triage ]; then
+        case "$op" in
+            States) answer ar-linear states_triage.json 200; return ;;
+            Issues) if grep -q completedAt <<< "$config"; then answer ar-linear issues_triage.json 200; else answer ar-linear issues_empty.json 200; fi; return ;;
+            IssuesById)
+                answer ar-linear issues_triage.json 200 |
+                    python3 "$here/fake-linear-overlay.py" "$XDG_STATE_HOME/linear-issue-overlay.json" \
+                        "$root/crates/ar-linear/tests/fixtures/states_triage.json"
+                return ;;
+        esac
     fi
     case "$op" in
         IssueUpdate | CommentCreate | CommentUpdate | FindComment | IssueCreate | FindIssue | IssueArchive | IssueUnarchive \

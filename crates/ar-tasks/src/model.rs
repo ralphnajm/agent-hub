@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use ar_agents::{AgentKind, Provider};
 
+use crate::connection::WorkflowState;
 use crate::remote::{Remote, RemoteId};
 
 /// The bit that marks an id as a hosted item's (`h42`, `q42`): numbered from
@@ -192,6 +193,10 @@ pub struct Task {
     /// which its status maps to: shown on hover over the status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_state: Option<RemoteState>,
+    /// Someone decided on it: it was accepted, or moved on. Until then a ticket that came in by
+    /// itself is in Triage ([`Task::in_triage`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub triaged: bool,
     /// The files kept with it, in the order they were added: those its
     /// description and comments embed, and others (see [`crate::files`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -242,6 +247,30 @@ impl Task {
     /// the bot's to follow, so it isn't marked for the operator.
     pub fn idle_for_operator(&self) -> bool {
         self.idle && !matches!(self.works_for(), Assignee::Bot { .. })
+    }
+
+    /// Whether it came in and nobody has decided on it: it's in Backlog and in a triage state on
+    /// its host or, for a local ticket, an agent or a bot filed it for nobody. A subtask is part
+    /// of its parent's work, and was decided on with it.
+    pub fn in_triage(&self) -> bool {
+        let came_in = if self.remote.is_some() {
+            self.triage_state()
+        } else {
+            matches!(self.created_by, Actor::Agent { .. } | Actor::Bot { .. })
+                && self.works_for() == Assignee::Unassigned
+                && self.parent.is_none()
+        };
+        came_in && self.status == Status::Backlog && !self.triaged && !self.deleted
+    }
+
+    /// Whether its host has it in a triage state.
+    pub(crate) fn triage_state(&self) -> bool {
+        self.remote_state.as_ref().is_some_and(RemoteState::is_triage)
+    }
+
+    /// Its status as people read it: `Triage` for a ticket still in it.
+    pub fn status_label(&self) -> &'static str {
+        if self.in_triage() { "Triage" } else { self.status.label() }
     }
 
     /// Whether `thread` works on it, executing it or attached.
@@ -356,6 +385,26 @@ pub struct RemoteState {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// Its type there ([`WorkflowState::kind`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+impl RemoteState {
+    fn is_triage(&self) -> bool {
+        self.kind.as_deref() == Some(crate::connection::TRIAGE)
+    }
+}
+
+impl From<&WorkflowState> for RemoteState {
+    fn from(state: &WorkflowState) -> Self {
+        Self {
+            id: state.id.clone(),
+            name: state.name.clone(),
+            color: state.color.clone(),
+            kind: Some(state.kind.clone()),
+        }
+    }
 }
 
 /// A file kept with a task: a copy in the app's data, in the task's own
@@ -648,6 +697,12 @@ impl Status {
 
     pub fn is_open(self) -> bool {
         !matches!(self, Self::Done | Self::Cancelled)
+    }
+
+    /// Whether moving a ticket there decides on it. Blocked asks someone first, and it goes back
+    /// where it was.
+    pub(crate) fn decides(self) -> bool {
+        !matches!(self, Self::Backlog | Self::Blocked)
     }
 
     pub fn label(self) -> &'static str {

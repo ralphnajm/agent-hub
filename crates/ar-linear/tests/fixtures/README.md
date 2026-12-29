@@ -20,3 +20,7 @@ Milestones and estimates are hand-written the same way (`project_milestones*.jso
 Labels (`labels.json`, and the `labelIds` of the issue files) are hand-written the same way, from
 the schema's `IssueLabel`, `Query.issueLabels`, `Issue.labelIds`,
 `IssueUpdateInput.addedLabelIds` and `removedLabelIds`, and `IssueCreateInput.labelIds`.
+
+Triage (`states_triage.json`, `issues_triage.json`) is hand-written the same way: the WW team with a
+`triage` state before its others, three issues in it and one in its Backlog. `scripts/fake-curl.sh`
+answers with them while `linear-stage` says `triage`.

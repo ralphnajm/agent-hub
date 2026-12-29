@@ -594,7 +594,7 @@ pub fn ticket_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, now: i64) -> Ca
         kind: Kind::Ticket,
         id: Some(task.key()),
         title: task.title.clone(),
-        state: Some(status_state(task.status)),
+        state: Some(State { label: task.status_label().into(), ..status_state(task.status) }),
         facts,
         excerpt: excerpt(&task.purpose),
         lines: None,

@@ -1,0 +1,156 @@
+{
+  "data": {
+    "issues": {
+      "nodes": [
+        {
+          "id": "iss-21",
+          "identifier": "WW-21",
+          "url": "https://linear.app/example/issue/WW-21",
+          "title": "Payslip total is off",
+          "description": "Reported by a customer.",
+          "priority": 2,
+          "labelIds": [],
+          "createdAt": "2026-12-01T11:00:00.000Z",
+          "updatedAt": "2026-12-08T10:00:00.000Z",
+          "archivedAt": null,
+          "trashed": false,
+          "team": {
+            "id": "3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10"
+          },
+          "state": {
+            "id": "ww-state-triage",
+            "name": "Triage",
+            "type": "triage",
+            "color": "#fc7840"
+          },
+          "assignee": null,
+          "creator": {
+            "id": "7a1c0f3e-5d2b-4e8a-9c61-0b2f4d8e1a35"
+          },
+          "parent": null,
+          "subscribers": {
+            "nodes": []
+          },
+          "inverseRelations": {
+            "nodes": []
+          },
+          "previousIdentifiers": [],
+          "estimate": null,
+          "projectMilestone": null
+        },
+        {
+          "id": "iss-22",
+          "identifier": "WW-22",
+          "url": "https://linear.app/example/issue/WW-22",
+          "title": "Export fails on Safari",
+          "description": "Reported by a customer.",
+          "priority": 3,
+          "labelIds": [],
+          "createdAt": "2026-12-01T11:00:00.000Z",
+          "updatedAt": "2026-12-08T10:00:00.000Z",
+          "archivedAt": null,
+          "trashed": false,
+          "team": {
+            "id": "3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10"
+          },
+          "state": {
+            "id": "ww-state-triage",
+            "name": "Triage",
+            "type": "triage",
+            "color": "#fc7840"
+          },
+          "assignee": null,
+          "creator": {
+            "id": "7a1c0f3e-5d2b-4e8a-9c61-0b2f4d8e1a35"
+          },
+          "parent": null,
+          "subscribers": {
+            "nodes": []
+          },
+          "inverseRelations": {
+            "nodes": []
+          },
+          "previousIdentifiers": [],
+          "estimate": null,
+          "projectMilestone": null
+        },
+        {
+          "id": "iss-23",
+          "identifier": "WW-23",
+          "url": "https://linear.app/example/issue/WW-23",
+          "title": "Add a darker logo",
+          "description": "Reported by a customer.",
+          "priority": 3,
+          "labelIds": [],
+          "createdAt": "2026-12-01T11:00:00.000Z",
+          "updatedAt": "2026-12-08T10:00:00.000Z",
+          "archivedAt": null,
+          "trashed": false,
+          "team": {
+            "id": "3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10"
+          },
+          "state": {
+            "id": "ww-state-triage",
+            "name": "Triage",
+            "type": "triage",
+            "color": "#fc7840"
+          },
+          "assignee": null,
+          "creator": {
+            "id": "7a1c0f3e-5d2b-4e8a-9c61-0b2f4d8e1a35"
+          },
+          "parent": null,
+          "subscribers": {
+            "nodes": []
+          },
+          "inverseRelations": {
+            "nodes": []
+          },
+          "previousIdentifiers": [],
+          "estimate": null,
+          "projectMilestone": null
+        },
+        {
+          "id": "iss-24",
+          "identifier": "WW-24",
+          "url": "https://linear.app/example/issue/WW-24",
+          "title": "Read the audit log",
+          "description": "Reported by a customer.",
+          "priority": 3,
+          "labelIds": [],
+          "createdAt": "2026-12-01T11:00:00.000Z",
+          "updatedAt": "2026-12-08T10:00:00.000Z",
+          "archivedAt": null,
+          "trashed": false,
+          "team": {
+            "id": "3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10"
+          },
+          "state": {
+            "id": "ww-state-backlog",
+            "name": "Backlog",
+            "type": "backlog",
+            "color": "#bec2c8"
+          },
+          "assignee": null,
+          "creator": {
+            "id": "7a1c0f3e-5d2b-4e8a-9c61-0b2f4d8e1a35"
+          },
+          "parent": null,
+          "subscribers": {
+            "nodes": []
+          },
+          "inverseRelations": {
+            "nodes": []
+          },
+          "previousIdentifiers": [],
+          "estimate": null,
+          "projectMilestone": null
+        }
+      ],
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": "cursor-2"
+      }
+    }
+  }
+}

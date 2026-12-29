@@ -12,7 +12,7 @@ use ar_tasks::{
 };
 
 use crate::ui::filter::{
-    Choice, Field, FilterSet, Kind, Mark, ON, QuickFilter, Subject, Tone, ViewLayout, count_choices,
+    Choice, Field, FilterSet, Kind, Mark, ON, QuickFilter, Subject, Tone, ViewGrouping, ViewLayout, count_choices,
 };
 use crate::ui::icons::IconName;
 
@@ -20,8 +20,12 @@ const fn field(key: &'static str, label: &'static str, icon: IconName, kind: Kin
     Field { key, label, icon, kind, group }
 }
 
+/// What stands for Triage, the tickets that came in and nobody has decided on.
+pub const TRIAGE_ICON: IconName = IconName::ListPlus;
+
 /// The fields, in the menu's order and groups.
-pub const FIELDS: [Field; 19] = [
+pub const FIELDS: [Field; 20] = [
+    field("triage", "Triage", TRIAGE_ICON, Kind::Toggle, 0),
     field("review", "To review", IconName::Eye, Kind::Toggle, 0),
     field("waiting", "Waiting on me", IconName::Inbox, Kind::Toggle, 0),
     field("involves", "Involving me", IconName::User, Kind::Choices, 0),
@@ -140,6 +144,7 @@ impl Subject for TaskItem<'_> {
         match field {
             "review" if self.facts.to_review.contains(&task.id) => one(ON),
             "waiting" if self.facts.waiting.contains(&task.id) => one(ON),
+            "triage" if task.in_triage() => one(ON),
             "status" => one(status_key(task.status)),
             "involves" => {
                 let mut values = Vec::new();
@@ -469,14 +474,22 @@ pub fn default_views() -> Vec<QuickFilter> {
     mine.toggle("involves", "watching");
     mine.toggle("status", status_key(Status::Done));
     mine.negate("status");
+    let mut backlog = toggle("status", status_key(Status::Backlog));
+    backlog.toggle("triage", ON);
+    backlog.negate("triage");
     vec![
+        // By priority: they all have one status.
+        QuickFilter { group: ViewGrouping::Priority, ..view(TRIAGE, "Triage", toggle("triage", ON), ViewLayout::List) },
         view(KANBAN, "My tickets", mine, ViewLayout::Board),
         view("review", "To review", toggle("review", ON), ViewLayout::List),
         view("waiting", "Waiting on me", toggle("waiting", ON), ViewLayout::List),
-        view("backlog", "Backlog", toggle("status", status_key(Status::Backlog)), ViewLayout::List),
+        view("backlog", "Backlog", backlog, ViewLayout::List),
         view("all", "All tickets", FilterSet::default(), ViewLayout::List),
     ]
 }
+
+/// The view of the tickets nobody has decided on yet.
+pub const TRIAGE: &str = "triage";
 
 /// The view the board opens on, My tickets: its id is from when it was called Kanban.
 pub const KANBAN: &str = "kanban";
@@ -484,6 +497,7 @@ pub const KANBAN: &str = "kanban";
 /// A view's icon in the sidebar and the title bar.
 pub fn view_icon(id: &str) -> IconName {
     match id {
+        TRIAGE => TRIAGE_ICON,
         KANBAN => IconName::User,
         "review" => IconName::Eye,
         "waiting" => IconName::Inbox,
@@ -496,7 +510,7 @@ pub fn view_icon(id: &str) -> IconName {
 /// The views whose row says how many tickets are in it, and in which tone.
 pub fn view_count(id: &str) -> Option<Tone> {
     match id {
-        "review" | "backlog" => Some(Tone::Muted),
+        TRIAGE | "review" | "backlog" => Some(Tone::Muted),
         "waiting" => Some(Tone::Warning),
         _ => None,
     }
@@ -758,12 +772,30 @@ mod tests {
     }
 
     #[test]
-    fn views_are_the_apps_five_with_their_layouts() {
+    fn triage_and_backlog_share_no_ticket() {
+        let mut tasks = tasks();
+        let bot = Role::Bot { id: "nightly".into() };
+        let filed = NewTask { title: "Flaky sync".into(), ..NewTask::default() };
+        let id = tasks.apply(&bot, Op::Create(filed), 100).unwrap().created.unwrap();
+        let facts = Facts::new(&tasks, HashSet::new(), HashMap::new());
+        assert_eq!(found(&tasks, &facts, &view(TRIAGE)), [id.0]);
+        assert_eq!(found(&tasks, &facts, &view("backlog")), [2, 3]);
+        // A view saved with Backlog alone still has both.
+        assert_eq!(found(&tasks, &facts, &set(&[("status", "backlog")])), [2, 3, id.0]);
+        tasks.apply(&Role::Operator, Op::SetStatus { id, status: Status::Backlog, comment: None }, 101).unwrap();
+        let facts = Facts::new(&tasks, HashSet::new(), HashMap::new());
+        assert_eq!(found(&tasks, &facts, &view(TRIAGE)), Vec::<u64>::new());
+        assert_eq!(found(&tasks, &facts, &view("backlog")), [2, 3, id.0]);
+    }
+
+    #[test]
+    fn views_are_the_apps_six_with_their_layouts() {
         let views = default_views();
         let named: Vec<(&str, ViewLayout)> = views.iter().map(|view| (view.id.as_str(), view.layout)).collect();
         assert_eq!(
             named,
             [
+                ("triage", ViewLayout::List),
                 ("kanban", ViewLayout::Board),
                 ("review", ViewLayout::List),
                 ("waiting", ViewLayout::List),

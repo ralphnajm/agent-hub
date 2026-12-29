@@ -96,6 +96,8 @@ impl IssueField {
         match self {
             Self::Title => json!(task.title),
             Self::Description => json!(task.purpose),
+            // Accepting a ticket to Backlog leaves its status as it was.
+            Self::State if task.triaged => json!([task.status, "triaged"]),
             Self::State => json!(task.status),
             Self::Priority => json!(task.priority),
             Self::Estimate => json!(task.estimate),
@@ -115,6 +117,7 @@ impl IssueField {
                 asked: task.asked.clone(),
                 answered: task.answered.clone(),
                 unblocks_to: task.unblocks_to,
+                triaged: task.triaged,
             })
         } else {
             self.local(task)
@@ -137,6 +140,7 @@ impl IssueField {
                     task.unblocks_to = None;
                 }
                 task.status = previous.status;
+                task.triaged = previous.triaged;
             }
             Self::Priority => task.priority = decode(previous)?,
             Self::Estimate => task.estimate = decode(previous)?,
@@ -257,6 +261,8 @@ struct PreviousStatus {
     asked: Vec<Party>,
     answered: Vec<Party>,
     unblocks_to: Option<Status>,
+    #[serde(default)]
+    triaged: bool,
 }
 
 /// Values that can't be recovered from the ticket's fields. An issue without
@@ -518,8 +524,11 @@ pub(crate) fn queue_issue(tx: &mut Tx<'_>, before: &Task, task: &Task) -> Result
     // Deleting or restoring sends only that; what else changed with it (subtasks let go of their parent)
     // goes with the archived ticket.
     let archiving = before.deleted != task.deleted;
+    // Only a decision takes a ticket out of Triage there: blocking it to ask about it doesn't.
+    let undecided = task.triage_state() && !task.triaged;
     let mut changed = IssueField::ALL
         .into_iter()
+        .filter(|field| !(undecided && *field == IssueField::State))
         .filter(|field| (*field == IssueField::Archived) == archiving)
         .filter(|field| field.local(before) != field.local(task))
         .peekable();
@@ -939,11 +948,7 @@ fn issue_sent(tx: &mut Tx<'_>, id: &str, edit: &IssueEdit) -> Result<(), Refused
             .as_ref()
             .and_then(|conn| conn.states.get(remote.scope.as_ref()?))
             .and_then(|map| map.state(edit.value.as_str()?));
-        task.remote_state = state.map(|state| RemoteState {
-            id: state.id.clone(),
-            name: state.name.clone(),
-            color: state.color.clone(),
-        });
+        task.remote_state = state.map(RemoteState::from);
         tx.put(&task);
     }
     if let Some(mut baseline) = tx.read().get::<IssueBaseline>(&edit.task.key()).map_err(invalid)? {
@@ -972,11 +977,7 @@ fn issue_created(tx: &mut Tx<'_>, create: &IssueCreate, issue: &PulledTicket) ->
     remote.remote_updated = Some(issue.updated);
     remote.synced = Some(tx.now());
     // The state it was made in; its status stays what it is here (Planning and Blocked have no state).
-    task.remote_state = issue.state.as_ref().map(|state| RemoteState {
-        id: state.id.clone(),
-        name: state.name.clone(),
-        color: state.color.clone(),
-    });
+    task.remote_state = issue.state.as_ref().map(RemoteState::from);
     tx.put(&task);
     tx.put(&IssueBaseline {
         task: task.id,

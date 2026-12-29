@@ -29,7 +29,7 @@ text Group Website, 1
 text Group No project, 1
 # The heading names it, so the cards don't.
 notext Open project Website
-sql SELECT json_extract(body, '$.value.tasks.items[4].group') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => project
+sql SELECT json_extract(body, '$.value.tasks.items[5].group') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => project
 settled
 shot by-project
 drag 808 136 524 276

@@ -843,6 +843,7 @@ fn move_ticket(tx: &mut Tx<'_>, review: &PullRequest, by: Actor) -> Result<(), R
         let before = task.clone();
         let (from, at) = (task.status, tx.now());
         task.status = to;
+        task.triaged |= to.decides();
         task.updated = at;
         task.idle = false;
         if from == Status::Blocked || !to.is_open() {

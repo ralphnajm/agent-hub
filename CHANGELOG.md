@@ -9,6 +9,7 @@ notes of its GitHub release.
 
 ### Added
 
+- Triage, in the Tickets sidebar: the tickets that came in and nobody has decided on yet, those in Linear's Triage and those your agents and bots file for nobody. They're no longer in Backlog. Pick a status on the ticket's page to decide: Backlog accepts it, and Linear moves it out of its Triage then. Assigning, editing or asking about a ticket leaves it there. The filter menu has a Triage filter for your own views.
 - A repo in Repos opens on its commit graph: every branch's commits, local and remote, on lines that show where they part and merge, with the branches and tags on them. It loads as you scroll, follows new commits by itself, and stays quick on a history of tens of thousands of commits. Pick a commit to see its files beside it.
 - A commit picked in Repos shows in full: its message, who committed it if that's someone else, its parents, each a click away, and its files with the lines added and removed. A merge is compared with its first parent. A file's diff opens at once even in a very large commit.
 - Uncommitted changes are the top row of a repo's graph in Repos, joined to the commit checked out. Pick it to see the files in conflict, staged and unstaged, new ones included, and open each one's diff. It follows your agents and your terminal as they work, only looks while it's on screen, and changes nothing in the repo.
@@ -104,7 +105,7 @@ notes of its GitHub release.
 - Creating a ticket leaves you where you are, also on a project's page, and a short notice offers to open it.
 - In a narrow list, a ticket's title gets the room first: the repo, then the assignee's name, then the time give way.
 - A project's page has tabs. Tickets is the board or list you have for all tickets, limited to the project, with drag and drop, filters and layout; Overview has the name, description and latest update; Updates has the box to write one and all of them. The project's properties sit beside every tab, and it opens on the tab you last used there, on Tickets the first time. The plain list of tickets is gone.
-- The views of your tickets are rows of the Tickets sidebar, above the projects, one click away from anywhere in Tickets: My tickets (Kanban before), To review, Waiting on me, Backlog, All tickets and the views you saved. To review, Waiting on me and Backlog say how many tickets are in them. The tabs above the board are gone: the title bar names the view and has its filter, display and more buttons. A saved view is renamed and deleted from its row's right-click menu.
+- The views of your tickets are rows of the Tickets sidebar, above the projects, one click away from anywhere in Tickets: Triage, My tickets (Kanban before), To review, Waiting on me, Backlog, All tickets and the views you saved. Triage, To review, Waiting on me and Backlog say how many tickets are in them. The tabs above the board are gone: the title bar names the view and has its filter, display and more buttons. A saved view is renamed and deleted from its row's right-click menu.
 - Tickets and projects are one section, Tickets, in place of the Tasks and Projects rail entries. Its sidebar lists your views, the projects in progress and All projects, which lists every project with tabs for active, planned, all and archived ones and a search. Its + makes a ticket or a project, and N on a project's page makes a ticket in that project without leaving the page.
 - A bot's Processes list shows a scheduled script only while it runs, instead of a row for every past run. Click the automation in Upcoming to see its recent runs and their output.
 - A bot's updates read as a snapshot of where its work stands, a line for each piece of work with its state, instead of a follow-up to its last message.
@@ -115,6 +116,7 @@ notes of its GitHub release.
 ### Fixed
 
 - What you type right after opening a new chat no longer gets lost when Agent Hub is slow to draw it.
+- Moving a ticket to Backlog works for a Linear team whose Triage comes before its Backlog: it was sent as Triage. No status is sent as Triage any more, and Settings doesn't offer it.
 - Chats stay still as agents work. The conversation no longer drops when a reply ends, text doesn't wrap again as a tool starts, a bot's name stays above its whole turn, and Mark done and the context ring keep their places in the message box.
 - The list of chats keeps its order while several work: a chat moves up only when you write in it or a turn of it ends.
 - Find in a chat floats over the corner of the conversation instead of pushing it down, and shows no count until you type.

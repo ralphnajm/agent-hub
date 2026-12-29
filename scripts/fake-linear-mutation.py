@@ -47,11 +47,11 @@ elif operation == "IssueUpdate":
     # What the issue is said to be afterwards: its estimate, project and milestone are echoed by
     # the next read of it (fake-linear-overlay.py), as Linear would, and its description.
     # (Real Linear keeps what was sent; the recorded answer would put the old text back.)
-    sent = {
-        k: v
-        for k, v in variables["input"].items()
-        if k in ("description", "estimate", "projectMilestoneId", "projectId", "addedLabelIds", "removedLabelIds")
-    }
+    echoed = {"description", "estimate", "projectMilestoneId", "projectId", "addedLabelIds", "removedLabelIds"}
+    stage = state / "linear-stage"
+    if stage.exists() and stage.read_text().strip() == "triage":
+        echoed |= {"stateId", "assigneeId"}
+    sent = {k: v for k, v in variables["input"].items() if k in echoed}
     if sent:
         overlay = state / "linear-issue-overlay.json"
         kept = json.loads(overlay.read_text()) if overlay.exists() else {}

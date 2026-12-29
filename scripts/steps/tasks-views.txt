@@ -60,10 +60,10 @@ shot all-tickets
 # A view keeps its own layout: My tickets stays a board while All tickets is switched to a board.
 click Display options
 click Board
-sql SELECT json_extract(body, '$.value.tasks.items[4].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => board
+sql SELECT json_extract(body, '$.value.tasks.items[5].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => board
 click My tickets
 text AH-1 Write the notes
-sql SELECT json_extract(body, '$.value.tasks.items[0].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => board
+sql SELECT json_extract(body, '$.value.tasks.items[1].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => board
 # Recently deleted is under More options.
 click More options
 click Recently deleted

@@ -42,6 +42,8 @@ mod interrupted_usage_pauses;
 mod linear_local_status_choices;
 #[path = "2026_12_14_linear_planning_state.rs"]
 mod linear_planning_state;
+#[path = "2026_12_29_linear_triage_states.rs"]
+mod linear_triage_states;
 #[path = "2026_12_10_mcp_servers_everywhere.rs"]
 mod mcp_servers_everywhere;
 #[path = "2026_12_14_mcp_sign_in_by_the_app.rs"]
@@ -187,6 +189,8 @@ pub const SCRIPTS: &[Script] = &[
     bot_assignees_by_id::SCRIPT,
     // Reads connections and tickets as stored now: after the scripts that bring tickets to their current shape.
     linear_planning_state::SCRIPT,
+    // The same: which state a ticket is in there, by its type.
+    linear_triage_states::SCRIPT,
     // Raw connection rows: the repos switched off on GitHub become each repo's own setting.
     github_repo_sync_per_repo::SCRIPT,
     // Last: the agents' sign-ins and MCP status mean nothing to the app's own (`crate::mcp_probe`).

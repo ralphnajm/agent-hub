@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Applies what edits sent to an issue (the overlay the fake mutations keep) to an answer read from stdin."""
+"""Applies what edits sent to an issue (the overlay the fake mutations keep) to an answer read from stdin.
+
+A second argument is the workflow states' fixture, which a state that was sent is looked up in."""
 import json
 import pathlib
 import sys
@@ -16,6 +18,12 @@ if overlay_path.exists():
         if sent.get("addedLabelIds") or sent.get("removedLabelIds"):
             had = [i for i in node.get("labelIds", []) if i not in sent.get("removedLabelIds", [])]
             node["labelIds"] = had + [i for i in sent.get("addedLabelIds", []) if i not in had]
+        if "stateId" in sent:
+            states = json.loads(pathlib.Path(sys.argv[2]).read_text())["data"]["workflowStates"]["nodes"]
+            state = next(state for state in states if state["id"] == sent["stateId"])
+            node["state"] = {key: state[key] for key in ("id", "name", "type", "color")}
+        if "assigneeId" in sent:
+            node["assignee"] = {"id": sent["assigneeId"]} if sent["assigneeId"] else None
         if "estimate" in sent:
             node["estimate"] = sent["estimate"]
         if "projectMilestoneId" in sent:

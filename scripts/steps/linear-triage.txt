@@ -1,0 +1,72 @@
+# Triage: tickets in Linear's Triage arrive in its row of the sidebar and not in Backlog, and so do
+# those a bot files for nobody. Assigning one leaves it there, in Linear too; picking Backlog on
+# its page accepts it. Recorded answers only (scripts/fake-curl.sh, its `triage` stage).
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# setup: printf triage > "$XDG/state/linear-stage"
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+settled
+click Enable Linear
+type lin_api_good
+key Return
+within 15 entity connection id=linear viewer.login=ada on=true
+text Done
+click Sync Workgenius
+within 30 entity task remote.key=WW-21 status=backlog remote_state.kind=triage
+# Triage is the team's first state, and Backlog isn't sent as it.
+click WW status map
+text Map Linear Triage
+sql SELECT count(*) FROM entities, json_each(body, '$.states."3f0d8c2a-1b64-4c1e-8a57-9e2d6b4f7c10".out') WHERE kind = 'connection' AND value = '["backlog","ww-state-backlog"]' => 1
+click WW status map
+click Done
+click Tickets
+text Triage, 3
+text Backlog, 1
+click Triage, 3
+text View Triage
+text Group High, 1
+text Group Normal, 2
+text WW-21 Payslip total is off
+notext WW-24 Read the audit log
+shot triage
+# What an agent files for nobody comes in too.
+click Conversations
+click Message Hub
+type filing
+key Return
+within 15 item OK: filing
+click Tickets
+text View Triage
+sh python3 scripts/mcp-call.py "filing" task_create '{"title": "Flaky sync test"}' AH-1
+text Triage, 4
+text AH-1 Flaky sync test
+sh python3 scripts/mcp-call.py "filing" task_list '{"text": "flaky"}' "backlog, in triage"
+click Backlog, 1
+text WW-24 Read the audit log
+notext WW-21 Payslip total is off
+# Assigned, it stays: Linear hears of the assignee alone.
+click Triage, 4
+click WW-21 Payslip total is off
+text Back to tickets
+settled
+shot page
+key a
+text Assign to…
+click You
+within 9 entity task remote.key=WW-21 assignee.id=operator
+within 9 sql SELECT count(*) FROM outbox WHERE kind = 'issue.update' AND state = 'done' => 1
+text Triage, 4
+# Backlog is a choice in Triage, and accepts it.
+key s
+text Change status…
+shot picker
+click last Backlog
+within 9 entity task remote.key=WW-21 status=backlog triaged=true
+text Triage, 3
+text Backlog, 2
+within 9 entity task remote.key=WW-21 remote_state.name=Backlog
+sh test "$(grep -c '"operation": "IssueUpdate"' "$XDG/state/linear-mutations.jsonl")" = 2
+sh grep '"operation": "IssueUpdate"' "$XDG/state/linear-mutations.jsonl" | tail -1 | grep -q '"input": {"stateId": "ww-state-backlog"}'
+shot accepted

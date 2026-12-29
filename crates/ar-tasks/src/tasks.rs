@@ -1548,6 +1548,7 @@ impl Run<'_> {
             remote,
             aliases: Vec::new(),
             remote_state: None,
+            triaged: false,
             files: self.files_added(Vec::new(), new.files),
             outcome: None,
             idle: false,
@@ -2304,6 +2305,9 @@ impl Run<'_> {
             self.assign(id, Some(self.caller_party()), AgentChange::Keep)?;
         }
         let was_blocked = self.tasks.tasks[&id].status == Status::Blocked;
+        if status == Status::Backlog {
+            self.keep_in_backlog(id);
+        }
         self.move_to(id, status, None);
         if was_blocked && self.tasks.tasks[&id].status != Status::Blocked {
             // Answered and moved on in one update: its owner hears only the move.
@@ -2316,6 +2320,20 @@ impl Run<'_> {
             self.applied.plan.push(id);
         }
         Ok(())
+    }
+
+    /// The operator or a bot asks for Backlog, which decides on a ticket in Triage. An agent that
+    /// repeats its ticket's status decides nothing, nor does taking a ticket back out of Blocked.
+    fn keep_in_backlog(&mut self, id: TaskId) {
+        let task = &self.tasks.tasks[&id];
+        let accepts = task.in_triage();
+        let moves = !matches!(task.status, Status::Backlog | Status::Blocked);
+        if matches!(self.actor, Actor::Operator | Actor::Bot { .. }) && (accepts || moves) {
+            self.task_mut(id).triaged = true;
+            if accepts {
+                self.record(id, Change::Accepted);
+            }
+        }
     }
 
     /// Blocks `id` on whoever `comment` mentions: it asks them, and the first
@@ -2694,6 +2712,7 @@ impl Run<'_> {
         let was_planning = self.task_mut(id).in_plan_flow();
         let task = self.task_mut(id);
         task.status = to;
+        task.triaged |= to.decides();
         // Moved on, it no longer waits on its agent going on.
         task.idle = false;
         // Out of Blocked, or closed, it waits on nobody.

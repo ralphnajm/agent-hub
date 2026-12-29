@@ -83,7 +83,7 @@ mod stored_tests;
 #[cfg(test)]
 mod tests;
 
-pub use connection::{Connection, ConnectionAction, LearnPlanning, unmapped_planning};
+pub use connection::{Connection, ConnectionAction, LearnPlanning, LearnTriage, unmapped_planning, without_triage};
 pub use data::TaskAction;
 pub use estimates::{EstimateKind, EstimateScale};
 pub use files::FileStore;

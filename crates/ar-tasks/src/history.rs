@@ -42,6 +42,8 @@ pub enum Change {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cause: Option<Cause>,
     },
+    /// Taken out of Triage and kept in Backlog.
+    Accepted,
     Comment {
         text: String,
         /// Its identity on the ticket's host, once it's there.

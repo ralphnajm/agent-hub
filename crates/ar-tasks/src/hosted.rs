@@ -669,11 +669,7 @@ fn store_ticket(
     // The state as the team's map has it; a state it doesn't know leaves the status where it is.
     let map = conn.states.get(&ticket.team);
     let mapped = ticket.state.as_ref().and_then(|state| map?.into.get(&state.id).copied());
-    let remote_state = ticket.state.as_ref().map(|state| RemoteState {
-        id: state.id.clone(),
-        name: state.name.clone(),
-        color: state.color.clone(),
-    });
+    let remote_state = ticket.state.as_ref().map(RemoteState::from);
     let moved_there = existing.as_ref().is_none_or(|task| {
         task.remote_state.as_ref().map(|state| &state.id) != remote_state.as_ref().map(|state| &state.id)
     });
@@ -740,6 +736,10 @@ fn store_ticket(
     if accepts(IssueField::State)? {
         let before = task.status;
         task.status = status;
+        // Put back in Triage there, it's to be decided on again.
+        if moved_there && ticket.state.as_ref().is_some_and(WorkflowState::is_triage) {
+            task.triaged = false;
+        }
         if status != before && (before == Status::Blocked || !status.is_open()) {
             task.asked.clear();
             task.answered.clear();
@@ -872,6 +872,7 @@ fn new_task(id: TaskId, created_by: Actor, ticket: &PulledTicket) -> Task {
         remote: None,
         aliases: Vec::new(),
         remote_state: None,
+        triaged: false,
         files: Vec::new(),
         documents: Vec::new(),
         outcome: None,

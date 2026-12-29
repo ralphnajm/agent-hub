@@ -705,7 +705,13 @@ fn state_map(team: &str, map: &StateMap, cx: &App) -> AnyElement {
     let outbound = Status::ALL.into_iter().map(|status| {
         let selected = map.outgoing(status);
         let choices = std::iter::once(("Keep local", None))
-            .chain(map.states.iter().map(|state| (state.name.as_str(), Some(state.id.as_str()))))
+            // No status is sent as Triage, where new tickets wait.
+            .chain(
+                map.states
+                    .iter()
+                    .filter(|state| !state.is_triage())
+                    .map(|state| (state.name.as_str(), Some(state.id.as_str()))),
+            )
             .map(|(label, state)| {
                 let checked = state == selected;
                 let team = team.to_owned();

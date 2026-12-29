@@ -446,14 +446,18 @@ completed, canceled. A `StateMap` holds both directions for one team:
   Backlog, unstarted → To do, started → In development, completed → Done, canceled → Cancelled. A
   started state whose name contains "review" → In review.
 - **Out** (our status → a state id, or nothing): the first state of the matching type, by Linear's
-  order. In review → the state the "review" rule found, or nothing. Blocked → nothing.
+  order. In review → the state the "review" rule found, or nothing. Blocked → nothing. Never a triage
+  state: Backlog is the team's backlog one, also where Triage comes first.
 
 "Nothing" means the status is set locally and not sent: the ticket is Blocked here and stays where
 it was in Linear, and a later state change there moves it on here. That fits Blocked, which is
 about waiting on an answer in our app. Settings shows the map per team, each row a picker
 (question 3 is whether Ralph wants it this way).
 
-The ticket also keeps the state's own name and colour (`remote_state`), shown on hover over its
+A ticket in a triage state there sends a state only once it's decided on here (`triaged`): accepted to
+Backlog, moved on or cancelled. Assigning, editing and blocking it leave it in Triage.
+
+The ticket also keeps the state's own name, colour and type (`remote_state`), the first shown on hover over its
 status, so "QA" and "In progress" aren't indistinguishable when both map to In development.
 
 **Documents.** A Linear document has a title, Markdown content, and a project (or initiative) it
@@ -468,7 +472,7 @@ new `DocVersion` by the person who made it; saving here makes a version and queu
 | Linear | What we do |
 | --- | --- |
 | Cycles, due dates, SLAs, customer requests, initiatives | Not stored. The host chip opens the issue in Linear, where they are |
-| Triage | Arrives as Backlog; the state's own name shows on hover |
+| Triage | Arrives as Backlog and shows in the Triage view, out of the Backlog one, until someone here or there decides on it (`Task::in_triage`). Snoozing, declining with a comment and marking a duplicate are done in Linear |
 | Reactions, comment threads' nesting, comment resolution | Dropped; replies arrive as plain comments |
 | Attachments and embedded images | Those already on Linear stay links to it; images at its uploads are fetched into the cache to show here, other files aren't. Files added here are uploaded to Linear as their text is sent, and drawn from the copy here |
 | Issue templates, recurring issues, views, favourites | Not stored |

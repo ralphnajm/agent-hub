@@ -13,7 +13,7 @@ sh python3 scripts/mcp-call.py "hello there" pull_request_open '{"title":"Check 
 type Look at Review r1
 key Return
 item OK: Look at Review r1
-click 600 395
+click 604 244
 text PR-1, current page
 click Files
 text Changed files

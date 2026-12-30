@@ -12,15 +12,15 @@ sh python3 scripts/mcp-call.py "Show the links" task_update '{"id":"t2","add_blo
 sh python3 scripts/mcp-call.py "Show the links" task_comment '{"id":"t2","text":"Starts once Review PR-1 is approved."}'
 wait 1500
 shot chat
-move 533 182                  # the ticket link
+move 533 132                  # the ticket link
 text Ticket AH-1 Check the greeting · In review
 shot ticket
 move 1000 600
 notext Ticket AH-1 Check the greeting · In review
-move 688 182                  # the review link
+move 688 132                  # the review link
 text Pull request PR-1 Check the greeting · Review requested
 shot review
-move 790 182                  # the file link
+move 790 132                  # the file link
 text File src/extra.rs · Added
 shot file
 key Escape
@@ -37,7 +37,10 @@ sh python3 scripts/mcp-call.py "Show the links" thread_send '{"thread":"@second 
 item The greeting is ready
 wait 500
 shot second
-move 580 286                  # the message's thread
+click last AH-1 · Check the greeting
+settled
+shot second-open
+move 570 212                  # the opened message's thread
 text Chat Show the links · Idle
 shot thread
 # On the task page: the parent, then the ticket's subtask, review and thread.

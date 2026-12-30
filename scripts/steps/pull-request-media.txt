@@ -18,7 +18,7 @@ file data/agent-hub/tasks/reviews/r1/files/*/reply.mp4 ftyp
 type Review r1
 key Return
 within 15 item OK: Review r1
-click 1150 317
+click 1150 188
 text PR-1, current page
 text Play summary
 within 30 sql SELECT count(*) FROM entities WHERE kind = 'review' AND json_extract(body, '$.request.summary') LIKE '%![summary](<files/%' => 1

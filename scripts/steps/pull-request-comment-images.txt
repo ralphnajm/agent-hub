@@ -20,7 +20,7 @@ sql SELECT json_array_length(json_extract(body, '$.request.timeline')) FROM enti
 type Review r1
 key Return
 within 15 item OK: Review r1
-click 1150 317
+click 1150 188
 text PR-1, current page
 settled
 shot review

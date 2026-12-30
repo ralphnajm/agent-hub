@@ -11,7 +11,7 @@ type Review r1
 key Return
 within 15 item OK: Review r1
 shot review-link
-click 1150 317
+click 1150 188
 text PR-1, current page
 click Files
 text Changed files

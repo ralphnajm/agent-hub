@@ -31,13 +31,13 @@ notext Image preview
 key ctrl+End Return
 item OK: compare [Image 1] [Image 2] @/
 shot sent-chips
-move 1140 104
+move 1140 76
 # A tooltip shows after a delay, with nothing to wait on.
 wait 1000
 shot outside-file
-click 1140 104
+click 1140 76
 file $REPO/../opened.txt /inbox/notes.txt
-click 943 104
+click 943 76
 text Image preview
 text 1 of 2
 key Right
@@ -50,7 +50,7 @@ click 1023 828
 text 2 of 2
 key Escape
 notext Image preview
-click 1042 104
+click 1042 76
 text Image preview
 text 2 of 2
 text 480 × 270

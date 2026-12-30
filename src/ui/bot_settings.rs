@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use super::outcomes::{Outcome, say};
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, ExternalPaths, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, AppContext as _, Context, Entity, ExternalPaths, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, div, prelude::FluentBuilder as _, px,
+    Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -26,8 +26,8 @@ use crate::clock::now;
 use crate::runner::ContinueWith;
 use crate::ui::avatar::BotAvatar;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::parts::Selectable as _;
-use crate::ui::sizes::{BOT_AVATAR_LARGE, IconSize, SizeExt as _, Text};
+use crate::ui::parts::{Selectable as _, SettingRow, heading_button, settings_group, settings_note, settings_page};
+use crate::ui::sizes::{BOT_AVATAR_LARGE, IconSize, RowHeight, SizeExt as _, Text, Type, space};
 use ar_agents::AgentKind;
 use ar_profiles::picture::read_square_png;
 use ar_store::automation_events::event_words;
@@ -170,7 +170,7 @@ impl WorkspaceView {
             // A script is edited by its path, as the message is.
             Action::RunScript { script, .. } => script.clone(),
         });
-        let name = field("Name", editing.map_or_else(String::new, |automation| automation.name.clone()), window, cx);
+        let name = field("", editing.map_or_else(String::new, |automation| automation.name.clone()), window, cx);
         let trigger = field(
             "every 30m · cron 0 9 * * 1-5 · at 2026-12-02 09:00 · on pull request waiting",
             editing.map_or_else(String::new, |automation| describe_trigger(&automation.trigger, &zone)),
@@ -242,19 +242,25 @@ impl WorkspaceView {
         let runs = store.runs(8);
         let form = self.automation_form.as_ref().map(|form| {
             let saved = bot.clone();
+            let field = |label: &'static str, input: &Entity<InputState>| {
+                v_flex()
+                    .gap(space::XS)
+                    .child(div().text_color(theme.muted_foreground).child(label))
+                    .child(Input::new(input).aria_label(label))
+            };
             v_flex()
-                .px_3()
-                .py_2()
-                .gap_2()
-                .child(Input::new(&form.name))
-                .child(Input::new(&form.trigger))
-                .child(Input::new(&form.message))
+                .py(space::S)
+                .gap(space::S)
+                .child(field("Name", &form.name))
+                .child(field("When", &form.trigger))
+                .child(settings_note("Runs while Agent Hub is open", cx))
+                .child(field("Message", &form.message))
                 .when_some(form.error.clone(), |this, error| {
                     this.child(div().text_color(theme.danger).child(SharedString::from(error)))
                 })
                 .child(
                     h_flex()
-                        .gap_2()
+                        .gap(space::S)
                         .child(
                             Button::new("save-automation")
                                 .label("Save")
@@ -269,6 +275,7 @@ impl WorkspaceView {
                             },
                         ))),
                 )
+                .into_any_element()
         });
         let rows: Vec<AnyElement> = automations
             .iter()
@@ -294,98 +301,61 @@ impl WorkspaceView {
                         },
                     )),
                 };
-                let ran = match automation.max_runs {
-                    Some(max) => format!("Ran {} of {max}", automation.runs),
-                    None => format!("Ran {}", automation.runs),
+                let ran = match (automation.max_runs, automation.runs) {
+                    (Some(max), runs) => Some(format!("Ran {runs} of {max}")),
+                    (None, 0) => None,
+                    (None, runs) => Some(format!("Ran {runs}")),
                 };
-                let facts = next.into_iter().chain([ran]).collect::<Vec<_>>().join(" · ");
+                let facts = std::iter::once(schedule).chain(next).chain(ran).collect::<Vec<_>>().join(" · ");
                 let (toggled, run, edited, deleted) =
                     (automation.clone(), automation.clone(), automation.clone(), automation.id.clone());
                 let (bot_run, bot_toggle, bot_delete) = (bot.clone(), bot.clone(), bot.clone());
-                v_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_1()
-                    .rounded_md()
-                    .hover(|style| style.bg(theme.sidebar_accent))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(SharedString::from(automation.name.clone())),
-                            )
-                            .child(
-                                Button::new(("run-automation", index))
-                                    .icon(icon(IconName::Play, IconSize::Sm))
-                                    .ghost()
-                                    .small()
-                                    .tooltip("Run now")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.run_automation(&bot_run, &run, None, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new(("edit-automation", index))
-                                    .icon(icon(IconName::SquarePen, IconSize::Sm))
-                                    .ghost()
-                                    .small()
-                                    .tooltip("Edit")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.open_automation_form(Some(&edited), window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new(("delete-automation", index))
-                                    .icon(icon(IconName::Trash, IconSize::Sm))
-                                    .ghost()
-                                    .small()
-                                    .tooltip("Delete")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Err(err) = this.bot_store.automations(&bot_delete.id).remove(&deleted) {
-                                            tracing::error!("Could not delete the automation: {err}");
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Switch::new(("automation-on", index))
-                                    .checked(automation.enabled)
-                                    .accessibility_label(format!("Enable {}", automation.name))
-                                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                                        let on = *on;
-                                        if let Err(err) = this
-                                            .bot_store
-                                            .automations(&bot_toggle.id)
-                                            .update(&toggled.id, |automation| automation.enabled = on)
-                                        {
-                                            tracing::error!("Could not change the automation: {err}");
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id(("automation-schedule", index))
-                            .role(gpui::Role::Label)
-                            .aria_value(schedule.clone())
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(schedule)),
-                    )
-                    .child(
-                        div()
-                            .id(("automation-facts", index))
-                            .role(gpui::Role::Label)
-                            .aria_value(facts.clone())
-                            .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(facts)),
-                    )
+                let run = Button::new(("run-automation", index))
+                    .icon(icon(IconName::Play, IconSize::Sm))
+                    .ghost()
+                    .small()
+                    .tooltip("Run now")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.run_automation(&bot_run, &run, None, cx);
+                    }));
+                let edit = Button::new(("edit-automation", index))
+                    .icon(icon(IconName::SquarePen, IconSize::Sm))
+                    .ghost()
+                    .small()
+                    .tooltip("Edit")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_automation_form(Some(&edited), window, cx);
+                    }));
+                let delete = Button::new(("delete-automation", index))
+                    .icon(icon(IconName::Trash, IconSize::Sm))
+                    .ghost()
+                    .small()
+                    .tooltip("Delete")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Err(err) = this.bot_store.automations(&bot_delete.id).remove(&deleted) {
+                            tracing::error!("Could not delete the automation: {err}");
+                        }
+                        cx.notify();
+                    }));
+                let on = Switch::new(("automation-on", index))
+                    .checked(automation.enabled)
+                    .accessibility_label(format!("Enable {}", automation.name))
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                        let on = *on;
+                        if let Err(err) = this
+                            .bot_store
+                            .automations(&bot_toggle.id)
+                            .update(&toggled.id, |automation| automation.enabled = on)
+                        {
+                            tracing::error!("Could not change the automation: {err}");
+                        }
+                        cx.notify();
+                    }));
+                SettingRow::new(format!("automation-{index}"), automation.name.clone())
+                    .hint(facts)
+                    .control(h_flex().gap(space::XS).child(run).child(edit).child(delete))
+                    .control(on)
+                    .build(cx)
                     .into_any_element()
             })
             .collect();
@@ -393,49 +363,37 @@ impl WorkspaceView {
             .iter()
             .map(|run| {
                 h_flex()
-                    .px_3()
-                    .py_1()
-                    .gap_2()
-                    .text(Text::Xs, cx)
-                    .text_color(theme.muted_foreground)
-                    .child(div().w(px(36.)).flex_none().child(SharedString::from(relative_time(now(), run.at))))
-                    .child(div().flex_1().min_w_0().truncate().text_color(theme.foreground).child(SharedString::from(
+                    .py(space::XS)
+                    .gap(space::S)
+                    .child(div().flex_1().min_w_0().truncate().child(SharedString::from(
                         names.get(&run.automation).cloned().unwrap_or_else(|| run.automation.clone()),
                     )))
-                    .child(SharedString::from(run.outcome.clone()))
+                    .child(
+                        div()
+                            .max_w(relative(0.6))
+                            .truncate()
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(run.outcome.clone())),
+                    )
+                    .child(
+                        div()
+                            .w(px(36.))
+                            .flex_none()
+                            .text_right()
+                            .typeset(Type::Meta, cx)
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(relative_time(now(), run.at))),
+                    )
                     .into_any_element()
             })
             .collect();
+        let add = heading_button("add-automation", IconName::Plus, "Add automation")
+            .disabled(self.automation_form.is_some())
+            .on_click(cx.listener(|this, _, window, cx| this.open_automation_form(None, window, cx)));
+        let rows = form.into_iter().chain(rows).collect();
         v_flex()
-            .gap_1()
-            .text(Text::Sm, cx)
-            .child(
-                h_flex()
-                    .px_3()
-                    .justify_between()
-                    .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child("While Agent Hub is open"))
-                    .when(self.automation_form.is_none(), |this| {
-                        this.child(
-                            Button::new("add-automation")
-                                .icon(icon(IconName::Plus, IconSize::Sm))
-                                .label("Add")
-                                .ghost()
-                                .small()
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.open_automation_form(None, window, cx)),
-                                ),
-                        )
-                    }),
-            )
-            .children(form)
-            .when(rows.is_empty() && self.automation_form.is_none(), |this| {
-                this.child(div().px_3().py_2().text_color(theme.muted_foreground).child("No automations"))
-            })
-            .children(rows)
-            .when(!history.is_empty(), |this| {
-                this.child(div().px_3().pt_3().pb_1().font_weight(FontWeight::SEMIBOLD).child("Recent runs"))
-                    .children(history)
-            })
+            .children(settings_group("Automations", Some(add.into_any_element()), rows, cx))
+            .children(settings_group("Recent runs", None, history, cx))
             .into_any_element()
     }
 
@@ -446,10 +404,8 @@ impl WorkspaceView {
             return div().into_any_element();
         };
         let delete_id = bot.id.clone();
-        let section = |title: &'static str| {
-            div().pt_4().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(title)
-        };
         let avatar = self.render_bot_avatar_button(&bot, cx);
+        let model = SettingRow::new("bot-model", "Model").control(self.render_bot_model(&bot, cx));
         div()
             .id("bot-settings")
             .flex_1()
@@ -458,27 +414,19 @@ impl WorkspaceView {
             .bg(theme.background)
             .overflow_y_scrollbar()
             .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(720.))
-                    .mx_auto()
-                    .px_4()
-                    .py_8()
-                    .gap_2()
-                    .text(Text::Sm, cx)
+                settings_page(cx)
                     .child(
                         h_flex()
-                            .gap_3()
+                            .pb(space::S)
+                            .gap(space::M)
                             .child(avatar)
-                            .child(div().flex_1().min_w_0().child(Input::new(&settings.name)))
-                            .child(div().flex_none().child(self.render_bot_model(&bot, cx))),
+                            .child(div().flex_1().min_w_0().child(Input::new(&settings.name))),
                     )
-                    .child(section("Automations"))
+                    .child(model.build(cx))
                     .child(self.render_bot_automations(&bot, cx))
-                    .child(section("Memory"))
-                    .child(self.render_bot_memory(&bot, settings, cx))
+                    .children(self.render_bot_memory(&bot, settings, cx))
                     .child(
-                        h_flex().pt_8().child(
+                        h_flex().pt(space::XXL).child(
                             Button::new("delete-bot")
                                 .icon(icon(IconName::Trash, IconSize::Sm))
                                 .label("Delete bot")
@@ -715,7 +663,7 @@ impl WorkspaceView {
     }
 
     /// The memory folder's files, and the open one in an editor.
-    fn render_bot_memory(&self, bot: &Bot, settings: &BotSettings, cx: &mut Context<Self>) -> AnyElement {
+    fn render_bot_memory(&self, bot: &Bot, settings: &BotSettings, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
         let files = self.bot_store.memory_files(&bot.id);
         let (_, cut) = self.bot_store.memory_index(&bot.id);
@@ -726,23 +674,18 @@ impl WorkspaceView {
             let file = name.clone();
             h_flex()
                 .id(("memory-file", index))
-                .px_3()
-                .h_8()
-                .gap_2()
-                .rounded_md()
+                // Its fill reaches past its text, as a setting's does.
+                .mx(-space::S)
+                .px(space::S)
+                .h(RowHeight::Fact.px(cx))
+                .gap(space::S)
+                .rounded(theme.radius)
                 .tab_index(0)
                 .cursor_pointer()
                 .selectable(selected, cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.open_memory_file(&file, window, cx)))
                 .child(icon(IconName::File, IconSize::Sm).text_color(theme.muted_foreground))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .when(name == MEMORY_INDEX, |this| this.font_weight(FontWeight::SEMIBOLD))
-                        .child(SharedString::from(name)),
-                )
+                .child(div().flex_1().min_w_0().truncate().child(SharedString::from(name)))
                 .child(
                     div()
                         .text(Text::Xs, cx)
@@ -754,9 +697,9 @@ impl WorkspaceView {
             settings.memory.as_ref().map(|memory| {
                 let changed = memory.text.read(cx).value().as_ref() != memory.original;
                 let file = memory.file.clone();
-                v_flex().gap_2().pt_2().child(Textarea::new(&memory.text)).child(
+                v_flex().gap(space::S).pt(space::S).child(Textarea::new(&memory.text)).child(
                     h_flex()
-                        .gap_2()
+                        .gap(space::S)
                         .child(
                             Button::new("save-memory")
                                 .label("Save")
@@ -770,46 +713,24 @@ impl WorkspaceView {
                         )),
                 )
             });
-        v_flex()
-            .gap_0p5()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(folder.display().to_string())),
-                    )
-                    .child(
-                        Button::new("open-memory-folder")
-                            .icon(icon(IconName::FolderOpen, IconSize::Sm))
-                            .label("Open folder")
-                            .ghost()
-                            .small()
-                            .on_click(move |_, _, cx| cx.open_with_system(&folder)),
-                    ),
-            )
-            .when(cut, |this| {
-                this.child(
-                    h_flex()
-                        .px_3()
-                        .py_2()
-                        .gap_2()
-                        .text_color(theme.warning)
-                        .child(icon(IconName::TriangleAlert, IconSize::Sm))
-                        .child(SharedString::from(format!(
-                            "{MEMORY_INDEX} is over {} KB; sessions see its start",
-                            MEMORY_CAP / 1024
-                        ))),
-                )
-            })
-            .children(rows)
-            .children(editor)
-            .into_any_element()
+        let open_folder = heading_button("open-memory-folder", IconName::FolderOpen, "Open folder")
+            .on_click(move |_, _, cx| cx.open_with_system(&folder));
+        let cut = cut.then(|| {
+            h_flex()
+                .py(space::S)
+                .gap(space::S)
+                .text_color(theme.warning)
+                .child(icon(IconName::TriangleAlert, IconSize::Sm))
+                .child(SharedString::from(format!(
+                    "{MEMORY_INDEX} is over {} KB; sessions see its start",
+                    MEMORY_CAP / 1024
+                )))
+                .into_any_element()
+        });
+        let rows = rows.map(IntoElement::into_any_element);
+        let editor = editor.map(IntoElement::into_any_element);
+        let rows = cut.into_iter().chain(rows).chain(editor).collect();
+        settings_group("Memory", Some(open_folder.into_any_element()), rows, cx)
     }
 }
 

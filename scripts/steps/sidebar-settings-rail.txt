@@ -6,17 +6,22 @@ click 25 845
 text Search settings
 # The open category is kept only once it's another than General.
 sql SELECT coalesce((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'settings_tab'), 'general') => general
-# The settings' rows have no accessible names: the shot shows the profile on General.
 mark
 shot general
 click 128 123
 sql SELECT coalesce((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'settings_tab'), 'general') => appearance
 changed 380 60 900 700
-click 1086 378
+text Comfortable
+click Compact
 sql select json_extract(body, '$.value.density') from entities where kind='settings' and id='appearance' => compact
 # The rest of Appearance is as it was.
 sql select json_extract(body, '$.value.theme') || ' ' || json_extract(body, '$.value.text_scale') from entities where kind='settings' and id='appearance' => dark 100
 shot compact
+# The two are one choice: the arrows move along it, and the click left the keyboard there.
+key Left
+sql select json_extract(body, '$.value.density') from entities where kind='settings' and id='appearance' => comfortable
+key Right
+sql select json_extract(body, '$.value.density') from entities where kind='settings' and id='appearance' => compact
 # The avatar opens General again, from any other category.
 click 25 845
 sql SELECT coalesce((SELECT json_extract(body, '$.value') FROM entities WHERE kind = 'ui_state' AND id = 'settings_tab'), 'general') => general

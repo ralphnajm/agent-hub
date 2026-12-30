@@ -23,6 +23,7 @@ use super::board::Rail;
 use super::empty::empty_state;
 use super::files::{history_button, history_item, path_title, split_path};
 use super::icons::{IconName, icon};
+use super::parts::{SettingRow, path_text, settings_page};
 use super::repo_commit::{CommitEvent, RepoCommit};
 use super::repo_diff::{DiffOf, RepoDiff};
 use super::repo_graph::{NARROW, RepoGraph};
@@ -30,7 +31,7 @@ use super::repo_history::{HistoryEvent, RepoHistory};
 use super::repo_settings::RepoSettingsView;
 use super::repo_working::{RepoWorking, Showing, WorkingEvent, area_name};
 use super::resize_handle::{Split, pane_visible, show_pane, workspace_width};
-use super::sizes::{IconSize, SizeExt as _, Text};
+use super::sizes::{IconSize, SizeExt as _, Text, space};
 use super::workspace::WorkspaceView;
 use ar_data::app_usage::How;
 use ar_store::ui_state::{Pane, RepoPage, RepoTab, RepoTabs};
@@ -558,40 +559,26 @@ impl WorkspaceView {
     }
 
     /// Where a repo and its remotes are.
-    fn render_places(&self, repo: &Path, cx: &App) -> AnyElement {
-        let theme = cx.theme();
-        let line = |id: SharedString, glyph, label: String, value: String| {
-            h_flex()
-                .id(id)
-                .role(gpui::Role::Label)
-                .aria_value(SharedString::from(format!("{label}: {value}")))
-                .min_h_7()
-                .gap_2()
-                .child(icon(glyph, IconSize::Sm).text_color(theme.muted_foreground))
-                .child(div().w_20().flex_none().truncate().text_color(theme.muted_foreground).child(label))
-                .child(div().flex_1().min_w_0().truncate().child(SharedString::from(value)))
-        };
+    fn render_places(&self, repo: &Path, cx: &App) -> Vec<AnyElement> {
         let refs = self.repo_graphs.get(repo).and_then(|graph| graph.read(cx).refs(cx));
-        let remotes = refs.map(|refs| {
-            let set_up = refs.remotes.iter().filter_map(|remote| Some((remote.name.clone(), remote.url.clone()?)));
-            let mut remotes: Vec<_> = set_up.collect();
-            if remotes.is_empty() {
-                remotes.push(("Remote".to_owned(), "None".to_owned()));
-            }
-            remotes
+        let remotes = refs.into_iter().flat_map(|refs| {
+            let urls = refs.remotes.iter().filter_map(|remote| Some((remote.name.clone(), remote.url.clone()?)));
+            urls.collect::<Vec<_>>()
         });
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .text(Text::Sm, cx)
-            .child(line("repo-path".into(), IconName::Folder, "Path".to_owned(), repo.display().to_string()))
-            .children(
-                remotes
-                    .into_iter()
-                    .flatten()
-                    .map(|(name, url)| line(format!("repo-remote-{name}").into(), IconName::Globe, name, url)),
-            )
-            .into_any_element()
+        let path = SettingRow::new("repo-path", "Path").detail(path_text("copy-repo-path", repo, cx));
+        std::iter::once(path)
+            .chain(remotes.map(|(name, url)| {
+                let id = SharedString::from(format!("repo-remote-{name}"));
+                let url = div()
+                    .id(id.clone())
+                    .role(gpui::Role::Label)
+                    .aria_value(SharedString::from(format!("{name}: {url}")))
+                    .min_w_0()
+                    .child(super::repo_settings::mono(url, cx));
+                SettingRow::new(format!("{id}-row"), name).detail(url)
+            }))
+            .map(|row| row.build(cx).into_any_element())
+            .collect()
     }
 
     /// A repo's settings tab: where it is, its worktrees and agent setup, and Remove repo.
@@ -623,23 +610,16 @@ impl WorkspaceView {
             .small()
             .outline()
             .on_click(cx.listener(move |this, _, window, cx| this.remove_repo(&removed, window, cx)));
+        let read = view.read(cx).is_read();
         v_flex()
             .size_full()
             .overflow_y_scrollbar()
             .child(
-                h_flex()
-                    .w_full()
-                    .max_w(px(760.))
-                    .mx_auto()
-                    .px_4()
-                    .pt_8()
-                    .pb_4()
-                    .gap_3()
-                    .items_start()
-                    .child(self.render_places(repo, cx))
-                    .child(remove),
+                settings_page(cx)
+                    .children(self.render_places(repo, cx))
+                    .child(view)
+                    .when(read, |page| page.child(h_flex().pt(space::XXL).child(remove))),
             )
-            .child(div().w_full().max_w(px(760.)).mx_auto().px_4().pb_8().child(view))
             .into_any_element()
     }
 

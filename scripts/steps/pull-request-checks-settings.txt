@@ -1,5 +1,5 @@
 # A repo's Settings tab in Repos lists its checks, the file `.agent-hub/checks.json` in the repo's
-# checkout: the two gate switches, each check with its Required switch, and a form to add one.
+# checkout: the two gate switches, each check with its Required switch, and a form to add one, behind the + on their heading.
 # Edits write the same file (what agents read and write with repo_checks_get and repo_checks_set).
 # setup: mkdir -p "$REPO/.agent-hub" && printf '%s\n' '{"version":1,"checks":[{"name":"unit","command":"make test","paths":["src/**"]}]}' > "$REPO/.agent-hub/checks.json"
 window
@@ -17,18 +17,32 @@ file $REPO/.agent-hub/checks.json "require_rebased": true
 click Require the branch to be rebased on the base
 within 10 file $REPO/.agent-hub/checks.json "require_rebased": false
 # A check is added from the form: name, command and paths.
-click 540 487
+click Add check
+text Paths (optional)
+disabled Add
+shot form
 type lint
-click 740 487
+click Command
 type make lint
-click 990 487
+click Paths (optional)
 type docs/**, *.md
 click Add
 within 10 file $REPO/.agent-hub/checks.json "name": "lint"
 file $REPO/.agent-hub/checks.json "docs/**"
 file $REPO/.agent-hub/checks.json "*.md"
 text Remove lint
+notext Paths (optional)
 shot added
+# A name another check has is refused, and the form stays.
+click Add check
+type unit
+click Command
+type make unit
+click Add
+textmatch .*"unit" is used by another check.*
+text Paths (optional)
+click Cancel
+notext Paths (optional)
 # Required off, and a check removed.
 click Require unit
 within 10 file $REPO/.agent-hub/checks.json "required": false

@@ -102,6 +102,7 @@ mod tickets_view;
 mod title_bar;
 mod trail;
 mod upcoming;
+mod usage_meter;
 mod usage_resets;
 mod work_circle;
 mod work_state;

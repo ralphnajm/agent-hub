@@ -25,7 +25,8 @@ text main · no upstream
 shot graph
 # The repo's name opens its settings.
 click Repo settings
-text Remote: None
+text Remove repo
+notext Remote
 click Close Settings
 text Start the demo
 sh touch "$HOME/hold-tree"

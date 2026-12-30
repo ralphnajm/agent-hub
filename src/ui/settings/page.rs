@@ -13,8 +13,7 @@ use std::path::PathBuf;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ListHorizontalSizingBehavior, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder as _, px, uniform_list,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
@@ -24,16 +23,14 @@ use super::{Change, changes, store};
 use crate::config;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::outcomes::{Outcome, say};
-use crate::ui::parts::Selectable as _;
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::parts::{Selectable as _, SettingRow, settings_heading, settings_line, settings_page, settings_title};
+use crate::ui::repo_settings::badge;
+use crate::ui::sizes::{IconSize, SizeExt as _, Text, space};
 use crate::ui::workspace::Catalog;
 use ar_agents::{AgentKind, DetectedAgent, Provider};
 use ar_data::Actor;
 use ar_store::settings::schema::{self, Def, Kind, Tab};
 use ar_store::storage_sweep::StorageAction;
-
-/// The widest the settings read.
-pub(super) const COLUMN: f32 = 720.;
 
 /// The group of General the user's profile shows under, after its settings.
 const PROFILE: &str = "Profile";
@@ -530,73 +527,28 @@ impl SettingsPage {
         let rows = found.iter().enumerate().map(|(index, def)| {
             let def: &'static Def = def;
             let value = self.value_label(def, cx);
-            h_flex()
-                .id(("settings-result", index))
-                .w_full()
-                .px_3()
-                .py_2p5()
-                .gap_3()
-                .rounded(theme.radius_lg)
-                .cursor_pointer()
-                .hover(|this| this.bg(theme.secondary.opacity(0.6)))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_0p5()
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    div().font_weight(FontWeight::MEDIUM).child(SharedString::from(def.label.clone())),
-                                )
-                                .when_some(def.group.clone(), |this, group| {
-                                    this.child(
-                                        div().text_color(theme.muted_foreground).child(SharedString::from(group)),
-                                    )
-                                }),
-                        )
-                        .when(!def.description.is_empty(), |this| {
-                            this.child(
-                                div()
-                                    .text(Text::Xs, cx)
-                                    .text_color(theme.muted_foreground)
-                                    .child(SharedString::from(def.description.clone())),
-                            )
-                        }),
-                )
-                .when_some(value, |this, value| {
-                    this.child(
-                        div()
-                            .max_w(px(220.))
-                            .truncate()
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(value)),
-                    )
-                })
-                .child(
+            // The words found may be in its description, which its own row doesn't show.
+            SettingRow::new(format!("settings-result-{index}"), def.label.clone())
+                .detail(def.group.clone().unwrap_or_default())
+                .hint(def.description.clone())
+                .control(
                     div()
-                        .flex_none()
-                        .px_1p5()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(theme.border)
-                        .text(Text::Xs, cx)
+                        .max_w(px(220.))
+                        .truncate()
                         .text_color(theme.muted_foreground)
-                        .child(def.tab.label()),
+                        .child(SharedString::from(value.unwrap_or_default())),
                 )
+                .control(badge(def.tab.label(), cx))
+                .build(cx)
+                .cursor_pointer()
+                .tab_index(0)
+                .selectable(false, cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.jump(def, window, cx)))
                 .into_any_element()
         });
         let count = found.len();
-        v_flex()
-            .w_full()
-            .max_w(px(COLUMN))
-            .mx_auto()
-            .px_6()
-            .py_8()
-            .gap_1()
-            .child(div().pb_3().text(Text::Sm, cx).text_color(theme.muted_foreground).child(match count {
+        settings_page(cx)
+            .child(div().pb(space::S).text_color(theme.muted_foreground).child(match count {
                 0 => "No settings match".to_owned(),
                 1 => "1 setting".to_owned(),
                 count => format!("{count} settings"),
@@ -608,20 +560,8 @@ impl SettingsPage {
     /// The open tab: its title, then its settings, a group at a time. Each is
     /// a child of the scrolled list, so a search can scroll to it.
     fn render_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let mut children: Vec<AnyElement> = vec![
-            div()
-                .w_full()
-                .max_w(px(COLUMN))
-                .mx_auto()
-                .px_6()
-                .pt_8()
-                .pb_4()
-                .text(Text::Xl, cx)
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(self.tab.label())
-                .into_any_element(),
-        ];
+        let title = settings_title(self.tab.label(), cx);
+        let mut children: Vec<AnyElement> = vec![settings_line(title).pt(space::XXL).into_any_element()];
         let mut group: Option<&str> = None;
         for def in schema::of_tab(self.tab) {
             if def.group.is_some() && def.group.as_deref() != group {
@@ -635,35 +575,13 @@ impl SettingsPage {
                 children.push(self.render_servers(cx));
                 continue;
             }
-            children.push(
-                div()
-                    .w_full()
-                    .max_w(px(COLUMN))
-                    .mx_auto()
-                    .px_6()
-                    .child(self.render_row(def, window, cx))
-                    .into_any_element(),
-            );
+            children.push(settings_line(self.render_row(def, window, cx)).into_any_element());
         }
         if let Some(done) = group {
             children.extend(self.render_group_extras(done, cx));
         }
         children.extend(self.render_sections(cx));
-        if self.tab == Tab::Keyboard {
-            children.push(
-                div()
-                    .w_full()
-                    .max_w(px(COLUMN))
-                    .mx_auto()
-                    .px_6()
-                    .pt_3()
-                    .text(Text::Xs, cx)
-                    .text_color(theme.muted_foreground)
-                    .child("Click a shortcut, then press its new keys. Escape cancels.")
-                    .into_any_element(),
-            );
-        }
-        children.push(div().h_12().into_any_element());
+        children.push(div().h(space::XXXL).into_any_element());
         div()
             .id("settings-tab")
             .size_full()
@@ -682,27 +600,10 @@ impl SettingsPage {
     }
 
     pub(super) fn render_group(def: &Def, cx: &App) -> AnyElement {
-        let theme = cx.theme();
         let provider = Provider::ALL.into_iter().find(|provider| Some(provider.name()) == def.group.as_deref());
-        div()
-            .w_full()
-            .max_w(px(COLUMN))
-            .mx_auto()
-            .px_6()
-            .pt_6()
-            .pb_2()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .text(Text::Base, cx)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when_some(provider, |this, provider| {
-                        this.child(crate::ui::assets::provider_icon(provider).size(IconSize::Md.px()))
-                    })
-                    .child(SharedString::from(def.group.clone().unwrap_or_default()))
-                    .child(div().flex_1().h(px(1.)).ml_2().bg(theme.border)),
-            )
-            .into_any_element()
+        let mark = provider
+            .map(|provider| crate::ui::assets::provider_icon(provider).size(IconSize::Md.px()).into_any_element());
+        settings_line(settings_heading(def.group.clone().unwrap_or_default(), mark, None, cx)).into_any_element()
     }
 }
 

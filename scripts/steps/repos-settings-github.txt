@@ -14,7 +14,7 @@ click Repos
 settled
 rclick 124 96
 click Settings
-text Clean up now
+text Remove repo
 shot switch
 # Off is the repo's own row, and nothing of it is on the connection.
 click Sync pull requests from GitHub

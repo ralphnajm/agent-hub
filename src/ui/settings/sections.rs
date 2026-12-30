@@ -5,19 +5,20 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, FontWeight, IntoElement, ParentElement as _, SharedString, Styled as _,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, IntoElement, ParentElement as _, SharedString, Styled as _, div,
+    prelude::FluentBuilder as _,
 };
 use gpui_component::button::Button;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::page::{PageEvent, SettingsPage};
 use super::store;
 use crate::ui::avatar::BotAvatar;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::mcp_servers::McpServersView;
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::parts::{SettingRow, settings_group, settings_line};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text, space};
 use ar_data::Entity as _;
 use ar_data::sync::{ConnectorState, ConnectorStatus, Unsent};
 use ar_profiles::{Avatar, GithubStatus, Profile};
@@ -28,9 +29,6 @@ use ar_store::storage_sweep::{self, CleanUp, StorageSummary};
 use ar_store::threads::{ago, relative_time};
 use ar_tasks::connection::connections;
 use ar_tasks::{Connection, Host};
-
-/// The widest the rows read, as the declared settings.
-const COLUMN: f32 = 720.;
 
 impl SettingsPage {
     /// What the app draws in `tab` after its settings.
@@ -45,17 +43,14 @@ impl SettingsPage {
     /// The MCP servers every session gets.
     pub(super) fn render_servers(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let view = self.servers_view.get_or_insert_with(|| cx.new(McpServersView::new));
-        column(div().pt_6().child(view.clone())).into_any_element()
+        settings_line(view.clone()).into_any_element()
     }
 
     /// The deleted bots, kept for a while to restore. Nothing when there are none.
     fn render_deleted_bots(cx: &mut Context<Self>) -> Vec<AnyElement> {
         let now = crate::clock::now();
         let deleted = BotStore::new(crate::data::hub(cx), bots_dir(), bots_trash_dir()).deleted(now);
-        if deleted.is_empty() {
-            return Vec::new();
-        }
-        let mut rows = vec![group("Deleted bots", cx)];
+        let mut rows = Vec::new();
         for bot in deleted {
             let days_left = bot.purged_at().map_or(0, |at| u64::try_from(at - now).unwrap_or(0).div_ceil(24 * 60 * 60));
             let description = format!(
@@ -73,37 +68,39 @@ impl SettingsPage {
                     cx.emit(PageEvent::RestoreBot(id.clone()));
                     cx.notify();
                 }));
-            let avatar = BotAvatar::new(bot.id.clone(), IconSize::Xl.px());
-            let row = div().flex_1().min_w_0().child(row(&bot.name, &description, restore.into_any_element(), cx));
-            rows.push(column(h_flex().pl_3().child(avatar).child(row)).into_any_element());
+            let row = SettingRow::new(format!("deleted-bot-{}", bot.id), bot.name)
+                .mark(BotAvatar::new(bot.id.clone(), IconSize::Xl.px()))
+                .hint(description)
+                .control(restore);
+            rows.push(row.build(cx).into_any_element());
         }
-        rows
+        group("Deleted bots", rows, cx)
     }
 
     fn render_reviewed(cx: &mut Context<Self>) -> Vec<AnyElement> {
         let hub = crate::data::hub(cx);
         let repos = store().read(|settings| settings.repos.clone());
-        let mut rows = vec![group("Reviewed files", cx)];
+        let mut rows = Vec::new();
         for repo in repos {
             let count = hub.read(|read| ar_tasks::reviews::marks(read, &repo)).map_or(0, |marks| marks.files());
+            if count == 0 {
+                continue;
+            }
             let name = path_name(&repo);
-            let description = match count {
-                0 => "No files marked reviewed".to_owned(),
-                1 => "1 file marked reviewed".to_owned(),
-                count => format!("{count} files marked reviewed"),
-            };
-            let clear = Button::new(SharedString::from(format!("reviewed-clear-{}", repo.display())))
+            let detail = if count == 1 { "1 file".to_owned() } else { format!("{count} files") };
+            let repo_id = repo.display().to_string();
+            let clear = Button::new(SharedString::from(format!("reviewed-clear-{repo_id}")))
                 .label("Clear")
                 .small()
                 .outline()
-                .disabled(count == 0)
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(PageEvent::ClearReviewed(repo.clone()));
                     cx.notify();
                 }));
-            rows.push(column(row(&name, &description, clear.into_any_element(), cx)).into_any_element());
+            let row = SettingRow::new(format!("reviewed-{repo_id}"), name).detail(detail).control(clear);
+            rows.push(row.build(cx).into_any_element());
         }
-        rows
+        group("Reviewed files", rows, cx)
     }
 
     /// Who the user is, under the profile's settings in General: one
@@ -115,36 +112,33 @@ impl SettingsPage {
     fn render_profiles(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let repos = store().read(|settings| settings.repos.clone());
         self.look_up_profiles(&repos, false, cx);
-        let repo = repos.first().map_or_else(|| Path::new("."), PathBuf::as_path);
-        let detail = match seen(repo, cx).as_ref() {
-            Some(profile) => match profile.github_status {
-                GithubStatus::SignedIn => h_flex()
-                    .gap_2()
-                    .child(crate::ui::avatar::face(&ar_tasks::Party::operator(), IconSize::Lg, cx))
-                    .child(format!("Signed in as {}", profile.github_login.as_deref().unwrap_or(&profile.name)))
-                    .into_any_element(),
-                GithubStatus::CliNotFound => {
-                    muted("GitHub CLI not found. Install gh or run Agent Hub from the host.", cx).into_any_element()
-                }
-                GithubStatus::NotSignedIn => muted("Not signed in (run gh auth login)", cx).into_any_element(),
-                GithubStatus::Unavailable => muted("Couldn’t check GitHub sign-in", cx).into_any_element(),
-                GithubStatus::Checking => muted("Checking…", cx).into_any_element(),
-            },
-            None => muted("Checking…", cx).into_any_element(),
-        };
-        let mut rows = vec![column(row("GitHub status", "", detail, cx)).into_any_element()];
-        rows.push(group("Git identity, by repo", cx));
+        let mut rows = Vec::new();
         for repo in repos {
-            let detail = match seen(&repo, cx).as_ref() {
-                Some(profile) => person(profile, profile.email.as_deref().unwrap_or("No email set"), cx),
-                None => muted("Reading…", cx).into_any_element(),
-            };
-            rows.push(
-                column(row(&path_name(&repo), "From git config, as commits here are made", detail, cx))
-                    .into_any_element(),
-            );
+            let id = format!("identity-{}", repo.display());
+            let row = SettingRow::new(id, path_name(&repo)).control(match seen(&repo, cx).as_ref() {
+                Some(profile) => person(profile, cx),
+                None => div().text_color(cx.theme().muted_foreground).child("Reading…").into_any_element(),
+            });
+            rows.push(row.build(cx).into_any_element());
         }
-        rows
+        group("Git identity, by repo", rows, cx)
+    }
+
+    /// Whether the user is signed in to GitHub, and as whom.
+    pub(super) fn github_line(cx: &App) -> String {
+        let repos = store().read(|settings| settings.repos.clone());
+        let Some(profile) = seen(repos.first().map_or(Path::new("."), PathBuf::as_path), cx) else {
+            return "Checking…".to_owned();
+        };
+        match profile.github_status {
+            GithubStatus::SignedIn => {
+                format!("Signed in as {}", profile.github_login.as_deref().unwrap_or(&profile.name))
+            }
+            GithubStatus::CliNotFound => "GitHub CLI not found. Install gh or run Agent Hub from the host".to_owned(),
+            GithubStatus::NotSignedIn => "Not signed in (run gh auth login)".to_owned(),
+            GithubStatus::Unavailable => "Couldn’t check GitHub sign-in".to_owned(),
+            GithubStatus::Checking => "Checking…".to_owned(),
+        }
     }
 
     /// Asks who the user is in each of `repos`, once, or again when
@@ -204,63 +198,18 @@ pub(super) fn picker_menu<I: Into<gpui::ElementId>>(
         })
 }
 
-/// A labeled row, as the declared settings draw theirs.
-pub(super) fn row(label: &str, description: &str, control: AnyElement, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    h_flex()
-        .gap_4()
-        .px_3()
-        .py_3()
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_0p5()
-                .child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(label.to_owned())))
-                .when(!description.is_empty(), |this| {
-                    this.child(
-                        div()
-                            .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(description.to_owned())),
-                    )
-                }),
-        )
-        .child(div().flex_none().child(control))
+/// A setting of a dialog, as those of a page.
+pub(super) fn row(id: impl Into<SharedString>, label: &str, hint: &str, control: AnyElement, cx: &App) -> AnyElement {
+    SettingRow::new(id, label.to_owned()).hint(hint.to_owned()).control(control).build(cx).into_any_element()
 }
 
-/// A heading within a tab.
-fn group(title: &str, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    column(
-        h_flex()
-            .pt_6()
-            .pb_2()
-            .gap_2()
-            .text(Text::Base, cx)
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(SharedString::from(title.to_owned()))
-            .child(div().flex_1().h(px(1.)).ml_2().bg(theme.border)),
-    )
-    .into_any_element()
+/// A group of `rows` a tab draws after its settings; nothing without any.
+fn group(title: &'static str, rows: Vec<AnyElement>, cx: &App) -> Vec<AnyElement> {
+    settings_group(title, None, rows, cx).map(|group| settings_line(group).into_any_element()).into_iter().collect()
 }
 
-/// The column the settings read in.
-fn column(child: impl IntoElement) -> gpui::Div {
-    div().w_full().max_w(px(COLUMN)).mx_auto().px_6().child(child)
-}
-
-fn muted(text: &str, cx: &App) -> impl IntoElement {
-    div()
-        .px_3()
-        .py_2()
-        .text(Text::Sm, cx)
-        .text_color(cx.theme().muted_foreground)
-        .child(SharedString::from(text.to_owned()))
-}
-
-/// A person: their avatar or initials, name and `detail`.
-fn person(profile: &Profile, detail: &str, cx: &App) -> AnyElement {
+/// A person: their avatar or initials, name and address.
+fn person(profile: &Profile, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let avatar = match &profile.avatar {
         Avatar::Image(path) => gpui::img(path.clone()).size(IconSize::Lg.px()).rounded_full().into_any_element(),
@@ -275,12 +224,13 @@ fn person(profile: &Profile, detail: &str, cx: &App) -> AnyElement {
             .child(SharedString::from(text.clone()))
             .into_any_element(),
     };
+    let email = profile.email.as_deref().unwrap_or("No email set").to_owned();
     h_flex()
-        .gap_2()
+        .min_w_0()
+        .gap(space::S)
         .child(avatar)
-        .child(v_flex().child(div().text(Text::Sm, cx).child(SharedString::from(profile.name.clone()))).child(
-            div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(SharedString::from(detail.to_owned())),
-        ))
+        .child(SharedString::from(profile.name.clone()))
+        .child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(SharedString::from(email)))
         .into_any_element()
 }
 

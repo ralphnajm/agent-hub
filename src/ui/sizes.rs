@@ -161,6 +161,10 @@ pub enum RowHeight {
     Fact,
     /// A property that is only read, in a preview.
     Preview,
+    /// A setting and its control.
+    Setting,
+    /// A setting with a line under its name.
+    SettingHint,
 }
 
 impl RowHeight {
@@ -174,9 +178,11 @@ impl RowHeight {
             Self::List => 40.,
             Self::Detail => 60.,
             Self::Preview => 28.,
+            Self::Setting => 48.,
+            Self::SettingHint => 64.,
         };
         let more = sm - Text::Sm.nominal().1;
-        let detail = if self == Self::Detail { xs - Text::Xs.nominal().1 } else { 0. };
+        let detail = if matches!(self, Self::Detail | Self::SettingHint) { xs - Text::Xs.nominal().1 } else { 0. };
         height + more + detail
     }
 
@@ -267,11 +273,13 @@ mod tests {
                 RowHeight::List,
                 RowHeight::Fact,
                 RowHeight::Preview,
+                RowHeight::Setting,
+                RowHeight::SettingHint,
             ]
             .map(|row| height(row, 1., compact))
         };
-        assert_eq!(heights(false).map(f32::round), [32., 36., 60., 40., 36., 28.]);
-        assert_eq!(heights(true).map(f32::round), [32., 32., 60., 36., 36., 28.]);
+        assert_eq!(heights(false).map(f32::round), [32., 36., 60., 40., 36., 28., 48., 64.]);
+        assert_eq!(heights(true).map(f32::round), [32., 32., 60., 36., 36., 28., 48., 64.]);
     }
 
     #[test]

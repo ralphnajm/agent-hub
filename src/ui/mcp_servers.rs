@@ -10,20 +10,20 @@
 use std::collections::BTreeMap;
 
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
-    px,
+    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_component::button::Button;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
 use crate::data::{self, Live};
-use crate::ui::icons::{IconName, icon};
+use crate::ui::icons::IconName;
 use crate::ui::mcp_dialog::{self, McpDialog};
 use crate::ui::mcp_import;
-use crate::ui::repo_settings::{list, mono, muted, name as name_label, row};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::parts::{Selectable as _, SettingRow, heading_button, settings_group, settings_note};
+use crate::ui::repo_settings::{mono, muted};
+use crate::ui::sizes::{SizeExt as _, Type, space};
 use ar_data::Actor;
 use ar_store::mcp::{self as store, Health, McpAction, McpServer, McpState, SignInStatus, Transport};
 
@@ -120,54 +120,50 @@ impl McpServersView {
             None => format!("{} · {status}", server.name),
         };
         let tip = SharedString::from(reason.unwrap_or_default());
-        row(cx)
-            .id(("server", index))
-            .role(gpui::Role::ListItem)
-            // Its name and how it's doing, to find it by.
-            .aria_label(SharedString::from(named))
-            .cursor_pointer()
-            .hover(|this| this.bg(theme.secondary.opacity(0.5)))
-            .on_click(move |_, window, cx| McpDialog::edit(edited.clone(), window, cx))
-            .child(div().size(px(8.)).flex_none().rounded_full().bg(color))
-            .child(name_label(&server.name))
-            .child(div().flex_1().min_w_0().child(mono(server.transport.summary(), cx)))
-            .when_some(tools, |this, tools| {
-                this.child(muted(if tools == 1 { "1 tool".into() } else { format!("{tools} tools") }, cx))
-            })
-            .child(div().id(("server-status", index)).flex_none().text_color(color).child(status).when(
+        let status =
+            div().id(("server-status", index)).flex_none().text_color(color).child(status).when(
                 !tip.is_empty(),
                 |this| {
                     this.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                 },
-            ))
-            .when_some(sign_in, |this, busy| {
-                let id = server.id.clone();
-                this.child(
-                    Button::new(("sign-in", index))
-                        .label(if busy { "Signing in" } else { "Sign in" })
-                        .small()
-                        .disabled(busy)
-                        .tooltip("In your browser")
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            // Otherwise the row opens its form too.
-                            cx.stop_propagation();
-                            Self::sign_in(id.clone(), cx);
-                        })),
-                )
-            })
-            .child({
-                let id = server.id.clone();
-                Switch::new(("server-on", index))
-                    .checked(server.enabled)
-                    .tooltip("For new sessions")
-                    .accessibility_label(SharedString::from(format!("Use {}", server.name)))
-                    .on_click(cx.listener(move |_, on: &bool, _, cx| {
-                        // Otherwise the row opens its form too.
-                        cx.stop_propagation();
-                        Self::set_enabled(id.clone(), *on, cx);
-                        cx.notify();
-                    }))
-            })
+            );
+        let sign_in = sign_in.map(|busy| {
+            let id = server.id.clone();
+            Button::new(("sign-in", index))
+                .label(if busy { "Signing in" } else { "Sign in" })
+                .small()
+                .disabled(busy)
+                .tooltip("In your browser")
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    // Otherwise the row opens its form too.
+                    cx.stop_propagation();
+                    Self::sign_in(id.clone(), cx);
+                }))
+        });
+        let id = server.id.clone();
+        let on = Switch::new(("server-on", index))
+            .checked(server.enabled)
+            .tooltip("For new sessions")
+            .accessibility_label(SharedString::from(format!("Use {}", server.name)))
+            .on_click(cx.listener(move |_, on: &bool, _, cx| {
+                // Otherwise the row opens its form too.
+                cx.stop_propagation();
+                Self::set_enabled(id.clone(), *on, cx);
+                cx.notify();
+            }));
+        let tools = tools.map(|tools| muted(if tools == 1 { "1 tool".into() } else { format!("{tools} tools") }, cx));
+        SettingRow::new(format!("server-{index}"), server.name.clone())
+            .mark(div().size(space::S).rounded_full().bg(color))
+            .detail(mono(server.transport.summary(), cx))
+            .control(h_flex().gap(space::M).children(tools).child(status).children(sign_in).child(on))
+            .build(cx)
+            .role(gpui::Role::ListItem)
+            // Its name and how it's doing, to find it by.
+            .aria_label(SharedString::from(named))
+            .cursor_pointer()
+            .tab_index(0)
+            .selectable(false, cx)
+            .on_click(move |_, window, cx| McpDialog::edit(edited.clone(), window, cx))
             .into_any_element()
     }
 }
@@ -196,26 +192,24 @@ impl Render for McpServersView {
         } else {
             "Changes apply to new sessions and a chat's next resume."
         };
+        let add =
+            heading_button("open-add", IconName::Plus, "Add MCP").on_click(|_, window, cx| McpDialog::add(window, cx));
+        let failed =
+            failed.map(|error| div().text_color(theme.danger).child(SharedString::from(error)).into_any_element());
         v_flex()
-            .gap_2()
-            .text(Text::Sm, cx)
+            .typeset(Type::Body, cx)
+            .children(settings_group(
+                "MCP servers",
+                Some(add.into_any_element()),
+                failed.into_iter().chain(rows).collect(),
+                cx,
+            ))
             .child(
-                h_flex()
-                    .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).text(Text::Base, cx).child("MCP servers"))
-                    .child(
-                        Button::new("open-add")
-                            .icon(icon(IconName::Plus, IconSize::Sm))
-                            .label("Add MCP")
-                            .small()
-                            .outline()
-                            .on_click(|_, window, cx| McpDialog::add(window, cx)),
-                    ),
+                v_flex()
+                    .pt(space::S)
+                    .gap(space::XS)
+                    .child(mcp_import::connectors_note(cx))
+                    .child(settings_note(applies, cx)),
             )
-            .when_some(failed, |this, error| {
-                this.child(div().text_color(theme.danger).child(SharedString::from(error)))
-            })
-            .child(list(rows.is_empty(), rows.into_iter(), cx))
-            .child(mcp_import::connectors_note(cx))
-            .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(applies))
     }
 }

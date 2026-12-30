@@ -1,5 +1,5 @@
 //! The parts every screen is made of: what a row looks like selected, a sidebar's heading and rows,
-//! tabs, properties, and the message box with its Send. A screen takes them from here and adds only
+//! tabs, properties, a page of settings, and the message box with its Send. A screen takes them from here and adds only
 //! what's its own. The empty state (`ui::empty`) and the path in the top bar (`ui::breadcrumbs`) are
 //! parts too.
 //!
@@ -8,6 +8,7 @@
 
 mod message_box;
 mod properties;
+mod settings;
 mod sidebar;
 mod state;
 mod tabs;
@@ -16,9 +17,13 @@ pub use message_box::{BoxState, PLACEHOLDER, message_box, message_text, send_but
 pub use properties::{
     fact, fact_name, facts, property_column, property_heading, property_list, property_row, property_section,
 };
+pub use settings::{
+    SettingRow, path_text, settings_group, settings_heading, settings_line, settings_note, settings_page,
+    settings_title,
+};
 pub use sidebar::{SidebarRow, heading_button, sidebar_heading, sidebar_note};
 pub use state::{Selectable, muted_ink};
-pub use tabs::{Tab, Tabs};
+pub use tabs::{Segments, Tab, Tabs};
 
 #[cfg(test)]
 mod tests {
@@ -46,7 +51,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(read, 8, "a shared part moved: its file is no longer read here");
+        assert_eq!(read, 9, "a shared part moved: its file is no longer read here");
         assert!(problems.is_empty(), "spacing outside the scale:\n{}", problems.join("\n"));
     }
 }

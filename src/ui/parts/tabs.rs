@@ -1,5 +1,6 @@
 //! A group of tabs: a label or an icon each, with a count where there's one. The keyboard is on the
-//! group as a whole, and the arrows move between its tabs.
+//! group as a whole, and the arrows move between its tabs. On a track of their own they're the
+//! choices of a setting ([`Segments`]).
 
 use std::rc::Rc;
 
@@ -10,7 +11,7 @@ use gpui::{
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, h_flex};
 
-use super::state::{Selectable as _, muted_ink, ring};
+use super::state::{Selectable as _, muted_ink, ring, track};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Type, space};
 
@@ -58,6 +59,8 @@ pub struct Tabs {
     tabs: Vec<Tab>,
     selected: usize,
     on_pick: OnPick,
+    /// The choices of a setting, on a track that joins them.
+    choices: bool,
 }
 
 impl Tabs {
@@ -69,7 +72,36 @@ impl Tabs {
         selected: usize,
         on_pick: impl Fn(usize, &mut Window, &mut App) + 'static,
     ) -> Self {
-        Self { id: id.into(), focus, tabs, selected, on_pick: Rc::new(on_pick) }
+        Self { id: id.into(), focus, tabs, selected, on_pick: Rc::new(on_pick), choices: false }
+    }
+}
+
+/// One of a few, all in sight: an either-or choice, or one of three.
+#[derive(IntoElement)]
+pub struct Segments {
+    id: SharedString,
+    choices: Vec<Tab>,
+    selected: usize,
+    on_pick: OnPick,
+}
+
+impl Segments {
+    pub fn new(
+        id: impl Into<SharedString>,
+        choices: Vec<Tab>,
+        selected: usize,
+        on_pick: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self { id: id.into(), choices, selected, on_pick: Rc::new(on_pick) }
+    }
+}
+
+impl RenderOnce for Segments {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self { id, choices, selected, on_pick } = self;
+        let key = SharedString::from(format!("{id}-focus"));
+        let focus = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle()).read(cx).clone();
+        Tabs { id: id.into(), focus, tabs: choices, selected, on_pick, choices: true }
     }
 }
 
@@ -87,7 +119,7 @@ fn stepped(key: &str, selected: usize, count: usize) -> Option<usize> {
 
 impl RenderOnce for Tabs {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { id, focus, tabs, selected, on_pick } = self;
+        let Self { id, focus, tabs, selected, on_pick, choices } = self;
         // The one shown stays in view where they don't all fit.
         let shown = window.use_keyed_state(id.clone(), cx, |_, _| (ScrollHandle::new(), usize::MAX));
         let scroll = shown.update(cx, |(scroll, last), _| {
@@ -98,12 +130,20 @@ impl RenderOnce for Tabs {
             scroll.clone()
         });
         let (count, step, handle) = (tabs.len(), on_pick.clone(), focus.clone());
+        let (height, segment) = (RowHeight::Heading.px(cx), RowHeight::Heading.px(cx) - space::XS);
+        let (group, one) = if choices {
+            (gpui::Role::RadioGroup, gpui::Role::RadioButton)
+        } else {
+            (gpui::Role::TabList, gpui::Role::Tab)
+        };
         h_flex()
             .id(id)
-            .role(gpui::Role::TabList)
+            .role(group)
             .track_focus(&focus.tab_index(0).tab_stop(true))
             .min_w_0()
-            .h(RowHeight::Heading.px(cx))
+            .h(height)
+            // As far around the segments as over and under them.
+            .when(choices, |this| this.flex_none().px((height - segment) / 2.).bg(track(cx)))
             .gap(space::XS)
             .overflow_x_scroll()
             .track_scroll(&scroll)
@@ -126,12 +166,12 @@ impl RenderOnce for Tabs {
                 let name = tab.name.clone();
                 h_flex()
                     .id(tab.id)
-                    .role(gpui::Role::Tab)
+                    .role(one)
                     .aria_label(tab.name)
                     .aria_selected(here)
                     .when(here, gpui::StatefulInteractiveElement::aria_active_descendant)
                     .flex_none()
-                    .h(RowHeight::Heading.px(cx) - space::XS)
+                    .h(segment)
                     .px(space::S)
                     .gap(space::XS)
                     .rounded(cx.theme().radius)

@@ -9,18 +9,21 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
+    px,
 };
 use gpui::{AppContext as _, Entity};
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
 use crate::data::{self, Live};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::outcomes::{Outcome, say};
+use crate::ui::parts::{SettingRow, heading_button, settings_group, settings_note, settings_page};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text, space};
 use ar_agents::config::{Decision, RepoConfig, Scope};
 use ar_agents::{DetectedAgent, Source};
 use ar_data::Actor;
@@ -38,9 +41,6 @@ type Worktrees = (Option<WorktreeSummary>, bool);
 
 /// The GitHub connection and the repos whose pull requests are switched off.
 type Pulls = (Option<Connection>, BTreeSet<PathBuf>);
-
-/// The widest the settings read.
-const COLUMN: f32 = 760.;
 
 pub struct RepoSettingsView {
     repo: PathBuf,
@@ -62,7 +62,7 @@ pub struct RepoSettingsView {
     embedded: bool,
     /// The repo's checks file as its main checkout has it: none without one, or what's wrong with it.
     checks: Result<Option<ChecksFile>, Vec<String>>,
-    /// The fields of the check being added, made with the first draw.
+    /// The check being added.
     add: Option<AddCheck>,
 }
 
@@ -71,6 +71,14 @@ struct AddCheck {
     name: Entity<InputState>,
     command: Entity<InputState>,
     paths: Entity<InputState>,
+    _events: [Subscription; 3],
+}
+
+impl AddCheck {
+    /// Whether it has what a check needs.
+    fn ready(&self, cx: &App) -> bool {
+        [&self.name, &self.command].iter().all(|input| !input.read(cx).value().trim().is_empty())
+    }
 }
 
 impl RepoSettingsView {
@@ -188,22 +196,39 @@ impl RepoSettingsView {
         };
         change(&mut file);
         if let Err(err) = checks::write(&self.repo, &file) {
-            tracing::warn!("Couldn't write the checks file: {err:#}");
+            say(Outcome::error(format!("Couldn't write {}: {err:#}", checks::FILE)).about("repo-checks"), cx);
         }
         self.checks = checks::read(&self.repo);
         cx.notify();
     }
 
+    /// Shows the fields of a new check, under the others.
+    fn open_check_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+        };
+        let (name, command, paths) =
+            (field("tests", window, cx), field("make test", window, cx), field("src/**, *.md", window, cx));
+        let events = [&name, &command, &paths].map(|input| {
+            cx.subscribe(input, |this: &mut Self, _, event: &InputEvent, cx| match event {
+                InputEvent::PressEnter { .. } => this.add_check(cx),
+                // Add is there once there's something to add.
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            })
+        });
+        name.update(cx, |name, cx| name.focus(window, cx));
+        self.add = Some(AddCheck { name, command, paths, _events: events });
+        cx.notify();
+    }
+
     fn add_check(&mut self, cx: &mut Context<Self>) {
-        let Some(add) = &self.add else { return };
+        let Some(add) = self.add.as_ref().filter(|add| add.ready(cx)) else { return };
         let (name, command, paths) = (
             add.name.read(cx).value().trim().to_owned(),
             add.command.read(cx).value().trim().to_owned(),
             add.paths.read(cx).value().to_string(),
         );
-        if name.is_empty() || command.is_empty() {
-            return;
-        }
         let paths: Vec<String> =
             paths.split(',').map(str::trim).filter(|path| !path.is_empty()).map(str::to_owned).collect();
         let check = Check {
@@ -215,160 +240,173 @@ impl RepoSettingsView {
             timeout_minutes: None,
             required: true,
         };
-        let problems = ChecksFile { checks: vec![check.clone()], ..ChecksFile::default() }.problems();
+        let mut file = self.checks.clone().ok().flatten().unwrap_or_default();
+        file.checks.push(check.clone());
+        let problems = file.problems();
         if !problems.is_empty() {
-            tracing::info!("Not a check: {}", problems.join("; "));
+            // Without where in the file it would be.
+            let said =
+                problems.iter().map(|problem| problem.split_once("].").map_or(problem.as_str(), |(_, said)| said));
+            say(Outcome::warning(said.collect::<Vec<_>>().join("; ")).about("repo-checks"), cx);
             return;
         }
+        self.add = None;
         self.change_checks(|file| file.checks.push(check), cx);
+    }
+
+    /// The fields of a new check: its name and command, and which changes it's for.
+    fn check_form(add: &AddCheck, new_file: bool, cx: &Context<Self>) -> AnyElement {
+        let field = |label: &'static str, input: &Entity<InputState>| {
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(space::XS)
+                .child(div().text_color(cx.theme().muted_foreground).child(label))
+                .child(Input::new(input).aria_label(label))
+        };
+        v_flex()
+            .py(space::S)
+            .gap(space::S)
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(space::S)
+                    // One under the other once the page is narrower than 560.
+                    .child(field("Name", &add.name).flex_basis(px(180.)))
+                    .child(field("Command", &add.command).flex_basis(px(372.))),
+            )
+            .child(field("Paths (optional)", &add.paths))
+            .children(new_file.then(|| settings_note(format!("Makes {} in the repo", checks::FILE), cx)))
+            .child(
+                h_flex()
+                    .gap(space::S)
+                    .child(
+                        Button::new("check-add")
+                            .label("Add")
+                            .small()
+                            .primary()
+                            .disabled(!add.ready(cx))
+                            .on_click(cx.listener(|this, _, _, cx| this.add_check(cx))),
+                    )
+                    .child(Button::new("check-cancel").label("Cancel").small().ghost().on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.add = None;
+                            cx.notify();
+                        },
+                    ))),
+            )
+            .into_any_element()
     }
 
     /// The repo's checks: what a review runs, and the gate before it merges. They're edited in
     /// `.agent-hub/checks.json` in the repo's checkout, which agents read and write too.
-    fn checks_section(&self, cx: &Context<Self>) -> AnyElement {
+    fn checks_section(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme();
         let mut rows: Vec<AnyElement> = Vec::new();
-        match &self.checks {
+        let file = match &self.checks {
             Err(problems) => {
-                for problem in problems {
+                for (n, problem) in problems.iter().enumerate() {
                     rows.push(
-                        row(cx)
-                            .id("checks-invalid")
+                        h_flex()
+                            .id(("checks-invalid", n))
                             .role(gpui::Role::Alert)
-                            .child(icon(IconName::CircleX, IconSize::Sm).text_color(theme.danger))
-                            .child(div().text_color(theme.danger).child(SharedString::from(problem.clone())))
+                            .aria_label(SharedString::from(problem.clone()))
+                            .py(space::XS)
+                            .gap(space::S)
+                            .text_color(theme.danger)
+                            .child(icon(IconName::CircleX, IconSize::Sm))
+                            .child(div().min_w_0().child(SharedString::from(problem.clone())))
                             .into_any_element(),
                     );
                 }
                 rows.push(
-                    row(cx)
-                        .child(muted(format!("Fix {} to edit the checks here", checks::FILE), cx))
-                        .into_any_element(),
+                    settings_note(format!("Fix {} to edit the checks here", checks::FILE), cx).into_any_element(),
                 );
+                return settings_group("Checks", None, rows, cx);
             }
-            Ok(file) => {
-                let file_ref = file.clone().unwrap_or_default();
-                for (key, label, on) in [
-                    ("fetch", "Fetch the base branch before a merge", file_ref.gate.fetch_base),
-                    ("rebase", "Require the branch to be rebased on the base", file_ref.gate.require_rebased),
-                ] {
-                    rows.push(
-                        row(cx)
-                            .child(name(label))
-                            .child(div().flex_1().min_w_0())
-                            .child(
-                                Switch::new(SharedString::from(format!("checks-gate-{key}")))
-                                    .checked(on)
-                                    .accessibility_label(label)
-                                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                                        let on = *on;
-                                        this.change_checks(
-                                            |file| {
-                                                if key == "fetch" {
-                                                    file.gate.fetch_base = on;
-                                                } else {
-                                                    file.gate.require_rebased = on;
-                                                }
-                                            },
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .into_any_element(),
+            Ok(file) => file,
+        };
+        let gate = file.as_ref().map_or_default(|file| file.gate);
+        for (key, label, on) in [
+            ("fetch", "Fetch the base branch before a merge", gate.fetch_base),
+            ("rebase", "Require the branch to be rebased on the base", gate.require_rebased),
+        ] {
+            let control = Switch::new(SharedString::from(format!("checks-gate-{key}")))
+                .checked(on)
+                .accessibility_label(label)
+                .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                    let on = *on;
+                    this.change_checks(
+                        |file| {
+                            if key == "fetch" {
+                                file.gate.fetch_base = on;
+                            } else {
+                                file.gate.require_rebased = on;
+                            }
+                        },
+                        cx,
                     );
-                }
-                for (n, check) in file_ref.checks.iter().enumerate() {
-                    let required = check.required;
-                    let paths = if check.paths.is_empty() { "always".to_owned() } else { check.paths.join(", ") };
-                    rows.push(
-                        row(cx)
-                            .id(SharedString::from(format!("check-setting-{n}")))
-                            .child(name(&check.name))
-                            .child(div().flex_1().min_w_0().child(mono(format!("{} · {paths}", check.command), cx)))
-                            .child(
-                                Switch::new(SharedString::from(format!("check-required-{n}")))
-                                    .checked(required)
-                                    .accessibility_label(format!("Require {}", check.name))
-                                    .tooltip("A merge waits for it to pass")
-                                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                                        let on = *on;
-                                        this.change_checks(
-                                            |file| {
-                                                if let Some(check) = file.checks.get_mut(n) {
-                                                    check.required = on;
-                                                }
-                                            },
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                Button::new(SharedString::from(format!("check-remove-{n}")))
-                                    .icon(icon(IconName::Trash, IconSize::Sm))
-                                    .ghost()
-                                    .small()
-                                    .tooltip("Remove the check")
-                                    .accessibility_label(format!("Remove {}", check.name))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.change_checks(
-                                            |file| {
-                                                if n < file.checks.len() {
-                                                    file.checks.remove(n);
-                                                }
-                                            },
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .into_any_element(),
-                    );
-                }
-                if let Some(add) = &self.add {
-                    rows.push(
-                        row(cx)
-                            .child(div().w(px(140.)).child(Input::new(&add.name)))
-                            .child(div().flex_1().min_w_0().child(Input::new(&add.command)))
-                            .child(div().flex_1().min_w_0().child(Input::new(&add.paths)))
-                            .child(
-                                Button::new("check-add")
-                                    .icon(icon(IconName::Plus, IconSize::Sm))
-                                    .label("Add")
-                                    .small()
-                                    .outline()
-                                    .on_click(cx.listener(|this, _, _, cx| this.add_check(cx))),
-                            )
-                            .into_any_element(),
-                    );
-                }
-                if file.is_none() {
-                    rows.insert(
-                        0,
-                        row(cx)
-                            .child(muted(format!("No checks yet: {} is made with the first one", checks::FILE), cx))
-                            .into_any_element(),
-                    );
-                }
-            }
+                }));
+            rows.push(SettingRow::new(format!("gate-{key}"), label).control(control).build(cx).into_any_element());
         }
-        v_flex()
-            .gap_2()
-            .child(div().text(Text::Base, cx).font_weight(FontWeight::SEMIBOLD).child("Checks"))
-            .child(list(false, rows.into_iter(), cx))
-            .into_any_element()
+        for (n, check) in file.iter().flat_map(|file| &file.checks).enumerate() {
+            let what = std::iter::once(check.command.clone())
+                .chain((!check.paths.is_empty()).then(|| check.paths.join(", ")))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let remove = Button::new(SharedString::from(format!("check-remove-{n}")))
+                .icon(icon(IconName::Trash, IconSize::Sm))
+                .ghost()
+                .small()
+                .tooltip("Remove the check")
+                .accessibility_label(format!("Remove {}", check.name))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.change_checks(
+                        |file| {
+                            if n < file.checks.len() {
+                                file.checks.remove(n);
+                            }
+                        },
+                        cx,
+                    );
+                }));
+            let required = Switch::new(SharedString::from(format!("check-required-{n}")))
+                .checked(check.required)
+                .accessibility_label(format!("Require {}", check.name))
+                .tooltip("A merge waits for it to pass")
+                .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                    let on = *on;
+                    this.change_checks(
+                        |file| {
+                            if let Some(check) = file.checks.get_mut(n) {
+                                check.required = on;
+                            }
+                        },
+                        cx,
+                    );
+                }));
+            rows.push(
+                SettingRow::new(format!("check-setting-{n}"), check.name.clone())
+                    .detail(mono(what, cx))
+                    .control(remove)
+                    .control(required)
+                    .build(cx)
+                    .into_any_element(),
+            );
+        }
+        rows.extend(self.add.as_ref().map(|add| Self::check_form(add, file.is_none(), cx)));
+        let add = heading_button("open-check-form", IconName::Plus, "Add check")
+            .disabled(self.add.is_some())
+            .on_click(cx.listener(|this, _, window, cx| this.open_check_form(window, cx)));
+        settings_group("Checks", Some(add.into_any_element()), rows, cx)
     }
 
-    /// The worktrees the agents made in the repo, with their disk use as last
-    /// swept, and Clean up now, which sweeps it again.
-    fn worktrees_section(&self, cx: &App) -> AnyElement {
+    /// The worktrees the agents made in the repo, with their disk use as last swept, and Clean up now,
+    /// which sweeps it again. Nothing without any.
+    fn worktrees_row(&self, cx: &App) -> Option<AnyElement> {
         let (summary, asked) = self.worktrees.read(cx).get().clone();
-        let description = summary.map_or_else(
-            || "Not looked at yet".to_owned(),
-            |summary| {
-                let count = summary.worktrees.len();
-                let listed = if count == 1 { "1 worktree".to_owned() } else { format!("{count} worktrees") };
-                format!("{listed} · {}", super::settings::size_label(summary.bytes()))
-            },
-        );
+        let summary = summary.filter(|summary| asked || !summary.worktrees.is_empty())?;
+        let detail = format!("{} · {}", summary.worktrees.len(), super::settings::size_label(summary.bytes()));
         let repo = self.repo.clone();
         let clean = Button::new("clean-up-worktrees")
             .label(if asked { "Cleaning up…" } else { "Clean up now" })
@@ -378,22 +416,12 @@ impl RepoSettingsView {
             .on_click(move |_, _, cx| {
                 data::apply(Actor::Operator, SweepAction::Ask { repo: repo.clone() }, cx);
             });
-        let rows = std::iter::once(
-            row(cx)
-                .child(name("Worktrees"))
-                .child(div().flex_1().min_w_0().child(muted(description, cx)))
-                .child(clean)
-                .into_any_element(),
-        );
-        v_flex()
-            .gap_2()
-            .child(div().text(Text::Base, cx).font_weight(FontWeight::SEMIBOLD).child("Worktrees"))
-            .child(list(false, rows, cx))
-            .into_any_element()
+        let row = SettingRow::new("worktrees", "Worktrees").detail(muted(detail, cx)).control(clean);
+        Some(row.build(cx).into_any_element())
     }
 
     /// Whether the repo's remotes are fetched by themselves; nothing without one that can be.
-    fn fetch_section(&self, cx: &App) -> Option<AnyElement> {
+    fn fetch_row(&self, cx: &App) -> Option<AnyElement> {
         const LABEL: &str = "Fetch while its history is open";
         let on = (*self.fetched.read(cx).get())?;
         let repo = self.repo.clone();
@@ -401,196 +429,128 @@ impl RepoSettingsView {
             Switch::new("repo-auto-fetch").checked(on).accessibility_label(LABEL).on_click(move |on: &bool, _, cx| {
                 data::apply(Actor::Operator, FetchAction::SetAuto { root: repo.clone(), on: *on }, cx);
             });
-        let rows = std::iter::once(
-            row(cx).child(name(LABEL)).child(div().flex_1().min_w_0()).child(control).into_any_element(),
-        );
-        Some(
-            v_flex()
-                .gap_2()
-                .child(div().text(Text::Base, cx).font_weight(FontWeight::SEMIBOLD).child("Remotes"))
-                .child(list(false, rows, cx))
-                .into_any_element(),
-        )
+        Some(SettingRow::new("fetch", LABEL).control(control).build(cx).into_any_element())
     }
 
     /// Whether the repo's pull requests sync from GitHub, for a repo whose origin is there. Nothing
     /// for the others; where GitHub isn't enabled, a pointer to enabling it.
-    fn github_section(&self, cx: &App) -> Option<AnyElement> {
+    fn github_row(&self, cx: &App) -> Option<AnyElement> {
         const LABEL: &str = "Sync pull requests from GitHub";
         let (connection, off) = self.pulls.read(cx).get().clone();
         let connection = connection.filter(|connection| connection.on);
         let listed = connection.as_ref().and_then(|connection| connection.repos.iter().find(|r| r.path == self.repo));
-        let control = match listed {
+        let row = SettingRow::new("github", LABEL);
+        let row = match listed {
             Some(listed) => {
                 let (repo, reachable) = (self.repo.clone(), listed.reachable);
-                Switch::new("repo-github-pulls")
-                    .checked(reachable && !off.contains(&self.repo))
-                    .disabled(!reachable)
-                    .accessibility_label(LABEL)
-                    .when(!reachable, |this| this.tooltip("This token can't see the repo on GitHub"))
-                    .on_click(move |on: &bool, _, cx| {
-                        data::apply(Actor::Operator, ConnectionAction::SetRepo { repo: repo.clone(), on: *on }, cx);
-                    })
-                    .into_any_element()
+                row.control(
+                    Switch::new("repo-github-pulls")
+                        .checked(reachable && !off.contains(&self.repo))
+                        .disabled(!reachable)
+                        .accessibility_label(LABEL)
+                        .when(!reachable, |this| this.tooltip("This token can't see the repo on GitHub"))
+                        .on_click(move |on: &bool, _, cx| {
+                            data::apply(Actor::Operator, ConnectionAction::SetRepo { repo: repo.clone(), on: *on }, cx);
+                        }),
+                )
             }
             None if connection.is_none() && self.on_github == Some(true) => {
-                muted("Enable GitHub in Settings › Integrations".to_owned(), cx).into_any_element()
+                row.hint("Enable GitHub in Settings › Integrations")
             }
             None => return None,
         };
-        let rows = std::iter::once(
-            row(cx).child(name(LABEL)).child(div().flex_1().min_w_0()).child(control).into_any_element(),
-        );
-        Some(
-            v_flex()
-                .gap_2()
-                .child(div().text(Text::Base, cx).font_weight(FontWeight::SEMIBOLD).child("GitHub"))
-                .child(list(false, rows, cx))
-                .into_any_element(),
-        )
+        Some(row.build(cx).into_any_element())
     }
 
     /// The agent's setup: what its files declare for the repo.
     fn setup_sections(config: &RepoConfig, cx: &App) -> Vec<AnyElement> {
-        let theme = cx.theme();
-        let commands = config.commands.iter().map(|command| {
-            row(cx)
-                .child(icon(if command.skill { IconName::Sparkles } else { IconName::Command }, IconSize::Sm))
-                .child(name(&format!("/{}", command.name)))
-                .child(badge(source_label(command.source), cx))
-                .when_some(command.argument_hint.clone(), |this, hint| this.child(mono(hint, cx)))
-                .child(muted(command.description.clone(), cx))
-                .into_any_element()
-        });
-        let subagents = config.subagents.iter().map(|subagent| {
-            row(cx)
-                .child(icon(IconName::Bot, IconSize::Sm))
-                .child(name(&subagent.name))
-                .child(badge(source_label(subagent.source), cx))
-                .child(muted(subagent.description.clone(), cx))
-                .into_any_element()
-        });
-        let hooks = config.hooks.iter().map(|hook| {
-            row(cx)
-                .child(name(&hook.event))
-                .when_some(hook.matcher.clone(), |this, matcher| this.child(muted(matcher, cx)))
-                .child(badge(scope_label(hook.scope), cx))
-                .child(mono(hook.command.clone(), cx))
-                .into_any_element()
-        });
-        let rules = config.permissions.iter().map(|rule| {
-            let (word, color) = match rule.decision {
-                Decision::Allow => ("Allow", theme.success),
-                Decision::Ask => ("Ask", theme.warning),
-                Decision::Deny => ("Deny", theme.danger),
+        let row = |id: String, name: &str, scope: &'static str| {
+            SettingRow::new(id, name.to_owned()).control(badge(scope, cx))
+        };
+        let shown = |row: SettingRow| row.build(cx).into_any_element();
+        let commands = config.commands.iter().enumerate().map(|(n, command)| {
+            let mark = icon(if command.skill { IconName::Sparkles } else { IconName::Command }, IconSize::Md);
+            let row =
+                row(format!("command-{n}"), &format!("/{}", command.name), source_label(command.source)).mark(mark);
+            let row = match command.argument_hint.clone() {
+                Some(hint) => row.detail(mono(hint, cx)),
+                None => row,
             };
-            row(cx)
-                .child(div().w(px(48.)).flex_none().text_color(color).child(word))
-                .child(mono(rule.rule.clone(), cx))
-                .child(badge(scope_label(rule.scope), cx))
-                .into_any_element()
+            shown(row.detail(muted(command.description.clone(), cx)))
         });
-        let general: Vec<AnyElement> = [
+        let subagents = config.subagents.iter().enumerate().map(|(n, subagent)| {
+            let row = row(format!("subagent-{n}"), &subagent.name, source_label(subagent.source));
+            shown(row.mark(icon(IconName::Bot, IconSize::Md)).detail(muted(subagent.description.clone(), cx)))
+        });
+        let hooks = config.hooks.iter().enumerate().map(|(n, hook)| {
+            let row = row(format!("hook-{n}"), &hook.event, scope_label(hook.scope));
+            let row = match hook.matcher.clone() {
+                Some(matcher) => row.detail(muted(matcher, cx)),
+                None => row,
+            };
+            shown(row.detail(mono(hook.command.clone(), cx)))
+        });
+        let rules = config.permissions.iter().enumerate().map(|(n, rule)| {
+            let word = match rule.decision {
+                Decision::Allow => "Allow",
+                Decision::Ask => "Ask",
+                Decision::Deny => "Deny",
+            };
+            shown(row(format!("rule-{n}"), word, scope_label(rule.scope)).detail(mono(rule.rule.clone(), cx)))
+        });
+        let general = [
             config.model.as_ref().map(|(model, scope)| ("Model", model.clone(), *scope)),
             config.default_mode.as_ref().map(|(mode, scope)| ("Permission mode", mode.clone(), *scope)),
         ]
         .into_iter()
         .flatten()
-        .map(|(label, value, scope)| {
-            row(cx)
-                .child(div().w(px(140.)).flex_none().child(label))
-                .child(mono(value, cx))
-                .child(badge(scope_label(scope), cx))
-                .into_any_element()
-        })
-        .chain(config.env.iter().map(|(variable, scope)| {
-            row(cx)
-                .child(div().w(px(140.)).flex_none().child("Environment"))
-                .child(mono(variable.clone(), cx))
-                .child(badge(scope_label(*scope), cx))
-                .into_any_element()
-        }))
-        .collect();
-        let general_empty = general.is_empty();
-        vec![
-            section("Commands and skills", config.commands.is_empty(), commands, cx),
-            section("Subagents", config.subagents.is_empty(), subagents, cx),
-            section("Hooks", config.hooks.is_empty(), hooks, cx),
-            section("Permissions", config.permissions.is_empty(), rules, cx),
-            section("General", general_empty, general.into_iter(), cx),
+        .chain(config.env.iter().map(|(variable, scope)| ("Environment", variable.clone(), *scope)))
+        .enumerate()
+        .map(|(n, (label, value, scope))| {
+            shown(row(format!("general-{n}"), label, scope_label(scope)).detail(mono(value, cx)))
+        });
+        [
+            settings_group("Commands and skills", None, commands.collect(), cx),
+            settings_group("Subagents", None, subagents.collect(), cx),
+            settings_group("Hooks", None, hooks.collect(), cx),
+            settings_group("Permissions", None, rules.collect(), cx),
+            settings_group("General", None, general.collect(), cx),
         ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// Whether the agent's setup is in, so that nothing more comes in over what follows.
+    pub fn is_read(&self) -> bool {
+        self.agent.is_none() || self.config.is_some()
     }
 }
 
 impl Render for RepoSettingsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.add.is_none() {
-            self.add = Some(AddCheck {
-                name: cx.new(|cx| InputState::new(window, cx).placeholder("Name, such as tests")),
-                command: cx.new(|cx| InputState::new(window, cx).placeholder("Command, such as make test")),
-                paths: cx
-                    .new(|cx| InputState::new(window, cx).placeholder("Only for changes to (globs, comma-separated)")),
-            });
-        }
-        let theme = cx.theme();
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The setup shows once read; a repo with no agent has none.
-        let setup = match (&self.agent, &self.config) {
-            (Some(_), None) => return div().size_full().bg(theme.background).into_any_element(),
-            (_, config) => config.as_ref().map(|config| Self::setup_sections(config, cx)),
-        };
-        let embedded = self.embedded;
+        if !self.is_read() {
+            return div().into_any_element();
+        }
+        let setup = self.config.as_ref().map(|config| Self::setup_sections(config, cx));
         let sections = v_flex()
-            .w_full()
-            .max_w(px(COLUMN))
-            .mx_auto()
-            .when(!embedded, |this| this.px_4().py_8())
-            .gap_8()
-            .text(Text::Sm, cx)
-            .child(self.worktrees_section(cx))
-            .children(self.fetch_section(cx))
-            .children(self.github_section(cx))
-            .child(self.checks_section(cx))
+            .children(self.fetch_row(cx))
+            .children(self.github_row(cx))
+            .children(self.worktrees_row(cx))
+            .children(self.checks_section(cx))
             .children(setup.unwrap_or_default());
-        if embedded {
+        if self.embedded {
             return sections.into_any_element();
         }
         div()
             .id("repo-settings")
             .size_full()
-            .bg(theme.background)
+            .bg(cx.theme().background)
             .overflow_y_scrollbar()
-            .child(sections)
+            .child(settings_page(cx).child(sections))
             .into_any_element()
     }
-}
-
-/// A titled list, or "None" under the title.
-fn section(title: &'static str, empty: bool, rows: impl Iterator<Item = AnyElement>, cx: &App) -> AnyElement {
-    v_flex()
-        .gap_2()
-        .child(div().text(Text::Base, cx).font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(list(empty, rows, cx))
-        .into_any_element()
-}
-
-/// Rows in a frame, or "None".
-pub(super) fn list(empty: bool, rows: impl Iterator<Item = AnyElement>, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    v_flex()
-        .rounded(theme.radius_lg)
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.secondary.opacity(0.35))
-        .when(empty, |this| this.child(div().px_3().py_2p5().text_color(theme.muted_foreground).child("None")))
-        .children(rows.map(|row| div().border_b_1().border_color(theme.border.opacity(0.5)).child(row)))
-}
-
-pub(super) fn row(_cx: &App) -> gpui::Div {
-    h_flex().min_w_0().px_3().py_2p5().gap_2p5()
-}
-
-pub(super) fn name(text: &str) -> impl IntoElement {
-    div().flex_none().font_weight(FontWeight::MEDIUM).child(SharedString::from(text.to_owned()))
 }
 
 pub(super) fn muted(text: String, cx: &App) -> impl IntoElement {

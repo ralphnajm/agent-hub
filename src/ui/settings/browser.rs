@@ -438,10 +438,14 @@ impl BrowserDialog {
             );
         let menu = self.profile_menu(cx);
         v_flex()
-            .child(row("Browser", &status(server, state.as_ref(), &names), on.into_any_element(), cx))
-            .children(menu.map(|menu| row("Chrome profile", "Each has its own extension and token", menu, cx)))
-            .child(row("Token", token, replace.into_any_element(), cx))
-            .when(self.asking(cx), |this| this.child(div().px_3().pt_4().child(self.steps(false, cx))))
+            .child(row("browser-row", "Browser", &status(server, state.as_ref(), &names), on.into_any_element(), cx))
+            .children(
+                menu.map(|menu| {
+                    row("browser-profile", "Chrome profile", "Each has its own extension and token", menu, cx)
+                }),
+            )
+            .child(row("browser-token", "Token", token, replace.into_any_element(), cx))
+            .when(self.asking(cx), |this| this.child(div().pt_4().child(self.steps(false, cx))))
             .into_any_element()
     }
 

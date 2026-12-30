@@ -14,14 +14,13 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::switch::Switch;
-use gpui_component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use crate::data::{self, Live};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::mcp_import::{self, Choice};
 use crate::ui::outcomes::{Outcome, say};
+use crate::ui::parts::{Segments, Tab};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::mcp::RemoteKind;
 use ar_store::mcp::{self as store, McpServer, Transport};
@@ -432,20 +431,22 @@ impl McpDialog {
     fn render_form(&self, cx: &mut Context<Self>) -> AnyElement {
         let form = &self.form;
         let remote = form.remote;
-        let kind = |to: bool, text: &'static str, id: &'static str| {
-            Button::new(id).label(text).small().outline().selected(remote == to).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.form.remote = to;
-                    let input = if to { &this.form.url } else { &this.form.command };
+        let dialog = cx.entity();
+        let kinds = Segments::new(
+            "mcp-kind",
+            vec![Tab::label("mcp-kind-command", "Command", "Command"), Tab::label("mcp-kind-url", "URL", "URL")],
+            usize::from(remote),
+            move |picked, window, cx| {
+                dialog.update(cx, |this, cx| {
+                    this.form.remote = picked == 1;
+                    let input = if this.form.remote { &this.form.url } else { &this.form.command };
                     input.update(cx, |input, cx| input.focus(window, cx));
                     cx.notify();
-                },
-            ))
-        };
-        let kinds =
-            h_flex().gap_1().child(kind(false, "Command", "mcp-kind-command")).child(kind(true, "URL", "mcp-kind-url"));
+                });
+            },
+        );
         // The choice names the field under it.
-        let reached = v_flex().gap_2().child(kinds).child(if remote {
+        let reached = v_flex().gap_2().child(h_flex().child(kinds)).child(if remote {
             Input::new(&form.url).aria_label("Server URL")
         } else {
             Input::new(&form.command).aria_label("Program")

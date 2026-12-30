@@ -45,6 +45,11 @@ pub fn muted_ink(selected: bool, cx: &App) -> Hsla {
     muted_on(cx.theme().muted_foreground, cx.theme().foreground, selected)
 }
 
+/// What the choices of a setting lie on together: a step off any surface, a dialog's too.
+pub(super) fn track(cx: &App) -> Hsla {
+    Fill::Hover.color(cx)
+}
+
 /// The keyboard's ring, inside the bounds so that nothing moves.
 pub(super) fn ring(cx: &App) -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(0.), cx.theme().ring).spread_radius(px(1.)).inset()]

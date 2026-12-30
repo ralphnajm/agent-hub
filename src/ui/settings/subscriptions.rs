@@ -30,7 +30,13 @@ impl SettingsPage {
         if !self.can_sign_in(which) {
             return ("This build came without Hub".to_owned(), Tone::Plain);
         }
-        subscriptions::line(which, cx)
+        let (line, tone) = subscriptions::line(which, cx);
+        // Claude's sign-in names its plan; ChatGPT's comes with its usage.
+        let signed_in = which == Provider::ChatGpt && line.starts_with("Signed in");
+        match Self::plan_of(which, cx).filter(|_| signed_in) {
+            Some(plan) => (format!("{line} · {plan} plan"), tone),
+            None => (line, tone),
+        }
     }
 
     pub(super) fn render_subscription_control(&self, def: &Def, which: Provider, cx: &mut Context<Self>) -> AnyElement {

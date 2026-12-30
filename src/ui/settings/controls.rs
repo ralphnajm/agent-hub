@@ -1,26 +1,26 @@
-//! Each kind of setting's control, and its row: the label and description
-//! on the left, the control and a reset button on the right.
+//! Each kind of setting's control, and its row.
 
 use ar_agents::AgentKind;
 use gpui::{
-    AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _,
-    PathPromptOptions, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, Keystroke, ParentElement as _, PathPromptOptions,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, Textarea};
 use gpui_component::kbd::Kbd;
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex};
 use serde_json::Value;
 
 use super::page::{Conflict, Field, SettingsPage, size_label};
+use super::store;
 use super::{integrations, sections, subscriptions};
-use super::{prefs, store};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::models;
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::parts::{Segments, SettingRow, Tab, path_text};
+use crate::ui::sizes::{IconSize, space};
+use crate::ui::subscriptions::Tone;
 use ar_store::settings::schema::{self, Choice, Def, Kind, Source};
 
 /// The width of single-line fields.
@@ -32,55 +32,30 @@ impl SettingsPage {
     /// The row of `def`: what it is, its control, and a way back to its default.
     pub(super) fn render_row(&self, def: &'static Def, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let compact = prefs(cx).compact();
-        let highlighted = self.highlight == Some(def.id.as_str());
-        let wide = matches!(def.kind, Kind::List);
-        // An integration that's on says how it's doing where its description was.
         let host = integrations::host_of(&def.kind);
         let browser = def.kind == Kind::Browser;
-        // A subscription's row says its state.
-        let subscription = subscriptions::of(&def.kind).map(|which| self.subscription_line(which, cx));
-        let description = subscription
-            .as_ref()
-            .map(|(line, _)| line.clone())
-            .or_else(|| host.and_then(|host| self.integration_line(host, cx)))
-            .or_else(|| browser.then(|| self.browser.read(cx).line(cx)).flatten())
-            .unwrap_or_else(|| def.description.clone());
-        let color = subscription.map_or(theme.muted_foreground, |(_, tone)| tone.color(&theme));
-        // These stay one line, so the row doesn't change size.
-        let one_line = host.is_some() || browser || subscriptions::of(&def.kind).is_some();
-        let text = v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap_0p5()
-            .child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(def.label.clone())))
-            .when(!description.is_empty(), |this| {
-                this.child(
-                    div()
-                        .id(SharedString::from(format!("about-{}", def.id)))
-                        .text(Text::Xs, cx)
-                        .text_color(color)
-                        .when(one_line, gpui::Styled::truncate)
-                        // How it stands, to find it by.
-                        .when(browser, |this| {
-                            this.role(Role::Status)
-                                .aria_label(SharedString::from(format!("{} · {description}", def.label)))
-                        })
-                        .child(SharedString::from(description)),
-                )
-            });
+        // How it stands, for what does: an account, or an integration that's on.
+        let state = match subscriptions::of(&def.kind) {
+            Some(which) => Some(self.subscription_line(which, cx)),
+            None if def.id == "profile.refresh" => Some((Self::github_line(cx), Tone::Plain)),
+            None => host
+                .and_then(|host| self.integration_line(host, cx))
+                .or_else(|| browser.then(|| self.browser.read(cx).line(cx)).flatten())
+                .map(|line| (line, Tone::Plain)),
+        };
+        // An integration's row keeps its height as it's turned on.
+        let one_line = state.is_some() || host.is_some() || browser;
+        let row = SettingRow::new(format!("setting-{}", def.id), def.label.clone());
+        let row = match state {
+            Some((line, tone)) => row.hint(line).hint_color(tone.color(&theme)),
+            None if def.hint => row.hint(def.description.clone()),
+            None => row,
+        };
         // Its logo leads the row; a subscription's is on its group.
         let logo = host
             .map(crate::ui::assets::host_icon)
             .or_else(|| browser.then(|| icon(IconName::Globe, IconSize::Lg)))
-            .map(|logo| logo.text_color(theme.foreground));
-        let text = match logo {
-            Some(logo) => {
-                h_flex().flex_1().min_w_0().gap_3().child(logo.size(IconSize::Lg.px())).child(text).into_any_element()
-            }
-            None => text.into_any_element(),
-        };
-        let control = self.render_control(def, window, cx);
+            .map(|logo| logo.size(IconSize::Lg.px()).text_color(theme.foreground));
         let reset = (def.stored() && !store().is_default(&def.id)).then(|| {
             Button::new(SharedString::from(format!("reset-{}", def.id)))
                 .icon(icon(IconName::RotateCcw, IconSize::Sm))
@@ -89,26 +64,22 @@ impl SettingsPage {
                 .tooltip("Back to the default")
                 .on_click(cx.listener(move |this, _, window, cx| this.reset(def, window, cx)))
         });
-        let note = self.render_note(def, cx);
-        let row = if wide {
-            v_flex().gap_2().child(h_flex().gap_3().child(text).children(reset)).child(control).into_any_element()
+        let row = if let Some(logo) = logo { row.mark(logo) } else { row };
+        let row = if one_line { row.one_line() } else { row };
+        let row = row.beside(reset);
+        let row = if let Some(folder) = Self::folder(&def.id) {
+            row.detail(path_text(format!("path-{}", def.id), &folder, cx))
         } else {
-            h_flex()
-                .gap_4()
-                .child(text)
-                .child(h_flex().flex_none().gap_1().child(control).child(div().w(px(28.)).children(reset)))
-                .into_any_element()
+            row
         };
-        div()
-            .w_full()
-            .px_3()
-            .map(|this| if compact { this.py_2() } else { this.py_3p5() })
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(if highlighted { theme.primary.opacity(0.6) } else { gpui::transparent_black() })
-            .when(highlighted, |this| this.bg(theme.primary.opacity(0.12)))
-            .child(row)
-            .children(note)
+        let control = self.render_control(def, window, cx);
+        let row = if matches!(def.kind, Kind::List) { row.below(control) } else { row.control(control) };
+        let row = match self.render_note(def, cx) {
+            Some(note) => row.below(note),
+            None => row,
+        };
+        row.build(cx)
+            .when(self.highlight == Some(def.id.as_str()), |row| row.bg(theme.primary.opacity(0.12)))
             .into_any_element()
     }
 
@@ -120,9 +91,7 @@ impl SettingsPage {
             let keys = conflict.keys.clone();
             return Some(
                 h_flex()
-                    .pt_2()
-                    .gap_2()
-                    .text(Text::Sm, cx)
+                    .gap(space::S)
                     .child(keys_element(&keys, cx))
                     .child(
                         div()
@@ -174,18 +143,19 @@ impl SettingsPage {
                 .accessibility_label(def.label.clone())
                 .on_click(cx.listener(move |this, on: &bool, _, cx| this.set(def, Value::Bool(*on), cx)))
                 .into_any_element(),
-            Kind::Choice(options) if options.len() <= SEGMENTS => h_flex()
-                .gap_1()
-                .children(options.iter().enumerate().map(|(index, option)| {
-                    let chosen = option.value.clone();
-                    Button::new(SharedString::from(format!("choice-{}-{index}", def.id)))
-                        .label(SharedString::from(option.label.clone()))
-                        .small()
-                        .outline()
-                        .selected(option.value == value)
-                        .on_click(cx.listener(move |this, _, _, cx| this.set(def, chosen.clone(), cx)))
-                }))
-                .into_any_element(),
+            Kind::Choice(options) if options.len() <= SEGMENTS => {
+                let choices = options.iter().enumerate().map(|(index, option)| {
+                    let id = SharedString::from(format!("choice-{}-{index}", def.id));
+                    Tab::label(id, option.label.clone(), option.label.clone())
+                });
+                let selected = options.iter().position(|option| option.value == value).unwrap_or_default();
+                let values: Vec<Value> = options.iter().map(|option| option.value.clone()).collect();
+                let page = cx.entity();
+                Segments::new(id("choice"), choices.collect(), selected, move |index, _, cx| {
+                    page.update(cx, |this, cx| this.set(def, values[index].clone(), cx));
+                })
+                .into_any_element()
+            }
             Kind::Choice(options) => Self::render_menu(def, options.clone(), &value, cx),
             Kind::Pick(Source::Models) => self.render_default_model(def, &value, cx),
             Kind::Pick(source) => {
@@ -249,28 +219,13 @@ impl SettingsPage {
                     let (text, ready) = sections::scratch_pads_text(pads, crate::clock::now());
                     (Some(text), ready)
                 });
-                let detail = Self::folder(&def.id).map(|folder| {
-                    let size = self.sizes.get(def.id.as_str()).map(|bytes| size_label(*bytes));
-                    let path = folder.display().to_string();
-                    match size {
-                        Some(size) => format!("{path} · {size}"),
-                        None => path,
-                    }
-                });
+                let size = self.sizes.get(def.id.as_str()).map(|bytes| size_label(*bytes));
                 let question =
                     scratch_pads.as_ref().map_or_else(|| "Clear them?".to_owned(), sections::scratch_pads_question);
                 h_flex()
                     .gap_3()
-                    .when_some(detail, |this, detail| {
-                        this.child(
-                            div()
-                                .max_w(px(320.))
-                                .truncate()
-                                .font_family(theme.mono_font_family.clone())
-                                .text(Text::Xs, cx)
-                                .text_color(theme.muted_foreground)
-                                .child(SharedString::from(detail)),
-                        )
+                    .when_some(size.filter(|_| !confirming), |this, size| {
+                        this.child(div().text_color(theme.muted_foreground).child(SharedString::from(size)))
                     })
                     // The question says it too.
                     .when_some(status.filter(|_| !confirming), |this, status| {
@@ -280,7 +235,6 @@ impl SettingsPage {
                                 .id(id("status"))
                                 .role(Role::Status)
                                 .aria_label(status.clone())
-                                .text(Text::Xs, cx)
                                 .text_color(theme.muted_foreground)
                                 .child(status),
                         )
@@ -514,6 +468,7 @@ impl SettingsPage {
             .small()
             .outline()
             .selected(recording)
+            .tooltip("Press new keys here, or Escape to keep these")
             .child(if recording { div().child("Press keys").into_any_element() } else { kbd })
             .on_click(cx.listener(move |this, _, _, cx| this.record(def, cx)))
             .into_any_element()

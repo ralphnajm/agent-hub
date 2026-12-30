@@ -89,7 +89,7 @@ lines show plain.
   steps; a test fails on them.
 - Whoever holds two things owns the gap between them, once. Center by the line, not by padding a glyph.
 - Row heights (`ui::sizes::RowHeight`): 32 for a heading, a control or a menu's row, 36 for a row of a sidebar or a
-  property, 40 in a list, 60 with a second line, 28 in a preview. They grow by what their lines do with larger text.
+  property, 40 in a list, 60 with a second line, 28 in a preview, 48 for a setting and 64 with a line under its name. They grow by what their lines do with larger text.
   Compact density makes the sidebar's 32 and the list's 36, and takes nothing from text, controls or two-line rows.
 - A page to read is one column, at most 720px wide, centered, with lines under ~80 characters. Lists, boards and diffs
   take the whole width.
@@ -228,7 +228,7 @@ icon stands only where no particular bot is meant.
 
 ## Components
 
-- **One of each, shared by every screen** (`ui::parts`): one selected row (`Selectable`), one breadcrumb (`ui::breadcrumbs`), one properties column (`property_column`), one message box (`message_box`, `send_button`).
+- **One of each, shared by every screen** (`ui::parts`): one selected row (`Selectable`), one breadcrumb (`ui::breadcrumbs`), one properties column (`property_column`), one page of settings (`settings_page`, `SettingRow`), one message box (`message_box`, `send_button`).
 - **Sidebar** (`sidebar_heading`, `heading_button`, `SidebarRow`), the same in every section: 8px under the bar and
   16px between sections. A heading is muted 14px medium, 32px high, 12px in, with a 28px **+** at its end when it makes
   something. A row is inset 4px and starts with a 24px slot for its icon, avatar or disclosure arrow, so every title
@@ -261,6 +261,22 @@ icon stands only where no particular bot is meant.
   a comment, by whoever recorded it.
 - **Board card**: the assignee is their face alone, named by its tooltip and for screen readers; so is the model, by its
   logo.
+- **Settings** (the app's, a repo's, a bot's): one column of 720px at most with 24px margins, 32px from the top. Its
+  title, headings, names, fields and controls all start and end at the same two edges; only a row's fill, where it has
+  one, reaches 8px past them. No boxes and no lines between rows.
+  - **Row** (`SettingRow`): the name on the left (14px), its control at the right edge, 16px apart. What it holds, such
+    as a path or a count, follows the name in muted text and is cut short first. A control there's no room for beside
+    its name, as a field's under 560px, goes under it, 8px below. **Back to the default** is beside the name.
+  - A line under the name (muted 12px) only says what changes the choice (what signs in where, what a restart does,
+    where a secret is kept) or how it stands. The rest of what a setting does is for the search, whose results show it.
+  - **Group** (`settings_group`): a 16px semibold heading, 32px over it (16 when compact), with a **+** at its end when
+    something can be added. An empty one without a **+** isn't shown, nor is a heading over a single row that says the same.
+  - **Either-or** choices, up to three, are one control (`Segments`): the choices side by side on one track, the chosen
+    one filled. More go in a menu.
+  - A path is short, from home and with its middle left out rather than its last folder; its tooltip has all of it, and a
+    click copies that (`path_text`). What removes or deletes the whole thing is last on the page.
+- **Usage** (`ui::usage_meter`): a meter for each period of a plan, with "45% used · resets 14:30" over it, the same in
+  Settings and the status bar's popover. When the reset has passed, it says when the usage was read instead.
 - **Title bar** (Surface, 40px): the path to the page on the left; what's done to the page, its panel toggle and the
   window controls on the right. Icons are 16px, and buttons have 32px square hit areas. It is the only bar.
 - **Breadcrumbs** (`ui::breadcrumbs`): the way back is the breadcrumb in the title bar, never an arrow in the page.

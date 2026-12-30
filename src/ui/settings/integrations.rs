@@ -16,16 +16,15 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::switch::Switch;
-use gpui_component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use super::page::SettingsPage;
 use super::sections::{Action, Integrations, menu, picker_menu, row, status_text, watch_connections};
 use crate::data::Live;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::outcomes::{Outcome, clear, say};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::parts::{Segments, Tab};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text, space};
 use ar_data::Actor;
 use ar_data::sync::{ConnectorState, ConnectorStatus, Unsent};
 use ar_store::settings::schema::Kind;
@@ -338,17 +337,6 @@ impl IntegrationDialog {
     /// GitHub's way to authorize: the GitHub CLI or a personal access token. `current` is how it's
     /// signed in now, once it is: then the choice needs its own button, as the footer's is Done.
     fn authorization(&self, current: Option<Method>, cx: &mut Context<Self>) -> AnyElement {
-        let choice = |method: Method, text: &'static str, id: &'static str| {
-            Button::new(id).label(text).small().outline().selected(self.method == method).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.method = method;
-                    if method == Method::Token {
-                        this.key.update(cx, |key, cx| key.focus(window, cx));
-                    }
-                    cx.notify();
-                },
-            ))
-        };
         let busy = self.pending.is_some();
         let typed = !self.key.read(cx).value().trim().is_empty();
         let apply = current.map(|current| {
@@ -364,6 +352,24 @@ impl IntegrationDialog {
                 .disabled(!ready)
                 .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
         });
+        let dialog = cx.entity();
+        let methods = Segments::new(
+            "integration-method",
+            vec![
+                Tab::label("integration-method-cli", "GitHub CLI", "GitHub CLI"),
+                Tab::label("integration-method-token", "Personal access token", "Personal access token"),
+            ],
+            usize::from(self.method == Method::Token),
+            move |picked, window, cx| {
+                dialog.update(cx, |this, cx| {
+                    this.method = if picked == 0 { Method::Cli } else { Method::Token };
+                    if this.method == Method::Token {
+                        this.key.update(cx, |key, cx| key.focus(window, cx));
+                    }
+                    cx.notify();
+                });
+            },
+        );
         let pane = match self.method {
             Method::Cli => v_flex()
                 .gap_2()
@@ -382,11 +388,7 @@ impl IntegrationDialog {
         v_flex()
             .gap_2()
             .child(label("Authorize with"))
-            .child(h_flex().gap_1().child(choice(Method::Cli, "GitHub CLI", "integration-method-cli")).child(choice(
-                Method::Token,
-                "Personal access token",
-                "integration-method-token",
-            )))
+            .child(h_flex().child(methods))
             .child(pane)
             .children(apply.map(|apply| h_flex().child(apply)))
             .into_any_element()
@@ -400,7 +402,6 @@ impl IntegrationDialog {
                 let key: AnyElement = if self.replacing {
                     v_flex()
                         .gap_2()
-                        .px_3()
                         .child(Input::new(&self.key))
                         .child(
                             h_flex()
@@ -440,7 +441,7 @@ impl IntegrationDialog {
                 let changes = self.changes_of("linear", cx);
                 let unsent = unsent_section(self.unsent_open, &changes, Self::toggle_unsent, cx);
                 v_flex()
-                    .child(row("API key", &account, change.into_any_element(), cx))
+                    .child(row("linear-key", "API key", &account, change.into_any_element(), cx))
                     .child(key)
                     .children(teams)
                     .child(unsent)
@@ -469,9 +470,10 @@ impl IntegrationDialog {
                     (!changes.is_empty()).then(|| unsent_section(self.unsent_open, &changes, Self::toggle_unsent, cx));
                 v_flex()
                     .gap_3()
-                    .child(div().px_3().text_color(cx.theme().muted_foreground).child(SharedString::from(signed_in)))
-                    .child(div().px_3().child(self.authorization(Some(current), cx)))
+                    .child(div().text_color(cx.theme().muted_foreground).child(SharedString::from(signed_in)))
+                    .child(self.authorization(Some(current), cx))
                     .child(row(
+                        "github-pulls",
                         "Pull requests",
                         "Involving me: those you wrote, were asked to review, are assigned or mentioned in",
                         menu("pull-requests-scope", scope.label().to_owned(), items).into_any_element(),
@@ -568,7 +570,6 @@ fn teams_rows<T: 'static>(
     if connection.teams.is_empty() {
         return vec![
             div()
-                .px_3()
                 .py_2()
                 .text_color(cx.theme().muted_foreground)
                 .child("Teams appear once the key is checked.")
@@ -576,8 +577,14 @@ fn teams_rows<T: 'static>(
         ];
     }
     let mut rows = vec![
-        row("Teams", "Only the teams switched on sync. None are on until you pick", div().into_any_element(), cx)
-            .into_any_element(),
+        row(
+            "linear-teams",
+            "Teams",
+            "Only the teams switched on sync. None are on until you pick",
+            div().into_any_element(),
+            cx,
+        )
+        .into_any_element(),
     ];
     for team in &connection.teams {
         let (id, on) = (team.id.clone(), connection.scope.teams.contains(&team.id));
@@ -608,7 +615,10 @@ fn teams_rows<T: 'static>(
                 )
             })
             .child(switch);
-        rows.push(row(&team.name, &team.key, controls.into_any_element(), cx).into_any_element());
+        rows.push(
+            row(format!("team-row-{}", team.key), &team.name, &team.key, controls.into_any_element(), cx)
+                .into_any_element(),
+        );
         if let Some(map) = map.filter(|_| shown) {
             rows.push(state_map(&team.id, map, cx));
         }
@@ -634,7 +644,6 @@ fn unsent_section<T: 'static>(
         }));
     v_flex()
         .items_start()
-        .px_3()
         .py_2()
         .child(disclosure)
         .when(open, |this| {
@@ -644,9 +653,7 @@ fn unsent_section<T: 'static>(
                     .h(px(192.))
                     .overflow_y_scrollbar()
                     .when(changes.is_empty(), |list| {
-                        list.child(
-                            div().px_3().py_2().text_color(cx.theme().muted_foreground).child("No unsent changes"),
-                        )
+                        list.child(div().py_2().text_color(cx.theme().muted_foreground).child("No unsent changes"))
                     })
                     .children(changes.iter().map(|(change, label)| unsent_row(change, label, cx))),
             )
@@ -681,8 +688,9 @@ fn unsent_row(change: &Unsent, label: &str, cx: &App) -> impl IntoElement {
                 crate::ui::linear_sync::apply(LinearEditAction::Discard { id: effect.clone() }, cx);
             }
         });
+    let id = format!("unsent-{}", change.effect.id);
     let status = if change.running { "Sending" } else { change.error.as_deref().unwrap_or("Queued") };
-    row(label, status, h_flex().gap_1().child(retry).child(discard).into_any_element(), cx)
+    row(id, label, status, h_flex().gap_1().child(retry).child(discard).into_any_element(), cx)
 }
 
 fn state_map(team: &str, map: &StateMap, cx: &App) -> AnyElement {
@@ -709,7 +717,7 @@ fn state_map(team: &str, map: &StateMap, cx: &App) -> AnyElement {
             choices,
             Some(format!("Map Linear {}", state.name)),
         );
-        row(&state.name, "", picker.into_any_element(), cx)
+        row(format!("{team}-in-row-{}", state.id), &state.name, "", picker.into_any_element(), cx)
     });
     let outbound = Status::ALL.into_iter().map(|status| {
         let selected = map.outgoing(status);
@@ -742,13 +750,13 @@ fn state_map(team: &str, map: &StateMap, cx: &App) -> AnyElement {
             choices,
             Some(format!("Send {}", status.label())),
         );
-        row(status.label(), "", picker.into_any_element(), cx)
+        row(format!("{team}-out-row-{}", status.label()), status.label(), "", picker.into_any_element(), cx)
     });
     let muted =
-        |text: &'static str| div().px_3().py_2().text(Text::Sm, cx).text_color(cx.theme().muted_foreground).child(text);
+        |text: &'static str| div().py_2().text(Text::Sm, cx).text_color(cx.theme().muted_foreground).child(text);
     v_flex()
-        .ml_3()
-        .pl_2()
+        .ml(space::XS)
+        .pl(space::L)
         .border_l_1()
         .border_color(cx.theme().border)
         .child(muted("From Linear"))

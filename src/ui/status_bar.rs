@@ -3,7 +3,7 @@
 use gpui::{
     Anchor, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, accesskit::Role, div,
-    prelude::FluentBuilder as _, px, relative, rems,
+    prelude::FluentBuilder as _, px, rems,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::popover::Popover;
@@ -12,9 +12,10 @@ use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use crate::clock::now;
 use crate::ui::assets::provider_icon;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use crate::usage::{UsageBook, clock_time, span};
+use crate::ui::usage_meter::{Level, level, meters};
+use crate::usage::{UsageBook, clock_time};
 use ar_agents::Provider;
-use ar_agents::usage::{UsageStatus, UsageWindow};
+use ar_agents::usage::UsageStatus;
 
 /// The bar's height.
 pub const HEIGHT: f32 = 28.;
@@ -182,80 +183,6 @@ fn preview(
             };
             section.child(div().text_color(theme.muted_foreground).child(empty))
         })
-        .children(windows.iter().map(|window| limit_window(window, now, cx)))
+        .children(status.into_iter().flat_map(|status| meters(status, now, cx)))
         .children(super::usage_resets::section(provider, status, now, cx))
-}
-
-#[expect(clippy::cast_possible_truncation, reason = "the bar's fraction is between zero and one")]
-fn limit_window(window: &UsageWindow, now: i64, cx: &App) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    let used = window.used_percent;
-    let remaining = (100. - used).clamp(0., 100.);
-    let fill = match level(used) {
-        Level::Normal => theme.primary,
-        Level::Warning => theme.warning,
-        Level::Full => theme.danger,
-    };
-    let reset = match window.resets_at {
-        Some(at) if at > now => format!("Resets in {} · {}", span(at - now), clock_time(at, now)),
-        Some(at) => format!("Reset due · {}", clock_time(at, now)),
-        None => "Reset time unavailable".to_owned(),
-    };
-    let usage = format!("{used:.0}% used · {remaining:.0}% left");
-    v_flex()
-        .id(window.id.clone())
-        .role(Role::ProgressIndicator)
-        .aria_label(window.label.clone())
-        .aria_min_numeric_value(0.)
-        .aria_max_numeric_value(100.)
-        .aria_numeric_value(used.clamp(0., 100.))
-        .aria_value(usage.clone())
-        .aria_description(reset.clone())
-        .gap_1()
-        .child(
-            h_flex()
-                .gap_2()
-                .justify_between()
-                .child(div().font_weight(FontWeight::MEDIUM).child(window.label.clone()))
-                .child(div().flex_none().text_color(theme.muted_foreground).child(usage)),
-        )
-        .child(
-            div()
-                .w_full()
-                .h(px(4.))
-                .rounded_full()
-                .bg(theme.secondary)
-                .child(div().h_full().rounded_full().bg(fill).w(relative((used / 100.).clamp(0., 1.) as f32))),
-        )
-        .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(reset))
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Level {
-    Normal,
-    Warning,
-    Full,
-}
-
-fn level(used: f64) -> Level {
-    if used >= 100. {
-        Level::Full
-    } else if used >= 80. {
-        Level::Warning
-    } else {
-        Level::Normal
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn colors_by_share_used() {
-        assert_eq!(level(79.9), Level::Normal);
-        assert_eq!(level(80.), Level::Warning);
-        assert_eq!(level(99.), Level::Warning);
-        assert_eq!(level(100.), Level::Full);
-    }
 }

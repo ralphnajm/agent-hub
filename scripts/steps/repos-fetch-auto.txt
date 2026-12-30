@@ -5,7 +5,7 @@ click Repos
 settled
 rclick 124 96
 click Settings
-text Clean up now
+text Remove repo
 click Fetch while its history is open
 within 10 entity auto_fetch on=false
 settled

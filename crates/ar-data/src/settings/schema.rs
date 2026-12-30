@@ -134,7 +134,10 @@ pub struct Def {
     /// The group within the tab, such as the agent it's for.
     pub group: Option<String>,
     pub label: String,
+    /// What it does, for the search and the agents.
     pub description: String,
+    /// Whether the page says that under the label: only where it changes what the user would choose.
+    pub hint: bool,
     pub kind: Kind,
     /// Its value until the user changes it.
     pub default: Value,
@@ -148,6 +151,7 @@ impl Def {
             group: None,
             label: label.into(),
             description: String::new(),
+            hint: false,
             kind,
             default: Value::Null,
         }
@@ -156,6 +160,12 @@ impl Def {
     fn describe(mut self, description: impl Into<String>) -> Self {
         self.description = description.into();
         self
+    }
+
+    /// Describes it, on the page too.
+    fn hint(mut self, description: impl Into<String>) -> Self {
+        self.hint = true;
+        self.describe(description)
     }
 
     fn group(mut self, group: impl Into<String>) -> Self {
@@ -401,7 +411,7 @@ fn build() -> Vec<Def> {
             .describe("The repo opened on start; the first one when unset")
             .group("Startup and notifications"),
         Def::new("general.desktop_notifications", General, "Desktop notifications", Kind::Toggle)
-            .describe("When a chat or ticket needs your input")
+            .hint("When a chat or ticket needs your input")
             .group("Startup and notifications"),
         Def::new(
             "appearance.theme",
@@ -411,7 +421,7 @@ fn build() -> Vec<Def> {
         )
         .describe("Light, dark, or as the system is"),
         Def::new("theme", Appearance, "Theme file", Kind::Pick(Source::Themes))
-            .describe("A theme from the themes folder, used while the app is in its mode"),
+            .hint("A theme from the themes folder, used while the app is in its mode"),
         Def::new(
             "appearance.text_scale",
             Appearance,
@@ -437,28 +447,28 @@ fn build() -> Vec<Def> {
             .describe("The Claude plan its models run on, as Claude Code is signed in")
             .group(claude),
         Def::new("agent_defaults.claude.path", Models, "Command", Kind::Path { placeholder: "Found on PATH" })
-            .describe("The Claude Code program that runs Claude's models")
+            .hint("The Claude Code program that runs Claude's models")
             .group(claude),
         Def::new("agents.claude.version", Models, "Version", Kind::Info)
             .describe("Of the Claude Code program")
             .group(claude),
         Def::new("general.auto_update_agents", Models, "Update Claude Code and Codex automatically", Kind::Toggle)
-            .describe("Installs a newer version in the background; running chats keep the old one")
+            .hint("Installs a newer version in the background; running chats keep the old one")
             .group(claude),
         Def::new("agents.chatgpt.status", Models, "Account", Kind::Subscription("chatgpt"))
             .describe("The ChatGPT plan its models run on")
             .group(chatgpt),
-        Def::new("voice.openai_key", Models, "OpenAI API key (voice input)", Kind::Secret { placeholder: "sk-…" })
-            .describe("Kept in the system keyring")
+        Def::new("voice.openai_key", Models, "OpenAI API key", Kind::Secret { placeholder: "sk-…" })
+            .hint("Kept in the system keyring")
             .group("Voice input"),
     ]);
     defs.extend([
         Def::new("integrations.linear", Integrations, "Linear", Kind::Integration("linear"))
-            .describe("Sync tickets and projects with your Linear workspace"),
+            .hint("Sync tickets and projects with your Linear workspace"),
         Def::new("integrations.github", Integrations, "GitHub", Kind::Integration("github"))
-            .describe("Pull requests and reviews from your GitHub repos"),
+            .hint("Pull requests and reviews from your GitHub repos"),
         Def::new("integrations.browser", Integrations, "Browser", Kind::Browser)
-            .describe("Agents use your own Chrome, signed in as you"),
+            .hint("Agents use your own Chrome, signed in as you"),
         Def::new("integrations.mcp_servers", Integrations, "MCP servers", Kind::McpServers)
             .describe("Tools for every agent"),
     ]);
@@ -474,9 +484,9 @@ fn build() -> Vec<Def> {
         Def::new("storage.settings", Storage, "Settings folder", Kind::Action { button: "Open" })
             .describe("Settings and themes"),
         Def::new("storage.caches", Storage, "Caches", Kind::Action { button: "Clear" })
-            .describe("What the app can make again, such as the product view's web cache"),
+            .hint("What the app can make again, such as the product view's web cache"),
         Def::new("storage.scratch_pads", Storage, "Old scratch pads", Kind::Action { button: "Clean up" })
-            .describe("Builds and copies agents left, 14 days after their ticket closed. Documents stay"),
+            .hint("Builds and copies agents left, 14 days after their ticket closed. Documents stay"),
         Def::new("about.version", About, "Version", Kind::Info),
         Def::new("about.logs", About, "Logs folder", Kind::Action { button: "Open" })
             .describe("What the app did, for bug reports"),
@@ -510,6 +520,17 @@ mod tests {
                 assert!(defaults.pointer(&def.pointer()).is_some(), "{} isn't in Settings", def.id);
             }
         }
+    }
+
+    #[test]
+    fn the_page_says_only_what_changes_a_choice_and_the_search_finds_the_rest() {
+        let hint = |id: &str| def(id).unwrap().hint;
+        assert!(hint("general.auto_update_agents") && hint("voice.openai_key") && hint("integrations.browser"));
+        for (id, words) in [("appearance.text_scale", "size theme"), ("appearance.density", "room around")] {
+            assert!(!hint(id));
+            assert!(search(words).iter().any(|def| def.id == id), "{id} by {words}");
+        }
+        assert!(defs().iter().all(|def| !def.hint || !def.description.is_empty()));
     }
 
     #[test]

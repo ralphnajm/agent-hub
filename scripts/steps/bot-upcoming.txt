@@ -82,9 +82,13 @@ within 10 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' 
 # The bot's settings say the same schedules in the same words.
 rclick Watcher
 click Settings
-text Weekdays at 10:00
-textmatch Next (today|tomorrow|[A-Z][a-z]{2}) 10:00 · Ran 0
-text At :00 and :35 every hour
-text Paused · Ran 0
+textmatch Time entry · Weekdays at 10:00 · Next (today|tomorrow|[A-Z][a-z]{2}) 10:00
+text Docs sweep · At :00 and :35 every hour · Paused
 notext cron 0 10 * * 1-5
 shot settings
+# Its + opens the form, which says when automations run at all.
+click Add automation
+text When
+shot automation-form
+click Cancel
+notext When

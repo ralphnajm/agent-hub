@@ -1,4 +1,4 @@
-# On a task's page, A, G, S and P open the assignee, model, status and priority pickers;
+# On a task's page, A, S and P open the assignee, status and priority pickers;
 # each choice is saved with the task.
 click Tickets
 text Search tickets
@@ -15,12 +15,6 @@ key a
 changed 1015 301 110 25
 click 1061 315                # You
 entity task "title=Review the docs" assignee.type=person assignee.id=operator
-key g
-text Choose model…
-click ChatGPT models
-click GPT-6 Luna
-click Default effort
-entity task "title=Review the docs" assignee.type=person assignee.id=operator agent.kind=hub agent.model=openai-codex/gpt-6-luna
 mark
 key s
 changed 1015 235 110 25

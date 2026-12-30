@@ -30,17 +30,11 @@ click All tickets           # the bot's tickets
 click AH-1 Fix the typo
 text Leave a comment…
 text Ran Haiku · Med
-# The picker offers the default and strongest model, and the page shows what ran.
-key g
-text Choose model…
-shot picker
-text Default model
-notext Any agent
-click Use the strongest model
-entity task "title=Fix the typo" strongest=true agent.kind=claude
-within 5 text Ran Haiku · Med · Strongest model
+# A bot's ticket runs again at once, on what the bot chose, and nothing on its page asks for a model.
+textmatch Work: (Idle|Working|Thinking|Writing|Starting)
+notext Default model
+notext Strongest model
 # On Hub: the newest Fable it lists, with only Claude signed in.
-key Escape
 within 30 sql SELECT body LIKE '%"readiness":"ready"%' AND body LIKE '%claude-code/claude-fable-5-2%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
 sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Rethink search\", \"purpose\": \"Hello\", \"repo\": \"$REPO\", \"agent\": \"hub\", \"strongest\": true}"
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t4", "status": "in_development"}'

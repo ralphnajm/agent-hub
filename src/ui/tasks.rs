@@ -517,20 +517,18 @@ impl WorkspaceView {
         if task.status == Status::InDevelopment || task.no_agent_starts().is_some() {
             return Ok(());
         }
-        let named = self.assignment(task, cx);
-        let kind = self.taking(named, task.strongest, cx)?.kind;
-        if !self.agents.iter().any(|agent| agent.kind == kind) {
-            return Err(format!("{} isn't one of your agents", kind.name()));
+        self.ticket_runs_on(task, cx)?;
+        check_repo(task, self.workspace.repos())
+    }
+
+    /// The agent, model and effort `task` would start on now, or why it can't.
+    pub(super) fn ticket_runs_on(&self, task: &ar_tasks::Task, cx: &gpui::App) -> Result<ar_tasks::AgentSpec, String> {
+        let spec = self.taking(self.assignment(task, cx), task.strongest, cx)?;
+        if !self.agents.iter().any(|agent| agent.kind == spec.kind) {
+            return Err(format!("{} isn't one of your agents", spec.kind.name()));
         }
-        let executing = task.threads.executing.is_some();
-        match &task.repo {
-            Some(repo) if !executing && !self.workspace.repos().contains(repo) => {
-                return Err(format!("Add {} as a repo first", repo.display()));
-            }
-            None if !executing => return Err(format!("{id} has no repo to work in")),
-            _ => {}
-        }
-        Ok(())
+        let model = crate::agents::ticket_model(&spec, task.strongest, self.catalog.read(cx).models_of(spec.kind));
+        Ok(ar_tasks::AgentSpec { model, ..spec })
     }
 
     /// What `task` starts on: its own agent and model, else the default model.
@@ -982,6 +980,16 @@ impl task_tools::TaskBase for Base<'_, '_> {
             return Ok((asked, None));
         }
         self.view.asked_model(&asked, crate::agents::Use::Ticket { strongest }, self.cx)
+    }
+}
+
+/// Whether `task` has where to start: the thread that works on it, or one of `repos`.
+pub(super) fn check_repo(task: &ar_tasks::Task, repos: &[PathBuf]) -> Result<(), String> {
+    match &task.repo {
+        _ if task.threads.executing.is_some() => Ok(()),
+        Some(repo) if !repos.contains(repo) => Err(format!("Add {} as a repo first", repo.display())),
+        Some(_) => Ok(()),
+        None => Err(format!("{} has no repo to work in", task.key())),
     }
 }
 

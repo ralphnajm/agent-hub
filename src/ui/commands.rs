@@ -116,7 +116,7 @@ impl WorkspaceView {
             | Command::TicketStatus
             | Command::TicketPriority
             | Command::TicketAssignee
-            | Command::TicketModel
+            | Command::TicketRun
             | Command::TicketProject
             | Command::TicketMilestone
             | Command::TicketLabels

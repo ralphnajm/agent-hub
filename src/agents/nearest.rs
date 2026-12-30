@@ -72,6 +72,25 @@ fn newest<'a>(word: &str, models: &[&'a ModelOption]) -> Option<&'a ModelOption>
     of_family.rev().max_by_key(|model| ar_pi::model_version(&model.id)).copied()
 }
 
+/// `models` as they're offered to pick from: the newest of each family, then the rest. A
+/// provider's default is one of them under another name, so it goes by its own, once.
+pub fn by_age(models: &[ModelOption]) -> (Vec<ModelOption>, Vec<ModelOption>) {
+    let is_alias = |model: &ModelOption| plain(&model.id) == "default";
+    let named = |name: &str| models.iter().any(|model| !is_alias(model) && model.name == name);
+    let own_name = |model: &ModelOption| super::model_name(&model.name).to_owned();
+    let listed: Vec<ModelOption> = models
+        .iter()
+        .filter(|model| !is_alias(model) || !named(&own_name(model)))
+        .map(|model| ModelOption { name: own_name(model), ..model.clone() })
+        .collect();
+    let of = |model: &ModelOption| family(&model.id).collect::<Vec<_>>();
+    let is_newest = |model: &ModelOption| {
+        let version = ar_pi::model_version(&model.id);
+        !listed.iter().any(|other| of(other) == of(model) && ar_pi::model_version(&other.id) > version)
+    };
+    listed.iter().cloned().partition(is_newest)
+}
+
 /// The model `provider` runs work of `work` on when none is named.
 fn usual<'a>(provider: Provider, models: &[&'a ModelOption], work: Use) -> Option<&'a ModelOption> {
     let of = |word| newest(word, models);
@@ -233,6 +252,7 @@ pub fn asked(
 mod tests {
     use super::*;
 
+    const CLAUDE_MODELS: &str = "claude-code/";
     const ALL: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
     fn option(id: &str, name: &str, efforts: &[&str]) -> ModelOption {
@@ -243,6 +263,27 @@ mod tests {
             efforts: efforts.iter().map(|effort| (*effort).to_owned()).collect(),
             detail: None,
         }
+    }
+
+    #[test]
+    fn the_newest_of_each_family_is_offered_first_and_the_default_by_its_own_name() {
+        let names = |start: &str| {
+            let own: Vec<ModelOption> = models().into_iter().filter(|model| model.id.starts_with(start)).collect();
+            let (newest, older) = by_age(&own);
+            let names = |models: Vec<ModelOption>| models.into_iter().map(|model| model.name).collect::<Vec<_>>();
+            (names(newest), names(older))
+        };
+        let (newest, older) = names(CLAUDE_MODELS);
+        assert_eq!(newest, ["Claude Opus 5.6", "Claude Fable 5.2", "Claude Sonnet 5.6", "Claude Haiku 5.5"]);
+        assert_eq!(older.len(), 11);
+        assert!(older.contains(&"Claude Haiku 4.5".to_owned()) && !older.iter().any(|name| name.contains("Default")));
+        let (newest, older) = names("openai-codex/");
+        assert_eq!(newest, ["GPT-6.2 Sol", "GPT-6.3 Astra", "GPT-6.1 Terra", "GPT-6 Luna"]);
+        assert_eq!(older.len(), 7);
+        // The default alone is still there, by the model it is.
+        let (newest, older) = by_age(&[option("claude-code/default", "Default (Claude Opus 5.6)", &ALL)]);
+        assert_eq!((newest[0].name.as_str(), older.len()), ("Claude Opus 5.6", 0));
+        assert_eq!(by_age(&[]), (Vec::new(), Vec::new()));
     }
 
     /// What Hub listed on Dec 28, 2026 with both signed in.

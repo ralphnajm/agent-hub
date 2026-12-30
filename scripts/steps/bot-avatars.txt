@@ -85,10 +85,10 @@ text Leave a comment…
 settled
 shot ticket
 # The watchers' picker, then the other bot watching.
-click 1105 535                # No watchers
+click 1105 503                # No watchers
 settled
 shot picker
-click 1072 702                # Keeper
+click 1072 670                # Keeper
 sql SELECT json_extract(body, '$.watchers') FROM entities WHERE kind = 'task' AND id = 't1' => [{"type":"bot","id":"docs-keeper"}]
 key Escape
 settled

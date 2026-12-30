@@ -74,6 +74,7 @@ mod repo_working;
 mod repos;
 mod requests;
 mod resize_handle;
+mod run;
 mod running_tasks;
 pub(crate) mod settings;
 mod setup;

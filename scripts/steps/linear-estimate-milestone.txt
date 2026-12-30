@@ -33,14 +33,14 @@ entity task remote.key=WW-1 estimate=3
 within 30 sql SELECT count(*) FROM outbox WHERE kind = 'issue.update' AND state = 'done' => 1
 sh grep -q '"operation": "IssueUpdate".*"estimate": 3' "$XDG/state/linear-mutations.jsonl"
 # The other milestone of the project.
-click 1120 368
+click 1120 336
 click Review flow
 entity task remote.key=WW-1 "milestone=m2"
 within 30 sql SELECT count(*) FROM outbox WHERE kind = 'issue.update' AND state = 'done' => 2
 sh grep -q '"projectMilestoneId": "ms-2"' "$XDG/state/linear-mutations.jsonl"
 text put it in milestone Review flow
 # Taking the ticket out of its project takes the milestone with it, and its row goes.
-click 1122 336
+click 1122 304
 click No project
 text took it out of its milestone
 sql SELECT json_extract(body, '$.milestone') IS NULL FROM entities WHERE kind = 'task' AND json_extract(body, '$.remote.key') = 'WW-1' => 1

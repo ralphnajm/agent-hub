@@ -127,7 +127,8 @@ named! {
         TicketStatus = "ticket_status",
         TicketPriority = "ticket_priority",
         TicketAssignee = "ticket_assignee",
-        TicketModel = "ticket_model",
+        /// Running a ticket, or opening the menu that does.
+        TicketRun = "ticket_run",
         TicketProject = "ticket_project",
         TicketMilestone = "ticket_milestone",
         TicketLabels = "ticket_labels",

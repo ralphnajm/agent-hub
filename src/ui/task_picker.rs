@@ -1,6 +1,6 @@
 //! A task's properties as chips, each opening a searchable picker, as in
-//! Linear: status, priority, assignee, model with effort, project,
-//! blockers and watchers. The same chips set the
+//! Linear: status, priority, assignee, project,
+//! blockers and watchers, and what Run runs a ticket on. The same chips set the
 //! properties of a task on its page and of a new task in its dialog.
 
 use std::path::PathBuf;
@@ -37,7 +37,8 @@ pub enum Field {
     Status,
     Priority,
     Assignee,
-    Agent,
+    /// What its agent runs on, picked as it's started (on a ticket's page only: [`super::run`]).
+    Run,
     Repo,
     /// The project it's part of.
     Project,
@@ -61,7 +62,7 @@ impl Field {
             Self::Status => Command::TicketStatus,
             Self::Priority => Command::TicketPriority,
             Self::Assignee => Command::TicketAssignee,
-            Self::Agent => Command::TicketModel,
+            Self::Run => Command::TicketRun,
             Self::Project => Command::TicketProject,
             Self::Milestone => Command::TicketMilestone,
             Self::Labels => Command::TicketLabels,
@@ -72,9 +73,12 @@ impl Field {
     }
 
     fn disabled_on(self, view: &WorkspaceView, task: &Task, cx: &App) -> Option<SharedString> {
+        if self == Self::Run {
+            return view.run_state(task, cx)?.err().map(Into::into);
+        }
         let remote = task.remote.as_ref()?;
         match self {
-            Self::Agent | Self::Repo | Self::Project => None,
+            Self::Run | Self::Repo | Self::Project => None,
             // A Linear ticket's relations and watchers sync with Linear, or stay here where it can't hold them.
             Self::BlockedBy | Self::Blocking | Self::Watchers if remote.host == ar_tasks::Host::Linear => None,
             Self::Estimate => {
@@ -101,7 +105,7 @@ impl Field {
             Self::Status => "Change status…",
             Self::Priority => "Set priority…",
             Self::Assignee => "Assign to…",
-            Self::Agent => "Choose model…",
+            Self::Run => "Run with…",
             Self::Repo => "Move to repo…",
             Self::Project => "Add to project…",
             Self::Milestone => "Set milestone…",
@@ -120,7 +124,7 @@ impl Field {
             Self::Status => Some("S"),
             Self::Priority => Some("P"),
             Self::Assignee => Some("A"),
-            Self::Agent => Some("G"),
+            Self::Run => Some("R"),
             Self::Project => Some("Shift+P"),
             Self::Milestone => Some("Shift+M"),
             Self::Labels => Some("L"),
@@ -148,10 +152,30 @@ pub struct Picker {
     pub target: Target,
     search: Entity<InputState>,
     highlighted: usize,
-    /// The efforts of the model just picked show, in place of the models.
-    efforts: bool,
-    /// The provider's tab picked among the models; none is the current model's.
-    tab: Option<&'static str>,
+    /// How far into Run's menu it is, each step behind a row of the one before; empty at its start.
+    steps: Vec<Step>,
+}
+
+impl Picker {
+    /// The entry Enter picks until another is highlighted: the first that isn't the way back.
+    fn first(&self, query: &str) -> usize {
+        match self.steps.last() {
+            Some(Step::Model(_)) => 1,
+            Some(_) if query.is_empty() => 1,
+            _ => 0,
+        }
+    }
+}
+
+/// A list behind a row of Run's menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Step {
+    /// The newest models of a provider, by its group's name.
+    Provider(&'static str),
+    /// The rest of them.
+    Older(&'static str),
+    /// The efforts of a model, by its id.
+    Model(String),
 }
 
 /// The properties a new task starts with; kept in its draft.
@@ -161,9 +185,6 @@ pub struct Props {
     pub status: Status,
     pub priority: Priority,
     pub assignee: Assignee,
-    pub agent: Option<AgentSpec>,
-    /// It runs the strongest model.
-    pub strongest: bool,
     pub repo: Option<PathBuf>,
     /// The project it's part of.
     pub in_project: Option<ProjectId>,
@@ -184,8 +205,6 @@ impl Default for Props {
             status: Status::ToDo,
             priority: Priority::Normal,
             assignee: Assignee::Unassigned,
-            agent: None,
-            strongest: false,
             repo: None,
             in_project: None,
             milestone: None,
@@ -204,14 +223,13 @@ enum Pick {
     Status(Status),
     Priority(Priority),
     Assignee(Assignee),
-    DefaultAgent,
-    /// Turns running the strongest model on or off.
-    Strongest,
-    /// Back from a model's efforts to the models.
+    /// Runs the ticket on this, or as it is.
+    Run(Option<AgentSpec>),
+    /// Opens the list behind a row of Run's menu.
+    Into(Step),
+    /// Back to the list before.
     Back,
-    Model(String),
     SignIn(Provider),
-    Effort(Option<String>),
     Repo(Option<PathBuf>),
     Project(Option<ProjectId>),
     Milestone(Option<MilestoneId>),
@@ -298,7 +316,6 @@ pub fn priority_mark(priority: Priority, cx: &App) -> (IconName, Hsla) {
 impl Props {
     pub fn from_draft(mut value: serde_json::Value) -> serde_json::Result<Self> {
         if value["assignee"]["type"] == "agent" {
-            value["agent"] = value["assignee"].take();
             value["assignee"] = serde_json::to_value(Assignee::operator())?;
         }
         serde_json::from_value(value)
@@ -320,8 +337,6 @@ impl WorkspaceView {
                     status: task.status,
                     priority: task.priority,
                     assignee: task.handler(),
-                    agent: task.agent.clone(),
-                    strongest: task.strongest,
                     repo: task.repo.clone(),
                     in_project: task.project,
                     milestone: task.milestone,
@@ -357,19 +372,6 @@ impl WorkspaceView {
             name.push_str(&crate::ui::chat::effort_label(effort));
         }
         name
-    }
-
-    /// The logo of what a ticket runs on; of the default model without `spec`.
-    pub(super) fn agent_avatar(&self, spec: Option<&AgentSpec>, size: IconSize, cx: &App) -> AnyElement {
-        let (kind, model) = spec.map_or((AgentKind::Hub, None), |spec| (spec.kind, spec.model.as_deref()));
-        self.catalog.read(cx).face(kind, model).0.size(size.px()).into_any_element()
-    }
-
-    /// What a ticket without a model says: the one it will start on.
-    pub(super) fn default_model_label(&self, cx: &App) -> String {
-        let default =
-            self.catalog.read(cx).default_model().map(|model| crate::agents::model_name(&model.name).to_owned());
-        default.map_or_else(|| "Default model".to_owned(), |name| format!("Default · {name}"))
     }
 
     pub(super) fn bot_name(&self, id: &str) -> String {
@@ -410,8 +412,9 @@ impl WorkspaceView {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(field.prompt()));
         cx.subscribe_in(&search, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => {
-                if let Some(picker) = &mut this.board.picker {
-                    picker.highlighted = 0;
+                let query = this.board.picker.as_ref().map(|picker| picker.search.read(cx).value());
+                if let (Some(picker), Some(query)) = (&mut this.board.picker, query) {
+                    picker.highlighted = picker.first(query.trim());
                 }
                 cx.notify();
             }
@@ -423,7 +426,7 @@ impl WorkspaceView {
         window.defer(cx, move |window, cx| {
             let _ = focus.update(cx, |search, cx| search.focus(window, cx));
         });
-        self.board.picker = Some(Picker { field, target, search, highlighted: 0, efforts: false, tab: None });
+        self.board.picker = Some(Picker { field, target, search, highlighted: 0, steps: Vec::new() });
         cx.notify();
     }
 
@@ -495,9 +498,9 @@ impl WorkspaceView {
                 };
                 self.assignee_choices(&props.assignee, linear, cx)
             }
-            Field::Agent => match props.agent.as_ref().filter(|_| picker.efforts) {
-                Some(spec) => self.effort_choices(spec, cx),
-                None => self.model_choices(picker, &props, &query, cx),
+            Field::Run => match picker.target {
+                Target::Task(id) => self.run_choices(id, picker, &query, cx),
+                Target::Draft => Vec::new(),
             },
             Field::Repo => std::iter::once(Choice::new(
                 "No repo",
@@ -816,92 +819,100 @@ impl WorkspaceView {
             .collect()
     }
 
-    /// The tab of the models that show: the one picked, else the current model's.
-    fn model_tab(&self, picker: &Picker, props: &Props, cx: &App) -> Option<&'static str> {
-        picker.tab.or_else(|| match &props.agent {
-            Some(spec) if spec.kind != AgentKind::Hub => spec.kind.plan(None).map(Provider::name),
-            spec => self.catalog.read(cx).tab_of(spec.as_ref().and_then(|spec| spec.model.as_deref())),
-        })
-    }
-
-    /// The default model, the strongest option, then the models of the
-    /// provider whose tab shows, or its Sign in. A search finds every
-    /// provider's, under their names.
-    fn model_choices(&self, picker: &Picker, props: &Props, query: &str, cx: &App) -> Vec<Choice> {
-        let muted = cx.theme().muted_foreground;
-        let current = props.agent.as_ref();
-        let chosen = current.filter(|spec| spec.kind == AgentKind::Hub).and_then(|spec| spec.model.as_deref());
-        let mut choices = vec![
-            Choice::new(
-                "Default model",
-                Mark::Icon(IconName::CircleDashed, muted),
-                current.is_none(),
-                Pick::DefaultAgent,
-            ),
-            Choice::new(
-                "Use the strongest model",
-                Mark::Icon(IconName::Crown, muted),
-                props.strongest,
-                Pick::Strongest,
-            ),
-        ];
-        let models = self.catalog_models(AgentKind::Hub, cx);
-        let mut groups = super::models::groups(&models, cx);
-        // While browsing, the tab names the provider.
-        let heading = |group: &super::models::Group| if query.is_empty() { "Models" } else { group.name() };
-        if query.is_empty() {
-            let shown = super::models::shown(&groups, self.model_tab(picker, props, cx)).cloned();
-            groups = shown.into_iter().collect();
+    /// Run's menu for ticket `id`: as it would run now, then each provider, its models with the
+    /// older ones behind a row, and the efforts of a model. A search finds every model.
+    fn run_choices(&self, id: TaskId, picker: &Picker, query: &str, cx: &App) -> Vec<Choice> {
+        let Some(task) = self.tasks.tasks().get(id) else { return Vec::new() };
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let back = |label: &str| Choice::new(label, Mark::Icon(IconName::ChevronLeft, muted), false, Pick::Back);
+        let stored = task.agent.as_ref().filter(|spec| spec.kind == AgentKind::Hub);
+        if let Some(Step::Model(model)) = picker.steps.last() {
+            let stored = stored.filter(|spec| spec.model.as_ref() == Some(model));
+            return self.effort_choices(back, model, stored, cx);
         }
-        for group in groups {
-            let mark = || group.provider.map_or(Mark::Icon(IconName::Sparkles, muted), Mark::Provider);
-            if let Some(provider) = group.provider.filter(|_| group.signed_out) {
-                let label = format!("Sign in to {}", provider.name());
-                choices.push(Choice::new(label, mark(), false, Pick::SignIn(provider)).group(heading(&group)));
-            }
-            for option in &group.models {
-                let mut choice = Choice::new(
-                    option.name.clone(),
-                    mark(),
-                    chosen == Some(option.id.as_str()),
-                    Pick::Model(option.id.clone()),
-                )
-                .group(heading(&group));
-                choice.more = !option.efforts.is_empty();
-                choices.push(choice);
-            }
-        }
-        choices
-    }
-
-    /// The effort levels of the model picked, under its name, which goes back to the models.
-    fn effort_choices(&self, spec: &AgentSpec, cx: &App) -> Vec<Choice> {
-        let muted = cx.theme().muted_foreground;
-        let model = spec.model.as_deref().unwrap_or_default();
-        let name = self.catalog.read(cx).model_name(spec.kind, model);
-        let back = Choice::new(name, Mark::Icon(IconName::ChevronLeft, muted), false, Pick::Back);
-        let default = Choice::new(
-            "Default effort",
-            Mark::Icon(IconName::Brain, muted),
-            spec.effort.is_none(),
-            Pick::Effort(None),
-        );
-        let levels = self.efforts_of(model, cx).into_iter().map(|level| {
-            Choice::new(
-                crate::ui::chat::effort_label(&level).to_string(),
-                Mark::Icon(IconName::Brain, muted),
-                spec.effort.as_deref() == Some(level.as_str()),
-                Pick::Effort(Some(level)),
-            )
-            .group("Effort")
+        let as_it_is = self.ticket_runs_on(task, cx).ok().map(|spec| {
+            let label = self.run_label(&spec, cx);
+            Choice::new(label, Mark::Icon(IconName::Play, theme.foreground), false, Pick::Run(None))
         });
-        [back, default.group("Effort")].into_iter().chain(levels).collect()
+        let mark = |provider: Option<Provider>| provider.map_or(Mark::Icon(IconName::Sparkles, muted), Mark::Provider);
+        let chosen = stored.and_then(|spec| spec.model.as_deref());
+        let row = |provider: Option<Provider>, option: &ar_agents::ModelOption| {
+            let spec = AgentSpec { kind: AgentKind::Hub, model: Some(option.id.clone()), effort: None };
+            let more = !option.efforts.is_empty();
+            let pick = if more { Pick::Into(Step::Model(option.id.clone())) } else { Pick::Run(Some(spec)) };
+            let checked = chosen == Some(option.id.as_str());
+            Choice { more, ..Choice::new(option.name.clone(), mark(provider), checked, pick) }
+        };
+        let sign_in = |provider: Provider| {
+            Choice::new(format!("Sign in to {}", provider.name()), mark(Some(provider)), false, Pick::SignIn(provider))
+        };
+        let groups = super::models::groups(&self.catalog_models(AgentKind::Hub, cx), cx);
+        let group = |name: &str| groups.iter().find(|group| group.name() == name);
+        match picker.steps.last().filter(|_| query.is_empty()) {
+            Some(Step::Provider(name)) => {
+                let models = group(name).map(|group| (group.provider, crate::agents::by_age(&group.models)));
+                let models = models.into_iter().flat_map(|(provider, (newest, older))| {
+                    let more = (!older.is_empty()).then(|| {
+                        let mark = Mark::Icon(IconName::Clock, muted);
+                        Choice { more: true, ..Choice::new("Older models", mark, false, Pick::Into(Step::Older(name))) }
+                    });
+                    newest.iter().map(|option| row(provider, option)).chain(more).collect::<Vec<_>>()
+                });
+                std::iter::once(back(name)).chain(models).collect()
+            }
+            Some(Step::Older(name)) => {
+                let models = group(name).map(|group| (group.provider, crate::agents::by_age(&group.models).1));
+                let models = models
+                    .into_iter()
+                    .flat_map(|(provider, older)| older.iter().map(|option| row(provider, option)).collect::<Vec<_>>());
+                std::iter::once(back("Older models")).chain(models).collect()
+            }
+            _ if query.is_empty() => {
+                let providers = groups.iter().map(|group| {
+                    if let Some(provider) = group.provider.filter(|_| group.signed_out) {
+                        return sign_in(provider);
+                    }
+                    let into = Pick::Into(Step::Provider(group.name()));
+                    Choice { more: true, ..Choice::new(group.name(), mark(group.provider), false, into) }
+                });
+                as_it_is.into_iter().chain(providers.map(|choice| choice.group("Another model"))).collect()
+            }
+            _ => {
+                let found = groups.iter().flat_map(|group| {
+                    let (newest, older) = crate::agents::by_age(&group.models);
+                    let models = newest.iter().chain(&older).map(|option| row(group.provider, option));
+                    let sign_in = group.provider.filter(|_| group.signed_out).map(sign_in);
+                    sign_in.into_iter().chain(models).map(|choice| choice.group(group.name())).collect::<Vec<_>>()
+                });
+                as_it_is.into_iter().chain(found).collect()
+            }
+        }
     }
 
-    /// The effort levels the model `id` takes.
-    fn efforts_of(&self, id: &str, cx: &App) -> Vec<String> {
-        let models = self.catalog_models(AgentKind::Hub, cx);
-        models.into_iter().find(|option| option.id == id).map_or_default(|option| option.efforts)
+    /// The effort levels of `model`, each of which runs with it, under its name, which goes back
+    /// to the models. `stored` is what the ticket runs on, if it's this model.
+    fn effort_choices(
+        &self,
+        back: impl Fn(&str) -> Choice,
+        model: &str,
+        stored: Option<&AgentSpec>,
+        cx: &App,
+    ) -> Vec<Choice> {
+        let efforts = self.catalog_models(AgentKind::Hub, cx);
+        let efforts = efforts.into_iter().find(|option| option.id == model).map_or_default(|option| option.efforts);
+        let level = |effort: Option<String>| {
+            let label = effort
+                .as_deref()
+                .map_or("Default effort".into(), |level| crate::ui::chat::effort_label(level).to_string());
+            let checked = stored.is_some_and(|spec| spec.effort == effort);
+            let run = Pick::Run(Some(AgentSpec { kind: AgentKind::Hub, model: Some(model.to_owned()), effort }));
+            Choice::new(label, Mark::Icon(IconName::Brain, cx.theme().muted_foreground), checked, run).group("Effort")
+        };
+        let name = self.catalog.read(cx).model_name(AgentKind::Hub, model);
+        std::iter::once(back(&name))
+            .chain(std::iter::once(None).chain(efforts.into_iter().map(Some)).map(level))
+            .collect()
     }
 
     /// The tasks `target` can wait for, or hold up: open ones other than itself, those chosen first.
@@ -941,14 +952,40 @@ impl WorkspaceView {
             return;
         };
         let Some(props) = self.props_of(target) else { return };
-        let mut stays = field.stays_open();
-        let show_efforts = |this: &mut Self, efforts: bool, window: &mut Window, cx: &mut Context<Self>| {
-            if let Some(picker) = &mut this.board.picker {
-                picker.efforts = efforts;
-                picker.highlighted = 0;
-                picker.search.update(cx, |search, cx| search.set_value("", window, cx));
+        let stays = field.stays_open();
+        match &pick {
+            Pick::Into(_) | Pick::Back => {
+                if let Some(picker) = &mut self.board.picker {
+                    if let Pick::Into(step) = pick {
+                        picker.steps.push(step);
+                    } else {
+                        picker.steps.pop();
+                    }
+                    picker.highlighted = picker.first("");
+                    // The arrows and the search go on from here.
+                    picker.search.update(cx, |search, cx| {
+                        search.set_value("", window, cx);
+                        search.focus(window, cx);
+                    });
+                }
+                cx.notify();
+                return;
             }
-        };
+            Pick::SignIn(provider) => {
+                let provider = *provider;
+                super::subscriptions::global(cx).update(cx, |sign_ins, cx| sign_ins.sign_in(provider, cx));
+                self.close_picker(window, cx);
+                return;
+            }
+            Pick::Run(spec) => {
+                self.close_picker(window, cx);
+                if let Target::Task(id) = target {
+                    self.run_ticket(id, spec.clone(), cx);
+                }
+                return;
+            }
+            _ => {}
+        }
         // The labels as the pick leaves them.
         let labels = match &pick {
             Pick::Label(name) => Some(self.labels_after(target, &props, name, cx)),
@@ -966,35 +1003,6 @@ impl WorkspaceView {
                     return;
                 }
             },
-            _ => None,
-        };
-        let chosen = props.agent.as_ref();
-        let agent_change = match &pick {
-            Pick::Back => {
-                show_efforts(self, false, window, cx);
-                cx.notify();
-                return;
-            }
-            Pick::SignIn(provider) => {
-                let provider = *provider;
-                super::subscriptions::global(cx).update(cx, |sign_ins, cx| sign_ins.sign_in(provider, cx));
-                self.close_picker(window, cx);
-                return;
-            }
-            Pick::DefaultAgent => Some(None),
-            Pick::Strongest => {
-                stays = true;
-                None
-            }
-            Pick::Model(model) => {
-                let efforts = self.efforts_of(model, cx);
-                // An effort carries over when the new model takes it.
-                let effort = chosen.and_then(|spec| spec.effort.clone()).filter(|effort| efforts.contains(effort));
-                stays = !efforts.is_empty();
-                show_efforts(self, stays, window, cx);
-                Some(Some(AgentSpec { kind: AgentKind::Hub, model: Some(model.clone()), effort }))
-            }
-            Pick::Effort(effort) => chosen.map(|spec| Some(AgentSpec { effort: effort.clone(), ..spec.clone() })),
             _ => None,
         };
         match target {
@@ -1040,14 +1048,7 @@ impl WorkspaceView {
                         let watching = self.tasks.tasks().get(id).is_some_and(|task| task.watchers.contains(&party));
                         Some(Op::SetWatcher { id, party, watch: !watching })
                     }
-                    Pick::Strongest => {
-                        Some(Op::Edit { id, edit: Edit { strongest: Some(!props.strongest), ..Edit::default() } })
-                    }
-                    _ => agent_change.filter(|agent| *agent != props.agent).map(|agent| Op::Assign {
-                        id,
-                        assignee: None,
-                        agent: AgentChange::Set(agent),
-                    }),
+                    _ => None,
                 };
                 if let Some(op) = op {
                     self.task_op(op, cx);
@@ -1080,21 +1081,8 @@ impl WorkspaceView {
                                 form.props.blocked_by.push(by);
                             }
                         }
-                        Pick::Assignee(assignee) => {
-                            if assignee == Assignee::Unassigned {
-                                form.props.agent = None;
-                            }
-                            form.props.assignee = assignee;
-                        }
-                        Pick::Strongest => form.props.strongest = !form.props.strongest,
-                        _ => {
-                            if let Some(agent) = agent_change {
-                                if agent.is_some() && form.props.assignee == Assignee::Unassigned {
-                                    form.props.assignee = Assignee::operator();
-                                }
-                                form.props.agent = agent;
-                            }
-                        }
+                        Pick::Assignee(assignee) => form.props.assignee = assignee,
+                        _ => {}
                     }
                 }
             }
@@ -1114,8 +1102,6 @@ impl WorkspaceView {
         wide: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let open = self.board.picker.as_ref().is_some_and(|picker| picker.field == field && picker.target == target);
-        let view = cx.entity();
         let id = SharedString::from(format!("chip-{field:?}-{target:?}"));
         // A wide chip is a row of the properties sidebar: its height, inset and hover.
         let row = ButtonCustomVariant::new(cx).hover(cx.theme().secondary).active(cx.theme().secondary);
@@ -1140,11 +1126,26 @@ impl WorkspaceView {
             .when(!wide, |button| button.outline().rounded_full())
             .child(h_flex().w_full().gap_2().child(content))
             .tooltip(tooltip);
+        self.picker_popover(field, target, trigger, gpui::Anchor::TopLeft, cx)
+            .when(wide, |popover| popover.trigger_style(gpui::StyleRefinement::default().w_full()))
+            .into_any_element()
+    }
+
+    /// `trigger` with the picker of `field` under it, which it opens and closes.
+    pub(super) fn picker_popover(
+        &self,
+        field: Field,
+        target: Target,
+        trigger: Button,
+        anchor: gpui::Anchor,
+        cx: &Context<Self>,
+    ) -> Popover {
+        let open = self.board.picker.as_ref().is_some_and(|picker| picker.field == field && picker.target == target);
+        let view = cx.entity();
         let on_change = view.clone();
         Popover::new(SharedString::from(format!("picker-{field:?}-{target:?}")))
-            .anchor(gpui::Anchor::TopLeft)
+            .anchor(anchor)
             .appearance(false)
-            .when(wide, |popover| popover.trigger_style(gpui::StyleRefinement::default().w_full()))
             .open(open)
             // Opened by its key, the popover would keep the focus to itself.
             .when_some(self.board.picker.as_ref().filter(|_| open), |popover, picker| {
@@ -1169,7 +1170,6 @@ impl WorkspaceView {
             })
             .trigger(trigger)
             .content(move |_, _, cx| view.read(cx).render_picker(&view, cx))
-            .into_any_element()
     }
 
     /// The open picker: its search, then its entries in groups.
@@ -1244,26 +1244,6 @@ impl WorkspaceView {
             })
             .collect();
         let empty = rows.is_empty();
-        let models =
-            picker.field == Field::Agent && !picker.efforts && picker.search.read(cx).value().trim().is_empty();
-        let tabs = self.props_of(picker.target).filter(|_| models).and_then(|props| {
-            let groups = super::models::groups(&self.catalog_models(AgentKind::Hub, cx), cx);
-            let shown =
-                super::models::shown(&groups, self.model_tab(picker, &props, cx)).map(super::models::Group::name);
-            let view = view.clone();
-            let on_tab: super::models::OnTab = std::rc::Rc::new(move |name, window, cx| {
-                view.update(cx, |this, cx| {
-                    if let Some(picker) = &mut this.board.picker {
-                        picker.tab = Some(name);
-                        picker.highlighted = 0;
-                        // The arrows and the search go on from here.
-                        picker.search.update(cx, |search, cx| search.focus(window, cx));
-                    }
-                    cx.notify();
-                });
-            });
-            super::models::tabs(&groups, shown, &on_tab)
-        });
         let (up, down, escape) = (view.clone(), view.clone(), view.clone());
         v_flex()
             .w(px(280.))
@@ -1304,7 +1284,6 @@ impl WorkspaceView {
                             .child(key)
                     })),
             )
-            .children(tabs.map(|tabs| div().px_2().pt_2().child(tabs)))
             .child(
                 v_flex()
                     .id("picker-choices")
@@ -1353,8 +1332,6 @@ mod tests {
             status: Status::InDevelopment,
             priority: Priority::High,
             assignee: Assignee::operator(),
-            agent: Some(AgentSpec { kind: AgentKind::Codex, model: Some("o3".into()), effort: Some("high".into()) }),
-            strongest: true,
             repo: Some("/work/demo".into()),
             in_project: Some(ProjectId(2)),
             milestone: None,
@@ -1377,7 +1354,6 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(props.assignee, Assignee::operator());
-        assert_eq!(props.agent.unwrap().model.as_deref(), Some("opus"));
         assert_eq!(props.status, Status::InDevelopment);
     }
 }

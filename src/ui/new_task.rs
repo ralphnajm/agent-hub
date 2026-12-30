@@ -118,12 +118,7 @@ impl WorkspaceView {
                 }
                 form.props.in_project = *project;
             }
-            Group::Assignee(assignee) => {
-                if *assignee == Assignee::Unassigned {
-                    form.props.agent = None;
-                }
-                form.props.assignee = assignee.clone();
-            }
+            Group::Assignee(assignee) => form.props.assignee = assignee.clone(),
             Group::Milestone(milestone) => form.props.milestone = *milestone,
         }
     }
@@ -260,8 +255,6 @@ impl WorkspaceView {
                 self.tasks.milestone(*id).is_some_and(|milestone| Some(milestone.project) == props.in_project)
             }),
             assignee: props.assignee,
-            agent: props.agent,
-            strongest: props.strongest,
             priority: props.priority,
             labels: props.labels.clone(),
             parent: props.parent,
@@ -399,17 +392,6 @@ impl WorkspaceView {
                     self.assignee_name(&props.assignee)
                 },
                 props.assignee == Assignee::Unassigned,
-                cx,
-            ),
-            chip(
-                self,
-                Field::Agent,
-                self.agent_avatar(props.agent.as_ref(), IconSize::Sm, cx),
-                match &props.agent {
-                    Some(spec) => self.agent_spec_name(spec, cx),
-                    None => self.default_model_label(cx),
-                },
-                props.agent.is_none(),
                 cx,
             ),
             chip(

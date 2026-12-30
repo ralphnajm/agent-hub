@@ -9,6 +9,7 @@ notes of its GitHub release.
 
 ### Added
 
+- Run, a button beside the status on a ticket's page, starts its agent. Its menu names the model first, so a click and Enter are enough, or pick another behind its provider, with its effort: the newest models show, and the rest are under Older models. The ticket keeps the model you ran it with. A bot's ticket starts at once, on the model the bot chose. The R key does the same, and without a repo the button says what's missing. A ticket already worked on goes on in the same thread, on the model you pick.
 - An inbox, first in the left rail with a count of what's unread: your tickets, plans and pull requests with news, one entry each, newest first. It says who did what: a question, a plan to approve, a review asked of you, an answer, finished work. Click an entry to open the ticket, plan or pull request itself beside the list, at the comment it's about, and answer, approve or change it right there. Opening it anywhere marks it read. Right-click an entry to mark it unread or delete it, which never touches the ticket or pull request and has Undo. The … menu marks all as read or deletes all read. The first time, it holds what waits on you now.
 - Keys in the inbox, as in Linear: J and K or the arrows move, Enter goes into the page and Escape comes back, U marks read or unread, Alt+U marks all as read, Backspace or Delete deletes, and Shift+Backspace deletes all read.
 - Triage, in the Tickets sidebar: the tickets that came in and nobody has decided on yet, those in Linear's Triage and those your agents and bots file for nobody. They're no longer in Backlog. Each row there has buttons to accept the ticket to Backlog or To do or cancel it, and its assignee to pick; on the ticket's page, pick a status. Linear moves it out of its Triage then. Assigning, editing or asking about a ticket leaves it there. The filter menu has a Triage filter for your own views.
@@ -23,7 +24,7 @@ notes of its GitHub release.
 - Agent Hub counts how you use it: which screens and tabs you open, which commands you run and whether by shortcut, button or menu, which tab of the global search you end on, and how long you wait for an agent's first words. Your bots can read the daily totals with `app_usage` to tell what isn't used or found. Only names from a fixed list, counts and durations are kept, never what you type or open. They stay on your computer for 90 days and are sent nowhere.
 - The global search (Ctrl+P) has a Contents tab, which finds text in the files of all your repos, or of one, as you type. Each line shows its repo, file and number with the match marked, and Enter opens the file there. Case counts once you type a capital letter, and files Git ignores are left out.
 - Typing `/` in a chat on Hub lists the skills it finds in the repo and your home folder. Pick one, or type its name, and Hub uses it.
-- "Use the strongest model" works on Hub: the newest Astra on your ChatGPT plan, or the newest Fable when only Claude is signed in.
+- A ticket your bots ask to run on the strongest model does so on Hub too: the newest Astra on your ChatGPT plan, or the newest Fable when only Claude is signed in.
 - Hub follows your own `~/.claude/CLAUDE.md` before the repo's instructions, and reads the index of the notes Claude Code keeps on the repo (its memory). It never changes those notes, and bots, which have a memory of their own, don't get them.
 - Hub's chats are named for you with only Claude signed in too, by Haiku on your Claude plan.
 
@@ -132,6 +133,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- The line with the model that ran on a ticket names the last turn's too, right after you switch models.
 - A Linear ticket's page shows its key once. It was in the properties twice, as the link to Linear and again under Details; the link's row now has the copy button.
 - Merge can be clicked right after Approve on a pull request in Pull requests. A message saying it was approved used to lie over the button for some seconds; the page says so itself.
 - A bot shows as working wherever you see it while any of its agents works, not only during its own turn. Its row in Conversations has the same moving mark as the pill above its message box, and its tooltip says "Working", "2 agents working" or both. Agents that only wait don't count, and **Needs you** still comes first.
@@ -195,6 +197,7 @@ notes of its GitHub release.
 
 ### Removed
 
+- The model on a ticket's page and in the New ticket form, with "Default model", "Use the strongest model" and the G key, and Default model in the Tickets filter. You pick a model as you run a ticket. A model a ticket already has stays, and your bots can still set one.
 - Move to Linear… on tickets and projects: each stays where it was made, which you choose when you make it. What you already moved stays in Linear, and a ticket's AH key still opens it.
 
 ## [2.0.0-alpha.2] - 2026-12-22

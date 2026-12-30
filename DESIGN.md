@@ -219,6 +219,11 @@ icon stands only where no particular bot is meant.
   back. Matches are marked in the warning color, the current one stronger.
 - **Process page**: the state, address and folder over a terminal whose first line is the command. **Follow output** floats over
   its end while it's scrolled up. Stop is here, in the title bar, not on the rows of the Processes list.
+- **Run** (a ticket's page): a ghost button with a play icon at the end of the status row, there only while there's
+  something to run. A bot's ticket starts at once, and the tooltip names the model. Another opens a menu whose first
+  row says what Enter does ("Run with Claude Opus 5.6"), then the providers; models, **Older models** and efforts are each
+  a step behind a row, with a back row on top. A model is named by its own name, never as a default, and it's no property
+  of the ticket: what ran is one muted line under the agent's state, once it has.
 - **Pull request page**: its title over the tabs, on each of them, in up to two lines.
 - **Commit graph** (Repos, a repo's History tab): rows of 28px with the lanes (14px each, at most 10, or 5
   where it's narrow; the ones beyond share the last, dotted), the names on the commit as chips (two at

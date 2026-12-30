@@ -200,6 +200,9 @@ pub struct ThreadRunner {
     /// The model and effort picked for the thread, passed on when its session starts.
     model_choice: Option<String>,
     effort_choice: Option<String>,
+    /// What a thread of an agent from before goes on with once Agent Hub's own takes over, as its
+    /// ticket was run ([`Self::run_on`]); its own model or the nearest without it.
+    runs_next: Option<AgentSpec>,
     /// The permission mode the running session works in, as started, switched
     /// or as the agent said: brought in line with the app's before each message.
     session_mode: Option<PermissionMode>,
@@ -679,6 +682,7 @@ impl ThreadRunner {
             picked: meta.is_some(),
             model_choice: meta.as_ref().and_then(|meta| meta.model.clone()),
             effort_choice: meta.as_ref().and_then(|meta| meta.effort.clone()),
+            runs_next: None,
             session_mode: None,
             catalog,
             reviews,
@@ -2259,6 +2263,9 @@ impl ThreadRunner {
     /// longer offered, or why it can't yet.
     pub fn goes_on_with(&self, cx: &App) -> Option<Result<ContinueWith, String>> {
         let agent = self.passes_to()?;
+        if let Some(AgentSpec { model, effort, .. }) = self.runs_next.clone() {
+            return Some(Ok(ContinueWith { agent, model, effort, reason: None }));
+        }
         let with = |spec: AgentSpec| ContinueWith { agent, model: spec.model, effort: spec.effort, reason: None };
         Some(self.moved(cx).map(with))
     }
@@ -3728,6 +3735,13 @@ impl ThreadRunner {
         {
             self.work_usage.add(usage);
         }
+        // Agent Hub's own agent runs a turn on one model, which it says once the turn has begun.
+        if let Event::Started { model: Some(model), .. } = &event
+            && self.routing_turn.is_some()
+            && self.agent_kind() == Some(AgentKind::Hub)
+        {
+            self.models_used = vec![model.clone()];
+        }
         if let Event::ModelsUsed(models) = &event
             && self.routing_turn.is_some()
         {
@@ -4538,6 +4552,7 @@ impl ThreadRunner {
         self.model_choice =
             to.model.as_ref().map(|choice| model.as_ref().map_or(choice.clone(), |model| model.id.clone())).or(unnamed);
         self.effort_choice.clone_from(&to.effort);
+        self.runs_next = None;
         if !stays {
             self.in_worktree = gone.is_some();
             self.session_folder = Some(works_in).filter(|folder| *folder != self.cwd && gone.is_none());
@@ -4943,6 +4958,26 @@ impl ThreadRunner {
             self.transcript.effort = Some(effort.to_owned());
         }
         cx.notify();
+    }
+
+    /// Has the thread go on with the model and effort of `spec`, on Agent Hub's own agent, as its
+    /// ticket is run again. One of an agent from before takes them as it's carried on.
+    pub fn run_on(&mut self, spec: &AgentSpec, cx: &mut Context<Self>) {
+        if self.agent_kind() != Some(spec.kind) {
+            self.runs_next = Some(spec.clone());
+            return;
+        }
+        let Some(model) = &spec.model else { return };
+        if self.session.is_none() {
+            // What the last session said it ran on isn't what the next one does.
+            self.transcript.model = None;
+            self.transcript.effort = None;
+        }
+        self.effort_choice = None;
+        self.set_model(model, cx);
+        if let Some(effort) = &spec.effort {
+            self.set_effort(effort, cx);
+        }
     }
 
     fn save_bots_model(&self) {
@@ -7993,6 +8028,54 @@ mod continue_tests {
         bench.send("die");
         bench.wait("the end of its process", |runner| !runner.transcript.busy && !runner.has_session());
         assert!(bench.read(ThreadRunner::is_interrupted));
+    }
+
+    #[test]
+    fn a_ticket_run_again_goes_on_in_its_thread_on_the_model_picked() {
+        let on = |model: &str, effort: Option<&str>| AgentSpec {
+            kind: AgentKind::Hub,
+            model: Some(model.to_owned()),
+            effort: effort.map(str::to_owned),
+        };
+        let run_on = |bench: &mut Bench, spec: &AgentSpec| {
+            let runner = bench.runner.clone();
+            bench.cx.update(|cx| runner.update(cx, |runner, cx| runner.run_on(spec, cx)));
+        };
+        let mut bench = Bench::new(AgentKind::Hub, "");
+        bench.send("one");
+        bench.wait("the reply", |runner| answered(runner, "OK: one") && !runner.has_session());
+        run_on(&mut bench, &on("fake/small", Some("high")));
+        // What the last turn ran on isn't taken for what the next one does.
+        assert_eq!(
+            bench.read(|runner| (runner.transcript.model.clone(), runner.transcript.effort.clone())),
+            (None, None)
+        );
+        bench.send("two");
+        bench.wait("the reply", |runner| answered(runner, "OK: two"));
+        assert_eq!(given(&bench).0, ["one", "OK: one"]);
+        let meta = bench.meta();
+        assert_eq!((meta.model.as_deref(), meta.effort.as_deref()), (Some("fake/small"), Some("high")));
+        // An effort that isn't named isn't the one from before.
+        run_on(&mut bench, &on("fake/echo", None));
+        assert_eq!(bench.read(|runner| runner.effort_choice.clone()), None);
+
+        // A thread of an agent from before takes it as Hub carries it on.
+        let mut bench = Bench::new(AgentKind::Claude, "");
+        bench.send("write the notes");
+        bench.wait("Claude's reply", |runner| answered(runner, "OK: write the notes"));
+        let sol = on("openai-codex/gpt-6.2-sol", Some("low"));
+        run_on(&mut bench, &sol);
+        assert_eq!(bench.read(|runner| runner.model_choice.clone()), None);
+        let runner = bench.runner.clone();
+        bench.cx.update(|cx| {
+            runner.update(cx, |runner, _| {
+                runner.agents.retain(|agent| agent.kind != AgentKind::Claude);
+                runner.agents.insert(0, DetectedAgent::missing(AgentKind::Claude));
+                runner.active = 0;
+            });
+        });
+        let to = bench.cx.read(|cx| bench.runner.read(cx).goes_on_with(cx)).unwrap().unwrap();
+        assert_eq!((to.agent, to.model, to.effort), (sol.kind, sol.model, sol.effort));
     }
 
     #[test]

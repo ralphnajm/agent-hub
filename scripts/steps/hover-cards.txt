@@ -56,7 +56,7 @@ text Pull request PR-1 Check the greeting · Review requested
 shot page-comment
 key Escape
 notext Pull request PR-1 Check the greeting · Review requested
-move 1140 568                 # Relations: blocked by AH-1
+move 1140 536                 # Relations: blocked by AH-1
 text Ticket AH-1 Check the greeting · In review
 shot page-relation
 key Escape

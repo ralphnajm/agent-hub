@@ -82,7 +82,7 @@ fn model_keys(spec: &AgentSpec) -> Vec<String> {
     std::iter::once(key.to_owned()).chain(spec.model.iter().map(|model| format!("{key}/{model}"))).collect()
 }
 
-/// The tickets that name no model, among those with an agent.
+/// The tickets that name no model, among those with an agent: not offered, but views saved with it still match.
 const DEFAULT_MODEL: &str = "default";
 
 /// The tickets without a label.
@@ -327,7 +327,6 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
     let agent = [
         Choice::new("any", "Any agent", icon(IconName::Sparkles, Tone::Muted)),
         Choice::new("none", "No agent", icon(IconName::CircleDashed, Tone::Muted)),
-        Choice::new(DEFAULT_MODEL, "Default model", icon(IconName::Sparkles, Tone::Muted)),
     ]
     .into_iter()
     .chain(Provider::ALL.into_iter().flat_map(|provider| {

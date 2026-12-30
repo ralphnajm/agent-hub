@@ -94,6 +94,13 @@ MODELS = [
         (CLAUDE, "claude-haiku-5-5", "Claude Haiku 5.5"),
     ]
 ]
+# And older ones, for a check of the pickers that put those aside.
+if os.environ.get("FAKE_HUB_OLDER"):
+    MODELS += [{"id": f"{provider}/{model}", "name": name, "efforts": EFFORTS} for provider, model, name in [
+        (CHATGPT, "gpt-6.1-sol", "GPT-6.1 Sol"),
+        (CLAUDE, "claude-opus-5", "Claude Opus 5"),
+        (CLAUDE, "claude-sonnet-5", "Claude Sonnet 5"),
+    ]]
 FAKE = [{"id": f"fake/{name.lower()}", "name": name, "efforts": []} for name in ("Echo", "Small")]
 # What stands before the new message when an earlier one never reached the agent (UNHEARD_END in src/runner.rs).
 UNHEARD_END = "What's sent now:\n\n"

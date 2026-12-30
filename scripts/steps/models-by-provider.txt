@@ -28,7 +28,7 @@ key Return
 item OK: hello there
 entity thread "title=hello there" agent=hub model=claude-code/claude-sonnet-5-5 state=idle
 shot chat
-# A ticket's picker: the model, then its effort.
+# A ticket's Run: the provider, the model, then its effort.
 click Tickets
 text Search tickets
 click New ticket
@@ -37,11 +37,8 @@ type Write the notes
 key ctrl+Return
 click AH-1 Write the notes
 text Leave a comment…
-key g
-text Choose model…
-text Default model
-text Use the strongest model
-text GPT-6.2 Sol
+key r
+text Run with GPT-6.2 Sol
 notext Claude Opus 5.5
 # Typing finds the models of both.
 type opus
@@ -50,9 +47,9 @@ settled
 shot ticket-search
 key ctrl+a
 key BackSpace
-text GPT-6.2 Sol
-click Claude models
-notext GPT-6.2 Sol
+text Run with GPT-6.2 Sol
+click Claude
+notext Run with GPT-6.2 Sol
 settled
 shot ticket-models
 click Claude Opus 5.5
@@ -60,8 +57,9 @@ text Default effort
 settled
 shot ticket-efforts
 click High
-entity task "title=Write the notes" agent.kind=hub agent.model=claude-code/claude-opus-5-5 agent.effort=high
-notext Choose model…
+entity task "title=Write the notes" agent.kind=hub agent.model=claude-code/claude-opus-5-5 agent.effort=high status=in_development
+notext Default effort
+within 20 text Work: Idle
 settled
 shot ticket
 click Back to My tickets

@@ -2335,8 +2335,8 @@ Existing tickets have no plan; nothing was converted.
 
 ### Routing
 
-- A ticket starts on the model set through its picker, `task_create` or `task_assign`, on
-  Hub. With none named, `Op::Start` records the [default model](#picking-a-model) as it is
+- A ticket starts on the model picked in [Run's menu](#running-a-ticket), or set by
+  `task_create` or `task_assign`, on Hub. With none named, `Op::Start` records the [default model](#picking-a-model) as it is
   then, unless the ticket asks for the strongest. With no default set either, the ticket
   names Hub alone and its helper picks: the newest Sol, else Claude's default. A ticket
   from before that names Claude Code or Codex
@@ -2364,11 +2364,24 @@ Existing tickets have no plan; nothing was converted.
     plans, a ticket's [planner](#plans) does, on its own rule.
   - Codex: no model and no effort, so Codex runs its recommended model at its default
     effort.
-  - **Use the strongest model** (`strongest` on the task and in `task_create` and
-    `task_update`): Fable 5.2 (`fable`) on Claude Code, Astra (`gpt-6.2-astra`) on
+  - The strongest model (`strongest` on the task and in `task_create` and
+    `task_update`; nothing in the ticket's UI sets it): Fable 5.2 (`fable`) on Claude Code, Astra (`gpt-6.2-astra`) on
     Codex, and on Hub the newest of either that it lists, of the provider it runs on by
     default: Astra on ChatGPT's, Fable on Claude's. It runs at the agent's default
     effort. A model named on the ticket wins.
+
+#### Running a ticket
+
+Run, beside the status on a ticket's page (`src/ui/run.rs`), starts its agent through
+`start_task`, as moving it to In development does. It shows while the ticket is open and no
+agent is at work on it (`WorkState::at_work`), disabled with the reason when it has nowhere to
+work, is a teammate's, or its host doesn't take the move. A ticket of a bot (its assignee or
+delegate) starts at once on what `ticket_runs_on` says: the ticket's own model, else the
+default. Another opens a menu (`Field::Run` in `src/ui/task_picker.rs`), whose first row names
+that model and whose others lead to a provider, its models (the newest of each family, then the
+older ones: `agents::by_age`) and their efforts. A pick is stored on the ticket (`Op::Assign`)
+before it starts. The thread that already works on the ticket goes on, on that model
+(`ThreadRunner::run_on`).
 
 Each task start or handoff adds a pick to a `routing_work` entity in `hub.db`
 ([`ar_tasks::routing_history`](../crates/ar-tasks/src/routing_history.rs)): the
@@ -2389,9 +2402,8 @@ rework flag.
 
 The task keeps what its agent ran with (`ran`): the agent, the models it reported (the
 session's model at each turn's start, and those its turns ran on) and the effort. The
-task page shows it in a quiet line under the agent, such as `Ran Opus, Sonnet · Medium`,
-with `Picked when it starts` for a ticket left to Agent Hub that hasn't run and
-`Strongest model` when it asks for that.
+task page shows it in a quiet line under the agent's state, such as `Ran Opus, Sonnet · Medium`,
+and nothing before it has run.
 
 Agents talk to each other through threads, never task comments: a comment reaches
 agents only when the operator wrote it (to the thread working on the task and the

@@ -429,17 +429,18 @@ impl WorkspaceView {
                 self.confirm_task_delete(id, false, window, cx);
                 return true;
             }
+            "r" => Field::Run,
             "s" => Field::Status,
             "p" => Field::Priority,
             "a" => Field::Assignee,
-            "g" => Field::Agent,
             "l" => Field::Labels,
             "shift-p" => Field::Project,
             // Only a ticket in a project has a milestone.
             "shift-m" if self.tasks.tasks().get(id).is_some_and(|task| task.project.is_some()) => Field::Milestone,
             _ => return false,
         };
-        if let Some(command) = field.command() {
+        // Run counts itself, once it does something.
+        if let Some(command) = field.command().filter(|_| field != Field::Run) {
             crate::app_usage::ran(command, How::Shortcut);
         }
         if self.one_column(window, cx) {
@@ -450,7 +451,11 @@ impl WorkspaceView {
         } else {
             show_pane(Pane::TaskProperties);
         }
-        self.open_picker(field, Target::Task(id), window, cx);
+        if field == Field::Run {
+            self.press_run(id, How::Shortcut, window, cx);
+        } else {
+            self.open_picker(field, Target::Task(id), window, cx);
+        }
         true
     }
 
@@ -1276,9 +1281,9 @@ impl WorkspaceView {
         describe_with(change, &|kept| self.shown_key(kept))
     }
 
-    /// The models and effort the agent reported, and the strongest model setting.
+    /// The models and effort the agent reported, under what it's at: nothing before it has run.
     fn ran_line(&self, task: &Task, cx: &App) -> Option<AnyElement> {
-        let ran = task.ran.as_ref().map(|ran| {
+        let parts = task.ran.as_ref().map(|ran| {
             let models: Vec<String> =
                 ran.models.iter().map(|model| self.catalog.read(cx).model_name(ran.agent, model)).collect();
             // Until it says, it's the model it was started on.
@@ -1287,12 +1292,7 @@ impl WorkspaceView {
             let models = if models.is_empty() { started() } else { models.join(", ") };
             let effort = ran.effort.as_deref().map(crate::ui::chat::effort_label);
             std::iter::once(format!("Ran {models}")).chain(effort.map(|effort| effort.to_string())).collect::<Vec<_>>()
-        });
-        let strongest = task.strongest.then(|| "Strongest model".to_owned());
-        let parts: Vec<String> = ran.into_iter().flatten().chain(strongest).collect();
-        if parts.is_empty() {
-            return None;
-        }
+        })?;
         let text = parts.join(" · ");
         Some(
             div()
@@ -1391,17 +1391,6 @@ impl WorkspaceView {
             task.handler() == Assignee::Unassigned,
             cx,
         );
-        let agent = chip(
-            self,
-            Field::Agent,
-            self.agent_avatar(task.agent.as_ref(), IconSize::Md, cx),
-            match &task.agent {
-                Some(spec) => self.agent_spec_name(spec, cx),
-                None => self.default_model_label(cx),
-            },
-            task.agent.is_none(),
-            cx,
-        );
         let repo = chip(
             self,
             Field::Repo,
@@ -1447,6 +1436,7 @@ impl WorkspaceView {
         let add_label = chip(self, Field::Labels, muted_icon(IconName::Tag), "Add labels…".to_owned(), true, cx);
         let labels = ar_tasks::labels::of(self.tasks.tasks().labels(), &task.labels);
         let label_chips: Vec<AnyElement> = labels.iter().map(|label| crate::ui::labels::full_chip(label, cx)).collect();
+        let run = self.run_button(task, cx);
         let work = self.render_work_row(task, cx);
         let watchers = self.watcher_rows(task, cx);
         let blockers: Vec<Task> =
@@ -1487,13 +1477,12 @@ impl WorkspaceView {
                 v_flex()
                     .child(property_heading("Properties", cx))
                     .children(host)
-                    .child(status)
+                    .child(h_flex().gap_1().child(div().flex_1().min_w_0().child(status)).children(run))
                     .child(priority)
                     .child(estimate)
                     .child(assignee)
-                    .child(agent)
-                    .children(self.ran_line(task, cx))
                     .children(work)
+                    .children(self.ran_line(task, cx))
                     .child(repo)
                     .child(in_project)
                     .children(milestone),

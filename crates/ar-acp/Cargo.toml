@@ -1,0 +1,40 @@
+[package]
+name = "ar-acp"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "The Agent Client Protocol client: installed agents over ACP v2"
+license = "MIT"
+publish = false
+
+[dependencies]
+ar-agents = { path = "../ar-agents" }
+anyhow.workspace = true
+# ACP v2 is in preview: the types change with the adapters the app ships, so the version is exact.
+agent-client-protocol-schema = { version = "=1.26.1", default-features = false, features = [
+    "unstable_protocol_v2",
+    "unstable_quota",
+    "unstable_session_cursors",
+    "unstable_session_rewind",
+    # How many tokens each request took, which Codex says nowhere else.
+    "unstable_token_usage",
+] }
+base64.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+# The scripted agent of ar-claude's tests, which knows no protocol.
+[[bin]]
+name = "ar-acp-fake-agent"
+path = "../ar-claude/tests/common/fake_agent.rs"
+test = false
+bench = false
+doc = false
+
+[lints]
+workspace = true

@@ -1,0 +1,82 @@
+//! What the user's "Always allow" rules cover. The rules are in the words of
+//! the agent they were made with, and stay in use over ACP: a command prefix
+//! (`git status *` from Claude Code, `git status` from Codex), a file or
+//! folder (`//src/**`), a site (`domain:docs.rs`).
+
+use ar_agents::PermissionRequest;
+use ar_agents::policy::AllowRule;
+use serde_json::Value;
+
+use crate::calls::{BASH, SHELL};
+
+/// Whether `rule` covers `request`.
+pub fn covers(rule: &AllowRule, request: &PermissionRequest) -> bool {
+    if rule.tool != request.tool {
+        return false;
+    }
+    let Some(content) = &rule.content else { return true };
+    let input: Value = serde_json::from_str(&request.input).unwrap_or_default();
+    let field = |name: &str| input.get(name).and_then(Value::as_str).unwrap_or_default();
+    if request.tool == BASH || request.tool == SHELL {
+        let command = field("command").trim();
+        let prefix = content.strip_suffix(" *").or_else(|| content.strip_suffix(":*"));
+        // Codex's rules are always the start of a command.
+        let prefix = prefix.or_else(|| (request.tool == SHELL).then_some(content.as_str()));
+        return command == content
+            || prefix.is_some_and(|prefix| {
+                command == prefix
+                    || command.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(char::is_whitespace))
+            });
+    }
+    if let Some(domain) = content.strip_prefix("domain:") {
+        let url = field("url");
+        let host = url.split("://").nth(1).unwrap_or(url).split(['/', ':', '?']).next().unwrap_or_default();
+        return host == domain || host.ends_with(&format!(".{domain}"));
+    }
+    let path = ["file_path", "notebook_path", "path"].into_iter().map(field).find(|path| !path.is_empty());
+    let Some(path) = path else { return false };
+    // Claude Code's absolute paths start with `//`.
+    let pattern = content.strip_prefix('/').filter(|rest| rest.starts_with('/')).unwrap_or(content);
+    match pattern.strip_suffix("/**") {
+        Some(folder) => path.starts_with(&format!("{folder}/")),
+        None => path == pattern,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ar_agents::ToolKind;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn rules_made_before_acp_cover_what_they_did() {
+        let covered = |tool: &str, content: Option<&str>, input: Value| {
+            let rule = AllowRule { tool: tool.into(), content: content.map(str::to_owned) };
+            let request = PermissionRequest {
+                id: "1".into(),
+                tool_call_id: None,
+                tool: tool.into(),
+                kind: ToolKind::Other,
+                summary: String::new(),
+                input: input.to_string(),
+                always: None,
+                prompt: None,
+            };
+            covers(&rule, &request)
+        };
+        let command = |command: &str| json!({ "command": command });
+        assert!(covered("Bash", Some("git status *"), command("git status -s")));
+        assert!(covered("Bash", Some("git status:*"), command("git status")));
+        assert!(!covered("Bash", Some("git status *"), command("git stash")));
+        assert!(!covered("Bash", Some("git status"), command("git status -s")));
+        assert!(covered("Shell", Some("cargo test"), command("cargo test -p x")));
+        assert!(!covered("Shell", Some("cargo test"), command("cargo tests")));
+        assert!(covered("Edit", Some("//src/**"), json!({"file_path": "/src/a.rs"})));
+        assert!(!covered("Edit", Some("//src/**"), json!({"file_path": "/srcs/a.rs"})));
+        assert!(covered("WebFetch", Some("domain:docs.rs"), json!({"url": "https://docs.rs/serde"})));
+        assert!(!covered("WebFetch", Some("domain:docs.rs"), json!({"url": "https://notdocs.rs/"})));
+        assert!(covered("mcp__mail__send", None, json!({})));
+    }
+}

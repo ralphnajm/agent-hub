@@ -28,7 +28,7 @@ shot before-reading
 sh colors=$(convert "$XDG/../bot-worker-unread-before-reading.png" -crop 60x65+302+76 -format %c histogram:info:) && ! grep -qi '#74ADE8' <<< "$colors"
 
 click Tickets
-text Search tickets
+text Display options
 click All tickets            # the bot's ticket isn't the operator's
 click AH-1 Check the index
 click Ticket options

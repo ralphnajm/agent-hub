@@ -15,7 +15,7 @@ sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Review t
 sh python3 scripts/mcp-call.py "hello hubie" task_update '{"id": "t1", "status": "in_development"}'
 entity thread "title=Task AH-1: Review the index" state=running
 click Tickets
-text Search tickets
+text Display options
 click All tickets            # the bot's ticket isn't the operator's
 click AH-1 Review the index
 text Leave a comment…

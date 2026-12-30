@@ -2,7 +2,7 @@
 # Enter writes the picked one's id, and the sent comment shows it as a link. A # mid-word
 # offers nothing, and Escape closes the picker. The description does it too.
 click Tickets
-text Search tickets
+text Display options
 click New ticket                 # + in the sidebar
 text Ticket title
 type Login screen
@@ -12,7 +12,7 @@ notext Ticket title
 click AH-1 Login screen
 text Leave a comment…
 click Back to My tickets                  # back to the board
-text Search tickets
+text Display options
 click New ticket
 text Ticket title
 type Release notes

@@ -30,7 +30,7 @@ entity thread "title=hello there" agent=hub model=claude-code/claude-sonnet-5-5 
 shot chat
 # A ticket's Run: the provider, the model, then its effort.
 click Tickets
-text Search tickets
+text Display options
 click New ticket
 text Ticket title
 type Write the notes

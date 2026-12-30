@@ -772,7 +772,7 @@ pub struct SidebarState {
     pub section: SidebarSection,
     /// Whether the section sidebar shows beside the rail.
     pub visible: bool,
-    /// Each section's search: only Tickets has one.
+    /// Each section's search, from when its list had one. Nothing reads it any more: Ctrl+P finds things.
     pub searches: BTreeMap<SidebarSection, String>,
     /// The groups opened; they start closed.
     pub expanded: BTreeSet<SidebarGroup>,

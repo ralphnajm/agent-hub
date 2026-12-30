@@ -8,7 +8,7 @@
 # env: FAKE_CLAUDE_LOG=$XDG_STATE_HOME/claude.jsonl
 within 30 sql SELECT body LIKE '%"readiness":"ready"%' AND body LIKE '%claude-code/claude-opus-%' FROM entities WHERE kind = 'agent_offer' AND id = 'hub' => 1
 click Tickets
-text Search tickets
+text Display options
 click New ticket
 text Ticket title
 type Export the board

@@ -6,11 +6,11 @@
 //! sidebar's saved state (`tickets_sidebar.rs`).
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
@@ -21,7 +21,7 @@ use super::attachments::{self, editor_content};
 use super::board::Rail;
 use super::empty::empty_state;
 use super::host_mark::{host_mark, host_row};
-use super::parts::{Tab, Tabs, facts, heading_button, property_column, property_section};
+use super::parts::{Tab, Tabs, fact, fact_name, facts, heading_button, property_column, property_section};
 use super::resize_handle::{Side, Split, pane_toggle, pane_visible, workspace_width};
 use super::task_files::{self, Editor, attach_button, takes_files};
 use super::task_picker::mark_slot;
@@ -32,8 +32,7 @@ use crate::clock::today;
 use crate::ui::avatar::{face, party_menu_item};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::outcomes::{Outcome, say};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_data::app_usage::{Command, How};
+use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Type, space};
 use ar_store::ui_state::{Anchor, Pane};
 use ar_tasks::project_updates::{self, Health, ProjectUpdate, ProjectUpdateId};
 use ar_tasks::projects::{NewProject, Op, Project, ProjectEdit, ProjectId, ProjectStatus};
@@ -49,8 +48,8 @@ enum DateField {
 impl DateField {
     fn label(self) -> &'static str {
         match self {
-            Self::Start => "Start date",
-            Self::Target => "Target date",
+            Self::Start => "Start",
+            Self::Target => "Target",
         }
     }
 }
@@ -77,6 +76,8 @@ struct Composer {
 
 /// The text column of Overview and Updates.
 const COLUMN_WIDTH: f32 = 720.;
+/// How far a text box starts its text from its edge, taken back where it has no edge to see.
+const BOX_INSET: Pixels = px(10.);
 
 /// The live state of the list of projects and of a project's page: what's being typed, and where
 /// they're scrolled to.
@@ -99,14 +100,16 @@ pub struct ProjectsPage {
     pub(super) milestone: Option<super::project_milestones::MilestoneName>,
     /// Where each project's Overview and Updates are scrolled to, by the key it's saved under.
     pub(super) scrolls: std::collections::BTreeMap<String, ScrollHandle>,
-    /// The page's tabs, which the arrows move between.
+    /// The page's tabs, which the arrows move between, and those of the list of projects.
     tabs: FocusHandle,
+    pub(super) list_tabs: FocusHandle,
 }
 
 impl ProjectsPage {
     pub fn new(cx: &gpui::App) -> Self {
         Self {
             tabs: cx.focus_handle(),
+            list_tabs: cx.focus_handle(),
             list_scroll: ScrollHandle::new(),
             new: None,
             new_team: None,
@@ -150,11 +153,16 @@ fn update_time(update: &ProjectUpdate) -> String {
     if update.edited.is_some() { format!("{ago} · edited") } else { ago }
 }
 
+/// A date as it's read: "Jan 5, 2026".
+pub(super) fn day(date: Date) -> SharedString {
+    date.strftime("%b %-d, %Y").to_string().into()
+}
+
 /// A moment in full, local time, for a tooltip.
 fn full_time(seconds: i64) -> String {
     jiff::Timestamp::from_second(seconds).map_or_else(
         |_| seconds.to_string(),
-        |at| at.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M").to_string(),
+        |at| at.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%b %-d, %Y, %H:%M").to_string(),
     )
 }
 
@@ -256,10 +264,12 @@ impl WorkspaceView {
     pub(super) fn project_tabs(&self, id: ProjectId, cx: &mut Context<Self>) -> AnyElement {
         const TABS: [ProjectTab; 3] = [ProjectTab::Tickets, ProjectTab::Overview, ProjectTab::Updates];
         let (tickets, _) = self.project_counts(id);
+        let updates = self.tasks.project_updates(id).count();
+        let some = |count: usize| (count > 0).then_some(count);
         let tabs = vec![
-            Tab::label("project-tab-tickets", "Project tickets", "Tickets").count(Some(tickets)),
+            Tab::label("project-tab-tickets", "Project tickets", "Tickets").count(some(tickets)),
             Tab::label("project-tab-overview", "Project overview", "Overview"),
-            Tab::label("project-tab-updates", "Project updates", "Updates"),
+            Tab::label("project-tab-updates", "Project updates", "Updates").count(some(updates)),
         ];
         let shown = self.project_tab();
         let selected = TABS.iter().position(|tab| *tab == shown).unwrap_or_default();
@@ -666,32 +676,40 @@ impl WorkspaceView {
         let (glyph, color) = health_icon(update.health, cx);
         let view = cx.weak_entity();
         let when = full_time(update.edited.unwrap_or(update.created));
+        let health = update.health.label();
         v_flex()
             .id(SharedString::from(format!("project-update-{}", id.key())))
             .role(gpui::Role::ListItem)
             .aria_label(SharedString::from(format!("{} update {}", update.health.label(), id)))
             .w_full()
-            .gap_1()
-            .p_2()
-            .rounded_lg()
-            .bg(theme.secondary)
+            .gap(space::S)
             .child(
                 h_flex()
-                    .gap_2()
-                    .child(icon(glyph, IconSize::Sm).text_color(color))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(update.health.label()))
+                    .gap(space::S)
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("project-update-health-{}", id.key())))
+                            .flex_none()
+                            .role(gpui::Role::Image)
+                            .aria_label(SharedString::from(format!("Health: {health}")))
+                            .tooltip(move |window, cx| Tooltip::new(health).build(window, cx))
+                            .child(icon(glyph, IconSize::Md).text_color(color)),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(Type::Label.weight())
+                            .child(SharedString::from(self.party_name(&update.author))),
+                    )
                     .child(
                         div()
                             .id(SharedString::from(format!("project-update-time-{}", id.key())))
-                            .min_w_0()
-                            .truncate()
+                            .flex_none()
+                            .typeset(Type::Meta, cx)
                             .text_color(theme.muted_foreground)
                             .tooltip(move |window, cx| Tooltip::new(when.clone()).build(window, cx))
-                            .child(SharedString::from(format!(
-                                "{} · {}",
-                                self.party_name(&update.author),
-                                update_time(update)
-                            ))),
+                            .child(SharedString::from(update_time(update))),
                     )
                     .child(div().flex_1())
                     .child(
@@ -720,7 +738,7 @@ impl WorkspaceView {
                             }),
                     ),
             )
-            .child(div().w_full().line_height(gpui::relative(1.4)).child(attachments::task_text(
+            .child(div().w_full().typeset(Type::Prose, cx).child(attachments::task_text(
                 &format!("project-update-body-{}", id.key()),
                 &update.body,
                 &FileStore::app().project_dir(update.project),
@@ -730,50 +748,38 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// The Updates section: the heading with Post update, the box when open, the updates.
+    /// Post update, at the end of the tabs' row.
+    fn post_update_button(cx: &mut Context<Self>) -> AnyElement {
+        Button::new("project-post-update")
+            .icon(icon(IconName::Plus, IconSize::Sm))
+            .label("Post update")
+            .small()
+            .flex_none()
+            .on_click(cx.listener(|this, _, window, cx| this.open_composer(None, window, cx)))
+            .into_any_element()
+    }
+
+    /// The Updates tab: the box when open, then the updates, newest first.
     fn render_updates(&self, project: ProjectId, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let updates: Vec<&ProjectUpdate> = self.tasks.project_updates(project).collect();
-        let heading = SharedString::from(format!("Updates · {}", updates.len()));
         let composer = self.projects_page.composer.as_ref();
-        let none = updates.is_empty();
-        let cards: Vec<AnyElement> = updates
-            .into_iter()
+        let updates: Vec<AnyElement> = self
+            .tasks
+            .project_updates(project)
             .map(|update| match composer {
                 Some(composer) if composer.editing == Some(update.id) => Self::render_composer(composer, cx),
                 _ => self.render_update(update, cx),
             })
             .collect();
+        let none = updates.is_empty();
         v_flex()
             .id("project-updates")
-            .gap_2()
-            .child(
-                h_flex()
-                    .justify_end()
-                    .when(!none, |row| {
-                        row.child(
-                            div()
-                                .flex_1()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.muted_foreground)
-                                .child(heading),
-                        )
-                    })
-                    .child(
-                        Button::new("project-post-update")
-                            .icon(icon(IconName::Plus, IconSize::Sm))
-                            .label("Post update")
-                            .ghost()
-                            .small()
-                            .on_click(cx.listener(|this, _, window, cx| this.open_composer(None, window, cx))),
-                    ),
-            )
+            .gap(space::L)
             .children(
                 composer
                     .filter(|composer| composer.editing.is_none())
                     .map(|composer| Self::render_composer(composer, cx)),
             )
-            .children(cards)
+            .children(updates)
             .when(none && composer.is_none(), |section| {
                 let empty = empty_state(IconName::ChatText, "No updates", None, None, cx);
                 section.child(
@@ -840,26 +846,9 @@ impl WorkspaceView {
 
     // ---- the top bar and the page ----
 
-    /// What the top bar has on the right for the open project: the search of its tickets, and
-    /// what's done to it.
+    /// What the top bar has on the right for the open project: what's done to it.
     pub(super) fn project_actions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let muted = cx.theme().muted_foreground;
-        let search = (self.project_tab() == ProjectTab::Tickets).then(|| {
-            let input = Input::new(&self.sidebar_search[&Rail::Tasks])
-                .small()
-                .cleanable(true)
-                .prefix(icon(IconName::Search, IconSize::Sm).text_color(muted));
-            div().w(px(240.)).min_w(px(80.)).child(input).into_any_element()
-        });
         let archived = self.open_project().is_some_and(|project| project.archived);
-        let new = Button::new("project-new-ticket")
-            .icon(icon(IconName::Plus, IconSize::Sm))
-            .label("New ticket")
-            .ghost()
-            .small()
-            .flex_none()
-            .tooltip("New ticket (N)")
-            .on_click(cx.listener(|this, _, window, cx| this.run(Command::NewTicket, How::Button, window, cx)));
         let archive = if archived { "Restore project" } else { "Archive project" };
         let archive = Button::new("project-archive")
             .icon(icon(if archived { IconName::ArchiveRestore } else { IconName::Archive }, IconSize::Sm))
@@ -870,8 +859,7 @@ impl WorkspaceView {
             .tooltip(archive)
             .on_click(cx.listener(move |this, _, _, cx| this.archive_project(!archived, cx)));
         let properties = pane_toggle(Pane::ProjectProperties, Side::Right, "project properties");
-        let buttons = vec![new.into_any_element(), archive.into_any_element(), properties.into_any_element()];
-        search.into_iter().chain(buttons).collect()
+        vec![archive.into_any_element(), properties.into_any_element()]
     }
 
     /// The open project's page: the tab shown, with the properties beside it. The new ticket form
@@ -880,7 +868,7 @@ impl WorkspaceView {
         self.sync_description(window, cx);
         let open = self.open_project().filter(|_| self.tickets_page() == TicketsPage::Project).cloned();
         let Some(project) = open else {
-            return self.render_new_task_page(cx).unwrap_or_else(|| self.render_projects_list(cx));
+            return self.render_new_task_page(cx).unwrap_or_else(|| self.render_projects_list(window, cx));
         };
         let tab = self.project_tab();
         if let Some(page) = self.render_new_task_page(cx) {
@@ -923,6 +911,7 @@ impl WorkspaceView {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let tabs = self.project_tabs(id, cx);
+        let post = (tab == ProjectTab::Updates).then(|| Self::post_update_button(cx));
         let name = if tab == ProjectTab::Updates { "updates" } else { "overview" };
         let key = format!("project-page:{name}:{}", id.key());
         let scroll = self
@@ -943,17 +932,26 @@ impl WorkspaceView {
             .min_w_0()
             .h_full()
             .bg(theme.background)
-            .child(h_flex().flex_none().h_11().px_4().border_b_1().border_color(theme.border).child(tabs))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h_11()
+                    .px(space::L)
+                    .gap(space::S)
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(div().flex_1().min_w_0().child(tabs))
+                    .children(post),
+            )
             .child(
                 div().id(SharedString::from(key)).flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).child(
                     v_flex()
                         .w_full()
                         .max_w(px(COLUMN_WIDTH))
                         .mx_auto()
-                        .px_6()
-                        .py_8()
-                        .gap_6()
-                        .text(Text::Sm, cx)
+                        .px(space::XL)
+                        .py(space::XXL)
+                        .typeset(Type::Body, cx)
                         .child(content),
                 ),
             )
@@ -962,7 +960,6 @@ impl WorkspaceView {
 
     /// The name and description, edited in place, and the latest update.
     fn render_overview(&mut self, project: &Project, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let id = project.id;
         let title = match &self.projects_page.name {
             Some((input, _)) => div()
@@ -977,40 +974,30 @@ impl WorkspaceView {
                 .id("project-title")
                 .role(gpui::Role::Button)
                 .aria_label("Edit project name")
-                .h_9()
                 .truncate()
-                .text(Text::Xl, cx)
-                .font_weight(FontWeight::SEMIBOLD)
+                .typeset(Type::Title, cx)
                 .cursor_text()
                 .on_click(cx.listener(|this, _, window, cx| this.start_name(window, cx)))
                 .child(SharedString::from(project.name.clone()))
                 .into_any_element(),
         };
-        let description =
-            self.projects_page.description.as_ref().map(|held| {
-                div().id("project-description").w_full().child(Textarea::new(&held.input).appearance(false))
-            });
+        let description = self.projects_page.description.as_ref().map(|held| {
+            // The box shows no edge: its text starts where the title does.
+            div()
+                .id("project-description")
+                .mx(-BOX_INSET)
+                .child(Textarea::new(&held.input).appearance(false).typeset(Type::Prose, cx))
+        });
         let latest = self.tasks.project_updates(id).next().map(|update| match &self.projects_page.composer {
             Some(composer) if composer.editing == Some(update.id) => Self::render_composer(composer, cx),
             _ => self.render_update(update, cx),
         });
-        let none = latest.is_none();
         let content = v_flex()
-            .gap_6()
-            .child(title)
-            .children(description)
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.muted_foreground)
-                            .child("Latest update"),
-                    )
-                    .children(latest)
-                    .when(none, |section| section.child(div().text_color(theme.muted_foreground).child("No updates"))),
-            )
+            .gap(space::XL)
+            .child(v_flex().gap(space::M).child(title).children(description))
+            .children(latest.map(|latest| {
+                v_flex().gap(space::S).child(div().typeset(Type::ProseSection, cx).child("Latest update")).child(latest)
+            }))
             .into_any_element();
         self.render_column_tab(id, ProjectTab::Overview, content, cx)
     }
@@ -1018,64 +1005,73 @@ impl WorkspaceView {
     /// The column beside every tab: the project's properties, then its milestones.
     fn render_project_properties(&self, project: &Project, cx: &mut Context<Self>) -> AnyElement {
         let id = project.id;
-        let row = || h_flex().flex_none().min_h_8().items_center();
         let host = project.remote.as_ref().map(|remote| host_row("project-host", remote, None, cx));
         facts(cx)
             .child(
                 property_section("Properties", cx)
                     .children(host)
-                    .child(row().child(Self::status_chip(project, cx)))
-                    .child(row().child(Self::health_chip(self.tasks.project_health(id), cx)))
-                    .child(row().child(self.lead_chip(project, cx)))
-                    .child(row().child(self.date_chip(DateField::Start, project.start, cx)))
-                    .child(row().child(self.date_chip(DateField::Target, project.target, cx))),
+                    .child(Self::status_fact(project, cx))
+                    .child(Self::health_fact(self.tasks.project_health(id), cx))
+                    .child(self.lead_fact(project, cx))
+                    .child(self.date_fact(DateField::Start, project.start, cx))
+                    .child(self.date_fact(DateField::Target, project.target, cx)),
             )
-            .child(self.render_milestones(project, cx))
+            .children(self.render_milestones(project, cx))
             .into_any_element()
     }
 
-    /// A chip that opens a menu: a mark and a label.
-    fn chip_button(
+    /// A property by its `name`, as a row for its menu to open from: the value's mark and words,
+    /// muted while it isn't set.
+    fn fact_button(
         id: &'static str,
+        name: &'static str,
         mark: impl IntoElement,
-        label: impl Into<SharedString>,
+        value: impl Into<SharedString>,
         muted: bool,
         cx: &mut Context<Self>,
     ) -> Button {
-        let theme = cx.theme().clone();
-        let label: SharedString = label.into();
-        Button::new(id).ghost().small().accessibility_label(label.clone()).child(
-            h_flex()
-                .gap_1p5()
-                .child(mark)
-                .child(div().when(muted, |text| text.text_color(theme.muted_foreground)).child(label)),
-        )
+        let value: SharedString = value.into();
+        let hover = cx.theme().secondary;
+        Button::new(id)
+            .custom(ButtonCustomVariant::new(cx).hover(hover).active(hover))
+            .small()
+            .w_full()
+            .h(RowHeight::Fact.px(cx))
+            .px(space::S)
+            .accessibility_label(SharedString::from(format!("{name}: {value}")))
+            .child(
+                // The button's own text doesn't follow the Text size setting.
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(space::S)
+                    .typeset(Type::Body, cx)
+                    .child(fact_name(name, cx))
+                    .child(Self::chip_content(mark.into_any_element(), value, muted, cx)),
+            )
     }
 
-    /// The project's health, as its latest update gave it: a mark and a label, nothing to open.
-    /// Its row is there before there's one, so posting the first update moves nothing.
-    fn health_chip(health: Option<Health>, cx: &mut Context<Self>) -> AnyElement {
+    /// The project's health, as its latest update gave it: nothing to open. Its row is there before
+    /// there's one, so posting the first update moves nothing.
+    fn health_fact(health: Option<Health>, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let (glyph, color) = health.map_or((IconName::CircleDashed, muted), |health| health_icon(health, cx));
-        h_flex()
+        fact("Health", cx)
             .id("project-health")
-            .h_6()
-            .items_center()
-            .px_2()
-            .gap_1p5()
-            .when_some(health, |chip, health| {
-                chip.role(gpui::Role::Image)
+            .when_some(health, |row, health| {
+                row.role(gpui::Role::Image)
                     .aria_label(SharedString::from(format!("Project health: {}", health.label())))
             })
-            .child(icon(glyph, IconSize::Sm).text_color(color))
-            .child(match health {
-                Some(health) => div().child(health.label()),
-                None => div().text_color(muted).child("No health"),
-            })
+            .child(Self::chip_content(
+                icon(glyph, IconSize::Md).text_color(color).into_any_element(),
+                health.map_or("No health", Health::label),
+                health.is_none(),
+                cx,
+            ))
             .into_any_element()
     }
 
-    fn status_chip(project: &Project, cx: &mut Context<Self>) -> AnyElement {
+    fn status_fact(project: &Project, cx: &mut Context<Self>) -> AnyElement {
         let (glyph, color) = project_icon(project.status, cx);
         let view = cx.weak_entity();
         let current = project.status;
@@ -1086,9 +1082,10 @@ impl WorkspaceView {
                 (status, glyph, color)
             })
             .collect();
-        Self::chip_button(
+        Self::fact_button(
             "project-status",
-            icon(glyph, IconSize::Sm).text_color(color),
+            "Status",
+            icon(glyph, IconSize::Md).text_color(color),
             project.status.label(),
             false,
             cx,
@@ -1110,10 +1107,10 @@ impl WorkspaceView {
         .into_any_element()
     }
 
-    fn lead_chip(&self, project: &Project, cx: &mut Context<Self>) -> AnyElement {
+    fn lead_fact(&self, project: &Project, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let view = cx.weak_entity();
-        let label = project.lead.as_ref().map_or_else(|| "Lead".to_owned(), |lead| self.party_name(lead));
+        let label = project.lead.as_ref().map_or_else(|| "No lead".to_owned(), |lead| self.party_name(lead));
         let current = project.lead.clone();
         let people: Vec<(Party, String)> = self
             .people_and_bots()
@@ -1125,9 +1122,9 @@ impl WorkspaceView {
             .collect();
         let mark = match &project.lead {
             Some(lead) => face(lead, IconSize::Md, cx),
-            None => icon(IconName::CircleUser, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
+            None => icon(IconName::CircleUser, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
         };
-        Self::chip_button("project-lead", mark, label, project.lead.is_none(), cx)
+        Self::fact_button("project-lead", "Lead", mark, label, project.lead.is_none(), cx)
             .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |mut menu, _, _| {
                 let none = view.clone();
                 menu = menu.item(PopupMenuItem::new("No lead").checked(current.is_none()).on_click(move |_, _, cx| {
@@ -1145,20 +1142,18 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    fn date_chip(&self, field: DateField, date: Option<Date>, cx: &mut Context<Self>) -> AnyElement {
+    fn date_fact(&self, field: DateField, date: Option<Date>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        // The slot keeps its width while the date is typed, so nothing around it moves.
-        let slot = || h_flex().w(px(160.)).flex_none();
         if let Some((typing, input, _)) = &self.projects_page.date
             && *typing == field
         {
-            return slot()
+            return fact(field.label(), cx)
                 .capture_action(cx.listener(|this, _: &Escape, _, cx| {
                     cx.stop_propagation();
                     this.projects_page.date = None;
                     cx.notify();
                 }))
-                .child(Input::new(input).small())
+                .child(div().flex_1().min_w_0().child(Input::new(input).small()))
                 .into_any_element();
         }
         let view = cx.weak_entity();
@@ -1166,13 +1161,14 @@ impl WorkspaceView {
             DateField::Start => "project-start",
             DateField::Target => "project-target",
         };
-        let label = date.map_or_else(|| field.label().to_owned(), |date| date.to_string());
-        slot()
+        let value = date.map_or_else(|| "No date".into(), day);
+        div()
             .child(
-                Self::chip_button(
+                Self::fact_button(
                     id,
-                    icon(IconName::CalendarDays, IconSize::Sm).text_color(theme.muted_foreground),
-                    label,
+                    field.label(),
+                    icon(IconName::CalendarDays, IconSize::Md).text_color(theme.muted_foreground),
+                    value,
                     date.is_none(),
                     cx,
                 )
@@ -1201,5 +1197,16 @@ impl WorkspaceView {
                 }),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_date_reads_as_one() {
+        assert_eq!(day(Date::constant(2026, 1, 5)), "Jan 5, 2026");
+        assert_eq!(day(Date::constant(2027, 12, 31)), "Dec 31, 2027");
     }
 }

@@ -11,7 +11,7 @@ sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","execut
 sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"target":"main","title":"Check the lines","summary":"Longer files."}' "Pull request PR-1 is open for the operator on AH-1"
 entity task id=t1 status=in_review
 click Tickets
-text Search tickets
+text Display options
 click Display options
 click List
 textmatch Pull request PR-1 · .*

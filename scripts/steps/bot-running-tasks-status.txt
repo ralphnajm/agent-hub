@@ -93,7 +93,7 @@ text 1 working · 2 paused
 shot in-review
 # Each ticket's page says the same of its own work.
 click Tickets
-text Search tickets
+text Display options
 click All tickets
 click AH-5 Busy task 5
 textmatch Work: (Running|Working)

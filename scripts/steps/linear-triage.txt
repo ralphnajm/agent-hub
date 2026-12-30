@@ -101,7 +101,7 @@ shot empty
 sh python3 scripts/mcp-call.py "filing" task_create '{"title": "Old icons"}' AH-2
 text Triage, 1
 settled
-click 1020 106                # its Assign chip
+click Assign AH-2
 text Assign to…
 click You
 within 9 entity task "title=Old icons" assignee.id=operator status=backlog

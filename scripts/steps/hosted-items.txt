@@ -12,7 +12,7 @@ text WW-9514 Hosted on Linear
 notext h1 Hosted on Linear
 shot board
 # The ticket's page: its properties is the key, which opens it on Linear.
-click WW-9514 Hosted on Linear
+click 540 108                # its title: its pull request is in the middle of the row
 text Open WW-9514 in Linear
 # The key is copied in the path, which doesn't open Linear.
 textcount 1 Copy ticket ID

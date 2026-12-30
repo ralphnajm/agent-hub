@@ -55,6 +55,11 @@ pub(super) fn ring(cx: &App) -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(0.), cx.theme().ring).spread_radius(px(1.)).inset()]
 }
 
+/// The edge of where what's dragged would land, inside its bounds.
+pub fn drop_ring(cx: &App) -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.), px(0.), cx.theme().drag_border).spread_radius(px(1.)).inset()]
+}
+
 /// The states of anything that can be picked. Selected stays selected under the pointer, and only the
 /// keyboard brings the ring.
 pub trait Selectable: InteractiveElement + StatefulInteractiveElement + Styled + FluentBuilder + Sized {
@@ -70,6 +75,20 @@ pub trait Selectable: InteractiveElement + StatefulInteractiveElement + Styled +
         .hover(fill(Fill::Hover))
         .active(fill(Fill::Pressed))
         .focus_visible(move |style| style.shadow(ring))
+    }
+
+    /// The states of a card, which has a surface of its own under them.
+    fn selectable_card(self, cx: &App) -> Self {
+        let surface = cx.theme().muted;
+        let fill = |state: Fill| {
+            let color = surface.blend(state.color(cx));
+            move |style: StyleRefinement| style.bg(color)
+        };
+        let ring = ring(cx);
+        self.bg(surface)
+            .hover(fill(Fill::Hover))
+            .active(fill(Fill::Pressed))
+            .focus_visible(move |style| style.shadow(ring))
     }
 
     /// Marks it as where the keys are in a list that has the keyboard as a whole.

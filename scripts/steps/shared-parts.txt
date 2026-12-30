@@ -80,11 +80,11 @@ shot no-updates
 # The keyboard is on the group: a click between its tabs puts it there.
 click Project tickets
 notext No updates
-click 466 61
+click 454 61
 key Right
 text Edit project name
 key Right Right
 text No updates
 shot tabs
 key Left Left Left
-text Search tickets
+text Display options

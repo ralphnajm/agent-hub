@@ -15,7 +15,7 @@ sh python3 scripts/mcp-call.py "blocker fixture" task_update '{"id": "t3", "stat
 entity task "title=Publish the release" status=to_do blocked_by='["t1"]'
 entity task "title=Obtain the signing key" status=done
 click Tickets
-text Search tickets
+text Display options
 click All tickets
 click Display options
 click Board

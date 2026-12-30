@@ -45,7 +45,7 @@ text Chat Show the links · Idle
 shot thread
 # On the task page: the parent, then the ticket's subtask, review and thread.
 click Tickets
-text Search tickets
+text Display options
 click All tickets            # neither ticket is the operator's
 click AH-2 Write the card tests
 text Leave a comment…

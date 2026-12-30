@@ -1,24 +1,20 @@
-//! A section's views: filter sets shown as rows of the Tickets sidebar, or as pill tabs above the
-//! list of projects. The app has views of its own (their filters are always the app's; each keeps
+//! A section's views: filter sets shown as rows of the Tickets sidebar. The app has views of its own (their filters are always the app's; each keeps
 //! the layout last picked), and the filter menu's "Save as new view" adds more, which can be
 //! renamed and deleted from their row's right-click menu. Choosing a view shows it; each keeps its
 //! own filters and layout.
 
 use std::rc::Rc;
 
-use gpui::{
-    AnyElement, App, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, prelude::FluentBuilder as _,
-};
+use gpui::{App, AppContext as _, Context, ParentElement as _, Window};
+use gpui_component::WindowExt as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Confirm, DialogFooter};
 use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
-use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex};
 
 use super::{FilterSet, QuickFilter, QuickFilters, ViewGrouping, ViewLayout};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::IconSize;
 
 /// A change to a section's views.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,31 +118,6 @@ pub fn pin(
     state.items.push(QuickFilter { id: id.clone(), name, filters, layout, group });
     state.active = Some(id.clone());
     id
-}
-
-/// A view's tab, in the row above the list: a pill, filled while it's the one shown.
-pub fn tab(prefix: &str, view: &QuickFilter, selected: bool, on: &OnQuick, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let (id, name) = (view.id.clone(), view.name.clone());
-    let apply = on.clone();
-    h_flex()
-        .id(SharedString::from(format!("{prefix}-view-{id}")))
-        .role(gpui::Role::Button)
-        .aria_label(SharedString::from(name.clone()))
-        .flex_none()
-        .px_3()
-        .h_7()
-        .rounded_full()
-        .border_1()
-        .border_color(if selected { theme.secondary } else { theme.border })
-        .tab_index(0)
-        .cursor_pointer()
-        .text(Text::Sm, cx)
-        .when(selected, |tab| tab.bg(theme.secondary).text_color(theme.secondary_foreground))
-        .when(!selected, |tab| tab.text_color(theme.muted_foreground).hover(|style| style.bg(theme.secondary)))
-        .on_click(move |_, window, cx| apply(QuickEdit::Apply(id.clone()), window, cx))
-        .child(SharedString::from(name))
-        .into_any_element()
 }
 
 /// A saved view's right-click menu: Rename and Delete.

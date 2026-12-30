@@ -3,17 +3,21 @@
 
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::Input;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::assets::host_icon;
-use super::filter::quick::{self, OnQuick, QuickEdit};
+use super::board::scale;
+use super::empty::empty_state;
+use super::parts::{Selectable as _, Tab, Tabs};
+use super::projects_page::day;
+use super::resize_handle::workspace_width;
 use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_store::ui_state::{ProjectsTab, QuickFilter};
+use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Text, Type, space};
+use ar_store::ui_state::ProjectsTab;
 use ar_tasks::Host;
 use ar_tasks::projects::{Project, ProjectStatus};
 
@@ -27,9 +31,44 @@ const TABS: [(ProjectsTab, &str, &str); 4] = [
 /// The widths of the columns after the name.
 const HEALTH: f32 = 112.;
 const LEAD: f32 = 120.;
-const TARGET: f32 = 96.;
+const TARGET: f32 = 104.;
 const TICKETS: f32 = 64.;
-const STATUS: f32 = 112.;
+const STATUS: f32 = 96.;
+/// What the name keeps before a column gives way.
+const NAME: f32 = 200.;
+
+/// Which columns there's room for beside the name and the health.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Columns {
+    status: bool,
+    lead: bool,
+    tickets: bool,
+    target: bool,
+}
+
+impl Columns {
+    /// Those of a list `width` wide: the status goes first, as its icon leads the row, then the lead,
+    /// how many tickets are done, and the target.
+    fn for_width(width: f32) -> Self {
+        let mut columns = Self { status: true, lead: true, tickets: true, target: true };
+        let give_way: [fn(&mut Self); 4] =
+            [|it| it.status = false, |it| it.lead = false, |it| it.tickets = false, |it| it.target = false];
+        for drop in give_way {
+            if columns.taken() + NAME <= width {
+                break;
+            }
+            drop(&mut columns);
+        }
+        columns
+    }
+
+    /// The width of a row but for its name: the columns, a gap before each, and the padding.
+    fn taken(self) -> f32 {
+        let shown =
+            [(true, HEALTH), (self.lead, LEAD), (self.target, TARGET), (self.tickets, TICKETS), (self.status, STATUS)];
+        shown.into_iter().filter(|(shown, _)| *shown).map(|(_, width)| width + 8.).sum::<f32>() + 48.
+    }
+}
 
 /// Whether a project of `status`, archived or not, is listed under `tab`.
 fn listed(tab: ProjectsTab, status: ProjectStatus, archived: bool) -> bool {
@@ -45,8 +84,8 @@ fn listed(tab: ProjectsTab, status: ProjectStatus, archived: bool) -> bool {
 }
 
 /// A column's cell, of one width in the heading and in every row.
-fn cell(width: f32) -> gpui::Div {
-    div().w(px(width)).flex_none().min_w_0().truncate()
+fn cell(width: f32, cx: &gpui::App) -> gpui::Div {
+    div().w(px(width * scale(cx))).flex_none().min_w_0().truncate()
 }
 
 impl WorkspaceView {
@@ -67,37 +106,35 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    pub(super) fn render_projects_list(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_projects_list(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let tab = self.sidebar.projects_tab;
-        let editor = cx.weak_entity();
-        let on: OnQuick = std::rc::Rc::new(move |edit, _, cx| {
-            let QuickEdit::Apply(id) = edit else { return };
-            let Some((tab, ..)) = TABS.into_iter().find(|(_, tab, _)| *tab == id) else { return };
-            let _ = editor.update(cx, |this, cx| {
-                this.sidebar.projects_tab = tab;
-                cx.notify();
+        let shown = self.sidebar.projects_tab;
+        let columns = Columns::for_width(f32::from(workspace_width(window, cx)) / scale(cx));
+        let view = cx.weak_entity();
+        let tabs =
+            TABS.into_iter().map(|(_, id, name)| Tab::label(format!("projects-view-{id}"), name, name)).collect();
+        let selected = TABS.iter().position(|(tab, ..)| *tab == shown).unwrap_or_default();
+        let tabs =
+            Tabs::new("projects-tabs", self.projects_page.list_tabs.clone(), tabs, selected, move |index, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    this.sidebar.projects_tab = TABS[index].0;
+                    cx.notify();
+                });
             });
-        });
-        let tabs: Vec<AnyElement> = TABS
-            .into_iter()
-            .map(|(shown, id, name)| {
-                let view = QuickFilter { id: id.into(), name: name.into(), ..QuickFilter::default() };
-                quick::tab("projects", &view, shown == tab, &on, cx)
-            })
-            .collect();
         let rows: Vec<AnyElement> = self
             .tasks
             .projects()
             .iter()
-            .filter(|project| listed(tab, project.status, project.archived))
-            .map(|project| self.project_list_row(project, cx))
+            .filter(|project| listed(shown, project.status, project.archived))
+            .map(|project| self.project_list_row(project, columns, cx))
             .collect();
         let new = self.projects_page.new.as_ref().map(|(input, _)| {
             let team = self.projects_page.new_team.clone();
             h_flex()
-                .px_2()
-                .gap_2()
+                .flex_none()
+                .h(RowHeight::List.px(cx))
+                .px(space::M)
+                .gap(space::S)
                 .children(team.map(|team| {
                     div()
                         .id("project-new-host")
@@ -110,45 +147,56 @@ impl WorkspaceView {
         });
         let empty = rows.is_empty() && new.is_none();
         let heading = h_flex()
-            .px_6()
-            .h_8()
+            .px(space::XL)
+            .pt(space::S)
+            .h(RowHeight::Heading.px(cx) + space::S)
             .flex_none()
-            .gap_3()
+            .gap(space::S)
+            .typeset(Type::Label, cx)
             .text_color(theme.muted_foreground)
             .child(div().flex_1().min_w_0().child("Name"))
-            .child(cell(HEALTH).child("Health"))
-            .child(cell(LEAD).child("Lead"))
-            .child(cell(TARGET).child("Target"))
-            .child(cell(TICKETS).child("Tickets"))
-            .child(cell(STATUS).child("Status"));
-        v_flex()
+            .child(cell(HEALTH, cx).child("Health"))
+            .when(columns.lead, |row| row.child(cell(LEAD, cx).child("Lead")))
+            .when(columns.target, |row| row.child(cell(TARGET, cx).child("Target")))
+            .when(columns.tickets, |row| row.child(cell(TICKETS, cx).child("Tickets")))
+            .when(columns.status, |row| row.child(cell(STATUS, cx).child("Status")));
+        let page = v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .text(Text::Sm, cx)
+            .typeset(Type::Body, cx)
             .bg(theme.background)
-            .child(h_flex().flex_none().h_11().px_4().gap_1p5().border_b_1().border_color(theme.border).children(tabs))
-            .child(heading)
+            .child(h_flex().flex_none().h_11().px(space::L).border_b_1().border_color(theme.border).child(tabs));
+        if empty {
+            return page
+                .child(
+                    div()
+                        .id("no-projects")
+                        .role(gpui::Role::Label)
+                        .aria_value("No projects")
+                        .flex_1()
+                        .min_h_0()
+                        .child(empty_state(IconName::Cube, "No projects", None, None, cx)),
+                )
+                .into_any_element();
+        }
+        page.child(heading)
             .child(
                 v_flex()
                     .id("projects-list")
                     .flex_1()
                     .min_h_0()
-                    .px_4()
-                    .pb_4()
-                    .gap_0p5()
+                    .px(space::M)
+                    .pb(space::L)
                     .overflow_y_scroll()
                     .track_scroll(&self.projects_page.list_scroll)
                     .children(new)
-                    .children(rows)
-                    .when(empty, |list| {
-                        list.child(div().px_2().py_2().text_color(theme.muted_foreground).child("No projects"))
-                    }),
+                    .children(rows),
             )
             .into_any_element()
     }
 
-    fn project_list_row(&self, project: &Project, cx: &mut Context<Self>) -> AnyElement {
+    fn project_list_row(&self, project: &Project, columns: Columns, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = project.id;
         let (all, done) = self.project_counts(id);
@@ -158,40 +206,48 @@ impl WorkspaceView {
             .id(SharedString::from(format!("project-row-{}", id.key())))
             .role(gpui::Role::ListItem)
             .aria_label(SharedString::from(project.name.clone()))
+            .aria_description(project.status.label())
             .flex_none()
-            .px_2()
-            .min_h_9()
-            .gap_3()
-            .rounded_md()
+            .px(space::M)
+            .h(RowHeight::List.px(cx))
+            .gap(space::S)
+            .rounded(theme.radius)
+            .tab_index(0)
             .cursor_pointer()
-            .hover(|style| style.bg(theme.secondary))
+            .selectable(false, cx)
             .on_click(cx.listener(move |this, _, window, cx| this.select_project(id, window, cx)))
             .child(
                 h_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap_2()
+                    .gap(space::S)
                     .child(Self::project_mark(project, cx))
                     .child(div().min_w_0().truncate().child(SharedString::from(project.name.clone())))
                     .children(self.project_host_slot(project, cx)),
             )
             .child(
                 h_flex()
-                    .w(px(HEALTH))
+                    .w(px(HEALTH * scale(cx)))
                     .flex_none()
-                    .gap_1p5()
+                    .gap(space::S)
                     .children(health_mark)
                     .children(health.map(|health| div().min_w_0().truncate().child(health.label()))),
             )
-            .child(cell(LEAD).children(project.lead.as_ref().map(|lead| {
-                h_flex()
-                    .gap_1p5()
-                    .child(crate::ui::avatar::face(lead, IconSize::Md, cx))
-                    .child(div().min_w_0().truncate().child(SharedString::from(self.party_name(lead))))
-            })))
-            .child(cell(TARGET).children(project.target.map(|date| SharedString::from(date.to_string()))))
-            .child(cell(TICKETS).children((all > 0).then(|| SharedString::from(format!("{done}/{all}")))))
-            .child(cell(STATUS).text_color(theme.muted_foreground).child(project.status.label()))
+            .when(columns.lead, |row| {
+                row.child(cell(LEAD, cx).children(project.lead.as_ref().map(|lead| {
+                    h_flex()
+                        .gap(space::S)
+                        .child(crate::ui::avatar::face(lead, IconSize::Md, cx))
+                        .child(div().min_w_0().truncate().child(SharedString::from(self.party_name(lead))))
+                })))
+            })
+            .when(columns.target, |row| row.child(cell(TARGET, cx).children(project.target.map(day))))
+            .when(columns.tickets, |row| {
+                row.child(cell(TICKETS, cx).children((all > 0).then(|| SharedString::from(format!("{done}/{all}")))))
+            })
+            .when(columns.status, |row| {
+                row.child(cell(STATUS, cx).text_color(theme.muted_foreground).child(project.status.label()))
+            })
             .into_any_element()
     }
 }
@@ -199,6 +255,18 @@ impl WorkspaceView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_narrow_list_keeps_the_name_and_the_health() {
+        let columns = |width| {
+            let found = Columns::for_width(width);
+            [found.status, found.lead, found.tickets, found.target]
+        };
+        assert_eq!(columns(928.), [true; 4]);
+        assert_eq!(columns(740.), [false, true, true, true]);
+        assert_eq!(columns(540.), [false, false, false, true]);
+        assert_eq!(columns(400.), [false; 4]);
+    }
 
     #[test]
     fn each_tab_lists_its_own_projects() {

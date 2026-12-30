@@ -14,7 +14,7 @@ sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"target":"m
 entity review id=r1 request.snapshot.base_branch=main request.snapshot.branch=work
 sh test "$(git -C "$REPO" rev-list --count origin/main..main)" = 1
 click Tickets
-text Search tickets
+text Display options
 click Display options
 click List
 sql SELECT json_extract(body, '$.value.tasks.items[1].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list

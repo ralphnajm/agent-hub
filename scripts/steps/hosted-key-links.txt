@@ -4,7 +4,7 @@
 sh python3 scripts/seed-hosted.py "$HUB" "$REPO"
 restart
 click Tickets
-text Search tickets
+text Display options
 click New ticket
 text Ticket title
 type Login screen

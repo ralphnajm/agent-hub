@@ -19,7 +19,7 @@ entity thread "title=Task AH-1: Review the index" state=running
 item slowly: step 1.
 # The worker's conversation, from its ticket.
 click Tickets
-text Search tickets
+text Display options
 click All tickets            # the bot's ticket isn't the operator's
 click AH-1 Review the index
 click Ticket options
@@ -53,7 +53,7 @@ shot paused
 key Escape
 text Leave a comment…
 key Escape
-text Search tickets
+text Display options
 shot board
 # Resumed, it carries on where it left off, then gets what waited.
 sh python3 scripts/mcp-call.py "hello hubie" task_resume '{"id": "t1"}' "Resumed task AH-1"

@@ -16,7 +16,7 @@ key ctrl+v
 sql SELECT json_extract(body, '$.draft.text') FROM entities WHERE kind = 'thread_draft' => look athttps://example.com/a.png
 # The same in a ticket's text, which pastes through the code all the others share.
 click Tickets
-text Search tickets
+text Display options
 click New ticket
 text Ticket title
 type Fix it

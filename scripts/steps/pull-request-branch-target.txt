@@ -11,7 +11,7 @@ sh python3 scripts/mcp-call.py "review the release" pull_request_open '{"title":
 entity review id=r1 request.snapshot.base_branch=release request.snapshot.branch=work
 sh test "$(git -C "$REPO" rev-parse release)" != "$(git -C "$REPO" rev-parse main)"
 click Tickets
-text Search tickets
+text Display options
 click Display options
 click List
 sql SELECT json_extract(body, '$.value.tasks.items[1].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list

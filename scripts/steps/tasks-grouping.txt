@@ -48,7 +48,7 @@ text Group Urgent, 0
 text Group High, 1
 text Group Normal, 1
 settled
-click 636 78                 # Urgent's +
+click New ticket in Urgent
 text Ticket title
 type Outage
 key ctrl+Return
@@ -105,7 +105,7 @@ drag 808 180 524 320          # onto Beta
 within 9 sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.milestone') = 'm1' => 1
 text Group Beta, 1
 settled
-click 636 122                 # Beta's +
+click New ticket in Beta
 text Ticket title
 type Invite testers
 key ctrl+Return

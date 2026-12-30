@@ -3,12 +3,11 @@
 use std::collections::BTreeMap;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, point,
-    prelude::FluentBuilder as _, px,
+    App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::Input;
 use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _, v_flex};
 
 use super::board::Rail;
@@ -19,31 +18,6 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, NAV_BUTTON_SIZE, NAV_RAIL_WIDTH, SizeExt as _, TITLE_BAR_CONTROL_SIZE, Text, space};
 use ar_data::app_usage::{Command, How};
 use ar_store::settings::schema::Tab;
-use ar_store::ui_state::SidebarState;
-
-/// The searches of the sections that have one: Tickets, on its board.
-pub(super) fn search_inputs(
-    sidebar: &SidebarState,
-    window: &mut Window,
-    cx: &mut Context<WorkspaceView>,
-) -> BTreeMap<Rail, Entity<InputState>> {
-    [(Rail::Tasks, "Search tickets")]
-        .into_iter()
-        .map(|(section, placeholder)| {
-            let query = sidebar.searches.get(&section).cloned().unwrap_or_default();
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(query));
-            cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    let query = input.read(cx).value().to_string();
-                    this.sidebar.searches.insert(section, query);
-                    cx.notify();
-                }
-            })
-            .detach();
-            (section, input)
-        })
-        .collect()
-}
 
 pub(super) fn scroll_handles() -> BTreeMap<Rail, ScrollHandle> {
     [Rail::Inbox, Rail::Conversations, Rail::Tasks, Rail::Reviews, Rail::Repos, Rail::Documents, Rail::Settings]
@@ -113,10 +87,6 @@ impl WorkspaceView {
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar.visible = !self.sidebar.visible;
         cx.notify();
-    }
-
-    pub(super) fn section_query(&self, section: Rail) -> String {
-        self.sidebar.searches.get(&section).map_or_else(String::new, |query| query.trim().to_lowercase())
     }
 
     pub(super) fn sidebar_visible(&self) -> bool {

@@ -261,8 +261,28 @@ icon stands only where no particular bot is meant.
 - **Ticket activity**: a line is who, what and when, with the day and time on hover. What one action wrote is one line:
   "started it" opens onto the rest, and a pull request's line says it moved the ticket. The newest outcome is a card like
   a comment, by whoever recorded it.
-- **Board card**: the assignee is their face alone, named by its tooltip and for screen readers; so is the model, by its
-  logo.
+- **Lists and boards don't say what their group says.** A ticket under a status, priority, assignee or project doesn't
+  repeat it, nor do those in Triage say they have no status yet. A missing value is blank, not "None", and a count of
+  none isn't there. Neither has a search field: Ctrl+F and / open the global search on its tickets, while filters stay.
+- **Board**: cards are 260px wide, 8px apart and 24px from the next column's, with the column's name level with their
+  titles and a **+** at its end. A card (Surface, radius 6, `selectable_card`) is 12px inside: its title, medium, in up
+  to two lines, 8px, then its key and marks at 12px with the repo at the end, and under them its project and labels. The
+  assignee is their face alone, named by its tooltip and for screen readers; so is the model, by its logo. Where a
+  dragged card would land has the drag color inside its edge (`drop_ring`).
+- **Ticket list**: rows of 40px in columns that line up in every group: key, title, its marks and labels at the title's
+  far end, assignee, project, repo, priority, time. Keys start under the group's name, with the host's mark in a slot
+  before them where a ticket has one. As it narrows, the time goes first, then the repo, the project and the assignee's
+  name; the key, the title and the face stay.
+- **Triage row**: at its end, its assignee to pick, then **Backlog**, **To do** and **Cancel** in words. Under 800px of list they
+  are one **Decide** menu.
+- **Projects list**: tabs, then a table of 40px rows: name, health, lead, target, tickets and status. As it narrows, the
+  status goes first, which the icon says too, then the lead, the tickets and the target. An empty tab has no headings.
+- **Project page**: its tabs with their counts, and at the end of their row what the tab makes: a **+** for a ticket in the
+  project on Tickets, **Post update** on Updates. On Overview, title and description share one left edge, 12px apart, and
+  Latest update is there once there's one. An update is flat, 16px from the next: the icon of its health, its author,
+  the time and a "…" menu, and its text 8px under. In the properties, status, health, lead, start and target are rows by
+  name, also while they aren't set.
+- **A date** is written "Jan 5, 2026", never as digits alone, and always beside what it's the date of.
 - **Settings** (the app's, a repo's, a bot's): one column of 720px at most with 24px margins, 32px from the top. Its
   title, headings, names, fields and controls all start and end at the same two edges; only a row's fill, where it has
   one, reaches 8px past them. No boxes and no lines between rows.

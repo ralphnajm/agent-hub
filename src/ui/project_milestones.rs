@@ -10,13 +10,13 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex};
 
-use super::parts::{property_heading, property_row};
+use super::parts::{heading_button, property_list, property_row, property_section};
 use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::outcomes::{Outcome, say};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{IconSize, SizeExt as _, Type, space};
 use ar_tasks::milestones::Op;
 use ar_tasks::projects::{Project, ProjectId};
 use ar_tasks::{MilestoneId, ProjectMilestone, Status};
@@ -126,7 +126,7 @@ impl WorkspaceView {
     fn milestone_input(input: &Entity<InputState>, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .h_8()
-            .px_2()
+            .px(space::S)
             .capture_action(cx.listener(|this, _: &Escape, _, cx| {
                 cx.stop_propagation();
                 this.projects_page.milestone = None;
@@ -153,7 +153,7 @@ impl WorkspaceView {
             .child(
                 div()
                     .flex_none()
-                    .text(Text::Xs, cx)
+                    .typeset(Type::Meta, cx)
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(format!("{done}%"))),
             )
@@ -200,9 +200,8 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// The Milestones section of a project's properties.
-    pub(super) fn render_milestones(&self, project: &Project, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+    /// The Milestones section of a project's properties; nothing for a hosted project without any.
+    pub(super) fn render_milestones(&self, project: &Project, cx: &mut Context<Self>) -> Option<AnyElement> {
         let local = project.remote.is_none();
         let typing = self.projects_page.milestone.as_ref();
         let rows: Vec<AnyElement> = self
@@ -213,31 +212,18 @@ impl WorkspaceView {
                 _ => self.milestone_row(milestone, local, cx),
             })
             .collect();
-        let none = rows.is_empty();
+        if !local && rows.is_empty() {
+            return None;
+        }
         let new = typing.filter(|typing| typing.id.is_none()).map(|typing| Self::milestone_input(&typing.input, cx));
-        v_flex()
-            .child(property_heading("Milestones", cx))
-            .children(rows)
-            .when(!local && none, |section| {
-                section.child(div().px_2().text_color(theme.muted_foreground).child("No milestones"))
-            })
-            .when(local, |section| {
-                section.child(new.unwrap_or_else(|| {
-                    h_flex()
-                        .h_8()
-                        .child(
-                            Button::new("milestone-add")
-                                .icon(icon(IconName::Plus, IconSize::Sm))
-                                .label("Add milestone")
-                                .ghost()
-                                .small()
-                                .text_color(theme.muted_foreground)
-                                .on_click(cx.listener(|this, _, window, cx| this.name_milestone(None, window, cx))),
-                        )
-                        .into_any_element()
-                }))
-            })
-            .into_any_element()
+        let section = if local {
+            let add = heading_button("milestone-add", IconName::Plus, "Add milestone")
+                .on_click(cx.listener(|this, _, window, cx| this.name_milestone(None, window, cx)));
+            property_list("Milestones", add, cx)
+        } else {
+            property_section("Milestones", cx)
+        };
+        Some(section.children(rows).children(new).into_any_element())
     }
 }
 

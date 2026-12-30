@@ -5,7 +5,7 @@
 noentity task id=t1
 sh test ! -e "$XDG/data/agent-hub/tasks/t1"
 click Tickets
-text Search tickets
+text Display options
 click New ticket
 text Ticket title
 type Remove the obsolete ticket
@@ -38,8 +38,8 @@ shot confirm
 key Tab Return
 noentity task id=t2
 noentity task_entry task=t2
-text Search tickets
+text More options
 restart
-text Search tickets
+text More options
 noentity task id=t2
 noentity task_entry task=t2

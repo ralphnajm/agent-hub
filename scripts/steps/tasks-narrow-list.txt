@@ -1,0 +1,61 @@
+# In a window 900px wide: a row of Triage has one Decide menu in place of its three buttons, and
+# still its assignee to pick. The lists have no search field of their own: Ctrl+F and / open the
+# global search on its tickets. An empty list says whether it's empty or only filtered.
+# setup: sed -i -E 's/"width": [0-9]+/"width": 900/' "$XDG/config/agent-hub/settings.json"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e00000029-1-0 "Narrow" "" idle "Look at the lists"
+# env: AR_TEST_THREAD=19e00000029-1-0
+item Look at the lists
+sh python3 scripts/mcp-call.py "Narrow" task_create '{"title":"Flaky sync test","priority":"high"}' AH-1
+sh python3 scripts/mcp-call.py "Narrow" task_create '{"title":"Old icons"}' AH-2
+click Tickets
+notext Search tickets
+click Triage, 2
+text AH-1 Flaky sync test
+text Assign AH-1
+notext Accept AH-1 to Backlog
+settled
+shot triage
+click Decide on AH-1
+settled
+shot decide
+click To do
+within 9 entity task "title=Flaky sync test" status=to_do triaged=true
+text Accepted AH-1 to To do
+notext AH-1 Flaky sync test
+# The keyboard gets to it too, and opens no ticket.
+click Decide on AH-2
+key Down Return
+within 9 entity task "title=Old icons" status=backlog triaged=true
+text Nothing to triage
+notext Back to Triage
+settled
+shot empty
+# Ctrl+F finds a ticket through the global search, and so does /.
+click All tickets
+text AH-1 Flaky sync test
+key ctrl+f
+settled
+shot search
+type icons
+settled
+key Return
+text Back to All tickets
+text Edit title
+key Escape
+notext Back to All tickets
+key slash
+settled
+type flaky
+settled
+key Return
+text Back to All tickets
+key Escape
+notext Back to All tickets
+# Filtered to nothing isn't the same as nothing.
+key f
+click Status
+click Status: Done
+key Escape
+key Escape
+text No matching tickets
+notext AH-1 Flaky sync test

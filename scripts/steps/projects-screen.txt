@@ -16,25 +16,27 @@ within 9 text New ticket
 # It opens on its tickets the first time.
 text Project tickets
 shot made
-# Status, lead and dates are chips with menus; a date can also be typed.
-click 1087 112                # its status, Backlog: also the name of a sidebar row
+# Status, lead and dates are rows by name, each with a menu; a date can also be typed.
+click Status: Backlog
 click In progress
 entity project id=p1 status=started
 text Project Website
-click Lead
+click Lead: No lead
 click You
 entity project id=p1 lead.id=operator
-click Target date
+click Target: No date
 click End of month
 sql SELECT json_extract(body, '$.target') IS NOT NULL FROM entities WHERE kind = 'project' AND id = 'p1' => 1
-click Start date
+click Start: No date
 click Type a date…
 type 2026-01-05
 key Return
 entity project id=p1 start=2026-01-05
+# It reads as a date, still under its name.
+text Start: Jan 5, 2026
 shot fields
-# A ticket made from the page is in the project; it is on its board.
-click last New ticket
+# A ticket made from the + in the tabs' row is in the project; it is on its board.
+click New ticket in the project
 text Ticket title
 type Pricing page
 key ctrl+Return
@@ -110,7 +112,7 @@ text Back to All tickets
 notext Back to Website
 key Escape
 notext Back to All tickets
-text Search tickets
+text Display options
 # A ticket open in a project is still the project's after a restart.
 click Project Website
 click AH-1 Pricing page
@@ -119,9 +121,9 @@ restart
 within 30 text Back to Website
 key Escape
 text Project tickets
-# A column's + (the first, To do's) makes a ticket in the project and stays on the board.
+# A column's + makes a ticket in the project and stays on the board.
 settled
-click 636 122
+click New ticket in Backlog
 text Ticket title
 type Header
 key ctrl+Return
@@ -224,7 +226,7 @@ key Escape
 click Show sidebar
 # The board filters on the project.
 click All tickets
-within 9 text Search tickets
+within 9 text Display options
 key f
 click Project
 click Project: Website

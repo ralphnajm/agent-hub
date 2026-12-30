@@ -69,7 +69,7 @@ notext Search Tickets
 
 # The board's filters: a ticket has a thread, but no name of the bot's threads is there to pick.
 click Tickets
-text Search tickets
+text Display options
 click All tickets
 text AH-1 Sort the index
 key f
@@ -97,7 +97,7 @@ sh python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Name t
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t3", "status": "in_development"}'
 entity task "title=Name the parts" status=in_development idle=true
 key Escape
-text Search tickets
+text Display options
 click AH-3 Name the parts
 click Open chat Task AH-3: Name the parts
 text Message Hub

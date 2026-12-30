@@ -1,7 +1,7 @@
 # On a task's page, A, S and P open the assignee, status and priority pickers;
 # each choice is saved with the task.
 click Tickets
-text Search tickets
+text Display options
 click New ticket                 # + in the sidebar
 text Ticket title
 type Review the docs

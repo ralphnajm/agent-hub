@@ -15,7 +15,7 @@ key Return
 within 15 item OK: hello hubie
 sh python3 scripts/mcp-call.py "hello hubie" task_create "{\"title\": \"Export the board\", \"purpose\": \"whichsetup\", \"repo\": \"$REPO\", \"assignee\": \"operator\", \"agent\": \"claude\"}" "Made"
 click Tickets
-text Search tickets
+text Display options
 click AH-1 Export the board
 text Leave a comment…
 # The owner moves it to Planning from the status picker: that is all it takes.

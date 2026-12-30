@@ -13,7 +13,6 @@ use gpui::{
     Render, ScrollHandle, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::InputState;
 use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 
 use crate::agents;
@@ -205,7 +204,6 @@ pub struct WorkspaceView {
     /// The sidebar's state, kept with the UI state.
     pub(super) sidebar: SidebarState,
     pub(super) history: super::conversation_history::History,
-    pub(super) sidebar_search: BTreeMap<Rail, Entity<InputState>>,
     /// The chat whose name is being edited in Conversations.
     pub(super) renaming_chat: Option<super::conversations::ChatRenaming>,
     pub(super) sidebar_scroll: BTreeMap<Rail, ScrollHandle>,
@@ -518,7 +516,6 @@ impl WorkspaceView {
         })
         .detach();
         let sidebar = places::store().read(|state| state.sidebar.clone());
-        let sidebar_search = sidebar::search_inputs(&sidebar, window, cx);
         let history = super::conversation_history::History::new(&sidebar.history_query, window, cx);
         let review_history_query = sidebar.review_history_query.clone();
         // The plans' usage, from disk at once, then read again in the background.
@@ -609,7 +606,6 @@ impl WorkspaceView {
             window: window.window_handle(),
             sidebar,
             history,
-            sidebar_search,
             renaming_chat: None,
             sidebar_scroll: sidebar::scroll_handles(),
             catalog,

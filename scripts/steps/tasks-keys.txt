@@ -1,13 +1,13 @@
 # The Tasks side's keys work as soon as it's shown: F opens the filter menu and
 # Escape closes it; N opens the new task dialog and Escape closes it.
 click Tickets
-text Search tickets
+text Display options
 mark
 key f
-changed 600 40 230 100
+changed 900 42 180 100
 shot filter-menu
 key Escape
-restored 600 40 230 100
+restored 900 42 180 100
 key n
 text Ticket title
 shot new-task

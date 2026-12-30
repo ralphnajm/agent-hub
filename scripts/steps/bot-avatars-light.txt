@@ -73,7 +73,7 @@ text Pull request PR-1 Check the demo · Review requested
 shot hover-review
 key Escape
 click Tickets
-text Search tickets
+text Display options
 click All tickets
 text AH-1 Check the demo
 settled
@@ -103,7 +103,7 @@ shot review
 key Escape                     # back to the ticket
 text Leave a comment…
 key Escape                     # and to the board
-text Search tickets
+text Display options
 click Filter
 settled
 click Assignee

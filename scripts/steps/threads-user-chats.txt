@@ -26,7 +26,7 @@ unchanged 52 118 262 650
 shot user-chats
 # Open the worker from the task page, then return to the user chat via its row.
 click Tickets
-text Search tickets
+text Display options
 click All tickets            # the bot's ticket
 click AH-1 Tidy the readme
 text Leave a comment…

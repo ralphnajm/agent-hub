@@ -17,12 +17,12 @@ sh git -C "$REPO" diff -- README.md | grep -q '^+Not committed yet.'
 sh scripts/commit-work.sh "$REPO" "Say even more"
 sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"title":"Check the demo","summary":"Says more."}' "Pull request PR-1 on AH-1 is updated"
 click Tickets
-text Search tickets
+text Display options
 click Display options
 click List
 sql SELECT json_extract(body, '$.value.tasks.items[1].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list
 entity review id=r1 on.ticket=t1
-text Search tickets
+text Display options
 click AH-1 Check the demo
 textcount 1 Open pull request
 notext Merge                   # merging happens in the review

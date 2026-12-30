@@ -99,7 +99,7 @@ impl WorkspaceView {
             Command::NextPullRequest => self.next_review(window, cx),
             Command::Search => self.toggle_quick_open(window, cx),
             Command::NewTicket => self.new_ticket_here(window, cx),
-            Command::SearchTickets => self.focus_task_search(window, cx),
+            Command::SearchTickets => self.search_tickets(window, cx),
             Command::FilterTickets => self.open_task_filters(window, cx),
             Command::ToggleSidebar => self.toggle_sidebar(cx),
             Command::ToggleTerminal => self.toggle_terminal(window, cx),

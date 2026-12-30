@@ -12,7 +12,7 @@ settled
 shot attached
 # A log that's hidden stops reading its file, and reads on once it's shown again.
 click Tickets
-text Search tickets
+text Display options
 sh printf 'written while hidden\r\n' >> "$XDG/data/agent-hub/processes/p1.log"
 click Conversations
 within 15 text written while hidden

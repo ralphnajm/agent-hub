@@ -78,6 +78,10 @@ notes of its GitHub release.
 - A ticket's activity says who opened or linked a pull request, with a link to it, and starting work is one line that opens onto the details.
 - What a ticket's work ended with is in its activity, by whoever recorded it, instead of in the middle of the ticket. Only the newest shows in full.
 - A board card shows its assignee as their face alone, with the name on hover.
+- Lists and boards of tickets no longer repeat what the group says: under Urgent, a row has no Urgent icon. The columns line up in every group, keys too when some tickets are in Linear, and what a ticket doesn't have is blank. A narrow list drops the time first, then the repo, the project and the assignee's name. Titles on cards take up to two lines.
+- In Triage, a ticket's row says **Backlog**, **To do** and **Cancel** in words instead of with three icons. In a narrow window they're in one **Decide** menu.
+- A project's dates read as dates, such as "Jan 5, 2026", each beside its name, and so do its status, health and lead. Its updates are a plain list with their count on the tab, and **Post update** and a **+** for a new ticket are at the end of the row of tabs. The list of projects keeps to the columns that fit.
+- Tickets has no search field any more, nor has a project: Ctrl+F and / there open the global search on tickets, which finds closed and deleted ones too.
 - Settings, a repo's settings and a bot's share one layout: names on the left, controls on the right, all on the same two edges, without boxes. A line under a setting is there only when it matters to your choice, and the search still finds settings by all they do. Theme, Density and what opens at the start are each one control with the choices side by side.
 - A repo's settings show only what there is: no more boxes that say "None", and worktrees once they exist. A new check has labeled fields behind the **+** beside Checks, which says why when it can't be added, and Remove repo is at the end.
 - A bot's settings have its model in a row of its own, a **+** beside Automations, each automation's schedule in one line, and its memory's folder behind an icon.

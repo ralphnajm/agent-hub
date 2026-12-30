@@ -25,7 +25,7 @@ sql SELECT count(*) FROM entities WHERE kind = 'thread' AND json_extract(body, '
 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.task') = 't1' AND json_extract(body, '$.change.type') IN ('comment', 'continued') => 0
 # The ticket's Work row says why Claude Code is out, with Resume; the page has no button to go on elsewhere.
 click Tickets
-text Search tickets
+text Display options
 click All tickets            # the bot's ticket isn't the operator's
 click AH-1 Port the parser
 text Leave a comment…

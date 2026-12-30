@@ -5,7 +5,7 @@
 # env: AGENT_HUB_PI_FAKE_LOG=$XDG_STATE_HOME/requests.jsonl
 within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'hub' AND body LIKE '%"readiness":"ready"%' => 1
 click Tickets
-text Search tickets
+text Display options
 click New ticket
 text Ticket title
 type Export the board

@@ -8,7 +8,7 @@ within 30 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 
 click Conversations
 settled
 click Tickets
-text Search tickets
+text Display options
 click New ticket
 text Ticket title
 type Write the release notes

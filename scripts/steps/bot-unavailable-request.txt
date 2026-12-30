@@ -26,7 +26,7 @@ click Conversations
 text Needs you
 shot needs-you
 click Tickets
-text Search tickets
+text Display options
 click All tickets            # the bot's ticket isn't the operator's
 click AH-1 Pick a colour
 text Work: Waiting on Hubie

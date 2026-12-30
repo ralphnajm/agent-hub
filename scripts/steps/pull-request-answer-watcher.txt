@@ -15,7 +15,7 @@ sh python3 scripts/mcp-call.py "review the demo" thread_send '{"thread":"@Watche
 within 30 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%Watch the demo ticket.%' => 1
 sh python3 scripts/mcp-call.py "Watcher chat" task_update '{"id":"t1","watch":true}'
 click Tickets
-text Search tickets
+text Display options
 click All tickets
 click Display options
 click List

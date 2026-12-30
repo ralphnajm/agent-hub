@@ -16,7 +16,7 @@ sh python3 scripts/mcp-call.py "Fix the header" task_comment '{"text":"Also ![go
 sql SELECT count(*) FROM entities WHERE kind = 'task_entry' AND json_extract(body, '$.task') = 't1' AND json_extract(body, '$.change.text') LIKE 'Also%' => 0
 noentity task id=t1 files.3.name=gone.png
 click Tickets
-text Search tickets
+text Display options
 shot board
 click AH-1 Fix the header      # its card opens its page
 text Leave a comment…

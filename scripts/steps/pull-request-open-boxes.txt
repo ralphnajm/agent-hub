@@ -12,7 +12,7 @@ sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","execut
 sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"target":"main","title":"Check the demo","summary":"A small change"}' "Pull request PR-1 is open for the operator on AH-1"
 sh python3 scripts/mcp-call.py "review the demo" pull_request_comment '{"pull_request":"r1","path":"README.md","line":5,"text":"Is this enough?"}' "PR-1"
 click Tickets
-text Search tickets
+text Display options
 click Display options
 click List
 click AH-1 Check the demo

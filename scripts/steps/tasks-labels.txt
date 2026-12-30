@@ -2,7 +2,7 @@
 # label; picking one again takes it off. Rows and cards show the chips (+N past what fits),
 # New ticket takes labels, and the Label filter narrows the list.
 click Tickets
-text Search tickets
+text Display options
 click New ticket
 text Ticket title
 type Sign documents in the app
@@ -41,7 +41,7 @@ text added the label Design
 text removed the label Design
 # New ticket carries what's picked in it.
 key Escape
-text Search tickets
+text Display options
 click New ticket
 text Ticket title
 type A second ticket with a title long enough to have to be cut short in the list beside its labels

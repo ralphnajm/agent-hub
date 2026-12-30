@@ -20,7 +20,7 @@ sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status
 item OK: Task AH-1: Tidy the readme
 entity thread "title=Task AH-1: Tidy the readme" state=idle
 click Tickets
-text Search tickets
+text Display options
 click All tickets            # the bot's ticket isn't the operator's
 click AH-1 Tidy the readme
 click Ticket options

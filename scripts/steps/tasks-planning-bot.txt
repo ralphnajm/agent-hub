@@ -21,7 +21,7 @@ nolog Desktop notification: AH-1
 sql SELECT count(*) FROM entities WHERE kind = 'task' AND id = 't1' AND json_extract(body, '$.asked') LIKE '%operator%' => 0
 # The ticket's Work row is its planner's while the plan is being made, and its menu opens that thread.
 click Tickets
-text Search tickets
+text Display options
 click All tickets
 click AH-1 Fix the typo
 text Work: Idle

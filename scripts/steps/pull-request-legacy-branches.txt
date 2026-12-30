@@ -19,7 +19,7 @@ log Backed up the data layer
 log Removed a backup of the data layer
 sql SELECT json_extract(body, '$.request.snapshot.base') = json_extract(body, '$.request.snapshot.head') FROM entities WHERE kind = 'review' AND id = 'r1' => 0
 click Tickets
-text Search tickets
+text Display options
 click Display options
 click List
 sql SELECT json_extract(body, '$.value.tasks.items[1].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list

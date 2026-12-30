@@ -3,7 +3,7 @@
 # setup: "$ROOT/scripts/ui-agents.py" claude
 # env: AGENT_HUB_RETRY_DELAYS=1,1,1
 click Tickets
-text Search tickets
+text Display options
 click New ticket                 # + in the sidebar
 text Ticket title
 type Refresh always

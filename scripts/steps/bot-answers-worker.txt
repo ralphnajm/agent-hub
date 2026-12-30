@@ -30,7 +30,7 @@ nolog Desktop notification
 shot forwarded
 # The worker shows it waits on the bot.
 click Tickets
-text Search tickets
+text Display options
 click All tickets            # the bot's ticket isn't the operator's
 click AH-1 Pick a colour
 click Ticket options
@@ -87,7 +87,7 @@ text Works for Watcher
 key Escape
 text Leave a comment…
 key Escape
-text Search tickets
+text Display options
 click AH-3 Another colour
 click Ticket options
 click View worker chat

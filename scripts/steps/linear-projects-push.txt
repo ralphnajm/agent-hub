@@ -20,7 +20,7 @@ click All projects
 click Website relaunch
 within 9 text Project updates
 # The status is one field: Linear is sent its id for the type (the first status of it).
-click In progress
+click Status: In progress
 click Paused
 entity project remote.id=proj-1 status=paused
 within 30 sql SELECT count(*) FROM outbox WHERE kind = 'project.update' AND state = 'done' => 1

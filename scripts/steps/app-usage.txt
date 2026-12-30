@@ -11,7 +11,7 @@ key Return
 item OK: my private words
 # New ticket by its key, then its button.
 click Tickets
-text Search tickets
+text Display options
 key n
 text Ticket title
 key Escape

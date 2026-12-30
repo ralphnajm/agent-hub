@@ -4,7 +4,7 @@
 click Tickets
 # Room for the columns the drags and scrolls go across.
 click Hide sidebar
-text Search tickets
+text Display options
 click New ticket                 # + in the sidebar
 text Ticket title
 click Create more

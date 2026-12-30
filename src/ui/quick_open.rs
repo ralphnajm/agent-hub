@@ -849,14 +849,28 @@ impl WorkspaceView {
     pub(super) fn toggle_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.quick_open.read(cx).is_shown() {
             self.quick_open.update(cx, |palette, cx| palette.close(window, cx));
-            return;
+        } else {
+            self.show_quick_open(Tab::Files, window, cx);
         }
+    }
+
+    /// Opens the search on its tickets, from the keys that find one in Tickets.
+    pub(super) fn search_tickets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.quick_open.read(cx).is_shown() {
+            self.show_quick_open(Tab::Tickets, window, cx);
+        }
+    }
+
+    fn show_quick_open(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         let sources = self.quick_sources(cx);
         let primary = self.quick_folder(cx);
         let repos: Vec<(PathBuf, Entity<Folder>)> =
             self.quick_repos().into_iter().map(|repo| (repo.clone(), self.folder(&repo, cx))).collect();
         let changed = self.quick_changed(cx);
-        self.quick_open.update(cx, |palette, cx| palette.show(sources, repos, primary, changed, window, cx));
+        self.quick_open.update(cx, |palette, cx| {
+            palette.show(sources, repos, primary, changed, window, cx);
+            palette.set_tab(tab, cx);
+        });
     }
 
     /// What the pull request on screen changes, while it shows its Files.

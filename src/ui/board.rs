@@ -13,19 +13,21 @@ use gpui::{
     div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::InputState;
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::{ScrollableElement as _, Scrollbar};
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
+use super::empty::empty_state;
 use super::filter::chips::{OnEdit, chips};
 use super::filter::menu::{FilterMenu, MenuData, Source, filter_button};
 use super::filter::quick::{self, QuickEdit};
 use super::filter::{Clock, Edit, FilterSet, ViewGrouping as Grouping};
 use super::grouping::{self, Group};
+use super::parts::{Selectable as _, drop_ring, heading_button};
 use super::projects_page::project_properties;
 use super::resize_handle::{pane_visible, workspace_width};
-use super::sidebar::{matches_query, path_name};
+use super::sidebar::path_name;
 use super::task_filters::{self, Facts, Known, ThreadFacts, shows_cancelled};
 use super::task_picker::{Field, Target, priority_label, priority_mark};
 use super::tickets_view::{TicketScope, TicketsView};
@@ -34,11 +36,11 @@ use super::work_state::{Standing, WorkState};
 use super::workspace::WorkspaceView;
 use crate::app_usage::ran;
 use crate::clock::now;
-use crate::ui::host_mark::ticket_key;
+use crate::ui::host_mark::{host_mark, ticket_key};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::outcomes::{Outcome, say};
 use crate::ui::places;
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Text, Type, space};
 use ar_data::app_usage::{Command, How};
 use ar_store::threads::ThreadState;
 use ar_store::ui_state::Pane;
@@ -58,9 +60,8 @@ const LIST_GROUPS: [Status; 8] = [
     Status::Done,
     Status::Cancelled,
 ];
-const COLUMN_WIDTH: f32 = 272.;
-/// Cards are raised surfaces (DESIGN.md).
-const CARD_RADIUS: f32 = 10.;
+/// How wide a card is, and the heading over it.
+const CARD_WIDTH: Pixels = px(260.);
 
 pub use ar_store::ui_state::SidebarSection as Rail;
 
@@ -223,16 +224,15 @@ impl Render for DraggedTask {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         div()
-            .w(px(COLUMN_WIDTH - 24.))
-            .px_3()
-            .py_2p5()
-            .rounded(px(CARD_RADIUS))
+            .w(CARD_WIDTH)
+            .p(space::M)
+            .rounded(theme.radius_lg)
             .border_1()
-            .border_color(theme.ring)
+            .border_color(theme.drag_border)
             .bg(theme.popover)
             .shadow_lg()
-            .text(Text::Sm, cx)
-            .child(self.title.clone())
+            .typeset(Type::Label, cx)
+            .child(div().line_clamp(2).text_ellipsis().child(self.title.clone()))
     }
 }
 
@@ -262,12 +262,7 @@ fn priority_icon(priority: Priority, cx: &App) -> Option<(IconName, gpui::Hsla)>
     }
 }
 
-/// Who a task is for, as their face.
-pub fn assignee_mark(assignee: &Assignee, cx: &App) -> Option<AnyElement> {
-    assignee.party().map(|party| crate::ui::avatar::face(&party, IconSize::Md, cx))
-}
-
-/// What the search of tickets looks at, here and from anywhere.
+/// What the search of tickets looks at.
 pub(super) fn search_fields(task: &Task) -> [Cow<'_, str>; 10] {
     [
         task.title.as_str().into(),
@@ -331,29 +326,10 @@ impl WorkspaceView {
         Facts::new(tasks, waiting, threads)
     }
 
-    fn assignment_label(&self, task: &Task, cx: &App) -> String {
-        let party = self.assignee_name(&task.handler());
-        task.agent
-            .as_ref()
-            .map_or_else(|| party.clone(), |spec| format!("{party} · {}", self.agent_spec_name(spec, cx)))
-    }
-
-    fn task_matches_search(task: &Task, query: &str) -> bool {
-        let fields = search_fields(task);
-        matches_query(query, &fields.each_ref().map(|field| &**field))
-    }
-
-    /// The tasks matching the current filters and search.
+    /// The tasks matching the current filters.
     fn shown_tasks(&self, cx: &App) -> Vec<Task> {
         let facts = self.task_facts(cx);
-        let query = self.section_query(Rail::Tasks);
-        self.board
-            .view()
-            .tickets(self.tasks.tasks(), &facts, &Clock::system())
-            .into_iter()
-            .filter(|task| query.is_empty() || Self::task_matches_search(task, &query))
-            .cloned()
-            .collect()
+        self.board.view().tickets(self.tasks.tasks(), &facts, &Clock::system()).into_iter().cloned().collect()
     }
 
     fn filter_menu_data(&self, scope: TicketScope, cx: &App) -> Option<MenuData> {
@@ -450,12 +426,6 @@ impl WorkspaceView {
         {
             menu.update(cx, |menu, cx| menu.show(window, cx));
         }
-    }
-
-    pub(super) fn focus_task_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_pages(Rail::Tasks, cx);
-        let search = &self.sidebar_search[&Rail::Tasks];
-        search.update(cx, |search, cx| search.focus(window, cx));
     }
 
     fn render_filter_chips(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -702,18 +672,24 @@ impl WorkspaceView {
         self.task_op(Op::SetStatus { id, status, comment: None }, cx);
     }
 
-    /// The row above a project's tickets: its page's tabs, and the view's buttons on the right.
+    /// The row above a project's tickets: its page's tabs, and the view's buttons on the right, with a new
+    /// ticket in the project at the end.
     fn render_project_tabs(&self, id: ProjectId, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .flex_none()
             .h_11()
             .px_4()
-            .gap_2()
+            .gap(space::XS)
             .items_center()
             .border_b_1()
             .border_color(cx.theme().border)
             .child(div().flex_1().min_w_0().child(self.project_tabs(id, cx)))
             .children(self.view_buttons(cx))
+            .child(
+                heading_button("project-new-ticket", IconName::Plus, "New ticket in the project")
+                    .tooltip("New ticket (N)")
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Command::NewTicket, How::Button, window, cx))),
+            )
             .into_any_element()
     }
 
@@ -919,7 +895,7 @@ impl WorkspaceView {
         )
     }
 
-    /// The title bar over all tickets: the view's name, its buttons and search, and new ticket
+    /// The title bar over all tickets: the view's name, its buttons, and new ticket
     /// while the sidebar is hidden.
     pub(super) fn render_tasks_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
@@ -954,14 +930,6 @@ impl WorkspaceView {
                     .child(name),
             )
             .children(buttons)
-            .child(
-                div().w(px(240.)).flex_none().child(
-                    Input::new(&self.sidebar_search[&Rail::Tasks])
-                        .small()
-                        .cleanable(true)
-                        .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
-                ),
-            )
             // The sidebar has it, while it shows.
             .when(!self.sidebar_visible(), |bar| {
                 bar.child(
@@ -1001,11 +969,12 @@ impl WorkspaceView {
 
     /// The deleted tasks, most recent first, each with the subtasks deleted
     /// together with it below it.
-    fn render_deleted(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+    fn render_deleted(&self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let tasks = self.tasks.tasks();
         let deleted = tasks.deleted();
-        let query = self.section_query(Rail::Tasks);
+        if deleted.is_empty() {
+            return empty_page(IconName::Trash, "No deleted tickets", cx);
+        }
         let together: std::collections::BTreeSet<TaskId> =
             deleted.iter().flat_map(|task| tasks.deleted_subtasks(task.id)).collect();
         let mut rows = Vec::new();
@@ -1014,10 +983,7 @@ impl WorkspaceView {
             let mut stack = vec![(*task, 0)];
             while let Some((task, depth)) = stack.pop() {
                 let subtasks = tasks.deleted_subtasks(task.id);
-                if query.is_empty() || Self::task_matches_search(task, &query) {
-                    let depth = if query.is_empty() { depth } else { 0 };
-                    rows.push(Self::render_deleted_row(task, depth, subtasks.len(), cx));
-                }
+                rows.push(Self::render_deleted_row(task, depth, subtasks.len(), width, cx));
                 let mut children: Vec<_> = subtasks
                     .iter()
                     .filter_map(|id| tasks.get_including_deleted(*id))
@@ -1027,51 +993,43 @@ impl WorkspaceView {
                 stack.extend(children.into_iter().map(|child| (child, depth + 1)));
             }
         }
-        let empty = rows.is_empty();
         div()
             .id("deleted-tasks")
             .flex_1()
             .min_h_0()
             .overflow_y_scrollbar()
-            .child(
-                v_flex()
-                    .p_4()
-                    .gap_0p5()
-                    .text(Text::Sm, cx)
-                    .when(empty, |this| {
-                        this.child(div().p_3().text_color(theme.muted_foreground).child(if query.is_empty() {
-                            "No deleted tickets"
-                        } else {
-                            "No matching tickets"
-                        }))
-                    })
-                    .children(rows),
-            )
+            .child(v_flex().px(space::M).py(space::L).typeset(Type::Body, cx).children(rows))
             .into_any_element()
     }
 
     /// A deleted task's row: `depth` under the task it was deleted with, and
-    /// how many subtasks were deleted with it.
-    fn render_deleted_row(task: &Task, depth: usize, subtasks: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// how many subtasks were deleted with it. A list `width` wide drops the time, then the repo.
+    fn render_deleted_row(
+        task: &Task,
+        depth: usize,
+        subtasks: usize,
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let id = task.id;
         let (glyph, color) = status_icon(task.status, cx);
         #[allow(clippy::cast_precision_loss, reason = "a handful of levels")]
-        let indent = px(20. * depth as f32);
+        let indent = space::L * depth as f32;
         h_flex()
             .id(SharedString::from(format!("deleted-{id}")))
-            .px_3()
-            .h_9()
-            .gap_3()
-            .rounded_md()
+            .px(space::M)
+            .h(RowHeight::List.px(cx))
+            .gap(space::S)
+            .rounded(theme.radius)
             .cursor_pointer()
-            .hover(|style| style.bg(theme.secondary.opacity(0.6)))
+            .selectable(false, cx)
             .on_click(cx.listener(move |this, _, window, cx| this.open_page(trail::ticket(id), window, cx)))
             .child(
                 div()
-                    .w(px(KEY_WIDTH))
+                    .w(px(KEY_WIDTH * scale(cx)))
                     .flex_none()
-                    .text(Text::Xs, cx)
+                    .typeset(Type::Meta, cx)
                     .text_color(theme.muted_foreground)
                     .child(ticket_key(task, cx)),
             )
@@ -1079,28 +1037,23 @@ impl WorkspaceView {
                 h_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap_2()
+                    .gap(space::S)
                     .pl(indent)
                     .child(icon(glyph, IconSize::Sm).text_color(color).flex_none())
                     .child(div().min_w_0().truncate().child(SharedString::from(task.title.clone())))
                     .when(task.idle_for_operator(), |this| this.child(idle_mark(cx))),
             )
-            .child(
-                div()
-                    .w(px(120.))
-                    .flex_none()
-                    .truncate()
-                    .text_color(theme.muted_foreground)
-                    .child(SharedString::from(task.repo.as_deref().map_or_default(path_name))),
-            )
-            .child(
-                div()
-                    .w(px(56.))
-                    .flex_none()
-                    .text(Text::Xs, cx)
-                    .text_color(theme.muted_foreground)
-                    .child(SharedString::from(ar_store::threads::relative_time(now(), task.updated))),
-            )
+            .when(width >= px(760.), |row| {
+                row.child(
+                    div()
+                        .w(px(REPO_WIDTH * scale(cx)))
+                        .flex_none()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(task.repo.as_deref().map_or_default(path_name))),
+                )
+            })
+            .when(width >= px(820.), |row| row.child(updated_cell(task, cx)))
             .child(
                 h_flex()
                     .w(px(260.))
@@ -1156,7 +1109,7 @@ impl WorkspaceView {
             // The tasks from before aren't in: say why rather than show none.
             _ if self.tasks.import_problem().is_some() => self.render_tasks_unimported(cx),
             (Some(page), _) => page,
-            _ if deleted => self.render_deleted(cx),
+            _ if deleted => self.render_deleted(workspace_width(window, cx), cx),
             (None, Layout::Board) => self.render_board(&tasks, cx),
             (None, Layout::List) => self.render_list(&tasks, self.list_width(window, cx), cx),
         };
@@ -1191,7 +1144,7 @@ impl WorkspaceView {
                     .min_w_0()
                     .h_full()
                     .children(tabs)
-                    .children(chips.map(|chips| div().px_4().pt_3().child(chips)))
+                    .children(chips.map(|chips| div().px(space::XL).pt(space::M).child(chips)))
                     .child(v_flex().id(body_id).flex_1().min_w_0().min_h_0().child(body)),
             )
             .into_any_element()
@@ -1265,7 +1218,16 @@ impl WorkspaceView {
             .track_scroll(&self.board.view().board_scroll)
             // No bottom padding: the columns run down to the status bar, and
             // their cards keep the space at the end of their scroll instead.
-            .child(h_flex().flex_none().items_start().px_4().pt_4().gap_3().children(columns));
+            .child(
+                h_flex()
+                    .flex_none()
+                    .items_start()
+                    // With the lanes' own inset, cards are 24px from the edge and from each other.
+                    .px(space::XL - space::XS)
+                    .pt(space::L)
+                    .gap(space::L)
+                    .children(columns),
+            );
         // The scrollbar beside the board rather than in it, where it would scroll away.
         div()
             .relative()
@@ -1286,17 +1248,18 @@ impl WorkspaceView {
         let key = group.id();
         let scroll = self.board.view().column_scroll(&key);
         let (mark, name) = (self.group_mark(&group, cx), SharedString::from(self.group_name(&group)));
+        let add = SharedString::from(format!("New ticket in {name}"));
         let (dropped, added) = (group.clone(), group);
         v_flex()
             .id(SharedString::from(format!("column-{key}")))
-            .w(px(COLUMN_WIDTH))
+            .w(CARD_WIDTH + space::XS * 2.)
             .flex_none()
             .h_full()
-            .gap_2()
-            .px_1p5()
-            .pt_1p5()
-            .rounded(px(CARD_RADIUS + 2.))
-            .drag_over::<DraggedTask>(|style, _, _, cx| style.bg(cx.theme().secondary.opacity(0.6)))
+            .gap(space::S)
+            .px(space::XS)
+            .pt(space::XS)
+            .rounded(theme.radius_lg)
+            .drag_over::<DraggedTask>(|style, _, _, cx| style.bg(cx.theme().drop_target).shadow(drop_ring(cx)))
             .on_drop(cx.listener(move |this, dragged: &DraggedTask, window, cx| {
                 this.move_to_group(dragged.id, &dropped, window, cx);
             }))
@@ -1305,25 +1268,18 @@ impl WorkspaceView {
                     .id("heading")
                     .role(gpui::Role::Heading)
                     .aria_label(group_heading(&name, cards.len()))
-                    .px_1p5()
-                    .h_8()
-                    .gap_2()
-                    .text(Text::Sm, cx)
+                    // Its mark is level with the cards' titles.
+                    .pl(space::M)
+                    .h(RowHeight::Heading.px(cx))
+                    .gap(space::S)
+                    .typeset(Type::Section, cx)
                     .child(mark)
-                    .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
-                    .child(
-                        div()
-                            .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(cards.len().to_string())),
-                    )
+                    .child(div().min_w_0().truncate().child(name))
+                    .children(group_count(cards.len(), cx))
                     .child(div().flex_1())
                     .child(
-                        Button::new(SharedString::from(format!("add-{key}")))
-                            .icon(icon(IconName::Plus, IconSize::Sm))
-                            .ghost()
-                            .small()
-                            .tooltip("New ticket")
+                        heading_button(SharedString::from(format!("add-{key}")), IconName::Plus, "New ticket")
+                            .accessibility_label(add)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 ran(Command::NewTicket, How::Button);
                                 this.open_new_task_in(&added, window, cx);
@@ -1351,7 +1307,7 @@ impl WorkspaceView {
                         v_flex()
                             .id(SharedString::from(format!("cards-{key}")))
                             .size_full()
-                            .gap_2()
+                            .gap(space::S)
                             // Scrolls with the cards, so the last one comes fully into view.
                             .pb_4()
                             .overflow_y_scroll()
@@ -1420,67 +1376,73 @@ impl WorkspaceView {
         let working = self.work_state(task, cx).filter(|state| state.standing() == Standing::Running);
         let review = self.tasks.tasks().open_review_of(id).cloned();
         let dragged = DraggedTask { id, title: SharedString::from(task.title.clone()) };
+        let line = Text::Sm.line(cx);
+        let mut marks: Vec<AnyElement> = Vec::new();
+        // The moving circle; a retry's own mark.
+        marks.extend(
+            working
+                .map(|state| self.work_mark(format!("card-mark-{id}"), &state, IconSize::Sm, cx).0.into_any_element()),
+        );
+        marks.extend(task.agent.as_ref().map(|spec| {
+            let (mark, _) = self.catalog.read(cx).face(spec.kind, spec.model.as_deref());
+            let name = SharedString::from(self.agent_spec_name(spec, cx));
+            named_mark(format!("card-model-{id}"), format!("Runs on {name}"), name)
+                .child(mark.size(IconSize::Sm.px()))
+                .into_any_element()
+        }));
+        if self.board.view().grouping() != Grouping::Assignee {
+            marks.extend(self.assignee_face(task, format!("card-assignee-{id}"), cx));
+        }
         v_flex()
             .id(SharedString::from(format!("card-{id}")))
             .role(gpui::Role::Button)
             .aria_label(SharedString::from(format!("{} {}", task.key(), task.title)))
-            .gap_1p5()
-            .px_3()
-            .py_2p5()
-            .rounded(px(CARD_RADIUS))
+            .flex_none()
+            .gap(space::S)
+            .p(space::M)
+            .rounded(theme.radius_lg)
             .border_1()
             .border_color(theme.border)
-            .bg(theme.secondary.opacity(0.55))
+            .tab_index(0)
             .cursor_pointer()
-            .hover(|style| style.bg(theme.secondary))
+            .selectable_card(cx)
             .when(self.hosted_edit_reason(task, cx).is_none(), |card| {
                 card.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             })
             .on_click(cx.listener(move |this, _, window, cx| this.open_page(trail::ticket(id), window, cx)))
-            .text(Text::Sm, cx)
+            .typeset(Type::Label, cx)
             .child(
                 h_flex()
                     .items_start()
-                    .gap_2()
-                    // Level with the title's first line.
-                    .children(self.status_beside(task, cx).map(|mark| div().mt_1().flex_none().child(mark)))
-                    .child(div().flex_1().min_w_0().child(SharedString::from(task.title.clone())))
-                    .children(working.map(|state| {
-                        // The moving circle; a retry's own mark.
-                        self.work_mark(format!("card-mark-{id}"), &state, IconSize::Sm, cx).0
-                    }))
-                    .when_some(task.agent.as_ref(), |this, spec| {
-                        let (mark, _) = self.catalog.read(cx).face(spec.kind, spec.model.as_deref());
-                        let name = SharedString::from(self.agent_spec_name(spec, cx));
-                        this.child(
-                            named_mark(format!("card-model-{id}"), format!("Runs on {name}"), name)
-                                .child(mark.size(IconSize::Sm.px())),
-                        )
-                    })
-                    .children(assignee_mark(&task.handler(), cx).map(|mark| {
-                        let name = SharedString::from(self.assignee_name(&task.handler()));
-                        named_mark(format!("card-assignee-{id}"), format!("Assigned to {name}"), name).child(mark)
-                    })),
+                    .gap(space::S)
+                    // The marks are level with the title's first line.
+                    .children(self.status_beside(task, cx).map(|mark| h_flex().h(line).flex_none().child(mark)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            .child(SharedString::from(task.title.clone())),
+                    )
+                    .child(h_flex().h(line).flex_none().gap(space::S).children(marks)),
             )
             .child(
                 h_flex()
-                    .gap_2()
-                    .text(Text::Xs, cx)
+                    .gap(space::S)
+                    .typeset(Type::Meta, cx)
                     .text_color(theme.muted_foreground)
                     .child(ticket_key(task, cx))
                     .when_some(review, |this, review| this.child(review_mark(&review, cx)))
                     .when(task.idle_for_operator(), |this| this.child(idle_mark(cx)))
                     .children(self.paused_mark(task, cx))
-                    .children(
-                        priority_icon(task.priority, cx)
-                            .map(|(glyph, color)| icon(glyph, IconSize::Sm).text_color(color)),
-                    )
+                    .children(self.priority_beside(task, cx))
                     .children(self.blockers_mark(id, cx))
                     .children(self.waiting_mark(task, cx))
                     .when(total > 0, |this| {
                         this.child(
                             h_flex()
-                                .gap_1()
+                                .gap(space::XS)
                                 .child(icon(IconName::ListChecks, IconSize::Sm))
                                 .child(SharedString::from(format!("{done}/{total}"))),
                         )
@@ -1497,10 +1459,31 @@ impl WorkspaceView {
 
     /// A ticket's status, where the columns or headings don't say it.
     fn status_beside(&self, task: &Task, cx: &App) -> Option<AnyElement> {
-        (self.board.view().grouping() != Grouping::Status).then(|| {
+        let view = self.board.view();
+        // Those in Triage have none yet.
+        (view.grouping() != Grouping::Status && view.active().id != task_filters::TRIAGE).then(|| {
             let (glyph, color) = status_icon(task.status, cx);
             icon(glyph, IconSize::Sm).text_color(color).flex_none().into_any_element()
         })
+    }
+
+    /// A ticket's priority where it says something: not the usual one, nor what the columns or headings say.
+    fn priority_beside(&self, task: &Task, cx: &App) -> Option<AnyElement> {
+        let (glyph, color) = priority_icon(task.priority, cx)?;
+        (self.board.view().grouping() != Grouping::Priority).then(|| {
+            let name = priority_label(task.priority);
+            named_mark(format!("priority-{}", task.id), format!("Priority: {name}"), name.into())
+                .child(icon(glyph, IconSize::Sm).text_color(color))
+                .into_any_element()
+        })
+    }
+
+    /// Who a ticket is for, as their face alone, named by its tooltip and for screen readers.
+    fn assignee_face(&self, task: &Task, id: String, cx: &App) -> Option<AnyElement> {
+        let party = task.handler().party()?;
+        let name = SharedString::from(self.assignee_name(&task.handler()));
+        let face = crate::ui::avatar::face(&party, IconSize::Md, cx);
+        Some(named_mark(id, format!("Assigned to {name}"), name).child(face).into_any_element())
     }
 
     /// How wide the list is: the main area, less a project's properties beside it.
@@ -1512,14 +1495,28 @@ impl WorkspaceView {
 
     fn render_list(&self, tasks: &[Task], width: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let view = self.board.view();
-        let projects =
-            view.scope == TicketScope::All && view.grouping() != Grouping::Project && !self.tasks.projects().is_empty();
-        let columns = if view.active().id == task_filters::TRIAGE {
-            ListColumns::to_decide(width, projects)
-        } else {
-            ListColumns::for_width(width, projects)
+        let (grouping, triage) = (view.grouping(), view.active().id == task_filters::TRIAGE);
+        if tasks.is_empty() {
+            return if !view.view_edits().is_empty() {
+                empty_page(IconName::ListFilter, "No matching tickets", cx)
+            } else if triage {
+                // An empty Triage is done, not missing something.
+                empty_page(task_filters::TRIAGE_ICON, "Nothing to triage", cx)
+            } else {
+                empty_page(IconName::Kanban, "No tickets", cx)
+            };
+        }
+        let known = Offered {
+            hosts: tasks.iter().any(|task| task.remote.is_some()),
+            project: view.scope == TicketScope::All
+                && grouping != Grouping::Project
+                && !self.tasks.projects().is_empty(),
+            assignee: triage || grouping != Grouping::Assignee,
+            priority: grouping != Grouping::Priority,
+            triage,
         };
-        let theme = cx.theme().clone();
+        // Columns are as wide as larger text needs, so they're picked as if the list were narrower.
+        let columns = ListColumns::for_width(width / scale(cx), known);
         let groups: Vec<AnyElement> = self
             .groups(tasks)
             .into_iter()
@@ -1536,29 +1533,19 @@ impl WorkspaceView {
                                 .id(SharedString::from(format!("heading-{}", group.id())))
                                 .role(gpui::Role::Heading)
                                 .aria_label(group_heading(&name, rows.len()))
-                                .px_3()
-                                .h_8()
-                                .gap_2()
+                                .px(space::M)
+                                .h(RowHeight::Heading.px(cx))
+                                .gap(space::S)
+                                .typeset(Type::Section, cx)
                                 .child(self.group_mark(&group, cx))
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-                                .child(
-                                    div()
-                                        .text(Text::Xs, cx)
-                                        .text_color(theme.muted_foreground)
-                                        .child(SharedString::from(rows.len().to_string())),
-                                ),
+                                .child(div().min_w_0().truncate().child(name))
+                                .children(group_count(rows.len(), cx)),
                         )
                         .children(rows.into_iter().map(|task| self.render_list_row(task, columns, cx)))
                         .into_any_element(),
                 )
             })
             .collect();
-        let empty = groups.is_empty();
-        // An empty Triage is done, not missing something.
-        let all_decided = view.active().id == task_filters::TRIAGE
-            && view.view_edits().is_empty()
-            && self.section_query(Rail::Tasks).is_empty();
-        let none = if all_decided { "Nothing to triage" } else { "No tickets" };
         div()
             .id("task-list")
             .flex_1()
@@ -1566,104 +1553,100 @@ impl WorkspaceView {
             .overflow_y_scroll()
             .track_scroll(&self.board.view().list_scroll)
             .vertical_scrollbar(&self.board.view().list_scroll)
-            .child(
-                v_flex()
-                    .p_4()
-                    .gap_4()
-                    .text(Text::Sm, cx)
-                    .when(empty, |this| this.child(div().p_3().text_color(theme.muted_foreground).child(none)))
-                    .children(groups),
-            )
+            .child(v_flex().px(space::M).py(space::L).gap(space::L).typeset(Type::Body, cx).children(groups))
             .into_any_element()
     }
 
-    /// A list row's assignee: their face and name, or the face alone in a narrow list, with the
-    /// name in its tooltip.
-    fn list_assignee(&self, task: &Task, named: bool, cx: &mut Context<Self>) -> AnyElement {
-        let label = SharedString::from(self.assignment_label(task, cx));
-        h_flex()
-            .id("assignee")
-            .w(px(if named { ASSIGNEE_WIDTH } else { PRIORITY_WIDTH }))
-            .flex_none()
-            .gap_1p5()
+    /// A list row's assignee: their face and name, or the face alone in a narrow list; blank without one.
+    fn list_assignee(&self, task: &Task, named: bool, cx: &Context<Self>) -> AnyElement {
+        let handler = task.handler();
+        cell(if named { ASSIGNEE_WIDTH } else { MARK_WIDTH }, cx)
+            .gap(space::S)
             .text_color(cx.theme().muted_foreground)
-            .children(assignee_mark(&task.handler(), cx))
-            .map(|cell| {
-                if named {
-                    cell.child(div().min_w_0().truncate().child(label))
-                } else {
-                    cell.tooltip(move |window, cx| {
-                        gpui_component::tooltip::Tooltip::new(label.clone()).build(window, cx)
-                    })
-                }
+            .children(self.assignee_face(task, format!("row-assignee-{}", task.id), cx))
+            .when(named && handler != Assignee::Unassigned, |cell| {
+                cell.child(div().min_w_0().truncate().child(SharedString::from(self.assignee_name(&handler))))
             })
             .into_any_element()
     }
 
     /// A Triage row's assignee, picked in place.
     fn triage_assignee(&self, task: &Task, named: bool, cx: &mut Context<Self>) -> AnyElement {
-        let handler = task.handler();
-        let mark = Self::assignee_avatar(&handler, IconSize::Md, cx);
-        let content = if named {
-            let label = if handler == Assignee::Unassigned { "Assign".into() } else { self.assignee_name(&handler) };
-            Self::chip_content(mark, label, handler == Assignee::Unassigned, cx)
+        let (handler, key) = (task.handler(), task.key());
+        let unassigned = handler == Assignee::Unassigned;
+        let mark = if unassigned {
+            icon(IconName::CircleUser, IconSize::Md).text_color(cx.theme().muted_foreground).into_any_element()
         } else {
-            mark
+            Self::assignee_avatar(&handler, IconSize::Md, cx)
         };
-        h_flex()
+        let label = if unassigned { "Assign".into() } else { self.assignee_name(&handler) };
+        let name = if unassigned { format!("Assign {key}") } else { format!("Assignee of {key}: {label}") };
+        let content = if named { Self::chip_content(mark, label, unassigned, cx) } else { mark };
+        cell(if named { ASSIGNEE_WIDTH } else { ASSIGN_FACE_WIDTH }, cx)
             .id(SharedString::from(format!("assign-{}", task.id)))
-            .w(px(if named { ASSIGN_WIDTH } else { ASSIGN_FACE_WIDTH }))
-            .flex_none()
             .overflow_hidden()
             // The row under it opens the ticket.
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(self.property_chip(Field::Assignee, Target::Task(task.id), content, cx))
+            .child(self.chip(Field::Assignee, Target::Task(task.id), content, Some(name), false, cx))
             .into_any_element()
     }
 
-    /// What decides on a ticket in Triage, on its row: accept it to Backlog or To do, or cancel it.
-    fn triage_buttons(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
+    /// What decides on a ticket in Triage, on its row: a button for each choice, or one with a menu
+    /// of them where there's no room.
+    fn triage_decision(&self, task: &Task, decide: Decide, cx: &mut Context<Self>) -> AnyElement {
         let (id, key) = (task.id, task.key());
         let refused = self.hosted_edit_reason(task, cx);
-        let button = |element: &str, glyph, tooltip: &'static str, name: String, status, cx: &mut Context<Self>| {
-            Button::new(SharedString::from(format!("{element}-{id}")))
-                .icon(icon(glyph, IconSize::Sm))
+        let slot = h_flex()
+            .id(SharedString::from(format!("decide-{id}")))
+            .w(px(decide.width() * scale(cx)))
+            .flex_none()
+            .gap(space::XS)
+            // A click beside them, or on one that's off, doesn't open the ticket.
+            .on_click(|_, _, cx| cx.stop_propagation());
+        if decide == Decide::Menu {
+            let view = cx.weak_entity();
+            let marks = DECISIONS.map(|(status, ..)| status_icon(status, cx));
+            let button = Button::new(SharedString::from(format!("decide-menu-{id}")))
+                .label("Decide")
+                .dropdown_caret(true)
                 .ghost()
                 .small()
-                .size(px(DECIDE_SIZE))
-                .p_0()
+                .h(DECIDE_HEIGHT)
+                .w_full()
                 .disabled(refused.is_some())
-                .tooltip(refused.clone().unwrap_or_else(|| tooltip.into()))
+                .when_some(refused, Button::tooltip)
+                .accessibility_label(SharedString::from(format!("Decide on {key}")))
+                .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
+                    DECISIONS.into_iter().zip(marks).fold(menu, |menu, ((status, label, ..), (glyph, color))| {
+                        let view = view.clone();
+                        menu.item(PopupMenuItem::new(label).icon(icon(glyph, IconSize::Md).text_color(color)).on_click(
+                            move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| this.decide(id, status, cx));
+                            },
+                        ))
+                    })
+                });
+            return slot.child(button).into_any_element();
+        }
+        slot.children(DECISIONS.map(|(status, label, says, width)| {
+            let name =
+                if status == Status::Cancelled { format!("Cancel {key}") } else { format!("Accept {key} to {label}") };
+            Button::new(SharedString::from(format!("decide-{label}-{id}")))
+                .label(label)
+                .ghost()
+                .small()
+                .h(DECIDE_HEIGHT)
+                .w(px(width * scale(cx)))
+                .px_0()
+                .disabled(refused.is_some())
+                .tooltip(refused.clone().unwrap_or_else(|| says.into()))
                 .accessibility_label(SharedString::from(name))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.decide(id, status, cx);
                 }))
-        };
-        h_flex()
-            .id(SharedString::from(format!("decide-{id}")))
-            .flex_none()
-            .gap_1()
-            // A click beside them, or on one that's off, doesn't open the ticket.
-            .on_click(|_, _, cx| cx.stop_propagation())
-            .child(button(
-                "accept",
-                IconName::Check,
-                "Accept to Backlog",
-                format!("Accept {key} to Backlog"),
-                Status::Backlog,
-                cx,
-            ))
-            .child(button(
-                "accept-to-do",
-                IconName::Circle,
-                "Accept to To do",
-                format!("Accept {key} to To do"),
-                Status::ToDo,
-                cx,
-            ))
-            .child(button("cancel", IconName::X, "Cancel", format!("Cancel {key}"), Status::Cancelled, cx))
-            .into_any_element()
+        }))
+        .into_any_element()
     }
 
     /// Decides on ticket `id` in Triage, and says so: its row goes.
@@ -1698,68 +1681,68 @@ impl WorkspaceView {
             .id(SharedString::from(format!("row-{id}")))
             .role(gpui::Role::Button)
             .aria_label(SharedString::from(format!("{} {}", task.key(), task.title)))
-            .px_3()
-            .h_9()
-            .gap_3()
-            .rounded_md()
+            .px(space::M)
+            .h(RowHeight::List.px(cx))
+            .gap(space::S)
+            .rounded(theme.radius)
+            .tab_index(0)
             .cursor_pointer()
-            .hover(|style| style.bg(theme.secondary.opacity(0.6)))
+            .selectable(false, cx)
             .on_click(cx.listener(move |this, _, window, cx| this.open_page(trail::ticket(id), window, cx)))
             .child(
-                div()
-                    .w(px(KEY_WIDTH))
-                    .flex_none()
-                    .text(Text::Xs, cx)
+                cell(columns.key(), cx)
+                    .gap(space::S)
+                    .typeset(Type::Meta, cx)
                     .text_color(theme.muted_foreground)
-                    .child(ticket_key(task, cx)),
+                    // The keys line up whether or not a ticket is on a host, under the group's name.
+                    .when(columns.known.hosts, |cell| {
+                        let mark = task.remote.as_ref().map(|remote| host_mark(remote.host, cx));
+                        cell.child(h_flex().flex_none().w(IconSize::Sm.px()).children(mark))
+                    })
+                    .child(SharedString::from(task.key())),
             )
+            .children(self.status_beside(task, cx))
+            .child(div().flex_1().min_w(TITLE_LEAST).truncate().child(SharedString::from(task.title.clone())))
+            // At the title's far end, so that they line up down the list.
             .child(
                 h_flex()
-                    .flex_1()
                     .min_w_0()
-                    .gap_2()
-                    .children(self.status_beside(task, cx))
-                    .child(div().min_w_0().truncate().child(SharedString::from(task.title.clone())))
+                    .overflow_hidden()
+                    .justify_end()
+                    .gap(space::S)
                     .when_some(review, |this, review| this.child(review_mark(&review, cx)))
                     .when(task.idle_for_operator(), |this| this.child(idle_mark(cx)))
                     .children(self.paused_mark(task, cx))
                     .children(self.blockers_mark(id, cx))
                     .children(self.waiting_mark(task, cx))
-                    // Level with each other down the list, at the title's far end.
-                    .children(labels.map(|labels| h_flex().flex_1().justify_end().child(labels))),
+                    .children(labels),
             )
-            .when(columns.project, |row| {
-                row.child(h_flex().w(px(PROJECT_WIDTH)).flex_none().children(self.project_chip(task, cx)))
+            .when(columns.known.assignee && !columns.known.triage, |row| {
+                row.child(self.list_assignee(task, columns.assignee_name, cx))
             })
-            .child(if columns.decide {
-                self.triage_assignee(task, columns.assignee_name, cx)
-            } else {
-                self.list_assignee(task, columns.assignee_name, cx)
-            })
+            .when(columns.project, |row| row.child(cell(PROJECT_WIDTH, cx).children(self.project_chip(task, cx))))
             .when(columns.repo, |row| {
                 row.child(
-                    div()
-                        .w(px(REPO_WIDTH))
-                        .flex_none()
-                        .truncate()
-                        .text_color(theme.muted_foreground)
-                        .child(SharedString::from(task.repo.as_deref().map_or_default(path_name))),
+                    cell(REPO_WIDTH, cx).text_color(theme.muted_foreground).child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(SharedString::from(task.repo.as_deref().map_or_default(path_name))),
+                    ),
                 )
             })
-            .child(div().w(px(PRIORITY_WIDTH)).flex_none().children(
-                priority_icon(task.priority, cx).map(|(glyph, color)| icon(glyph, IconSize::Sm).text_color(color)),
-            ))
-            .when(columns.updated, |row| {
-                row.child(
-                    div()
-                        .w(px(UPDATED_WIDTH))
-                        .flex_none()
-                        .text(Text::Xs, cx)
-                        .text_color(theme.muted_foreground)
-                        .child(SharedString::from(ar_store::threads::relative_time(now(), task.updated))),
-                )
+            .when(columns.known.priority, |row| {
+                row.child(cell(MARK_WIDTH, cx).justify_center().children(self.priority_beside(task, cx)))
             })
-            .when(columns.decide, |row| row.child(self.triage_buttons(task, cx)))
+            .when(columns.updated, |row| row.child(updated_cell(task, cx)))
+            // What's done to one in Triage is together, at the end.
+            .children(columns.decide.map(|decide| {
+                h_flex()
+                    .flex_none()
+                    .gap(space::S)
+                    .child(self.triage_assignee(task, columns.assignee_name, cx))
+                    .child(self.triage_decision(task, decide, cx))
+            }))
             .context_menu(Self::task_menu(id, false, false, cx.weak_entity()))
             .into_any_element()
     }
@@ -1828,91 +1811,168 @@ fn group_heading(name: &str, count: usize) -> SharedString {
     format!("Group {name}, {count}").into()
 }
 
-/// The width of the key column of a list row: a hosted ticket's mark and key (`WW-9514`) fit.
-const KEY_WIDTH: f32 = 76.;
-const ASSIGNEE_WIDTH: f32 = 180.;
+/// How many tickets a group has, beside its name; nothing for none.
+fn group_count(count: usize, cx: &App) -> Option<gpui::Div> {
+    let ink = cx.theme().muted_foreground;
+    (count > 0).then(|| div().flex_none().typeset(Type::Count, cx).text_color(ink).child(count.to_string()))
+}
+
+/// A list with nothing in it.
+fn empty_page(glyph: IconName, title: &'static str, cx: &App) -> AnyElement {
+    div()
+        .id("no-tickets")
+        .role(gpui::Role::Label)
+        .aria_value(title)
+        .flex_1()
+        .min_h_0()
+        .child(empty_state(glyph, title, None, None, cx))
+        .into_any_element()
+}
+
+/// How much larger than the default the text is, and with it a list's columns.
+pub(super) fn scale(cx: &App) -> f32 {
+    f32::from(Text::Sm.line(cx)) / 20.
+}
+
+/// A list row's cell, `width` wide at the default text size, so that columns line up in every group.
+fn cell(width: f32, cx: &App) -> gpui::Div {
+    h_flex().w(px(width * scale(cx))).flex_none().min_w_0()
+}
+
+/// When a ticket last changed, at the row's end.
+fn updated_cell(task: &Task, cx: &App) -> gpui::Div {
+    cell(UPDATED_WIDTH, cx)
+        .justify_end()
+        .typeset(Type::Meta, cx)
+        .text_color(cx.theme().muted_foreground)
+        .child(SharedString::from(ar_store::threads::relative_time(now(), task.updated)))
+}
+
+/// The width of the key column of a list row, and of the slot for a host's mark before it: `WW-9514` fits.
+const KEY_WIDTH: f32 = 60.;
+const HOST_WIDTH: f32 = 22.;
+/// The assignee, also as a chip to pick one.
+const ASSIGNEE_WIDTH: f32 = 140.;
 const REPO_WIDTH: f32 = 120.;
 const PROJECT_WIDTH: f32 = 140.;
-const PRIORITY_WIDTH: f32 = 20.;
-const UPDATED_WIDTH: f32 = 56.;
-/// What a list row's title and its marks keep before another column gives way.
-const TITLE_WIDTH: f32 = 320.;
-/// The assignee as a chip to pick one, and their face alone.
-const ASSIGN_WIDTH: f32 = 140.;
+/// A priority, or a face alone.
+const MARK_WIDTH: f32 = 20.;
+const UPDATED_WIDTH: f32 = 48.;
+/// What a list row keeps for its title and the marks at its end before another column gives way, and
+/// what the title keeps beside its marks.
+const TITLE_WIDTH: f32 = 220.;
+const TITLE_LEAST: Pixels = px(120.);
+/// The chip that picks an assignee as a face alone.
 const ASSIGN_FACE_WIDTH: f32 = 44.;
-const DECIDE_SIZE: f32 = 28.;
+const DECIDE_HEIGHT: Pixels = px(28.);
+/// How wide a list has to be for each decision of Triage to have its button.
+const DECIDE_ROOM: f32 = 800.;
 /// Two label chips and the count of the rest.
 const LABELS_WIDTH: f32 = 320.;
+
+/// What a ticket in Triage can be decided to be: its label, what that does, and its button's width.
+const DECISIONS: [(Status, &str, &str, f32); 3] = [
+    (Status::Backlog, "Backlog", "Accept to Backlog", 72.),
+    (Status::ToDo, "To do", "Accept to To do", 60.),
+    (Status::Cancelled, "Cancel", "Cancel the ticket", 64.),
+];
+
+/// How a row of Triage offers its decisions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Decide {
+    /// A labelled button for each.
+    Buttons,
+    /// One button, which opens a menu of them.
+    Menu,
+}
+
+impl Decide {
+    fn width(self) -> f32 {
+        match self {
+            Self::Buttons => DECISIONS.iter().map(|(.., width)| width).sum::<f32>() + 8.,
+            Self::Menu => 88.,
+        }
+    }
+}
+
+/// What a list has to say of its tickets, whatever its width: not what its groups say already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "each is a column")]
+struct Offered {
+    /// Some are on a host, whose mark leads their key.
+    hosts: bool,
+    project: bool,
+    assignee: bool,
+    priority: bool,
+    /// They're to decide on, and to assign in place.
+    triage: bool,
+}
 
 /// Which of a list row's columns there's room for beside the title.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ListColumns {
+    known: Offered,
+    updated: bool,
     repo: bool,
     /// The project's chip.
     project: bool,
     /// The assignee's name beside their face.
     assignee_name: bool,
-    updated: bool,
     /// Labels by name rather than as dots.
     label_names: bool,
-    /// Triage's: the assignee picked in place, and the buttons that decide on a ticket.
-    decide: bool,
+    decide: Option<Decide>,
 }
 
 impl ListColumns {
-    /// The columns of a list `width` wide, with one for projects where `project` has them: the
-    /// repo goes first, then the assignee's name, then the project, then when the ticket changed.
-    fn for_width(width: Pixels, project: bool) -> Self {
-        let full = Self::full(project);
-        let no_repo = Self { repo: false, ..full };
-        let no_name = Self { assignee_name: false, ..no_repo };
-        let no_project = Self { project: false, ..no_name };
-        let least = Self { updated: false, ..no_project };
-        Self::widest([full, no_repo, no_name, no_project, least], width)
+    /// The columns of a list `width` wide. When a ticket changed goes first, then its repo, its project
+    /// and its assignee's name; the key, the title and the face stay.
+    fn for_width(width: Pixels, known: Offered) -> Self {
+        let width = f32::from(width);
+        let decide = known.triage.then_some(if width >= DECIDE_ROOM { Decide::Buttons } else { Decide::Menu });
+        let mut columns = Self {
+            known,
+            updated: true,
+            repo: true,
+            project: known.project,
+            assignee_name: known.assignee,
+            label_names: false,
+            decide,
+        };
+        let give_way: [fn(&mut Self); 4] =
+            [|it| it.updated = false, |it| it.repo = false, |it| it.project = false, |it| it.assignee_name = false];
+        for drop in give_way {
+            if columns.taken() + TITLE_WIDTH <= width {
+                break;
+            }
+            drop(&mut columns);
+        }
+        columns.label_names = columns.taken() + TITLE_WIDTH + LABELS_WIDTH <= width;
+        columns
     }
 
-    /// The columns of Triage's list: when a ticket changed and its repo go first, since the
-    /// assignee is picked there.
-    fn to_decide(width: Pixels, project: bool) -> Self {
-        let full = Self { decide: true, ..Self::full(project) };
-        let no_updated = Self { updated: false, ..full };
-        let no_repo = Self { repo: false, ..no_updated };
-        let no_name = Self { assignee_name: false, ..no_repo };
-        let least = Self { project: false, ..no_name };
-        Self::widest([full, no_updated, no_repo, no_name, least], width)
-    }
-
-    fn full(project: bool) -> Self {
-        Self { repo: true, project, assignee_name: true, updated: true, label_names: false, decide: false }
-    }
-
-    /// The first of `choices` that leaves the title its room, or the last.
-    fn widest(choices: [Self; 5], width: Pixels) -> Self {
-        let fits = |columns: &Self| px(columns.taken() + TITLE_WIDTH) <= width;
-        let chosen = choices.into_iter().find(fits).unwrap_or(choices[4]);
-        Self { label_names: px(chosen.taken() + TITLE_WIDTH + LABELS_WIDTH) <= width, ..chosen }
+    /// The width of the key's column.
+    fn key(self) -> f32 {
+        if self.known.hosts { KEY_WIDTH + HOST_WIDTH } else { KEY_WIDTH }
     }
 
     /// The width of a row but for its title: the key, these columns, the gaps and the padding.
     fn taken(self) -> f32 {
-        let assignee = match (self.assignee_name, self.decide) {
-            (true, false) => ASSIGNEE_WIDTH,
-            (true, true) => ASSIGN_WIDTH,
+        let assignee = match (self.assignee_name, self.known.triage) {
+            (true, _) => ASSIGNEE_WIDTH,
             (false, true) => ASSIGN_FACE_WIDTH,
-            (false, false) => PRIORITY_WIDTH,
+            (false, false) => MARK_WIDTH,
         };
         let columns = [
-            Some(KEY_WIDTH),
+            Some(self.key()),
             self.project.then_some(PROJECT_WIDTH),
-            Some(assignee),
+            self.known.assignee.then_some(assignee),
             self.repo.then_some(REPO_WIDTH),
-            Some(PRIORITY_WIDTH),
+            self.known.priority.then_some(MARK_WIDTH),
             self.updated.then_some(UPDATED_WIDTH),
-            // Three buttons, 4px apart.
-            self.decide.then_some(3. * DECIDE_SIZE + 8.),
+            self.decide.map(Decide::width),
         ];
-        // The list's and the row's padding, and a gap after each column.
-        columns.into_iter().flatten().map(|width| width + 12.).sum::<f32>() + 56.
+        // A gap after each column, and the list's and the row's padding.
+        columns.into_iter().flatten().map(|width| width + 8.).sum::<f32>() + 48.
     }
 }
 
@@ -2000,39 +2060,44 @@ pub(super) fn comment_is_private(task: &Task) -> bool {
 mod tests {
     use super::*;
 
+    const ALL: Offered = Offered { hosts: true, project: true, assignee: true, priority: true, triage: false };
+
     #[test]
-    fn a_narrow_list_gives_up_columns_before_the_title() {
-        let columns = |width| {
-            let found = ListColumns::for_width(px(width), false);
-            (found.repo, found.assignee_name, found.updated)
+    fn a_narrow_list_gives_up_the_time_then_the_repo_the_project_and_the_name() {
+        let columns = |width, known| {
+            let found = ListColumns::for_width(px(width), known);
+            [found.updated, found.repo, found.project, found.assignee_name]
         };
-        assert_eq!(columns(1200.), (true, true, true));
-        assert_eq!(columns(800.), (false, true, true));
-        assert_eq!(columns(640.), (false, false, true));
-        assert_eq!(columns(520.), (false, false, false));
-        // The project's chip outlasts the repo and the assignee's name.
-        let with = |width| {
-            let found = ListColumns::for_width(px(width), true);
-            (found.repo, found.assignee_name, found.project, found.updated)
-        };
-        assert_eq!(with(1200.), (true, true, true, true));
-        assert_eq!(with(800.), (false, false, true, true));
-        assert_eq!(with(640.), (false, false, false, true));
-        // Triage's keeps the assignee's name to pick longest, and its buttons always.
-        let decide = |width| {
-            let found = ListColumns::to_decide(px(width), true);
-            assert!(found.decide);
-            (found.updated, found.repo, found.assignee_name, found.project)
-        };
-        assert_eq!(decide(1200.), (true, true, true, true));
-        assert_eq!(decide(1100.), (false, true, true, true));
-        assert_eq!(decide(926.), (false, false, true, true));
-        assert_eq!(decide(850.), (false, false, false, true));
-        assert_eq!(decide(640.), (false, false, false, false));
-        for width in [640., 800., 1200.] {
-            for project in [false, true] {
-                assert!(width - ListColumns::for_width(px(width), project).taken() >= TITLE_WIDTH);
+        assert_eq!(columns(928., ALL), [true; 4]);
+        assert_eq!(columns(860., ALL), [false, true, true, true]);
+        assert_eq!(columns(740., ALL), [false, false, true, true]);
+        assert_eq!(columns(600., ALL), [false, false, false, true]);
+        assert_eq!(columns(480., ALL), [false; 4]);
+        // Without projects, or beside a heading that names it, there's room for the rest.
+        assert_eq!(columns(760., Offered { project: false, ..ALL }), [true, true, false, true]);
+        for width in [500, 640, 800, 1200] {
+            #[allow(clippy::cast_precision_loss, reason = "small numbers")]
+            let width = width as f32;
+            for triage in [false, true] {
+                let taken = ListColumns::for_width(px(width), Offered { triage, ..ALL }).taken();
+                assert!(width - taken >= f32::from(TITLE_LEAST), "{width} {triage}: {taken}");
             }
         }
+    }
+
+    #[test]
+    fn triage_has_a_button_for_each_decision_from_800_and_one_menu_below() {
+        let decide = |width, triage| ListColumns::for_width(px(width), Offered { triage, ..ALL }).decide;
+        assert_eq!(decide(800., true), Some(Decide::Buttons));
+        assert_eq!(decide(799., true), Some(Decide::Menu));
+        assert_eq!(decide(1200., false), None);
+    }
+
+    #[test]
+    fn what_the_groups_say_takes_no_room() {
+        let taken = |known| ListColumns::for_width(px(2000.), known).taken();
+        assert!(taken(Offered { priority: false, ..ALL }) < taken(ALL));
+        assert!(taken(Offered { assignee: false, ..ALL }) < taken(ALL));
+        assert!(taken(Offered { hosts: false, ..ALL }) < taken(ALL));
     }
 }

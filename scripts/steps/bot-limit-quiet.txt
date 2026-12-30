@@ -46,7 +46,7 @@ notext 2 updates waiting
 shot paused-with-notices
 # The limit is the bot's own thread's: its tickets' work isn't shown paused.
 click Tickets
-text Search tickets
+text Display options
 click All tickets
 click AH-1 Index the docs
 textmatch Work: (?!Paused).+

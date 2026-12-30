@@ -17,7 +17,7 @@ item OK: hello there
 entity thread "title=hello there" agent=hub model=claude-code/claude-sonnet-5-5 state=idle
 # A new ticket without a model, started, says what it runs on.
 click Tickets
-text Search tickets
+text Display options
 click New ticket
 text Ticket title
 type Write the release notes
@@ -64,7 +64,7 @@ entity thread "title=a second chat" model=openai-codex/gpt-6.2-astra state=idle
 # A planner is on Opus whatever the default.
 click Tickets
 click All tickets
-text Search tickets
+text Display options
 click New ticket
 text Ticket title
 type Plan the next release

@@ -13,7 +13,7 @@ sh python3 scripts/mcp-call.py "review the demo" task_create '{"title":"Check th
 sh python3 scripts/mcp-call.py "review the demo" task_attach '{"id":"t1","executing":true}' in_development
 sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"target":"main","title":"Check the demo","summary":"A small change"}' "Pull request PR-1 is open for the operator on AH-1"
 click Tickets
-text Search tickets
+text Display options
 click Display options
 click List
 sql SELECT json_extract(body, '$.value.tasks.items[1].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list

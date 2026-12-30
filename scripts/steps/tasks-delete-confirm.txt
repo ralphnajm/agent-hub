@@ -1,7 +1,7 @@
 # A task without subtasks still asks before deleting from its page.
 # Confirming moves it to Recently deleted, and Restore brings it back.
 click Tickets
-text Search tickets
+text Display options
 click New ticket                 # + in the sidebar
 text Ticket title
 type Remove the old logs
@@ -40,7 +40,7 @@ entity task "title=Remove the old logs" deleted=false
 shot kept
 # The board's context menu also asks first.
 click Back to My tickets                  # Tasks breadcrumb
-text Search tickets
+text Display options
 mark
 rclick AH-1 Remove the old logs
 text Delete

@@ -1,7 +1,7 @@
 # A task's agent ending its turn without completing it leaves the task In
 # development, its outcome unset, marked "Agent idle" on its card. Its page says Idle once, in its properties.
 click Tickets
-text Search tickets
+text Display options
 click New ticket                 # + in the sidebar
 text Ticket title
 type Tidy the readme

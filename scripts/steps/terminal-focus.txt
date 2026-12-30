@@ -3,7 +3,7 @@
 # (N for a new task) working, and Ctrl+` opens the terminal again.
 # env: SHELL=/bin/bash
 click Tickets
-text Search tickets
+text Display options
 key ctrl+grave
 text bash in demo
 textmatch .*\$

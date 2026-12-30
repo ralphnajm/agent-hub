@@ -128,6 +128,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- A Linear ticket's page shows its key once. It was in the properties twice, as the link to Linear and again under Details; the link's row now has the copy button.
 - Merge can be clicked right after Approve on a pull request in Pull requests. A message saying it was approved used to lie over the button for some seconds; the page says so itself.
 - A bot shows as working wherever you see it while any of its agents works, not only during its own turn. Its row in Conversations has the same moving mark as the pill above its message box, and its tooltip says "Working", "2 agents working" or both. Agents that only wait don't count, and **Needs you** still comes first.
 - A bot's name and avatar show above "Starting" from the start of its turn, so nothing moves when its first words or tools come.

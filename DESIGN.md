@@ -136,8 +136,8 @@ icon stands only where no particular bot is meant.
   color when the brand is monochrome. The only colors outside the theme.
 - A hosted item shows its host's logo (`assets/icons/hosts/`, `ui::assets::host_icon`), monochrome in the muted
   text color at 14px (`ui::host_mark::host_mark`), before its key on rows. On the item's page it's a row of its
-  properties with the logo and the key (`host_row`), which opens it on the host, never in the title bar. A local item
-  has neither.
+  properties with the logo and the key (`host_row`), which opens it on the host, never in the title bar; a ticket's
+  has its copy button there too, so the key shows once. A local item has neither.
 - Every icon-only button has a tooltip naming its action.
 
 ## Motion

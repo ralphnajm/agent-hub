@@ -3,6 +3,7 @@
 # talks to Linear or GitHub). They show their host's key, never their stored id: on the
 # board, in Ctrl+P (found by the key and by a key the ticket had), on the ticket's page
 # with a properties, and on the Reviews screen.
+# setup: printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "%s/../opened.txt"\n' "$REPO" > "$REPO/../bin/xdg-open" && chmod +x "$REPO/../bin/xdg-open"
 sh python3 scripts/seed-hosted.py "$HUB" "$REPO"
 restart
 click Tickets
@@ -13,7 +14,18 @@ shot board
 # The ticket's page: its properties is the key, which opens it on Linear.
 click WW-9514 Hosted on Linear
 text Open WW-9514 in Linear
+# The key is there once, with a button that copies it and doesn't open Linear.
+textcount 1 Copy ticket ID
 shot ticket
+move 1176 112
+wait 1200
+shot copy-hover
+click 1176 112                # the copy button, on the link's own row at the top
+clipboard WW-9514
+sh sleep 1; test ! -e "$REPO/../opened.txt"
+shot copied
+click Open WW-9514 in Linear
+file $REPO/../opened.txt WW-9514
 click Back to All tickets
 # A ticket whose creation hasn't reached Linear has no key yet and no page.
 text Linear Waiting to reach Linear

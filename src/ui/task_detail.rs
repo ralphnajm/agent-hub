@@ -1319,7 +1319,19 @@ impl WorkspaceView {
     fn render_properties(&mut self, task: &Task, cx: &mut Context<Self>) -> gpui::Div {
         let theme = cx.theme().clone();
         let id = task.id;
-        let host = task.remote.as_ref().map(|remote| host_row("task-host", remote, Some(&task.key()), cx));
+        let copy_key = CopyFeedback::ticket_button(&self.ticket_copy, "task-details-copy", id, task.key(), cx);
+        // The key shows once: in the host's row, or under Details on a ticket without a page on a host.
+        let (host, copy_key) = match task.remote.as_ref() {
+            Some(remote) if remote.url.is_some() => {
+                // The row opens the host; the button on it only copies, without the row's hover, tooltip and click.
+                let copy_key = div().occlude().child(copy_key);
+                (Some(host_row("task-host", remote, Some(&task.key()), cx).child(copy_key).into_any_element()), None)
+            }
+            remote => (
+                remote.map(|remote| host_row("task-host", remote, Some(&task.key()), cx).into_any_element()),
+                Some(copy_key),
+            ),
+        };
         let target = Target::Task(id);
         let (status_glyph, status_color) = if task.in_triage() {
             (super::task_filters::TRIAGE_ICON, theme.muted_foreground)
@@ -1486,13 +1498,7 @@ impl WorkspaceView {
                     ))
                     .child(detail(muted_icon(IconName::CalendarPlus), created))
                     .child(detail(muted_icon(IconName::Clock), format!("Updated {}", ago(task.updated))))
-                    .child(detail(muted_icon(IconName::Hash), task.key()).child(CopyFeedback::ticket_button(
-                        &self.ticket_copy,
-                        "task-details-copy",
-                        id,
-                        task.key(),
-                        cx,
-                    ))),
+                    .children(copy_key.map(|copy| detail(muted_icon(IconName::Hash), task.key()).child(copy))),
             )
             .child(
                 v_flex().mt_auto().child(

@@ -3,7 +3,7 @@
 //! local item has neither.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    App, InteractiveElement as _, IntoElement, ParentElement, SharedString, StatefulInteractiveElement as _,
     Styled as _, div,
 };
 use gpui_component::ActiveTheme as _;
@@ -22,7 +22,12 @@ pub fn host_mark(host: Host, cx: &App) -> gpui_component::Icon {
 
 /// The property row of a hosted item: its host's mark and its `key` there (or the host's name), which
 /// opens it on the host. An item whose creation hasn't reached the host has no page yet, and the row says so.
-pub fn host_row(id: &'static str, remote: &Remote, key: Option<&str>, cx: &App) -> impl IntoElement + use<> {
+pub fn host_row(
+    id: &'static str,
+    remote: &Remote,
+    key: Option<&str>,
+    cx: &App,
+) -> impl IntoElement + ParentElement + use<> {
     let theme = cx.theme().clone();
     let host = remote.host;
     let row = property_row(host_icon(host).size(IconSize::Md.px()).text_color(theme.muted_foreground), cx)

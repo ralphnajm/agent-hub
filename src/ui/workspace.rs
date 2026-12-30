@@ -183,8 +183,6 @@ pub struct WorkspaceView {
     /// Counts the times they were read.
     pub(super) removals_revision: u64,
     pub(super) automations: Entity<Live<Vec<ar_store::automations::StoredAutomation>>>,
-    /// The latest runs of each automation, as `<bot>/<automation>`, for its details.
-    pub(super) automation_runs: Entity<Live<HashMap<String, Vec<ar_store::automations::Run>>>>,
     /// Gives the pull request or chat shown the keys when what had them is gone.
     _focus_lost: Subscription,
     /// The commands left running in the background that are waited on, followed while this is kept.
@@ -261,6 +259,8 @@ pub struct WorkspaceView {
     pub(super) held_runs: Vec<(String, String)>,
     /// Runs the automations whose events are ready next.
     pub(super) events_timer: Option<gpui::Task<()>>,
+    /// The failed script runs their bots haven't been told of yet, followed to tell them.
+    _script_failures: Entity<Live<Vec<(String, String, String)>>>,
     /// The automations held at their limit of runs an hour, as `<bot>/<id>`.
     pub(super) limited_automations: Entity<Live<BTreeSet<String>>>,
     /// What each thread and chat is listened to with, by thread id.
@@ -429,11 +429,7 @@ impl WorkspaceView {
             }
         })
         .detach();
-        let automation_runs = Live::new(
-            ar_store::automations::KINDS,
-            |read| ar_store::automations::recent_runs(read, crate::ui::upcoming::RECENT_RUNS),
-            cx,
-        );
+        let script_failures = Live::new(ar_store::automations::KINDS, ar_store::automations::pending_notices, cx);
         // Such as the box of the chat a new one replaced: a click right after New chat, before it's drawn,
         // still lands there, and what's typed next would go nowhere.
         let focus_lost = cx.on_focus_lost(window, |this: &mut Self, window, cx| {
@@ -460,10 +456,9 @@ impl WorkspaceView {
             cx.notify();
         })
         .detach();
-        cx.observe(&automation_runs, |this: &mut Self, _, cx| {
+        cx.observe(&script_failures, |this: &mut Self, _, cx| {
             // A script that failed since is told to its bot, once.
             this.tell_script_failures(cx);
-            cx.notify();
         })
         .detach();
         cx.observe(&threads, |this: &mut Self, threads, cx| {
@@ -600,7 +595,6 @@ impl WorkspaceView {
             worktree_removals,
             removals_revision: 0,
             automations,
-            automation_runs,
             _focus_lost: focus_lost,
             _commands: commands,
             upcoming_popover: None,
@@ -642,6 +636,7 @@ impl WorkspaceView {
             paused_bots: HashSet::new(),
             held_runs: Vec::new(),
             events_timer: None,
+            _script_failures: script_failures,
             limited_automations,
             subscriptions: HashMap::new(),
             repo_settings: None,
@@ -2039,9 +2034,6 @@ impl Render for WorkspaceView {
         let documents = section == Rail::Documents;
         let reviews = section == Rail::Reviews;
         let projects = section == Rail::Tasks && self.tickets_page() != TicketsPage::All;
-        if projects {
-            self.prepare_projects(window, cx);
-        }
         let history = section == Rail::Conversations && self.sidebar.history_open;
         let bots = section == Rail::Conversations && !history && self.bot_side();
         let threads = section == Rail::Conversations && !history && !bots;

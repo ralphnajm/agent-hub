@@ -80,8 +80,6 @@ const COLUMN_WIDTH: f32 = 720.;
 /// The live state of the list of projects and of a project's page: what's being typed, and where
 /// they're scrolled to.
 pub struct ProjectsPage {
-    /// The list's search box, once it was shown.
-    pub(super) search: Option<(Entity<InputState>, Subscription)>,
     /// Where the list is scrolled to.
     pub(super) list_scroll: ScrollHandle,
     /// The name of a project being made, at the top of the list.
@@ -105,7 +103,6 @@ pub struct ProjectsPage {
 impl ProjectsPage {
     pub fn new() -> Self {
         Self {
-            search: None,
             list_scroll: ScrollHandle::new(),
             new: None,
             new_team: None,
@@ -829,14 +826,14 @@ impl WorkspaceView {
         )
     }
 
-    /// The list's New project: with Linear connected, a menu of where the project is made.
+    /// The `+` of the projects, New project: with Linear connected, a menu of where the project is made.
     pub(super) fn new_project_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let teams = self.linear_teams(cx);
         let button = Button::new("projects-new")
             .icon(icon(IconName::Plus, IconSize::Sm))
-            .label("New project")
             .ghost()
             .small()
+            .tooltip("New project")
             .accessibility_label("New project");
         if teams.is_empty() {
             return button

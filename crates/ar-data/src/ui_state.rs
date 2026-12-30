@@ -795,8 +795,6 @@ pub struct SidebarState {
     pub project_tabs: BTreeMap<String, ProjectTab>,
     /// The tab shown in the list of every project.
     pub projects_tab: ProjectsTab,
-    /// What that list is searched for.
-    pub projects_query: String,
     /// The entry open in Inbox, by what it's about (such as `ticket:t42`).
     pub inbox: Option<String>,
     /// The review open in Reviews, by its number.
@@ -823,7 +821,6 @@ impl Default for SidebarState {
             project: None,
             project_tabs: BTreeMap::new(),
             projects_tab: ProjectsTab::default(),
-            projects_query: String::new(),
             inbox: None,
             review: None,
             review_history_open: false,
@@ -1392,7 +1389,6 @@ mod tests {
             tickets_page: TicketsPage::Project,
             project_tabs: BTreeMap::from([("p3".into(), ProjectTab::Updates)]),
             projects_tab: ProjectsTab::Archived,
-            projects_query: "web".into(),
             inbox: Some("ticket:t42".into()),
             review: Some(3),
             review_history_open: true,

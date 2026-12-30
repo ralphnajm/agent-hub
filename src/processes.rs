@@ -6,7 +6,7 @@
 //! the processes and logs older than a week.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use ar_agents::{background, supervisor};
@@ -245,10 +245,18 @@ impl Connector for ProcessConnector {
     }
 }
 
+/// When this run of the app started (Unix seconds), by its first call ([`recover`]'s): what failed
+/// before it isn't listed any more.
+pub fn opened() -> i64 {
+    static OPENED: OnceLock<i64> = OnceLock::new();
+    *OPENED.get_or_init(now)
+}
+
 /// As the app starts: what a run that ended without quitting left running is
 /// stopped by that, and the processes ended over a week ago go, with the
 /// logs not written to for a week.
 pub fn recover(hub: &Hub) {
+    opened();
     if let Err(err) = hub.apply(&Actor::App, &ProcessAction::AppQuit) {
         tracing::error!("Could not mark the processes an earlier run left: {err}");
     }
@@ -285,7 +293,7 @@ pub fn quit(hub: &Hub) {
 fn tell(title: String) {
     let (sent, shown) = std::sync::mpsc::channel();
     let telling = std::thread::Builder::new().name("quit-notification".into()).spawn(move || {
-        let body = "Agent Hub quit: restart them from their threads' Processes.";
+        let body = "They stop when Agent Hub quits. Ask their threads to start them again.";
         if let Err(err) = notify_rust::Notification::new().appname("Agent Hub").summary(&title).body(body).show() {
             tracing::debug!("Couldn't say how many processes were stopped: {err}");
         }

@@ -386,9 +386,6 @@ impl WorkspaceView {
                 let (commit, path) = (commit.clone(), path.clone());
                 this.open_file_history(&at, RepoTab::Commit { commit, path, history: None }, cx);
             }
-            CommitEvent::Go { commit } => {
-                this.repo_graph(&at, cx).update(cx, |graph, cx| graph.go(commit.clone(), None, cx));
-            }
         })
         .detach();
         self.repo_commits.insert(repo.to_path_buf(), commit.clone());

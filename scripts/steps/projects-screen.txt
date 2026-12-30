@@ -33,7 +33,7 @@ key Return
 entity project id=p1 start=2026-01-05
 shot fields
 # A ticket made from the page is in the project; it is on its board.
-click New ticket
+click last New ticket
 text Ticket title
 type Pricing page
 key ctrl+Return
@@ -80,8 +80,9 @@ text Post update
 shot dialog
 key Escape
 notext Ticket title
-click New ticket or project
-shot plusmenu
+click last New ticket
+text Ticket title
+shot plus
 key Escape
 # The ticket's own page opens over the board; the breadcrumb names the project and goes back to
 # it, and so does Escape, unless a text box takes it first.
@@ -194,7 +195,7 @@ entity project id=p1 archived=true
 notext Project Website
 within 20 text Archived Website
 shot archived
-# The list's tabs: an archived project is on its own, and a search by name narrows the rest.
+# The list's tabs: an archived project is on its own.
 click Back to Projects
 notext Website
 click Archived
@@ -209,10 +210,15 @@ click Planned
 notext Website
 click All
 text Website
-click Search projects
-type nothing like it
-within 9 notext Website
+notext Search projects
 shot list
+# With the sidebar hidden, New project is in the title bar.
+click Hide sidebar
+click New project
+text Project name
+shot list-alone
+key Escape
+click Show sidebar
 # The board filters on the project.
 click All tickets
 within 9 text Search tickets

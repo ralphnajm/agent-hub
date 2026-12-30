@@ -2,7 +2,7 @@
 # development, its outcome unset, marked "Agent idle" on its page and card.
 click Tickets
 text Search tickets
-click New ticket                 # + in the title bar
+click New ticket                 # + in the sidebar
 text Ticket title
 type Tidy the readme
 key ctrl+Return

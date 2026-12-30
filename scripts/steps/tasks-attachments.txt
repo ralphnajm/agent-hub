@@ -7,7 +7,7 @@
 # env: PATH=$REPO/../bin:$PATH
 click Tickets
 text Search tickets
-click New ticket                 # + in the title bar
+click New ticket                 # + in the sidebar
 text Ticket title
 type Fix the login page
 key Return                    # on to the description

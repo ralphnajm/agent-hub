@@ -21,6 +21,8 @@ click Stop
 within 10 entity process id=p1 status=exited
 text Restart
 click Back to Watcher
+# Stopped, it's no longer listed, and with nothing else to list the column goes.
+notext Show the output of web
 shot stopped
 # The commands its turns run aren't listed as an agent's: on Hub they're processes of its own (hub-bot-commands.txt).
 click Message Watcher
@@ -30,4 +32,4 @@ item sleep 20
 # Nothing to wait for: this checks that no row comes, which another chat lists after 2 seconds.
 wait 4000
 notext sleep 20
-text Processes (1)
+notext Processes (1)

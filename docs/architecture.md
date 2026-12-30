@@ -607,12 +607,12 @@ leading a session and process group of its own ([`ar_pty::run`](../crates/ar-pty
   processes there are stopping.
 - **Views.** A thread's right panel lists its processes under its files (a bot's thread, which has
   no files, lists them under its Upcoming in the column beside it; its scripts' runs only while they
-  run, `processes::listed`), following the entities: a dot
-  for where each stands, how long it has run, its address (which opens in the browser), and
-  Restart once it ended
+  run), following the entities: those that run, and those that failed since the app started
+  (`processes::listed`, `Process::failed`). A row is a dot
+  for where it stands, its name, and its address (which opens in the browser) or how long it has run
   ([`ui::processes`](../src/ui/processes.rs)). A row opens its page (`PageStep::Process`), a
   terminal attached to it (see Terminals): the log file read as it grows (the last 2 MB at first,
-  20,000 lines of scrollback) at the view's size, which becomes its PTY's, with Stop,
+  20,000 lines of scrollback) at the view's size, which becomes its PTY's, with Stop or Restart,
   copy and search (Ctrl+F). Its first line is the command, which only the view has (`Terminal::start_with`): it's in
   no log and no copy of the output, and stays first when the scrollback drops its oldest lines. What's typed there goes to its PTY (`ar_pty::run::write`), so Ctrl+C
   interrupts it. Log lines stay in files, never in the database.
@@ -2022,9 +2022,9 @@ app's scheduler (`src/ui/automations.rs`) runs them while it's open, looking eve
 20 seconds; a timed run whose time came while the app was closed runs on its first
 look, once however many it missed, and its message says when it was set for
 (`Automation::late`). The bot's thread lists them in its Upcoming panel
-(`src/ui/upcoming.rs`), read live from the `automation` entities; a row's
-popover adds its latest runs, from the `automation_run` sequences the workspace
-follows (`automations::recent_runs`). Its pause, resume, run now and delete go
+(`src/ui/upcoming.rs`), read live from the `automation` entities: when each runs next
+(`automations::upcoming_held`), and in a row's popover its schedule in words, never a cron line
+(`automations::schedule_words`). Its pause, resume, run now and delete go
 through the same `AutomationStore` calls as the tools. Automations are a bot's only: other threads have no such tools. A bot's
 thread (its runner has a `BotLink`) starts its sessions with `--role bot` and the
 bot's instructions and memory index in the system prompt; other threads use the
@@ -2245,8 +2245,7 @@ bot's `scripts/` for any trigger (design: DOC-64 §2–4). Nothing runs on rende
   file is read in an action). In the same transaction as the process's end (or a failed start, a
   stop, the app quitting) `script_ended` closes the `Run` with `Exit 0`, `Failed: exit N`,
   `Failed: ended by <signal>`, `Failed: timed out after Nm`, `Failed: couldn't start: …`, or
-  `Stopped` / `Stopped when Agent Hub quit`, and keeps its last lines. `recent_runs` therefore shows
-  them in the Upcoming popover.
+  `Stopped` / `Stopped when Agent Hub quit`, and keeps its last lines. No view shows them.
 - **Failure notice.** A failure (not a stop) also writes the notice, `scripts/<name> failed: <last
   lines>`, on the run. The app tells each pending notice (`pending_notices`) to the bot as one notice
   and then applies `Noticed`, which clears it: from the runs observer and once at start, so it comes

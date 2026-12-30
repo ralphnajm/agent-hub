@@ -243,6 +243,16 @@ impl Process {
         self.wake.as_ref().is_some_and(|wake| wake.held)
     }
 
+    /// Whether it ended by itself with a failure: it couldn't start, or it exited with an error, by a
+    /// signal nobody here sent or by taking too long. One that was stopped didn't.
+    pub fn failed(&self) -> bool {
+        match (self.status, &self.stopped) {
+            (Status::Failed, _) | (Status::Exited, Some(Stopped::TimedOut { .. } | Stopped::Overran { .. })) => true,
+            (Status::Exited, None) => self.exit_code != Some(0),
+            _ => false,
+        }
+    }
+
     /// How long it has run, or ran (seconds), at `now`.
     pub fn uptime(&self, now: i64) -> i64 {
         (self.ended.unwrap_or(now) - self.started).max(0)
@@ -310,12 +320,15 @@ pub fn of_thread(read: &Reader<'_>, thread: &str) -> Result<Vec<Process>, Error>
     Ok(found)
 }
 
-/// The processes to list beside `thread`: its own, but for the runs of a
-/// bot's scripts that ended, which the automation's recent runs tell of, and
-/// the commands its turns called that ended, whose result the thread has.
-pub fn listed(read: &Reader<'_>, thread: &str) -> Result<Vec<Process>, Error> {
+/// The processes to list beside `thread`: those of its own that run, and those that failed
+/// ([`Process::failed`]) at `since` or later. Not the failed runs of a bot's scripts, which the bot is
+/// told of, nor the commands its turns called, whose result the thread has.
+pub fn listed(read: &Reader<'_>, thread: &str, since: i64) -> Result<Vec<Process>, Error> {
     let mut found = of_thread(read, thread)?;
-    found.retain(|process| process.status.is_live() || (process.script.is_none() && !process.is_call()));
+    found.retain(|process| {
+        let failed = || process.failed() && process.ended.is_some_and(|ended| ended >= since);
+        process.status.is_live() || (process.script.is_none() && !process.is_call() && failed())
+    });
     Ok(found)
 }
 
@@ -1030,6 +1043,42 @@ mod tests {
     }
 
     #[test]
+    fn what_runs_is_listed_and_what_failed_since_the_app_started() {
+        let hub = Hub::in_memory().unwrap();
+        let listed = |since| -> Vec<String> {
+            let found = hub.read(|read| listed(read, "t", since)).unwrap();
+            found.into_iter().map(|process| process.id).collect()
+        };
+        let run = || {
+            let id = start(&hub, &Actor::Operator, "t").unwrap();
+            hub.apply(&connector(), &ProcessAction::Started { id: id.clone(), run: 1, pid: 42 }).unwrap();
+            id
+        };
+        let end = |id: &str, code: Option<i32>| {
+            let signal = code.is_none().then(|| "Killed".to_owned());
+            let exited = ProcessAction::Exited { id: id.into(), run: 1, code, signal, tail: Vec::new() };
+            hub.apply(&connector(), &exited).unwrap();
+        };
+        let (runs, done, error, killed, stopped) = (run(), run(), run(), run(), run());
+        end(&done, Some(0));
+        end(&error, Some(1));
+        end(&killed, None);
+        // Someone stopped it, however it then exits.
+        hub.apply(&Actor::Operator, &ProcessAction::Stop { id: stopped.clone() }).unwrap();
+        assert_eq!(listed(0), [&*runs, &error, &killed, &stopped], "one that's stopping still runs");
+        end(&stopped, Some(143));
+        assert_eq!(listed(0), [&*runs, &error, &killed]);
+        // What failed before the app started isn't, nor what its quit stopped.
+        let later = process(&hub, &killed).ended.unwrap() + 1;
+        assert_eq!(listed(later), [&*runs]);
+        hub.apply(&Actor::App, &ProcessAction::AppQuit).unwrap();
+        assert_eq!(listed(later), [""; 0]);
+        // One started again is listed as it runs.
+        hub.apply(&Actor::Operator, &ProcessAction::Restart { id: done.clone() }).unwrap();
+        assert_eq!(listed(later), [&*done]);
+    }
+
+    #[test]
     fn a_thread_done_or_deleted_stops_its_processes() {
         use crate::thread_data::ThreadAction;
         use crate::threads::ThreadMeta;
@@ -1200,7 +1249,7 @@ mod tests {
         };
         let told = |id: &str| hub.read(background).unwrap().iter().any(|process| process.id == id && process.notice);
         let waits = || hub.read(|read| awaited(read, "t")).unwrap();
-        let shown = || hub.read(|read| listed(read, "t")).unwrap().len();
+        let shown = || hub.read(|read| listed(read, "t", 0)).unwrap().len();
 
         // Only an id so far: a quick command leaves nothing else.
         assert_eq!(reserve(&hub).unwrap(), "p1");

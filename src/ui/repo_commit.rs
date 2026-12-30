@@ -67,8 +67,6 @@ pub enum CommitEvent {
     Open { commit: String, path: String },
     /// The user wants the history of the file at `path`, as `commit` has it.
     History { commit: String, path: String },
-    /// The user picked one of its parents.
-    Go { commit: String },
 }
 
 /// How far reading the commit got.
@@ -219,44 +217,6 @@ impl RepoCommit {
             .into_any_element()
     }
 
-    /// Its parents, each a link to it, and what a merge is compared with.
-    fn render_parents(info: &CommitInfo, stash: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let theme = cx.theme().clone();
-        let parents = if stash { info.parents.get(..1)? } else { &info.parents[..] };
-        let word = match parents.len() {
-            0 => return None,
-            1 => "Parent",
-            _ => "Parents",
-        };
-        let merge = parents.len() > 1;
-        let links = parents.iter().enumerate().map(|(index, parent)| {
-            let to = parent.clone();
-            div()
-                .id(("commit-parent", index))
-                .role(gpui::Role::Link)
-                .aria_label(if merge { SharedString::from(format!("Parent {}", index + 1)) } else { "Parent".into() })
-                .aria_value(SharedString::from(short(parent).to_owned()))
-                .flex_none()
-                .tab_index(0)
-                .cursor_pointer()
-                .font_family(theme.mono_font_family.clone())
-                .text_color(theme.link)
-                .hover(gpui::Styled::underline)
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(CommitEvent::Go { commit: to.clone() })))
-                .child(SharedString::from(short(parent).to_owned()))
-                .into_any_element()
-        });
-        let line = h_flex()
-            .flex_wrap()
-            .gap_x_2()
-            .text(Text::Xs, cx)
-            .text_color(theme.muted_foreground)
-            .child(word)
-            .children(links.collect::<Vec<_>>());
-        let compared = merge.then(|| words("commit-merge", "Merge, compared with its first parent", cx));
-        Some(v_flex().gap_1().child(line).children(compared).into_any_element())
-    }
-
     fn render_header(&self, picked: &Picked, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let info = match &self.info {
@@ -272,6 +232,7 @@ impl RepoCommit {
         let committer = info.filter(|info| {
             !picked.stash && (&info.author.name, &info.author.email) != (&info.committer.name, &info.committer.email)
         });
+        let merge = info.is_some_and(|info| !picked.stash && info.parents.len() > 1);
         let body = info.map(|info| info.body.clone()).filter(|body| !body.is_empty());
         v_flex()
             .flex_none()
@@ -293,7 +254,7 @@ impl RepoCommit {
             .child(render_about(made.as_ref(), short(&picked.id), cx))
             .children(committer.map(|info| render_committer(&info.committer, cx)))
             .children(self.render_merged(cx))
-            .children(info.and_then(|info| Self::render_parents(info, picked.stash, cx)))
+            .children(merge.then(|| words("commit-merge", "Merge, compared with its first parent", cx)))
             .children(body.map(|body| {
                 let body = SharedString::from(body);
                 div()

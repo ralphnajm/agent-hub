@@ -2,7 +2,7 @@
 # a priority, created with Ctrl+Enter, land as a task on disk.
 click Tickets
 text Search tickets
-click New ticket                 # + in the title bar
+click New ticket                 # + in the sidebar
 text Ticket title
 type Write the release notes
 key Return                    # on to the description

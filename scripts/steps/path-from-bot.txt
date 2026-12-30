@@ -40,7 +40,8 @@ within 10 entity process id=p1 status=exited
 text Restart
 click Terminal
 key Escape
-text Processes (1)
+text Message Hubie
+notext Processes (1)
 # With a draft in the message box and a turn running.
 click Message Hubie
 type keep busy
@@ -87,7 +88,7 @@ text PR-1, current page
 hold Escape 1500
 text AH-1, current page
 hold Escape 1500
-text Processes (1)
+text Message Hubie
 notext AH-1, current page
 entity thread id=19d0000000a-1-0 state=running
 # The draft is there, and the keys are in it.
@@ -96,4 +97,5 @@ sql SELECT count(*) FROM entities WHERE kind = 'thread_draft' AND body LIKE '%ha
 shot back
 # Pressed again, in the chat, it stops the turn.
 key Escape
-text Stopped
+within 15 entity thread id=19d0000000a-1-0 state=idle
+item Stopped

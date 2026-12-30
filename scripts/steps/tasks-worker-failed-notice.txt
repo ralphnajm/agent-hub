@@ -4,7 +4,7 @@
 # env: AGENT_HUB_RETRY_DELAYS=1,1,1
 click Tickets
 text Search tickets
-click New ticket                 # + in the title bar
+click New ticket                 # + in the sidebar
 text Ticket title
 type Refresh always
 key ctrl+Return

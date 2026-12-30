@@ -9,7 +9,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::board::{Rail, Showing};
@@ -101,30 +101,21 @@ impl WorkspaceView {
             .collect();
         // A project that isn't in progress is behind All projects, so that row stays marked.
         let listed = open.is_some_and(|id| started.iter().any(|project| project.id == id));
+        let new_ticket = Button::new("tickets-new")
+            .icon(icon(IconName::Plus, IconSize::Sm))
+            .ghost()
+            .small()
+            .accessibility_label("New ticket")
+            .tooltip("New ticket (N)")
+            .on_click(cx.listener(|this, _, window, cx| this.run(Command::NewTicket, How::Button, window, cx)));
         let projects: Vec<AnyElement> =
             started.iter().map(|project| self.sidebar_project_row(project, open == Some(project.id), cx)).collect();
         v_flex()
             .w_full()
             .gap_0p5()
-            .child(
-                h_flex()
-                    .pl_3()
-                    .pr_2()
-                    .pb_1()
-                    .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("Tickets"))
-                    .child(Self::new_in_tickets_button(self.linear_teams(cx), cx)),
-            )
+            .child(Self::sidebar_heading("Tickets", new_ticket, cx))
             .children(self.sidebar_views(cx))
-            .child(
-                div()
-                    .px_3()
-                    .pt_4()
-                    .pb_1()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
-                    .child("Projects"),
-            )
+            .child(Self::sidebar_heading("Projects", self.new_project_button(cx), cx).pt_4())
             .children(projects)
             .child(
                 sidebar_row(
@@ -218,39 +209,15 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// The `+` of the sidebar: a new ticket, or a new project, local or in one of Linear's teams.
-    fn new_in_tickets_button(teams: Vec<ar_tasks::connection::Team>, cx: &mut Context<Self>) -> AnyElement {
-        let view = cx.weak_entity();
-        Button::new("tickets-new")
-            .icon(icon(IconName::Plus, IconSize::Sm))
-            .ghost()
-            .small()
-            .accessibility_label("New ticket or project")
-            .tooltip("New ticket or project")
-            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
-                let ticket = view.clone();
-                let menu =
-                    menu.item(PopupMenuItem::new("New ticket").icon(icon(IconName::Plus, IconSize::Sm)).on_click(
-                        move |_, window, cx| {
-                            let _ = ticket.update(cx, |this, cx| {
-                                this.run(Command::NewTicket, How::Menu, window, cx);
-                            });
-                        },
-                    ));
-                let project = |label: SharedString, team: Option<String>| {
-                    let view = view.clone();
-                    PopupMenuItem::new(label).icon(icon(IconName::Cube, IconSize::Sm)).on_click(move |_, window, cx| {
-                        let _ = view.update(cx, |this, cx| this.start_new_project(team.clone(), window, cx));
-                    })
-                };
-                if teams.is_empty() {
-                    return menu.item(project("New project".into(), None));
-                }
-                teams.iter().fold(menu.item(project("New local project".into(), None)), |menu, team| {
-                    menu.item(project(format!("New project in Linear · {}", team.key).into(), Some(team.id.clone())))
-                })
-            })
-            .into_any_element()
+    /// A heading of the sidebar, with the `+` that makes what it lists.
+    fn sidebar_heading(name: &'static str, new: impl IntoElement, cx: &Context<Self>) -> gpui::Div {
+        h_flex()
+            .pl_3()
+            .pr_2()
+            .pb_1()
+            .justify_between()
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().muted_foreground).child(name))
+            .child(new)
     }
 }
 

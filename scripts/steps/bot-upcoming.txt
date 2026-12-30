@@ -1,5 +1,5 @@
 # A bot's thread lists what it has coming in Upcoming, beside the thread: a
-# one-off, a loop with its runs left, an event and a paused one, read from its
+# one-off, a loop, an event and a paused one, read from its
 # automations in the data. A one-off whose time came while Agent Hub was closed
 # shows as missed, then runs on the scheduler's first look, telling the bot
 # it's late. A row's right-click menu pauses, resumes, runs and deletes them.
@@ -11,9 +11,9 @@ click Watcher
 text Upcoming
 text Missed, runs now
 text When a worker finishes
-text Paused · At :00 and :35 every hour
-# A cron schedule reads in words.
-textmatch Weekdays at 10:00 · next ((tomorrow|[A-Z][a-z0-9 ]+) )?10:00
+text Paused
+# What repeats says when it runs next, and that it does.
+textmatch (Today|Tomorrow|[A-Z][a-z]{2}) 10:00 · repeats
 notext cron 0 10 * * 1-5
 shot missed
 # The missed one runs on the scheduler's first look (within 20 seconds),
@@ -25,6 +25,8 @@ notext Standup notes
 click Release check
 text Check the release notes and tag 1.4
 text Next run
+# A one-off's time is there once.
+notext Schedule
 shot upcoming-popover
 key Escape
 notext Check the release notes and tag 1.4
@@ -38,9 +40,22 @@ text Show automations and processes
 notext Upcoming
 click Show automations and processes
 text Upcoming
-# A loop's details count its runs.
+# A cron schedule reads in words in the details, also one that's paused.
+click Time entry
+text Weekdays at 10:00
+textmatch (Today|Tomorrow|[A-Z][a-z]{2}) 10:00
+shot cron
+key Escape
+click Docs sweep
+text At :00 and :35 every hour
+notext Next run
+key Escape
+# A loop's say how many runs it has left, and nothing of those before.
 click Check in
-textmatch 2 so far · 4 left · last 3[0-9]m ago
+text Every 2 hours
+text Runs left
+text 4
+notext Recent runs
 text Look over the open tasks
 key Escape
 notext Look over the open tasks
@@ -48,7 +63,6 @@ notext Look over the open tasks
 rclick Check in
 click Pause
 entity automation name="Check in" enabled=false
-text Paused · Every 2 hours · 4 runs left
 rclick Check in
 click Resume
 entity automation name="Check in" enabled=true

@@ -2,7 +2,7 @@
 # Confirming moves it to Recently deleted, and Restore brings it back.
 click Tickets
 text Search tickets
-click New ticket                 # + in the title bar
+click New ticket                 # + in the sidebar
 text Ticket title
 type Remove the old logs
 key ctrl+Return

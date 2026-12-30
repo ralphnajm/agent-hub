@@ -1,8 +1,8 @@
 //! A thread's processes, beside its conversation: the Processes section of
-//! the right panel (a row each, with where it stands, how long it has run,
-//! the local address it showed, and Restart once it ended), with the commands
+//! the right panel (a row each for those that run, with the local address it
+//! showed or how long it has run, and those that failed since the app started), with the commands
 //! its agent's turn runs now, and the page of a process's output: a terminal
-//! attached to it, with Stop, copy and search. Both follow the
+//! attached to it, with Stop or Restart, copy and search. Both follow the
 //! `process` entities (`ar_store::processes`); the output is read from the
 //! log file as it grows. The turn's commands come from its transcript
 //! (`Transcript::running_commands`) and are stored nowhere.
@@ -25,6 +25,7 @@ use ar_store::processes::{self, Process, ProcessAction, Status};
 
 use crate::clock::now;
 use crate::data::{self, Live};
+use crate::processes::opened;
 use crate::runner::ThreadRunner;
 use crate::ui::find_bar::{FindBar, FindEvent};
 use crate::ui::icons::{IconName, icon};
@@ -60,7 +61,7 @@ impl ProcessesSection {
     /// The processes of `runner`'s thread; a bot's are listed in the column beside it, under its Upcoming.
     pub fn new(runner: &Entity<ThreadRunner>, cx: &mut Context<Self>) -> Self {
         let (thread, in_column) = (runner.read(cx).id().to_owned(), runner.read(cx).bot.is_some());
-        let live = Live::new(processes::KINDS, move |read| processes::listed(read, &thread), cx);
+        let live = Live::new(processes::KINDS, move |read| processes::listed(read, &thread, opened()), cx);
         let subscriptions = [
             cx.observe(&live, |_, _, cx| cx.notify()),
             cx.observe(runner, |this, _, cx| {
@@ -141,20 +142,8 @@ impl ProcessesSection {
             _ => process.state(now()),
         };
         let url = process.url.clone().filter(|_| process.status == Status::Running);
-        // One that runs is stopped on its page.
-        let restart = (!process.status.is_live()).then(|| {
-            let id = id.clone();
-            Button::new(SharedString::from(format!("restart-{id}")))
-                .icon(icon(IconName::RotateCcw, IconSize::Sm))
-                .ghost()
-                .small()
-                .tooltip("Restart")
-                .accessibility_label(format!("Restart {label_text}"))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.stop_propagation();
-                    data::apply(Actor::Operator, ProcessAction::Restart { id: id.clone() }, cx);
-                }))
-        });
+        // Its page has both.
+        let state = url.is_none().then_some(state);
         h_flex()
             .id(SharedString::from(format!("process-{id}")))
             .role(gpui::Role::Button)
@@ -181,11 +170,12 @@ impl ProcessesSection {
                             .min_w_0()
                             .text(Text::Xs, cx)
                             .text_color(theme.muted_foreground)
-                            .child(label(format!("process-state-{id}"), state).flex_none())
+                            .children(
+                                state.map(|state| label(format!("process-state-{id}"), state).min_w_0().truncate()),
+                            )
                             .when_some(url, |line, url| line.child(link(url, cx))),
                     ),
             )
-            .children(restart)
     }
 }
 
@@ -202,10 +192,19 @@ impl Render for ProcessesSection {
         let commands: Vec<_> =
             commands.iter().map(|running| Self::render_command(running, now, cx).into_any_element()).collect();
         // The newest first, and the turns' commands under them as they came: one that starts moves no other.
-        let (calls, others): (Vec<&Process>, Vec<&Process>) = listed.iter().partition(|process| process.is_call());
-        let heading = SharedString::from(format!("Processes ({})", listed.len() + commands.len()));
-        let processes =
-            others.into_iter().rev().chain(calls).map(|process| Self::render_row(process, cx).into_any_element());
+        // What failed is last.
+        let (running, failed): (Vec<&Process>, Vec<&Process>) =
+            listed.iter().partition(|process| process.status.is_live());
+        let count = commands.len() + running.len();
+        let (calls, others): (Vec<_>, Vec<_>) = running.into_iter().partition(|process| process.is_call());
+        let heading = if count == 0 { "Processes".into() } else { format!("Processes ({count})") };
+        let heading = SharedString::from(heading);
+        let processes = others
+            .into_iter()
+            .rev()
+            .chain(calls)
+            .chain(failed.into_iter().rev())
+            .map(|process| Self::render_row(process, cx).into_any_element());
         let rows: Vec<_> = commands.into_iter().chain(processes).collect();
         let title = div()
             .id("processes-title")
@@ -275,9 +274,8 @@ fn dot(process: &Process, cx: &App) -> impl IntoElement + use<> {
     let color = match process.status {
         Status::Running => theme.success,
         Status::Starting | Status::Stopping => theme.warning,
-        Status::Failed => theme.danger,
-        Status::Exited if process.stopped.is_none() && process.exit_code.is_some_and(|code| code != 0) => theme.danger,
-        Status::Exited => theme.muted_foreground,
+        Status::Exited | Status::Failed if process.failed() => theme.danger,
+        Status::Exited | Status::Failed => theme.muted_foreground,
     };
     status_dot(color)
 }

@@ -38,8 +38,11 @@ text PR-1, current page
 text Approve
 click Overview
 text Reviewer Watcher
-text Reviewer You, added by Watcher
-notext Reviewer You, added by Watcher: The README wording is yours to settle.
+text Reviewer You
+# Who added them is in the timeline, and nobody answered yet.
+notext added by Watcher
+# The one there is the pull request's own state.
+textcount 1 Review requested
 text Watcher asked you to review
 text Add reviewer
 shot reviewers
@@ -49,7 +52,7 @@ text Helper
 shot add-reviewer
 click last Helper
 within 10 entity review id=r1 reviewers.2.party.id=helper reviewers.2.added_by.type=operator
-text Reviewer Helper, added by You
+text Reviewer Helper
 text You asked Helper to review
 notext Add reviewer
 shot added

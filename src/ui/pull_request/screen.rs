@@ -3100,50 +3100,33 @@ impl PullRequestScreen {
             )
     }
 
-    /// Whom the review waits on: the one its work is for, then those added,
-    /// with who added them (what they were told is in the timeline); and, while it's open,
-    /// Add reviewer, offering whoever isn't one yet.
+    /// Whom the review waits on: the one its work is for, then those added, each with its answer
+    /// once it gave one (who added them and what they were told is in the timeline); and, while
+    /// it's open, Add reviewer, offering whoever isn't one yet.
     fn render_reviewers(&self, review: &PullRequest, cx: &App) -> AnyElement {
         let theme = cx.theme().clone();
         let outgoing = self.reviews.read(cx).outgoing(self.id);
         let rows = review.reviewers.iter().enumerate().map(|(index, reviewer)| {
             let name = crate::ui::avatar::name(&reviewer.party, cx);
-            let added = reviewer.added_by.as_ref().map(|by| format!("added by {}", self.name(by, cx)));
-            let label =
-                added.as_ref().map_or_else(|| format!("Reviewer {name}"), |added| format!("Reviewer {name}, {added}"));
-            // The note is the timeline's: it says it where they were added.
             let mark = crate::ui::avatar::face(&reviewer.party, IconSize::Md, cx);
             property_row(mark, cx)
                 .id(("review-reviewer", index))
                 .role(gpui::Role::ListItem)
-                .aria_label(SharedString::from(label))
+                .aria_label(SharedString::from(format!("Reviewer {name}")))
                 .child(div().min_w_0().truncate().child(SharedString::from(name)))
-                .children(added.map(|added| {
-                    div()
-                        .flex_none()
-                        .text(Text::Xs, cx)
-                        .text_color(theme.muted_foreground)
-                        .child(SharedString::from(added))
-                }))
-                .child({
+                .children({
                     let party = serde_json::to_value(&reviewer.party).unwrap_or_default();
                     let waiting = outgoing
                         .rows
                         .iter()
                         .find(|row| row.kind == github_edits::REQUEST_REVIEWER && row.payload["party"] == party);
                     let status = waiting.map_or_else(
-                        || {
-                            if !review.is_open() && reviewer.answer.is_none() {
-                                "No review".into()
-                            } else {
-                                reviewer.answer_label()
-                            }
-                        },
-                        |row| {
-                            if row.failed { "Not sent".into() } else { "Sending…".into() }
-                        },
+                        || reviewer.answer.is_some().then(|| reviewer.answer_label()),
+                        |row| Some(if row.failed { "Not sent".into() } else { "Sending…".into() }),
                     );
-                    div().flex_none().ml_auto().text(Text::Xs, cx).text_color(theme.muted_foreground).child(status)
+                    status.map(|status| {
+                        div().flex_none().ml_auto().text(Text::Xs, cx).text_color(theme.muted_foreground).child(status)
+                    })
                 })
         });
         let candidates: Vec<(Party, String)> =

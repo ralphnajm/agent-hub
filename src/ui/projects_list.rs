@@ -1,16 +1,15 @@
-//! The list of every project, in the Tickets section: tabs for which ones, a search by name, a
+//! The list of every project, in the Tickets section: tabs for which ones, a
 //! row for each that opens its page, and the row a new one's name is typed in.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::Input;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::assets::host_icon;
 use super::filter::quick::{self, OnQuick, QuickEdit};
-use super::sidebar::matches_query;
 use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
@@ -51,23 +50,7 @@ fn cell(width: f32) -> gpui::Div {
 }
 
 impl WorkspaceView {
-    /// Makes the search box of the list once it's shown.
-    pub(super) fn prepare_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.projects_page.search.is_some() {
-            return;
-        }
-        let query = self.sidebar.projects_query.clone();
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search projects").default_value(query));
-        let events = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.sidebar.projects_query = input.read(cx).value().to_string();
-                cx.notify();
-            }
-        });
-        self.projects_page.search = Some((input, events));
-    }
-
-    /// The list's top bar: its name, the search and New project.
+    /// The list's top bar: its name, and New project while the sidebar, which has it, is hidden.
     pub(super) fn render_projects_list_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         h_flex()
@@ -80,15 +63,7 @@ impl WorkspaceView {
             .text(Text::Sm, cx)
             .child(icon(IconName::Cube, IconSize::Md).text_color(theme.muted_foreground))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child("Projects"))
-            .children(self.projects_page.search.as_ref().map(|(input, _)| {
-                div().w(px(240.)).flex_none().child(
-                    Input::new(input)
-                        .small()
-                        .cleanable(true)
-                        .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
-                )
-            }))
-            .child(self.new_project_button(cx))
+            .when(!self.sidebar_visible(), |bar| bar.child(self.new_project_button(cx)))
             .into_any_element()
     }
 
@@ -111,12 +86,11 @@ impl WorkspaceView {
                 quick::tab("projects", &view, shown == tab, &on, cx)
             })
             .collect();
-        let query = self.sidebar.projects_query.trim().to_lowercase();
         let rows: Vec<AnyElement> = self
             .tasks
             .projects()
             .iter()
-            .filter(|project| listed(tab, project.status, project.archived) && matches_query(&query, &[&project.name]))
+            .filter(|project| listed(tab, project.status, project.archived))
             .map(|project| self.project_list_row(project, cx))
             .collect();
         let new = self.projects_page.new.as_ref().map(|(input, _)| {

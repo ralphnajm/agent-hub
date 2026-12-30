@@ -2,7 +2,7 @@
 # each choice is saved with the task.
 click Tickets
 text Search tickets
-click New ticket                 # + in the title bar
+click New ticket                 # + in the sidebar
 text Ticket title
 type Review the docs
 key ctrl+Return

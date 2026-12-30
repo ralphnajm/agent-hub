@@ -1,8 +1,8 @@
 # An agent starts a small server through Agent Hub's process_start tool: the
 # thread's right panel lists it under Processes with the local address it
 # showed; its row, which has no Stop, opens its output on a page,
-# under the full command; Stop there ends it (its whole process group) and the
-# row says so, with Restart.
+# under the full command; Stop there ends it (its whole process group) and offers
+# Restart, there alone. The list has what runs, and what failed since the app started.
 # Coordinates are for the default 1300x900 display with the sidebars at their widths.
 click 835 444
 type serveit
@@ -14,7 +14,6 @@ within 15 sql SELECT json_extract(body, '$.url') LIKE 'http://127.0.0.1:%/' FROM
 click 1166 19
 text Processes (1)
 text web
-wait 300                     # for the uptime to tick over in the shot
 notext Stop
 shot section
 click Show the output of web
@@ -28,3 +27,21 @@ text Stopped
 text Restart
 sh for p in $(pgrep -f "http[.]server 0"); do [ "$(readlink /proc/$p/cwd)" != "$REPO" ] || exit 1; done    # the server is gone
 shot stopped
+click Start a chat
+click serveit
+# What was stopped isn't listed any more, and what failed by itself is, without counting.
+notext Show the output of web
+sh python3 scripts/mcp-call.py "serveit" process_start '{"command":"exit 3","name":"broken"}'
+within 10 entity process id=p2 status=exited exit_code=3
+text Processes
+notext Processes (1)
+text Exited (3)
+notext Restart broken
+shot failed
+click Show the output of broken
+text Restart
+key Escape
+# Its failure was in this run of the app: the next doesn't list it.
+restart
+within 15 text Message Hub
+notext Show the output of broken

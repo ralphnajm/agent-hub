@@ -1,5 +1,5 @@
 # A commit picked in a repo's graph shows in full: its message, who committed it when that's
-# someone else, its parents as links and its files with their counts. A file's diff reads that
+# someone else, and its files with their counts. A file's diff reads that
 # file alone. A merge is compared with its first parent.
 # setup: cd "$REPO" && printf 'fn login() {\n    ask();\n}\n' > src/login.rs && git add -A && git commit -qm 'Add a login' && git checkout -q -b session && printf 'fn session() {}\n' > src/session.rs && git add -A && git commit -qm 'Keep the session' && git checkout -q main && git mv README.md GUIDE.md && printf 'fn login() {\n    check();\n    greet();\n}\n' > src/login.rs && printf 'a\0b' > logo.bin && git add -A && git commit -q --author='Ada <ada@example.com>' -m 'Check who signs in' -m 'Anyone could type a name and get in. The login now checks it first, then greets whoever it is.' -m 'The guide has the name people look for.' && git merge -q --no-ff -m 'Merge the session' session
 click Repos
@@ -13,7 +13,7 @@ text 3 files · +2 -1
 text GUIDE.md
 text logo.bin
 text src/login.rs
-text Parent
+notext Parent
 # Only what the panel shows was read, not the whole commit's diff.
 within 10 sh ls "$XDG/cache/agent-hub/git" | grep -q '^info-' && ! ls "$XDG/cache/agent-hub/git" | grep -q '^commit-\|^file-'
 settled
@@ -28,7 +28,7 @@ key Escape
 click logo.bin
 text This is a binary file
 key Escape
-# A merge, and its second parent by the link.
+# A merge, compared with its first parent.
 click Merge the session
 text Commit Merge the session
 text Merge, compared with its first parent
@@ -37,7 +37,7 @@ text src/session.rs
 notext src/login.rs
 settled
 shot merge
-click Parent 2
+click Keep the session
 text Commit Keep the session
 notext Merge, compared with its first parent
 click src/session.rs

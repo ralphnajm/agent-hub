@@ -19,7 +19,7 @@
 //! (see [`crate::automation_events`]). What waits to set one off is kept by
 //! [`crate::automation_pending`].
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
@@ -333,26 +333,8 @@ pub fn all(read: &Reader<'_>) -> Result<Vec<StoredAutomation>, ar_data::Error> {
     read.all::<StoredAutomation>()
 }
 
-/// How many of a bot's latest runs [`recent_runs`] looks through.
+/// How many of a bot's latest runs are looked through.
 const RECENT_RUNS: usize = 200;
-
-/// The newest runs of every automation, newest first and at most `per` each,
-/// keyed as their [`StoredAutomation`] (`<bot>/<id>`): from each bot's
-/// latest runs, so an automation that hasn't run in a long while may have none.
-pub fn recent_runs(read: &Reader<'_>, per: usize) -> Result<HashMap<String, Vec<Run>>, ar_data::Error> {
-    let bots: BTreeSet<String> = all(read)?.into_iter().map(|stored| stored.bot).collect();
-    let mut recent: HashMap<String, Vec<Run>> = HashMap::new();
-    for bot in bots {
-        let len = read.seq_len::<Run>(&bot)?;
-        for (_, run) in read.seq_range::<Run>(&bot, len.saturating_sub(RECENT_RUNS)..len)?.into_iter().rev() {
-            let runs = recent.entry(format!("{bot}/{}", run.automation)).or_default();
-            if runs.len() < per {
-                runs.push(run);
-            }
-        }
-    }
-    Ok(recent)
-}
 
 /// The automations of bot `bot`, by id.
 pub fn of(read: &Reader<'_>, bot: &str) -> Result<Vec<Automation>, ar_data::Error> {
@@ -1030,15 +1012,14 @@ pub fn describe_trigger(trigger: &Trigger, zone: &TimeZone) -> String {
     }
 }
 
-/// A loop or cron trigger in words for the Upcoming list (`Weekdays at
-/// 10:00`, `Every 2 hours`); what has no words, such as a cron shape not
-/// listed here, stays as [`describe_trigger`] writes it.
+/// A loop or cron trigger in words (`Weekdays at 10:00`, `Every 2 hours`), for people: what
+/// can't be put in words is a `Custom schedule`, never the cron line.
 pub fn schedule_words(trigger: &Trigger, zone: &TimeZone) -> String {
     match trigger {
         Trigger::Every { minutes } if minutes % (60 * 24) == 0 => plural(minutes / (60 * 24), "day"),
         Trigger::Every { minutes } if minutes % 60 == 0 => plural(minutes / 60, "hour"),
         Trigger::Every { minutes } => plural(u64::from(*minutes), "minute"),
-        Trigger::Cron { expr } => cron_words(expr).unwrap_or_else(|| describe_trigger(trigger, zone)),
+        Trigger::Cron { expr } => cron_words(expr).unwrap_or_else(|| "Custom schedule".into()),
         _ => describe_trigger(trigger, zone),
     }
 }
@@ -1053,59 +1034,111 @@ fn plural(count: impl Into<u64>, unit: &str) -> String {
 const NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const LONG: [&str; 7] = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"];
 
-/// The common cron shapes in words; none for any other.
+/// Up to this many times a day, or days a month, are listed one by one.
+const LISTED: usize = 6;
+
+/// A cron line in words, by the minutes, hours and days it allows; none for one that takes too
+/// many words, such as one of some months only.
 fn cron_words(expr: &str) -> Option<String> {
-    let fields: Vec<&str> = expr.split_whitespace().collect();
-    let [minute, hour, day, month, weekday] = fields[..] else { return None };
-    if month != "*" {
+    let cron = Cron::parse(expr).ok()?;
+    if cron.months[1..].contains(&false) {
         return None;
     }
-    let step = |text: &str| text.strip_prefix("*/")?.parse::<u8>().ok().filter(|n| *n > 0);
-    if (hour, day, month, weekday) == ("*", "*", "*", "*") {
-        return step(minute).map(|n| cron_step_words(n, 60, "minute", "hour", |m| format!(":{m:02}")));
-    }
-    if minute == "0" && (day, weekday) == ("*", "*") {
-        return step(hour).map(|n| cron_step_words(n, 24, "hour", "day", |h| format!("{h:02}:00")));
-    }
-    let time = format!(
-        "{:02}:{:02}",
-        hour.parse::<u8>().ok().filter(|h| *h < 24)?,
-        minute.parse::<u8>().ok().filter(|m| *m < 60)?
-    );
-    if day != "*" {
-        let day: u8 = day.parse().ok().filter(|d| (1..=31).contains(d))?;
-        let suffix = match (day % 10, day) {
-            (_, 11..=13) => "th",
-            (1, _) => "st",
-            (2, _) => "nd",
-            (3, _) => "rd",
-            _ => "th",
+    let days = cron_days(&cron)?;
+    let (minutes, hours) = (allowed(&cron.minutes), allowed(&cron.hours));
+    let (first, last) = (*minutes.first()?, *minutes.last()?);
+    let past = if first == 0 { String::new() } else { format!(" at :{first:02}") };
+    let all_day = hours.len() == 24;
+    let often = if all_day || is_run(&hours) {
+        let often = match (&minutes[..], even_step(&minutes, 60)) {
+            ([_], _) if all_day => format!("every hour{past}"),
+            ([_], _) => "every hour".to_owned(),
+            (_, Some(step)) => plural(step, "minute").to_lowercase(),
+            _ if minutes.len() <= LISTED => {
+                format!("at {} every hour", and_list(minutes.iter().map(|minute| format!(":{minute:02}")).collect()))
+            }
+            _ => return None,
         };
-        return (weekday == "*").then(|| format!("Monthly on the {day}{suffix} at {time}"));
-    }
-    let day_of = |text: &str| text.parse::<usize>().ok().filter(|d| *d <= 7).map(|d| d % 7);
-    let days = match weekday {
-        "*" => return Some(format!("Daily at {time}")),
-        "1-5" => return Some(format!("Weekdays at {time}")),
-        list => list.split(',').map(day_of).collect::<Option<Vec<usize>>>()?,
+        if all_day {
+            often
+        } else {
+            format!("{often} from {:02}:{first:02} to {:02}:{last:02}", hours[0], hours[hours.len() - 1])
+        }
+    } else if let (Some(step), [_]) = (even_step(&hours, 24), &minutes[..]) {
+        format!("{}{past}", plural(step, "hour").to_lowercase())
+    } else if hours.len() * minutes.len() <= LISTED {
+        let times = hours.iter().flat_map(|hour| minutes.iter().map(move |minute| format!("{hour:02}:{minute:02}")));
+        return Some(format!("{days} at {}", and_list(times.collect())));
+    } else {
+        return None;
     };
-    match days[..] {
-        [one] => Some(format!("{} at {time}", LONG[one])),
-        [0, 6] | [6, 0] => Some(format!("Weekends at {time}")),
-        _ => Some(format!("{} at {time}", days.iter().map(|d| NAMES[*d]).collect::<Vec<_>>().join(", "))),
+    if days != "Daily" {
+        return Some(format!("{days}, {often}"));
+    }
+    let (start, rest) = often.split_at(1);
+    Some(format!("{}{rest}", start.to_uppercase()))
+}
+
+/// The days a cron line runs on: `Daily`, `Weekdays`, `Mon, Wed`, `Monthly on the 1st`.
+fn cron_days(cron: &Cron) -> Option<String> {
+    match (cron.any_day, cron.any_weekday) {
+        (true, true) => Some("Daily".into()),
+        // Cron runs on either then, which nobody would read out of the two together.
+        (false, false) => None,
+        (false, true) => {
+            let days = allowed(&cron.days);
+            (days.len() <= LISTED)
+                .then(|| format!("Monthly on the {}", and_list(days.into_iter().map(ordinal).collect())))
+        }
+        (true, false) => {
+            // The week from Monday, with Sunday as its seventh day.
+            let days: Vec<usize> = (1..=7).filter(|day| cron.weekdays[day % 7]).collect();
+            let name = |day: usize| NAMES[day % 7];
+            Some(match days[..] {
+                [1, 2, 3, 4, 5, 6, 7] => "Daily".into(),
+                [1, 2, 3, 4, 5] => "Weekdays".into(),
+                [6, 7] => "Weekends".into(),
+                [one] => LONG[one % 7].into(),
+                [from, .., to] if is_run(&days) => format!("{} to {}", name(from), name(to)),
+                _ => days.into_iter().map(name).collect::<Vec<_>>().join(", "),
+            })
+        }
     }
 }
 
-fn cron_step_words(step: u8, period: u8, unit: &str, each: &str, time: impl Fn(u8) -> String) -> String {
-    if period.is_multiple_of(step) {
-        return plural(step, unit);
-    }
-    let times: Vec<_> = (0..period).step_by(usize::from(step)).map(time).collect();
-    match times.as_slice() {
-        [only] => format!("At {only} every {each}"),
-        [earlier @ .., last] => format!("At {} and {last} every {each}", earlier.join(", ")),
-        [] => unreachable!("a cron step always includes zero"),
-    }
+/// The values a cron field allows.
+fn allowed(field: &[bool]) -> Vec<usize> {
+    field.iter().enumerate().filter(|(_, on)| **on).map(|(value, _)| value).collect()
+}
+
+/// Whether `values` are three or more in a row.
+fn is_run(values: &[usize]) -> bool {
+    values.len() > 2 && values.windows(2).all(|pair| pair[1] == pair[0] + 1)
+}
+
+/// The step `values` go by from 0, when it goes around `period` evenly.
+fn even_step(values: &[usize], period: usize) -> Option<u64> {
+    let [0, step, ..] = values[..] else { return None };
+    let even = values.len() * step == period && values.windows(2).all(|pair| pair[1] == pair[0] + step);
+    even.then_some(step as u64)
+}
+
+/// `1st`, `22nd`, `13th`.
+fn ordinal(day: usize) -> String {
+    let suffix = match (day % 10, day) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{day}{suffix}")
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and_list(mut words: Vec<String>) -> String {
+    let last = words.pop().unwrap_or_default();
+    if words.is_empty() { last } else { format!("{} and {last}", words.join(", ")) }
 }
 
 /// An automation as the Upcoming list shows it.
@@ -1114,9 +1147,10 @@ pub struct Upcoming {
     pub automation: Automation,
     /// When it runs next (Unix seconds): a timed one that's on.
     pub next: Option<i64>,
-    /// When it runs, in words: `Today 21:35 · in 3h`, `Every 2 hours · next 18:00`,
-    /// `When a worker finishes`, `Missed, runs now`.
+    /// When it runs, in words: `Today 21:35`, `When a worker finishes`, `Paused`, `Missed, runs now`.
     pub when: String,
+    /// `when` is a time, and it runs again after it.
+    pub repeats: bool,
     /// Its time came while the app was closed: it runs on the scheduler's next look.
     pub missed: bool,
 }
@@ -1158,32 +1192,24 @@ pub fn upcoming_held(
             let waiting = holds.paused && automation.enabled && matches!(automation.action, Action::RunScript { .. });
             let missed = !waiting && automation.late(now, zone).is_some();
             let next = automation.next_run(now, zone);
-            let schedule = match &automation.trigger {
-                Trigger::Once { at } if automation.enabled => {
-                    format!("{} · {}", at_words(*at, now, zone), in_words(*at - now))
-                }
-                Trigger::Once { at } => at_words(*at, now, zone),
-                Trigger::On { event, filters } => event_words(event, filters, holds.names),
-                trigger => {
-                    let every = schedule_words(trigger, zone);
-                    match next {
-                        Some(next) => format!("{every} · next {}", next_words(next, now, zone)),
-                        None => every,
-                    }
-                }
-            };
-            let when = if waiting {
-                format!("Held while its bot is paused · {schedule}")
-            } else if automation.enabled && (holds.limited)(&automation.id) {
-                format!("Held at {} runs an hour · {schedule}", pending::MOST_AN_HOUR)
+            let mut repeats = false;
+            let when = if !automation.enabled {
+                "Paused".to_owned()
+            } else if waiting {
+                "Held while its bot is paused".to_owned()
+            } else if (holds.limited)(&automation.id) {
+                format!("Held at {} runs an hour", pending::MOST_AN_HOUR)
             } else if missed {
                 "Missed, runs now".to_owned()
-            } else if automation.enabled {
-                schedule
+            } else if let Trigger::On { event, filters } = &automation.trigger {
+                event_words(event, filters, holds.names)
+            } else if let Some(next) = next {
+                repeats = !matches!(automation.trigger, Trigger::Once { .. }) && automation.runs_left() != Some(1);
+                at_words(next, now, zone)
             } else {
-                format!("Paused · {schedule}")
+                schedule_words(&automation.trigger, zone)
             };
-            Upcoming { automation, next, when, missed }
+            Upcoming { automation, next, when, repeats, missed }
         })
         .collect();
     list.sort_by(|a, b| {
@@ -1209,7 +1235,7 @@ pub fn late_note(scheduled: i64, ran: i64, zone: &TimeZone) -> String {
 
 /// A time as the list says it, from `now`: `Today 21:35`, `Tomorrow 09:00`,
 /// `Thu 09:00` within the week, `10 Dec 09:00` further on.
-fn at_words(at: i64, now: i64, zone: &TimeZone) -> String {
+pub fn at_words(at: i64, now: i64, zone: &TimeZone) -> String {
     let (Ok(at), Ok(now)) = (Timestamp::from_second(at), Timestamp::from_second(now)) else { return "?".into() };
     let (at, now) = (at.to_zoned_datetime(zone.clone()), now.to_zoned_datetime(zone.clone()));
     let days = (at.date() - now.date()).get_days();
@@ -1221,32 +1247,6 @@ fn at_words(at: i64, now: i64, zone: &TimeZone) -> String {
         _ if at.year() == now.year() => at.strftime("%-d %b %H:%M").to_string(),
         _ => at.strftime("%-d %b %Y %H:%M").to_string(),
     }
-}
-
-/// A loop's next run: its time today, else the day too (`tomorrow 09:00`).
-fn next_words(at: i64, now: i64, zone: &TimeZone) -> String {
-    let words = at_words(at, now, zone);
-    match words.strip_prefix("Today ") {
-        Some(time) => time.to_owned(),
-        None if words.starts_with("Tomorrow ") => words.to_lowercase(),
-        None => words,
-    }
-}
-
-/// How long until something, from seconds: `in 5m`, `in 3h`, `in 2d`, or `now`.
-fn in_words(seconds: i64) -> String {
-    if seconds <= 0 {
-        return "now".into();
-    }
-    let minutes = (seconds + 59) / 60;
-    if minutes < 60 {
-        return format!("in {minutes}m");
-    }
-    let hours = (seconds + 1800) / 3600;
-    if hours < 24 {
-        return format!("in {hours}h");
-    }
-    format!("in {}d", (seconds + 43_200) / 86_400)
 }
 
 /// A five-field cron line: minute, hour, day of the month, month, day of
@@ -1398,12 +1398,29 @@ mod tests {
             ("cron */15 * * * *", "Every 15 minutes"),
             ("cron 0 */3 * * *", "Every 3 hours"),
             ("cron */35 * * * *", "At :00 and :35 every hour"),
-            ("cron */60 * * * *", "Every 60 minutes"),
-            ("cron */61 * * * *", "At :00 every hour"),
-            ("cron 0 */7 * * *", "At 00:00, 07:00, 14:00 and 21:00 every day"),
-            ("cron 0 */25 * * *", "At 00:00 every day"),
-            ("cron 0 9 * 6 *", "cron 0 9 * 6 *"),
-            ("cron 0 9-17 * * 1-5", "cron 0 9-17 * * 1-5"),
+            ("cron */60 * * * *", "Every hour"),
+            ("cron * * * * *", "Every minute"),
+            ("cron 0 * * * *", "Every hour"),
+            ("cron 15 * * * *", "Every hour at :15"),
+            ("cron 0,30 * * * *", "Every 30 minutes"),
+            ("cron 15 */3 * * *", "Every 3 hours at :15"),
+            ("cron 0 9 * * *", "Daily at 09:00"),
+            ("cron 0 0 * * *", "Daily at 00:00"),
+            ("cron 0 9,17 * * *", "Daily at 09:00 and 17:00"),
+            ("cron 0,30 9 * * 1-5", "Weekdays at 09:00 and 09:30"),
+            ("cron 0 9 * * 1,2,3,4,5", "Weekdays at 09:00"),
+            ("cron 0 9 * * 0-6", "Daily at 09:00"),
+            ("cron 0 9 * * 1-4", "Mon to Thu at 09:00"),
+            ("cron 0 9 1,15 * *", "Monthly on the 1st and 15th at 09:00"),
+            ("cron */15 * * * 1-5", "Weekdays, every 15 minutes"),
+            ("cron */15 9-17 * * 1-5", "Weekdays, every 15 minutes from 09:00 to 17:45"),
+            ("cron 0 9-17 * * *", "Every hour from 09:00 to 17:00"),
+            ("cron 0 */7 * * *", "Daily at 00:00, 07:00, 14:00 and 21:00"),
+            ("cron 0 */25 * * *", "Daily at 00:00"),
+            ("cron 0 9 * 6 *", "Custom schedule"),
+            ("cron 0 9-17 * * 1-5", "Weekdays, every hour from 09:00 to 17:00"),
+            ("cron 0 9 1 * 1", "Custom schedule"),
+            ("cron 1-20 9 * * *", "Custom schedule"),
             ("every 2h", "Every 2 hours"),
             ("every 1h", "Every hour"),
             ("every 30m", "Every 30 minutes"),
@@ -1468,24 +1485,6 @@ mod tests {
         assert!(!store.get(&once.id).unwrap().due(start + 3600, &utc()));
         assert!(store.remove(&once.id).unwrap());
         assert_eq!(store.list().len(), 1);
-    }
-
-    #[test]
-    fn recent_runs_are_the_newest_of_each_automation() {
-        let hub = Arc::new(Hub::in_memory().unwrap());
-        let store = AutomationStore::new(hub.clone(), "keeper");
-        let message = || Action::Message { text: "Hi".into() };
-        let one = store.add("one", Trigger::Every { minutes: 60 }, message(), None, 0).unwrap();
-        let two = store.add("two", Trigger::Every { minutes: 60 }, message(), None, 0).unwrap();
-        for at in 1..=5 {
-            store.record_run(&one.id, at * 100, "Sent").unwrap();
-        }
-        store.record_run(&two.id, 50, "Sent, late").unwrap();
-        let recent = hub.read(|read| recent_runs(read, 3)).unwrap();
-        let ats = |key: &str| recent[key].iter().map(|run| run.at).collect::<Vec<_>>();
-        assert_eq!(ats(&format!("keeper/{}", one.id)), [500, 400, 300]);
-        assert_eq!(ats(&format!("keeper/{}", two.id)), [50]);
-        assert_eq!(recent[&format!("keeper/{}", two.id)][0].outcome, "Sent, late");
     }
 
     #[test]
@@ -1639,14 +1638,20 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("a3", "Every 2 hours · next 19:00"),
-                ("a2", "Today 21:35 · in 3h"),
-                ("a5", "Tomorrow 09:00 · in 14h"),
+                ("a3", "Today 19:00"),
+                ("a2", "Today 21:35"),
+                ("a5", "Tomorrow 09:00"),
                 ("a1", "When a worker finishes"),
                 ("a6", "When a ticket moves to in review"),
-                ("a4", "Paused · Every 30 minutes"),
+                ("a4", "Paused"),
             ]
         );
+        let repeating: Vec<&str> =
+            list.iter().filter(|item| item.repeats).map(|item| item.automation.id.as_str()).collect();
+        assert_eq!(repeating, ["a3"]);
+        // Its last run is the only one to come.
+        let ending = Automation { max_runs: Some(3), runs: 2, ..automation("a7", "every 2h", true) };
+        assert!(!upcoming([ending], now, &utc())[0].repeats);
     }
 
     #[test]
@@ -1706,7 +1711,9 @@ mod tests {
     }
 
     fn runs(hub: &Hub) -> Vec<Run> {
-        hub.read(|read| Ok(recent_runs(read, 10)?.remove("bob/a1").unwrap_or_default())).unwrap()
+        let mut runs = hub.read(|read| read.seq_range::<Run>("bob", 0..read.seq_len::<Run>("bob")?)).unwrap();
+        runs.reverse();
+        runs.into_iter().map(|(_, run)| run).collect()
     }
 
     fn process_of(hub: &Hub, id: &str) -> Process {
@@ -1822,7 +1829,7 @@ mod tests {
         assert_eq!(runs(&hub)[0].outcome, "Running");
         started(&hub, &id, 1);
         // Listed beside the bot while it runs, and no longer.
-        let listed = || hub.read(|read| processes::listed(read, "bob-thread")).unwrap().len();
+        let listed = || hub.read(|read| processes::listed(read, "bob-thread", 0)).unwrap().len();
         assert_eq!(listed(), 1);
         exited(&hub, &id, 1, Some(0), &["all good"]);
         assert_eq!(listed(), 0);
@@ -2006,7 +2013,7 @@ mod tests {
         let paused = Holds { paused: true, limited: &|_| false, names: &|_| None };
         assert_eq!(upcoming([due.clone()], now, &utc())[0].when, "Missed, runs now");
         let held = &upcoming_held([due.clone()], now, &utc(), &paused)[0];
-        assert!(held.when.starts_with("Held while its bot is paused · Every 30 minutes"), "{}", held.when);
+        assert_eq!(held.when, "Held while its bot is paused");
         assert!(!held.missed);
         // Only scripts wait: a message still shows as missed.
         due.action = Action::Message { text: "hi".into() };
@@ -2014,9 +2021,6 @@ mod tests {
         // One whose events ran it as often as they may says so.
         due.trigger = parse_trigger("on app started", &utc()).unwrap();
         let limited = Holds { paused: false, limited: &|id| id == "a1", names: &|_| None };
-        assert_eq!(
-            upcoming_held([due], now, &utc(), &limited)[0].when,
-            "Held at 30 runs an hour · When Agent Hub starts"
-        );
+        assert_eq!(upcoming_held([due], now, &utc(), &limited)[0].when, "Held at 30 runs an hour");
     }
 }

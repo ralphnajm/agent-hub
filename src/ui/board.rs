@@ -925,7 +925,8 @@ impl WorkspaceView {
         )
     }
 
-    /// The title bar over all tickets: the view's name, its buttons, search and new ticket.
+    /// The title bar over all tickets: the view's name, its buttons and search, and new ticket
+    /// while the sidebar is hidden.
     pub(super) fn render_tasks_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let (glyph, name) = match self.board.showing {
@@ -967,15 +968,20 @@ impl WorkspaceView {
                         .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
                 ),
             )
-            .child(
-                Button::new("new-task")
-                    .icon(icon(IconName::Plus, IconSize::Md))
-                    .ghost()
-                    .small()
-                    .tooltip("New ticket (N)")
-                    .accessibility_label("New ticket")
-                    .on_click(cx.listener(|this, _, window, cx| this.run(Command::NewTicket, How::Button, window, cx))),
-            )
+            // The sidebar has it, while it shows.
+            .when(!self.sidebar_visible(), |bar| {
+                bar.child(
+                    Button::new("new-task")
+                        .icon(icon(IconName::Plus, IconSize::Md))
+                        .ghost()
+                        .small()
+                        .tooltip("New ticket (N)")
+                        .accessibility_label("New ticket")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.run(Command::NewTicket, How::Button, window, cx);
+                        })),
+                )
+            })
             .into_any_element()
     }
 

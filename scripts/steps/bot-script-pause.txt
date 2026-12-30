@@ -12,7 +12,7 @@ click 835 444
 type hello watcher
 key Return
 item OK: hello watcher
-text Runs scripts/slow.sh
+text Slow check
 # The script runs.
 rclick Slow check
 click Run now
@@ -28,7 +28,7 @@ sql SELECT json_extract(body, '$.outcome') FROM sequences WHERE kind = 'automati
 # It isn't a failure: the bot hears nothing of it.
 sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%scripts/slow.sh failed%' => 0
 # Its script automation is held, and a Run now while paused starts nothing.
-textmatch Held while its bot is paused.*
+text Held while its bot is paused
 shot held
 rclick Slow check
 click Run now

@@ -73,14 +73,10 @@ click Copy the output
 text Copied
 sh ! grep -q 'seq -f' "$XDG/data/agent-hub/processes/p1.log"
 sh python3 scripts/mcp-call.py "review the demo" process_logs '{"id":"p1","lines":3}' "typed to it again"
-# Stopped on its page, it's still the first line, also when the page opens again.
+# Stopped on its page, it's still the first line.
 click Stop
 within 10 entity process id=p1 status=exited
 text Restart
-key Escape
-notext Copy the output
-text Restart seq -f Line-%g 60; echo A warning; cat
-click Show the output of seq -f Line-%g 60; echo A warning; cat
 text A warning
 key ctrl+f
 type $ seq

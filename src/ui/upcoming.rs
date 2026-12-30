@@ -4,11 +4,10 @@
 //! entities the workspace follows); pausing, resuming, running now and
 //! deleting go through the bot's automation store, as its `automation_*`
 //! tools do (from a row's context menu). A click on a row opens its details
-//! in a popover: what it does, its schedule, its next run and its latest
-//! runs (which the workspace follows too). With none to come there's no panel.
+//! in a popover: what it does, its schedule, its next run and how many
+//! it has left. With none to come there's no panel.
 
 use std::cell::Cell;
-use std::fmt::Write as _;
 
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
@@ -30,13 +29,9 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::resize_handle::{Split, pane_visible, workspace_width};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::automation_events::event_words;
-use ar_store::automations::{Action, Automation, Holds, Run, Trigger, Upcoming, schedule_words, upcoming_held};
+use ar_store::automations::{Action, Automation, Holds, Trigger, Upcoming, at_words, schedule_words, upcoming_held};
 use ar_store::bots::Bot;
-use ar_store::threads::relative_time;
 use ar_store::ui_state::Pane;
-
-/// How many of an automation's latest runs its details list.
-pub(super) const RECENT_RUNS: usize = 3;
 
 impl WorkspaceView {
     /// What bot `bot` has coming, as its Upcoming lists it.
@@ -121,8 +116,8 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// One automation of the list: its name, when it runs and how many runs
-    /// it has left. A click opens its details; its right-click menu acts on it.
+    /// One automation of the list: its name, when it runs next and whether it
+    /// repeats. A click opens its details; its right-click menu acts on it.
     fn render_upcoming_row(&self, bot: &Bot, index: usize, item: &Upcoming, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let automation = &item.automation;
@@ -132,11 +127,7 @@ impl WorkspaceView {
         let (run, pause, delete) = (automation.clone(), automation.clone(), automation.clone());
         let (run_bot, pause_bot, delete_bot) = (bot.clone(), bot.clone(), bot.clone());
         let view = cx.weak_entity();
-        let when = match automation.runs_left() {
-            Some(1) => format!("{} · 1 run left", item.when),
-            Some(left) => format!("{} · {left} runs left", item.when),
-            None => item.when.clone(),
-        };
+        let when = if item.repeats { format!("{} · repeats", item.when) } else { item.when.clone() };
         let row = v_flex()
             .id(("upcoming-row", index))
             .role(gpui::Role::ListItem)
@@ -162,18 +153,6 @@ impl WorkspaceView {
                         .child(SharedString::from(automation.name.clone())),
                 ),
             )
-            .when_some(automation.action.script_label(), |this, label| {
-                this.child(
-                    div()
-                        .id(("upcoming-runs", index))
-                        .role(gpui::Role::Label)
-                        .aria_value(format!("Runs {label}"))
-                        .truncate()
-                        .text(Text::Xs, cx)
-                        .text_color(theme.muted_foreground)
-                        .child(SharedString::from(format!("Runs {label}"))),
-                )
-            })
             .child(
                 div()
                     .id(("upcoming-when", index))
@@ -247,46 +226,35 @@ impl WorkspaceView {
     }
 
     /// The details of automation `id` of bot `bot`, in its row's popover: what
-    /// it does, its schedule, its next run, its runs so far and its latest ones.
+    /// it does, its schedule, its next run and how many it has left.
     fn render_upcoming_details(&self, bot: &str, id: &str, window: &Window, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let Some(item) = self.upcoming_of(bot, cx).into_iter().find(|item| item.automation.id == id) else {
             return div().into_any_element();
         };
         let automation = &item.automation;
-        let now = now();
-        let runs = self.automation_runs.read(cx).get().get(&format!("{bot}/{id}")).cloned().unwrap_or_default();
         let (doing, what, purpose) = match &automation.action {
             Action::Message { text } => ("Sends the bot:", text.clone(), None),
             Action::CreateTask { title, purpose, .. } => {
                 ("Makes a task:", title.clone(), Some(purpose.clone()).filter(|purpose| !purpose.is_empty()))
             }
-            Action::RunScript { args, timeout_minutes, .. } => {
+            Action::RunScript { args, .. } => {
                 let label = automation.action.script_label().unwrap_or_default();
                 let command = std::iter::once(label).chain(args.iter().cloned()).collect::<Vec<_>>().join(" ");
-                let limit = timeout_minutes.unwrap_or(ar_store::automations::DEFAULT_TIMEOUT);
-                ("Runs the script:", command, Some(format!("Time limit: {limit}m")))
+                ("Runs the script:", command, None)
             }
         };
+        // A one-off that's on says when under Next run alone.
         let schedule = match &automation.trigger {
-            Trigger::On { event, filters } => event_words(event, filters, &|id| self.event_name(id)),
-            // A one-off reads `at 2026-12-14 17:20`, as written.
-            Trigger::Once { .. } => {
-                let words = schedule_words(&automation.trigger, &TimeZone::system());
-                words.strip_prefix("at ").map_or(words.clone(), |at| format!("At {at}"))
-            }
-            trigger => schedule_words(trigger, &TimeZone::system()),
+            Trigger::On { event, filters } => Some(event_words(event, filters, &|id| self.event_name(id))),
+            Trigger::Once { .. } if automation.enabled => None,
+            Trigger::Once { at } => Some(at_words(*at, now(), &TimeZone::system())),
+            trigger => Some(schedule_words(trigger, &TimeZone::system())),
         };
         // A timed one that's on runs next as its row says; a paused one doesn't.
         let next = (automation.enabled && !matches!(automation.trigger, Trigger::On { .. }))
             .then(|| (item.when.clone(), item.missed));
-        let mut so_far = format!("{} so far", automation.runs);
-        if let Some(left) = automation.runs_left() {
-            let _ = write!(so_far, " · {left} left");
-        }
-        if let Some(last) = automation.last_run {
-            let _ = write!(so_far, " · last {}", ago(now, last));
-        }
+        let left = automation.runs_left().map(|left| left.to_string());
         let field = |name: &'static str, value: AnyElement| {
             v_flex()
                 .gap_0p5()
@@ -326,8 +294,6 @@ impl WorkspaceView {
                 )
             })
             .into_any_element();
-        let history: Vec<AnyElement> =
-            runs.iter().enumerate().map(|(index, run)| render_run(index, run, now, cx)).collect();
         v_flex()
             .id("upcoming-details")
             .w(px(320.).min(window.viewport_size().width - px(32.)))
@@ -349,14 +315,15 @@ impl WorkspaceView {
                     .when(!automation.enabled, |this| this.child(badge("Paused", cx))),
             )
             .child(field(doing, what))
-            .child(field("Schedule", value("upcoming-detail-schedule", schedule, theme.foreground)))
+            .when_some(schedule, |this, schedule| {
+                this.child(field("Schedule", value("upcoming-detail-schedule", schedule, theme.foreground)))
+            })
             .when_some(next, |this, (when, missed)| {
                 let color = if missed { theme.warning } else { theme.foreground };
                 this.child(field("Next run", value("upcoming-detail-next", when, color)))
             })
-            .child(field("Runs", value("upcoming-detail-runs", so_far, theme.foreground)))
-            .when(!history.is_empty(), |this| {
-                this.child(field("Recent runs", v_flex().gap_0p5().children(history).into_any_element()))
+            .when_some(left, |this, left| {
+                this.child(field("Runs left", value("upcoming-detail-runs", left, theme.foreground)))
             })
             .into_any_element()
     }
@@ -415,49 +382,6 @@ impl WorkspaceView {
                         )),
                 )
         });
-    }
-}
-
-/// One of an automation's latest runs: how long ago, and what happened.
-fn render_run(index: usize, run: &Run, now: i64, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let when = ago(now, run.at);
-    let failed = run.outcome.starts_with("Failed");
-    let outcome = div()
-        .flex_1()
-        .min_w_0()
-        .text_color(if failed { theme.danger } else { theme.foreground })
-        .child(SharedString::from(run.outcome.clone()));
-    // What a script wrote last, under how it went.
-    let output = run.output.iter().enumerate().map(|(line, text)| {
-        div()
-            .id(("upcoming-detail-output", index * 100 + line))
-            .role(gpui::Role::Label)
-            .aria_value(text.clone())
-            .text(Text::Xs, cx)
-            .text_color(theme.muted_foreground)
-            .truncate()
-            .child(SharedString::from(text.clone()))
-    });
-    v_flex()
-        .id(("upcoming-detail-run", index))
-        .role(gpui::Role::Label)
-        .aria_value(format!("{when}: {}", run.outcome))
-        .child(
-            h_flex()
-                .gap_2()
-                .child(div().w(px(64.)).flex_none().text_color(theme.muted_foreground).child(SharedString::from(when)))
-                .child(outcome),
-        )
-        .when(!run.output.is_empty(), |this| this.child(v_flex().pl(px(72.)).children(output)))
-        .into_any_element()
-}
-
-/// How long ago `then` was: `now`, `5m ago`.
-fn ago(now: i64, then: i64) -> String {
-    match relative_time(now, then) {
-        just if just == "now" => just,
-        ago => format!("{ago} ago"),
     }
 }
 

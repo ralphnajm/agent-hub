@@ -228,7 +228,8 @@ icon stands only where no particular bot is meant.
   folder. A bot's conversation has none.
 - **Navigation rail** (Surface, 52px): Inbox first, then Conversations and Tickets, profile and Settings at
   the bottom; a badge counts what waits on you. Its section sidebar has a search on top (with
-  **+** for what the section makes) and the list below.
+  **+** for what the section makes) and the list below. In Tickets, which makes two things, each heading has its own **+**,
+  and the title bar has one only while the sidebar is hidden.
 - **Find bar** (Ctrl+F: a chat, a process's output, a pull request's files): searching within a page is this
   floating bar, never a field that's always there. It floats over the page's top right corner and moves nothing as it comes and goes:
   the field, "3 of 12", previous, next and close. Enter and Shift+Enter step, Escape closes it and gives the keyboard
@@ -240,7 +241,12 @@ icon stands only where no particular bot is meant.
   first in a title, then anywhere else, then what only has the letters. A chat found by its text shows that text, marked,
   in place of its details. In a pull request's Files, the files it changes come first, under its key.
 - **Process page**: the state, address and folder over a terminal whose first line is the command. **Follow output** floats over
-  its end while it's scrolled up. Stop is here, in the title bar, not on the rows of the Processes list.
+  its end while it's scrolled up. Stop and Restart are here, in the title bar, not on the rows of the Processes list.
+- **Processes list**: what runs, then what failed since the app started, with a danger dot. A row is
+  its name, then its address, or how long it has run if it has none. The heading counts those that run.
+- **Upcoming**: a row is the automation's name and when it runs next ("Tomorrow 09:00 · repeats"), or what it waits for.
+  Its popover adds what it does, the schedule in words ("Custom schedule" when there are none, never a cron line) and the
+  runs left of a loop that has a count.
 - **Run** (a ticket's page): a ghost button with a play icon at the end of the status row, there only while there's
   something to run. A bot's ticket starts at once, and the tooltip names the model. Another opens a menu whose first
   row says what Enter does ("Run with Claude Opus 5.6"), then the providers; models, **Older models** and efforts are each
@@ -249,7 +255,7 @@ icon stands only where no particular bot is meant.
 - **Pull request page**: its title over the tabs, on each of them, in up to two lines. What the properties beside
   it show isn't in the toolbar too, and the viewed count is only in Files. Side by side, a file that's only added or
   only removed is one column over the whole width. Merge asks first ("Merge PR-12 into main?"), with the keyboard on
-  Cancel.
+  Cancel. A reviewer is a name, with their answer once they gave one.
 - **Pull request rows**: the title, then its key, time, repo and ticket. The state shows only where the list's heading
   doesn't say it.
 - **Commit graph** (Repos, a repo's History tab): rows of 28px with the lanes (14px each, at most 10, or 5
@@ -264,7 +270,8 @@ icon stands only where no particular bot is meant.
 - **A file's title row** (Repos) is the one place with its path: its name, then its folder in muted text, which gives
   way first. A diff's has its fold before the name, and after it what became of the file, its lines added and removed,
   and **Show in graph**, an icon where it's narrow. The diff under it has no header of its own.
-- **A commit's details** (author, time, id, parents, how many files) are muted 12px wherever they show, ids in mono;
+- **A commit's details** (author, time, id, how many files; not its parents, which the graph shows) are muted 12px
+  wherever they show, ids in mono;
   its title and the names of files are 14px.
 - **Repos header**: the repo's icon and name, one button that opens its settings; apart from it, the branch
   checked out over a searchable dropdown, and how it stands to its upstream; at the end, when the remotes were

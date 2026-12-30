@@ -43,7 +43,7 @@ sh python3 scripts/bot-shell.py watcher 'out=$(agent-hub call gone.anything 2>&1
 sh python3 scripts/bot-shell.py watcher 'out=$(agent-hub call notes.no_such 2>&1); status=$?; test $status -eq 1 && echo "$out" | grep -q "has no tool no_such"'
 sh python3 scripts/bot-shell.py watcher 'agent-hub call --list | grep -q "^gone: unavailable"'
 # A script run by an automation makes the call too, and what it printed is the run's output.
-text Runs scripts/note.sh
+text Note check
 rclick Note check
 click Run now
 within 20 entity process name=scripts/note.sh thread=19d0000000a-1-0 status=exited exit_code=0 by=bot:watcher

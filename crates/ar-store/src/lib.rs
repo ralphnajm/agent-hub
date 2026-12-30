@@ -22,6 +22,7 @@ pub mod links;
 pub mod mcp;
 pub mod policy;
 pub mod processes;
+pub mod quoting;
 pub mod reviewed;
 pub mod settings;
 pub mod shim;

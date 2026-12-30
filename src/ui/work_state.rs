@@ -396,7 +396,7 @@ impl WorkspaceView {
             return;
         };
         let group = task.known_key();
-        let text = format!("The operator {did} the work on {group} ({}).{then}", task.title);
+        let text = format!("The operator {did} the work on {group} ({}).{then}", task.told_title());
         let card = self.task_card(id, format!("You {did} its work"));
         self.queue_bot_notice(
             &bot,

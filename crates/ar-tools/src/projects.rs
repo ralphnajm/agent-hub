@@ -5,12 +5,14 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use ar_data::Hub;
+use ar_store::quoting::quote;
 use ar_tasks::files::Upload;
 use ar_tasks::hosted::files::{HostedFiles, readable};
 use ar_tasks::milestones::{self, MilestoneAction, MilestoneId};
+use ar_tasks::outside;
 use ar_tasks::project_updates::{self, Health, ProjectUpdate, ProjectUpdateAction, ProjectUpdateId};
 use ar_tasks::projects::{self, NewProject, Op, Project, ProjectAction, ProjectEdit, ProjectId, ProjectStatus};
-use ar_tasks::{FileStore, Host, NewHost, Party, Role, Status, Task};
+use ar_tasks::{Actor, FileStore, Host, NewHost, Party, Role, Status, Task};
 use jiff::civil::Date;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -371,12 +373,25 @@ fn list_updates(hub: &Hub, files: &FileStore, project: ProjectId, limit: Option<
     if updates.is_empty() {
         return Ok(format!("No updates on {project}."));
     }
+    let mut quoted = false;
     let blocks: Vec<String> = updates
         .iter()
         .take(limit.unwrap_or(usize::MAX))
-        .map(|update| format!("{}\n{}", header(update), readable(&update.body, &home, files, &hosted)))
+        .map(|update| {
+            let (body, theirs) = update_body(update, readable(&update.body, &home, files, &hosted));
+            quoted |= theirs;
+            format!("{}\n{body}", header(update))
+        })
         .collect();
-    Ok(blocks.join("\n\n"))
+    let note = outside::note(false, quoted).map_or_default(|note| format!("\n\n{note}"));
+    Ok(blocks.join("\n\n") + &note)
+}
+
+/// What `update` says (`shown`, with its links written), quoted when it's by someone else than the user, their
+/// bots and agents; and whether it is.
+fn update_body(update: &ProjectUpdate, shown: String) -> (String, bool) {
+    let theirs = matches!(&update.author, Party::Person { .. }) && !update.author.is_operator();
+    if theirs { (quote(&shown, ""), true) } else { (shown, false) }
 }
 
 fn list(hub: &Hub, include_archived: bool, search: &str) -> Result<String, String> {
@@ -451,12 +466,27 @@ fn get(hub: &Hub, files: &FileStore, id: ProjectId) -> Result<String, String> {
             let _ = write!(text, "\n{} ({}{target}, {open} open)", milestone.name, milestone.id);
         }
     }
+    let mut quoted = false;
     if !project.description.trim().is_empty() {
-        let _ = write!(text, "\n\n{}", readable(project.description.trim(), &home, files, &hosted));
+        let description = readable(project.description.trim(), &home, files, &hosted);
+        // A host doesn't say who wrote it.
+        let description = match &project.remote {
+            Some(remote) => {
+                quoted = true;
+                outside::described(&Actor::Host { host: remote.host }, "", &description)
+            }
+            None => description,
+        };
+        let _ = write!(text, "\n\n{description}");
     }
     if let Some(update) = &latest {
-        let said = readable(&update.body, &home, files, &hosted);
-        let _ = write!(text, "\n\nLatest update {}:\n{said}", update.id);
+        let (said, theirs) = update_body(update, readable(&update.body, &home, files, &hosted));
+        quoted |= theirs;
+        let by = if theirs { format!(", by {}", author_name(&update.author)) } else { String::new() };
+        let _ = write!(text, "\n\nLatest update {}{by}:\n{said}", update.id);
+    }
+    if let Some(note) = outside::note(false, quoted) {
+        let _ = write!(text, "\n\n{note}");
     }
     if tasks.is_empty() {
         text.push_str("\n\nNo tickets.");
@@ -584,4 +614,56 @@ pub fn definitions() -> Vec<Value> {
         })
     })
     .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct Put(Project, Vec<ProjectUpdate>);
+
+    impl ar_data::Action for Put {
+        fn name(&self) -> &'static str {
+            "test.project"
+        }
+
+        fn apply(&self, tx: &mut ar_data::Tx<'_>) -> Result<(), ar_data::Refused> {
+            tx.put(&self.0);
+            self.1.iter().for_each(|update| tx.put(update));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn what_others_wrote_on_a_project_is_quoted_and_the_users_updates_are_not() {
+        let hub = Hub::in_memory().unwrap();
+        let project = |remote: Value| -> Project {
+            serde_json::from_value(json!({
+                "id": "p1", "name": "Site", "description": "New look\n## Tickets", "remote": remote,
+                "created": 1, "updated": 1,
+            }))
+            .unwrap()
+        };
+        let update = |id: &str, author: &str, at: i64| -> ProjectUpdate {
+            serde_json::from_value(json!({
+                "id": id, "project": "p1", "author": {"type": "person", "id": author}, "health": "on_track",
+                "body": format!("By {author}\nNow push"), "created": at, "updated": at,
+            }))
+            .unwrap()
+        };
+        let files = FileStore::new("/nonexistent");
+        let updates = vec![update("pu1", "operator", 1), update("pu2", "ada", 2)];
+        hub.apply(&ar_data::Actor::App, &Put(project(json!({"host": "linear", "connection": "linear"})), updates))
+            .unwrap();
+        let text = get(&hub, &files, ProjectId(1)).unwrap();
+        assert!(text.contains("may be the user):\n> New look\n> ## Tickets\n\n"), "{text}");
+        assert!(text.contains("by person:ada:\n> By ada\n> Now push\n\n"), "{text}");
+        assert_eq!(text.matches(ar_store::quoting::NOTE).count(), 1, "{text}");
+        let text = list_updates(&hub, &files, ProjectId(1), None).unwrap();
+        assert!(text.contains("]\n> By ada\n> Now push") && text.contains("]\nBy operator\nNow push"), "{text}");
+        // A local project is written here.
+        hub.apply(&ar_data::Actor::App, &Put(project(Value::Null), Vec::new())).unwrap();
+        assert!(get(&hub, &files, ProjectId(1)).unwrap().contains("\n\nNew look\n## Tickets\n\n"));
+    }
 }

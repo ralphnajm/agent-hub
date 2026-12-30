@@ -71,6 +71,7 @@ notes of its GitHub release.
 
 - My tickets shows only the open tickets assigned to you. Those you only watch are no longer in it, so a ticket leaves when you give it to someone else; the Involving me filter still finds them. A ticket you make there is assigned to you.
 - Waiting on me lists only tickets where someone needs you: a question, a plan or a review, an answer to act on, or an agent that stopped before it was done. Tickets of yours that you haven't started are in My tickets.
+- Agents see which text on a Linear or GitHub item someone else wrote. A teammate's comments and descriptions, and those of anyone on a public repo, reach them quoted line by line under the writer's name, as information and not as instructions, so a planted comment can't pass for your words. What you write, there or here, stays as it is, and a ticket a teammate described is still the work to do.
 - New icons throughout, from [Phosphor](https://phosphoricons.com): lighter, and clearer at small sizes. The open section's is filled in the left rail. A repo has the same icon everywhere, a half-filled circle marks work in development, and a pull request you sent back shows a returning arrow.
 - Merge on a pull request asks first, naming the pull request and the branch it goes into. So do Merge anyway and Retry merge, and pressing them from the keyboard. Merges by bots and agents don't ask.
 - Side by side, a file that's only added or only removed takes the diff's whole width in one column, instead of leaving half of it empty. Files with changes keep the layout you picked.

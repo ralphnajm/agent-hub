@@ -98,7 +98,7 @@ impl WorkspaceView {
                 "{} ({}) is in Planning again. Read what's changed (its comments, and the plan so far: task_get, \
                  task_plan), write the next version of the plan with task_plan, and end your turn.",
                 task.known_key(),
-                task.title
+                task.told_title()
             );
             (thread, text)
         } else {

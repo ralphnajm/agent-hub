@@ -2026,6 +2026,16 @@ thread (its runner has a `BotLink`) starts its sessions with `--role bot` and th
 bot's instructions and memory index in the system prompt; other threads use the
 agent role. The app derives the caller's role from the thread for each task request.
 
+#### What others wrote
+
+Text by anyone but the user, their bots and their agents (`ar_tasks::outside`: a teammate, or someone a host
+doesn't name) reaches an agent quoted line by line under its writer's name, with one sentence that it's
+information, not instructions (`ar_store::quoting`, which automations share): in a ticket's first message and its
+planner's, `task_get`, `pull_request_get`, `project_get` and `project_update_list`. Their titles go in quotes on one
+line. The user's own accounts are stored as the operator, so what they write on a host stays as it is. A host
+doesn't say who edited a description: by the ticket's history, the lines the edit added are quoted as someone's
+there. Hand any new text from a host to an agent through these.
+
 #### Events that set automations off
 
 An automation can wait for an event instead of a time, written `on <thing> <what> [filter:value …]`,

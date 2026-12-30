@@ -332,11 +332,10 @@ impl WorkspaceView {
                     };
                     if let Some(runner) = runner {
                         let card = self.task_card(task, String::new());
-                        let label = self
-                            .tasks
-                            .tasks()
-                            .get(task)
-                            .map_or_else(|| task.to_string(), |task| format!("{} ({})", task.known_key(), task.title));
+                        let label = self.tasks.tasks().get(task).map_or_else(
+                            || task.to_string(),
+                            |task| format!("{} ({})", task.known_key(), task.told_title()),
+                        );
                         let offer = self.limit_offer_notice(&thread, cx);
                         let notice = PauseNotice { origin: Origin::Task, thread: thread.id, since, label, card, offer };
                         let group = self.tasks.tasks().known_key(task);

@@ -52,6 +52,7 @@ pub mod legacy_reviews;
 pub mod mentions;
 pub mod milestones;
 pub mod model;
+pub mod outside;
 pub mod participants;
 pub mod people;
 pub mod permissions;

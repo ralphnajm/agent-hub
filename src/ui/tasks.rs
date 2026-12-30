@@ -18,7 +18,7 @@ use ar_agents::delivery::{BotNotice, LimitOffer, MessageCard, NoticeKind, Origin
 use ar_agents::{AgentKind, DetectedAgent};
 use ar_store::threads::new_thread_id;
 use ar_tasks::events::InThread;
-use ar_tasks::sync::{self, Effect, Notice, ThreadEvent};
+use ar_tasks::sync::{self, Effect, ThreadEvent};
 use ar_tasks::{
     Actor, AgentChange, Applied, FileStore, Op, PullRequestId, Role, Status, TaskId, ThreadRef,
     participants::task_party,
@@ -87,8 +87,9 @@ impl WorkspaceView {
         self.drop_gone(cx);
         self.follow_task_parties(cx);
         self.tasks_changed(cx);
-        self.notify_task_requests(cx);
         self.notify_bot_assignments(cx);
+        // An entry about a ticket that wasn't known here yet is told now.
+        self.inbox_changed(cx);
         cx.notify();
     }
 
@@ -155,10 +156,6 @@ impl WorkspaceView {
                 }
             }
             ThreadEvent::Running | ThreadEvent::Corresponding | ThreadEvent::MarkedDone => {}
-        }
-        // The operator marked it done: they needn't hear it.
-        if matches!(event, ThreadEvent::MarkedDone) {
-            effects.retain(|effect| !matches!(effect, Effect::NotifyOperator { .. }));
         }
         self.tasks_changed(cx);
         self.run_effects(effects, cx);
@@ -346,32 +343,9 @@ impl WorkspaceView {
                         runner.update(cx, |runner, cx| runner.queue_pause_notice(group, notice, cx));
                     }
                 }
-                // An agent's reply in a review's thread, or someone else's comment on its
-                // conversation, reaches the operator as other review activity does: a
-                // notification that opens the review.
-                Effect::ReviewNotify { review, to: Actor::Operator, text } => self.notify_review(review, text, cx),
                 Effect::ReviewNotify { to, text, .. } => tracing::info!("For {to:?}: {text}"),
                 Effect::Stalled { thread, .. } => self.notify_stalled(&thread, cx),
-                // A task the operator watches moved, or someone commented on it: a
-                // notification, unless it waits on them now and so had its own.
-                Effect::NotifyOperator { task, notice: Notice::Status(status) } => {
-                    if !self.operator_requests.contains(&task) {
-                        self.notify_task(task, status.label(), cx);
-                    }
-                }
-                Effect::NotifyOperator { task, notice: Notice::Comment } => self.notify_task(task, "New comment", cx),
-                // Their blocked ticket was answered: it's theirs to move on.
-                Effect::NotifyOperator { task, notice: Notice::Answered(party) } => {
-                    if !self.operator_requests.contains(&task) {
-                        let who = super::mentions::names(&[party], |party| self.party_name(party));
-                        let reason = format!("{who} answered");
-                        self.notify_task(task, reason, cx);
-                    }
-                }
-                Effect::NotifyOperator { task, notice: Notice::Failed } => self.notify_task(task, "Agent failed", cx),
-                Effect::NotifyOperator { task, notice: Notice::Plan } => {
-                    self.notify_task(task, "A plan waits on your approval", cx);
-                }
+                Effect::AgentFailed(task) => self.notify_task(task, "Agent failed", cx),
                 // The move into Planning was checked: its planner starts on it.
                 Effect::Plan(id) => {
                     if let Err(err) = self.start_planner(id, cx) {

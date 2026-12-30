@@ -20,7 +20,7 @@ sql SELECT json_extract(body, '$.author.id') FROM entities WHERE kind = 'doc_ver
 sql SELECT json_extract(body, '$.title') FROM entities WHERE kind = 'document' AND id = 'DOC-1' => AH-1 plan: Export the board
 sql SELECT json_extract(body, '$.documents[0].key') || ' ' || json_extract(body, '$.documents[0].label') FROM entities WHERE kind = 'task' AND id = 't1' => DOC-1 Implementation plan
 sql SELECT json_extract(folder.body, '$.name') FROM entities doc JOIN entities folder ON folder.kind = 'doc_folder' AND folder.id = CAST(json_extract(doc.body, '$.folder') AS TEXT) WHERE doc.kind = 'document' AND doc.id = 'DOC-1' => Plans
-log Desktop notification: AH-1: Export the board: A plan waits on your approval
+log Desktop notification: AH-1: Export the board: Plan ready to approve
 sh python3 scripts/mcp-call.py "hello hubie" task_plan '{"id": "t1"}' "version 1: proposed (written by bot:hubie)"
 # Only the assignee approves it.
 sh python3 scripts/mcp-call.py "hello hubie" task_plan '{"id": "t1", "decision": "approve"}' 2>&1 | grep -q "the operator's"

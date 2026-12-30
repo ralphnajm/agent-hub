@@ -108,7 +108,7 @@ impl ReviewRequest {
     }
 
     /// The timeline event `comment` names, for a conversation comment or an answer.
-    fn event_index(&self, comment: CommentRef) -> Option<usize> {
+    pub fn event_index(&self, comment: CommentRef) -> Option<usize> {
         let (at, n, answer) = match comment {
             CommentRef::Thread { .. } => return None,
             CommentRef::Overview { at, n } => (at, n, false),

@@ -20,7 +20,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 
 /// The main area is narrow under this.
-const NARROW: f32 = 720.;
+pub(super) const NARROW: f32 = 720.;
 
 /// What leads the first crumb.
 #[derive(Clone)]

@@ -169,15 +169,10 @@ pub struct WorkspaceView {
     pub(super) ticket_copy: Entity<CopyFeedback>,
     /// What to change, being written for a plan sent back from its document's page.
     pub(super) sending_back: Option<super::task_plan::SendingBack>,
-    /// The tasks waiting on the operator for a request of their own, as last
-    /// told: a task new among them gets a desktop notification.
-    pub(super) operator_requests: BTreeSet<ar_tasks::TaskId>,
-    /// The open tasks that were the operator's when last looked at.
-    pub(super) operator_assigned: BTreeSet<ar_tasks::TaskId>,
+    /// What's new for the operator, and the section that lists it.
+    pub(super) inbox: super::inbox::InboxPage,
     /// The tickets assigned to bots as last seen, to tell a bot of those newly assigned to it.
     pub(super) bot_assignments: BTreeMap<ar_tasks::TaskId, String>,
-    /// The reviews on no ticket waiting on the operator, as last told.
-    pub(super) operator_reviews: BTreeSet<ar_tasks::PullRequestId>,
     /// The change log's position the threads were last read at, or changed here.
     threads_seq: i64,
     _threads: Entity<Live<ThreadsSnapshot>>,
@@ -445,6 +440,12 @@ impl WorkspaceView {
             if window.focused(cx).is_none() {
                 return;
             }
+            // Or the box for what to change in a plan, sent back from the inbox: the list has the keys then,
+            // as the next one would be typed into the plan.
+            if this.on_entry() && matches!(this.page_on_top(), Some(PageStep::Document { .. })) {
+                this.focus_inbox(window, cx);
+                return;
+            }
             // Or the button that collapsed a pull request's file, which is another once it did.
             if let Some(review) = this.review_page().cloned() {
                 review.update(cx, |review, cx| review.focus(window, cx));
@@ -588,11 +589,8 @@ impl WorkspaceView {
             detecting: 0,
             workspace,
             store: ThreadStore::new(settings::threads_dir()),
-            // Those already waiting as the app starts were told of before.
-            operator_requests: super::notifications::operator_requests(tasks.tasks()),
-            operator_assigned: super::notifications::operator_assigned(tasks.tasks()),
+            inbox: super::inbox::InboxPage::new(cx),
             bot_assignments: ar_tasks::sync::bot_assignments(tasks.tasks()),
-            operator_reviews: super::notifications::operator_reviews(tasks.tasks()),
             tasks,
             ticket_copy: CopyFeedback::new(cx),
             sending_back: None,
@@ -735,7 +733,9 @@ impl WorkspaceView {
         this.follow_document(cx);
         this.drop_gone(cx);
         this.prepare_page(window, cx);
-        if this.page_on_top().is_some() || this.sidebar.history_open || this.review_history_showing() {
+        if this.rail() == Rail::Inbox {
+            this.focus_inbox(window, cx);
+        } else if this.page_on_top().is_some() || this.sidebar.history_open || this.review_history_showing() {
             this.focus_main(window, cx);
         }
         this.take_over_from_gone_bots(cx);
@@ -1986,6 +1986,8 @@ impl WorkspaceView {
             review.update(cx, |review, cx| review.focus(window, cx));
         } else if self.tickets_shown() {
             self.focus_board(window, cx);
+        } else if self.rail() == Rail::Inbox {
+            self.focus_inbox(window, cx);
         }
     }
 
@@ -2026,6 +2028,7 @@ impl Render for WorkspaceView {
         self.prepare_page(window, cx);
         self.prepare_reviews(window, cx);
         self.clear_visible_unread(cx);
+        self.read_on_screen(cx);
         self.note_places(cx);
         self.count_places(cx);
         let theme = cx.theme().clone();
@@ -2047,9 +2050,10 @@ impl Render for WorkspaceView {
         let page = self.page_on_top().cloned();
         let header = match (&settings, &page) {
             (_, Some(page)) => {
-                let actions = self.page_actions(page, cx);
+                let actions = self.page_actions(page, window, cx);
                 Some(self.render_path(actions, window, cx))
             }
+            _ if section == Rail::Inbox => Some(self.render_path(Vec::new(), window, cx)),
             _ if section == Rail::Settings => Some(SettingsPage::render_header(cx)),
             _ if section == Rail::Tasks => Some(match self.tickets_page() {
                 TicketsPage::All => self.render_tasks_header(cx),
@@ -2069,7 +2073,7 @@ impl Render for WorkspaceView {
             _ if repos => Some(self.render_repos_header(window, cx)),
             _ if documents => {
                 let open = self.documents.read(cx).open(cx);
-                let actions = open.and_then(|key| self.plan_decision_controls(key, cx)).into_iter().collect();
+                let actions = open.and_then(|key| self.plan_decision_controls(key, window, cx)).into_iter().collect();
                 Some(self.render_path(actions, window, cx))
             }
             _ if history => Some(Self::render_history_header(cx)),
@@ -2094,6 +2098,7 @@ impl Render for WorkspaceView {
             _ if page.is_some() => {
                 page.as_ref().map_or_else(|| div().into_any_element(), |page| self.render_page(page, window, cx))
             }
+            _ if section == Rail::Inbox => self.render_inbox_main(cx),
             _ if section == Rail::Settings => {
                 div().flex_1().min_w_0().h_full().children(app_settings).into_any_element()
             }
@@ -2177,6 +2182,7 @@ impl Render for WorkspaceView {
             // so its modifiers changing count, and any other key coming up.
             .capture_key_up(cx.listener(|this, _: &gpui::KeyUpEvent, window, cx| {
                 this.pages.escape_up();
+                this.inbox.key_up();
                 this.voice_keys_up(window, cx);
             }))
             .on_modifiers_changed(

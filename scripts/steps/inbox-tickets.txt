@@ -1,0 +1,79 @@
+# The inbox lists what's new about tickets, the newest first, and opens the ticket itself beside the
+# list: a question at its comment, work that's done, a ticket assigned. Opening marks it read, also
+# from elsewhere; one marked unread stays so until it's left; a new piece of news on an entry moves it
+# up. What the operator does on the page works there: a comment answers the question.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000000b-1-0 "Hubie chat"
+click Hubie
+text Message Hubie
+click Inbox
+disabled Inbox actions
+shot empty
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Pick a logo", "assignee": "operator", "status": "to_do"}' AH-1
+text AH-1 Pick a logo, unread
+log Desktop notification: AH-1: Pick a logo: Hubie assigned it to you
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Rotate the signing key", "purpose": "The vault still has the key from March.\n\n- Make a new one\n- Sign the next release with it\n- Take the old one out of the vault\n\nDone when the release checks pass with the new key.", "assignee": "bot:hubie"}' AH-2
+sh for n in 1 2 3 4 5 6; do python3 scripts/mcp-call.py "Hubie chat" task_comment "{\"id\": \"t2\", \"text\": \"Note $n: looked at the release checks, nothing there names the key.\"}"; done
+sh python3 scripts/mcp-call.py "Hubie chat" task_update '{"id": "t2", "status": "blocked", "comment": "Which vault should the new one go in, @you? The old one is in Production."}' "waiting on @operator"
+text AH-2 Rotate the signing key, unread
+log Desktop notification: AH-2: Rotate the signing key: Hubie asks you: Which vault should the new one go in
+text Inbox, 2 unread
+shot list
+# A click opens the ticket at the question and marks it read; nothing in the row moves.
+click AH-2 Rotate the signing key, unread
+text AH-2, current page
+text blocked it: waiting on you
+text Inbox, 1 unread
+entity inbox_entry subject=ticket:t2 unread=false n=1
+shot question
+# Its own controls work there: the answer reaches Hubie, and makes no entry of its own.
+click Leave a comment…
+type In Production too.
+key ctrl+Return
+entity task "title=Rotate the signing key" answered.0.type=person
+entity inbox_entry subject=ticket:t2 unread=false n=1
+# Marked unread it stays so, until it's left and opened again.
+rclick AH-2 Rotate the signing key
+click Mark as unread
+entity inbox_entry subject=ticket:t2 unread=true
+text AH-2 Rotate the signing key, unread
+shot unread
+click AH-1 Pick a logo, unread
+text AH-1, current page
+entity inbox_entry subject=ticket:t1 unread=false
+entity inbox_entry subject=ticket:t2 unread=true
+click AH-2 Rotate the signing key, unread
+entity inbox_entry subject=ticket:t2 unread=false
+# News about what's on screen is read at once, and isn't told.
+sh python3 scripts/mcp-call.py "Hubie chat" task_comment '{"id": "t2", "text": "Thanks @you, it is in."}'
+entity inbox_entry subject=ticket:t2 unread=false n=2
+nolog Desktop notification: AH-2: Rotate the signing key: Hubie mentioned you
+# With another page open it's told, and a link followed from the entry goes on in the path.
+click AH-1 Pick a logo
+text AH-1, current page
+sh python3 scripts/mcp-call.py "Hubie chat" task_update '{"id": "t1", "status": "blocked", "comment": "AH-2 has to be done first, @you."}'
+sh python3 scripts/mcp-call.py "Hubie chat" task_complete '{"id": "t2", "outcome": "The new key is in Production."}'
+sh python3 scripts/mcp-call.py "Hubie chat" task_comment '{"id": "t2", "text": "All yours, @you."}'
+text AH-2 Rotate the signing key, unread
+click 442 401                # AH-2 in the comment
+text AH-2, current page
+text Back to AH-1
+text Back to Inbox
+entity inbox_entry subject=ticket:t2 unread=false
+shot path
+key Escape
+text AH-1, current page
+# Opened from Tickets, it's read too.
+sh python3 scripts/mcp-call.py "Hubie chat" task_comment '{"id": "t2", "text": "Really, @you."}'
+text AH-2 Rotate the signing key, unread
+click Tickets
+click All tickets
+click AH-2 Rotate the signing key
+entity inbox_entry subject=ticket:t2 unread=false
+# The entry open and the section come back after a restart.
+click Inbox
+text AH-1, current page
+restart
+within 30 text AH-1, current page
+text AH-2 Rotate the signing key
+shot restarted

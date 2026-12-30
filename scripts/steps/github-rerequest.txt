@@ -15,7 +15,8 @@
 # env: AR_TEST_SETTINGS=integrations
 window
 within 30 sql SELECT coalesce(json_extract(body, '$.request.waiting_on'), 'reviewer') FROM entities WHERE kind = 'review' AND json_extract(body, '$.remote.key') = 'demo#19' => reviewer
-# The first import of it sets nothing off.
+# The first import of it sets nothing off, and makes no entry in the inbox.
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' => 0
 sql SELECT json_extract(body, '$.runs') FROM entities WHERE kind = 'automation' => 0
 # The viewer requests changes.
 sh printf reviewed > "$XDG/state/github-stage"
@@ -29,11 +30,15 @@ click Sync GitHub now
 within 30 sql SELECT coalesce(json_extract(body, '$.request.waiting_on'), 'reviewer') FROM entities WHERE kind = 'review' AND json_extract(body, '$.remote.key') = 'demo#19' => reviewer
 within 30 sql SELECT json_extract(body, '$.runs') FROM entities WHERE kind = 'automation' => 1
 sql SELECT count(*) > 0 FROM sequences WHERE kind = 'transcript_item' AND owner = '19d0000000a-1-0' AND body LIKE '%Automation a1 (Reviews): Look at it%demo#19 (%Bring the notes up to date%) is waiting on the user.%' => 1
+# The viewer is told, once, and it's in their inbox.
+log Desktop notification: demo#19: Bring the notes up to date: Review requested
+sql SELECT json_extract(body, '$.what.type') || json_extract(body, '$.unread') FROM entities WHERE kind = 'inbox_entry' => review_requested1
 # Another sync that brings nothing new sets nothing off.
 click Sync GitHub now
 file state/fake-github.ops 304
 wait 2000
 sql SELECT json_extract(body, '$.runs') FROM entities WHERE kind = 'automation' => 1
+sh test "$(cat "$XDG"/state/agent-hub/logs/* | grep -c 'Desktop notification: demo#19')" = 1
 click Done
 click Pull requests
 text Waiting on you · 1

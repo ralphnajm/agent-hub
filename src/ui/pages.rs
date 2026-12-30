@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Styled as _, Subscription,
-    Window, div,
+    Window, div, px,
 };
 
 use super::board::{Rail, Showing, TaskPage};
@@ -23,6 +23,7 @@ use super::files::{FileEvent, FilesPanel};
 use super::filter::quick::QuickEdit;
 use super::processes::{ProcessLog, SectionEvent};
 use super::pull_request::PullRequestScreen;
+use super::resize_handle::workspace_width;
 use super::sidebar::path_name;
 use super::tickets_sidebar::TicketsPage;
 use super::tickets_view::TicketScope;
@@ -115,7 +116,8 @@ impl WorkspaceView {
             Rail::Documents => {
                 self.sidebar.document.clone().map_or(SectionPage::Plain, |key| SectionPage::Document { key })
             }
-            Rail::Settings => SectionPage::Plain,
+            // What's open in Inbox is the first page of its path.
+            Rail::Inbox | Rail::Settings => SectionPage::Plain,
         }
     }
 
@@ -270,6 +272,10 @@ impl WorkspaceView {
 
     /// Goes back to the page this one was opened from; whether there was one.
     pub(super) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.on_entry() {
+            self.back_to_inbox(window, cx);
+            return true;
+        }
         let Some(steps) = self.steps().len().checked_sub(1) else { return false };
         self.go_to(steps, window, cx);
         true
@@ -464,13 +470,26 @@ impl WorkspaceView {
         }
     }
 
+    /// Whether the pages open in Inbox, whose list takes its part of the window, are in one column:
+    /// what's beside their text elsewhere comes under it.
+    pub(super) fn one_column(&self, window: &Window, cx: &App) -> bool {
+        self.rail() == Rail::Inbox && workspace_width(window, cx) < px(breadcrumbs::NARROW)
+    }
+
     pub(super) fn render_page(&mut self, step: &PageStep, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let one_column = self.one_column(window, cx);
         let page = match step {
             PageStep::Ticket { id } => self.render_ticket(TaskId(*id), window, cx),
-            PageStep::PullRequest { .. } => self.review_page().map(|screen| screen.clone().into_any_element()),
-            PageStep::Document { key } => document_key(key)
-                .and_then(|key| self.pages.documents.get(&key))
-                .map(|page| page.clone().into_any_element()),
+            PageStep::PullRequest { .. } => self.review_page().cloned().map(|screen| {
+                screen.update(cx, |screen, _| screen.one_column = one_column);
+                screen.into_any_element()
+            }),
+            PageStep::Document { key } => {
+                document_key(key).and_then(|key| self.pages.documents.get(&key).cloned()).map(|page| {
+                    page.update(cx, |page, _| page.one_column = one_column);
+                    page.into_any_element()
+                })
+            }
             PageStep::Thread(chat) => self.chats.get(&chat.id).map(|chat| chat.clone().into_any_element()),
             PageStep::Process { id, .. } => self.pages.processes.get(id).map(|(log, _)| log.clone().into_any_element()),
             PageStep::File { chat, .. } => {
@@ -482,14 +501,14 @@ impl WorkspaceView {
     }
 
     /// What the top bar has on the right for the page on screen.
-    pub(super) fn page_actions(&self, step: &PageStep, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn page_actions(&self, step: &PageStep, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match step {
-            PageStep::Ticket { id } => self.ticket_actions(TaskId(*id), cx),
+            PageStep::Ticket { id } => self.ticket_actions(TaskId(*id), window, cx),
             PageStep::PullRequest { .. } => {
                 self.review_page().cloned().map_or_default(|screen| screen.update(cx, |s, cx| s.header_actions(cx)))
             }
             PageStep::Document { key } => {
-                document_key(key).and_then(|key| self.plan_decision_controls(key, cx)).into_iter().collect()
+                document_key(key).and_then(|key| self.plan_decision_controls(key, window, cx)).into_iter().collect()
             }
             PageStep::Thread(chat) | PageStep::File { chat, .. } => {
                 let chat = self.chats.get(&chat.id).cloned();
@@ -557,6 +576,10 @@ impl WorkspaceView {
             |mark: Mark, label: String, go: &Go| Crumb { label: label.into(), mark: Some(mark), go: go.clone() };
         let picked = |label: String| Crumb { label: label.into(), mark: None, go: own.clone() };
         match self.rail() {
+            Rail::Inbox => {
+                let list = Self::go(cx, Self::back_to_inbox);
+                vec![crumb(Mark::Icon(IconName::Inbox), "Inbox".into(), &list)]
+            }
             Rail::Conversations => {
                 let chats = || Mark::Icon(IconName::MessagesSquare);
                 if self.bot_form.is_some() {

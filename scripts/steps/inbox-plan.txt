@@ -1,0 +1,41 @@
+# A plan proposed to the operator is an entry that opens the plan's document, with Approve and Send
+# back (with a note) over it. Sent back, its next version is news on the same entry. Approving needs no
+# chat, and makes no entry.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000000b-1-0 "Hubie chat"
+click Hubie
+text Message Hubie
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Export the board", "assignee": "operator", "status": "to_do"}' AH-1
+sh python3 scripts/mcp-call.py "Hubie chat" task_plan '{"id": "t1", "plan": "# Export the board\n\nTwo steps, each its own pull request.\n\n1. Write the CSV writer, with the columns in the order of the board.\n2. Add **Export** to the menu of the board.\n\n## Check\n\nThe file opens in a spreadsheet with the same tickets as the board."}'
+log Desktop notification: AH-1: Export the board: Plan ready to approve
+click Inbox, 1 unread
+click AH-1 Export the board, unread
+text DOC-1, current page
+text Approve the plan
+entity inbox_entry subject=ticket:t1 unread=false what.type=plan_ready
+settled
+shot plan
+click Send back the plan
+type Say which separator
+shot send-back
+key Return
+entity task_plan task=t1 versions.0.state=rejected
+notext Approve the plan
+sh python3 scripts/mcp-call.py "Hubie chat" task_plan '{"id": "t1", "plan": "# Export the board\n\nSeparated by commas."}'
+# The plan is on screen: its new version is read at once.
+text Approve the plan
+entity inbox_entry subject=ticket:t1 unread=false n=3
+click Approve the plan
+entity task_plan task=t1 versions.1.state=approved versions.1.decided.by.type=operator
+notext Approve the plan
+entity inbox_entry subject=ticket:t1 unread=false n=3
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' => 1
+# The keys are the list's again once the note was sent: none was typed into the plan. Enter goes into
+# the document and Escape comes back.
+key j
+key Return
+key Escape
+key BackSpace
+entity inbox_entry subject=ticket:t1 deleted=true
+sql SELECT json_extract(body, '$.latest') FROM entities WHERE kind = 'document' AND id = 'DOC-1' => 2
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.deleted') IS NOT 1 => 1

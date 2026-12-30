@@ -27,6 +27,8 @@ const SIDE: f32 = 272.;
 /// opened from elsewhere its own.
 pub struct DocPage {
     pub pane: Entity<DocPane>,
+    /// Shown where there's room for the editor alone.
+    pub one_column: bool,
     _pane_events: Subscription,
 }
 
@@ -34,13 +36,13 @@ impl DocPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let pane = cx.new(DocPane::new);
         let events = cx.observe(&pane, |_, _, cx| cx.notify());
-        Self { pane, _pane_events: events }
+        Self { pane, one_column: false, _pane_events: events }
     }
 }
 
 impl Render for DocPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let detail = self.pane.read(cx).detail.clone();
+        let detail = self.pane.read(cx).detail.clone().filter(|_| !self.one_column);
         h_flex()
             .size_full()
             .min_w_0()

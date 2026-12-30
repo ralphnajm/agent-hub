@@ -55,7 +55,7 @@ sh python3 scripts/mcp-call.py "second thread" task_create "{\"title\": \"Pick a
 wait 500
 nolog Desktop notification: AH-2
 sh python3 scripts/mcp-call.py "second thread" task_update '{"id": "t2", "status": "to_do"}'
-log Desktop notification: AH-2: Pick a logo: Assigned to you
+log Desktop notification: AH-2: Pick a logo: Hub assigned it to you
 shot notified
 restart
 # Nothing to wait for: no second notification comes after the restart.

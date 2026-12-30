@@ -1,0 +1,40 @@
+# In a 900px window what's open from the inbox is in one column: a ticket's properties come under its
+# text, and its keys go to them. The controls of a plan and a pull request fit.
+# setup: python3 -c 'import json, sys; from pathlib import Path; p = Path(sys.argv[1]); s = json.loads(p.read_text()); s["main_window"].update(width=900, height=700); p.write_text(json.dumps(s))' "$XDG/config/agent-hub/settings.json"
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000000b-1-0 "Hubie chat"
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
+click Hubie
+text Message Hubie
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Export the board as CSV", "purpose": "Teams paste the board into spreadsheets by hand.\n\n- One row per ticket, subtasks after their parent\n- Dates in ISO 8601", "assignee": "bot:hubie"}' AH-1
+sh python3 scripts/mcp-call.py "Hubie chat" task_update '{"id": "t1", "status": "blocked", "comment": "Commas or semicolons, @you?"}'
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Login link", "assignee": "operator", "status": "to_do"}' AH-2
+sh python3 scripts/mcp-call.py "Hubie chat" task_plan '{"id": "t2", "plan": "# Login link\n\nThree steps. The first adds a link that works once, for ten minutes, to the email the user signs in with."}'
+sh python3 scripts/mcp-call.py "Hubie chat" pull_request_open "{\"repo\": \"$REPO\", \"branch\": \"work\", \"target\": \"main\", \"title\": \"Say more about the demo\", \"summary\": \"The README says what the demo is for.\"}" "Pull request PR-1"
+click Inbox, 3 unread
+key k
+text AH-1, current page
+notext Hide ticket properties
+settled
+shot ticket
+# S goes to the status under the text.
+key Return
+key s
+text Change status…
+shot status
+key Escape
+key Escape
+key k
+text DOC-1, current page
+fits Back to Inbox | Approve the plan | Send back the plan
+settled
+shot plan
+click Send back the plan
+fits Back to Inbox | Send the plan back | Cancel
+shot send-back
+click Cancel
+click Back to Inbox
+key k
+text PR-1, current page
+settled
+shot pull-request

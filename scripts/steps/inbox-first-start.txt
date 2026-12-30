@@ -1,0 +1,29 @@
+# The first start with the inbox finds what asks the operator something then, all unread and untold: a
+# question and a plan, not a ticket that's only theirs. What they delete stays deleted at the next start.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000000b-1-0 "Hubie chat"
+click Hubie
+text Message Hubie
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Only theirs", "assignee": "operator", "status": "to_do"}' AH-1
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Asks something", "assignee": "bot:hubie"}' AH-2
+sh python3 scripts/mcp-call.py "Hubie chat" task_update '{"id": "t2", "status": "blocked", "comment": "Which one, @you?"}'
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Has a plan", "assignee": "operator", "status": "to_do"}' AH-3
+sh python3 scripts/mcp-call.py "Hubie chat" task_plan '{"id": "t3", "plan": "1. Read it"}'
+text Inbox, 3 unread
+# As it was before there was an inbox.
+sh python3 -c 'import sqlite3, sys; db = sqlite3.connect(sys.argv[1], timeout=20); db.execute("DELETE FROM entities WHERE kind = ?", ("inbox_entry",)); db.execute("DELETE FROM entities WHERE kind = ? AND id = ?", ("imported", "inbox")); db.commit()' "$XDG/data/agent-hub/hub.db"
+sh cat "$XDG"/state/agent-hub/logs/* | grep -c "Desktop notification" > "$XDG/told"
+restart
+within 30 text Inbox, 2 unread
+click Inbox, 2 unread
+text AH-2 Asks something, unread
+text AH-3 Has a plan, unread
+notext AH-1 Only theirs, unread
+sh test "$(cat "$XDG"/state/agent-hub/logs/* | grep -c "Desktop notification")" = "$(cat "$XDG/told")"
+shot first
+key j
+key BackSpace
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND json_extract(body, '$.deleted') = 1 => 1
+restart
+within 30 textmatch AH-[23] .*
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' AND json_extract(body, '$.deleted') = 1 => 1

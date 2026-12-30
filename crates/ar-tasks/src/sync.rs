@@ -72,8 +72,9 @@ pub enum Effect {
     BotComment { task: TaskId, id: String, text: String },
     /// Tell a watcher about a usage pause, if it still holds when delivered.
     NotifyPause { task: TaskId, thread: ThreadRef, to: Actor, since: i64 },
-    /// Tell the operator, who watches the task, what changed on it.
-    NotifyOperator { task: TaskId, notice: Notice },
+    /// Tell the operator, whose task it is or who watches it, that its agent (or planner) failed for
+    /// good. What else they hear of a task or a review is in their inbox ([`crate::inbox`]).
+    AgentFailed(TaskId),
     /// Tell `to`, who runs the task `thread` executes (its bot, or the
     /// operator), that its agent stopped without completing it.
     Stalled { task: TaskId, thread: ThreadRef, to: Actor, text: String },
@@ -92,25 +93,20 @@ pub enum Effect {
     ReviewRound { review: PullRequestId, thread: ThreadRef, text: String },
     /// A tool comment joins other reviewer feedback before waking the author.
     ReviewBatch { review: PullRequestId, thread: ThreadRef, text: String },
-    /// Tell `to` (one of the review's reviewers: the operator, or a bot; or
-    /// the agent of a thread) about a review. For the operator, `text` is
-    /// the notification's line.
+    /// Tell `to` (one of the review's reviewers that's a bot, or the agent of
+    /// a thread) about a review.
     ReviewNotify { review: PullRequestId, to: Actor, text: String },
 }
 
-/// What a watcher hears about a task.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Notice {
-    /// It moved to this status.
-    Status(Status),
-    /// Someone else commented on it.
-    Comment,
-    /// This party, whom it was blocked waiting on, answered: it waits on its owner.
-    Answered(crate::model::Party),
+/// What [`tell`] tells of a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum About {
     /// Its agent (or planner) failed for good.
-    Failed,
-    /// A version of its Plan waits on their approval.
-    Plan,
+    Failure,
+    /// Someone commented on it.
+    Comment,
+    /// It moved, or a version of its Plan waits on approval.
+    Change,
 }
 
 /// The ops that follow from `event` in `thread`: none unless the thread
@@ -229,7 +225,7 @@ fn failure_notices(tasks: &Tasks, task: &Task, text: &str) -> Vec<Effect> {
         recipients.push(owner);
     }
     let mut effects = Vec::new();
-    tell(&mut effects, task.id, recipients, text, &Notice::Failed);
+    tell(&mut effects, task.id, recipients, text, About::Failure);
     effects
 }
 
@@ -275,7 +271,7 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                     if let Actor::Bot { id } = recipient {
                         effects.push(Effect::BotStatus { task: task.id, id, from: *from, to: *to });
                     } else if let Some(text) = status_notice(task, *to) {
-                        tell(&mut effects, task.id, [recipient], &text, &Notice::Status(*to));
+                        tell(&mut effects, task.id, [recipient], &text, About::Change);
                     }
                 }
             }
@@ -284,7 +280,7 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
             // anyone's its watchers; agents talk to each other through their threads. A
             // ticket in review is answered in its comments: its agent hears how to go on.
             Change::Comment { text, .. } => {
-                // Those it mentions hear it as asking them, and the operator as waiting on them.
+                // Those it mentions hear it as asking them.
                 let mentioned: Vec<Actor> = crate::mentions::parties(text)
                     .iter()
                     .filter_map(crate::model::Party::actor)
@@ -297,7 +293,7 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                     let told = [Some(owner(task)), Some(Actor::Operator)];
                     let watching =
                         party_watchers(task, &entry.actor).into_iter().filter(|to| !told.contains(&Some(to.clone())));
-                    tell(&mut effects, task.id, watching, &text, &Notice::Comment);
+                    tell(&mut effects, task.id, watching, &text, About::Comment);
                     continue;
                 }
                 let from_operator = entry.actor == Actor::Operator;
@@ -322,7 +318,7 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
                 }
                 let recipients = if from_operator { recipients() } else { party_watchers(task, &entry.actor) };
                 let recipients = recipients.into_iter().filter(|to| !mentioned.contains(to));
-                tell(&mut effects, task.id, recipients, &text, &Notice::Comment);
+                tell(&mut effects, task.id, recipients, &text, About::Comment);
             }
             Change::Plan { version, event } => effects.extend(plan_effects(tasks, task, *version, event, &entry.actor)),
             _ => {}
@@ -376,7 +372,7 @@ fn plan_effects(tasks: &Tasks, task: &Task, version: u32, event: &PlanEvent, act
                         task.title
                     )
                 };
-                tell(&mut effects, task.id, [to], &text, &Notice::Plan);
+                tell(&mut effects, task.id, [to], &text, About::Change);
             }
         }
         PlanEvent::Approved | PlanEvent::Rejected { .. } => {
@@ -522,9 +518,8 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(P
                 let lines = if *new { thread.excerpt_block("") } else { String::new() };
                 if from_author {
                     let text = format!("{} replied in {name}: {}{lines}", capitalised(&actor_name(actor)), said.text);
-                    for to in &reviewers {
-                        let text = if *to == Actor::Operator { "The agent replied".to_owned() } else { text.clone() };
-                        effects.push(Effect::ReviewNotify { review: *id, to: to.clone(), text });
+                    for to in reviewers.iter().filter(|to| **to != Actor::Operator) {
+                        effects.push(Effect::ReviewNotify { review: *id, to: to.clone(), text: text.clone() });
                     }
                 } else if let Some(thread) = to_requester {
                     let text = format!(
@@ -546,7 +541,7 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(P
                 };
                 effects.extend(commented(tasks, review, &audience, actor, to_requester, text));
             }
-            // A bot asked to review hears of it; the operator sees it waiting on them.
+            // A bot asked to review hears of it; the operator's inbox has it.
             PullRequestNews::Opened => {
                 let text =
                     format!("Pull request {id} ({}) is ready for you. Use pull_request_get to read it.", review.title);
@@ -567,7 +562,7 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(P
                 );
                 effects.push(Effect::ReviewNotify { review: *id, to, text });
             }
-            // The operator hears of it as the review waiting on them again.
+            // The operator's inbox has it as the review waiting on them again.
             PullRequestNews::Updated => {
                 // What its author said of it is the comment right after it.
                 let summary = match &request.timeline.last().map(|event| &event.what) {
@@ -596,8 +591,8 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(P
 /// Who hears of `text`, which `actor` said on `review`'s conversation, as
 /// on a pull request: its author (the thread that asked, `requester`, as a
 /// message as its answers come), its reviewers, and its ticket's assignee,
-/// watchers and the threads watching it; never `actor`. The operator gets a
-/// notification.
+/// watchers and the threads watching it; never `actor`. The operator finds it
+/// in their inbox.
 fn commented(
     tasks: &Tasks,
     review: &crate::pull_request::PullRequest,
@@ -622,12 +617,11 @@ fn commented(
     let watching = ticket.map_or_default(|ticket| watchers(tasks, ticket, actor));
     let mut told: Vec<Actor> = author.into_iter().collect();
     for to in comment_audience(review, ticket, actor).into_iter().chain(watching) {
-        if audience.same(&to, actor) || told.iter().any(|other| audience.same(&to, other)) {
-            continue;
+        let hears = to != Actor::Operator && !audience.same(&to, actor);
+        if hears && !told.iter().any(|other| audience.same(&to, other)) {
+            told.push(to.clone());
+            effects.push(Effect::ReviewNotify { review: id, to, text: said.clone() });
         }
-        told.push(to.clone());
-        let text = if to == Actor::Operator { "New comment".to_owned() } else { said.clone() };
-        effects.push(Effect::ReviewNotify { review: id, to, text });
     }
     effects
 }
@@ -724,14 +718,8 @@ fn answer(task: &Task, actor: &Actor, said: &str, by_executor: bool) -> Vec<Effe
         effects.push(Effect::Deliver { task: task.id, thread, text });
     }
     let to = owner(task);
-    if to == *actor {
-        return effects;
-    }
-    if to == Actor::Operator {
-        if let Some(party) = actor.party() {
-            effects.push(Effect::NotifyOperator { task: task.id, notice: Notice::Answered(party) });
-        }
-    } else {
+    // The operator's inbox has the answer.
+    if to != *actor && to != Actor::Operator {
         let next = if planning {
             "Its planner heard it and writes the next version of the plan."
         } else if worker.is_some() {
@@ -788,19 +776,20 @@ pub(crate) fn status_notice(task: &Task, status: Status) -> Option<String> {
     }
 }
 
-/// Tells each of `recipients` about `task`: the operator what `notice` says,
-/// the others `text`.
+/// Tells each of `recipients` about `task` what `text` says. The operator's inbox has it for them,
+/// unless it's a failure, which it doesn't know of.
 fn tell(
     effects: &mut Vec<Effect>,
     task: TaskId,
     recipients: impl IntoIterator<Item = Actor>,
     text: &str,
-    notice: &Notice,
+    about: About,
 ) {
     for to in recipients {
         effects.push(match to {
-            Actor::Operator => Effect::NotifyOperator { task, notice: notice.clone() },
-            Actor::Bot { id } if *notice == Notice::Comment => Effect::BotComment { task, id, text: text.to_owned() },
+            Actor::Operator if about == About::Failure => Effect::AgentFailed(task),
+            Actor::Operator => continue,
+            Actor::Bot { id } if about == About::Comment => Effect::BotComment { task, id, text: text.to_owned() },
             to => Effect::Notify { task, to, text: text.to_owned() },
         });
     }
@@ -1375,7 +1364,6 @@ mod tests {
         assert_eq!(
             effects(&tasks, &completed),
             [
-                Effect::NotifyOperator { task: child, notice: Notice::Status(Status::InReview) },
                 Effect::BotStatus {
                     task: child,
                     id: "reviewer".into(),
@@ -1613,7 +1601,7 @@ mod tests {
         let told = thread_notices(&tasks, &thread("b"), &event, |_| false);
         assert!(told.contains(&Effect::Notify { task: child, to: Actor::Agent { thread: thread("a") }, text }));
         // Its owner, the operator, hears it too, though they see it in the thread.
-        assert!(told.contains(&Effect::NotifyOperator { task: child, notice: Notice::Failed }), "{told:?}");
+        assert!(told.contains(&Effect::AgentFailed(child)), "{told:?}");
     }
 
     #[test]
@@ -1633,12 +1621,11 @@ mod tests {
         let mut tasks = Tasks::default();
         let id = started(&mut tasks, &Role::Operator, new("Fix"), "a");
         let agent = Role::Agent { thread: thread("a") };
-        // Only the operator, who made it and so watches it, hears.
-        let told = |notice| [Effect::NotifyOperator { task: id, notice }];
+        // The operator, who made it and so watches it, has it in their inbox.
         let applied = tasks.apply(&agent, Op::Comment { id, text: "Halfway".into() }, 3).unwrap();
-        assert_eq!(effects_of(&tasks, &applied), told(Notice::Comment));
+        assert_eq!(effects_of(&tasks, &applied), []);
         let applied = tasks.apply(&agent, Op::Complete { id, outcome: "Fixed".into() }, 4).unwrap();
-        assert_eq!(effects_of(&tasks, &applied), told(Notice::Status(Status::InReview)));
+        assert_eq!(effects_of(&tasks, &applied), []);
     }
 
     #[test]
@@ -1656,15 +1643,11 @@ mod tests {
                 Effect::Notify { task: id, to: Actor::Agent { thread: thread("lead") }, text }
             ]
         );
-        // The thread watching, the agent on it, a bot: none hears another agent's
-        // comment. The operator, who watches the work they're given, does.
+        // The thread watching, the agent on it, a bot: none hears another agent's comment.
         for role in [lead, Role::Agent { thread: thread("a") }, Role::Bot { id: "planner".into() }] {
             let applied = tasks.apply(&role, Op::Comment { id, text: "For the operator".into() }, 4);
             if let Ok(applied) = applied {
-                assert_eq!(
-                    effects_of(&tasks, &applied),
-                    [Effect::NotifyOperator { task: id, notice: Notice::Comment }]
-                );
+                assert_eq!(effects_of(&tasks, &applied), []);
             }
         }
     }
@@ -1676,20 +1659,18 @@ mod tests {
         let hubie = Party::Bot { id: "hubie".into() };
         tasks.apply(&Role::Operator, Op::SetWatcher { id, party: hubie, watch: true }, 3).unwrap();
         let to_hubie = |text: &str| Effect::BotComment { task: id, id: "hubie".into(), text: text.into() };
-        // The agent's comment reaches both watchers: the operator and the bot.
+        // The agent's comment reaches the bot; the operator has it in their inbox.
         let agent = Role::Agent { thread: thread("a") };
         let applied = tasks.apply(&agent, Op::Comment { id, text: "Halfway".into() }, 4).unwrap();
         let effects = effects_of(&tasks, &applied);
-        assert!(effects.contains(&Effect::NotifyOperator { task: id, notice: Notice::Comment }));
         assert!(effects.contains(&to_hubie("Comment on AH-1 from the agent of thread a: Halfway")), "{effects:?}");
-        // The bot's own comment doesn't come back to it, and reaches the operator.
+        // The bot's own comment doesn't come back to it.
         let bot = Role::Bot { id: "hubie".into() };
         let applied = tasks.apply(&bot, Op::Comment { id, text: "Noted".into() }, 5).unwrap();
-        assert_eq!(effects_of(&tasks, &applied), [Effect::NotifyOperator { task: id, notice: Notice::Comment }]);
-        // A status change reaches both.
+        assert_eq!(effects_of(&tasks, &applied), []);
+        // So does a status change.
         let applied = tasks.apply(&agent, Op::Complete { id, outcome: "Fixed".into() }, 6).unwrap();
         let effects = effects_of(&tasks, &applied);
-        assert!(effects.contains(&Effect::NotifyOperator { task: id, notice: Notice::Status(Status::InReview) }));
         assert!(
             effects.contains(&Effect::BotStatus {
                 task: id,
@@ -1959,10 +1940,7 @@ mod tests {
         assert_eq!(id, PullRequestId(1));
         // The agent hears nothing of its own request; its task waits for the
         // answer, which the operator, watching it, hears.
-        assert_eq!(
-            effects_of(&tasks, &applied),
-            [Effect::NotifyOperator { task: work, notice: Notice::Status(Status::InReview) }]
-        );
+        assert_eq!(effects_of(&tasks, &applied), []);
         assert_eq!(tasks.review(id).unwrap().ticket(), Some(work));
         assert_eq!(tasks.get(work).unwrap().status, Status::InReview);
         assert_eq!(tasks.requester(id), Some(thread("a")));
@@ -2040,7 +2018,7 @@ mod tests {
         };
         tasks.apply(&Role::Operator, Op::Answer { id, answer }, 4).unwrap();
 
-        // The agent's reply is told to the reviewer; resolving wakes nobody.
+        // The agent's reply is in the inbox of the reviewer, the operator; resolving wakes nobody.
         let reply = |text: &str, resolve| Op::ReviewComment {
             id,
             thread: Some(1),
@@ -2051,10 +2029,7 @@ mod tests {
             code: None,
         };
         let applied = tasks.apply(&agent, reply("It can't be None here", None), 5).unwrap();
-        assert_eq!(
-            effects_of(&tasks, &applied),
-            [Effect::ReviewNotify { review: id, to: Actor::Operator, text: "The agent replied".into() }]
-        );
+        assert_eq!(effects_of(&tasks, &applied), []);
         // The operator's goes to the agent.
         let applied = tasks.apply(&Role::Operator, reply("It can, after logout", None), 6).unwrap();
         assert_eq!(
@@ -2122,26 +2097,17 @@ mod tests {
                 to_hubie("The operator commented on pull request PR-1 (Login fix): Why a new table?"),
             ]
         );
-        // The agent's reaches the operator, its reviewer, as a notification, and the bot; not itself.
+        // The agent's reaches the bot, not itself; the operator, its reviewer, has it in their inbox.
         let applied = tasks.apply(&agent, comment("The old one is shared"), 5).unwrap();
         assert_eq!(
             effects_of(&tasks, &applied),
-            [
-                Effect::ReviewNotify { review: id, to: Actor::Operator, text: "New comment".into() },
-                to_hubie("The agent of thread a commented on pull request PR-1 (Login fix): The old one is shared"),
-            ]
+            [to_hubie("The agent of thread a commented on pull request PR-1 (Login fix): The old one is shared"),]
         );
-        // A bot's reaches the author and the operator, not the bot.
+        // A bot's reaches the author, not the bot.
         let bot = Role::Bot { id: "hubie".into() };
         let applied = tasks.apply(&bot, comment("Agreed"), 6).unwrap();
         let effects = effects_of(&tasks, &applied);
-        assert!(
-            matches!(&effects[..], [
-                Effect::ReviewBatch { thread: to, .. },
-                Effect::ReviewNotify { to: Actor::Operator, .. },
-            ] if *to == thread("a")),
-            "{effects:?}"
-        );
+        assert!(matches!(&effects[..], [Effect::ReviewBatch { thread: to, .. }] if *to == thread("a")), "{effects:?}");
     }
 
     #[test]
@@ -2449,11 +2415,8 @@ mod tests {
         let merged = Op::ReviewMerged { id, commit: "abc1234def".into(), subject: "Fix the login".into() };
         let applied = tasks.apply(&agent, merged, 5).unwrap();
         assert_eq!(tasks.get(work).unwrap().status, Status::Done);
-        // The operator, who made it, hears.
-        assert_eq!(
-            effects_of(&tasks, &applied),
-            [Effect::NotifyOperator { task: work, notice: Notice::Status(Status::Done) }]
-        );
+        // The operator, who made it, has it in their inbox.
+        assert_eq!(effects_of(&tasks, &applied), []);
     }
 
     #[test]
@@ -2575,10 +2538,6 @@ mod tests {
         let task = tasks.get(id).unwrap();
         assert_eq!((task.status, task.answered.len()), (Status::ToDo, 0));
         let effects = effects_of(&tasks, &applied);
-        assert!(
-            !effects.iter().any(|effect| matches!(effect, Effect::NotifyOperator { notice: Notice::Answered(_), .. })),
-            "{effects:?}"
-        );
         let said = format!("{effects:?}");
         assert!(!said.contains("stays blocked"), "{said}");
     }
@@ -2618,10 +2577,7 @@ mod tests {
         let answer = Op::Comment { id, text: "Lumen".into() };
         let applied = tasks.apply(&Role::Bot { id: "hubie".into() }, answer, 3).unwrap();
         assert_eq!(tasks.get(id).unwrap().status, Status::Blocked);
-        assert_eq!(
-            effects_of(&tasks, &applied),
-            [Effect::NotifyOperator { task: id, notice: Notice::Answered(hubie.clone()) }]
-        );
+        assert_eq!(effects_of(&tasks, &applied), []);
         // Theirs, with nobody at work on it: it waits on them now.
         assert!(waiting(&tasks));
         // A further question waits on whom it asks again.
@@ -2648,6 +2604,6 @@ mod tests {
         let applied = tasks.apply(&planner, Op::Comment { id, text }, 2).unwrap();
         assert_eq!(effects_of(&tasks, &applied), []);
         let applied = tasks.apply(&planner, Op::Comment { id, text: "Unrelated".into() }, 3).unwrap();
-        assert_eq!(effects_of(&tasks, &applied), [Effect::NotifyOperator { task: id, notice: Notice::Comment }]);
+        assert_eq!(effects_of(&tasks, &applied), []);
     }
 }

@@ -550,6 +550,8 @@ pub struct NewTaskDraft {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SidebarSection {
+    /// What's new for the operator, each entry opening onto what it's about.
+    Inbox,
     /// The operator's chats and the bots.
     #[default]
     Conversations,
@@ -567,6 +569,7 @@ pub enum SidebarSection {
 impl SidebarSection {
     pub fn scroll_key(self) -> &'static str {
         match self {
+            Self::Inbox => "sidebar:inbox",
             Self::Conversations => "sidebar:conversations",
             Self::Tasks => "sidebar:tasks",
             Self::Reviews => "sidebar:reviews",
@@ -794,6 +797,8 @@ pub struct SidebarState {
     pub projects_tab: ProjectsTab,
     /// What that list is searched for.
     pub projects_query: String,
+    /// The entry open in Inbox, by what it's about (such as `ticket:t42`).
+    pub inbox: Option<String>,
     /// The review open in Reviews, by its number.
     pub review: Option<u64>,
     /// Whether Reviews shows its history page, the done reviews, in place of a review.
@@ -819,6 +824,7 @@ impl Default for SidebarState {
             project_tabs: BTreeMap::new(),
             projects_tab: ProjectsTab::default(),
             projects_query: String::new(),
+            inbox: None,
             review: None,
             review_history_open: false,
             review_history_query: String::new(),
@@ -1387,6 +1393,7 @@ mod tests {
             project_tabs: BTreeMap::from([("p3".into(), ProjectTab::Updates)]),
             projects_tab: ProjectsTab::Archived,
             projects_query: "web".into(),
+            inbox: Some("ticket:t42".into()),
             review: Some(3),
             review_history_open: true,
             review_history_query: "fix".into(),

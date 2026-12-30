@@ -29,6 +29,7 @@ mod grouping;
 mod host_mark;
 mod hover_card;
 mod icons;
+mod inbox;
 mod keep_place;
 mod lightbox;
 mod marks;

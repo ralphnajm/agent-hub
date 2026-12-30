@@ -1,0 +1,82 @@
+# The inbox's keys, Linear's, while the list has the focus: J, K and the arrows move and open, Enter
+# goes into the page and Escape comes back, U marks read or unread, Alt+U all as read, Backspace and
+# Delete delete the entry, with Undo, and Shift+Backspace every read one. The list's Delete never
+# reaches the ticket: none is deleted, and nothing asks to.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000000b-1-0 "Hubie chat"
+click Hubie
+text Message Hubie
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "First", "assignee": "operator", "status": "to_do"}'
+text Inbox, 1 unread
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Second", "assignee": "operator", "status": "to_do"}'
+text Inbox, 2 unread
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Third", "assignee": "operator", "status": "to_do"}'
+text Inbox, 3 unread
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Fourth", "assignee": "operator", "status": "to_do"}'
+text Inbox, 4 unread
+click Inbox, 4 unread
+textcount 1 AH-4 Fourth, unread
+key j
+text AH-4, current page
+text AH-4 Fourth
+text Inbox, 3 unread
+key Down
+text AH-3, current page
+key k
+text AH-4, current page
+# Into the ticket and back: its own keys work there.
+key Return
+key s
+text Change status…
+key Escape
+key Escape
+# U in the list, not S.
+key u
+text AH-4 Fourth, unread
+key u
+text AH-4 Fourth
+notext AH-4 Fourth, unread
+# Backspace deletes the entry, and the next one opens.
+key BackSpace
+notext AH-4 Fourth
+text AH-3, current page
+entity inbox_entry subject=ticket:t4 deleted=true
+shot deleted
+click Undo
+text AH-4 Fourth
+entity inbox_entry subject=ticket:t4 unread=false
+# So does Delete, held too, and on the last one.
+click AH-1 First, unread
+text AH-1, current page
+hold Delete 1200
+notext AH-1 First
+text AH-2, current page
+entity inbox_entry subject=ticket:t1 deleted=true
+noentity inbox_entry subject=ticket:t2 deleted=true
+notext Delete ticket?
+# On the page itself, Delete is the ticket's own, which asks.
+key Return
+key Delete
+text Delete ticket?
+click Cancel
+key Escape
+sh python3 scripts/mcp-call.py "Hubie chat" task_comment '{"id": "t3", "text": "One more thing, @you."}'
+text AH-3 Third, unread
+key alt+u
+text Inbox
+notext AH-3 Third, unread
+key k k
+text AH-3, current page
+key u
+key shift+BackSpace
+textcount 1 AH-3 Third, unread
+notext AH-4 Fourth
+notext AH-2 Second
+text AH-3, current page
+shot read-deleted
+click Undo
+text AH-4 Fourth
+text AH-2 Second
+# Every ticket is as it was, and in every list.
+sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.deleted') IS NOT 1 AND json_extract(body, '$.status') = 'to_do' => 4
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' => 4

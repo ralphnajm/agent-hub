@@ -46,7 +46,7 @@ pub(super) fn search_inputs(
 }
 
 pub(super) fn scroll_handles() -> BTreeMap<Rail, ScrollHandle> {
-    [Rail::Conversations, Rail::Tasks, Rail::Reviews, Rail::Repos, Rail::Documents, Rail::Settings]
+    [Rail::Inbox, Rail::Conversations, Rail::Tasks, Rail::Reviews, Rail::Repos, Rail::Documents, Rail::Settings]
         .into_iter()
         .map(|section| {
             let handle = ScrollHandle::new();
@@ -160,7 +160,7 @@ impl WorkspaceView {
             .operator
             .as_ref()
             .map_or_else(|| "Settings".into(), |(_, profile)| format!("{} · Settings", profile.name).into());
-        let entry = |id, glyph, label, section, count, cx: &mut Context<Self>| {
+        let entry = |id, glyph, label: &'static str, section, count, cx: &mut Context<Self>| {
             div()
                 .relative()
                 .child(
@@ -170,10 +170,18 @@ impl WorkspaceView {
                         .size(NAV_BUTTON_SIZE)
                         .p_0()
                         .child(icon(glyph, IconSize::Lg))
-                        .accessibility_label(label)
+                        .accessibility_label(if section == Rail::Inbox && count > 0 {
+                            format!("{label}, {count} unread").into()
+                        } else {
+                            SharedString::from(label)
+                        })
                         .tooltip(label)
                         .selected(self.rail() == section)
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            if section == Rail::Inbox {
+                                this.show_inbox(window, cx);
+                                return;
+                            }
                             this.show_rail(section, cx);
                             // The section as it was left, whose keys work at once.
                             if section == Rail::Reviews && this.page_on_top().is_none() {
@@ -197,6 +205,7 @@ impl WorkspaceView {
             .border_r_1()
             .border_color(theme.sidebar_border)
             .text_color(theme.sidebar_foreground)
+            .child(entry("rail-inbox", IconName::Inbox, "Inbox", Rail::Inbox, self.inbox_unread(cx), cx))
             .child(entry(
                 "rail-conversations",
                 IconName::MessagesSquare,
@@ -249,9 +258,10 @@ impl WorkspaceView {
         let width = Split::section(window, cx).width;
         let input = match section {
             Rail::Settings => self.app_settings.as_ref().map(|page| page.read(cx).search_input().clone()),
-            Rail::Conversations | Rail::Tasks | Rail::Reviews | Rail::Repos | Rail::Documents => None,
+            Rail::Inbox | Rail::Conversations | Rail::Tasks | Rail::Reviews | Rail::Repos | Rail::Documents => None,
         };
         let body = match section {
+            Rail::Inbox => self.render_inbox_sidebar(window, cx),
             Rail::Conversations => self.render_conversations(cx),
             Rail::Tasks => self.render_tickets_sidebar(cx),
             Rail::Reviews => self.render_reviews_sidebar(cx),
@@ -295,7 +305,7 @@ impl WorkspaceView {
                     .min_h_0()
                     .flex_1()
                     .w_full()
-                    .when(!matches!(section, Rail::Conversations | Rail::Reviews), |scroll| {
+                    .when(!matches!(section, Rail::Inbox | Rail::Conversations | Rail::Reviews), |scroll| {
                         scroll.overflow_y_scroll().track_scroll(&self.sidebar_scroll[&section])
                     })
                     .child(body),

@@ -9,6 +9,8 @@ notes of its GitHub release.
 
 ### Added
 
+- An inbox, first in the left rail with a count of what's unread: your tickets, plans and pull requests with news, one entry each, newest first. It says who did what: a question, a plan to approve, a review asked of you, an answer, finished work. Click an entry to open the ticket, plan or pull request itself beside the list, at the comment it's about, and answer, approve or change it right there. Opening it anywhere marks it read. Right-click an entry to mark it unread or delete it, which never touches the ticket or pull request and has Undo. The … menu marks all as read or deletes all read. The first time, it holds what waits on you now.
+- Keys in the inbox, as in Linear: J and K or the arrows move, Enter goes into the page and Escape comes back, U marks read or unread, Alt+U marks all as read, Backspace or Delete deletes, and Shift+Backspace deletes all read.
 - Triage, in the Tickets sidebar: the tickets that came in and nobody has decided on yet, those in Linear's Triage and those your agents and bots file for nobody. They're no longer in Backlog. Each row there has buttons to accept the ticket to Backlog or To do or cancel it, and its assignee to pick; on the ticket's page, pick a status. Linear moves it out of its Triage then. Assigning, editing or asking about a ticket leaves it there. The filter menu has a Triage filter for your own views.
 - A repo in Repos opens on its commit graph: every branch's commits, local and remote, on lines that show where they part and merge, with the branches and tags on them. It loads as you scroll, follows new commits by itself, and stays quick on a history of tens of thousands of commits. Pick a commit to see its files beside it.
 - A commit picked in Repos shows in full: its message, who committed it if that's someone else, its parents, each a click away, and its files with the lines added and removed. A merge is compared with its first parent. A file's diff opens at once even in a very large commit.
@@ -68,7 +70,8 @@ notes of its GitHub release.
 
 - The way back is a path in the title bar, on every page: "Hubie › AH-467 › PR-12". It starts where you came from, a bot, a chat, a tickets view, a project, a pull request, a document or a repo, and each step is a link back to that page as you left it, with its place and what you were writing. Escape goes one step back. The back arrows are gone. Each section of the rail keeps its path, also after a restart, and what's deleted leaves it.
 - Tickets, pull requests, documents, a process's output and files opened from a chat fill the window beside the sidebar, instead of squeezing in beside the chat. The chat stays as it was under them: its place, your draft and a running turn. The list of files stays beside a file you opened from it.
-- A page opened from the global search, a notification or Next pull request starts afresh in its own section, such as "All tickets › AH-1".
+- Desktop notifications about tickets and pull requests come from the inbox: one for each piece of news, with who did it and what they said. A click opens the entry there. What you're looking at doesn't notify, unless Agent Hub is behind another window.
+- A page opened from the global search or Next pull request starts afresh in its own section, such as "All tickets › AH-1".
 - The link to Linear or GitHub is a row of the properties, on tickets, pull requests, projects and documents, in place of the chip in the title bar.
 - A pull request's title is over its tabs, so Files shows it too, and the sidebar stays beside a pull request.
 - A bot's title bar shows its name without its tagline, which is in its settings, and a chat's shows its title.

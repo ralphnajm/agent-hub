@@ -707,6 +707,8 @@ pub struct PullRequestScreen {
     /// The Overview's scroll, and what holds the reader's place in it as it changes.
     overview_scroll: ScrollHandle,
     keep_place: KeepPlace,
+    /// Its properties come under the Overview's stream, where there's no room beside it.
+    pub one_column: bool,
     add_drag: Rc<AddDrag>,
     /// The search of the changes, while its bar is open.
     find: Option<find::Find>,
@@ -830,6 +832,7 @@ impl PullRequestScreen {
             scroll_selection: Rc::default(),
             overview_scroll: ScrollHandle::new(),
             keep_place: KeepPlace::default(),
+            one_column: false,
             add_drag: Rc::default(),
             find: None,
             focus: cx.focus_handle(),
@@ -1567,6 +1570,26 @@ impl PullRequestScreen {
         }
     }
 
+    /// Goes to `comment` in the Overview, its thread open.
+    pub fn show_comment(&mut self, comment: CommentRef, cx: &mut Context<Self>) {
+        let Some(request) = self.reviews.read(cx).request(self.id) else { return };
+        let event = match comment {
+            CommentRef::Thread { thread, .. } => request.timeline.iter().position(|event| match &event.what {
+                PullRequestChange::Submitted { threads, .. } => threads.contains(&thread),
+                PullRequestChange::Commented { thread: started } => *started == thread,
+                _ => false,
+            }),
+            CommentRef::Overview { .. } | CommentRef::Answer { .. } => request.event_index(comment),
+        };
+        let row = event.map_or_else(|| "unplaced".to_owned(), |index| event_anchor(index, &request.timeline[index]));
+        if let CommentRef::Thread { thread, .. } = comment {
+            self.overview_open.insert(thread);
+        }
+        self.tab = ScreenTab::Overview;
+        self.keep_place.jump_to(row);
+        cx.notify();
+    }
+
     /// Opens a thread's compact card in the Overview in place, or folds it again.
     fn toggle_in_overview(&mut self, thread: u64, cx: &mut Context<Self>) {
         if !self.overview_open.remove(&thread) {
@@ -1754,8 +1777,9 @@ impl PullRequestScreen {
     /// What the top bar has on the right: the checks, and hiding the properties.
     pub fn header_actions(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let checks = self.render_checks_button(cx).map(IntoElement::into_any_element);
-        let properties = pane_toggle(Pane::ReviewProperties, Side::Right, "pull request properties");
-        checks.into_iter().chain([properties.into_any_element()]).collect()
+        let properties = (!self.one_column)
+            .then(|| pane_toggle(Pane::ReviewProperties, Side::Right, "pull request properties").into_any_element());
+        checks.into_iter().chain(properties).collect()
     }
 
     /// The title over the tabs, so it's there on each: up to two lines, all of it on hover, and
@@ -2859,6 +2883,13 @@ impl PullRequestScreen {
         }
         let scroll = div().id("review-overview").size_full().overflow_y_scroll().track_scroll(&self.overview_scroll);
         let properties = self.render_properties(task, now, cx);
+        if self.one_column {
+            body = body.pb_2();
+            let properties = properties.w_full().px_4();
+            return keep
+                .column(&self.overview_scroll, scroll.child(body).child(keep.anchor("properties", properties)))
+                .into_any_element();
+        }
         let main = keep.column(&self.overview_scroll, scroll.child(body));
         let split = Split::panel(Pane::ReviewProperties, px(PROPERTIES_WIDTH), workspace_width(window, cx), window, cx);
         h_flex()
@@ -3151,16 +3182,7 @@ impl PullRequestScreen {
             for thread in started {
                 moment = moment.child(indented(self.render_started(thread, cx)));
             }
-            let remote = match &event.what {
-                PullRequestChange::Submitted { remote, .. } | PullRequestChange::Comment { remote, .. } => {
-                    remote.as_ref()
-                }
-                _ => None,
-            };
-            let anchor = remote
-                .and_then(|remote| remote.id.as_ref())
-                .map_or_else(|| format!("event:{index}"), |id| format!("remote:{id}"));
-            rows.push(self.keep_place.anchor(anchor, moment).into_any_element());
+            rows.push(self.keep_place.anchor(event_anchor(index, event), moment).into_any_element());
         }
         flush(&mut pushed, &mut rows);
         let rest: Vec<&CommentThread> = request.threads.iter().filter(|thread| !shown.contains(&thread.id)).collect();
@@ -3572,6 +3594,15 @@ impl Render for PullRequestScreen {
             .child(self.render_tabs(window, cx))
             .child(div().flex_1().min_h_0().child(content))
     }
+}
+
+/// What the Overview knows the row of `event`, the `index`th of the timeline, by.
+fn event_anchor(index: usize, event: &PullRequestEvent) -> String {
+    let remote = match &event.what {
+        PullRequestChange::Submitted { remote, .. } | PullRequestChange::Comment { remote, .. } => remote.as_ref(),
+        _ => None,
+    };
+    remote.and_then(|remote| remote.id.as_ref()).map_or_else(|| format!("event:{index}"), |id| format!("remote:{id}"))
 }
 
 /// The file of `new` a reader of `selected` in `old` stays at when the diff is replaced:

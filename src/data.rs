@@ -227,6 +227,7 @@ type Query<T> = Arc<dyn Fn(&Reader<'_>) -> Result<T, Error> + Send + Sync>;
 /// observe it to follow them.
 pub struct Live<T> {
     value: T,
+    query: Query<T>,
     _watch: Task<()>,
 }
 
@@ -245,6 +246,7 @@ impl<T: Default + Send + 'static> Live<T> {
             tracing::error!("Could not read {kinds:?}: {err}");
             T::default()
         });
+        let again = query.clone();
         cx.new(|cx: &mut Context<Self>| {
             let watch = cx.spawn(async move |this, cx| {
                 while let Ok(changed) = changes.recv().await {
@@ -270,7 +272,7 @@ impl<T: Default + Send + 'static> Live<T> {
                     }
                 }
             });
-            Self { value, _watch: watch }
+            Self { value, query: again, _watch: watch }
         })
     }
 }
@@ -297,6 +299,19 @@ pub fn follow_other_processes(cx: &mut App) {
         }
     })
     .detach();
+}
+
+impl<T: 'static> Live<T> {
+    /// Reads the query again now, for what goes on from a change just made here: the watch would bring
+    /// it only once this update is over.
+    pub fn read_again(&mut self, cx: &mut Context<Self>) {
+        let query = self.query.clone();
+        match hub(cx).read(|read| query(read)) {
+            Ok(value) => self.value = value,
+            Err(err) => tracing::error!("Could not read a live query again: {err}"),
+        }
+        cx.notify();
+    }
 }
 
 impl<T> Live<T> {

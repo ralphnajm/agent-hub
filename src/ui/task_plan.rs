@@ -11,6 +11,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
+use super::resize_handle::workspace_width;
 use super::task_detail::section_heading;
 use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
@@ -116,16 +117,23 @@ impl WorkspaceView {
 
     /// Approve and Send back for the document page's header: only on the document of a
     /// plan whose newest version is proposed.
-    pub(super) fn plan_decision_controls(&self, key: DocId, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn plan_decision_controls(
+        &self,
+        key: DocId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let Proposed { task: id, version: n } = self.proposed_plan(key)?;
         let note = self.sending_back.as_ref().filter(|sending| sending.task == id && sending.version == n);
         if let Some(sending) = note {
+            // The path keeps its place where it's narrow.
+            let narrow = workspace_width(window, cx) < px(super::breadcrumbs::NARROW);
             return Some(
                 h_flex()
                     .flex_none()
                     .gap_2()
                     .pr_3()
-                    .child(div().w(px(240.)).child(Input::new(&sending.input).small()))
+                    .child(div().w(px(if narrow { 140. } else { 240. })).child(Input::new(&sending.input).small()))
                     .child(
                         Button::new("send-back-plan")
                             .label("Send back")

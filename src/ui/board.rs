@@ -169,8 +169,9 @@ pub struct TaskPage {
     /// The ticket's title and description, while being edited in place.
     pub title: Option<Entity<InputState>>,
     pub purpose: Option<Entity<gpui_component::input::TextareaState>>,
-    /// Where the task page is scrolled to.
+    /// Where the task page is scrolled to, and what holds the reader's place or goes to a comment.
     pub page_scroll: gpui::ScrollHandle,
+    pub keep: super::keep_place::KeepPlace,
     /// The box for a new subtask's title, on the task page.
     pub subtask: Option<Entity<InputState>>,
     /// Whether its earlier reviews are unfolded.

@@ -35,6 +35,11 @@ other's way. The board shows who's on what, what's blocked, and what waits on yo
 
 ![The board: tickets by status, with the agents working on them](data/screenshots/board.png)
 
+### One inbox for what needs you
+
+Questions, plans to approve, reviews and finished work arrive in one list. Pick an entry and the ticket, plan or pull
+request opens beside it: answer or approve it there, and go on to the next.
+
 ### Agree on the plan before the code
 
 Move a ticket to Planning and a planner reads your code and writes down how the work should go. Approve it, or send it

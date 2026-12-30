@@ -1,0 +1,42 @@
+# A pull request that waits on the operator is an entry that opens the pull request, with its own
+# controls. A comment on it is news on the same entry, which opens at the comment. Approving there marks
+# it read and is no news.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000000b-1-0 "Hubie chat"
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && printf 'fn main() {\n    println!("hello");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
+click Hubie
+text Message Hubie
+sh python3 scripts/mcp-call.py "Hubie chat" pull_request_open "{\"repo\": \"$REPO\", \"branch\": \"work\", \"target\": \"main\", \"title\": \"Say more about the demo\", \"summary\": \"The README says what the demo is for, and the program says hello.\"}" "Pull request PR-1"
+click Inbox, 1 unread
+shot list
+click PR-1 Say more about the demo, unread
+text PR-1, current page
+text Approve
+entity inbox_entry subject=pull_request:r1 unread=false what.type=review_requested
+settled
+shot pull-request
+# While something else is open, a comment is news: told, and coming back opens the entry at it.
+click Conversations
+text Message Hubie
+sh python3 scripts/mcp-call.py "Hubie chat" pull_request_comment '{"pull_request":"r1","path":"README.md","line":5,"text":"Is this line enough?"}'
+log Desktop notification: PR-1: Say more about the demo: Hubie: Is this line enough?
+click Inbox, 1 unread
+text PR-1, current page
+text Resolve
+entity inbox_entry subject=pull_request:r1 unread=false n=2 what.type=commented
+settled
+shot comment
+# Next to the list the pull request's own controls work, and what's done there is no news.
+click Approve
+within 10 entity review id=r1 reviewers.0.party.id=operator
+sql SELECT count(*) FROM entities WHERE kind = 'inbox_entry' => 1
+entity inbox_entry subject=pull_request:r1 unread=false
+shot approved
+# Into the pull request and back to the list, whose Delete takes the entry alone.
+click PR-1 Say more about the demo
+key Return
+key Escape
+key Delete
+entity inbox_entry subject=pull_request:r1 deleted=true
+sql SELECT count(*) FROM entities WHERE kind = 'review' => 1
+text Inbox, current page

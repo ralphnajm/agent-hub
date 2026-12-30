@@ -210,7 +210,7 @@ icon stands only where no particular bot is meant.
   included); a repo opens its checkout and a new worktree where available in the same popover,
   with a back row. After sending, it opens the
   folder. A bot's conversation has none.
-- **Navigation rail** (Surface, 52px): Conversations and Tickets at the top, profile and Settings at
+- **Navigation rail** (Surface, 52px): Inbox first, then Conversations and Tickets, profile and Settings at
   the bottom; a badge counts what waits on you. Its section sidebar has a search on top (with
   **+** for what the section makes) and the list below.
 - **Find bar** (Ctrl+F: a chat, a process's output, a pull request's files): searching within a page is this
@@ -238,6 +238,13 @@ icon stands only where no particular bot is meant.
   checked out over a searchable dropdown, and how it stands to its upstream; at the end, when the remotes were
   fetched, with Fetch, while the graph shows. The branch gives way first as the room narrows, and what comes from
   Git keeps its place.
+- **Inbox list**: an entry is a row of 60px. On the left a dot while it's unread, whose place stays, and the face of who
+  did it (20px); then the subject's status icon, its key in muted text, its title (14px, semibold while unread) and the
+  time, and under them what happened in muted 12px. The open one has the accent as its border while the list has the
+  keyboard. Actions are in the … menu over the list and each row's context menu, never on the row. What's deleted has
+  Undo in its toast.
+- **Beside the inbox** the page is in one column where the main area is under 720px: its properties come under its text,
+  and the title bar has no toggle for them.
 - **Conversations list**: a muted 12px heading per section, **Bots** then **Chats**. A bot row is
   its avatar, name and one mark: a "Needs you" badge, a dot for unread replies, an orb while it works, or
   a pause icon while a usage limit holds it. The threads

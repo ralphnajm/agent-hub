@@ -10,7 +10,7 @@ use crate::history::{Change, PlanEvent};
 use crate::model::{Actor, AgentSpec, Assignee, Status, TaskId, ThreadRef};
 use crate::permissions::Role;
 use crate::plan::PlanState;
-use crate::sync::{self, Effect, Notice};
+use crate::sync::{self, Effect};
 use crate::tasks::{Applied, NewTask, Op, Tasks};
 
 fn repo() -> PathBuf {
@@ -79,8 +79,8 @@ fn a_plan_from_someone_else_waits_on_the_assignee_who_approves_it() {
     assert_eq!(tasks.get(id).unwrap().assignee, Assignee::operator());
     let applied = write(&mut tasks, &bot(), id, "1. Read");
     assert_eq!(states(&tasks, id), [PlanState::Proposed]);
-    // The operator hears that it waits on them.
-    assert!(sync::effects(&tasks, &applied).contains(&Effect::NotifyOperator { task: id, notice: Notice::Plan }));
+    // The operator's inbox has that it waits on them.
+    assert_eq!(sync::effects(&tasks, &applied), []);
     // Only the assignee (or the operator) decides it.
     let refused = tasks.apply(&bot(), decide(id, None, true), 400).unwrap_err();
     assert!(refused.to_string().contains("the operator's"), "{refused}");
@@ -153,7 +153,7 @@ fn moving_a_ticket_to_planning_starts_its_planner_unless_the_app_does_it_or_it_h
 }
 
 #[test]
-fn a_version_from_the_planner_blocks_the_ticket_on_its_owner_with_one_notice() {
+fn a_version_from_the_planner_blocks_the_ticket_on_its_owner() {
     let mut tasks = Tasks::default();
     let id = planning(&mut tasks, Assignee::operator());
     assert_eq!(tasks.get(id).unwrap().threads.planner, Some(planner_thread()));
@@ -166,12 +166,8 @@ fn a_version_from_the_planner_blocks_the_ticket_on_its_owner_with_one_notice() {
     assert_eq!((task.status, task.unblocks_to), (Status::Blocked, Some(Status::Planning)));
     assert!(task.in_plan_flow());
     assert_eq!(task.waiting_on(), [crate::model::Party::operator()]);
-    let effects = sync::effects(&tasks, &applied);
-    let notices = effects.iter().filter(|effect| matches!(effect, Effect::NotifyOperator { .. })).count();
-    assert_eq!(notices, 1, "{effects:?}");
-    assert!(effects.contains(&Effect::NotifyOperator { task: id, notice: Notice::Plan }));
-    // The planner itself is told nothing: its turn ends with the plan.
-    assert!(!effects.iter().any(|effect| matches!(effect, Effect::Deliver { .. })), "{effects:?}");
+    // The operator's inbox has it, and the planner itself is told nothing: its turn ends with the plan.
+    assert_eq!(sync::effects(&tasks, &applied), []);
 }
 
 #[test]
@@ -247,14 +243,10 @@ fn a_bots_ticket_blocks_on_the_bot_which_hears_it_and_decides_the_plan() {
     assert_eq!((task.status, task.unblocks_to), (Status::Blocked, Some(Status::Planning)));
     assert_eq!(task.waiting_on(), [crate::model::Party::Bot { id: "planner".into() }]);
     let effects = sync::effects(&tasks, &applied);
-    // The bot is told in its batch; the operator is never asked about a bot's ticket.
+    // The bot is told in its batch.
     assert!(
         effects.iter().any(|effect| matches!(effect,
             Effect::Notify { to: Actor::Bot { id }, text, .. } if id == "planner" && text.contains("task_plan") && text.contains("blocked on you"))),
-        "{effects:?}"
-    );
-    assert!(
-        !effects.iter().any(|effect| matches!(effect, Effect::NotifyOperator { notice: Notice::Plan, .. })),
         "{effects:?}"
     );
     // Only the bot (or the operator) decides; the bot's send-back reaches the planner.
@@ -407,7 +399,7 @@ fn a_planner_that_fails_tells_the_ticket_owner() {
     let mut tasks = Tasks::default();
     let id = planning(&mut tasks, Assignee::operator());
     let told = sync::thread_notices(&tasks, &planner_thread(), &failed, |_| false);
-    assert!(told.contains(&Effect::NotifyOperator { task: id, notice: Notice::Failed }), "{told:?}");
+    assert!(told.contains(&Effect::AgentFailed(id)), "{told:?}");
     // A bot's ticket: the bot's notices say what failed.
     let mut tasks = Tasks::default();
     let id = planning(&mut tasks, Assignee::Bot { id: "planner".into() });

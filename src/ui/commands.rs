@@ -107,6 +107,10 @@ impl WorkspaceView {
             Command::Settings => self.open_app_settings(window, cx),
             // Run where they're counted, with what they act on.
             Command::NumberedChat
+            | Command::InboxRead
+            | Command::InboxDelete
+            | Command::InboxReadAll
+            | Command::InboxDeleteRead
             | Command::StopAgent
             | Command::VoiceInput
             | Command::TicketStatus
@@ -167,6 +171,9 @@ impl WorkspaceView {
     fn shown_now(&self, cx: &App) -> Shown {
         let screen = match self.page_on_top() {
             None => self.section_shown(cx),
+            Some(PageStep::Ticket { .. }) if self.on_entry() => Some(Place::InboxTicket),
+            Some(PageStep::PullRequest { .. }) if self.on_entry() => Some(Place::InboxPullRequest),
+            Some(PageStep::Document { .. }) if self.on_entry() => Some(Place::InboxPlan),
             Some(PageStep::Ticket { .. }) => Some(Place::Ticket),
             Some(PageStep::PullRequest { .. }) => self.review_page().map(|screen| review_tab(screen.read(cx))),
             Some(PageStep::Document { .. }) => Some(Place::Documents),
@@ -195,6 +202,7 @@ impl WorkspaceView {
     /// The rail's section on screen: which of its pages, on which tab.
     fn section_shown(&self, cx: &App) -> Option<Place> {
         Some(match self.rail() {
+            Rail::Inbox => Place::Inbox,
             Rail::Conversations if self.sidebar.history_open => Place::ChatHistory,
             Rail::Conversations if self.bot_form.is_some() => Place::NewBot,
             Rail::Conversations if self.bot_settings.is_some() => Place::BotSettings,

@@ -1,9 +1,10 @@
-//! Unseen thread activity and desktop notifications. Requests and task
-//! updates notify the operator when they need to hear about them. Ordinary
-//! turns mark the thread unread for the operator, whose it is. A bot's threads
-//! do neither: what they ask and say is the bot's to hear.
+//! Unseen thread activity and desktop notifications. What a thread asks and an
+//! agent that stopped or failed notify the operator here; news about tickets and
+//! pull requests comes from the inbox (`inbox.rs`). Ordinary turns mark the
+//! thread unread for the operator, whose it is. A bot's threads do neither:
+//! what they ask and say is the bot's to hear.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::Path;
 
 use gpui::{
@@ -19,7 +20,8 @@ use ar_agents::transcript::{Item, ToolStatus};
 use ar_store::threads::Participants;
 use ar_store::ui_state::PageStep;
 use ar_tasks::events::InThread;
-use ar_tasks::{Actor, Party, PullRequestId, Status, Task, TaskId, Tasks, ThreadRef, sync::ThreadEvent};
+use ar_tasks::inbox::Subject;
+use ar_tasks::{Actor, Party, TaskId, ThreadRef, sync::ThreadEvent};
 
 use super::board::Rail;
 use super::requests::Routed;
@@ -65,66 +67,12 @@ fn unread_for_user(participants: Option<&Participants>, unread: bool) -> bool {
 }
 
 /// What a desktop notification opens when it's clicked.
-enum Opens {
+pub(super) enum Opens {
     Thread(ThreadRef),
     Task(TaskId),
-    Review(PullRequestId),
+    /// An entry of the inbox.
+    Entry(Subject),
 }
-
-/// The tasks waiting on the operator for a request of their own: assigned
-/// to them, in review with them as reviewer, or a comment mentioning them.
-/// Not those whose thread failed or stopped, which don't notify, unless a
-/// comment asks them something too.
-pub(super) fn operator_requests(tasks: &Tasks) -> BTreeSet<TaskId> {
-    tasks
-        .waiting_on_operator(|_| false)
-        .iter()
-        .filter(|task| !task.idle || task.asked.contains(&Party::operator()))
-        .map(|task| task.id)
-        .collect()
-}
-
-/// The reviews on no ticket that wait on the operator: those on tickets
-/// wait through their ticket ([`operator_requests`]).
-pub(super) fn operator_reviews(tasks: &Tasks) -> BTreeSet<PullRequestId> {
-    tasks.thread_reviews_waiting_on_operator().iter().map(|review| review.id).collect()
-}
-
-/// The tasks among `now` that weren't among `before`, and so newly wait on the
-/// operator, but for those the operator put there themselves (`by_operator`).
-pub(super) fn new_requests(
-    before: &BTreeSet<TaskId>,
-    now: &BTreeSet<TaskId>,
-    by_operator: impl Fn(TaskId) -> bool,
-) -> Vec<TaskId> {
-    now.difference(before).copied().filter(|id| !by_operator(*id)).collect()
-}
-
-/// The open tasks assigned to the operator and out of the backlog: one that comes to wait on them for
-/// no other reason than being theirs is news only when it wasn't already.
-pub(super) fn operator_assigned(tasks: &Tasks) -> BTreeSet<TaskId> {
-    tasks
-        .all()
-        .filter(|task| task.is_open() && task.status != Status::Backlog && task.is_operators())
-        .map(|task| task.id)
-        .collect()
-}
-
-/// Why `task` waits on the operator, in its notification.
-fn task_reason(task: &Task) -> &'static str {
-    let asked = task.asked.contains(&Party::operator());
-    match task.status {
-        Status::Blocked if asked && task.in_plan_flow() && task.answered().is_empty() => "Plan ready: waiting on you",
-        Status::Blocked if !task.answered().is_empty() => "Blocked: answered",
-        Status::Blocked if asked => "Blocked: waiting on you",
-        _ if asked => "Mentioned you",
-        Status::InReview => "Waiting for your review",
-        _ => ASSIGNED,
-    }
-}
-
-/// The reason of a task that waits on the operator only because it's theirs.
-const ASSIGNED: &str = "Assigned to you";
 
 /// What the agent asks in a prompt, in its notification.
 fn prompt_reason(prompt: Option<&Prompt>) -> &'static str {
@@ -329,29 +277,6 @@ impl WorkspaceView {
         }
     }
 
-    /// Tells the operator about review `id` with `reason`, unless they're looking at it.
-    pub(super) fn notify_review(&mut self, id: PullRequestId, reason: impl Into<String>, cx: &mut Context<Self>) {
-        let shown = self.review_on_screen() == Some(id);
-        if let Some(review) = self.tasks.tasks().review(id)
-            && !shown
-        {
-            let title = format!("{}: {}", review.key(), review.title);
-            self.desktop_notify(title, reason.into(), Opens::Review(id), cx);
-        }
-    }
-
-    /// Why review `id` waits on the operator, when someone asked them: who
-    /// added them as a reviewer, and what they said.
-    fn asked_to_review(&self, id: PullRequestId) -> Option<String> {
-        let review = self.tasks.tasks().review(id)?;
-        let reviewer = review.reviewer(&Party::operator())?;
-        let by = self.actor_name(reviewer.added_by.as_ref()?);
-        Some(match &reviewer.note {
-            Some(note) => format!("{by} asks you to review: {note}"),
-            None => format!("{by} asks you to review"),
-        })
-    }
-
     fn thread_visible(&self, thread: &ThreadRef, cx: &App) -> bool {
         self.visible_thread(cx).is_some_and(|runner| runner.cwd() == thread.repo && runner.id() == thread.id)
     }
@@ -373,47 +298,6 @@ impl WorkspaceView {
         self.workspace
             .thread(&thread.repo, &thread.id)
             .map_or_else(|| "Agent Hub".to_owned(), |meta| meta.title.clone())
-    }
-
-    /// The tasks changed: those that newly wait on the operator, for a request
-    /// of their own and not of the operator's making, each get a notification,
-    /// unless the user is looking at it. Once each: those waiting as the app
-    /// starts are where it begins.
-    pub(super) fn notify_task_requests(&mut self, cx: &mut Context<Self>) {
-        let reviews = operator_reviews(self.tasks.tasks());
-        if reviews != self.operator_reviews {
-            let new: Vec<PullRequestId> = reviews.difference(&self.operator_reviews).copied().collect();
-            self.operator_reviews = reviews;
-            for id in new {
-                let reason = self.asked_to_review(id).unwrap_or_else(|| "Review requested".to_owned());
-                self.notify_review(id, reason, cx);
-            }
-        }
-        let assigned = operator_assigned(self.tasks.tasks());
-        let already_theirs = std::mem::replace(&mut self.operator_assigned, assigned);
-        let now = operator_requests(self.tasks.tasks());
-        if now == self.operator_requests {
-            return;
-        }
-        let new = new_requests(&self.operator_requests, &now, |id| {
-            // Who changed it last: the operator needs no telling of what they did.
-            self.tasks.history(id).last().is_some_and(|entry| entry.actor == Actor::Operator)
-        });
-        self.operator_requests = now;
-        for id in new {
-            if self.task_visible(id) {
-                continue;
-            }
-            let Some(task) = self.tasks.tasks().get(id) else { continue };
-            let title = format!("{}: {}", task.key(), task.title);
-            let reason = match self.open_review_of(id) {
-                Some(review) => self.asked_to_review(review).unwrap_or_else(|| "Review requested".to_owned()),
-                // Theirs all along, and only moved between statuses.
-                None if task_reason(task) == ASSIGNED && already_theirs.contains(&id) => continue,
-                None => task_reason(task).to_owned(),
-            };
-            self.desktop_notify(title, reason, Opens::Task(id), cx);
-        }
     }
 
     /// Tells each bot of the tickets newly assigned to it by someone else, as
@@ -451,7 +335,7 @@ impl WorkspaceView {
 
     /// Shows a desktop notification, if the settings have them, which opens
     /// what it's about when clicked.
-    fn desktop_notify(&mut self, title: String, reason: String, opens: Opens, cx: &mut Context<Self>) {
+    pub(super) fn desktop_notify(&mut self, title: String, reason: String, opens: Opens, cx: &mut Context<Self>) {
         if !super::settings::store().read(|settings| settings.general.desktop_notifications) {
             return;
         }
@@ -470,8 +354,8 @@ impl WorkspaceView {
                             cx.activate(true);
                             window.activate_window();
                         }
-                        Opens::Review(id) => {
-                            this.open_fresh(trail::pull_request(id), window, cx);
+                        Opens::Entry(subject) => {
+                            this.open_told(&subject, window, cx);
                             cx.activate(true);
                             window.activate_window();
                         }
@@ -510,7 +394,7 @@ async fn desktop_notification(title: String, reason: String) -> bool {
         .icon("io.github.ralphnajm.AgentHub")
         .hint(Hint::DesktopEntry("io.github.ralphnajm.AgentHub".into()));
     if actions {
-        notification.action("default", "Open thread");
+        notification.action("default", "Open");
     }
     match notification.show_async().await {
         Ok(handle) if actions => {
@@ -558,23 +442,9 @@ async fn desktop_notification(title: String, reason: String) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
-    use ar_agents::AgentKind;
     use ar_store::threads::Participant;
-    use ar_tasks::{Assignee, NewTask, Op, Role};
 
     use super::*;
-
-    fn worker() -> ThreadRef {
-        ThreadRef { repo: PathBuf::from("/work/app"), id: "worker".into() }
-    }
-
-    fn create(tasks: &mut Tasks, role: &Role, title: &str, assignee: Assignee) -> TaskId {
-        let new =
-            NewTask { title: title.into(), repo: Some(worker().repo), assignee, ready: true, ..NewTask::default() };
-        tasks.apply(role, Op::Create(new), 1).unwrap().created.unwrap()
-    }
 
     #[test]
     fn only_the_operators_own_threads_are_unread_for_them() {
@@ -585,52 +455,5 @@ mod tests {
         assert!(!unread_for_user(Some(&worker), true));
         assert!(!unread_for_user(None, true));
         assert_eq!(prompt_reason(None), "The agent is waiting for permission");
-    }
-
-    #[test]
-    fn a_task_notifies_once_when_it_newly_waits_on_the_operator() {
-        let mut tasks = Tasks::default();
-        let bot = Role::Bot { id: "hubie".into() };
-        let new = NewTask {
-            title: "Work".into(),
-            repo: Some(worker().repo),
-            agent: Some(ar_tasks::AgentSpec { kind: AgentKind::Claude, model: None, effort: None }),
-            ..NewTask::default()
-        };
-        let work = tasks.apply(&Role::Operator, Op::Create(new), 1).unwrap().created.unwrap();
-        tasks.apply(&Role::App, Op::Start { id: work, thread: worker() }, 2).unwrap();
-        let before = operator_requests(&tasks);
-        assert!(before.is_empty());
-        // Its thread failing waits on the operator in the app, but isn't a request to notify.
-        assert_eq!(tasks.waiting_on_operator(|_| true).len(), 1);
-
-        // The agent hands its work in for the operator's review; a bot gives them a task.
-        let agent = Role::Agent { thread: worker() };
-        tasks.apply(&agent, Op::SetStatus { id: work, status: Status::InReview, comment: None }, 3).unwrap();
-        let theirs = create(&mut tasks, &bot, "For you", Assignee::operator());
-        let now = operator_requests(&tasks);
-        assert_eq!(new_requests(&before, &now, |_| false), [work, theirs]);
-        assert_eq!(task_reason(tasks.get(work).unwrap()), "Waiting for your review");
-        assert_eq!(task_reason(tasks.get(theirs).unwrap()), "Assigned to you");
-        // Drawn again, or the app restarted with them waiting: nothing new.
-        assert_eq!(new_requests(&now, &operator_requests(&tasks), |_| false), []);
-
-        // What the operator did themselves isn't news to them.
-        let mine = create(&mut tasks, &Role::Operator, "Mine", Assignee::operator());
-        assert_eq!(new_requests(&now, &operator_requests(&tasks), |id| id == mine), []);
-    }
-
-    #[test]
-    fn a_mention_notifies_even_when_the_agent_is_idle() {
-        let mut tasks = Tasks::default();
-        let bot = Role::Bot { id: "hubie".into() };
-        let work = create(&mut tasks, &bot, "Work", Assignee::Bot { id: "hubie".into() });
-        tasks.apply(&Role::App, Op::SetIdle { id: work, idle: true }, 2).unwrap();
-        let before = operator_requests(&tasks);
-        let text = format!("Which key, {}?", ar_tasks::mentions::link(&Party::operator(), "You"));
-        tasks.apply(&bot, Op::Comment { id: work, text }, 3).unwrap();
-        let now = operator_requests(&tasks);
-        assert_eq!(new_requests(&before, &now, |_| false), [work]);
-        assert_eq!(task_reason(tasks.get(work).unwrap()), "Mentioned you");
     }
 }

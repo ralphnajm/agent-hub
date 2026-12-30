@@ -13,11 +13,13 @@ use gpui_component::{ActiveTheme as _, Selectable as _, Sizable as _};
 use super::icons::{IconName, icon};
 use super::places;
 use super::sizes::{IconSize, NAV_RAIL_WIDTH, TITLE_BAR_CONTROL_SIZE};
-use ar_store::ui_state::{Pane, WindowSizeClass};
+use ar_store::ui_state::{Pane, SidebarSection, WindowSizeClass};
 
 const HIT_WIDTH: Pixels = px(6.);
 const MAIN_MIN: Pixels = px(400.);
 const PANEL_MIN: Pixels = px(240.);
+/// What a page in one column needs, its controls in the title bar included.
+const ONE_COLUMN_MIN: Pixels = px(580.);
 const SIDEBAR_MIN: Pixels = px(200.);
 const SIDEBAR_MAX: Pixels = px(480.);
 
@@ -110,12 +112,15 @@ fn size_class(width: Pixels) -> WindowSizeClass {
 impl Split {
     /// The section sidebar leaves space for the main area and any inner pane.
     pub fn section(window: &Window, cx: &App) -> Self {
+        // What's open from the inbox is in one column where it's narrow, which leaves its list more.
+        let inbox = places::store().read(|state| state.sidebar.section == SidebarSection::Inbox);
+        let main = if inbox { ONE_COLUMN_MIN } else { MAIN_MIN + PANEL_MIN };
         Self::new(
             Pane::SectionSidebar,
             Side::Left,
             px(320.),
             SIDEBAR_MIN,
-            SIDEBAR_MAX.min(window.viewport_size().width - NAV_RAIL_WIDTH - MAIN_MIN - PANEL_MIN),
+            SIDEBAR_MAX.min(window.viewport_size().width - NAV_RAIL_WIDTH - main),
             window,
             cx,
         )

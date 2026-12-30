@@ -41,6 +41,12 @@ macro_rules! named {
 named! {
     /// A screen, a tab of one, or a panel beside it.
     Place {
+        /// The inbox with no entry open.
+        Inbox = "inbox",
+        /// A ticket, a plan or a pull request opened from its entry.
+        InboxTicket = "inbox.ticket",
+        InboxPlan = "inbox.plan",
+        InboxPullRequest = "inbox.pull_request",
         Chat = "chat",
         /// The files changed, in the panel beside a chat.
         ChatChanges = "chat.changes",
@@ -109,6 +115,11 @@ named! {
         StopAgent = "stop_agent",
         VoiceInput = "voice_input",
         NextPullRequest = "next_pull_request",
+        /// Marking an entry of the inbox read or unread.
+        InboxRead = "inbox_read",
+        InboxDelete = "inbox_delete",
+        InboxReadAll = "inbox_read_all",
+        InboxDeleteRead = "inbox_delete_read",
         Search = "search",
         NewTicket = "new_ticket",
         SearchTickets = "search_tickets",

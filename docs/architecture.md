@@ -540,7 +540,7 @@ state (`UiState::trails`), so the rail finds each as it was left, also after a r
   so with another chat or project there it's empty.
 - [`ui::pages`](../src/ui/pages.rs) shows them. `WorkspaceView::page_on_top` is the page on screen
   when it isn't the section's own: everything that asks what the user sees goes through it. What's
-  clicked in the content area opens with `open_page`; the search, notifications and Next pull request
+  clicked in the content area opens with `open_page`; the search and Next pull request
   with `open_fresh`, in the page's own section with nothing before it; picking something in a sidebar
   empties its section's path (`leave_pages`). A page is made when it's first shown (`prepare_page`) and
   its state (`Pages`) lives while it's in a path. Pull requests share one screen with their own
@@ -551,6 +551,8 @@ state (`UiState::trails`), so the rail finds each as it was left, also after a r
 - Escape goes to what's open in the page first (a picker, a dialog, the find bar, a text box), then
   one step back, however long it's held (`Pages::watch_escape`). Stop Turn has the same key and passes
   it on while a page is on top, so the turn of a chat under a page isn't stopped by it.
+- What's open in the inbox is the first page of its path, over a section page that's always plain. Escape from it goes to
+  the list and leaves it open (`back_to_inbox`).
 - A chat under a page isn't on screen (`visible_chat`): it goes unread and its notifications show.
 
 ## Repos and agent sessions
@@ -683,8 +685,8 @@ pull request, as it does every ticket.
   one that's over (not a cancelled one). It isn't a thread: nothing replies in it or resolves it,
   and it's answered with another comment. It reaches the pull request's author (the thread that asked,
   as a message, as answers do), its reviewers, and its ticket's assignee, watchers and the
-  threads watching it, never whoever wrote it; the operator gets a desktop notification ("New
-  comment"). The data migration `2026_12_09_general_comments_as_comments` made the threads on
+  threads watching it, never whoever wrote it; the operator finds it in their
+  [inbox](#the-inbox). The data migration `2026_12_09_general_comments_as_comments` made the threads on
   the pull request as a whole that were such comments (started by `review_comment`, or by an Overview
   comment sent as an answer without a verdict that carried nothing else) comments, one for each
   thing said in them.
@@ -876,8 +878,8 @@ pull request, as it does every ticket.
   its durable queue or notice batch before sending. Reviewer tool comments reach the
   author after 20 quiet seconds, with a two-minute cap. A bot hears when a pull request is ready
   or updated, and hears the note when added. Conversation comments also reach the pull request's
-  other participants and watchers. Author replies still reach reviewers, including a
-  desktop notification to the operator unless the pull request is on screen.
+  other participants and watchers. Author replies still reach reviewers. What the operator hears of
+  any of it is in their [inbox](#the-inbox).
 
 Pull requests were tasks (a subtask of kind `review`, and before that one follow-up task a round).
 The data migration `2026_12_08_reviews_as_their_own_entities` makes each of them, or each
@@ -1778,19 +1780,18 @@ is on the ticket again, it can be written in and what it waits on is asked there
 operator to a bot, its unread mark goes, and where it was the open chat another takes its place
 (`WorkspaceView::leave_bots_threads`).
 
-Desktop notifications ([`ui::notifications`](../src/ui/notifications.rs)) cover questions,
-plans and permission requests that go to the operator, and tickets that newly need their
-attention. The operator also hears when their ticket's agent stops without completing it,
-and, for the tickets they watch, status changes and others' comments
-(`Effect::NotifyOperator`), unless the ticket now waits on them and so had its own. For a bot assignee, a direct reply from the worker
-takes the place of the stop notice when the reply reached that bot's thread. A notification
-opens the thread or ticket. Restoring
-where the app left off does not repeat existing notifications.
+Desktop notifications ([`ui::notifications`](../src/ui/notifications.rs)) cover the questions
+and permission requests of threads that go to the operator, and their ticket's agent stopping
+without completing it or failing (`Effect::Stalled`, `Effect::AgentFailed`); they open the thread
+or ticket. All other news about tickets and pull requests notifies from its entry in
+[the inbox](#the-inbox): `sync`'s effects tell only agents and bots of it. For a bot assignee, a
+direct reply from the worker takes the place of the stop notice when the reply reached that bot's
+thread. Restoring where the app left off does not repeat existing notifications.
 
 ### The inbox
 
-The operator's inbox ([`ar_tasks::inbox`](../crates/ar-tasks/src/inbox.rs)) says what's new for them. So far it's only
-the data: nothing shows it yet, and the notifications above are as they were (the plan is DOC-139).
+The operator's inbox ([`ar_tasks::inbox`](../crates/ar-tasks/src/inbox.rs)) says what's new for them about
+tickets, plans and pull requests (the plan, with what comes next, is DOC-139).
 
 - **One entry a subject.** An `inbox_entry` has its subject as its id (`ticket:t42`, `pull_request:r9`), what happened
   (`What`, worded by the interface), who did it, a short excerpt, the place in the subject to open at (a comment, a
@@ -1823,8 +1824,22 @@ the data: nothing shows it yet, and the notifications above are as they were (th
 - **The first one** is made by `2026_12_29_inbox_from_what_waits`: what asks them something then, dated when it last
   changed. The `imported` marker `inbox` keeps it from being made again.
 
-A view follows `inbox::KINDS` and reads `inbox::load`: the entries newest first, and the unread count. An `InboxAction`
-writes entries and nothing else, and nothing goes to a host.
+[`ui::inbox`](../src/ui/inbox.rs) follows `inbox::KINDS` and reads `inbox::load`: the entries newest first, and the
+unread count. An `InboxAction` writes entries and nothing else, and nothing goes to a host.
+
+- **The page beside the list** is the first of the section's path (see [Pages and their paths](#pages-and-their-paths)):
+  the ticket, the pull request or the plan's document as they are anywhere, with their own controls. The section has no
+  page of its own but an empty one. `SidebarState::inbox` keeps which entry is open. `open_entry` goes to the entry's
+  place through `KeepPlace::jump_to` (a ticket's comment) or `PullRequestScreen::show_comment`.
+- **Read** is what's on screen, however it was opened: `read_on_screen` looks at it as the window draws and
+  `inbox_changed` as news comes. A plan's entry is on screen with its document or its ticket; behind another app's
+  window nothing is. One marked unread while it's on screen stays so until it's left (`kept_unread`).
+- **Keys** go to the list itself, never a row, so they don't move on when a row goes. The list takes every key it has:
+  its Delete can't reach the ticket's own. A held key does its thing once (`Spent`), as X11 repeats aren't marked.
+- **Desktop notifications**: each time an entry's `n` isn't the one last seen, if it's unread and not on screen, in the
+  words of its row (`words`). Those there at start were told before. A click opens the entry (`open_told`).
+- **Narrow** (`WorkspaceView::one_column`), the pages in this section put what's beside their text under it, and a
+  document has its editor alone.
 
 ### Tickets' people
 
@@ -1850,7 +1865,7 @@ in the pickers: an app (GitHub's bots, Linear's app users) keeps its name and fa
 - **Assignee**: one party, or nobody (`Assignee`). The ticket's agent works on their behalf,
   and its finished work waits on them in review.
 - **Watchers**: any number of parties. They hear its status changes and the comments others
-  make: the operator as notifications, a bot as notices in its thread. The operator watches the
+  make: the operator in their inbox, a bot as notices in its thread. The operator watches the
   work they make or are given, and the ticket page's sidebar shows the watchers under Watching,
   with a picker to add and remove people and bots (`Op::SetWatcher`). A bot's `watch: true`
   adds it (`Op::SetWatch`).

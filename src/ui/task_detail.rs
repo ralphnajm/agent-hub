@@ -52,6 +52,11 @@ use ar_tasks::{
 /// The page's text column, at most this wide.
 const TEXT_WIDTH: f32 = 760.;
 
+/// What the page goes to comment `n` of the ticket's history by.
+pub(super) fn comment_anchor(n: u64) -> String {
+    format!("comment:{n}")
+}
+
 impl WorkspaceView {
     /// Opens the operator's delete confirmation from any task surface.
     pub(super) fn confirm_task_delete(
@@ -437,13 +442,20 @@ impl WorkspaceView {
         if let Some(command) = field.command() {
             crate::app_usage::ran(command, How::Shortcut);
         }
-        show_pane(Pane::TaskProperties);
+        if self.one_column(window, cx) {
+            // They're under the text.
+            if let Some(page) = self.page(id) {
+                page.keep.jump_to("properties");
+            }
+        } else {
+            show_pane(Pane::TaskProperties);
+        }
         self.open_picker(field, Target::Task(id), window, cx);
         true
     }
 
     /// What the top bar has on the right for ticket `id`.
-    pub(super) fn ticket_actions(&self, id: TaskId, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn ticket_actions(&self, id: TaskId, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(task) = self.tasks.tasks().get_including_deleted(id) else { return Vec::new() };
         if task.deleted {
             let restore = Button::new("restore-deleted-task")
@@ -460,10 +472,9 @@ impl WorkspaceView {
                 .on_click(cx.listener(move |this, _, window, cx| this.confirm_task_delete(id, true, window, cx)));
             return vec![restore.into_any_element(), forever.into_any_element()];
         }
-        vec![
-            Self::task_menu_button(id, cx.weak_entity()).into_any_element(),
-            pane_toggle(Pane::TaskProperties, Side::Right, "ticket properties").into_any_element(),
-        ]
+        let properties = (!self.one_column(window, cx))
+            .then(|| pane_toggle(Pane::TaskProperties, Side::Right, "ticket properties").into_any_element());
+        std::iter::once(Self::task_menu_button(id, cx.weak_entity()).into_any_element()).chain(properties).collect()
     }
 
     /// Ticket `id`'s page, with its keys.
@@ -508,7 +519,7 @@ impl WorkspaceView {
         let theme = cx.theme().clone();
         let page = self.page(id)?;
         let (title_input, purpose_input) = (page.title.clone(), page.purpose.clone());
-        let (subtask_input, scroll) = (page.subtask.clone(), page.page_scroll.clone());
+        let (subtask_input, scroll, keep) = (page.subtask.clone(), page.page_scroll.clone(), page.keep.clone());
 
         let read_only = self.hosted_edit_reason(&task, cx);
         let title = match title_input {
@@ -696,6 +707,21 @@ impl WorkspaceView {
             .child(div().h(px(1.)).bg(theme.border))
             .child(activity);
 
+        let column = |content: AnyElement| {
+            let column = div()
+                .id("task-page")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&scroll)
+                .vertical_scrollbar(&scroll)
+                .child(content);
+            keep.column(&scroll, column)
+        };
+        if self.one_column(window, cx) {
+            let properties = self.render_properties(&task, cx).w_full().max_w(px(TEXT_WIDTH)).mx_auto().px_8().pb_8();
+            let content = v_flex().w_full().child(text.pb_4()).child(keep.anchor("properties", properties));
+            return Some(column(content.into_any_element()).into_any_element());
+        }
         let split = Split::panel(Pane::TaskProperties, px(280.), workspace_width(window, cx), window, cx);
         Some(
             h_flex()
@@ -704,17 +730,7 @@ impl WorkspaceView {
                 .min_w_0()
                 .h_full()
                 .items_start()
-                .child(
-                    div()
-                        .id("task-page")
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&scroll)
-                        .vertical_scrollbar(&scroll)
-                        .child(text),
-                )
+                .child(div().flex_1().min_w_0().h_full().child(column(text.into_any_element())))
                 .when(pane_visible(Pane::TaskProperties), |row| {
                     row.child(
                         self.render_properties(&task, cx)
@@ -936,22 +952,22 @@ impl WorkspaceView {
     }
 
     /// Who did something, as a mark: your avatar, the agent's logo, a bot or the app.
-    fn actor_avatar(&self, actor: &Actor, cx: &App) -> AnyElement {
+    pub(super) fn actor_avatar(&self, actor: &Actor, size: IconSize, cx: &App) -> AnyElement {
         let theme = cx.theme();
         match actor {
             Actor::Agent { thread } => self.workspace.thread(&thread.repo, &thread.id).map_or_else(
-                || icon(IconName::Bot, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
+                || icon(IconName::Bot, size).text_color(theme.muted_foreground).into_any_element(),
                 |meta| {
                     let (mark, _) = self.thread_face(&thread.id, meta.agent, meta.model.as_deref(), cx);
-                    mark.size(IconSize::Md.px()).into_any_element()
+                    mark.size(size.px()).into_any_element()
                 },
             ),
-            Actor::App => app_mark().size(IconSize::Md.px()).text_color(theme.muted_foreground).into_any_element(),
+            Actor::App => app_mark().size(size.px()).text_color(theme.muted_foreground).into_any_element(),
             Actor::Operator | Actor::Bot { .. } | Actor::Person { .. } => {
-                crate::ui::avatar::actor_mark(actor, IconSize::Md, cx)
+                crate::ui::avatar::actor_mark(actor, size, cx)
             }
             Actor::Host { host } => {
-                host_icon(*host).size(IconSize::Md.px()).text_color(theme.muted_foreground).into_any_element()
+                host_icon(*host).size(size.px()).text_color(theme.muted_foreground).into_any_element()
             }
         }
     }
@@ -975,10 +991,17 @@ impl WorkspaceView {
     fn render_activity(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let history = self.tasks.history_rows(task.id);
-        let entries: Vec<AnyElement> =
-            history.iter().enumerate().map(|(index, row)| self.render_entry(task, index, row, cx)).collect();
         let id = task.id;
         let page = self.page(id);
+        let keep = page.map_or_default(|page| page.keep.clone());
+        let entries: Vec<AnyElement> = history
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let entry = self.render_entry(task, index, row, cx);
+                keep.anchor(comment_anchor(row.n), entry).into_any_element()
+            })
+            .collect();
         let (comment, blocking) = page.map_or((None, false), |page| (page.comment.clone(), page.blocking));
         let editor = Editor::Comment(id);
         let read_only = self.hosted_edit_reason(task, cx);
@@ -1050,7 +1073,7 @@ impl WorkspaceView {
         let theme = cx.theme();
         let name = self.actor_name(&entry.actor);
         let time = relative_time(now(), entry.at);
-        let avatar = self.actor_avatar(&entry.actor, cx);
+        let avatar = self.actor_avatar(&entry.actor, IconSize::Md, cx);
         match &entry.change {
             Change::Comment { text, for_operator, remote } => {
                 let (id, n) = (task.id, row.n);
@@ -1493,7 +1516,7 @@ impl WorkspaceView {
                 v_flex()
                     .child(property_heading("Details", cx))
                     .child(detail(
-                        self.actor_avatar(&task.created_by, cx),
+                        self.actor_avatar(&task.created_by, IconSize::Md, cx),
                         format!("Created by {}", self.actor_name(&task.created_by)),
                     ))
                     .child(detail(muted_icon(IconName::CalendarPlus), created))

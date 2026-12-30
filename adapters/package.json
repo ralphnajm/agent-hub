@@ -1,0 +1,12 @@
+{
+  "name": "agent-hub-acp",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.120.1",
+    "@agentclientprotocol/codex-acp": "2.18.0"
+  },
+  "overrides": {
+    "@anthropic-ai/claude-agent-sdk": "file:./no-sdk"
+  }
+}

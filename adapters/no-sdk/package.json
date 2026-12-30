@@ -1,0 +1,5 @@
+{
+  "name": "@anthropic-ai/claude-agent-sdk",
+  "version": "0.0.0",
+  "description": "Empty, in place of Anthropic's: overrides in ../package.json has it installed, so the SDK is never here to be built in"
+}

@@ -9,6 +9,7 @@
 #   make check                         format, lint, test, validate data files and release notes,
 #                                      and reject conflict markers
 #   make helper                        build the Hub agent's helper (helper/) into target/helper
+#   make adapters                      build the adapters for Claude Code and Codex (adapters/) into target/adapters
 #   make worktree-hook                 have Git start new worktrees with the dependencies built here
 #   make licenses                      regenerate the bundled third-party notices
 #   make check-cross                   compile-check installed Windows and macOS targets
@@ -44,14 +45,14 @@ define owner_only
 	fi
 endef
 
-.PHONY: all build release worktree-hook helper check-helper run dev hot screenshot check-ui test fmt fmt-check lint validate check-conflict-markers check-version install-cargo-about licenses check-licenses check check-cross install uninstall uninstall-app appimage install-appimage uninstall-appimage clean
+.PHONY: all build release worktree-hook helper check-helper adapters check-adapters run dev hot screenshot check-ui test fmt fmt-check lint validate check-conflict-markers check-version install-cargo-about licenses check-licenses check check-cross install uninstall uninstall-app appimage install-appimage uninstall-appimage clean
 
 all: release
 
-build: helper
+build: helper adapters
 	$(CARGO) build
 
-release: helper
+release: helper adapters
 	$(CARGO) build --release --locked
 
 # Once per clone, for every worktree made after it (scripts/seed-target.sh). A post-checkout hook
@@ -66,6 +67,13 @@ helper:
 
 check-helper:
 	scripts/build-helper.sh --check
+
+# The program that lets the app talk to the installed Claude Code and Codex, built the same way.
+adapters:
+	adapters/build.sh
+
+check-adapters:
+	adapters/build.sh --check
 
 run:
 	$(owner_only)
@@ -129,7 +137,7 @@ licenses:
 check-licenses:
 	scripts/licenses.sh $(CARGO_ABOUT_VERSION) --check
 
-check: check-conflict-markers check-licenses fmt-check lint check-helper test validate check-version
+check: check-conflict-markers check-licenses fmt-check lint check-helper check-adapters test validate check-version
 
 check-cross:
 	@set -e; \
@@ -158,6 +166,10 @@ install: release
 		install -Dm755 target/helper/bin/agent-hub-pi $(BINDIR)/agent-hub-pi; \
 		install -Dm755 -t $(LIBEXECDIR) target/helper/libexec/agent-hub/rg target/helper/libexec/agent-hub/fd; \
 	fi
+	@if [ -x target/adapters/bin/agent-hub-acp ]; then \
+		set -ex; \
+		install -Dm755 target/adapters/bin/agent-hub-acp $(BINDIR)/agent-hub-acp; \
+	fi
 	install -Dm644 data/$(APP_ID).desktop $(DATADIR)/applications/$(APP_ID).desktop
 	install -Dm644 data/$(APP_ID).metainfo.xml $(DATADIR)/metainfo/$(APP_ID).metainfo.xml
 	install -Dm644 data/icons/hicolor/scalable/apps/$(APP_ID).svg $(DATADIR)/icons/hicolor/scalable/apps/$(APP_ID).svg
@@ -171,7 +183,7 @@ install: release
 	fi
 
 uninstall: uninstall-app
-	rm -f $(BINDIR)/agent-hub-pi $(LIBEXECDIR)/rg $(LIBEXECDIR)/fd
+	rm -f $(BINDIR)/agent-hub-pi $(BINDIR)/agent-hub-acp $(LIBEXECDIR)/rg $(LIBEXECDIR)/fd
 	rmdir $(LIBEXECDIR) 2>/dev/null || true
 
 # The app alone, also under the name it had before.

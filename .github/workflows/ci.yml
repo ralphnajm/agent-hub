@@ -27,13 +27,15 @@ jobs:
       # rustup installs the toolchain pinned in rust-toolchain.toml.
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
-      # The Hub agent's helper: Bun, ripgrep and fd, checked by SHA-256 as they're downloaded, and its packages.
+      # For the Hub agent's helper and the adapters: Bun, ripgrep and fd, checked by SHA-256 as they're downloaded, and
+      # their packages. The Claude Agent SDK is only for the adapters' check: it's never packaged.
       - uses: actions/cache@v5
         with:
           path: |
             target/helper-tools
+            target/adapters/sdk
             ~/.bun/install/cache
-          key: helper-${{ runner.os }}-${{ hashFiles('scripts/helper-tools.sh', 'helper/bun.lock') }}
+          key: helper-${{ runner.os }}-${{ hashFiles('scripts/helper-tools.sh', 'helper/bun.lock', 'adapters/bun.lock', 'adapters/claude-agent-sdk.json') }}
       - run: make install-cargo-about
       - run: make check
 
@@ -47,13 +49,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y $GPUI_DEPS desktop-file-utils appstream squashfs-tools
       - uses: Swatinem/rust-cache@v2
-      # The Hub agent's helper: Bun, ripgrep and fd, checked by SHA-256 as they're downloaded, and its packages.
+      # For the Hub agent's helper and the adapters: Bun, ripgrep and fd, checked by SHA-256 as they're downloaded, and
+      # their packages. The Claude Agent SDK is only for the adapters' check: it's never packaged.
       - uses: actions/cache@v5
         with:
           path: |
             target/helper-tools
+            target/adapters/sdk
             ~/.bun/install/cache
-          key: helper-${{ runner.os }}-${{ hashFiles('scripts/helper-tools.sh', 'helper/bun.lock') }}
+          key: helper-${{ runner.os }}-${{ hashFiles('scripts/helper-tools.sh', 'helper/bun.lock', 'adapters/bun.lock', 'adapters/claude-agent-sdk.json') }}
       - run: make appimage
       - uses: actions/upload-artifact@v7
         with:

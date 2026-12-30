@@ -16,8 +16,7 @@ text Search tickets
 click Display options
 click List
 click AH-1 Check the demo
-text Open pull request
-click 700 131                 # Review row
+click Open pull request
 within 60 text Checks passing
 click Files
 text Changed files

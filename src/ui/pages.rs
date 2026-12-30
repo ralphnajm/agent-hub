@@ -556,6 +556,10 @@ impl WorkspaceView {
                 label: self.step_label(step, cx).into(),
                 mark: None,
                 go: Self::go(cx, move |this, window, cx| this.go_to(index + 1, window, cx)),
+                copy: match step {
+                    PageStep::Ticket { id } => Some((self.ticket_copy.clone(), TaskId(*id))),
+                    _ => None,
+                },
             }));
         }
         crumbs
@@ -572,9 +576,13 @@ impl WorkspaceView {
     /// has a page without.
     fn section_crumbs(&self, cx: &mut Context<Self>) -> Vec<Crumb> {
         let own = Self::go(cx, |this, window, cx| this.go_to(0, window, cx));
-        let crumb =
-            |mark: Mark, label: String, go: &Go| Crumb { label: label.into(), mark: Some(mark), go: go.clone() };
-        let picked = |label: String| Crumb { label: label.into(), mark: None, go: own.clone() };
+        let crumb = |mark: Mark, label: String, go: &Go| Crumb {
+            label: label.into(),
+            mark: Some(mark),
+            go: go.clone(),
+            copy: None,
+        };
+        let picked = |label: String| Crumb { label: label.into(), mark: None, go: own.clone(), copy: None };
         match self.rail() {
             Rail::Inbox => {
                 let list = Self::go(cx, Self::back_to_inbox);

@@ -17,8 +17,7 @@ sql SELECT json_extract(body, '$.value.tasks.items[1].layout') FROM entities WHE
 entity review id=r1 on.ticket=t1
 textmatch Pull request PR-1 · .*
 click AH-1 Check the demo
-text Open pull request
-click 700 131
+click Open pull request
 text Approve
 text Edit summary
 click Edit summary

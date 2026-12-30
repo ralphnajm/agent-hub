@@ -14,17 +14,14 @@ shot board
 # The ticket's page: its properties is the key, which opens it on Linear.
 click WW-9514 Hosted on Linear
 text Open WW-9514 in Linear
-# The key is there once, with a button that copies it and doesn't open Linear.
+# The key is copied in the path, which doesn't open Linear.
 textcount 1 Copy ticket ID
 shot ticket
-move 1176 112
-wait 1200
-shot copy-hover
-click 1176 112                # the copy button, on the link's own row at the top
+click Copy ticket ID
 clipboard WW-9514
 sh sleep 1; test ! -e "$REPO/../opened.txt"
 shot copied
-click 1093 112                # the key itself: the copy button is in the middle of its row
+click Open WW-9514 in Linear
 file $REPO/../opened.txt WW-9514
 click Back to All tickets
 # A ticket whose creation hasn't reached Linear has no key yet and no page.

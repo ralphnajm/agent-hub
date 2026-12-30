@@ -73,6 +73,11 @@ notes of its GitHub release.
 
 ### Changed
 
+- A ticket's page is calmer. Its properties are named rows and show only what's set; **Add property** has the rest: labels, project, milestone, estimate, watchers and relations. The model and the state of its work show once. Delete is in the "…" menu, the ticket's key is copied from the path at the top, and a line's exact time shows when you point at how long ago it was.
+- A ticket's pull request is at the top of its properties: its state's icon, title and when something last happened, with the rest in its card. The ones before are folded under it. With the properties hidden, it's under the ticket's title.
+- A ticket's activity says who opened or linked a pull request, with a link to it, and starting work is one line that opens onto the details.
+- What a ticket's work ended with is in its activity, by whoever recorded it, instead of in the middle of the ticket. Only the newest shows in full.
+- A board card shows its assignee as their face alone, with the name on hover.
 - Chats read more easily: the space between messages, work and replies is even, and less of it is blank. Your name is no longer above your messages, nor a bot's above its replies: the title bar says who you're talking to. An agent's commands show as the command alone, with the mark of how it went.
 - What Agent Hub tells a bot, such as an automation's message or the end of a command, is one line in its chat ("Automation · Check in"), which opens to all of it. So are messages from other agents.
 - An agent at work shows as the status circle, whose outline slowly changes shape and settles into the status icon when the work ends. It replaces the dotted orbs everywhere, moves alike for all work, and is as large as the icons beside it. Waiting for you is the still circle in the warning color. With Animations off in Settings, work is a still half-filled circle.
@@ -174,7 +179,7 @@ notes of its GitHub release.
 - The line with the model that ran on a ticket names the last turn's too, right after you switch models.
 - An image file copied in the file manager attaches when you paste it, in chats, tickets, comments, pull requests and projects. On Wayland its path was pasted as text.
 - When the app you copied from never sends what it offers, a paste in a chat, ticket, comment, pull request or project no longer waits for it three times: Agent Hub freezes for about 4 seconds for a copied image, not 12, and the status bar says it couldn't be read. It also says so when a copied image comes empty, which was attached as an empty file.
-- A Linear ticket's page shows its key once. It was in the properties twice, as the link to Linear and again under Details; the link's row now has the copy button.
+- A Linear ticket's page shows its key once. It was in the properties twice, as the link to Linear and again under Details.
 - Merge can be clicked right after Approve on a pull request in Pull requests. A message saying it was approved used to lie over the button for some seconds; the page says so itself.
 - A bot shows as working wherever you see it while any of its agents works, not only during its own turn. Its row in Conversations has the same moving mark as the pill above its message box, and its tooltip says "Working", "2 agents working" or both. Agents that only wait don't count, and **Needs you** still comes first.
 - Retry runs a failed or stopped turn again in its place: your message shows once, and its images and files go with it. If the agent had already done work, that stays and it carries on from there.

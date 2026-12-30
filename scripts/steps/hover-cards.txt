@@ -49,7 +49,7 @@ text Search tickets
 click All tickets            # neither ticket is the operator's
 click AH-2 Write the card tests
 text Leave a comment…
-move 642 372                  # history: marked it blocked by AH-1
+move 614 372                  # history: marked it blocked by AH-1
 text Ticket AH-1 Check the greeting · In review
 shot page-history
 key Escape
@@ -59,7 +59,7 @@ text Pull request PR-1 Check the greeting · Review requested
 shot page-comment
 key Escape
 notext Pull request PR-1 Check the greeting · Review requested
-move 1140 536                 # Relations: blocked by AH-1
+move 1140 348                 # blocked by AH-1
 text Ticket AH-1 Check the greeting · In review
 shot page-relation
 key Escape
@@ -68,21 +68,21 @@ move 776 84                   # Subtask of AH-1
 text Ticket AH-1 Check the greeting · In review
 shot page-parent
 click 776 84
-textcount 1 Open pull request
+text Open pull request
 notext Ticket AH-1 Check the greeting · In review
-move 856 131                  # the review row
+move 1150 112                 # the pull request, in the properties
 text Pull request PR-1 Check the greeting · Review requested
 shot page-review
 # Escape closes the card, and only it: the page stays.
 key Escape
 notext Pull request PR-1 Check the greeting · Review requested
 text Open pull request
-move 746 294                  # the subtask row
+move 746 243                  # the subtask row
 text Ticket AH-2 Write the card tests · To do
 shot page-subtask
 move 1000 700
 notext Ticket AH-2 Write the card tests · To do
-move 706 411                  # the thread row
+move 1150 382                 # its chat, in the properties
 text Chat Show the links · Idle
 shot page-thread
 # The review screen’s tab row links its thread, and its properties its ticket.

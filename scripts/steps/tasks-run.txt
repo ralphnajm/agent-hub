@@ -22,7 +22,7 @@ settled
 shot page
 # Without a repo there's nowhere to run.
 within 15 notext Made AH-1
-click 1083 240                # its repo
+click Repo: demo
 click No repo
 disabled Run
 described Run => AH-1 has no repo to work in
@@ -32,7 +32,7 @@ key r
 text AH-1 has no repo to work in
 shot no-repo
 entity task id=t1 status=to_do
-click 1083 240                # No repo
+click Repo: No repo
 click demo
 enabled Run
 settled

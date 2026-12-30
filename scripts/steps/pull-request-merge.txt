@@ -28,7 +28,7 @@ textcount 1 Open pull request
 notext Merge                   # merging happens in the review
 notext Approve
 notext Cancel task
-# Details › Id is the only copy button.
+# The path has the only copy button.
 textcount 1 Copy ticket ID
 shot ticket
 click Open pull request

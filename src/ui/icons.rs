@@ -122,7 +122,6 @@ icon_names! {
     /// Held up by another ticket.
     Hand => "hand-palm",
     HardDrive => "hard-drive",
-    Hash => "hash",
     History => "clock-counter-clockwise",
     Image => "image",
     Inbox => "tray",

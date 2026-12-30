@@ -363,7 +363,7 @@ impl WorkspaceView {
         let repo = props.repo.as_deref().map_or_else(|| "No repo".to_owned(), path_name);
         let chip = |this: &Self, field, mark: AnyElement, label: String, muted: bool, cx: &mut Context<Self>| {
             let content = Self::chip_content(mark, label, muted, cx);
-            this.property_chip(field, Target::Draft, content, false, cx)
+            this.property_chip(field, Target::Draft, content, cx)
         };
         let (status_glyph, status_color) = status_icon(props.status, cx);
         let (priority_glyph, priority_color) = priority_mark(props.priority, cx);

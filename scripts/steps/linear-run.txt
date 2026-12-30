@@ -24,7 +24,7 @@ disabled Run
 described Run => WW-1 has no repo for an agent to work in
 settled
 shot no-repo
-click 1091 272                # No repo
+click Repo: No repo
 click demo
 enabled Run
 # One already in development with no agent on it is run too. The model is stored here, and stays here.
@@ -47,7 +47,7 @@ key Escape
 # One handed to a bot starts at once, on the default. It moves, and Linear hears of that, and of no bot or model.
 click WW-2 Show Linear tickets on the board
 text Leave a comment…
-click 1091 272                # No repo
+click Repo: No repo
 click demo
 key a
 click Hubie

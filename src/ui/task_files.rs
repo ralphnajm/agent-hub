@@ -19,7 +19,7 @@ use super::outcomes::{Outcome, say};
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text, space};
 use ar_store::threads::relative_time;
 use ar_tasks::files::{self, Staged};
 use ar_tasks::hosted::files::refusal;
@@ -329,7 +329,8 @@ impl WorkspaceView {
                     .id(("attachment", index))
                     .group("attachment")
                     .gap_2()
-                    .px_2()
+                    .mx(-space::S)
+                    .px(space::S)
                     .py_1()
                     .rounded_md()
                     .cursor_pointer()
@@ -394,7 +395,9 @@ impl WorkspaceView {
                 })
                 .child(super::task_detail::section_heading(format!("Attachments {count}"), cx))
                 .children(rows)
-                .when(!task.deleted, |section| section.child(h_flex().child(Self::attach_files_button(id, cx))))
+                .when(!task.deleted, |section| {
+                    section.child(h_flex().ml(-space::S).child(Self::attach_files_button(id, cx)))
+                })
                 .into_any_element(),
         )
     }

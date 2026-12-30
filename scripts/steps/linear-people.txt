@@ -40,7 +40,8 @@ notext Linus Torvalds
 notext Codey
 shot picker
 key Escape
-click 1106 480                # No watchers
+click Add property
+click Watchers
 text Grace Hopper
 notext Linus Torvalds
 notext Codey

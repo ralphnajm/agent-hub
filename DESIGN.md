@@ -158,8 +158,7 @@ icon stands only where no particular bot is meant.
   color when the brand is monochrome. The only colors outside the theme.
 - A hosted item shows its host's logo (`assets/icons/hosts/`, `ui::assets::host_icon`), monochrome in the muted
   text color at 14px (`ui::host_mark::host_mark`), before its key on rows. On the item's page it's a row of its
-  properties with the logo and the key (`host_row`), which opens it on the host, never in the title bar; a ticket's
-  has its copy button there too, so the key shows once. A local item has neither.
+  properties with the logo and the key (`host_row`), which opens it on the host, never in the title bar. A local item has none.
 - A private comment, one that stays in Agent Hub on an item of a host, has the lock and "Private" after its time, muted
   12px (`ui::privacy::private_mark`), whoever wrote it; where a narrow row quotes one, the lock alone. The box of a
   comment on such an item has a ghost button beside the + with where it goes, the host's logo and name or the lock and
@@ -249,7 +248,19 @@ icon stands only where no particular bot is meant.
   top and between sections, each under a muted 14px medium heading; text starts 16px in. Simple facts share one
   heading, **Properties**, and are rows of 36px: the name, muted and 88px wide, then its value, which is cut short
   first (`fact`). What says by itself what it is, a person or a branch in a list, is a row led by its mark
-  (`property_row`).
+  (`property_row`). A list of several has a **+** at the end of its heading (`property_list`).
+- **Ticket page**: title, description, files, documents, subtasks, activity and message box share one left edge, 24px in;
+  rows reach 8px past it for their fill. In the properties, its pull request comes first, a line with the icon of its
+  state, the title and the time, those before it folded under it; everything else about it is in its hover card. Then the
+  status with Run, how the work is going, and what it ran on. A fact that isn't set isn't there: **Add property**, the
+  last row, has the rest and opens the picker in place. Only the assignee and the repo show unset, as work waits for
+  them. With the column hidden, the pull request is a line under the title. In one column the properties come between
+  the subtasks and the activity. Delete is in the "…" menu, and the key is copied in the path.
+- **Ticket activity**: a line is who, what and when, with the day and time on hover. What one action wrote is one line:
+  "started it" opens onto the rest, and a pull request's line says it moved the ticket. The newest outcome is a card like
+  a comment, by whoever recorded it.
+- **Board card**: the assignee is their face alone, named by its tooltip and for screen readers; so is the model, by its
+  logo.
 - **Title bar** (Surface, 40px): the path to the page on the left; what's done to the page, its panel toggle and the
   window controls on the right. Icons are 16px, and buttons have 32px square hit areas. It is the only bar.
 - **Breadcrumbs** (`ui::breadcrumbs`): the way back is the breadcrumb in the title bar, never an arrow in the page.
@@ -293,7 +304,7 @@ icon stands only where no particular bot is meant.
   something to run. A bot's ticket starts at once, and the tooltip names the model. Another opens a menu whose first
   row says what Enter does ("Run with Claude Opus 5.6"), then the providers; models, **Older models** and efforts are each
   a step behind a row, with a back row on top. A model is named by its own name, never as a default, and it's no property
-  of the ticket: what ran is one muted line under the agent's state, once it has.
+  of the ticket: **Ran on** says what ran, under the agent's state, once it has.
 - **Pull request page**: its title, in up to two lines, over one bar of 44px that is the same on Overview and
   Files and never wraps: the tabs, the totals and the branches ("main ← work") on the left, Merge and the answer at
   the right edge. What only Files uses, the viewed count and the diff's layout, is over its list of files. As the main
@@ -331,7 +342,8 @@ icon stands only where no particular bot is meant.
 - **Pull requests list**: a sidebar row with a second line, led by the icon of its state: title and open threads, then
   key, repo and time. The heading says who it waits on, so the row doesn't. In the history it also has its ticket, who
   asked for it and how it ended.
-- **Beside the inbox** the page is in one column where the main area is under 720px: its properties come under its text,
+- **Beside the inbox** the page is in one column where the main area is under 720px: its properties come under its text
+  (a ticket's over its activity),
   and the title bar has no toggle for them.
 - **Conversations list**: a heading per section, **Bots** then **Chats**. A bot row is
   its avatar, name and one mark: a "Needs you" badge, a dot for unread replies, the working circle while it works, or

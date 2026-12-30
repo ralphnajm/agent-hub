@@ -41,7 +41,7 @@ click 501 686                 # its chip opens the PDF
 file $REPO/../opened.txt tasks/t1/files/
 file $REPO/../opened.txt /report.pdf
 mark
-click 958 368                 # remove the PDF from the Attachments section
+click 983 359                 # remove the PDF from the Attachments section
 changed 431 348 640 40
 noentity task "title=Fix the login page" files.1.name=report.pdf
 entity task "title=Fix the login page" files.0.media_type=image/png

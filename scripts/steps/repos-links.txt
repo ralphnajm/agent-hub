@@ -70,7 +70,7 @@ type ww-9514
 text Local (1)
 settled
 click 780 116
-text Delete ticket
+text Leave a comment…
 text Open chat Sign up
 settled
 shot ticket
@@ -80,7 +80,7 @@ text Approve
 key Escape
 click last Repos
 click Open ticket WW-9514
-text Delete ticket
+text Leave a comment…
 text Open chat Sign up
 key Escape
 click Open chat Try a dark theme

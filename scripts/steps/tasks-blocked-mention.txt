@@ -73,13 +73,12 @@ text AH-1 Sign the release
 # Its In development group shows
 click AH-1 Sign the release
 # Its page: Hubie, then its worker, moved it into development.
-textcount 2 moved it to In development
+textcount 1 Hubie started it
+textcount 1 moved it to In development
 # Blocked by hand: the comment box opens with @ and offers whom to ask.
+click Status: In development
 mark
-click 1091 111               # Its status
-changed 1015 170 270 220     # The status picker opens
-mark
-click 1075 313               # Blocked
+click Blocked
 changed 412 700 570 80       # The box offers whom to mention
 shot picker
 type hub

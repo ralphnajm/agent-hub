@@ -29,8 +29,14 @@ pub fn property_section(title: &'static str, cx: &App) -> Div {
     v_flex().child(property_heading(title, cx))
 }
 
+/// A section that lists several of one thing, with `add` at the end of its heading, which adds one.
+pub fn property_list(title: &'static str, add: impl IntoElement, cx: &App) -> Div {
+    let heading = property_heading(title, cx).pr_0().justify_between().child(add);
+    v_flex().child(heading)
+}
+
 /// A section's heading: muted and medium weight, starting where the rows' marks do.
-pub fn property_heading(title: &'static str, cx: &App) -> impl IntoElement + use<> {
+pub fn property_heading(title: &'static str, cx: &App) -> Stateful<Div> {
     h_flex()
         .id(SharedString::from(format!("property-heading-{title}")))
         .role(gpui::Role::Heading)
@@ -59,14 +65,17 @@ pub fn fact(name: &'static str, cx: &App) -> Div {
         .rounded(cx.theme().radius)
         .typeset(Type::Body, cx)
         .child(
-            div()
-                .id(SharedString::from(format!("fact-{name}")))
-                .role(gpui::Role::Label)
-                .aria_value(name)
-                .flex_none()
-                .w(LABEL)
-                .truncate()
-                .text_color(cx.theme().muted_foreground)
-                .child(name),
+            fact_name(name, cx).id(SharedString::from(format!("fact-{name}"))).role(gpui::Role::Label).aria_value(name),
         )
+}
+
+/// The name that leads a [`fact`], as wide in every row.
+pub fn fact_name(name: &'static str, cx: &App) -> Div {
+    div()
+        .flex_none()
+        .w(LABEL)
+        .truncate()
+        .font_weight(Type::Body.weight())
+        .text_color(cx.theme().muted_foreground)
+        .child(name)
 }

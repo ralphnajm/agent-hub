@@ -12,7 +12,7 @@ type Remove the obsolete ticket
 key ctrl+Return
 entity task "title=Remove the obsolete ticket" deleted=false
 click AH-2 Remove the obsolete ticket
-text Delete ticket
+text Leave a comment…
 key Delete
 text Delete ticket?
 click 825 532

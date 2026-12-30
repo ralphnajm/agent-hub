@@ -10,28 +10,22 @@ entity task "title=Review the docs"
 notext Ticket title
 click AH-1 Review the docs                 # its card opens its page
 text Leave a comment…
-mark
 key a
-changed 1015 301 110 25
-click 1061 315                # You
+click You
 entity task "title=Review the docs" assignee.type=person assignee.id=operator
-mark
 key s
-changed 1015 235 110 25
+text Change status…
 shot status
 click In development
 entity task "title=Review the docs" assignee.type=person assignee.id=operator status=in_development
-mark
 key p
-changed 1015 205 110 25
-click 1071 219                # Urgent
+click Urgent
 entity task "title=Review the docs" assignee.type=person assignee.id=operator priority=urgent status=in_development
 shot picked
 # Cancel through the status picker.
 notext Cancel task
-mark
-click 1083 112                # status in the sidebar
-changed 1015 235 110 25
+click Status: In development
+text Change status…
 type cancelled
 key Return
 entity task "title=Review the docs" status=cancelled

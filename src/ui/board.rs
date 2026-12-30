@@ -178,6 +178,8 @@ pub struct TaskPage {
     pub subtask: Option<Entity<InputState>>,
     /// Whether its earlier reviews are unfolded.
     pub earlier_reviews: bool,
+    /// The starts of its work, by their entry, whose lines are unfolded.
+    pub shown_starts: std::collections::BTreeSet<u64>,
     /// The picker of the comment box or the description, while a name (`@`)
     /// or a ticket or review (`#`) is typed.
     pub mention_picker: Option<super::mentions::MentionPicker>,
@@ -1449,12 +1451,16 @@ impl WorkspaceView {
                     }))
                     .when_some(task.agent.as_ref(), |this, spec| {
                         let (mark, _) = self.catalog.read(cx).face(spec.kind, spec.model.as_deref());
-                        this.child(mark.size(IconSize::Sm.px()))
+                        let name = SharedString::from(self.agent_spec_name(spec, cx));
+                        this.child(
+                            named_mark(format!("card-model-{id}"), format!("Runs on {name}"), name)
+                                .child(mark.size(IconSize::Sm.px())),
+                        )
                     })
-                    .children(
-                        assignee_mark(&task.handler(), cx)
-                            .map(|mark| div().flex_none().text_color(theme.muted_foreground).child(mark)),
-                    ),
+                    .children(assignee_mark(&task.handler(), cx).map(|mark| {
+                        let name = SharedString::from(self.assignee_name(&task.handler()));
+                        named_mark(format!("card-assignee-{id}"), format!("Assigned to {name}"), name).child(mark)
+                    })),
             )
             .child(
                 h_flex()
@@ -1478,9 +1484,6 @@ impl WorkspaceView {
                                 .child(icon(IconName::ListChecks, IconSize::Sm))
                                 .child(SharedString::from(format!("{done}/{total}"))),
                         )
-                    })
-                    .when(task.handler() != Assignee::Unassigned, |this| {
-                        this.child(div().min_w_0().truncate().child(self.assignment_label(task, cx)))
                     })
                     .child(div().flex_1())
                     .children(
@@ -1614,7 +1617,7 @@ impl WorkspaceView {
             .overflow_hidden()
             // The row under it opens the ticket.
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(self.property_chip(Field::Assignee, Target::Task(task.id), content, false, cx))
+            .child(self.property_chip(Field::Assignee, Target::Task(task.id), content, cx))
             .into_any_element()
     }
 
@@ -1943,6 +1946,16 @@ fn review_mark(review: &PullRequest, cx: &mut Context<WorkspaceView>) -> impl In
         }))
         .child(icon(glyph, IconSize::Sm).text_color(glyph_color))
         .child(SharedString::from(key))
+}
+
+/// A card's mark that stands for `name`, which its tooltip has; `says` is all of it for screen readers.
+fn named_mark(id: String, says: String, name: SharedString) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(SharedString::from(id))
+        .role(gpui::Role::Image)
+        .aria_label(SharedString::from(says))
+        .flex_none()
+        .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(name.clone()).build(window, cx))
 }
 
 /// Marks a task whose agent stopped without completing it.

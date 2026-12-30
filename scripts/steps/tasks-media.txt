@@ -32,6 +32,8 @@ within 30 file cache/agent-hub/video-stills/*.json "seconds":2
 notext Play same take
 settled
 shot comment
+scroll 700 500 -3
+settled
 click Play clip
 file $REPO/../opened.txt /clip.webm
 # A text stored when such a link stayed one shows the video too.

@@ -1,0 +1,58 @@
+# A ticket's activity, in the light theme: starting its work is one line, which opens onto what it wrote. What the work
+# ended with shows in full where it was recorded, the newest only, and comes last on a ticket whose history doesn't say.
+# In review without a pull request, nothing asks to look at one. What the tools answer stays as it was.
+# env: AR_TEST_THEME=light
+click 835 444
+type hello there
+key Return
+item OK: hello there
+sh python3 scripts/mcp-call.py "hello there" task_create "{\"title\":\"Write the notes\",\"repo\":\"$REPO\",\"purpose\":\"What changed, for the users.\"}"
+click Tickets
+click All tickets
+click AH-1 Write the notes
+text Leave a comment…
+click Run
+text Run with GPT-6.2 Sol
+settled
+key Return
+within 30 text Work: Idle
+within 10 textmatch Ran GPT-6.2 Sol.*
+# Its state and model are there once.
+notext Agent idle
+# Folded, and by keyboard or a click open.
+textcount 1 You started it
+notext gave it a chat
+notext moved it to In development
+settled
+shot started
+click You started it
+text gave it a chat
+text started it
+text moved it to In development
+textmatch set the model to GPT-6.2 Sol.*
+settled
+shot unfolded
+click You started it
+notext gave it a chat
+# The stored history and what tools answer have all of it.
+sh python3 scripts/mcp-call.py "hello there" task_get '{"id":"t1"}' "moved it from backlog to in_development"
+# An outcome, then another: the first becomes a line.
+sh python3 scripts/mcp-call.py "hello there" task_update '{"id":"t1","outcome":"A first draft."}'
+textcount 1 Outcome recorded by Hub
+notext recorded the outcome
+sh python3 scripts/mcp-call.py "hello there" task_update '{"id":"t1","status":"in_review","outcome":"The notes are in **NOTES.md**, for [AH-1](agent-hub://ticket/AH-1).\n\n- What changed\n- What to do"}'
+entity task id=t1 status=in_review
+textcount 1 Outcome recorded by Hub
+textcount 1 recorded the outcome
+notext Open pull request
+settled
+shot outcome
+sh python3 scripts/mcp-call.py "hello there" task_get '{"id":"t1"}' "NOTES.md"
+# A ticket from before outcomes were in the history: it comes last, by nobody.
+sh python3 -c 'import sqlite3, sys; db = sqlite3.connect(sys.argv[1]); db.execute("DELETE FROM entities WHERE kind = ? AND body LIKE ?", ("task_entry", "%\"field\":\"outcome\"%")); db.commit()' "$HUB"
+restart
+text Leave a comment…
+textcount 1 Outcome
+notext recorded the outcome
+settled
+shot old

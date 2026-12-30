@@ -15,7 +15,7 @@ use super::resize_handle::workspace_width;
 use super::task_detail::section_heading;
 use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text, space};
 use ar_tasks::documents::DocId;
 use ar_tasks::{Op, Task, TaskId};
 
@@ -50,7 +50,8 @@ impl WorkspaceView {
                     .role(gpui::Role::Link)
                     .aria_label(SharedString::from(format!("{key} {title}")))
                     .min_h_8()
-                    .px_2()
+                    .mx(-space::S)
+                    .px(space::S)
                     .gap_2()
                     .rounded_md()
                     .cursor_pointer()

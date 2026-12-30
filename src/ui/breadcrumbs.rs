@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -15,9 +15,11 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex};
 
 use super::avatar::BotAvatar;
+use super::copy_button::CopyFeedback;
 use super::resize_handle::workspace_width;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Type, space};
+use ar_tasks::TaskId;
 
 /// The main area is narrow under this.
 pub(super) const NARROW: f32 = 720.;
@@ -40,6 +42,8 @@ pub(super) struct Crumb {
     pub mark: Option<Mark>,
     /// Goes to it; unused on the last, where the user is.
     pub go: Go,
+    /// Copies the ticket's key, after it on its own page.
+    pub copy: Option<(Entity<CopyFeedback>, TaskId)>,
 }
 
 /// The crumbs that fold into the menu, of `count` where `most` fit: those after the first, so the
@@ -135,6 +139,9 @@ fn here(crumb: &Crumb, cx: &App) -> AnyElement {
                 .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
                 .child(crumb.label.clone()),
         )
+        .children(crumb.copy.as_ref().map(|(feedback, ticket)| {
+            CopyFeedback::ticket_button(feedback, "crumb-copy", *ticket, crumb.label.to_string(), cx)
+        }))
         .into_any_element()
 }
 

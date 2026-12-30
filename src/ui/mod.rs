@@ -95,6 +95,8 @@ mod terminal;
 mod theme;
 mod thread_links;
 mod thread_route;
+mod ticket_activity;
+mod ticket_properties;
 mod tickets_sidebar;
 mod tickets_view;
 mod title_bar;

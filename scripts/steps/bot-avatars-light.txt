@@ -83,16 +83,17 @@ text Leave a comment…
 settled
 shot ticket
 # The watchers' picker, then the other bot watching.
-click 1105 503                # No watchers
+click Add property
+click Watchers
 settled
 shot picker
-click 1072 670                # Keeper
+click Keeper
 sql SELECT json_extract(body, '$.watchers') FROM entities WHERE kind = 'task' AND id = 't1' => [{"type":"bot","id":"docs-keeper"}]
 key Escape
 settled
 shot watching
 # The review: its bot author and reviewer.
-click 531 131                 # the review's row
+click Open pull request
 text Reviewer Watcher
 # The review is the fixture's repo's, never one around the fixture.
 sh git -C "$REPO" for-each-ref refs/agent-hub/reviews/r1 | grep -q head

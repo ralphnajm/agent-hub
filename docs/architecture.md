@@ -679,8 +679,8 @@ the ticket to In review, an answer requesting changes moves it back to In develo
 work landing on the base branch makes it Done. A request while the ticket's pull request is open (or
 approved and not merged yet) updates it in place: same id, the new summary and
 comparison snapshot, and it waits on its reviewer again. A ticket whose pull request is over gets a
-new one; the ticket's page shows the current one in a row under its title and folds the ones before
-under "Earlier pull requests". Cancelling a ticket closes its open local pull request; deleting it hides its
+new one; the ticket's properties start with the current one and fold the ones before under
+"Earlier pull requests". Cancelling a ticket closes its open local pull request; deleting it hides its
 pull requests, which come back with it or go when it's deleted forever. Every role sees every
 pull request, as it does every ticket.
 
@@ -2395,6 +2395,15 @@ Existing tickets have no plan; nothing was converted.
     Codex, and on Hub the newest of either that it lists, of the provider it runs on by
     default: Astra on ChatGPT's, Fable on Claude's. It runs at the agent's default
     effort. A model named on the ticket wins.
+
+#### A ticket's activity
+
+A ticket's history is stored entry by entry, and `task_get` answers it that way. Its page shows it as
+lines (`ui::ticket_activity::lines`), which only changes what's shown: the entries starting work wrote
+right after each other (the model, the chat, the start, the move to In development) are one line that
+opens onto them, by whoever asked for it; the newest outcome shows in full where it was recorded, or
+last when no entry has it; and each pull request has a line where it was opened, or linked, which takes
+in the move to In review it brought.
 
 #### Running a ticket
 

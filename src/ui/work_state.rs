@@ -16,7 +16,7 @@ use crate::clock::now;
 use crate::runner::{ThreadRunner, retry_text};
 use crate::ui::chat::activity_word;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::IconSize;
+use crate::ui::sizes::{IconSize, RowHeight};
 use crate::ui::work_circle::{Look, work_circle};
 use crate::usage::clock_time;
 use ar_agents::delivery::{BotNotice, NoticeKind, Origin};
@@ -301,6 +301,7 @@ impl WorkspaceView {
             }));
         Some(
             property_row(mark, cx)
+                .h(RowHeight::Fact.px(cx))
                 .pr_0()
                 .child(
                     div()

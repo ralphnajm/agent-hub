@@ -1,5 +1,5 @@
 # A task's agent ending its turn without completing it leaves the task In
-# development, its outcome unset, marked "Agent idle" on its page and card.
+# development, its outcome unset, marked "Agent idle" on its card. Its page says Idle once, in its properties.
 click Tickets
 text Search tickets
 click New ticket                 # + in the sidebar
@@ -20,6 +20,11 @@ shot status
 key Return                    # In development: its agent starts on it
 item OK: Task AH-1: Tidy the readme
 entity task "title=Tidy the readme" status=in_development idle=true outcome=null
+text Work: Idle
+notext Agent idle
 shot idle
 click Back to My tickets                  # back to the board: its card is marked too
+# Its assignee is their face, and its model a logo, each named for screen readers and on hover.
+text Assigned to You
+textmatch Runs on GPT-6.2 Sol.*
 shot board

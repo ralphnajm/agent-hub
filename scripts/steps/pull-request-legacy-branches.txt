@@ -25,8 +25,7 @@ click List
 sql SELECT json_extract(body, '$.value.tasks.items[1].layout') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => list
 textmatch Pull request PR-1 · .*
 click AH-1 Legacy task
-text Open pull request
-click 700 131
+click Open pull request
 click Files
 text Collapse own.txt
 notext Collapse upstream.txt

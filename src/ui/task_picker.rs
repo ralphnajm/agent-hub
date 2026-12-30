@@ -24,7 +24,8 @@ use crate::ui::assets::provider_icon;
 use crate::ui::avatar::face;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::outcomes::{Outcome, say};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text, space};
+use crate::ui::parts::{fact_name, heading_button};
+use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Text, space};
 use ar_agents::{AgentKind, Provider};
 use ar_data::app_usage::{Command, How};
 use ar_tasks::{
@@ -54,7 +55,20 @@ pub enum Field {
     Watchers,
     /// Where a new ticket is made: here, or on Linear in a team (in its dialog only).
     Host,
+    /// Which of a ticket's unset properties to set (on its page only).
+    Add,
 }
+
+/// The properties a ticket's page shows only once they're set, as Add property offers them.
+const OPTIONAL: [(Field, &str, IconName); 7] = [
+    (Field::Labels, "Labels", IconName::Tag),
+    (Field::Project, "Project", IconName::Cube),
+    (Field::Milestone, "Milestone", IconName::Milestone),
+    (Field::Estimate, "Estimate", IconName::Gauge),
+    (Field::Watchers, "Watchers", IconName::Eye),
+    (Field::BlockedBy, "Blocked by", IconName::Hand),
+    (Field::Blocking, "Blocking", IconName::CircleSlash),
+];
 
 impl Field {
     /// The command its key runs on a ticket's page, if it has one.
@@ -67,7 +81,13 @@ impl Field {
             Self::Project => Command::TicketProject,
             Self::Milestone => Command::TicketMilestone,
             Self::Labels => Command::TicketLabels,
-            Self::Repo | Self::Estimate | Self::BlockedBy | Self::Blocking | Self::Watchers | Self::Host => {
+            Self::Repo
+            | Self::Estimate
+            | Self::BlockedBy
+            | Self::Blocking
+            | Self::Watchers
+            | Self::Host
+            | Self::Add => {
                 return None;
             }
         })
@@ -79,7 +99,7 @@ impl Field {
         }
         let remote = task.remote.as_ref()?;
         match self {
-            Self::Run | Self::Repo | Self::Project => None,
+            Self::Run | Self::Repo | Self::Project | Self::Add => None,
             // A Linear ticket's relations and watchers sync with Linear, or stay here where it can't hold them.
             Self::BlockedBy | Self::Blocking | Self::Watchers if remote.host == ar_tasks::Host::Linear => None,
             Self::Estimate => {
@@ -116,6 +136,7 @@ impl Field {
             Self::Blocking => "Blocking…",
             Self::Watchers => "Change watchers…",
             Self::Host => "Create in…",
+            Self::Add => "Add property…",
         }
     }
 
@@ -153,6 +174,8 @@ pub struct Picker {
     pub target: Target,
     search: Entity<InputState>,
     highlighted: usize,
+    /// Whether it's under Add property, where one of a property that isn't set opens.
+    added: bool,
     /// How far into Run's menu it is, each step behind a row of the one before; empty at its start.
     steps: Vec<Step>,
 }
@@ -224,6 +247,8 @@ enum Pick {
     Status(Status),
     Priority(Priority),
     Assignee(Assignee),
+    /// Opens the picker of a property to add.
+    Add(Field),
     /// Runs the ticket on this, or as it is.
     Run(Option<AgentSpec>),
     /// Opens the list behind a row of Run's menu.
@@ -410,6 +435,7 @@ impl WorkspaceView {
         {
             return;
         }
+        let added = field == Field::Add || matches!(target, Target::Task(id) if self.is_unset(field, id));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(field.prompt()));
         cx.subscribe_in(&search, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => {
@@ -427,8 +453,47 @@ impl WorkspaceView {
         window.defer(cx, move |window, cx| {
             let _ = focus.update(cx, |search, cx| search.focus(window, cx));
         });
-        self.board.picker = Some(Picker { field, target, search, highlighted: 0, steps: Vec::new() });
+        self.board.picker = Some(Picker { field, target, search, highlighted: 0, added, steps: Vec::new() });
         cx.notify();
+    }
+
+    /// Whether ticket `id` has nothing for `field`, which its page then leaves out.
+    fn is_unset(&self, field: Field, id: TaskId) -> bool {
+        let tasks = self.tasks.tasks();
+        let Some(task) = tasks.get(id) else { return false };
+        match field {
+            Field::Labels => task.labels.is_empty(),
+            Field::Project => task.project.is_none(),
+            Field::Milestone => task.milestone.is_none(),
+            Field::Estimate => task.estimate.is_none(),
+            Field::Watchers => task.watchers.is_empty(),
+            Field::BlockedBy => !task.blocked_by.iter().any(|by| tasks.get(*by).is_some()),
+            Field::Blocking => !tasks.all().any(|other| other.blocked_by.contains(&id)),
+            _ => false,
+        }
+    }
+
+    /// Whether ticket `id`'s page shows `field`: it's set, or was until its open picker took it off.
+    pub(super) fn shows_property(&self, field: Field, id: TaskId) -> bool {
+        !self.is_unset(field, id) || self.picker_open(field, Target::Task(id))
+    }
+
+    /// The properties ticket `id` could have and hasn't, each with why it can't be set now, if it can't.
+    fn missing(&self, id: TaskId, cx: &App) -> Vec<(Field, &'static str, IconName, Option<SharedString>)> {
+        let Some(task) = self.tasks.tasks().get(id) else { return Vec::new() };
+        OPTIONAL
+            .into_iter()
+            // Only a ticket in a project has a milestone.
+            .filter(|(field, ..)| self.is_unset(*field, id) && (*field != Field::Milestone || task.project.is_some()))
+            .map(|(field, name, glyph)| (field, name, glyph, field.disabled_on(self, task, cx)))
+            .collect()
+    }
+
+    /// Whether the open picker is the one under `field`'s chip on `target`.
+    fn picker_open(&self, field: Field, target: Target) -> bool {
+        self.board.picker.as_ref().is_some_and(|picker| {
+            picker.target == target && if picker.added { field == Field::Add } else { picker.field == field }
+        })
     }
 
     /// Closes the picker, giving the keyboard back to the page or the dialog.
@@ -561,6 +626,17 @@ impl WorkspaceView {
                 self.label_choices(picker.target, &props, &typed, cx)
             }
             Field::Host => self.host_choices(&props, cx),
+            Field::Add => match picker.target {
+                Target::Task(id) => self
+                    .missing(id, cx)
+                    .into_iter()
+                    .filter(|(.., disabled)| disabled.is_none())
+                    .map(|(field, name, glyph, _)| {
+                        Choice::new(name, Mark::Icon(glyph, theme.muted_foreground), false, Pick::Add(field))
+                    })
+                    .collect(),
+                Target::Draft => Vec::new(),
+            },
             Field::BlockedBy | Field::Blocking => self.relation_choices(picker, &props, cx),
             Field::Watchers => match picker.target {
                 Target::Task(id) => self.watcher_choices(id),
@@ -972,6 +1048,14 @@ impl WorkspaceView {
                 cx.notify();
                 return;
             }
+            Pick::Add(field) => {
+                let field = *field;
+                if let Some(command) = field.command() {
+                    ran(command, How::Button);
+                }
+                self.open_picker(field, target, window, cx);
+                return;
+            }
             Pick::SignIn(provider) => {
                 let provider = *provider;
                 super::subscriptions::global(cx).update(cx, |sign_ins, cx| sign_ins.sign_in(provider, cx));
@@ -1100,11 +1184,24 @@ impl WorkspaceView {
         field: Field,
         target: Target,
         content: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.chip(field, target, content, None, false, cx)
+    }
+
+    /// A chip, or a `wide` one: a row of a ticket's properties. `name` is what screen readers call it,
+    /// where its text doesn't say it.
+    pub(super) fn chip(
+        &self,
+        field: Field,
+        target: Target,
+        content: AnyElement,
+        name: Option<String>,
         wide: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = SharedString::from(format!("chip-{field:?}-{target:?}"));
-        // A wide chip is a row of the properties sidebar: its height, inset and hover.
+        // A wide chip is a row of the properties column: its height, inset and hover.
         let row = ButtonCustomVariant::new(cx).hover(cx.theme().secondary).active(cx.theme().secondary);
         let task = match target {
             Target::Task(id) => self.tasks.tasks().get_including_deleted(id),
@@ -1123,13 +1220,77 @@ impl WorkspaceView {
         let trigger = Button::new(id.clone())
             .small()
             .disabled(disabled.is_some())
-            .when(wide, |button| button.custom(row).w_full().h_8().px(space::S))
+            .when(wide, |button| button.custom(row).w_full().h(RowHeight::Fact.px(cx)).px(space::S))
             .when(!wide, |button| button.outline().rounded_full())
+            .when_some(name, Button::accessibility_label)
             .child(h_flex().w_full().gap_2().child(content))
             .tooltip(tooltip);
         self.picker_popover(field, target, trigger, gpui::Anchor::TopLeft, cx)
             .when(wide, |popover| popover.trigger_style(gpui::StyleRefinement::default().w_full()))
             .into_any_element()
+    }
+
+    /// A property of ticket `id` by its `name`, as a row that opens its picker.
+    pub(super) fn property_fact(
+        &self,
+        field: Field,
+        id: TaskId,
+        name: &'static str,
+        value: (AnyElement, String, bool),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (mark, label, muted) = value;
+        let row = h_flex().w_full().min_w_0().gap(space::S).child(fact_name(name, cx)).child(Self::chip_content(
+            mark,
+            label.clone(),
+            muted,
+            cx,
+        ));
+        self.chip(field, Target::Task(id), row.into_any_element(), Some(format!("{name}: {label}")), true, cx)
+    }
+
+    /// The button at the end of a section's heading that adds to what it lists.
+    pub(super) fn add_button(
+        &self,
+        field: Field,
+        id: TaskId,
+        name: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let target = Target::Task(id);
+        let disabled = self.tasks.tasks().get(id).and_then(|task| field.disabled_on(self, task, cx));
+        let button = heading_button(SharedString::from(format!("add-{field:?}")), IconName::Plus, name)
+            .disabled(disabled.is_some())
+            .when_some(disabled, Button::tooltip);
+        self.picker_popover(field, target, button, gpui::Anchor::TopRight, cx).into_any_element()
+    }
+
+    /// Add property, the last row of ticket `id`'s properties: the ones it hasn't. Gone when it has all.
+    pub(super) fn add_property(&self, id: TaskId, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let target = Target::Task(id);
+        let missing = self.missing(id, cx);
+        if missing.is_empty() && !self.picker_open(Field::Add, target) {
+            return None;
+        }
+        // Off only when none of them can be set.
+        let offered = missing.is_empty() || missing.iter().any(|(.., disabled)| disabled.is_none());
+        let why = missing.into_iter().find_map(|(.., disabled)| disabled).filter(|_| !offered);
+        let mark = icon(IconName::Plus, IconSize::Md).text_color(cx.theme().muted_foreground).into_any_element();
+        let trigger = Button::new("add-property")
+            .small()
+            .custom(ButtonCustomVariant::new(cx).hover(cx.theme().secondary).active(cx.theme().secondary))
+            .w_full()
+            .h(RowHeight::Fact.px(cx))
+            .px(space::S)
+            .accessibility_label("Add property")
+            .disabled(why.is_some())
+            .when_some(why, Button::tooltip)
+            .child(h_flex().w_full().child(Self::chip_content(mark, "Add property", true, cx)));
+        Some(
+            self.picker_popover(Field::Add, target, trigger, gpui::Anchor::TopLeft, cx)
+                .trigger_style(gpui::StyleRefinement::default().w_full())
+                .into_any_element(),
+        )
     }
 
     /// `trigger` with the picker of `field` under it, which it opens and closes.
@@ -1141,7 +1302,7 @@ impl WorkspaceView {
         anchor: gpui::Anchor,
         cx: &Context<Self>,
     ) -> Popover {
-        let open = self.board.picker.as_ref().is_some_and(|picker| picker.field == field && picker.target == target);
+        let open = self.picker_open(field, target);
         let view = cx.entity();
         let on_change = view.clone();
         Popover::new(SharedString::from(format!("picker-{field:?}-{target:?}")))
@@ -1159,12 +1320,7 @@ impl WorkspaceView {
                             ran(command, How::Button);
                         }
                         this.open_picker(field, target, window, cx);
-                    } else if this
-                        .board
-                        .picker
-                        .as_ref()
-                        .is_some_and(|picker| picker.field == field && picker.target == target)
-                    {
+                    } else if this.picker_open(field, target) {
                         this.close_picker(window, cx);
                     }
                 });

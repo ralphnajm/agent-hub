@@ -28,8 +28,7 @@ notext Merge
 notext Open pull request
 notext Cancel task
 shot sidebar-in-review
-scroll 700 600 10             # down to the comment box
-click 600 765                 # the comment box
+click Leave a comment…
 type Why this layout?
 key ctrl+Return
 entity task_entry task=t1 actor.type=operator change.type=comment "change.text=Why this layout?"
@@ -44,7 +43,7 @@ entity task_entry task=t1 actor.type=agent change.type=comment "change.text=It k
 entity task id=t1 status=in_review
 shot answered
 # The operator moves it on: no approval, just its status.
-click 1083 112                # its status
+click Status: In review
 type done
 key Return
 entity task id=t1 status=done

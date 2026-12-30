@@ -17,6 +17,7 @@ text AH-2, current page
 settled
 click AH-3 Third
 text AH-3, current page
+move 700 700                  # off its blocker's row, whose card would take the Escape
 fits Back to The worker | Back to AH-1 | Back to AH-2
 shot four
 # The one in the middle.

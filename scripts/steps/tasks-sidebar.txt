@@ -1,11 +1,56 @@
-# The ticket page's sidebar: Properties, Watching, Relations and Details as
-# sections alike, every mark and label on one left edge, every row one height.
+# The ticket page's column: its facts by name on one left edge, what it's blocked by, blocks and who
+# watches it, and nothing for what isn't set, which Add property offers and sets.
 # env: AR_TEST_TASK_PAGE=page
 text Leave a comment…
-text Delete ticket
+notext Delete ticket
+settled
 shot sidebar
-# A row's hover fills its width, as on the task rows under Relations.
+# A row's hover fills its width, as on the rows of tickets.
 mark
-move 1150 144                 # Priority
-changed 1030 130 250 28
+move 1150 180                 # Priority
+changed 1030 166 250 28
 shot hover
+# The tickets on either side have a heading each.
+text Blocked by
+text Blocking
+text Watched by You
+notext Labels
+click Add property
+text Labels
+text Project
+text Estimate
+# What's set isn't offered, and a milestone needs a project.
+notext Watchers
+notext Milestone
+settled
+shot add
+# By keyboard: the third is the estimate.
+key Down Down Return
+text Set estimate…
+settled
+shot estimate
+key Down Return
+textmatch Estimate: .+
+click Add property
+text Labels
+notext Estimate
+click Labels
+type Bug
+key Return
+type Design
+key Return
+settled
+shot labels
+key Escape
+text Labels
+click Add labels
+click Bug
+click Design
+# Its section stays under its open picker, and goes with it.
+text Labels
+key Escape
+notext Labels
+# A key opens the picker of one that isn't set too.
+key l
+text Add labels…
+key Escape

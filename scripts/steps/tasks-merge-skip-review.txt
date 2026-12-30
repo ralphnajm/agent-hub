@@ -22,7 +22,7 @@ notext Code
 notext Open pull request
 shot ticket
 # The operator tells the agent to merge without a review, in a comment.
-click 600 615                 # the comment box
+click Leave a comment…
 type Skip the review. Squash-merge work into main as one commit, then call task_complete with id "t1".
 key ctrl+Return
 within 30 entity task id=t1 status=done

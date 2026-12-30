@@ -13,19 +13,16 @@ sql SELECT json_extract(body, '$.watchers') FROM entities WHERE kind = 'task' AN
 notext Ticket title
 click AH-1 Check the watchers                 # its card opens its page
 text Leave a comment…
-mark
-click 1078 447                # You, under Watching, opens the picker
-changed 1015 505 110 25       # under Add watchers…
-mark
-click 1076 648                # Watcher, among the bots
+click Watched by You
+click Watcher
 sql SELECT json_extract(body, '$.watchers') FROM entities WHERE kind = 'task' AND id = 't1' => [{"type":"person","id":"operator"},{"type":"bot","id":"watcher"}]
-changed 1035 470 250 20       # its row joins yours
+text Watched by Watcher
 shot picker
 key Escape
 shot watching
 # The operator's comment is the bot's first pending notice. It wakes the bot
 # even if the app restarts before the bot has a conversation.
-click 695 388                 # the comment box, under "added Watcher as a watcher"
+click Leave a comment…
 type Please double-check the access list
 key ctrl+Return
 sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND json_extract(body, '$.notices') IS NOT NULL => 1
@@ -34,10 +31,8 @@ restart
 within 28 item Comment on AH-1 from the operator: Please double-check the access list
 # Taking yourself off leaves the bot.
 text Leave a comment…
-mark
-click 1078 447                # You
-changed 1015 505 110 25       # under Add watchers…, a row lower
-click 1061 616                # You, in the picker
+click Add watchers
+click You
 sql SELECT json_extract(body, '$.watchers') FROM entities WHERE kind = 'task' AND id = 't1' => [{"type":"bot","id":"watcher"}]
 key Escape
 shot bot-only

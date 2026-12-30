@@ -24,7 +24,7 @@ click Display options
 click List
 click AH-1 Check the demo
 text Couldn't pin the diff
-click 700 162
+click Open pull request
 textmatch Couldn't pin the diff: .*nowhere.*
 shot failed
 # Asked again with the right target, it's pinned against that one.

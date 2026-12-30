@@ -3,6 +3,9 @@
 > Written before pages opened as paths: nothing opens beside a chat any more, and `chat/side.rs` is gone. Where this
 > says "a side view beside a chat", the browser would be a page over it, a `PageStep` of its own (see
 > [Pages and their paths](architecture.md#pages-and-their-paths)).
+>
+> The engine below is no longer the recommendation: a prototype measured the Chromium Embedded Framework, which is far
+> lighter and sharper and hands us most of a browser's window, without H.264 video. See [CEF, measured](#cef-measured-ah-495-dec-30).
 
 Design for AH-256, part of AH-255. Nothing here is built yet. It settles the engine, where the
 browser lives, the agent tools, visual reviews and the data, and ends with the tickets to build
@@ -72,9 +75,8 @@ Read on `gpui-rewrite` at `718636d3`.
 | macOS and Windows | Another engine each | The same code | The same code |
 | Effort | M to show a page on X11. Blocked on Wayland by GPUI; L or more for the tools | L for a browser one can use daily, in three tickets (section 8) | S for the tools; fails sections 2 and 4 |
 
-Not compared further: CEF's off-screen rendering (the same idea as (b) done as a library, with
-proper callbacks for cursors, popups and IME, at the price of a C++ build and about 200 MB in the
-package) and Servo (not ready to sign in to real sites).
+Not compared further: Servo (not ready to sign in to real sites). CEF's off-screen rendering, the same
+idea as (b) done as a library, was measured later: [CEF, measured](#cef-measured-ah-495-dec-30).
 
 ### What the prototype showed
 
@@ -161,6 +163,149 @@ site that needs a passkey; it isn't in these tickets.
 - **Devtools.** Not in the first tickets: the console and failed requests are the agent's tools
   and enough to start. Ticket 13 adds it as a tab showing Chrome's own frontend, which needs the
   browser started with a loopback port, so it's a setting that's off by default.
+
+### CEF, measured (AH-495, Dec 30)
+
+A second prototype asked whether the Chromium Embedded Framework (CEF) is good enough to build on. It is, and it
+replaces (b) as the recommendation: **CEF in a helper process, its pictures handed to the compositor on the graphics
+card, and pictures from memory where that isn't possible.** The prototype isn't in the repository.
+
+CEF 158.0.7 (Chromium 158.0.8127.108) through the `cef` crate 158.1.1, in a window of GPUI 0.3.15, public APIs only.
+Three ways to get the page on screen:
+
+- **Memory.** CEF's `on_paint` gives the pixels, which go to `Window::paint_image` as a new image each frame.
+- **GPU.** CEF's `on_accelerated_paint` gives a DMA-BUF, which goes on a Wayland subsurface **under** our window. GPUI
+  leaves that area unpainted, so the page shows through and everything GPUI draws there lies over it.
+- **GPU, helper.** The same with CEF in a process of its own, the DMA-BUFs sent over a Unix socket.
+
+#### Speed
+
+`large` is a page of 1440×920 at scale 2, so 2880×1840 pixels, about the panel of Ralph's laptop. Processor: 100% is
+one core, the window and all of Chromium's processes together. Graphics: all of them and the compositor. Key: from
+handing the key to CEF until the compositor says the picture is on screen (median). The last column is what this document
+recommended, measured again with `chrome-headless-shell` 159, and has no window in it: decoding and painting come on top.
+
+| | Memory | GPU | GPU, helper | Compressed frames (b) |
+| --- | --- | --- | --- | --- |
+| Long page scrolling, 1280×720: frames on screen a second | 60 | 60 | 60 | 59 received |
+| … processor, graphics | 34%, 8% | 23%, 4% | 37%, 4% | 116%, 3% |
+| Long page scrolling, `large`: frames | 60 | 60 | 60 | 56 received |
+| … processor, graphics | 109%, 26% | 24%, 15% | 31%, 16% | **322%**, 9% |
+| 1080p60 VP9 video, `large`: frames | 60 (25 in one busy run) | 60 | 60 | 56 received |
+| … processor | 210% | 96% | 119% | 413% |
+| Key to screen, 1280×720 | 9 ms | 7 ms | 7 to 17 ms | 13 ms to receive it |
+| Key to screen, `large` | 23 ms | 8 ms | 9 to 10 ms | 29 ms to receive it, 10 ms to decode |
+| Scrolling, `large`, at 120 Hz: made, on screen | 113, **68** | 113, 113 | not run | not run |
+| … processor | 255% | 46% | | |
+| Memory (PSS), long page, 1280×720 and `large` | 429, 566 MB | 420, 418 MB | 449, 448 MB | 238, 279 MB |
+| A still page | 1% | 0% | not run | not run |
+
+- The first prototype's 48 to 58 frames and 11 to 14 ms were at 1280×720, scale 1. Its way of setting the size
+  (`Emulation.setDeviceMetricsOverride`) sends pictures at **scale 1** whatever the scale factor, so a page would be blurred on
+  a sharp screen. Forcing the scale at start fixes that, and costs the three cores above.
+- GPUI draws a window that isn't active at 30 frames a second, so from memory a video beside another focused window halves
+  its rate. The subsurface doesn't go through GPUI and keeps 60.
+- A public page (Wikipedia) scrolled at 60 for 28% of a core, a public WebGL demo ran at 60, both through the helper.
+
+**Unlike Ralph's screen.** The windows ran in a private headless mutter 51 on this machine's real graphics chip (Radeon
+890M), so drawing and copying are real. The monitor was virtual: no scan-out, no GNOME Shell, and no eye on smoothness. Other
+work kept the machine busy (load 9 to 28 on 24 threads); the table has medians of three runs (two for the helper; one for
+120 Hz and compressed frames), and key delays rose to about 20 ms when it was busiest. The video was decoded on the
+processor; decoding on the graphics card wasn't tried. Nvidia and Intel weren't either.
+
+#### The GPU path on Linux
+
+It exists through public APIs. GPUI's `Window` gives its `wl_surface` and `wl_display` (`raw-window-handle`), and a second
+event queue on that connection makes the subsurface.
+
+- **Popups over the page work.** Menus, toasts and comment pins are drawn by GPUI over the page, translucent ones too. The
+  mouse and keys stay GPUI's: the subsurface takes no input.
+- **The cost is a hole.** Nothing may paint behind the page. gpui-component's `Root` fills the window, but takes a transparent
+  background of ours; [`workspace.rs`](../src/ui/workspace.rs) then paints around the page. The window's background
+  must be `Transparent`. A page can be cut to a rectangle only; rounded corners are painted over it.
+- **Whole pixels.** At scale 1.5 the page matched the memory path. At 1.67 its edges fell between pixels and the text went
+  slightly soft: place and size it on whole device pixels.
+- **CEF needs an X11 display** to make the buffers (`--ozone-platform=x11`), which on GNOME and KDE is Xwayland. On mutter, CEF's own
+  Wayland mode gave no picture. Chromium 161 can do it with no display ([cef#4356](https://github.com/chromiumembedded/cef/issues/4356)).
+- **CEF lends a buffer only during the callback**, and the prototype shows it for longer. In over 10,000 frames none came
+  back while the compositor still held it, but once with 1.2 ms to spare. That's luck of the pool, not a promise.
+  [cef#4358](https://github.com/chromiumembedded/cef/pull/4358) adds holding a buffer until it's released; it's in review. Until then,
+  copy each frame on the graphics card inside the callback, or accept the risk of a torn frame.
+- **X11 windows get the memory path**: a child window always lies over its parent, so nothing of GPUI's could be drawn on
+  the page. It ran at 60 there. check-ui's Xvfb takes the same path.
+- **Upstream**, drawing the buffer inside GPUI's own scene would need its wgpu renderer to draw surfaces, which it skips. The proposal
+  is [zed#60573](https://github.com/zed-industries/zed/pull/60573), closed until its design is discussed. We don't need it.
+
+#### What CEF gives us
+
+| | |
+| --- | --- |
+| Dropdowns, date and colour pickers | Chromium draws them. A second picture with its place; shown on a second subsurface |
+| Context menu | A callback with the items, link, selection and place. We draw it |
+| `confirm`, `prompt`, file chooser, HTTP sign-in, permissions | A callback each, answered from our own dialog (permissions seen but not answered, HTTP sign-in not run) |
+| Downloads | Name, progress and place. The Rust crate denies them until `can_download` says yes |
+| Windows a page opens | A callback with the address, to open as a tab |
+| Pointer shapes, tooltips, drag start | A callback each |
+| Input methods | Composition, commit and the text's place on screen worked by calls (`日本`). A real input method through GPUI wasn't run |
+| Passkeys | **No.** The page's request waits with nothing shown and no callback |
+| Developer tools | Chrome's own, without a port, but in a window of their own: CEF refuses to draw them into ours |
+| H.264, AAC | **No**, in CEF's published builds. VP9 played; AV1 and MP3 are reported as playable. Sites with only H.264 video show none; it takes our own Chromium build, and patent licences to look into |
+| Signing in to Google | Expect **no**: [Google blocks embedded frameworks, CEF by name](https://developers.googleblog.com/en/guidance-to-developers-affected-by-our-effort-to-block-less-secure-browsers-and-applications/). Not tried |
+
+#### Agents
+
+They drive the same page with no port. CEF takes and answers DevTools protocol messages in the process
+(`send_dev_tools_message`, an observer for results and events), and nothing listened on any port. The accessibility tree took 9 ms,
+the element under a point 1 ms, a screenshot 53 ms, and text typed by the protocol showed in the page on screen. Section 3 stands
+as written; the messages go over the helper's socket.
+
+#### Living together
+
+- **Loop.** CEF ran its loop on a thread of its own beside GPUI's (Linux and Windows only), or on the helper's main thread,
+  which works everywhere. It starts in about 0.2 s; a page was loaded 0.3 to 0.5 s after the start.
+- **Crashes.** A crashed page is a callback, and the next address loads. A killed graphics process came back by itself. A crash of CEF's
+  main process ends whatever holds it: with the helper killed, the app went on. That's the reason for the helper.
+- **Quit.** 12 of 12 clean, under 0.1 s, nothing left over, nor after the app was killed. Every browser must be closed first: quitting
+  with the developer tools open crashed.
+- **Sandbox.** On, with no setup, on Fedora: page processes had their own namespaces and system call filter. Ubuntu since 23.10
+  [stops this for programs without an AppArmor profile](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md),
+  which an AppImage can't install. There, ask the user to add one; never run without the sandbox.
+- **Profile.** One process a profile: a second app on it fails to start CEF.
+- **Extensions.** Without `--disable-extensions` CEF loaded the machine's own (GNOME's connector) and started its program.
+
+#### Packaging
+
+- **Size.** 389 MB on disk without debug symbols, 124 MB compressed. The AppImage is 123 MB today (not the 24 MB above), so bundling doubles
+  it. CEF's own download is 262 MB and unpacks to 1.5 GB, nearly all debug symbols.
+- **Download on first use**, stripped and hosted by us. The helper loads CEF at run time: one built for CEF 156.0.31 ran
+  156.0.35 as it was, so a security update needs no release of the app. The machine must have what Chrome needs (NSS, ATK, CUPS, GBM).
+- **Security updates.** Chrome for Linux had 16 stable releases from October to December. CEF follows every second version, and
+  [only every fourth gets fixes for about 8 weeks](https://chromiumembedded.github.io/cef/branches_and_building): that's 156 now and 160
+  next. 156 had 13 builds in 8 weeks. The newest, 158, already gets none. So: stay on the extended branch, look for a build daily,
+  and move to the next branch every 8 weeks. The GPU path was checked on 156 too.
+- **Licences.** CEF is BSD, the crate MIT or Apache. Chromium's notices are a 5.5 MB `CREDITS.html` that ships with it.
+
+#### Windows and macOS, from reading only
+
+- **Windows.** The crate builds for MSVC; our check is for GNU, one more reason for a helper with its own build. The sandbox
+  needs the helper built as a DLL started by CEF's `bootstrap.exe`. GPUI doesn't draw foreign textures there, and already
+  holds the window's lower composition layer, so a page could only lie over GPUI's drawing. Start with memory. CEF's download is 142 MB.
+- **macOS.** CEF gives an IOSurface. GPUI's `paint_surface` takes video formats only, not CEF's BGRA
+  ([zed#61291](https://github.com/zed-industries/zed/pull/61291), closed). `NativeView` may hold it instead.
+
+#### What it changes here
+
+The first real step takes the place of tickets 1 and 3: **`ar-browser` with a helper, `agent-hub-browser`, and one page
+in a window**. The crate speaks to the helper over a socket pair (pictures as file descriptors, input and DevTools messages) and stays
+free of GPUI. The view shows them on the subsurface, or from memory on X11 or when the compositor lacks a protocol. It has the hole in
+`Root` and the workspace, whole-pixel placing, and the app going on when the helper dies. CEF 156, from a folder named in
+settings; the download comes with ticket 5.
+
+Ticket 4 shrinks to drawing what the callbacks ask for. Ticket 6's connection and section 3's tools stay. Ticket 13 needs no port. Sections
+2 to 5 stand, reading "Chrome" as the helper.
+
+For Ralph, before it starts: H.264 video and Google sign-in won't work in it, and neither will passkeys, so "Open in your browser" belongs in
+the first version.
 
 ## 2. Where it lives
 

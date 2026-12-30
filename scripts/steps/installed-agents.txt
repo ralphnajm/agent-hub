@@ -66,7 +66,7 @@ item Model: gpt-6.1-sol; prompt: its own.
 entity thread "title=whichsetup for codex" agent=codex model=gpt-6.1-sol state=idle
 # A ticket on Claude Code, by its Run menu: the agent, its model, then its effort.
 click Tickets
-text Search tickets
+text Display options
 click New ticket
 text Ticket title
 type Whichsetup of the notes

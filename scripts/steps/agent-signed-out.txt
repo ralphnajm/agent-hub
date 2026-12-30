@@ -11,7 +11,7 @@ settled
 shot chat
 key Escape
 click Tickets
-text Search tickets
+text Display options
 click New ticket
 text Ticket title
 type Write the notes

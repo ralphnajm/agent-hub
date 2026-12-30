@@ -100,7 +100,7 @@ entity thread "title=a third chat" agent=claude model=opus state=idle
 entity thread "title=a second chat" agent=hub model=openai-codex/gpt-6.2-astra
 click Tickets
 click All tickets
-text Search tickets
+text Display options
 click New ticket
 text Ticket title
 type Check the release

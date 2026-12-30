@@ -55,7 +55,7 @@ struct Renaming {
 pub struct Documents {
     hub: Arc<Hub>,
     /// The library's query, which keeps being followed while it's held.
-    _query: Entity<Live<Library>>,
+    query: Entity<Live<Library>>,
     library: Library,
     expanded: BTreeSet<SidebarGroup>,
     /// The page of the document open.
@@ -95,7 +95,7 @@ impl Documents {
             sidebar.expanded.iter().filter(|group| matches!(group, SidebarGroup::DocFolder(_))).cloned().collect();
         let mut this = Self {
             hub,
-            _query: live,
+            query: live,
             library,
             expanded,
             page: shown,
@@ -228,6 +228,8 @@ impl Documents {
             self.expanded.insert(SidebarGroup::DocFolder(parent.0));
         }
         self.target = Some(id);
+        // Its row has to be in the next frame: a name box that isn't drawn loses the keys.
+        self.query.update(cx, Live::read_again);
         self.start_rename(id, "New folder", window, cx);
     }
 

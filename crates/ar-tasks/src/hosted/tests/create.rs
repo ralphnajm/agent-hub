@@ -317,8 +317,9 @@ fn a_teammates_ticket_waits_on_the_operator_only_when_an_agent_works_on_it_here(
     task.agent = None;
     task.assignee = Assignee::operator();
     assert_eq!(waiting(&task), (1, 1));
+    // Not started, nobody waits on them for it.
     task.status = Status::ToDo;
-    assert_eq!(waiting(&task), (1, 0));
+    assert_eq!(waiting(&task), (0, 0));
 }
 
 #[test]

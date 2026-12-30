@@ -677,8 +677,10 @@ fn what_waits_on_the_operator() {
     let failed = create(&mut tasks, &bot(), NewTask { agent: Some(agent()), ..new("Crashed") });
     tasks.apply(&bot(), Op::Start { id: failed, thread: thread("c") }, 1).unwrap();
     let waiting: Vec<TaskId> = tasks.waiting_on_operator(|t| *t == thread("c")).iter().map(|t| t.id).collect();
-    assert!(waiting.contains(&theirs) && waiting.contains(&review) && !waiting.contains(&failed));
-    assert!(!waiting.contains(&later) && !waiting.contains(&bots_review));
+    // Their own work, not started or under way by themselves, is in My tickets: nobody waits on them for it.
+    assert_eq!(waiting, [review]);
+    set(&mut tasks, &Role::Operator, theirs, Status::InDevelopment).unwrap();
+    assert!(tasks.waiting_on_operator(|_| false).iter().all(|task| task.id != theirs && task.id != later));
 }
 
 #[test]

@@ -183,8 +183,8 @@ impl Tasks {
         (counted.iter().filter(|status| **status == Status::Done).count(), counted.len())
     }
 
-    /// What waits on the operator: their own open tasks (but for those an
-    /// agent is at work on), their finished work in review, and the tickets
+    /// What waits on the operator: their finished work in review, their work
+    /// whose agent stopped before it was done, and the tickets
     /// with a review requested of them (the reviews themselves are reached
     /// through their ticket), tasks a comment mentioned them in that they
     /// haven't answered (blocked waiting on them, or not), their blocked
@@ -192,15 +192,16 @@ impl Tasks {
     /// tasks whose thread needs them (`thread_needs_user`: failed,
     /// interrupted). A code
     /// review follows its reviewer even when the ticket belongs to someone
-    /// else. Watching a task doesn't make it wait on them, nor does a task of
-    /// theirs blocked waiting on someone else.
+    /// else. Their own work that nobody asks them about doesn't wait on them
+    /// (My tickets has it), nor does watching a task, nor a task of theirs
+    /// blocked waiting on someone else.
     pub fn waiting_on_operator(&self, thread_needs_user: impl Fn(&ThreadRef) -> bool) -> Vec<&Task> {
         let mut tasks: Vec<&Task> = self
             .all()
             .filter(|task| task.is_open())
             .filter(|task| {
                 let review = self.open_review_of(task.id);
-                !task.waits_on_operator(review.is_some()).is_empty()
+                task.waits_on_operator(review.is_some()).iter().any(|what| *what != WaitsFor::Work || task.idle)
                     || review.is_some_and(PullRequest::awaits_operator)
                     || task.comes_back_to_operator() && task.threads.executing.as_ref().is_some_and(&thread_needs_user)
             })

@@ -26,7 +26,7 @@ text Search tickets
 text View My tickets
 text My tickets
 text To review, 1
-text Waiting on me, 2
+text Waiting on me, 1
 text Backlog, 1
 text All tickets
 notext Recently deleted

@@ -5,7 +5,7 @@ shape of the sessions recorded under crates/ar-codex/tests/fixtures/<version>/.
 It never reaches a model.
 
     fake-codex.py --version         the recorded version
-    fake-codex.py login status      signed in
+    fake-codex.py login status      signed in, unless $XDG_STATE_HOME/fake-codex-signed-out is there
     fake-codex.py app-server        a JSON-RPC session on stdin and stdout
     fake-codex.py exec ... PROMPT   the one-shot request that names a chat, which answers the message's first
                                     line, or with `autoname` in it "Chat about <its
@@ -454,6 +454,8 @@ def main():
     if args[:1] == ["--version"]:
         print(f"codex-cli {VERSION}")
     elif args[:2] == ["login", "status"]:
+        if os.path.exists(os.path.join(os.environ.get("XDG_STATE_HOME", ""), "fake-codex-signed-out")):
+            sys.exit("Not logged in")
         print("Logged in using ChatGPT")
     elif args[:1] == ["mcp"]:
         print("No MCP servers configured yet.")

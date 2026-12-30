@@ -17,7 +17,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v
 use serde::{Deserialize, Serialize};
 
 use super::board::status_icon;
-use super::models::{From, Section, SignIn};
+use super::models::{From, Group, Section, SignIn};
 use super::sidebar::{matches_query, path_name};
 use super::workspace::WorkspaceView;
 use crate::app_usage::ran;
@@ -256,6 +256,8 @@ enum Pick {
     Into(Step),
     /// Back to the list before.
     Back,
+    /// Nothing: it only says something.
+    Note,
     SignIn(Provider),
     Repo(Option<PathBuf>),
     Project(Option<ProjectId>),
@@ -275,6 +277,7 @@ enum Pick {
 
 /// What an entry shows before its label.
 enum Mark {
+    None,
     Icon(IconName, Hsla),
     Agent(AgentKind),
     Provider(Provider),
@@ -304,6 +307,11 @@ impl Choice {
         Self { group: None, label: label.into(), mark, count: None, checked, more: false, pick }
     }
 
+    /// Something to read, in place of what there would be to pick.
+    fn note(label: impl Into<String>) -> Self {
+        Self::new(label, Mark::None, false, Pick::Note)
+    }
+
     fn group(mut self, group: &'static str) -> Self {
         self.group = Some(group);
         self
@@ -313,6 +321,26 @@ impl Choice {
         self.count = Some(count);
         self
     }
+}
+
+/// The entry of `choices` to pick with Enter for `highlighted`: itself, or the nearest that isn't a note.
+fn pickable(choices: &[Choice], highlighted: usize) -> usize {
+    let picks = |index: &usize| choices.get(*index).is_some_and(|choice| choice.pick != Pick::Note);
+    let after = (highlighted..choices.len()).find(picks);
+    after.or_else(|| (0..highlighted).rev().find(picks)).unwrap_or(highlighted)
+}
+
+/// The entry `by` from the one highlighted, past any note; the same where there's none.
+fn stepped(choices: &[Choice], highlighted: usize, by: isize) -> usize {
+    let from = pickable(choices, highlighted);
+    let mut at = from;
+    while let Some(next) = at.checked_add_signed(by).filter(|next| *next < choices.len()) {
+        if choices[next].pick != Pick::Note {
+            return next;
+        }
+        at = next;
+    }
+    from
 }
 
 pub fn priority_label(priority: Priority) -> &'static str {
@@ -509,18 +537,18 @@ impl WorkspaceView {
     }
 
     fn picker_step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let count = self.picker_choices(cx).len();
-        if let Some(picker) = &mut self.board.picker
-            && count > 0
-        {
-            picker.highlighted = picker.highlighted.saturating_add_signed(by).min(count - 1);
+        let choices = self.picker_choices(cx);
+        if let Some(picker) = &mut self.board.picker {
+            picker.highlighted = stepped(&choices, picker.highlighted, by);
         }
         cx.notify();
     }
 
     fn pick_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.board.picker.as_ref().map(|picker| picker.highlighted) else { return };
-        if let Some(choice) = self.picker_choices(cx).into_iter().nth(index) {
+        let choices = self.picker_choices(cx);
+        let index = pickable(&choices, index);
+        if let Some(choice) = choices.into_iter().nth(index) {
             self.pick(choice.pick, window, cx);
         }
     }
@@ -925,15 +953,15 @@ impl WorkspaceView {
             let pick = if more { Pick::Into(Step::Model(agent, option.id.clone())) } else { Pick::Run(Some(spec)) };
             Choice { more, ..Choice::new(option.name.clone(), mark, checked, pick) }
         };
-        // A provider that isn't signed in has that in place of its models; Codex signs in by itself.
-        let sign_in = |section: &Section| match section.needs {
-            Some(SignIn::Here(provider)) => Some(Choice::new(
+        // A provider that isn't signed in has that in place of its models: Codex's is said, as it's its own.
+        let sign_in = |section: &Section| match section.needs.as_ref()? {
+            SignIn::Here(provider) => Some(Choice::new(
                 format!("Sign in to {}", provider.name()),
-                Mark::Provider(provider),
+                Mark::Provider(*provider),
                 false,
-                Pick::SignIn(provider),
+                Pick::SignIn(*provider),
             )),
-            _ => None,
+            needs @ SignIn::Command(_) => needs.note().map(Choice::note),
         };
         let groups = super::models::groups(self.catalog.read(cx), From::Installed, cx);
         let sections = |agent: AgentKind| {
@@ -954,7 +982,9 @@ impl WorkspaceView {
                     let choices = sign_in(section).into_iter().chain(models);
                     choices.map(|c| if several { c.group(section.name()) } else { c }).collect::<Vec<_>>()
                 });
-                std::iter::once(back(agent.name())).chain(models).collect()
+                let group = groups.iter().find(|group| group.agent == *agent);
+                let nothing = group.and_then(Group::note).map(Choice::note);
+                std::iter::once(back(agent.name())).chain(models).chain(nothing).collect()
             }
             Some(Step::Older(agent, name)) => {
                 let section = sections(*agent).iter().find(|section| section.name() == *name);
@@ -1052,6 +1082,7 @@ impl WorkspaceView {
         let Some(props) = self.props_of(target) else { return };
         let stays = field.stays_open();
         match &pick {
+            Pick::Note => return,
             Pick::Into(_) | Pick::Back => {
                 if let Some(picker) = &mut self.board.picker {
                     if let Pick::Into(step) = pick {
@@ -1355,7 +1386,7 @@ impl WorkspaceView {
         let Some(picker) = &self.board.picker else { return div().into_any_element() };
         let theme = cx.theme();
         let choices = self.picker_choices(cx);
-        let highlighted = picker.highlighted;
+        let highlighted = pickable(&choices, picker.highlighted);
         let rows: Vec<AnyElement> = choices
             .into_iter()
             .enumerate()
@@ -1370,7 +1401,21 @@ impl WorkspaceView {
                         .child(group)
                         .into_any_element()
                 });
+                if choice.pick == Pick::Note {
+                    let label = SharedString::from(choice.label);
+                    let note = div()
+                        .id(("picker-note", index))
+                        .role(gpui::Role::Note)
+                        .aria_label(label.clone())
+                        .px_2()
+                        .py_1p5()
+                        .text_color(theme.muted_foreground)
+                        .child(label)
+                        .into_any_element();
+                    return heading.into_iter().chain(std::iter::once(note));
+                }
                 let mark = match choice.mark {
+                    Mark::None => div().into_any_element(),
                     Mark::Icon(glyph, color) => icon(glyph, IconSize::Md).text_color(color).into_any_element(),
                     Mark::Agent(agent) => agent_icon(agent).size(IconSize::Md.px()).into_any_element(),
                     Mark::Provider(provider) => provider_icon(provider).size(IconSize::Md.px()).into_any_element(),
@@ -1499,6 +1544,20 @@ impl WorkspaceView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_in_a_menu_is_never_picked() {
+        let row = || Choice::new("Row", Mark::None, false, Pick::Back);
+        // An agent with nothing to pick has the way back, and why.
+        let signed_out = [row(), Choice::note("Run `codex login` in a terminal to sign in")];
+        assert_eq!(pickable(&signed_out, 1), 0);
+        assert_eq!((stepped(&signed_out, 1, 1), stepped(&signed_out, 0, -1)), (0, 0));
+        // Between others it's stepped over.
+        let between = [row(), Choice::note("Checking the models…"), row()];
+        assert_eq!((pickable(&between, 1), pickable(&between, 2)), (2, 2));
+        assert_eq!((stepped(&between, 0, 1), stepped(&between, 2, -1), stepped(&between, 2, 1)), (2, 0, 2));
+        assert_eq!((pickable(&[], 0), stepped(&[], 0, 1)), (0, 0));
+    }
 
     #[test]
     fn a_draft_keeps_its_properties() {

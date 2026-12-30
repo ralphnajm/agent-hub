@@ -74,6 +74,26 @@ impl Section {
     }
 }
 
+/// What stands in place of an agent's models until it has listed them.
+const CHECKING: &str = "Checking the models…";
+
+impl SignIn {
+    /// What to say where the app has no button for it.
+    pub fn note(&self) -> Option<String> {
+        match self {
+            Self::Here(_) => None,
+            Self::Command(command) => Some(format!("Run `{command}` in a terminal to sign in")),
+        }
+    }
+}
+
+impl Group {
+    /// What to say of an agent with nothing to pick yet.
+    pub fn note(&self) -> Option<&'static str> {
+        self.sections.is_empty().then_some(CHECKING)
+    }
+}
+
 /// The models of Agent Hub's own agent by provider, those of the `signed_out` ones left out.
 /// A provider with nothing to show, such as before the first check, isn't there.
 fn by_provider(models: &[ModelOption], signed_out: impl Fn(Provider) -> bool) -> Vec<Section> {
@@ -210,10 +230,20 @@ impl RenderOnce for ModelList {
                             subscriptions::buttons(provider, Spot::Thread { id: "models", named: several }, cx);
                         rows.push(h_flex().px_2().py_1().gap_1().children(buttons).into_any_element());
                     }
-                    Some(SignIn::Command(command)) => {
-                        let line = SharedString::from(format!("Run `{command}` in a terminal to sign in"));
-                        let line = div().px_2().py_1().text(Text::Sm, cx).text_color(muted).child(line);
-                        rows.push(line.into_any_element());
+                    Some(needs @ SignIn::Command(_)) => {
+                        let line = SharedString::from(needs.note().unwrap_or_default());
+                        rows.push(
+                            div()
+                                .id("models-sign-in")
+                                .role(gpui::Role::Note)
+                                .aria_label(line.clone())
+                                .px_2()
+                                .py_1()
+                                .text(Text::Sm, cx)
+                                .text_color(muted)
+                                .child(line)
+                                .into_any_element(),
+                        );
                     }
                     None => {}
                 }
@@ -256,9 +286,7 @@ impl RenderOnce for ModelList {
             .overflow_y_scroll()
             .track_scroll(scroll.read(cx))
             .gap_0p5()
-            .when(empty, |this| {
-                this.child(div().px_2().text(Text::Sm, cx).text_color(muted).child("Checking the models…"))
-            })
+            .when(empty, |this| this.child(div().px_2().text(Text::Sm, cx).text_color(muted).child(CHECKING)))
             .children(rows);
         v_flex().gap_3().children(tabs).child(list)
     }
@@ -429,6 +457,12 @@ mod tests {
         assert_eq!((claude[0].models.len(), &claude[0].needs), (0, &Some(SignIn::Here(Provider::Claude))));
         let codex = own(AgentKind::Codex, &[], Some(&out("codex login")));
         assert_eq!(codex[0].needs, Some(SignIn::Command("codex login".into())));
+        // One the app has a button for needs no words; nor does an agent with something to show.
+        let said = |sections: &[Section]| sections[0].needs.as_ref().and_then(SignIn::note);
+        assert_eq!(said(&codex).as_deref(), Some("Run `codex login` in a terminal to sign in"));
+        assert_eq!(said(&claude), None);
+        assert_eq!(Group { agent: AgentKind::Codex, sections: codex }.note(), None);
+        assert_eq!(Group { agent: AgentKind::Codex, sections: Vec::new() }.note(), Some(CHECKING));
     }
 
     #[test]

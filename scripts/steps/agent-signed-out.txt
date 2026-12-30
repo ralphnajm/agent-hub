@@ -1,0 +1,45 @@
+# Codex is installed and has nothing to pick: signed out, a chat's picker and a ticket's Run menu say how to sign in, and
+# signed in with no models listed yet, that they're being checked. What's said can't be picked, by mouse or keyboard.
+# setup: "$ROOT/scripts/ui-agents.py" hub codex --stand-in
+# setup: touch "$XDG/state/fake-codex-signed-out"
+# env: FAKE_CODEX_EMPTY_MODELS=1
+within 30 sql SELECT json_extract(body, '$.readiness') LIKE '%codex login%' FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
+click Model and effort
+click Codex models
+text Run `codex login` in a terminal to sign in
+settled
+shot chat
+key Escape
+click Tickets
+text Search tickets
+click New ticket
+text Ticket title
+type Write the notes
+key ctrl+Return
+click AH-1 Write the notes
+text Leave a comment…
+key r
+text Run with GPT-6.2 Sol
+click Codex
+text Run `codex login` in a terminal to sign in
+notext Run with GPT-6.2 Sol
+settled
+shot ticket
+# A click on it does nothing, and Enter takes the way back, the only thing to pick.
+click Run `codex login` in a terminal to sign in
+text Run `codex login` in a terminal to sign in
+key Down Return
+text Run with GPT-6.2 Sol
+entity task id=t1 status=to_do agent=null
+key Escape
+# Signed in, before it lists any.
+sh rm "$XDG/state/fake-codex-signed-out"
+restart
+within 30 sql SELECT json_extract(body, '$.readiness') FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => ready
+text Leave a comment…
+key r
+text Run with GPT-6.2 Sol
+click Codex
+text Checking the models…
+settled
+shot checking

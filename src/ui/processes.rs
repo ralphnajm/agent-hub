@@ -446,7 +446,7 @@ impl ProcessLog {
             if process.status.is_live() {
                 Button::new("process-log-stop")
                     .label("Stop")
-                    .icon(icon(IconName::Square, IconSize::Sm))
+                    .icon(icon(IconName::Stop, IconSize::Sm))
                     .small()
                     .disabled(process.status == Status::Stopping)
                     .on_click(cx.listener(move |_, _, _, cx| {

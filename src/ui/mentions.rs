@@ -456,7 +456,7 @@ impl WorkspaceView {
                     let (name, color) = match reference.status {
                         Some(status) => super::board::status_icon(status, cx),
                         None if reference.open => (IconName::GitPullRequest, theme.primary),
-                        None => (IconName::GitPullRequestClosed, theme.muted_foreground),
+                        None => (IconName::CircleX, theme.muted_foreground),
                     };
                     let mark = icon(name, IconSize::Md).flex_none().text_color(color).into_any_element();
                     (mark, reference.key.clone().into(), reference.title.clone().into())

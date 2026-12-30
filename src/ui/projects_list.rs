@@ -78,7 +78,7 @@ impl WorkspaceView {
             .pr_2()
             .gap_2()
             .text(Text::Sm, cx)
-            .child(icon(IconName::Boxes, IconSize::Md).text_color(theme.muted_foreground))
+            .child(icon(IconName::Cube, IconSize::Md).text_color(theme.muted_foreground))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child("Projects"))
             .children(self.projects_page.search.as_ref().map(|(input, _)| {
                 div().w(px(240.)).flex_none().child(

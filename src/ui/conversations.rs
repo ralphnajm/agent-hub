@@ -887,7 +887,7 @@ fn show_chat_delete_dialog(
 pub(super) fn state_mark(state: ThreadState, cx: &App) -> (IconName, gpui::Hsla, &'static str) {
     let theme = cx.theme();
     match state {
-        ThreadState::Running => (IconName::CircleDot, theme.primary, "Working"),
+        ThreadState::Running => (IconName::CircleHalf, theme.primary, "Working"),
         ThreadState::Interrupted => (IconName::CircleAlert, theme.warning, "Interrupted"),
         ThreadState::Failed => (IconName::CircleX, theme.danger, "Failed"),
         ThreadState::Paused => (IconName::CirclePause, theme.warning, "Paused: usage limit"),

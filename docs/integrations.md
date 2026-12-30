@@ -777,7 +777,7 @@ disabled controls say why on hover.
 - **Host as data.** `PullRequestRow.host` and quick open's `Row.host` become `Option<Host>`, filled
   from `remote`. The strings "github.com" and "linear.app" go.
 - **The mark.** A hosted item shows its host's logo, 14px, monochrome and tinted by the theme,
-  from `assets/icons/hosts/` (as the agents' logos are; Lucide has no brand marks). No mark means
+  from `assets/icons/hosts/` (as the agents' logos are; the icon set isn't used for brands). No mark means
   local. On rows (board cards, lists, Pull requests, Ctrl+P, hover cards) it sits before the key. On a
   ticket's, project's, document's or pull request's page it's a chip in the header: logo and key, and
   clicking it opens the item on its host. It replaces the muted " · github.com" in the Pull requests

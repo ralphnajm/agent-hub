@@ -816,7 +816,7 @@ impl FilesPanel {
         if changes.files.is_empty() && changes.commits.is_empty() {
             let branch = self.folder.read(cx).info.branch.clone();
             let hint = "Files the agent edits in this workspace show up here.";
-            return empty_state(IconName::GitCompareArrows, "No changes", hint, branch, cx).into_any_element();
+            return empty_state(IconName::GitDiff, "No changes", hint, branch, cx).into_any_element();
         }
         let base = "Uncommitted";
         let open = self.open_path();
@@ -870,7 +870,7 @@ impl FilesPanel {
         let rows = self.render_tree(0, true, cx);
         if rows.is_empty() {
             let hint = "The workspace folder has no files yet.";
-            return empty_state(IconName::FolderTree, "No files", hint, None, cx).into_any_element();
+            return empty_state(IconName::FileTree, "No files", hint, None, cx).into_any_element();
         }
         v_flex().id("tree").size_full().overflow_y_scroll().children(rows).into_any_element()
     }
@@ -1225,7 +1225,7 @@ impl Render for FilesPanel {
                     .small()
                     .selected(self.tab == Tab::Changes)
                     .tooltip("Changes")
-                    .child(h_flex().gap_1().child(icon(IconName::GitCompareArrows, IconSize::Md)).children(badge))
+                    .child(h_flex().gap_1().child(icon(IconName::GitDiff, IconSize::Md)).children(badge))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.tab = Tab::Changes;
                         cx.notify();
@@ -1237,7 +1237,7 @@ impl Render for FilesPanel {
                     .small()
                     .selected(self.tab == Tab::Files)
                     .tooltip("Files")
-                    .child(icon(IconName::FolderTree, IconSize::Md))
+                    .child(icon(IconName::FileTree, IconSize::Md))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.tab = Tab::Files;
                         cx.notify();
@@ -1298,13 +1298,13 @@ pub(super) fn path_title(id: &'static str, path: &str, cx: &App) -> impl IntoEle
 
 /// A menu's way to a file's history.
 pub(super) fn history_item(open: impl Fn(&mut App) + 'static) -> PopupMenuItem {
-    PopupMenuItem::new("File history").icon(icon(IconName::Clock, IconSize::Sm)).on_click(move |_, _, cx| open(cx))
+    PopupMenuItem::new("File history").icon(icon(IconName::History, IconSize::Sm)).on_click(move |_, _, cx| open(cx))
 }
 
 /// The way to a file's history in its header, for while it isn't beside it.
 pub(super) fn history_button(open: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Button {
     Button::new("file-history")
-        .icon(icon(IconName::Clock, IconSize::Sm))
+        .icon(icon(IconName::History, IconSize::Sm))
         .label("File history")
         .ghost()
         .small()

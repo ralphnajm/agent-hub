@@ -53,7 +53,7 @@ impl PullRequestScreen {
         let (glyph, color, label) = match checks {
             PullRequestChecks::Passing => (IconName::CircleCheck, theme.success, "Checks passing"),
             PullRequestChecks::Failing => (IconName::CircleX, theme.danger, "Checks failing"),
-            PullRequestChecks::Running => (IconName::CircleDot, theme.warning, "Checks running"),
+            PullRequestChecks::Running => (IconName::CircleHalf, theme.warning, "Checks running"),
             PullRequestChecks::None => (IconName::CircleDashed, theme.muted_foreground, "No checks"),
         };
         Some(
@@ -216,11 +216,11 @@ impl PullRequestScreen {
         let theme = cx.theme().clone();
         let (state_icon, color) = match run.state {
             CheckState::Queued => (IconName::Clock, theme.muted_foreground),
-            CheckState::Running => (IconName::LoaderCircle, theme.warning),
+            CheckState::Running => (IconName::Loader, theme.warning),
             CheckState::Passed => (IconName::CircleCheck, theme.success),
             CheckState::Failed | CheckState::TimedOut => (IconName::CircleX, theme.danger),
-            CheckState::Skipped => (IconName::CircleSlash, theme.muted_foreground),
-            CheckState::Cancelled => (IconName::Ban, theme.muted_foreground),
+            CheckState::Skipped => (IconName::CircleMinus, theme.muted_foreground),
+            CheckState::Cancelled => (IconName::CircleSlash, theme.muted_foreground),
         };
         let key = run.name.clone();
         let opened = self.checks_open.contains(&key);

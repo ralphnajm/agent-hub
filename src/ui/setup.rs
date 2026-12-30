@@ -267,7 +267,7 @@ impl SetupView {
                             cx.notify();
                         },
                     )))
-                    .child(icon(IconName::Folder, IconSize::Lg).text_color(theme.muted_foreground))
+                    .child(icon(IconName::Repo, IconSize::Lg).text_color(theme.muted_foreground))
                     .child(
                         v_flex()
                             .flex_1()

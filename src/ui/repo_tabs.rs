@@ -418,7 +418,7 @@ impl WorkspaceView {
             let glyph = match tab {
                 RepoTab::File { .. } => IconName::File,
                 RepoTab::Commit { .. } => IconName::GitCommitVertical,
-                RepoTab::Working { .. } => IconName::FileDiff,
+                RepoTab::Working { .. } => IconName::PlusMinus,
                 RepoTab::Settings => IconName::Settings,
             };
             let (select, middle, close) = (repo.to_path_buf(), repo.to_path_buf(), repo.to_path_buf());
@@ -490,7 +490,7 @@ impl WorkspaceView {
                     .when(history, |tab| tab.bg(theme.accent))
                     .hover(|tab| tab.bg(theme.accent))
                     .on_click(cx.listener(move |this, _, _, cx| this.show_graph(&graph, cx)))
-                    .child(icon(IconName::Network, IconSize::Sm))
+                    .child(icon(IconName::Graph, IconSize::Sm))
                     .child("History"),
             )
             .child(row)
@@ -533,7 +533,7 @@ impl WorkspaceView {
                     .children(commit.map(|commit| {
                         let (repo, commit) = (repo.to_path_buf(), commit.clone());
                         Button::new("show-in-graph")
-                            .icon(icon(IconName::Network, IconSize::Sm))
+                            .icon(icon(IconName::Graph, IconSize::Sm))
                             .map(
                                 |button| {
                                     if narrow { button.tooltip("Show in graph") } else { button.label("Show in graph") }
@@ -670,7 +670,7 @@ impl WorkspaceView {
                     .role(gpui::Role::Status)
                     .aria_label("Not a Git repo")
                     .size_full()
-                    .child(empty_state(IconName::FolderGit2, "Not a Git repo", hint, None, cx))
+                    .child(empty_state(IconName::Repo, "Not a Git repo", hint, None, cx))
                     .into_any_element();
             }
             self.repo_graph(repo, cx).into_any_element()

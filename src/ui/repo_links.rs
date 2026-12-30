@@ -70,8 +70,8 @@ impl Link {
     fn glyph(&self) -> IconName {
         match self.target {
             Target::Review(_) => IconName::GitPullRequest,
-            Target::Ticket(_) => IconName::SquareKanban,
-            _ => IconName::MessagesSquare,
+            Target::Ticket(_) => IconName::Kanban,
+            _ => IconName::Chats,
         }
     }
 

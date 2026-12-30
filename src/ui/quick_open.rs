@@ -633,7 +633,7 @@ impl QuickOpen {
                 Button::new("quick-open-repo")
                     .ghost()
                     .small()
-                    .icon(icon(IconName::Folder, IconSize::Sm))
+                    .icon(icon(IconName::Repo, IconSize::Sm))
                     .label(name)
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.choosing_repo {

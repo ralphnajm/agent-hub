@@ -74,10 +74,9 @@ fn hide_pane(pane: Pane) {
 
 pub(super) fn pane_toggle(pane: Pane, side: Side, label: &'static str) -> Button {
     let visible = pane_visible(pane);
-    let glyph = match (side, visible) {
-        (Side::Left, true) => IconName::PanelLeftClose,
-        (Side::Left, false) => IconName::PanelLeftOpen,
-        (Side::Right, _) => IconName::PanelRight,
+    let glyph = match side {
+        Side::Left => IconName::PanelLeft,
+        Side::Right => IconName::PanelRight,
     };
     let tip = if visible { format!("Hide {label}") } else { format!("Show {label}") };
     Button::new(("toggle-pane", pane as usize))

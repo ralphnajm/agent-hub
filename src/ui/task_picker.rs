@@ -504,14 +504,14 @@ impl WorkspaceView {
             },
             Field::Repo => std::iter::once(Choice::new(
                 "No repo",
-                Mark::Icon(IconName::FolderX, theme.muted_foreground),
+                Mark::Icon(IconName::FolderDashed, theme.muted_foreground),
                 props.repo.is_none(),
                 Pick::Repo(None),
             ))
             .chain(self.workspace.repos().iter().map(|repo| {
                 Choice::new(
                     path_name(repo),
-                    Mark::Icon(IconName::Folder, theme.muted_foreground),
+                    Mark::Icon(IconName::Repo, theme.muted_foreground),
                     props.repo.as_deref() == Some(repo.as_path()),
                     Pick::Repo(Some(repo.clone())),
                 )
@@ -532,7 +532,7 @@ impl WorkspaceView {
                     .map(|project| {
                         Choice::new(
                             project.name.clone(),
-                            Mark::Icon(IconName::Boxes, theme.muted_foreground),
+                            Mark::Icon(IconName::Cube, theme.muted_foreground),
                             props.in_project == Some(project.id),
                             Pick::Project(Some(project.id)),
                         )
@@ -772,7 +772,7 @@ impl WorkspaceView {
     fn host_choices(&self, props: &Props, cx: &App) -> Vec<Choice> {
         let mut choices = vec![Choice::new(
             "Local",
-            Mark::Icon(IconName::Folder, cx.theme().muted_foreground),
+            Mark::Icon(IconName::HardDrive, cx.theme().muted_foreground),
             props.linear_team.is_none(),
             Pick::Host(None),
         )];

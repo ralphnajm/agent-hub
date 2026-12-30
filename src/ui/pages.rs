@@ -581,7 +581,7 @@ impl WorkspaceView {
                 vec![crumb(Mark::Icon(IconName::Inbox), "Inbox".into(), &list)]
             }
             Rail::Conversations => {
-                let chats = || Mark::Icon(IconName::MessagesSquare);
+                let chats = || Mark::Icon(IconName::Chats);
                 if self.bot_form.is_some() {
                     return vec![crumb(Mark::Icon(IconName::Bot), "New bot".into(), &own)];
                 }
@@ -605,15 +605,15 @@ impl WorkspaceView {
                 vec![crumb(chats(), title.unwrap_or_else(|| "New chat".into()), &own)]
             }
             Rail::Tasks => {
-                let tickets = Mark::Icon(IconName::SquareKanban);
+                let tickets = Mark::Icon(IconName::Kanban);
                 match self.section_page(Rail::Tasks) {
                     SectionPage::DeletedTickets => vec![crumb(tickets, "Recently deleted".into(), &own)],
                     SectionPage::Project { .. } => {
                         let projects = Self::go(cx, Self::show_all_projects);
                         let name = self.open_project().map_or_default(|project| project.name.clone());
-                        vec![crumb(Mark::Icon(IconName::Boxes), "Projects".into(), &projects), picked(name)]
+                        vec![crumb(Mark::Icon(IconName::Cube), "Projects".into(), &projects), picked(name)]
                     }
-                    SectionPage::Plain => vec![crumb(Mark::Icon(IconName::Boxes), "Projects".into(), &own)],
+                    SectionPage::Plain => vec![crumb(Mark::Icon(IconName::Cube), "Projects".into(), &own)],
                     _ => vec![crumb(tickets, self.board.view().active().name, &own)],
                 }
             }
@@ -625,7 +625,7 @@ impl WorkspaceView {
             }
             Rail::Repos => {
                 let repo = self.sidebar.repo_page.as_ref().map_or_else(|| "Repos".into(), |page| path_name(&page.repo));
-                vec![crumb(Mark::Icon(IconName::FolderGit2), repo, &own)]
+                vec![crumb(Mark::Icon(IconName::Repo), repo, &own)]
             }
             Rail::Documents => {
                 let list = Self::go(cx, |this, _, cx| this.close_document(cx));

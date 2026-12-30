@@ -134,17 +134,13 @@ impl WorkspaceView {
 
     /// Hides the section sidebar from its header, or shows it from the rail's top.
     pub(super) fn sidebar_toggle(cx: &Context<Self>, expanded: bool) -> Button {
-        let (glyph, label) = if expanded {
-            (IconName::PanelLeftClose, "Hide sidebar")
-        } else {
-            (IconName::PanelLeftOpen, "Show sidebar")
-        };
+        let label = if expanded { "Hide sidebar" } else { "Show sidebar" };
         Button::new("sidebar-toggle")
             .ghost()
             .with_size(TITLE_BAR_CONTROL_SIZE)
             .size(TITLE_BAR_CONTROL_SIZE)
             .p_0()
-            .child(icon(glyph, IconSize::Md))
+            .child(icon(IconName::PanelLeft, IconSize::Md))
             .accessibility_label(label)
             .tooltip_with_action(label, &ToggleSidebar, None)
             .on_click(cx.listener(|this, _, window, cx| {
@@ -160,7 +156,8 @@ impl WorkspaceView {
             .operator
             .as_ref()
             .map_or_else(|| "Settings".into(), |(_, profile)| format!("{} · Settings", profile.name).into());
-        let entry = |id, glyph, label: &'static str, section, count, cx: &mut Context<Self>| {
+        // The open section's icon is the filled one.
+        let entry = |id, (glyph, filled), label: &'static str, section, count, cx: &mut Context<Self>| {
             div()
                 .relative()
                 .child(
@@ -169,7 +166,7 @@ impl WorkspaceView {
                         .with_size(NAV_BUTTON_SIZE)
                         .size(NAV_BUTTON_SIZE)
                         .p_0()
-                        .child(icon(glyph, IconSize::Lg))
+                        .child(icon(if self.rail() == section { filled } else { glyph }, IconSize::Lg))
                         .accessibility_label(if section == Rail::Inbox && count > 0 {
                             format!("{label}, {count} unread").into()
                         } else {
@@ -205,10 +202,17 @@ impl WorkspaceView {
             .border_r_1()
             .border_color(theme.sidebar_border)
             .text_color(theme.sidebar_foreground)
-            .child(entry("rail-inbox", IconName::Inbox, "Inbox", Rail::Inbox, self.inbox_unread(cx), cx))
+            .child(entry(
+                "rail-inbox",
+                (IconName::Inbox, IconName::InboxFill),
+                "Inbox",
+                Rail::Inbox,
+                self.inbox_unread(cx),
+                cx,
+            ))
             .child(entry(
                 "rail-conversations",
-                IconName::MessagesSquare,
+                (IconName::Chats, IconName::ChatsFill),
                 "Conversations",
                 Rail::Conversations,
                 self.conversation_rail_count(cx),
@@ -216,7 +220,7 @@ impl WorkspaceView {
             ))
             .child(entry(
                 "rail-tickets",
-                IconName::SquareKanban,
+                (IconName::Kanban, IconName::KanbanFill),
                 "Tickets",
                 Rail::Tasks,
                 self.waiting_on_me(cx).len(),
@@ -224,14 +228,21 @@ impl WorkspaceView {
             ))
             .child(entry(
                 "rail-reviews",
-                IconName::GitPullRequest,
+                (IconName::GitPullRequest, IconName::GitPullRequestFill),
                 "Pull requests",
                 Rail::Reviews,
                 self.reviews_waiting_on_me(),
                 cx,
             ))
-            .child(entry("rail-repos", IconName::FolderGit2, "Repos", Rail::Repos, 0, cx))
-            .child(entry("rail-documents", IconName::FileText, "Documents", Rail::Documents, 0, cx))
+            .child(entry("rail-repos", (IconName::Repo, IconName::RepoFill), "Repos", Rail::Repos, 0, cx))
+            .child(entry(
+                "rail-documents",
+                (IconName::FileText, IconName::FileTextFill),
+                "Documents",
+                Rail::Documents,
+                0,
+                cx,
+            ))
             .child(div().flex_1())
             .child(
                 Button::new("rail-profile")

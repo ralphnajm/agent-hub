@@ -138,11 +138,8 @@ fn window_controls(window: &Window, cx: &App) -> impl IntoElement {
         .child(div().h(IconSize::Md.px()).border_l_1().border_color(cx.theme().sidebar_border))
         .when(can.minimize, |this| this.child(control(Control::Minimize, IconName::Minus, "Minimize", cx)))
         .when(can.maximize, |this| {
-            let (glyph, tip) = if window.is_maximized() {
-                (IconName::Minimize2, "Restore")
-            } else {
-                (IconName::Maximize2, "Maximize")
-            };
+            let (glyph, tip) =
+                if window.is_maximized() { (IconName::Shrink, "Restore") } else { (IconName::Expand, "Maximize") };
             this.child(control(Control::Maximize, glyph, tip, cx))
         })
         .child(control(Control::Close, IconName::X, "Close", cx))

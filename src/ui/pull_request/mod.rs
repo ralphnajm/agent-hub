@@ -814,7 +814,7 @@ pub(crate) fn status_chip(review: &PullRequest, cx: &App) -> impl IntoElement + 
     let waits_on_you = review.awaits_operator();
     let glyph = match state {
         PullRequestState::Draft | PullRequestState::Open | PullRequestState::WaitingOnReviewer => IconName::Eye,
-        PullRequestState::ChangesRequested => IconName::MessageSquare,
+        PullRequestState::ChangesRequested => IconName::Chat,
         PullRequestState::Approved | PullRequestState::Chose(_) => IconName::CircleCheck,
         PullRequestState::Merged => IconName::GitMerge,
         PullRequestState::Closed => IconName::CircleX,
@@ -848,10 +848,10 @@ pub(crate) fn state_icon(review: &PullRequest, cx: &App) -> (IconName, Hsla) {
     match review.state() {
         PullRequestState::Draft => (IconName::GitPullRequest, theme.muted_foreground),
         PullRequestState::Open | PullRequestState::WaitingOnReviewer => (IconName::GitPullRequest, theme.info),
-        PullRequestState::ChangesRequested => (IconName::GitPullRequestArrow, theme.warning),
+        PullRequestState::ChangesRequested => (IconName::SentBack, theme.warning),
         PullRequestState::Approved | PullRequestState::Chose(_) => (IconName::GitPullRequest, theme.success),
         PullRequestState::Merged => (IconName::GitMerge, theme.success),
-        PullRequestState::Closed => (IconName::GitPullRequestClosed, theme.muted_foreground),
+        PullRequestState::Closed => (IconName::CircleX, theme.muted_foreground),
     }
 }
 

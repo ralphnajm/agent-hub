@@ -97,13 +97,13 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
     let read_only = bot.is_some();
     let (glyph, status, color): (_, SharedString, _) = match &tool.status {
         ToolStatus::Asking(_) if prompt.is_some() => {
-            (IconName::MessageCircleQuestionMark, bot.unwrap_or("Asks you".into()), theme.warning)
+            (IconName::Question, bot.unwrap_or("Asks you".into()), theme.warning)
         }
         ToolStatus::Asking(_) => (IconName::TriangleAlert, bot.unwrap_or("Asks to run".into()), theme.warning),
         ToolStatus::Running => (IconName::Check, "Running".into(), theme.muted_foreground),
         ToolStatus::Done => (IconName::Check, "Ran".into(), theme.muted_foreground),
         ToolStatus::Failed => (IconName::CircleX, "Failed".into(), theme.danger),
-        ToolStatus::Denied => (IconName::Ban, "Denied".into(), theme.muted_foreground),
+        ToolStatus::Denied => (IconName::CircleSlash, "Denied".into(), theme.muted_foreground),
         ToolStatus::Interrupted | ToolStatus::Held(_) => (IconName::CircleX, "Stopped".into(), theme.muted_foreground),
     };
     let mark = if tool.status == ToolStatus::Running {
@@ -295,7 +295,7 @@ fn render_asked(
             h_flex()
                 .gap_2()
                 .min_w_0()
-                .child(icon(IconName::MessageCircleQuestionMark, IconSize::Md).text_color(color))
+                .child(icon(IconName::Question, IconSize::Md).text_color(color))
                 .child(div().flex_none().text_color(color).child(status))
                 .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(if questions.len() == 1 {
                     "A question"

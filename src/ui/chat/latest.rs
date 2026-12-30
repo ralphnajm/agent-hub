@@ -95,7 +95,7 @@ pub(super) fn render_header(
         .text(Text::Sm, cx)
         .text_color(theme.muted_foreground)
         .hover(|style| style.text_color(theme.foreground))
-        .child(icon(IconName::MessagesSquare, IconSize::Sm))
+        .child(icon(IconName::Chats, IconSize::Sm))
         .child(SharedString::from(label(earlier.replies)))
         .child(div().flex_1())
         .child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm))

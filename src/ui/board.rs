@@ -238,8 +238,8 @@ pub fn status_icon(status: Status, cx: &App) -> (IconName, gpui::Hsla) {
     match status {
         Status::Backlog => (IconName::CircleDashed, theme.muted_foreground),
         Status::ToDo => (IconName::Circle, theme.muted_foreground),
-        Status::Planning => (IconName::ListChecks, theme.primary),
-        Status::InDevelopment => (IconName::CircleDot, theme.primary),
+        Status::Planning => (IconName::CircleEllipsis, theme.primary),
+        Status::InDevelopment => (IconName::CircleHalf, theme.primary),
         Status::Blocked => (IconName::CircleSlash, theme.danger),
         Status::InReview => (IconName::Eye, theme.warning),
         Status::Done => (IconName::CircleCheck, theme.success),
@@ -494,16 +494,15 @@ impl WorkspaceView {
             let opened = view.read_with(cx, |this, _| this.bot_threads(id).filter(|_| threads)).ok().flatten();
             for (label, thread) in opened.into_iter().flatten() {
                 let view = view.clone();
-                menu =
-                    menu.item(PopupMenuItem::new(label).icon(icon(IconName::MessagesSquare, IconSize::Sm)).on_click(
-                        move |_, window, cx| {
-                            // After the menu dismisses and restores focus.
-                            let (view, thread) = (view.clone(), thread.clone());
-                            window.defer(cx, move |window, cx| {
-                                let _ = view.update(cx, |this, cx| this.open_task_thread(&thread, window, cx));
-                            });
-                        },
-                    ));
+                menu = menu.item(PopupMenuItem::new(label).icon(icon(IconName::Chats, IconSize::Sm)).on_click(
+                    move |_, window, cx| {
+                        // After the menu dismisses and restores focus.
+                        let (view, thread) = (view.clone(), thread.clone());
+                        window.defer(cx, move |window, cx| {
+                            let _ = view.update(cx, |this, cx| this.open_task_thread(&thread, window, cx));
+                        });
+                    },
+                ));
             }
             menu.item(PopupMenuItem::new(label).icon(icon(IconName::Trash, IconSize::Sm)).danger().on_click(
                 move |_, window, cx| {
@@ -863,7 +862,7 @@ impl WorkspaceView {
             Group::Assignee(assignee) => Self::assignee_avatar(assignee, IconSize::Sm, cx),
             Group::Project(id) => id
                 .and_then(|id| self.tasks.project(id))
-                .map_or_else(|| plain(IconName::Boxes), |project: &Project| Self::project_mark(project, cx)),
+                .map_or_else(|| plain(IconName::Cube), |project: &Project| Self::project_mark(project, cx)),
             Group::Milestone(_) => plain(IconName::Milestone),
         }
     }
@@ -918,7 +917,7 @@ impl WorkspaceView {
                     cx.stop_propagation();
                     this.select_project(id, window, cx);
                 }))
-                .child(icon(IconName::Boxes, IconSize::Sm))
+                .child(icon(IconName::Cube, IconSize::Sm))
                 .child(div().min_w_0().truncate().child(SharedString::from(project.name.clone())))
                 .into_any_element(),
         )
@@ -1406,7 +1405,7 @@ impl WorkspaceView {
             div()
                 .id("open-blockers")
                 .flex_none()
-                .child(icon(IconName::OctagonPause, IconSize::Sm).text_color(cx.theme().danger))
+                .child(icon(IconName::Hand, IconSize::Sm).text_color(cx.theme().danger))
                 .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                 .into_any_element(),
         )

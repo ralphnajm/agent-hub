@@ -21,7 +21,7 @@ const fn field(key: &'static str, label: &'static str, icon: IconName, kind: Kin
 }
 
 /// What stands for Triage, the tickets that came in and nobody has decided on.
-pub const TRIAGE_ICON: IconName = IconName::ListPlus;
+pub const TRIAGE_ICON: IconName = IconName::Triage;
 
 /// The fields, in the menu's order and groups.
 pub const FIELDS: [Field; 20] = [
@@ -32,18 +32,18 @@ pub const FIELDS: [Field; 20] = [
     field("status", "Status", IconName::CircleDashed, Kind::Choices, 1),
     field("assignee", "Assignee", IconName::User, Kind::Choices, 1),
     field("agent", "Model", IconName::Sparkles, Kind::Choices, 1),
-    field("creator", "Creator", IconName::UserPen, Kind::Choices, 1),
+    field("creator", "Creator", IconName::PenNib, Kind::Choices, 1),
     field("priority", "Priority", IconName::SignalHigh, Kind::Choices, 1),
     field("label", "Label", IconName::Tag, Kind::Choices, 1),
-    field("relations", "Relations", IconName::Network, Kind::Choices, 1),
+    field("relations", "Relations", IconName::Graph, Kind::Choices, 1),
     field("created", "Created", IconName::CalendarPlus, Kind::Dates, 2),
-    field("updated", "Updated", IconName::CalendarClock, Kind::Dates, 2),
+    field("updated", "Updated", IconName::ClockForward, Kind::Dates, 2),
     field("finished", "Finished", IconName::CalendarCheck, Kind::Dates, 2),
     field("host", "Host", IconName::CloudCheck, Kind::Choices, 3),
-    field("project", "Project", IconName::Boxes, Kind::Choices, 3),
-    field("repo", "Repo", IconName::Folder, Kind::Choices, 3),
+    field("project", "Project", IconName::Cube, Kind::Choices, 3),
+    field("repo", "Repo", IconName::Repo, Kind::Choices, 3),
     field("branch", "Branch or workspace", IconName::GitBranch, Kind::Choices, 3),
-    field("thread", "Linked thread", IconName::MessageSquare, Kind::Choices, 3),
+    field("thread", "Linked thread", IconName::Chat, Kind::Choices, 3),
     field("content", "Content", IconName::TextQuote, Kind::Text, 3),
 ];
 
@@ -256,8 +256,8 @@ pub fn status_mark(status: Status) -> Mark {
     let (glyph, tone) = match status {
         Status::Backlog => (IconName::CircleDashed, Tone::Muted),
         Status::ToDo => (IconName::Circle, Tone::Muted),
-        Status::Planning => (IconName::ListChecks, Tone::Accent),
-        Status::InDevelopment => (IconName::CircleDot, Tone::Accent),
+        Status::Planning => (IconName::CircleEllipsis, Tone::Accent),
+        Status::InDevelopment => (IconName::CircleHalf, Tone::Accent),
         Status::Blocked => (IconName::CircleSlash, Tone::Danger),
         Status::InReview => (IconName::Eye, Tone::Warning),
         Status::Done => (IconName::CircleCheck, Tone::Success),
@@ -347,9 +347,9 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
         .map(|path| {
             let name =
                 path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into());
-            Choice::new(path.display().to_string(), name, icon(IconName::Folder, Tone::Muted))
+            Choice::new(path.display().to_string(), name, icon(IconName::Repo, Tone::Muted))
         })
-        .chain([Choice::new("none", "No repo", icon(IconName::FolderX, Tone::Muted))])
+        .chain([Choice::new("none", "No repo", icon(IconName::FolderDashed, Tone::Muted))])
         .collect();
 
     // A project archived since still shows while a ticket is in it.
@@ -358,7 +358,7 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
         .named_projects
         .iter()
         .filter(|project| !project.archived || used.contains(&project.id))
-        .map(|project| Choice::new(project.id.key(), project.name.clone(), icon(IconName::Boxes, Tone::Muted)))
+        .map(|project| Choice::new(project.id.key(), project.name.clone(), icon(IconName::Cube, Tone::Muted)))
         .chain([Choice::new("none", "No project", icon(IconName::CircleDashed, Tone::Muted))])
         .collect();
 
@@ -384,8 +384,8 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
         facts.threads.iter().filter(|(_, thread)| !thread.bots).collect();
     threads.sort_by(|a, b| a.1.title.cmp(&b.1.title).then(a.0.cmp(b.0)));
     let thread = [
-        Choice::new("any", "Has a thread", icon(IconName::MessageSquare, Tone::Muted)),
-        Choice::new("none", "No thread", icon(IconName::MessageSquareDashed, Tone::Muted)),
+        Choice::new("any", "Has a thread", icon(IconName::Chat, Tone::Muted)),
+        Choice::new("none", "No thread", icon(IconName::ChatOff, Tone::Muted)),
     ]
     .into_iter()
     .chain(threads.into_iter().map(|(thread, facts)| {
@@ -407,7 +407,7 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
             vec![
                 Choice::new("assignee", "Assigned to me", icon(IconName::User, Tone::Muted)),
                 Choice::new("watching", "Watching", icon(IconName::Eye, Tone::Muted)),
-                Choice::new("creator", "Created by me", icon(IconName::UserPen, Tone::Muted)),
+                Choice::new("creator", "Created by me", icon(IconName::PenNib, Tone::Muted)),
             ],
         ),
         ("assignee", assignee),
@@ -428,9 +428,9 @@ pub fn choices(known: &Known, facts: &Facts, items: &[TaskItem]) -> HashMap<&'st
         (
             "relations",
             vec![
-                Choice::new("blocked", "Blocked", icon(IconName::OctagonPause, Tone::Danger)),
+                Choice::new("blocked", "Blocked", icon(IconName::Hand, Tone::Danger)),
                 Choice::new("blocking", "Blocking", icon(IconName::TriangleAlert, Tone::Warning)),
-                Choice::new("parent", "Has subtasks", icon(IconName::ListTree, Tone::Muted)),
+                Choice::new("parent", "Has subtasks", icon(IconName::Tree, Tone::Muted)),
                 Choice::new("subtask", "Subtask", icon(IconName::CornerDownRight, Tone::Muted)),
             ],
         ),
@@ -501,7 +501,7 @@ pub fn view_icon(id: &str) -> IconName {
         "review" => IconName::Eye,
         "waiting" => IconName::Inbox,
         "backlog" => IconName::CircleDashed,
-        "all" => IconName::SquareKanban,
+        "all" => IconName::Kanban,
         _ => IconName::ListFilter,
     }
 }

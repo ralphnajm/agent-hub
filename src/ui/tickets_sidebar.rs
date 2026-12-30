@@ -239,11 +239,9 @@ impl WorkspaceView {
                     ));
                 let project = |label: SharedString, team: Option<String>| {
                     let view = view.clone();
-                    PopupMenuItem::new(label).icon(icon(IconName::Boxes, IconSize::Sm)).on_click(
-                        move |_, window, cx| {
-                            let _ = view.update(cx, |this, cx| this.start_new_project(team.clone(), window, cx));
-                        },
-                    )
+                    PopupMenuItem::new(label).icon(icon(IconName::Cube, IconSize::Sm)).on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.start_new_project(team.clone(), window, cx));
+                    })
                 };
                 if teams.is_empty() {
                     return menu.item(project("New project".into(), None));

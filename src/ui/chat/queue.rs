@@ -264,7 +264,7 @@ impl ChatView {
                     )
                     .child(
                         Button::new("retry-stop")
-                            .icon(icon(IconName::Square, IconSize::Sm))
+                            .icon(icon(IconName::Stop, IconSize::Sm))
                             .label("Stop")
                             .ghost()
                             .small()

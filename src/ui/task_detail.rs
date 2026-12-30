@@ -925,11 +925,7 @@ impl WorkspaceView {
                 let meta = self.workspace.thread(&thread.repo, &thread.id);
                 let title = meta.map_or_else(|| "New thread".to_owned(), |meta| meta.title.clone());
                 let mark = meta.map_or_else(
-                    || {
-                        icon(IconName::MessagesSquare, IconSize::Sm)
-                            .text_color(theme.muted_foreground)
-                            .into_any_element()
-                    },
+                    || icon(IconName::Chats, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
                     |meta| {
                         let (mark, _) = self.thread_face(&thread.id, meta.agent, meta.model.as_deref(), cx);
                         mark.size(IconSize::Sm.px()).into_any_element()
@@ -1394,7 +1390,7 @@ impl WorkspaceView {
         let repo = chip(
             self,
             Field::Repo,
-            muted_icon(IconName::Folder),
+            muted_icon(IconName::Repo),
             task.repo.as_deref().map_or_else(|| "No repo".to_owned(), path_name),
             task.repo.is_none(),
             cx,
@@ -1402,7 +1398,7 @@ impl WorkspaceView {
         let in_project = chip(
             self,
             Field::Project,
-            muted_icon(IconName::Boxes),
+            muted_icon(IconName::Cube),
             task.project
                 .and_then(|key| self.tasks.project(key))
                 .map_or_else(|| "No project".to_owned(), |project| project.name.clone()),
@@ -1446,11 +1442,10 @@ impl WorkspaceView {
         // Each related task is led by its relation's icon, and each relation's
         // muted row to add one comes after its tasks.
         let blocker_rows: Vec<AnyElement> =
-            blockers.iter().map(|other| Self::task_row(other, "blocker", Some(IconName::OctagonPause), cx)).collect();
+            blockers.iter().map(|other| Self::task_row(other, "blocker", Some(IconName::Hand), cx)).collect();
         let blocking_rows: Vec<AnyElement> =
             blocking.iter().map(|other| Self::task_row(other, "blocking", Some(IconName::CircleSlash), cx)).collect();
-        let add_blocker =
-            chip(self, Field::BlockedBy, muted_icon(IconName::OctagonPause), "Blocked by…".to_owned(), true, cx);
+        let add_blocker = chip(self, Field::BlockedBy, muted_icon(IconName::Hand), "Blocked by…".to_owned(), true, cx);
         let add_blocking =
             chip(self, Field::Blocking, muted_icon(IconName::CircleSlash), "Blocking…".to_owned(), true, cx);
         let ago = |at: i64| {

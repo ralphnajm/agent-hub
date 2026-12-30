@@ -271,7 +271,7 @@ impl WorkspaceView {
                         this.toggle_repo(&toggled, cx);
                     })),
             )
-            .child(icon(IconName::FolderGit2, IconSize::Md).text_color(if selected {
+            .child(icon(IconName::Repo, IconSize::Md).text_color(if selected {
                 theme.primary
             } else {
                 theme.muted_foreground
@@ -311,14 +311,14 @@ impl WorkspaceView {
                 let (chat, reveal, settings) = (view.clone(), menu_repo.clone(), view.clone());
                 let (chat_repo, settings_repo) = (menu_repo.clone(), menu_repo.clone());
                 menu.item(
-                    PopupMenuItem::new("New chat in this repo")
-                        .icon(icon(IconName::MessagesSquare, IconSize::Sm))
-                        .on_click(move |_, window, cx| {
+                    PopupMenuItem::new("New chat in this repo").icon(icon(IconName::Chats, IconSize::Sm)).on_click(
+                        move |_, window, cx| {
                             let _ = chat.update(cx, |this, cx| {
                                 ran(Command::NewChat, How::Menu);
                                 this.new_chat_in(&chat_repo, window, cx);
                             });
-                        }),
+                        },
+                    ),
                 )
                 .item(
                     PopupMenuItem::new("Reveal in folder")
@@ -345,7 +345,7 @@ impl WorkspaceView {
             h_flex()
                 .min_w_0()
                 .gap_2()
-                .child(icon(IconName::FolderGit2, IconSize::Sm).flex_none().text_color(muted))
+                .child(icon(IconName::Repo, IconSize::Sm).flex_none().text_color(muted))
                 .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
         };
         let Some(repo) = self.sidebar.repo_page.as_ref().map(|page| page.repo.clone()) else {
@@ -402,7 +402,7 @@ impl WorkspaceView {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(empty_state(IconName::FolderGit2, title, hint, None, cx))
+                .child(empty_state(IconName::Repo, title, hint, None, cx))
                 .into_any_element();
         };
         let body = self.render_repo_tabs(&page.repo, window, cx);

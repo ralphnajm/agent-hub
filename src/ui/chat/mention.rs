@@ -78,9 +78,9 @@ impl Kind {
         match self {
             Self::File => IconName::File,
             Self::Folder => IconName::Folder,
-            Self::Thread => IconName::MessagesSquare,
+            Self::Thread => IconName::Chats,
             Self::Subagent => IconName::Bot,
-            Self::Command => IconName::SquareSlash,
+            Self::Command => IconName::Command,
             Self::Skill => IconName::Sparkles,
         }
     }

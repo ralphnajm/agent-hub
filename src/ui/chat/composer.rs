@@ -122,7 +122,7 @@ impl ChatView {
         let steps = v_flex().gap_1().children(plan.iter().map(|step| {
             let (glyph, color) = match step.status {
                 StepStatus::Pending => (IconName::Circle, theme.muted_foreground),
-                StepStatus::InProgress => (IconName::CircleDot, theme.primary),
+                StepStatus::InProgress => (IconName::CircleHalf, theme.primary),
                 StepStatus::Done => (IconName::CircleCheck, theme.success),
             };
             h_flex()
@@ -163,7 +163,7 @@ impl ChatView {
                 .bg(theme.muted)
                 .text(Text::Sm, cx)
                 .text_color(theme.muted_foreground)
-                .child(icon(IconName::FolderTree, IconSize::Sm).flex_none())
+                .child(icon(IconName::FileTree, IconSize::Sm).flex_none())
                 .child(
                     div()
                         .id("kept-worktree-why")
@@ -321,14 +321,14 @@ impl ChatView {
                 .min_w_0()
                 .gap_1p5()
                 .text(Text::Sm, cx)
-                .child(icon(IconName::FolderX, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
+                .child(icon(IconName::FolderDashed, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
                 .child(div().min_w_0().truncate().child(shown))
         } else {
             h_flex()
                 .min_w_0()
                 .gap_1p5()
                 .text(Text::Sm, cx)
-                .child(icon(IconName::Folder, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
+                .child(icon(IconName::Repo, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
                 .child(div().min_w_0().max_w(px(120.)).truncate().child(SharedString::from(repo)))
                 .child(div().flex_none().text_color(theme.muted_foreground).child("·"))
                 .child(icon(IconName::GitBranch, IconSize::Sm).flex_none().text_color(theme.muted_foreground))
@@ -408,7 +408,7 @@ impl ChatView {
         });
         let remove_worktree = landed.map(|tooltip| {
             Button::new("remove-worktree")
-                .icon(icon(IconName::FolderX, IconSize::Md))
+                .icon(icon(IconName::FolderDashed, IconSize::Md))
                 .ghost()
                 .accessibility_label(tooltip.clone())
                 .tooltip(tooltip)
@@ -507,7 +507,7 @@ impl ChatView {
                             let can_send = self.can_send(cx);
                             let stop = (busy && !can_send && !recording).then(|| {
                                 Button::new("stop")
-                                    .icon(icon(IconName::Square, IconSize::Md))
+                                    .icon(icon(IconName::Stop, IconSize::Md))
                                     .primary()
                                     .rounded_full()
                                     .tooltip("Stop")

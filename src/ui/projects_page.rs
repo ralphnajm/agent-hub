@@ -131,7 +131,7 @@ fn project_icon(status: ProjectStatus, cx: &gpui::App) -> (IconName, Hsla) {
     match status {
         ProjectStatus::Backlog => (IconName::CircleDashed, theme.muted_foreground),
         ProjectStatus::Planned => (IconName::Circle, theme.muted_foreground),
-        ProjectStatus::Started => (IconName::CircleDot, theme.info),
+        ProjectStatus::Started => (IconName::CircleHalf, theme.info),
         ProjectStatus::Paused => (IconName::CirclePause, theme.warning),
         ProjectStatus::Completed => (IconName::CircleCheck, theme.success),
         ProjectStatus::Cancelled => (IconName::CircleSlash, theme.muted_foreground),

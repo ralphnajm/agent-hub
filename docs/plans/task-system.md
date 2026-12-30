@@ -303,10 +303,7 @@ Following DESIGN.md: labels, not explanations; whole cards as targets; one title
   the task's status icon.
 - **Starting from a thread**: "New task" in a thread's header menu makes a task with the thread
   attached (an operator note to self, or the start of a plan).
-- Icons (Lucide, from `IconSize`): `square-kanban`, `list`, `circle-dashed` backlog, `circle` to
-  do, `circle-dot` in progress, `eye` in review, `octagon-pause` blocked, `circle-check` done,
-  `circle-x` cancelled, `user`, `bot`, `signal-high` / `signal-medium` / `signal-low`,
-  `triangle-alert` urgent. Text 14px on cards, 12px only for the repo, counts and times.
+- Icons: see [DESIGN.md](../../DESIGN.md#icons). Text 14px on cards, 12px only for the repo, counts and times.
 
 ## 11. How the bot plan changes
 

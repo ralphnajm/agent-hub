@@ -883,17 +883,13 @@ fn tone_color(tone: Tone, cx: &App) -> Hsla {
 fn render_card(card: &Card, window: &Window, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let mark = match &card.kind {
-        Kind::Ticket => {
-            icon(IconName::SquareKanban, IconSize::Md).text_color(theme.muted_foreground).into_any_element()
-        }
+        Kind::Ticket => icon(IconName::Kanban, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
         Kind::Review => icon(IconName::Eye, IconSize::Md).text_color(theme.primary).into_any_element(),
         Kind::Document => icon(IconName::FileText, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
         Kind::Thread(Some((agent, model))) => {
             super::models::mark(*agent, model.as_deref()).size(IconSize::Md.px()).into_any_element()
         }
-        Kind::Thread(None) => {
-            icon(IconName::MessagesSquare, IconSize::Md).text_color(theme.muted_foreground).into_any_element()
-        }
+        Kind::Thread(None) => icon(IconName::Chats, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
         Kind::File => icon(IconName::File, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
     };
     let width = px(WIDTH).min(window.viewport_size().width - px(2. * MARGIN));

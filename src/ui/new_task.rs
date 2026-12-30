@@ -397,7 +397,7 @@ impl WorkspaceView {
             chip(
                 self,
                 Field::Repo,
-                icon(IconName::Folder, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
+                icon(IconName::Repo, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
                 repo.clone(),
                 props.repo.is_none(),
                 cx,
@@ -405,7 +405,7 @@ impl WorkspaceView {
             chip(
                 self,
                 Field::Project,
-                icon(IconName::Boxes, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
+                icon(IconName::Cube, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
                 props
                     .in_project
                     .and_then(|id| self.tasks.project(id))
@@ -431,7 +431,7 @@ impl WorkspaceView {
             chip(
                 self,
                 Field::BlockedBy,
-                icon(IconName::OctagonPause, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
+                icon(IconName::Hand, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
                 match props.blocked_by.as_slice() {
                     [] => "Blocked by".to_owned(),
                     [one] => format!("Blocked by {one}"),
@@ -454,7 +454,9 @@ impl WorkspaceView {
                 Field::Host,
                 match &props.linear_team {
                     Some(_) => crate::ui::assets::host_icon(Host::Linear).size(IconSize::Sm.px()).into_any_element(),
-                    None => icon(IconName::Folder, IconSize::Sm).text_color(theme.muted_foreground).into_any_element(),
+                    None => {
+                        icon(IconName::HardDrive, IconSize::Sm).text_color(theme.muted_foreground).into_any_element()
+                    }
                 },
                 match &props.linear_team {
                     Some(team) => format!("Linear · {}", self.linear_team_key(team, cx)),
@@ -503,7 +505,7 @@ impl WorkspaceView {
                             .rounded_md()
                             .border_1()
                             .border_color(theme.border)
-                            .child(icon(IconName::Folder, IconSize::Sm).text_color(theme.muted_foreground))
+                            .child(icon(IconName::Repo, IconSize::Sm).text_color(theme.muted_foreground))
                             .child(SharedString::from(repo)),
                     )
                     .child(icon(IconName::ChevronRight, IconSize::Sm).text_color(theme.muted_foreground))

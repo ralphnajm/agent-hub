@@ -1,12 +1,14 @@
-//! The images the app draws: Lucide icons (gpui-component's, and more from the
-//! full set), the app's own mark, and the logos of the agents (from Simple
-//! Icons, CC0), drawn in the theme's colors.
+//! The images the app draws: its icons ([`crate::ui::icons`]), the app's own
+//! mark, and the logos of the agents (from Simple Icons, CC0), drawn in the
+//! theme's colors.
 
 use std::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
 
 use ar_agents::{AgentKind, Provider};
+
+use crate::ui::icons;
 
 /// The app's mark: an A of three connected nodes, one color. Swap the file to
 /// change it; the window and app icons in `data/icons` draw the same shape.
@@ -25,113 +27,6 @@ const HOST_LOGOS: [(&str, &[u8]); 2] = [
     ("icons/hosts/github.svg", include_bytes!("../../assets/icons/hosts/github.svg")),
 ];
 
-// Lucide icons beyond the ones gpui-component bundles, for `gpui_kit_assets::IconName`.
-gpui_kit_assets::icon_assets!(
-    ExtraIcons,
-    [
-        Archive,
-        ArchiveRestore,
-        AtSign,
-        Boxes,
-        Brain,
-        CalendarCheck,
-        CalendarClock,
-        CalendarDays,
-        CalendarPlus,
-        CheckCheck,
-        Circle,
-        CircleCheck,
-        CircleDashed,
-        CircleDot,
-        CirclePause,
-        CircleSlash,
-        CircleUser,
-        Clock,
-        CloudCheck,
-        Columns2,
-        CornerDownRight,
-        Crown,
-        Download,
-        Expand,
-        FastForward,
-        ExternalLink,
-        Eye,
-        FileDiff,
-        FilePlus,
-        FoldVertical,
-        FolderGit2,
-        FolderPlus,
-        FolderTree,
-        FolderX,
-        Gauge,
-        GitBranch,
-        GitCommitVertical,
-        GitCompareArrows,
-        GitMerge,
-        GitPullRequest,
-        GitPullRequestArrow,
-        GitPullRequestClosed,
-        HardDrive,
-        Hash,
-        House,
-        Inbox,
-        Image,
-        Info,
-        Keyboard,
-        Link,
-        List,
-        ListChecks,
-        ListFilter,
-        ListPlus,
-        ListTree,
-        Maximize2,
-        MessageCircleQuestionMark,
-        MessageSquare,
-        MessageSquareDashed,
-        MessageSquarePlus,
-        MessageSquareText,
-        MessagesSquare,
-        MicOff,
-        Milestone,
-        Minimize2,
-        Minus,
-        Network,
-        OctagonPause,
-        Palette,
-        PanelLeftClose,
-        PanelLeftOpen,
-        Paperclip,
-        Pencil,
-        Pin,
-        PinOff,
-        Repeat,
-        Plug,
-        RotateCcw,
-        Rows2,
-        Shrink,
-        Shuffle,
-        SignalHigh,
-        SignalLow,
-        SignalMedium,
-        SlidersHorizontal,
-        Sparkles,
-        SquareCheck,
-        SquareKanban,
-        SquarePen,
-        SquareSlash,
-        Tag,
-        Terminal,
-        TextQuote,
-        TimerReset,
-        Trash,
-        UserPen,
-        UserPlus,
-        Video,
-        X,
-        Zap
-    ]
-);
-
 pub struct Assets;
 
 impl AssetSource for Assets {
@@ -145,15 +40,12 @@ impl AssetSource for Assets {
         if let Some((_, bytes)) = HOST_LOGOS.iter().find(|(logo, _)| *logo == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
-        if let Some(icon) = ExtraIcons.load(path)? {
-            return Ok(Some(icon));
-        }
-        gpui_kit_assets::Assets.load(path)
+        Ok(icons::load(path).map(Cow::Borrowed))
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        let mut paths = gpui_kit_assets::Assets.list(path)?;
-        paths.extend(ExtraIcons.list(path)?);
+        let mut paths: Vec<SharedString> =
+            icons::paths().filter(|icon| icon.starts_with(path)).map(Into::into).collect();
         paths.extend(APP_MARK.0.starts_with(path).then(|| APP_MARK.0.into()));
         paths.extend(AGENT_LOGOS.iter().filter(|(logo, _)| logo.starts_with(path)).map(|(logo, _)| (*logo).into()));
         paths.extend(HOST_LOGOS.iter().filter(|(logo, _)| logo.starts_with(path)).map(|(logo, _)| (*logo).into()));
@@ -221,7 +113,8 @@ mod tests {
             assert!(matches!(Assets.load(agent_logo(kind)), Ok(Some(bytes)) if bytes.starts_with(b"<svg")));
         }
         assert!(matches!(Assets.load(APP_MARK.0), Ok(Some(bytes)) if bytes.starts_with(b"<svg")));
-        assert!(matches!(Assets.load("icons/folder.svg"), Ok(Some(_))));
-        assert!(matches!(Assets.load(&gpui_kit_assets::IconName::GitBranch.path()), Ok(Some(_))));
+        // The app's icons, and those gpui-component's widgets ask for.
+        assert!(matches!(Assets.load("icons/phosphor/git-branch.svg"), Ok(Some(_))));
+        assert!(matches!(Assets.load("icons/chevron-down.svg"), Ok(Some(_))));
     }
 }

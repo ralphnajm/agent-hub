@@ -244,7 +244,7 @@ impl WorkspacePicker {
             if !matches_query(&self.query, &["No repo"]) {
                 return Vec::new();
             }
-            let mut choice = Choice::new("No repo", IconName::FolderX, Action::NoRepo);
+            let mut choice = Choice::new("No repo", IconName::FolderDashed, Action::NoRepo);
             choice.current = self.no_repo_picked;
             return vec![choice];
         }
@@ -258,7 +258,7 @@ impl WorkspacePicker {
         if !matches_query(&self.query, &[&name]) {
             return Vec::new();
         }
-        let mut choice = Choice::new(name, IconName::Folder, Action::Repo(section - 1));
+        let mut choice = Choice::new(name, IconName::Repo, Action::Repo(section - 1));
         choice.current = repo.path == self.repo;
         vec![choice]
     }

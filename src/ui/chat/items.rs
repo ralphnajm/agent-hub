@@ -569,7 +569,7 @@ fn render_shown(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<C
                     .gap_1p5()
                     .text(Text::Sm, cx)
                     .text_color(theme.muted_foreground)
-                    .child(icon(IconName::Square, IconSize::Sm))
+                    .child(icon(IconName::Stop, IconSize::Sm))
                     .child(find::text(("notice", index), text, index, Part::Text, view, cx))
                     .children(retry_button(index, view, cx)),
             )

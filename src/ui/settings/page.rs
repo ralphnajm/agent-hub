@@ -730,7 +730,7 @@ fn tab_icon(tab: Tab) -> IconName {
         Tab::Appearance => IconName::Palette,
         Tab::Models => IconName::Sparkles,
         Tab::Integrations => IconName::Plug,
-        Tab::Tasks => IconName::SquareKanban,
+        Tab::Tasks => IconName::Kanban,
         Tab::Keyboard => IconName::Keyboard,
         Tab::Storage => IconName::HardDrive,
         Tab::About => IconName::Info,

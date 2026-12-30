@@ -121,10 +121,20 @@ icon stands only where no particular bot is meant.
 
 ## Icons
 
-- **One set: Lucide**, every icon drawn alike (24px view box, 2px stroke). Name icons with
-  `ui::icons::IconName` and draw them with `icon(name, IconSize::…)`; an icon gpui-component
-  doesn't bundle is added to `ui/assets.rs`. No hand-drawn SVGs, emoji or text glyphs as icons.
-  A test fails on an icon outside the set, or not drawn like it.
+- **One set: [Phosphor](https://phosphoricons.com)** 2.1.1, in its regular weight; the filled weight
+  only for the rail's open section. Name icons with `ui::icons::IconName` and draw them with
+  `icon(name, IconSize::…)`. To add one, copy its SVG, unchanged, to `assets/icons/phosphor/` and
+  name it in `ui/icons.rs`. gpui-component's own widgets get theirs from the same set, by the table
+  there. No hand-drawn SVGs, emoji or text glyphs as icons. Tests fail on an icon outside the set,
+  not drawn like it or not used, and on a widget's icon that has none.
+- **One thing, one icon**, picked by what it means: a repo is the bookmarked book (a folder is only a
+  folder), tickets the board, a project the cube, triage the parting arrows, a pull request its
+  arrows, or the turned-back arrow when changes were requested, the merge when merged and the crossed
+  circle when closed. Priorities are bars, more for higher, and the warning triangle for Urgent.
+- **Statuses read without color**, at 14px: a dashed circle (Backlog), an empty one (To do), one with
+  dots (Planning), a half-filled one (In development), one struck through (Blocked), an eye (In
+  review), a check (Done) and a cross (Cancelled). Work under way elsewhere is the half-filled circle
+  too.
   **Never smaller than 14px.** The scale (`ui::sizes::IconSize`): 14 (`Sm`) beside small text
   and in compact buttons, 16 (`Md`) beside body text, 20 (`Lg`) leading a row, 24 (`Xl`) as a
   screen's mark. Size icons with `.size(IconSize::….px())`; buttons no smaller than `.small()`,
@@ -283,5 +293,5 @@ icon stands only where no particular bot is meant.
 - **Empty state** (`ui::empty::empty_state`): centred, a muted 24px icon, what's missing (16px),
   one line on what will show up there (14px), and the branch where it matters; at most one action.
   No section headers above an empty section.
-- **Panel tabs**: icon tabs (16px Lucide) with tooltips naming them, and a small count badge when
+- **Panel tabs**: icon tabs (16px) with tooltips naming them, and a small count badge when
   there's something to count.

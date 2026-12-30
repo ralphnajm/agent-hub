@@ -99,7 +99,7 @@ impl PullRequestRow {
             h_flex()
                 .flex_none()
                 .gap_1()
-                .child(icon(IconName::MessageSquare, IconSize::Sm))
+                .child(icon(IconName::Chat, IconSize::Sm))
                 .child(SharedString::from(self.open_threads.to_string()))
         });
         v_flex()

@@ -455,7 +455,7 @@ impl RepoSettingsView {
         let theme = cx.theme();
         let commands = config.commands.iter().map(|command| {
             row(cx)
-                .child(icon(if command.skill { IconName::Sparkles } else { IconName::SquareSlash }, IconSize::Sm))
+                .child(icon(if command.skill { IconName::Sparkles } else { IconName::Command }, IconSize::Sm))
                 .child(name(&format!("/{}", command.name)))
                 .child(badge(source_label(command.source), cx))
                 .when_some(command.argument_hint.clone(), |this, hint| this.child(mono(hint, cx)))

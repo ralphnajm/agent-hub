@@ -103,7 +103,7 @@ pub(super) fn section(provider: Provider, status: Option<&UsageStatus>, now: i64
         .child(
             h_flex()
                 .gap_2()
-                .child(icon(IconName::TimerReset, IconSize::Md).text_color(theme.primary))
+                .child(icon(IconName::Timer, IconSize::Md).text_color(theme.primary))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(div().flex_1())
                 .when(read_failed, |row| {

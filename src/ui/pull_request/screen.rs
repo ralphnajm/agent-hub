@@ -551,15 +551,13 @@ pub fn event_line(
             };
             (verdict_icon(verdict), format!("{who} {did}"))
         }
-        PullRequestChange::Commented { thread } => {
-            (IconName::MessageSquare, format!("{who} commented on {}", place(*thread)))
-        }
-        PullRequestChange::Comment { .. } => (IconName::MessageSquare, format!("{who} commented")),
+        PullRequestChange::Commented { thread } => (IconName::Chat, format!("{who} commented on {}", place(*thread))),
+        PullRequestChange::Comment { .. } => (IconName::Chat, format!("{who} commented")),
         PullRequestChange::Resolved { thread } => {
             (IconName::CircleCheck, format!("{who} resolved the thread on {}", place(*thread)))
         }
         PullRequestChange::Reopened { thread } => {
-            (IconName::MessageSquare, format!("{who} reopened the thread on {}", place(*thread)))
+            (IconName::Chat, format!("{who} reopened the thread on {}", place(*thread)))
         }
         PullRequestChange::Merged { commit, subject } => {
             let short = commit.get(..7).unwrap_or(commit);
@@ -593,7 +591,7 @@ fn verdict_icon(verdict: &Verdict) -> IconName {
         Verdict::Approved | Verdict::Chose(_) => IconName::Check,
         Verdict::Merge => IconName::GitMerge,
         Verdict::Closed => IconName::CircleX,
-        Verdict::ChangesRequested | Verdict::Commented => IconName::MessageSquare,
+        Verdict::ChangesRequested | Verdict::Commented => IconName::Chat,
     }
 }
 
@@ -1965,7 +1963,7 @@ impl PullRequestScreen {
             .children(self.thread.clone().map(|(thread, title)| {
                 let target = Link::Thread(thread.clone());
                 let button = Button::new("review-thread")
-                    .icon(icon(IconName::MessagesSquare, IconSize::Md))
+                    .icon(icon(IconName::Chats, IconSize::Md))
                     .ghost()
                     .small()
                     .accessibility_label(format!("Open the thread: {title}"))
@@ -2031,7 +2029,7 @@ impl PullRequestScreen {
                 })
                 .child(
                     Button::new("review-answer")
-                        .icon(icon(if pending == 0 { IconName::Check } else { IconName::MessageSquare }, IconSize::Sm))
+                        .icon(icon(if pending == 0 { IconName::Check } else { IconName::Chat }, IconSize::Sm))
                         .label(if pending > 0 {
                             format!("Request changes · {pending}")
                         } else if approved {
@@ -2270,7 +2268,7 @@ impl PullRequestScreen {
                                 .gap_0p5()
                                 .text(Text::Xs, cx)
                                 .text_color(theme.muted_foreground)
-                                .child(icon(IconName::MessageSquare, IconSize::Sm))
+                                .child(icon(IconName::Chat, IconSize::Sm))
                                 .child(SharedString::from(count.to_string())),
                         )
                     })
@@ -2508,11 +2506,11 @@ impl PullRequestScreen {
                     .role(gpui::Role::Status)
                     .aria_label(format!("{title}. {hint}"))
                     .size_full()
-                    .child(empty_state(IconName::FileDiff, title, hint, None, cx))
+                    .child(empty_state(IconName::PlusMinus, title, hint, None, cx))
                     .into_any_element();
             }
             Some(Ok(loaded)) if loaded.files.is_empty() => {
-                return empty_state(IconName::FileDiff, "No changes", "The work changed no files.", None, cx)
+                return empty_state(IconName::PlusMinus, "No changes", "The work changed no files.", None, cx)
                     .into_any_element();
             }
             Some(Ok(_)) => {}
@@ -2589,7 +2587,7 @@ impl PullRequestScreen {
                         .when(open, |this| {
                             this.child(
                                 Button::new(SharedString::from(format!("comment-file-{comment_path}")))
-                                    .icon(icon(IconName::MessageSquarePlus, IconSize::Sm))
+                                    .icon(icon(IconName::ChatText, IconSize::Sm))
                                     .ghost()
                                     .small()
                                     .tooltip("Comment on the file")
@@ -2931,7 +2929,7 @@ impl PullRequestScreen {
                 let key = reviews.ticket_key(ticket);
                 let facts = reviews.ticket_facts(ticket).cloned();
                 let (glyph, color) =
-                    facts.as_ref().map_or((IconName::SquareKanban, theme.muted_foreground), |(_, status)| {
+                    facts.as_ref().map_or((IconName::Kanban, theme.muted_foreground), |(_, status)| {
                         crate::ui::board::status_icon(*status, cx)
                     });
                 let title = facts.as_ref().map_or_default(|(title, _)| title.clone());
@@ -2950,7 +2948,7 @@ impl PullRequestScreen {
                     )
                     .into_any_element()
             }
-            None => property_row(muted(IconName::SquareKanban), cx)
+            None => property_row(muted(IconName::Kanban), cx)
                 .id("review-no-ticket")
                 .role(gpui::Role::ListItem)
                 .aria_label("No ticket")
@@ -3007,9 +3005,11 @@ impl PullRequestScreen {
                         IconName::CalendarPlus,
                         format!("Opened {}", relative_time(now, review.created)),
                     ))
-                    .children(self.thread.as_ref().map(|(_, title)| {
-                        detail("review-from-thread", IconName::MessagesSquare, format!("From {title}"))
-                    })),
+                    .children(
+                        self.thread
+                            .as_ref()
+                            .map(|(_, title)| detail("review-from-thread", IconName::Chats, format!("From {title}"))),
+                    ),
             )
     }
 
@@ -3220,7 +3220,7 @@ impl PullRequestScreen {
             format!("Thread on {}: {said} · {status}", thread.place())
         };
         let id = thread.id;
-        let glyph = if thread.resolved { IconName::CircleCheck } else { IconName::MessageSquare };
+        let glyph = if thread.resolved { IconName::CircleCheck } else { IconName::Chat };
         h_flex()
             .id(("review-thread-card", id))
             .role(gpui::Role::Button)
@@ -3929,7 +3929,7 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<PullRequestScreen>, cx: &A
     let settled = thread.is_settled();
     let toggle = view.clone();
     let inline = card.inline;
-    let glyph = if thread.resolved { IconName::CircleCheck } else { IconName::MessageSquare };
+    let glyph = if thread.resolved { IconName::CircleCheck } else { IconName::Chat };
     let chevron = if card.expanded { IconName::ChevronDown } else { IconName::ChevronRight };
     let title = h_flex()
         .id(("thread-head", id))
@@ -4268,7 +4268,7 @@ fn render_note(note: &Note, view: &WeakEntity<PullRequestScreen>, cx: &App) -> A
             card.child(
                 h_flex()
                     .gap_2()
-                    .child(icon(IconName::MessageSquare, IconSize::Sm).text_color(theme.primary))
+                    .child(icon(IconName::Chat, IconSize::Sm).text_color(theme.primary))
                     .child(div().flex_1().min_w_0().text(Text::Xs, cx).text_color(theme.muted_foreground).child(
                         SharedString::from(if comment.path.is_empty() {
                             "The pull request".to_owned()

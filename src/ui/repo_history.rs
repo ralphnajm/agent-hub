@@ -167,7 +167,7 @@ impl RepoHistory {
             }))
             .context_menu(move |menu, _, _| {
                 let (view, commit) = (view.clone(), in_graph.clone());
-                menu.item(PopupMenuItem::new("Show in graph").icon(icon(IconName::Network, IconSize::Sm)).on_click(
+                menu.item(PopupMenuItem::new("Show in graph").icon(icon(IconName::Graph, IconSize::Sm)).on_click(
                     move |_, _, cx| {
                         let commit = commit.clone();
                         let _ = view.update(cx, |_, cx| cx.emit(HistoryEvent::ShowInGraph { commit }));

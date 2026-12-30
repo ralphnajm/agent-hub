@@ -69,11 +69,24 @@ pub fn clipboard(cx: &App) -> Vec<Clipped> {
                 clipped.extend(external.paths().iter().cloned().map(Clipped::Path));
             }
             ClipboardEntry::String(text) => {
-                clipped.extend(pasted_paths(text.text()).unwrap_or_default().into_iter().map(Clipped::Path));
+                let text = text.text();
+                let paths = pasted_paths(text).or_else(|| pasted_images(text)).unwrap_or_default();
+                clipped.extend(paths.into_iter().map(Clipped::Path));
             }
         }
     }
     clipped
+}
+
+/// The images in pasted text that is only absolute paths to image files that
+/// exist, one per line; `None` for any other text. Copying a file in a file
+/// manager offers its plain path as the text, which is all GPUI reads of it on
+/// Wayland.
+fn pasted_images(text: &str) -> Option<Vec<PathBuf>> {
+    let paths: Vec<PathBuf> = text.lines().filter(|line| !line.is_empty()).map(PathBuf::from).collect();
+    let images = |path: &PathBuf| path.is_absolute() && is_image(path);
+    // The names first: most text is ruled out without looking at the disk.
+    (!paths.is_empty() && paths.iter().all(images) && paths.iter().all(|path| path.is_file())).then_some(paths)
 }
 
 /// Asks for files to attach, then hands them to `then`.
@@ -897,6 +910,39 @@ pub fn open_file_token(id: &str, window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pasted_paths_of_image_files_are_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "x").unwrap();
+            path.to_str().unwrap().to_owned()
+        };
+        let (one, two, notes) = (file("my grafik.png"), file("100%25.JPG"), file("notes.txt"));
+        std::fs::create_dir(dir.path().join("folder.png")).unwrap();
+        let folder = dir.path().join("folder.png").display().to_string();
+        let gone = dir.path().join("gone.png").display().to_string();
+
+        assert_eq!(pasted_images(&one), Some(vec![PathBuf::from(&one)]));
+        // As they're named: nothing is decoded in a plain path.
+        assert_eq!(pasted_images(&format!("{one}\r\n{two}\n")), Some(vec![PathBuf::from(&one), PathBuf::from(&two)]));
+        for text in [
+            notes.clone(),
+            folder,
+            gone,
+            format!("{one}\n{notes}"),
+            format!("see {one}"),
+            format!("{one}\nlook at this"),
+            format!("{one} {two}"),
+            "my grafik.png".to_owned(),
+            "https://example.com/a.png".to_owned(),
+            "\n".to_owned(),
+            String::new(),
+        ] {
+            assert_eq!(pasted_images(&text), None, "{text:?}");
+        }
+    }
 
     fn section(title: &str, body: &str) -> Part {
         Part::Section { title: title.into(), body: body.into() }

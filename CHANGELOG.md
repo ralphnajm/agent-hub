@@ -142,6 +142,7 @@ notes of its GitHub release.
 ### Fixed
 
 - The line with the model that ran on a ticket names the last turn's too, right after you switch models.
+- An image file copied in the file manager attaches when you paste it, in chats, tickets, comments, pull requests and projects. On Wayland its path was pasted as text.
 - A Linear ticket's page shows its key once. It was in the properties twice, as the link to Linear and again under Details; the link's row now has the copy button.
 - Merge can be clicked right after Approve on a pull request in Pull requests. A message saying it was approved used to lie over the button for some seconds; the page says so itself.
 - A bot shows as working wherever you see it while any of its agents works, not only during its own turn. Its row in Conversations has the same moving mark as the pill above its message box, and its tooltip says "Working", "2 agents working" or both. Agents that only wait don't count, and **Needs you** still comes first.

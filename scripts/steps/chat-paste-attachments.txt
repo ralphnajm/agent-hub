@@ -10,12 +10,16 @@ click 835 444
 type compare
 copy image/png $REPO/../inbox/before.png
 key ctrl+v
+# Each paste is in before the clipboard changes: the app reads it on its own time.
+sql SELECT json_extract(body, '$.draft.text') LIKE 'compare [Image 1]%' FROM entities WHERE kind = 'thread_draft' => 1
 type with
 copy image/png $REPO/../inbox/after.png
 key ctrl+v
+sql SELECT json_extract(body, '$.draft.text') LIKE '%with [Image 2]%' FROM entities WHERE kind = 'thread_draft' => 1
 type and look at
 copy UTF8_STRING $REPO/../inbox/path.txt
 key ctrl+v
+sql SELECT json_extract(body, '$.draft.text') LIKE '%look at @src/main.rs%' FROM entities WHERE kind = 'thread_draft' => 1
 type and
 drop 835 444 $REPO/../inbox/notes.txt
 # The draft is the text with its references, and the images in their order.

@@ -1,0 +1,22 @@
+# An image file copied in the file manager attaches when pasted, also where only its
+# plain path reaches the app, without file:// (as on Wayland): two at once as [Image 1]
+# and [Image 2]. The path of another file, or of an image that doesn't exist, is text.
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+# setup: mkdir -p "$REPO/../inbox" && magick -size 480x270 gradient:'#2f5fd0-#8a4fe0' "$REPO/../inbox/be fore.png" && magick -size 480x270 gradient:'#d05f2f-#e0a84f' "$REPO/../inbox/after.png" && printf 'Notes\n' > "$REPO/../inbox/notes.txt"
+# setup: cd "$REPO/../inbox" && printf '%s\n%s' "$PWD/be fore.png" "$PWD/after.png" > images.list && printf '%s' "$PWD/notes.txt" > file.list && printf '%s' "$PWD/gone.png" > gone.list
+click 835 444
+type compare
+copy UTF8_STRING $REPO/../inbox/images.list
+key ctrl+v
+# Each paste is in before the clipboard changes: the app reads it on its own time.
+sql SELECT json_extract(body, '$.draft.text') LIKE 'compare [Image 1] [Image 2]%' FROM entities WHERE kind = 'thread_draft' => 1
+type but not
+copy UTF8_STRING $REPO/../inbox/file.list
+key ctrl+v
+sql SELECT json_extract(body, '$.draft.text') LIKE '%/inbox/notes.txt%' FROM entities WHERE kind = 'thread_draft' => 1
+type or
+copy UTF8_STRING $REPO/../inbox/gone.list
+key ctrl+v
+sql SELECT json_extract(body, '$.draft.text') LIKE 'compare [Image 1] [Image 2] but not%/inbox/notes.txt%or%/inbox/gone.png' AND json_extract(body, '$.draft.text') NOT LIKE '%@%' FROM entities WHERE kind = 'thread_draft' => 1
+sql SELECT json_array_length(body, '$.draft.images') FROM entities WHERE kind = 'thread_draft' => 2
+shot composer

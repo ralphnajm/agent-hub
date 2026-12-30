@@ -15,13 +15,15 @@ use ar_tasks::hosted::images;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use ar_video::{Still, Stills, Tools};
 
 use gpui::{
-    AnyElement, App, Asset, ClipboardEntry, Context, Div, ElementId, ImageFormat, InteractiveElement as _, IntoElement,
-    ObjectFit, ParentElement as _, PathPromptOptions, RenderOnce, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px,
+    AnyElement, App, Asset, ClipboardEntry, ClipboardItem, Context, Div, ElementId, ImageFormat,
+    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, PathPromptOptions, RenderOnce, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{InlineToken, InlineTokenContext, InputContent, TextareaState};
@@ -29,6 +31,7 @@ use gpui_component::text::{MarkdownExtensions, TextView};
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::lightbox::{self, Picture};
+use super::outcomes::{Outcome, say};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::Image;
@@ -45,6 +48,7 @@ const VIDEO_SIZE: (f32, f32) = (IMAGE_WIDTH, IMAGE_WIDTH * 9. / 16.);
 const PLAY_MARK: f32 = 52.;
 
 /// What the clipboard holds to attach.
+#[derive(Debug, PartialEq)]
 pub enum Clipped {
     /// An image, such as a screenshot.
     Image(Image),
@@ -52,10 +56,54 @@ pub enum Clipped {
     Path(PathBuf),
 }
 
-/// The images and files on the clipboard; nothing when it holds text to
-/// paste as text.
-pub fn clipboard(cx: &App) -> Vec<Clipped> {
-    let Some(item) = cx.read_from_clipboard() else { return Vec::new() };
+/// What a paste brings, from one read of the clipboard.
+#[derive(Debug, PartialEq)]
+pub enum Pasted {
+    /// Images and files to attach.
+    Files(Vec<Clipped>),
+    /// Something for the text box to paste itself.
+    Text,
+    /// Nothing. The paste must stop here: the text box would read the clipboard
+    /// twice more, each time waiting as long for an app that doesn't answer.
+    Nothing,
+}
+
+/// A read that takes this long and brings nothing was given up on: GPUI waits
+/// 4 s for each type the app copied from offers, and says there's nothing at
+/// once when none is offered.
+const GAVE_UP: Duration = Duration::from_secs(3);
+
+/// Reads the clipboard for a paste. What was copied but can't be read is said
+/// and logged here.
+pub fn clipboard(cx: &mut App) -> Pasted {
+    let started = Instant::now();
+    let item = cx.read_from_clipboard();
+    let waited = started.elapsed();
+    if let Some(why) = unread(item.as_ref(), waited) {
+        tracing::warn!("Could not read the clipboard to paste, after {waited:.1?}: {why}");
+        say(Outcome::warning("Could not read what you copied. Copy it again."), cx);
+        return Pasted::Nothing;
+    }
+    item.as_ref().map_or(Pasted::Nothing, pasted)
+}
+
+/// Why `item`, read in `waited`, isn't what was copied, as far as GPUI tells:
+/// it gives nothing both for an empty clipboard and for one it couldn't read,
+/// and never the types offered.
+fn unread(item: Option<&ClipboardItem>, waited: Duration) -> Option<String> {
+    let Some(item) = item else {
+        return (waited >= GAVE_UP).then(|| "the app copied from didn't answer".to_owned());
+    };
+    match item.entries.as_slice() {
+        [ClipboardEntry::Image(image)] if image.bytes.is_empty() => {
+            Some(format!("the app copied from offered {} and sent 0 bytes", image.format.mime_type()))
+        }
+        _ => None,
+    }
+}
+
+/// The images and files in `item`, else it's for the text box.
+fn pasted(item: &ClipboardItem) -> Pasted {
     let mut clipped = Vec::new();
     for entry in &item.entries {
         match entry {
@@ -75,7 +123,7 @@ pub fn clipboard(cx: &App) -> Vec<Clipped> {
             }
         }
     }
-    clipped
+    if clipped.is_empty() { Pasted::Text } else { Pasted::Files(clipped) }
 }
 
 /// The images in pasted text that is only absolute paths to image files that
@@ -942,6 +990,27 @@ mod tests {
         ] {
             assert_eq!(pasted_images(&text), None, "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_paste_is_files_text_or_what_could_not_be_read() {
+        let image = |bytes: &[u8]| ClipboardItem::new_image(&gpui::Image::from_bytes(ImageFormat::Png, bytes.to_vec()));
+        let quick = Duration::from_millis(5);
+        let long = Duration::from_secs(4);
+
+        let shot = image(b"png");
+        assert_eq!(unread(Some(&shot), long), None, "slow, but it came");
+        assert_eq!(
+            pasted(&shot),
+            Pasted::Files(vec![Clipped::Image(Image { media_type: "image/png", data: b"png".to_vec() })])
+        );
+        let text = ClipboardItem::new_string("https://example.com/a.png".into());
+        assert_eq!(unread(Some(&text), quick), None);
+        assert_eq!(pasted(&text), Pasted::Text);
+
+        assert_eq!(unread(None, quick), None, "an empty clipboard");
+        assert!(unread(None, long).is_some());
+        assert!(unread(Some(&image(b"")), quick).is_some_and(|why| why.contains("image/png")));
     }
 
     fn section(title: &str, body: &str) -> Part {

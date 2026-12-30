@@ -18,7 +18,7 @@ use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use crate::runner::ThreadRunner;
-use crate::ui::attachments::{self, Clipped};
+use crate::ui::attachments::{self, Clipped, Pasted};
 use crate::ui::avatar::{BotAvatar, bot_name};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sidebar::path_name;
@@ -710,10 +710,11 @@ impl ChatView {
     /// leaves other pastes to the message box. A pasted image is kept in the
     /// thread's scratch pad.
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        let clipped = attachments::clipboard(cx);
-        if clipped.is_empty() {
-            return;
-        }
+        let clipped = match attachments::clipboard(cx) {
+            Pasted::Files(clipped) => clipped,
+            Pasted::Text => return,
+            Pasted::Nothing => return cx.stop_propagation(),
+        };
         cx.stop_propagation();
         let folder = self.thread(cx).scratch().join("attachments");
         let mut paths = Vec::new();

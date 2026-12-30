@@ -1,0 +1,29 @@
+# What was copied but can't be read, here an image that comes with 0 bytes: the paste
+# says so and attaches nothing, in a chat and in a ticket's description, and the next
+# paste works.
+# Coordinates are for the default 1300x900 display with the sidebars at their widths.
+# setup: mkdir -p "$REPO/../inbox" && : > "$REPO/../inbox/empty.png" && printf 'https://example.com/a.png' > "$REPO/../inbox/address.txt"
+click 835 444
+type look at
+copy image/png $REPO/../inbox/empty.png
+key ctrl+v
+text Could not read what you copied. Copy it again.
+log Could not read the clipboard to paste
+log offered image/png and sent 0 bytes
+copy UTF8_STRING $REPO/../inbox/address.txt
+key ctrl+v
+# Nothing between the words and the address: no image came of the first paste.
+sql SELECT json_extract(body, '$.draft.text') FROM entities WHERE kind = 'thread_draft' => look athttps://example.com/a.png
+# The same in a ticket's text, which pastes through the code all the others share.
+click Tickets
+text Search tickets
+click New ticket
+text Ticket title
+type Fix it
+key Return
+type See
+within 15 notext Could not read what you copied. Copy it again.
+copy image/png $REPO/../inbox/empty.png
+key ctrl+v
+text Could not read what you copied. Copy it again.
+nofile data/agent-hub/tasks/drafts/new/files/*/*

@@ -14,7 +14,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Paste, Textarea, TextareaState};
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
-use super::attachments::{self, Clipped};
+use super::attachments::{self, Clipped, Pasted};
 use super::outcomes::{Outcome, say};
 use super::workspace::WorkspaceView;
 use crate::clock::now;
@@ -167,10 +167,11 @@ pub fn takes_files<T: TakesFiles, E: gpui::InteractiveElement>(element: E, text:
     let dropped = view.clone();
     element
         .capture_action(move |_: &Paste, window, cx| {
-            let clipped = attachments::clipboard(cx);
-            if clipped.is_empty() {
-                return;
-            }
+            let clipped = match attachments::clipboard(cx) {
+                Pasted::Files(clipped) => clipped,
+                Pasted::Text => return,
+                Pasted::Nothing => return cx.stop_propagation(),
+            };
             cx.stop_propagation();
             let _ = view.update(cx, |this, cx| this.add_files(text, clipped, window, cx));
         })

@@ -429,5 +429,9 @@ impl Render for SetupView {
             .text_color(theme.foreground)
             .child(title_bar)
             .child(v_flex().flex_1().min_h_0().justify_center().child(body))
+            // The room the status bar has once set up.
+            .child(
+                div().w_full().h(px(super::status_bar::HEIGHT)).flex_none().px_1().children(super::outcomes::view(cx)),
+            )
     }
 }

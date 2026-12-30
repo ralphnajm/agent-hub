@@ -918,7 +918,7 @@ fn discard(tx: &mut Tx<'_>, id: &str) -> Result<(), Refused> {
     tx.discard_unsent(GITHUB, id)
 }
 
-/// Whether an unsent effect is one a toast offers to retry.
+/// Whether an unsent effect is one the status bar offers to retry.
 pub fn describe(kind: &str, payload: &Value) -> String {
     let number = payload["target"]["number"].as_u64().map_or_else(String::new, |n| format!(" #{n}"));
     match kind {

@@ -1,6 +1,6 @@
 # Settings › Integrations: a list of services, each set up and managed in a dialog. GitHub connects
 # with the GitHub CLI's sign-in (a fake `gh` on the PATH), so its row says Manage; a repo with a
-# github.com origin gets its own switch in the repo's settings. A bad Linear key is a toast and the
+# github.com origin gets its own switch in the repo's settings. A bad Linear key is said in the status bar and the
 # dialog stays on the key; a good one reads the viewer and the teams (none on until picked).
 # Recorded responses only (scripts/fake-curl.sh): nothing reaches Linear or GitHub, and the
 # tokens are kept in files, never in the operator's keyring.
@@ -27,7 +27,7 @@ shot github-manage
 click Personal access token
 type ghp_bad
 click Save token
-# GitHub refuses it: a toast, and the dialog asks again.
+# GitHub refuses it: the status bar says so, and the dialog asks again.
 within 15 noentity connection id=github viewer.login=ada
 within 15 text Connect
 type ghp_good
@@ -53,9 +53,7 @@ within 15 entity connection id=github viewer.login=ada from_cli=true on=true
 text Involving me
 click Done
 text Manage GitHub
-# The toast covers the rows' buttons until it hides after 5 s; its text isn't in the accessibility tree.
-wait 6000
-# A key Linear refuses is a toast, and the dialog stays on the key.
+# A key Linear refuses is said in the status bar, and the dialog stays on the key.
 click Enable Linear
 type lin_api_bad
 shot linear-setup
@@ -64,8 +62,6 @@ within 15 entity connection id=linear token_error="Linear didn't accept this key
 text Connect
 # A good key reads the viewer and the teams, none of them on; the dialog moves on to the teams.
 click Cancel
-# Same: the refusal's toast.
-wait 6000
 click Manage Linear
 type lin_api_good
 key Return

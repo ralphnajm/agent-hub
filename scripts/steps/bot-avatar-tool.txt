@@ -9,7 +9,8 @@ text Message Watcher
 sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" bot_settings_get '{}' '{"avatar":"default"}'
 sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" bot_settings_set '{"id":"avatar","value":"shuffle"}' "Changed your avatar"
 log A bot changed its avatar
-shot toast                    # "Watcher changed its avatar"
+text Watcher changed its avatar
+shot said
 entity bot id=watcher avatar.type=generated avatar.variant=1
 sh MCP_ROLE=bot python3 scripts/mcp-call.py "Watcher chat" bot_settings_get '{}' '{"avatar":"generated"}'
 shot shuffled

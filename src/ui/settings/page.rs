@@ -23,14 +23,13 @@ use super::sections::ScratchPads;
 use super::{Change, changes, store};
 use crate::config;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::notifications::toast;
+use crate::ui::outcomes::{Outcome, say};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
 use ar_agents::{AgentKind, DetectedAgent, Provider};
 use ar_data::Actor;
 use ar_store::settings::schema::{self, Def, Kind, Tab};
 use ar_store::storage_sweep::StorageAction;
-use gpui_component::notification::Notification;
 
 /// The widest the settings read.
 pub(super) const COLUMN: f32 = 720.;
@@ -841,7 +840,7 @@ fn show_licenses(window: &mut Window, cx: &mut App) {
 /// Tells the user why a change didn't go through, if it didn't.
 pub(super) fn report(error: Option<String>, cx: &mut App) {
     if let Some(error) = error {
-        toast(Notification::error(error), cx);
+        say(Outcome::error(error), cx);
     }
 }
 

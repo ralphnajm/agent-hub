@@ -10,11 +10,11 @@ use gpui::{AppContext as _, Context, FontWeight, ParentElement as _, SharedStrin
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::dialog::{Confirm, DialogFooter};
-use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
 
 use super::workspace::WorkspaceView;
 use crate::clock::now;
+use crate::ui::outcomes::{Outcome, say};
 use crate::ui::sizes::{SizeExt as _, Text};
 use ar_store::bots::{Bot, TRASH_DAYS};
 use ar_tasks::{Assignee, Role, Status, ThreadRef};
@@ -73,10 +73,10 @@ impl WorkspaceView {
                 .centered()
                 .close_button(false)
                 .overlay_closable(false)
-                .on_ok(move |_, window, cx| {
+                .on_ok(move |_, _, cx| {
                     let result = view.update(cx, |this, cx| this.delete_bot(&id, confirmed.get(), cx));
                     if let Ok(Err(err)) = result {
-                        window.push_notification(Notification::error(err), cx);
+                        say(Outcome::error(err), cx);
                         return false;
                     }
                     true

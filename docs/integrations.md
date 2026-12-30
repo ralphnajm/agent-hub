@@ -18,7 +18,7 @@ or bot.
 - Provider crates only speak the provider's API. One module in `ar-tasks` turns what they pulled
   into our entities, so the mapping rules exist once.
 - Pulls poll. Pushes are outbox effects, one per field edited, and a conflict is settled per
-  field: the remote value wins and a toast says so.
+  field: the remote value wins and an outcome in the status bar says so.
 - A ticket's repo folder is `repo`. Its Linear-style project, local or hosted, is `project`.
 - Hosted items keep their own keys (`WW-9514`, `agent-review#123`) and don't use up `AH-N` or
   `PR-N` numbers.
@@ -335,7 +335,7 @@ the last one stands.
 **Retries** are the engine's: backoff with jitter, six attempts, then the effect stays `failed`.
 The connector returns `Rejected` for what will never work (a validation error, a missing
 permission, a state the provider refuses) so those fail at once. A failed effect is told once as a
-toast, "Couldn't update WW-9514 in Linear: …" with Retry, and is listed in Settings → Integrations
+status bar, "Couldn't update WW-9514 in Linear: …" with Retry, and is listed in Settings → Integrations
 until retried or discarded. Discarding puts the field back to the edit's `was`.
 
 **Sending twice.** The engine may send an effect again after an interrupted push.
@@ -356,7 +356,7 @@ edit still in the outbox when a pull finds the same field changed remotely. The 
 the queued edit is retired, and an `OverrideNote` is written: that's `reconcile_remote_field` as
 built, and the rule architecture.md already states ("Remote wins for remote-owned fields, and the
 user is shown when that overrides a local change"). The app follows `overridden` entities and
-shows each as a toast: "Linear changed WW-9514's status to Done. Your change to In review wasn't
+shows each as an outcome in the status bar: "Linear changed WW-9514's status to Done. Your change to In review wasn't
 sent." Fields don't block each other: a title edited here and a status changed there both stand.
 
 Per field is enough for everything but long text. For a ticket's description the whole field is
@@ -383,7 +383,7 @@ whichever is current. We don't merge text.
    acks the effect (`Outcome::Done`).
 7. **Conflict.** If a teammate moved it to Done before step 6 ran and the pull came first: the
    pulled state differs from the edit's `was`, so the action stores Done, reconciles the field (the
-   queued edit becomes `overridden`) and the toast says so.
+   queued edit becomes `overridden`) and the status bar says so.
 8. **Local work.** Ralph assigns it to Claude. That sets `agent`, which is local only (section 5):
    no effect is queued and Linear's assignee doesn't change.
 
@@ -540,7 +540,7 @@ through the `linear` connector like any other. The two connectors never talk to 
 | Reactions | Dropped |
 | Suggested changes | Shown as the code block they are; no Apply |
 | Individual check runs and their logs | Only the rolled-up state; the icon opens GitHub |
-| Team reviewers, CODEOWNERS, required reviews, merge queue | Not stored. A merge GitHub refuses comes back as a toast with GitHub's reason |
+| Team reviewers, CODEOWNERS, required reviews, merge queue | Not stored. A merge GitHub refuses comes back as an outcome in the status bar with GitHub's reason |
 | Pending (unsubmitted) reviews on GitHub | Ours stay local drafts (`review_draft`) until submitted; one started on github.com isn't visible here |
 | Commit comments, discussions, issues | Out of scope: Ralph asked for pull requests |
 | Our side: `Reviewer.note`, reviewed marks, a round's `Chose` items | Local only |
@@ -693,7 +693,7 @@ local again, as Ralph asked.
 Creating on a host is local first: the item exists at once with `remote { host, id: None }` and an
 `issue.create` effect. Until the provider answers it has no key and shows its host chip in the
 loading state in the key's place; the ack fills `id`, `key` and `url`. If the create is rejected,
-the toast offers Keep as local, which drops the unsent effects and clears `remote`.
+the status bar offers Keep as local, which drops the unsent effects and clears `remote`.
 
 *Built (ticket 6).* The client picks the issue's id (a UUID v4) and puts it in `remote.id` at create,
 so `issueCreate` is idempotent: a lost answer is retried with the same id, and a duplicate answer is
@@ -727,7 +727,7 @@ has a Manage button. Both open the same dialog,
 [`IntegrationDialog`](../src/ui/settings/integrations.rs), which follows the `Connection` and the
 connector's state through a `Live` query and so only reads local data: it asks for the credentials
 until the connector has verified them (the `Connection` has its `viewer`), then shows the service's
-options by itself. Outcomes are toasts ("Connected to Linear", the host's refusal, "Disconnected
+options by itself. Outcomes are said in the status bar ("Connected to Linear", the host's refusal, "Disconnected
 from GitHub"), and progress is a button's loading state: nothing on the page changes size. The MCP
 servers stay under Agents, where sessions are configured; Integrations is for what syncs into the
 store.
@@ -740,7 +740,7 @@ before.
 
 - API key: asked in the dialog, kept as a keyring item (`kind: "linear-api-key"`), with the
   mode-0600 file fallback the MCP secrets have where there's no keyring. Connecting reads the
-  viewer and the teams; a bad key is a toast and the dialog stays on the key. Manage has Change key.
+  viewer and the teams; a bad key is an outcome in the status bar and the dialog stays on the key. Manage has Change key.
 - Teams: a checklist of the workspace's teams. None are on until picked, so connecting doesn't
   start importing a whole company.
 - Statuses: per chosen team, the `StateMap` as rows of pickers, behind a disclosure; and the
@@ -771,7 +771,7 @@ A token is never in an entity, an action, an effect's payload or a log line, per
 
 ## 8. UI
 
-All within DESIGN.md: labels name things, no transient inline status text, outcomes as toasts,
+All within DESIGN.md: labels name things, no transient inline status text, outcomes in the status bar,
 disabled controls say why on hover.
 
 - **Host as data.** `PullRequestRow.host` and quick open's `Row.host` become `Option<Host>`, filled
@@ -793,9 +793,9 @@ disabled controls say why on hover.
   Typing `WW-9514` or `#123` finds by remote key. It searches the local store only, as now.
 - **Documents.** Linear documents under the "Linear" folder, edited in the same editor.
 - **Projects.** A Projects entry in the rail: the list, and a project's page.
-- **Sync status.** In Settings → Integrations. Outside it, only when it needs the user: one toast
+- **Sync status.** In Settings → Integrations. Outside it, only when it needs the user: one line in the status bar
   when a connection starts needing sign-in or fails, with Open settings.
-- **Toasts.** A remote value replacing a local edit; a change that couldn't be sent (Retry); a
+- **Outcomes in the status bar.** A remote value replacing a local edit; a change that couldn't be sent (Retry); a
   create that was rejected (Keep as local); a merge GitHub refused, with its reason.
 - **An item waiting to be sent** looks like any other. Only an item being created shows a loading
   mark, where its key will be.
@@ -858,7 +858,7 @@ detail is.
   checklist, the pull request scope, Sync now and Disconnect, and the per-repo switch in the
   repo's own settings (a `repo_sync` entity). Add the shared `curl` helper that takes the
   request and its `Authorization` header on standard input. Connecting reads the viewer and
-  the teams or repos and reports a bad key or token as a toast. Register a `linear` and a `github`
+  the teams or repos and reports a bad key or token as an outcome in the status bar. Register a `linear` and a `github`
   connector that only report their status.
 - **Depends on.** 2.
 - **Size.** M.
@@ -890,7 +890,7 @@ detail is.
   comments queue `comment.create` and `comment.update`. The connector sends them idempotently
   (creates with a UUID derived from the effect id), returns `Rejected` for what can't succeed and
   `RetryAfter` at a rate limit. The pull applies the three-case rule with the new `Tx` read of
-  unsent edits. In the UI: the toast for an overridden edit, the toast with Retry for a failed
+  unsent edits. In the UI: the status bar for an overridden edit, the status bar with Retry for a failed
   one, the unsent changes in Manage Linear with Retry and Discard, and the per-team
   status map editor. Statuses the map sends nowhere stay local.
 - **Depends on.** 4.
@@ -983,7 +983,7 @@ detail is.
   threads, replies), `pr.thread.reply`, `pr.thread.resolve` and `pr.thread.unresolve`, `pr.merge`
   and `pr.close`, storing each created thing's `RemoteId` with the ack and checking for the hidden
   effect marker before sending again. Merge goes through GitHub (squash where allowed); a refusal
-  is a toast with GitHub's reason. A linked ticket follows its pull request's state.
+  is an outcome in the status bar with GitHub's reason. A linked ticket follows its pull request's state.
 - **Built:** Dec 15. Differences from the plan: a GitHub pull request's refreshes through a
   `RefreshPullRequest` entity written with each ack (no `github.sent` trigger); the Merge method comes
   from GraphQL, not REST; Close has its own button.

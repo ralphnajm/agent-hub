@@ -88,7 +88,6 @@ text AH-2 Pick a logo
 notext AH-1 Write the notes
 sql SELECT json_extract(body, '$.value.tasks.active') FROM entities WHERE kind = 'ui_state' AND id = 'quick_filters' => pin-1
 shot saved-view
-click 1269 65                # close the "Saved the view" toast over the title bar
 # The other views are as they were.
 click All tickets
 text AH-1 Write the notes

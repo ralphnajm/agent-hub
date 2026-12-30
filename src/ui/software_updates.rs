@@ -9,13 +9,12 @@ use gpui::{
     div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::notification::{Notification, NotificationType};
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use crate::data::{self, Live};
 use crate::ui::assets::{agent_icon, app_mark};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::notifications::toast;
+use crate::ui::outcomes::{Kind, Outcome, say};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::update::{self, Installed, Product, Update};
 
@@ -34,12 +33,12 @@ impl SoftwareUpdates {
             while let Ok(done) = finished.recv().await {
                 let (kind, message) = match done.result {
                     Ok(Installed::Updated) => {
-                        (NotificationType::Success, format!("{} updated to {}", done.product.name(), done.latest))
+                        (Kind::Success, format!("{} updated to {}", done.product.name(), done.latest))
                     }
                     Ok(_) => continue,
-                    Err(err) => (NotificationType::Error, format!("Could not update {}. {err}", done.product.name())),
+                    Err(err) => (Kind::Error, format!("Could not update {}. {err}", done.product.name())),
                 };
-                cx.update(|cx| toast(outcome(kind, message), cx));
+                cx.update(|cx| say(Outcome::new(kind, message).about(done.product.name()), cx));
             }
         })
         .detach();
@@ -89,7 +88,7 @@ impl SoftwareUpdates {
             .spawn(cx, async move |cx| {
                 let result = cx.background_spawn(async move { update::install(&offer, &hub) }).await;
                 let restart = matches!(result, Ok(Installed::Restart));
-                let _ = cx.update(|window, cx| {
+                let _ = cx.update(|_, cx| {
                     if !restart {
                         let _ = finish.update(cx, |view, cx| {
                             view.busy = None;
@@ -97,15 +96,12 @@ impl SoftwareUpdates {
                         });
                     }
                     let (kind, message) = match result {
-                        Ok(Installed::Restart) => (NotificationType::Success, "Agent Hub updated. Restarting…".into()),
-                        Ok(Installed::Updated) => (NotificationType::Success, format!("{} updated", product.name())),
-                        Ok(Installed::AlreadyCurrent) => {
-                            (NotificationType::Success, format!("{} is up to date", product.name()))
-                        }
-                        Err(err) => (NotificationType::Error, format!("Could not update {}. {err:#}", product.name())),
+                        Ok(Installed::Restart) => (Kind::Success, "Agent Hub updated. Restarting…".into()),
+                        Ok(Installed::Updated) => (Kind::Success, format!("{} updated", product.name())),
+                        Ok(Installed::AlreadyCurrent) => (Kind::Success, format!("{} is up to date", product.name())),
+                        Err(err) => (Kind::Error, format!("Could not update {}. {err:#}", product.name())),
                     };
-                    let notification = outcome(kind, message);
-                    window.push_notification(notification, cx);
+                    say(Outcome::new(kind, message).about(product.name()), cx);
                 });
                 if restart {
                     cx.background_executor().timer(Duration::from_millis(1500)).await;
@@ -114,20 +110,6 @@ impl SoftwareUpdates {
             })
             .detach();
     }
-}
-
-/// A toast saying how an update went, announced to assistive technology.
-fn outcome(kind: NotificationType, message: String) -> Notification {
-    let message = SharedString::from(message);
-    Notification::new().with_type(kind).content(move |_, _, cx| {
-        div()
-            .id("software-update-outcome")
-            .role(if matches!(kind, NotificationType::Error) { Role::Alert } else { Role::Status })
-            .aria_label(message.clone())
-            .text(Text::Sm, cx)
-            .child(message.clone())
-            .into_any_element()
-    })
 }
 
 struct UpdateDialog {

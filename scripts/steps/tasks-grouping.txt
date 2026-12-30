@@ -54,9 +54,6 @@ type Outage
 key ctrl+Return
 within 9 entity task title=Outage priority=urgent
 text Group Urgent, 1
-# The toast that says it was made covers the buttons at the top right for 5 s, and leaves the
-# accessibility tree before it has faded, so there is nothing to wait on.
-wait 7000
 settled
 shot by-priority
 drag 808 136 524 376          # Pricing page: High -> Urgent

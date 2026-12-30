@@ -16,14 +16,14 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::notification::Notification;
 use gpui_component::text::{MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextView};
-use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use markdown::mdast;
 
 use super::ChatView;
 use crate::ui::hover_card::{HoverCardExt as _, Target};
 use crate::ui::icons::{IconName, icon};
+use crate::ui::outcomes::{Outcome, say};
 use crate::ui::pages::open_page;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::trail;
@@ -618,6 +618,6 @@ fn carry_out(view: &Entity<ChatView>, message: &str, action: &Action, window: &m
             cx.notify();
         }),
         Ok(()) => {}
-        Err(err) => window.push_notification(Notification::error(err), cx),
+        Err(err) => say(Outcome::error(err), cx),
     }
 }

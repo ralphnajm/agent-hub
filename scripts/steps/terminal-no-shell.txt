@@ -1,4 +1,4 @@
-# A shell that can't start, with no other terminal open, is a notification and
+# A shell that can't start, with no other terminal open, is said in the status bar, with
 # no blank panel: the panel stays hidden and the keys stay with the message box.
 # env: SHELL=/nonexistent/shell
 click Message Hub
@@ -6,7 +6,6 @@ type hello
 key Return
 item OK: hello
 key ctrl+grave
-# The toast isn't in the accessibility tree: the app logs why, and the shot shows it.
 within 10 log Couldn't open a terminal
 shot notified
 type still here

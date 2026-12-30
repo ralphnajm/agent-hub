@@ -1,7 +1,7 @@
 //! The milestones in a project's properties column, each with how much of it is done. A local
 //! project's are added, renamed and removed here; a hosted project's are managed on its host.
 //!
-//! Changed only through [`MilestoneAction`](ar_tasks::MilestoneAction)s; a refusal is a toast.
+//! Changed only through [`MilestoneAction`](ar_tasks::MilestoneAction)s; a refusal is said in the status bar.
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -10,12 +10,12 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use super::task_detail::{property_heading, property_row};
 use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::outcomes::{Outcome, say};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_tasks::milestones::Op;
 use ar_tasks::projects::{Project, ProjectId};
@@ -38,7 +38,7 @@ fn percent_done(tickets: impl Iterator<Item = Status>) -> usize {
 }
 
 impl WorkspaceView {
-    /// Applies a milestone change; a refusal is a toast. Whether it was made.
+    /// Applies a milestone change; a refusal is said in the status bar. Whether it was made.
     fn milestone_op(&mut self, op: Op, cx: &mut Context<Self>) -> bool {
         match self.tasks.apply_milestone(op) {
             Ok(()) => {
@@ -46,7 +46,7 @@ impl WorkspaceView {
                 true
             }
             Err(err) => {
-                super::notifications::toast(Notification::error(err.to_string()), cx);
+                say(Outcome::error(err.to_string()), cx);
                 false
             }
         }
@@ -114,7 +114,7 @@ impl WorkspaceView {
                 .on_ok(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| {
                         if this.milestone_op(Op::Remove(id), cx) {
-                            super::notifications::toast(Notification::success(format!("Removed {name}")), cx);
+                            say(Outcome::success(format!("Removed {name}")), cx);
                         }
                     });
                     true

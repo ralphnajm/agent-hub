@@ -54,7 +54,6 @@ shot new-ticket
 key ctrl+Return
 entity task "title=A second ticket with a title long enough to have to be cut short in the list beside its labels" labels.0=l1
 notext Ticket title
-wait 7000                         # the toast covers the filter button until it has faded
 settled
 shot board
 click All tickets

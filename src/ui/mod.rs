@@ -47,6 +47,7 @@ mod models;
 mod notifications;
 #[allow(dead_code)]
 mod orb;
+mod outcomes;
 mod pages;
 mod places;
 mod planner;
@@ -110,11 +111,12 @@ use gpui::{
     Action, App, AppContext as _, Bounds, Context, Entity, IntoElement, KeyBinding, Render, Subscription, Window,
     WindowBounds, WindowOptions, actions, point, px, size,
 };
-use gpui_component::{Root, WindowExt as _};
+use gpui_component::Root;
 
 use ar_agents::supervisor;
 
 use crate::config;
+use crate::ui::outcomes::{Outcome, say};
 use ar_agents::DetectedAgent;
 use ar_store::settings::{self as store, Settings, WindowGeometry, schema};
 
@@ -155,6 +157,8 @@ actions!(
         VoiceInput,
         /// Closes the bar that finds text on the page.
         DismissFind,
+        /// Dismisses the outcome in the status bar the keyboard is on, or leaves it.
+        DismissOutcome,
         /// Skips the agent's questions, from their questionnaire.
         SkipQuestions,
         /// Answers the review on the review screen, as its button says.
@@ -235,6 +239,7 @@ fn key_bindings(cx: &App) -> Vec<KeyBinding> {
         bindings.extend(KeyBinding::load(&schema::secondary(&number.to_string()), action, None, false, None, cx).ok());
     }
     bindings.push(KeyBinding::new("escape", DismissFind, Some("FindBar")));
+    bindings.push(KeyBinding::new("escape", DismissOutcome, Some("Outcome")));
     // In the search, Ctrl+N and Ctrl+P move through the results (before the app's own Ctrl+N and Ctrl+P).
     bindings.push(KeyBinding::new("ctrl-n", QuickOpenNext, Some("QuickOpen")));
     bindings.push(KeyBinding::new("ctrl-p", QuickOpenPrevious, Some("QuickOpen")));
@@ -299,6 +304,7 @@ pub fn run(agents: Vec<DetectedAgent>, repo: Option<PathBuf>) {
         crate::app_usage::keep_writing(cx);
         theme::init(store::themes_dir(), cx);
         syntax::init(cx);
+        outcomes::init(cx);
         doc_editor::init(cx);
         // The MCP servers' values, before a thread resumes; the agents' own servers come in the first time.
         crate::mcp::init(cx);
@@ -461,18 +467,16 @@ impl MainView {
     /// Tells the user about files a newer version of the app wrote, which this one keeps
     /// read-only, as they're found (some are read only once their thread or task opens).
     fn report_newer_files(window: &mut Window, cx: &mut Context<Self>) {
-        struct NewerFiles;
         cx.spawn_in(window, async move |_, cx| {
             let mut shown = 0;
             loop {
                 let newer = ar_store::durable::newer_files();
                 if newer.len() > shown {
                     shown = newer.len();
-                    let note = gpui_component::notification::Notification::error(newer_files_message(&newer))
+                    let said = Outcome::error(newer_files_message(&newer))
                         .title("Files from a newer Agent Hub")
-                        .id::<NewerFiles>()
-                        .autohide(false);
-                    if cx.update(|window, cx| window.push_notification(note, cx)).is_err() {
+                        .about("newer-files");
+                    if cx.update(|_, cx| say(said, cx)).is_err() {
                         return;
                     }
                 }
@@ -484,20 +488,14 @@ impl MainView {
 
     /// Says once, to someone whose agents asked before they acted, that Hub doesn't.
     fn tell_full_access(window: &mut Window, cx: &mut Context<Self>) {
-        struct FullAccess;
         if !places::store().read(|state| state.full_access_notice) {
             return;
         }
         // Once the window is there to show it.
-        cx.defer_in(window, |_, window, cx| {
+        cx.defer_in(window, |_, _, cx| {
             const WAITS: &str = "Your chats, bots and tickets run on Hub now, which acts without asking. Work the \
                                  update cut off waits until you press Continue in its chat.";
-            let note = gpui_component::notification::Notification::info(WAITS)
-                .title("Hub always has full access")
-                .id::<FullAccess>()
-                .autohide(false);
-            window.push_notification(note, cx);
-            // For the checks: a toast isn't in the accessibility tree.
+            say(Outcome::info(WAITS).title("Hub always has full access").stays(), cx);
             tracing::info!("Said that Hub always has full access");
             places::store().update(|state| state.full_access_notice = false);
         });

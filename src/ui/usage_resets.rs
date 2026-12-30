@@ -14,13 +14,12 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::dialog::{Confirm, DialogFooter};
-use gpui_component::notification::Notification;
-use gpui_component::notification::NotificationType;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use crate::data;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::outcomes::{self, Kind};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::usage::UsageBook;
 
@@ -196,16 +195,12 @@ struct Outcome {
     read_failed: bool,
 }
 
-fn reset_note(outcome: &Outcome) -> (NotificationType, String) {
+fn reset_note(outcome: &Outcome) -> (Kind, String) {
     match (&outcome.result, outcome.read_failed) {
-        (Ok(()), false) => (NotificationType::Success, "Limit reset applied".into()),
-        (Ok(()), true) => (NotificationType::Warning, "Limit reset applied. Couldn't refresh usage yet.".into()),
-        (Err(message), _) => (NotificationType::Error, message.clone()),
+        (Ok(()), false) => (Kind::Success, "Limit reset applied".into()),
+        (Ok(()), true) => (Kind::Warning, "Limit reset applied. Couldn't refresh usage yet.".into()),
+        (Err(message), _) => (Kind::Error, message.clone()),
     }
-}
-
-fn reset_toast(outcome: &Outcome) -> Notification {
-    Notification::from(reset_note(outcome))
 }
 
 /// Waits for the attempt `key` of `provider` to finish; `None` if the book or the window is gone.
@@ -303,15 +298,18 @@ fn show_confirmation(confirmation: ResetConfirmation, window: &mut Window, cx: &
                     .spawn(cx, async move |cx| {
                         let result = cx.background_spawn(async move { hub.apply(&Actor::Operator, &action) }).await;
                         if let Err(err) = result {
-                            let _ = cx.update(|window, cx| {
-                                window.push_notification(Notification::error(err.to_string()), cx);
+                            let _ = cx.update(|_, cx| {
+                                outcomes::say(outcomes::Outcome::error(err.to_string()), cx);
                             });
                             return;
                         }
                         // The window that asked says how it went, once, whichever other windows show the card.
                         let Some(outcome) = attempt_finished(provider, key, cx).await else { return };
                         tracing::info!("Limit reset: {}", reset_note(&outcome).1);
-                        let _ = cx.update(|window, cx| window.push_notification(reset_toast(&outcome), cx));
+                        let _ = cx.update(|_, cx| {
+                            let (kind, text) = reset_note(&outcome);
+                            outcomes::say(outcomes::Outcome::new(kind, text), cx);
+                        });
                     })
                     .detach();
                 true
@@ -338,11 +336,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_outcome_of_an_apply_is_a_toast() {
+    fn the_outcome_of_an_apply_is_said() {
         let note = |result, read_failed| reset_note(&Outcome { result, read_failed });
-        assert!(matches!(note(Ok(()), false), (NotificationType::Success, text) if text == "Limit reset applied"));
-        assert!(matches!(note(Ok(()), true), (NotificationType::Warning, _)));
-        assert!(matches!(note(Err("no".into()), false), (NotificationType::Error, text) if text == "no"));
+        assert!(matches!(note(Ok(()), false), (Kind::Success, text) if text == "Limit reset applied"));
+        assert!(matches!(note(Ok(()), true), (Kind::Warning, _)));
+        assert!(matches!(note(Err("no".into()), false), (Kind::Error, text) if text == "no"));
     }
 
     #[test]

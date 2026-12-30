@@ -19,7 +19,6 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Confirm, DialogFooter};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_component::notification::Notification;
 use gpui_component::{
     ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, tooltip::Tooltip, v_flex, v_virtual_list,
 };
@@ -33,6 +32,7 @@ use crate::clock::now;
 use crate::ui::chat::activity_orb;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::orb::orb;
+use crate::ui::outcomes::{Outcome, say};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::app_usage::{Command, How};
 use ar_orbs::{OrbSize, OrbState};
@@ -177,9 +177,9 @@ fn open_thread_item(workspace: Entity<WorkspaceView>, repo: PathBuf, id: String)
 }
 
 fn copy_id_item(id: String) -> PopupMenuItem {
-    PopupMenuItem::new("Copy chat ID").icon(icon(IconName::Copy, IconSize::Sm)).on_click(move |_, window, cx| {
+    PopupMenuItem::new("Copy chat ID").icon(icon(IconName::Copy, IconSize::Sm)).on_click(move |_, _, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
-        window.push_notification(Notification::success("Copied chat ID"), cx);
+        say(Outcome::success("Copied chat ID"), cx);
     })
 }
 
@@ -846,7 +846,7 @@ fn show_chat_delete_dialog(
                     this.delete_chat(&thread, worktree, window, cx)
                 });
                 if let Ok(Err(err)) = result {
-                    window.push_notification(Notification::error(err), cx);
+                    say(Outcome::error(err), cx);
                     return false;
                 }
                 true

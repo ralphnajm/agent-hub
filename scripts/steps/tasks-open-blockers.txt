@@ -32,7 +32,6 @@ mark
 move 731 151                 # Blocker mark on the To do card
 changed 715 161 270 70        # The tooltip appears below the card
 shot board
-click 1269 64              # close the "Saved the view" toast over the view buttons
 click Display options
 click List                # List
 shot list-before

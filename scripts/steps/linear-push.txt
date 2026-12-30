@@ -36,7 +36,7 @@ text Change status…
 click To do
 entity task remote.key=WW-1 status=to_do remote_state.name="In Progress"
 sql SELECT count(*) FROM outbox WHERE kind = 'issue.update' => 0
-# A refused title edit stays local and has a failed toast. Discard restores the title.
+# A refused title edit stays local and says it failed. Discard restores the title.
 sh printf reject > "$XDG/state/linear-send-mode"
 click Edit title
 key ctrl+a
@@ -55,7 +55,7 @@ click Discard
 entity task remote.key=WW-1 title="Sync the board"
 sql SELECT state FROM outbox WHERE kind = 'issue.update' AND json_extract(payload, '$.field') = 'title' => discarded
 click Done
-# Retry the next title edit from the toast after Linear starts accepting writes.
+# Retry the next title edit from the status bar after Linear starts accepting writes.
 click Tickets
 click Edit title
 key ctrl+a
@@ -75,7 +75,6 @@ click Done
 sql SELECT state FROM outbox WHERE json_extract(payload, '$.field') = 'state' => failed
 entity task remote.key=WW-1 status=done
 sh printf updated > "$XDG/state/linear-stage"
-# The toast isn't in the accessibility tree: the app logs what it says, and the shot shows it.
 within 40 log Linear changed the status on WW-1. Your edit was overridden.
 shot override
 entity task remote.key=WW-1 status=in_development remote_state.name=QA

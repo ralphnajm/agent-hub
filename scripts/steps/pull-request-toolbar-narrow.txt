@@ -24,7 +24,7 @@ click Files
 textcount 2 fn main() {
 fits Overview | Files | Side by side | Unified | 0 / 1 viewed | Merge | Approve | Link to ticket
 shot with-sidebar
-# The fixture agent leaves branches named "conflict" unmerged. The toast still
+# The fixture agent leaves branches named "conflict" unmerged. The status bar still
 # confirms the request, while the review and the base branch stay as they were.
 click Merge
 text Merge PR-1 into main?

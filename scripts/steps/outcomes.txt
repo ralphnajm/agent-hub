@@ -1,0 +1,79 @@
+# What was done is said in the status bar's free left part, one at a time: Undo by mouse, by Ctrl+Z
+# and by Tab and Enter, more time while the pointer is on it, and an error that stays until it's
+# dismissed, lets the others by and opens its details. Nothing covers the page.
+# env: SHELL=/nonexistent/shell
+sh setsid python3 scripts/announced.py "$XDG/announced" >/dev/null 2>&1 & echo $! > "$XDG/announced.pid"
+click Tickets
+click All projects
+click New project
+type Website
+key Return
+within 9 text Made P-1 Website
+shot made
+click Project updates
+click Post update
+type Design is done
+click Post
+within 9 text On track update PU-1
+within 12 text Posted update
+# Undo by mouse.
+click Options for PU-1
+click Delete
+within 9 text Deleted update
+file announced polite Deleted update
+shot undo
+click Undo
+within 9 text On track update PU-1
+within 9 text Restored update
+notext Deleted update
+# ... by Ctrl+Z.
+click Options for PU-1
+click Delete
+within 12 text Deleted update
+notext On track update PU-1
+key ctrl+z
+within 9 text On track update PU-1
+notext Undo
+# The pointer on it holds it past its 8 seconds: that nothing happens can't be waited for.
+click Options for PU-1
+click Delete
+within 12 text Deleted update
+move 80 886
+wait 9000
+text Deleted update
+# ... and so does the keyboard, which gets there with Shift+Tab from the top; Enter undoes.
+key shift+Tab shift+Tab
+move 700 500
+wait 9000
+text Deleted update
+shot focused
+key Return
+within 9 text On track update PU-1
+notext Undo
+# An error stays, over the turn of what comes after, with its details behind it.
+key ctrl+grave
+within 10 text Details
+text Dismiss
+file announced assertive Couldn't open a terminal
+shot error
+click Details
+settled
+shot details
+key Escape
+click Options for PU-1
+click Delete
+within 9 text Deleted update
+notext Dismiss
+click Undo
+within 20 text Dismiss
+click Dismiss
+notext Details
+# The keyboard: Escape dismisses the one it's on.
+key ctrl+grave
+within 10 text Dismiss
+key shift+Tab shift+Tab
+shot error-focused
+key Escape
+within 9 notext Dismiss
+notext Details
+sh kill "$(cat "$XDG/announced.pid")"

@@ -12,11 +12,10 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Paste, Textarea, TextareaState};
-use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::attachments::{self, Clipped};
-use super::notifications::toast;
+use super::outcomes::{Outcome, say};
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::icons::{IconName, icon};
@@ -120,7 +119,7 @@ pub fn without_refused(
                 .and_then(|meta| refused(&path.file_name().unwrap_or_default().to_string_lossy(), meta.len())),
         };
         match why {
-            Some(why) => toast(Notification::warning(why), cx),
+            Some(why) => say(Outcome::warning(why), cx),
             None => taken.push(item),
         }
     }
@@ -152,7 +151,7 @@ pub fn stage_into(
                     Clipped::Image(..) => "the image".to_owned(),
                     Clipped::Path(path) => path.display().to_string(),
                 };
-                toast(Notification::error(format!("Could not attach {what}: {err}")), cx);
+                say(Outcome::error(format!("Could not attach {what}: {err}")), cx);
             }
         }
     }
@@ -247,7 +246,7 @@ impl WorkspaceView {
         for path in paths {
             match store.add(id, &path, &Actor::Operator, now()) {
                 Ok(file) => added.push(file),
-                Err(err) => toast(Notification::error(format!("Could not attach {}: {err}", path.display())), cx),
+                Err(err) => say(Outcome::error(format!("Could not attach {}: {err}", path.display())), cx),
             }
         }
         if added.is_empty() {

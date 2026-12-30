@@ -10,7 +10,6 @@ use gpui::{
     div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 
 use super::board::Rail;
@@ -22,6 +21,7 @@ use super::trail;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::icons::IconName;
+use crate::ui::outcomes::{Outcome, say};
 use crate::ui::sizes::{SizeExt as _, Text};
 use ar_tasks::PullRequestId;
 
@@ -227,7 +227,7 @@ impl WorkspaceView {
             None => waiting.first().copied(),
         };
         let Some(next) = next else {
-            window.push_notification(Notification::info("Nothing waiting on you"), cx);
+            say(Outcome::info("Nothing waiting on you"), cx);
             return;
         };
         self.open_fresh(trail::pull_request(next), window, cx);

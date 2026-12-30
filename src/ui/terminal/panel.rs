@@ -12,11 +12,11 @@ use gpui::{
     Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::notification::Notification;
-use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::view::{TerminalEvent, TerminalView};
 use crate::ui::icons::{IconName, icon};
+use crate::ui::outcomes::{Outcome, say};
 use crate::ui::places;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 
@@ -78,7 +78,7 @@ impl TerminalPanel {
     /// A shell that can't start is a notification.
     pub fn open_shell(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(message) = self.try_open_shell(folder, window, cx) {
-            window.push_notification(Notification::error(message), cx);
+            say(Outcome::error(message), cx);
         }
     }
 

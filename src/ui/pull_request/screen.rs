@@ -41,7 +41,6 @@ use gpui_component::diff::{
 };
 use gpui_component::input::{Input, InputContent, InputEvent, InputState, TextareaState};
 use gpui_component::menu::DropdownMenu as _;
-use gpui_component::notification::Notification;
 use gpui_component::scroll::{ScrollableElement as _, Scrollbar};
 use gpui_component::text::TextView;
 use gpui_component::tooltip::Tooltip;
@@ -64,6 +63,7 @@ use crate::ui::hover_card::{HoverCardExt as _, Target as Link, hover_link};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::keep_place::KeepPlace;
 use crate::ui::lightbox::{self, Picture};
+use crate::ui::outcomes::{Outcome, say};
 use crate::ui::resize_handle::{Side, Split, pane_toggle, pane_visible, workspace_width};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::syntax;
@@ -2160,12 +2160,12 @@ impl PullRequestScreen {
                     let _ = view.update(cx, |_, cx| {
                         cx.spawn_in(window, async move |view, cx| {
                             let outcome = work.await;
-                            let _ = view.update_in(cx, |_, window, cx| {
-                                let toast = match outcome {
-                                    Ok(_) => Notification::success("Pull request linked"),
-                                    Err(error) => Notification::error(error.to_string()),
+                            let _ = view.update_in(cx, |_, _, cx| {
+                                let said = match outcome {
+                                    Ok(_) => Outcome::success("Pull request linked"),
+                                    Err(error) => Outcome::error(error.to_string()),
                                 };
-                                window.push_notification(toast, cx);
+                                say(said, cx);
                             });
                         })
                         .detach();

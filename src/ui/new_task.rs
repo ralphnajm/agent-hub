@@ -11,9 +11,8 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, TextareaState};
-use gpui_component::notification::Notification;
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::attachments;
 use super::board::Rail;
@@ -26,6 +25,7 @@ use super::task_picker::{Field, Props, Target, priority_label, priority_mark};
 use super::tickets_sidebar::TicketsPage;
 use super::workspace::WorkspaceView;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::outcomes::{Outcome, say};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::ui_state::NewTaskDraft;
 use ar_tasks::{Assignee, FileStore, Host, NewHost, NewTask, Op, Priority, Status, TaskId};
@@ -233,7 +233,7 @@ impl WorkspaceView {
     }
 
     /// Makes the task written in the dialog, leaving the page as it is. With "Create more" the
-    /// dialog stays for the next one, keeping its properties; otherwise it closes and a toast
+    /// dialog stays for the next one, keeping its properties; otherwise it closes and the status bar
     /// opens the ticket.
     fn create_new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &self.board.new_task else { return };
@@ -300,15 +300,10 @@ impl WorkspaceView {
     fn say_made(&self, id: TaskId, cx: &mut Context<Self>) {
         let Some(key) = self.tasks.tasks().get(id).map(ar_tasks::Task::key) else { return };
         let view = cx.weak_entity();
-        let note = Notification::success(format!("Made {key}")).action(move |_, _, _| {
-            let view = view.clone();
-            Button::new("new-ticket-open").label("Open").small().ghost().on_click(move |_, window, cx| {
-                let _ = view.update(cx, |this, cx| this.open_page(super::trail::ticket(id), window, cx));
-                window.clear_notifications(cx);
-            })
+        let made = Outcome::success(format!("Made {key}")).action("Open", move |window, cx| {
+            let _ = view.update(cx, |this, cx| this.open_page(super::trail::ticket(id), window, cx));
         });
-        // An action keeps a toast up until it's closed; this one only offers a shortcut.
-        super::notifications::toast(note.autohide(true), cx);
+        say(made, cx);
     }
 
     /// The dialog over the window, while open and not expanded.

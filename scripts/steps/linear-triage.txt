@@ -80,7 +80,8 @@ click Accept WW-22 to To do
 within 9 entity task remote.key=WW-22 status=to_do triaged=true
 within 9 entity task remote.key=WW-22 remote_state.name=Todo
 text Triage, 2
-shot toast
+text Accepted WW-22 to To do
+shot said
 # Cancel.
 click Cancel WW-23
 within 9 entity task remote.key=WW-23 status=cancelled

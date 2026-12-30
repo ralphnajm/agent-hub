@@ -4,7 +4,6 @@
 
 use gpui::{AnyElement, Context, IntoElement as _, Styled as _, Window, px};
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::notification::Notification;
 use gpui_component::{Disableable as _, Sizable as _};
 
 use super::task_picker::{Field, Target};
@@ -12,6 +11,7 @@ use super::tasks::check_repo;
 use super::workspace::WorkspaceView;
 use crate::app_usage::ran;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::outcomes::{Outcome, clear, say};
 use crate::ui::sizes::IconSize;
 use ar_agents::AgentKind;
 use ar_data::app_usage::{Command, How};
@@ -91,7 +91,7 @@ impl WorkspaceView {
         let bots = is_bots(task);
         match self.run_state(task, cx) {
             None => return,
-            Some(Err(why)) => return super::notifications::toast(Notification::error(why), cx),
+            Some(Err(why)) => return say(Outcome::warning(why).about("run"), cx),
             Some(Ok(())) => ran(Command::TicketRun, how),
         }
         if bots {
@@ -108,8 +108,8 @@ impl WorkspaceView {
         match self.run_state(&task, cx) {
             // It started meanwhile.
             None => return,
-            Some(Err(why)) => return super::notifications::toast(Notification::error(why), cx),
-            Some(Ok(())) => {}
+            Some(Err(why)) => return say(Outcome::warning(why).about("run"), cx),
+            Some(Ok(())) => clear("run", cx),
         }
         if let Some(spec) = pick.filter(|spec| task.agent.as_ref() != Some(spec)) {
             let op = Op::Assign { id, assignee: None, agent: AgentChange::Set(Some(spec)) };
@@ -126,7 +126,7 @@ impl WorkspaceView {
             runner.update(cx, |runner, cx| runner.run_on(&spec, cx));
         }
         if let Err(why) = self.start_task(&Role::Operator, id, None, cx) {
-            super::notifications::toast(Notification::error(why), cx);
+            say(Outcome::error(why).about("run"), cx);
         }
     }
 }

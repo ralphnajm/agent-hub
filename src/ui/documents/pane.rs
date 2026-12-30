@@ -15,7 +15,6 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::notification::Notification;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use crate::clock::now;
@@ -23,6 +22,7 @@ use crate::data::{self, Live};
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::doc_editor::{DocEditor, DocEditorEvent};
 use crate::ui::icons::{IconName, icon};
+use crate::ui::outcomes::{Outcome, say};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::{Error, Hub, Reader};
 use ar_store::threads::relative_time;
@@ -84,7 +84,7 @@ pub(super) fn author(actor: &Actor, cx: &App) -> String {
     }
 }
 
-/// Applies `op` as the user. A refusal or a failure is shown as a toast.
+/// Applies `op` as the user. A refusal or a failure is said in the status bar.
 pub(super) fn apply(hub: &Hub, op: Op, cx: &mut App) -> Option<Applied> {
     let action = DocAction::new(Role::Operator, op);
     match hub.apply(&ar_tasks::data::actor(&Role::Operator), &action) {
@@ -94,20 +94,15 @@ pub(super) fn apply(hub: &Hub, op: Op, cx: &mut App) -> Option<Applied> {
                 Error::Refused(why) => why.to_string(),
                 err => format!("Couldn't save the document: {err}"),
             };
-            tell(Notification::error(why), cx);
+            say(Outcome::error(why), cx);
             None
         }
     }
 }
 
-/// Shows `note` as a toast in the window.
-pub(super) fn tell(note: Notification, cx: &mut App) {
-    crate::ui::notifications::toast(note, cx);
-}
-
-/// Says what was done, as a toast.
+/// Says what was done, in the status bar.
 pub(super) fn done(what: impl Into<SharedString>, cx: &mut App) {
-    tell(Notification::success(what), cx);
+    say(Outcome::success(what), cx);
 }
 
 /// The panes alive, so the app can save what's typed in them as it quits.

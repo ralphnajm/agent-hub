@@ -1,5 +1,5 @@
 # A project's page: no health until an update is posted; posting one with a health shows it on the
-# page and in the sidebar's row; editing, a newer update and deleting move it, each told in a toast.
+# page and in the sidebar's row; editing, a newer update and deleting move it, each said in the status bar.
 click Tickets
 click All projects
 click New project
@@ -45,7 +45,7 @@ text Project health: At risk
 sql SELECT count(*) FROM entities WHERE kind = 'project_update' AND json_extract(body, '$.deleted') IS NULL => 1
 sql SELECT json_extract(body, '$.deleted') IS NOT NULL FROM entities WHERE kind = 'project_update' AND id = 'pu2' => 1
 shot reverted
-# Undo in the toast brings it back, and its health with it; deleting it again leaves it deleted.
+# Undo in the status bar brings it back, and its health with it; deleting it again leaves it deleted.
 click Undo
 within 9 text On track update PU-2
 text Project health: On track

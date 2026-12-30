@@ -16,13 +16,13 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
-use gpui_component::notification::{Notification, NotificationType};
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use super::board::{Rail, status_icon};
 use super::empty::empty_state;
 use super::keep_place::KeepPlace;
-use super::notifications::{Opens, toast, unread_dot};
+use super::notifications::{Opens, unread_dot};
+use super::outcomes::{Outcome, say};
 use super::trail;
 use super::workspace::WorkspaceView;
 use crate::app_usage::ran;
@@ -445,22 +445,15 @@ impl WorkspaceView {
 
     /// Says what was `deleted`, with Undo; in the place of the last one said.
     fn tell_deleted(said: String, deleted: Vec<Subject>, cx: &mut Context<Self>) {
-        struct Deleted;
         let view = cx.weak_entity();
-        let note = Notification::new().with_type(NotificationType::Success).message(said).id::<Deleted>().action(
-            move |_, _, _| {
-                let (view, deleted) = (view.clone(), deleted.clone());
-                Button::new("inbox-undo").label("Undo").small().ghost().on_click(move |_, window, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        for subject in &deleted {
-                            this.inbox_action(&InboxAction::Restore(subject.clone()), cx);
-                        }
-                    });
-                    window.clear_notifications(cx);
-                })
-            },
-        );
-        toast(note, cx);
+        let undo = move |_: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |this, cx| {
+                for subject in &deleted {
+                    this.inbox_action(&InboxAction::Restore(subject.clone()), cx);
+                }
+            });
+        };
+        say(Outcome::success(said).about("inbox-deleted").undo(undo), cx);
     }
 
     /// The list's keys, Linear's. Each it has is its own: none reaches what else is on screen, such as

@@ -13,14 +13,13 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_component::notification::Notification;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use super::sections::row;
 use crate::data::{self, Live};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::notifications::toast;
+use crate::ui::outcomes::{Outcome, say};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::Actor;
 use ar_store::mcp::{self as store, Health, McpAction, McpServer, McpState, Transport};
@@ -275,9 +274,9 @@ impl BrowserDialog {
     fn get_extension(&self, cx: &mut App) {
         let Some(chrome) = browser::chrome() else {
             if let Err(err) = crate::browser::open(browser::EXTENSION_URL) {
-                toast(Notification::error(err.to_string()), cx);
+                say(Outcome::error(err.to_string()), cx);
             }
-            toast(Notification::warning("Chrome wasn't found: the extension's page opened in your browser"), cx);
+            say(Outcome::warning("Chrome wasn't found: the extension's page opened in your browser"), cx);
             return;
         };
         self.open_in(&chrome, browser::EXTENSION_URL, cx);
@@ -287,14 +286,14 @@ impl BrowserDialog {
         match browser::chrome() {
             Some(chrome) => self.open_in(&chrome, browser::TOKEN_URL, cx),
             None => {
-                toast(Notification::warning("Chrome wasn't found: click the extension's icon in it instead"), cx);
+                say(Outcome::warning("Chrome wasn't found: click the extension's icon in it instead"), cx);
             }
         }
     }
 
     fn open_in(&self, chrome: &std::path::Path, url: &str, cx: &mut App) {
         if let Err(err) = crate::browser::open_in_chrome(chrome, &self.folder, url) {
-            toast(Notification::error(format!("Couldn't open Chrome: {err}")), cx);
+            say(Outcome::error(format!("Couldn't open Chrome: {err}")).about("browser"), cx);
         }
     }
 
@@ -313,18 +312,18 @@ impl BrowserDialog {
         let new = saved.is_none();
         let server = server_for(saved, &self.folder, servers);
         if let Err(err) = store::validate(&server, servers) {
-            toast(Notification::error(err), cx);
+            say(Outcome::warning(err).about("browser"), cx);
             return;
         }
         crate::mcp::save(server, BTreeMap::from([(browser::TOKEN.to_owned(), token)]), cx);
-        toast(Notification::success(if new { "Browser is set up" } else { "Saved Browser" }), cx);
+        say(Outcome::success(if new { "Browser is set up" } else { "Saved Browser" }).about("browser"), cx);
         window.close_dialog(cx);
     }
 
     fn remove(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.saved(cx).map(|server| server.id.clone()) else { return };
         crate::mcp::delete(&id, cx);
-        toast(Notification::success("Removed Browser"), cx);
+        say(Outcome::success("Removed Browser"), cx);
         window.close_dialog(cx);
     }
 

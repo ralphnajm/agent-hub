@@ -2135,6 +2135,7 @@ impl Render for WorkspaceView {
         };
 
         let new_task = self.render_new_task_overlay(cx);
+        super::outcomes::raise(new_task.is_some(), cx);
         let sidebar = self.sidebar_visible();
         let content = v_flex()
             .size_full()
@@ -2239,6 +2240,15 @@ impl Render for WorkspaceView {
                 }
                 let key = event.keystroke.key.as_str();
                 let modifiers = event.keystroke.modifiers;
+                // Undo beside the outcome in the status bar, where no text takes it.
+                if key == "z"
+                    && modifiers == gpui::Modifiers::secondary_key(cx)
+                    && !window.has_focused_input(cx)
+                    && super::outcomes::undo(window, cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
                 let find_key = key == "f" && modifiers == (gpui::Modifiers { control: true, ..Default::default() });
                 if find_key && history {
                     cx.stop_propagation();

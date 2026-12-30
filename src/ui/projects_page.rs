@@ -2,7 +2,7 @@
 //! Updates tabs, with its properties and milestones beside each; and making a project.
 //!
 //! Projects are read from the task snapshot (the local store) and changed only through
-//! [`ProjectAction`](ar_tasks::ProjectAction)s; a refusal is a toast. What's open is in the
+//! [`ProjectAction`](ar_tasks::ProjectAction)s; a refusal is said in the status bar. What's open is in the
 //! sidebar's saved state (`tickets_sidebar.rs`).
 
 use gpui::{
@@ -13,9 +13,8 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use jiff::civil::Date;
 
 use super::attachments::{self, editor_content};
@@ -31,6 +30,7 @@ use super::workspace::WorkspaceView;
 use crate::clock::today;
 use crate::ui::avatar::{face, party_menu_item};
 use crate::ui::icons::{IconName, icon};
+use crate::ui::outcomes::{Outcome, say};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::app_usage::{Command, How};
 use ar_store::ui_state::{Anchor, Pane};
@@ -204,7 +204,7 @@ impl WorkspaceView {
         tickets.fold((0, 0), |(all, done), task| (all + 1, done + usize::from(task.status == Status::Done)))
     }
 
-    /// Applies a project change; a refusal is a toast. The project it made or changed.
+    /// Applies a project change; a refusal is said in the status bar. The project it made or changed.
     fn project_op(&mut self, op: Op, cx: &mut Context<Self>) -> Option<ProjectId> {
         match self.tasks.apply_project(op) {
             Ok(id) => {
@@ -212,7 +212,7 @@ impl WorkspaceView {
                 Some(id)
             }
             Err(err) => {
-                super::notifications::toast(Notification::error(err.to_string()), cx);
+                say(Outcome::error(err.to_string()), cx);
                 None
             }
         }
@@ -344,7 +344,7 @@ impl WorkspaceView {
             self.projects_page.new = None;
             self.projects_page.new_team = None;
             self.select_project(id, window, cx);
-            super::notifications::toast(Notification::success(format!("Made {id} {name}")), cx);
+            say(Outcome::success(format!("Made {id} {name}")), cx);
         }
     }
 
@@ -413,10 +413,7 @@ impl WorkspaceView {
         }
         match text.parse::<Date>() {
             Ok(date) => self.set_date(field, Some(date), cx),
-            Err(_) => super::notifications::toast(
-                Notification::error(format!("A date is written 2027-01-15, not {text:?}")),
-                cx,
-            ),
+            Err(_) => say(Outcome::warning(format!("A date is written 2027-01-15, not {text:?}")), cx),
         }
         cx.notify();
     }
@@ -448,7 +445,7 @@ impl WorkspaceView {
         let op = if archive { Op::Archive(id) } else { Op::Restore(id) };
         if self.project_op(op, cx).is_some() {
             let said = if archive { "Archived" } else { "Restored" };
-            super::notifications::toast(Notification::success(format!("{said} {name}")), cx);
+            say(Outcome::success(format!("{said} {name}")), cx);
         }
     }
 
@@ -498,7 +495,7 @@ impl WorkspaceView {
 
     // ---- updates ----
 
-    /// Applies a project update change; a refusal is a toast. Whether it was made.
+    /// Applies a project update change; a refusal is said in the status bar. Whether it was made.
     fn update_op(&mut self, op: project_updates::Op, cx: &mut Context<Self>) -> bool {
         match self.tasks.apply_project_update(op) {
             Ok(_) => {
@@ -506,7 +503,7 @@ impl WorkspaceView {
                 true
             }
             Err(err) => {
-                super::notifications::toast(Notification::error(err.to_string()), cx);
+                say(Outcome::error(err.to_string()), cx);
                 false
             }
         }
@@ -570,7 +567,7 @@ impl WorkspaceView {
                 tracing::error!("Could not keep the files of an update of {project}: {err}");
             }
             self.drop_composer();
-            super::notifications::toast(Notification::success(said), cx);
+            say(Outcome::success(said), cx);
         }
     }
 
@@ -580,20 +577,16 @@ impl WorkspaceView {
                 self.drop_composer();
             }
             let view = cx.weak_entity();
-            let note = Notification::success("Deleted update").action(move |_, _, _| {
-                let view = view.clone();
-                Button::new("project-update-undo").label("Undo").small().ghost().on_click(move |_, window, cx| {
-                    let _ = view.update(cx, |this, cx| this.restore_update(id, cx));
-                    window.clear_notifications(cx);
-                })
+            let deleted = Outcome::success("Deleted update").undo(move |_, cx| {
+                let _ = view.update(cx, |this, cx| this.restore_update(id, cx));
             });
-            super::notifications::toast(note, cx);
+            say(deleted, cx);
         }
     }
 
     fn restore_update(&mut self, id: ProjectUpdateId, cx: &mut Context<Self>) {
         if self.update_op(project_updates::Op::Restore(id), cx) {
-            super::notifications::toast(Notification::success("Restored update"), cx);
+            say(Outcome::success("Restored update"), cx);
         }
     }
 

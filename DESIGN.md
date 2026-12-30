@@ -180,10 +180,16 @@ icon stands only where no particular bot is meant.
   action, Escape dismisses, Space toggles.
 - Direct manipulation over dialogs: drop and paste files where they're used, remove with one
   click. Undo instead of confirming; confirm only what can't be undone.
-- **No transient inline status text.** An action's outcome is a toast, its progress is the control's own state (loading, disabled), and nothing appears or disappears inline in a way that shifts the layout. A validation message tied to a field while it's invalid, and the screen's own data (an empty state, a status), stay inline.
+- **No transient inline status text.** An action's outcome is said in the status bar, its progress is the control's own state (loading, disabled), and nothing appears or disappears inline in a way that shifts the layout. A validation message tied to a field while it's invalid, and the screen's own data (an empty state, a status), stay inline.
 - **Toolbars have a narrow form.** Say what gives way first, and test at 900px. Text never overlaps.
 - **Loading shows what was there before,** or nothing, for the first 200ms; never a loading label.
-- **A toast reports what has happened,** not what is still pending. Toasts go in the theme's notification corner (top right by default).
+- **The status bar says what has happened,** not what is still pending (`ui::outcomes`): in its free left part, 12px in,
+  a 16px icon, one 14px line and Undo or another button, 28px tall. Nothing floats over the page, the plans' usage on the
+  right doesn't move, and the keyboard stays where it is. One shows at a time and the next waits: 4 seconds, 8 with a
+  button or a warning, longer while the pointer or the keyboard is on it.
+- **An error stays until it's dismissed.** The line opens all of it. What comes after still has its turn, and trying
+  again with success takes the failure away. A slip put right where it was made (a missing name) is a warning, which goes.
+- **Undo is always Ctrl+Z too,** where no text has the keyboard. Outcomes are announced to screen readers, errors at once.
 - A disabled control says why on hover, unless the reason is in plain sight.
 - The conversations list shows state at a glance. In a chat, a bar above the composer shows when the thread is done, and the composer holds the model picker.
 
@@ -262,7 +268,7 @@ icon stands only where no particular bot is meant.
   did it (20px); then the subject's status icon, its key in muted text, its title (14px, semibold while unread) and the
   time, and under them what happened in muted 12px. The open one has the accent as its border while the list has the
   keyboard. Actions are in the … menu over the list and each row's context menu, never on the row. What's deleted has
-  Undo in its toast.
+  Undo in the status bar.
 - **Beside the inbox** the page is in one column where the main area is under 720px: its properties come under its text,
   and the title bar has no toggle for them.
 - **Conversations list**: a muted 12px heading per section, **Bots** then **Chats**. A bot row is

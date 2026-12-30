@@ -1,6 +1,6 @@
 //! Signing in to the subscriptions, and out, from the app. A sign-in is the
 //! app's, not a screen's: it goes on with Settings closed, and ends with the
-//! app. Its outcome is a toast; rows and buttons show how it's going.
+//! app. Its outcome is said in the status bar; rows and buttons show how it's going.
 
 use std::net::{Ipv4Addr, TcpListener};
 use std::time::Duration;
@@ -11,10 +11,9 @@ use ar_agents::AgentKind;
 use ar_pi::account::{Account as _, CALLBACK_PORT, SignInStep, SignedIn};
 use gpui::{App, AppContext as _, ClipboardItem, Context, Entity, Global, Hsla, SharedString};
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::notification::Notification;
 use gpui_component::{Disableable as _, Sizable as _, Theme};
 
-use super::notifications::toast;
+use super::outcomes::{Outcome, clear, say};
 use crate::login_process::{self, Control, Ended, Said};
 
 /// How long the user has to finish signing in.
@@ -102,6 +101,11 @@ fn port_is_taken() -> bool {
     TcpListener::bind((callback_host(), CALLBACK_PORT)).is_err_and(|err| err.kind() == std::io::ErrorKind::AddrInUse)
 }
 
+/// What the outcomes of signing in to `which`, or out, are about.
+fn about(which: Provider) -> String {
+    format!("sign-in-{}", which.name())
+}
+
 impl Subscriptions {
     pub fn state(&self, which: Provider) -> &State {
         match which {
@@ -140,6 +144,7 @@ impl Subscriptions {
         }
         let state = self.state_mut(which);
         (state.failed, state.confirming) = (None, false);
+        clear(about(which), cx);
         match which {
             Provider::ChatGpt => self.sign_in_to_chatgpt(cx),
             Provider::Claude => self.sign_in_to_claude(cx),
@@ -157,7 +162,7 @@ impl Subscriptions {
     pub fn copy_link(&self, which: Provider, cx: &mut Context<Self>) {
         if let Some(link) = self.state(which).flow.as_ref().and_then(|flow| flow.link.clone()) {
             cx.write_to_clipboard(ClipboardItem::new_string(link));
-            toast(Notification::success("Link copied"), cx);
+            say(Outcome::success("Link copied"), cx);
         }
     }
 
@@ -169,13 +174,13 @@ impl Subscriptions {
             Some(line) => {
                 flow.control.send(line);
             }
-            None => toast(Notification::error("Copy it in the browser first"), cx),
+            None => say(Outcome::warning("Copy it in the browser first"), cx),
         }
     }
 
     fn fail(&mut self, which: Provider, why: String, cx: &mut Context<Self>) {
         tracing::info!("A {} sign-in didn't work", which.name());
-        toast(Notification::error(format!("Couldn't sign in to {}: {why}", which.name())), cx);
+        say(Outcome::error(format!("Couldn't sign in to {}: {why}", which.name())).about(about(which)), cx);
         self.state_mut(which).failed = Some(why);
     }
 
@@ -210,7 +215,7 @@ impl Subscriptions {
                             cx.background_spawn(async move { crate::chatgpt::ACCOUNT.replace(Some(signed)) }).await;
                             let _ = this.update(cx, |this, cx| {
                                 this.chatgpt.flow = None;
-                                toast(Notification::success("Signed in to ChatGPT"), cx);
+                                say(Outcome::success("Signed in to ChatGPT").about(about(which)), cx);
                                 cx.notify();
                             });
                             break;
@@ -275,7 +280,7 @@ impl Subscriptions {
                             match ended {
                                 Ended::Stopped => {}
                                 Ended::Succeeded if signed_in => {
-                                    toast(Notification::success("Signed in to Claude"), cx);
+                                    say(Outcome::success("Signed in to Claude").about(about(which)), cx);
                                 }
                                 Ended::TimedOut => this.fail(which, "it took too long".to_owned(), cx),
                                 Ended::Succeeded | Ended::Failed => {
@@ -303,7 +308,7 @@ impl Subscriptions {
     fn open(&mut self, which: Provider, url: String, cx: &mut Context<Self>) {
         if let Err(err) = crate::browser::open(&url) {
             tracing::warn!("Couldn't open a browser to sign in: {err}");
-            toast(Notification::error("Couldn't open the browser: copy the link instead"), cx);
+            say(Outcome::error("Couldn't open the browser: copy the link instead").about(about(which)), cx);
         }
         if let Some(flow) = &mut self.state_mut(which).flow {
             flow.link = Some(url);
@@ -323,7 +328,7 @@ impl Subscriptions {
                     cx.background_spawn(async { crate::chatgpt::ACCOUNT.replace(None) }).await;
                     let _ = this.update(cx, |this, cx| {
                         this.chatgpt.signing_out = false;
-                        toast(Notification::success("Signed out of ChatGPT"), cx);
+                        say(Outcome::success("Signed out of ChatGPT").about(about(which)), cx);
                         cx.notify();
                     });
                 })
@@ -342,8 +347,8 @@ impl Subscriptions {
                         this.claude.signing_out = false;
                         this.account = account;
                         match signed_out {
-                            Some(Ok(())) => toast(Notification::success("Signed out of Claude"), cx),
-                            _ => toast(Notification::error("Couldn't sign out of Claude"), cx),
+                            Some(Ok(())) => say(Outcome::success("Signed out of Claude").about(about(which)), cx),
+                            _ => say(Outcome::error("Couldn't sign out of Claude").about(about(which)), cx),
                         }
                         cx.emit(SignInChanged);
                         cx.notify();

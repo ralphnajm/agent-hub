@@ -1,16 +1,12 @@
 //! Tools for the app itself: settings, integrations and making a bot.
 //!
 //! They're open to every agent and bot. The settings and integration tools never reach a key.
-//! What an agent changes is said to the user as a toast, and in the log with who made it.
+//! What an agent changes is said to the user in the status bar, and in the log with who made it.
 
 use gpui::{App, Context};
-use gpui_component::Sizable as _;
-use gpui_component::WindowExt as _;
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::notification::Notification;
 
 use super::bots::BotStart;
-use super::notifications::toast;
+use super::outcomes::{Outcome, say};
 use super::workspace::WorkspaceView;
 use crate::agents::{self, Use};
 use ar_agents::AgentKind;
@@ -66,7 +62,7 @@ impl WorkspaceView {
             // The setting's id or the action, never a value.
             let target = arguments.get("id").or_else(|| arguments.get("action")).and_then(|id| id.as_str());
             tracing::info!(%who, thread = %caller.id, tool, target = target.unwrap_or(""), "Changed {what}");
-            toast(Notification::info(format!("{who} changed {what}")), cx);
+            say(Outcome::info(format!("{who} changed {what}")), cx);
         }
         Ok(text)
     }
@@ -99,14 +95,10 @@ impl WorkspaceView {
         tracing::info!(%who, thread = %caller.id, bot = %bot.id, "Made a bot");
         let id = bot.id.clone();
         let view = cx.weak_entity();
-        let toasted = Notification::success(format!("{who} made the bot {}", bot.name)).action(move |_, _, _| {
-            let (id, view) = (id.clone(), view.clone());
-            Button::new("new-bot-open").label("Open").small().ghost().on_click(move |_, window, cx| {
-                let _ = view.update(cx, |this, cx| this.open_bot(&id, window, cx));
-                window.clear_notifications(cx);
-            })
+        let made = Outcome::success(format!("{who} made the bot {}", bot.name)).action("Open", move |window, cx| {
+            let _ = view.update(cx, |this, cx| this.open_bot(&id, window, cx));
         });
-        toast(toasted.autohide(true), cx);
+        say(made, cx);
         Ok(serde_json::json!({
             "id": bot.id,
             "name": bot.name,

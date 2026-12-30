@@ -152,7 +152,7 @@ impl Documents {
 
     // ---- writing ----
 
-    /// Applies `op` as the user. A refusal or a failure is shown as a toast.
+    /// Applies `op` as the user. A refusal or a failure is said in the status bar.
     fn apply(&self, op: Op, cx: &mut App) -> Option<Applied> {
         apply_op(&self.hub, op, cx)
     }

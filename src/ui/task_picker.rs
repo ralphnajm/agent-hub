@@ -23,6 +23,7 @@ use crate::app_usage::ran;
 use crate::ui::assets::provider_icon;
 use crate::ui::avatar::face;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::outcomes::{Outcome, say};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::{AgentKind, Provider};
 use ar_data::app_usage::{Command, How};
@@ -999,7 +1000,7 @@ impl WorkspaceView {
                     Some(props.labels.iter().cloned().chain([made]).collect())
                 }
                 Err(err) => {
-                    super::notifications::toast(gpui_component::notification::Notification::error(err.to_string()), cx);
+                    say(Outcome::error(err.to_string()), cx);
                     return;
                 }
             },

@@ -1,0 +1,43 @@
+# At 900px, what went wrong in a dialog is said over what dims the window, in one line beside the
+# plans' usage, and read in full and dismissed there without closing the dialog; what trying again
+# comes to takes its place. Recorded responses only (scripts/fake-curl.sh).
+# setup: python3 -c 'import json, sys; from pathlib import Path; p = Path(sys.argv[1]); s = json.loads(p.read_text()); s["main_window"].update(width=900, height=640); p.write_text(json.dumps(s))' "$XDG/config/agent-hub/settings.json"
+# setup: git -C "$REPO" remote add origin https://github.com/fixture/demo.git
+# setup: printf '#!/bin/sh\n[ "$1 $2" = "auth token" ] && { echo ghp_fixture; exit 0; }\nexit 1\n' > "$XDG/../bin/gh"
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+text Enable Linear
+click Enable Linear
+type lin_api_bad
+key Return
+within 15 text Linear didn't accept this key: Authentication required, not authenticated
+text Dismiss
+settled
+shot refused
+click Details
+settled
+shot details
+key Escape
+text Dismiss
+text Connect
+# A press on it leaves the dialog open.
+click Dismiss
+notext Dismiss
+text Connect
+click Cancel
+# Refused again, and then accepted: the failure isn't left standing.
+click Manage Linear
+type lin_api_bad
+key Return
+within 15 text Dismiss
+key ctrl+a
+type lin_api_good
+key Return
+within 15 text Connected to Linear
+notext Dismiss
+shot accepted
+within 12 notext Connected to Linear
+notext Dismiss

@@ -12,7 +12,6 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::notification::Notification;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::switch::Switch;
 use gpui_component::{
@@ -22,7 +21,7 @@ use gpui_component::{
 use crate::data::{self, Live};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::mcp_import::{self, Choice};
-use crate::ui::notifications::toast;
+use crate::ui::outcomes::{Outcome, say};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_agents::mcp::RemoteKind;
 use ar_store::mcp::{self as store, McpServer, Transport};
@@ -328,11 +327,11 @@ impl McpDialog {
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (server, values) = self.form.server(cx);
         if let Err(err) = store::validate(&server, self.servers.read(cx).get()) {
-            toast(Notification::error(err), cx);
+            say(Outcome::warning(err).about("mcp-form"), cx);
             return;
         }
         let said = if self.form.original.is_some() { "Saved" } else { "Added" };
-        toast(Notification::success(format!("{said} {}", server.name)), cx);
+        say(Outcome::success(format!("{said} {}", server.name)).about("mcp-form"), cx);
         crate::mcp::save(server, values, cx);
         window.close_dialog(cx);
     }
@@ -340,7 +339,7 @@ impl McpDialog {
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(server) = &self.form.original else { return };
         crate::mcp::delete(&server.id, cx);
-        toast(Notification::success(format!("Deleted {}", server.name)), cx);
+        say(Outcome::success(format!("Deleted {}", server.name)), cx);
         window.close_dialog(cx);
     }
 
@@ -358,7 +357,7 @@ impl McpDialog {
         let (chosen, shown) = mcp_import::chosen(&choices);
         crate::mcp::import_chosen(&chosen, &shown, &repos(), cx);
         let said = if chosen.len() == 1 { "1 server".to_owned() } else { format!("{} servers", chosen.len()) };
-        toast(Notification::success(format!("Imported {said}")), cx);
+        say(Outcome::success(format!("Imported {said}")), cx);
         window.close_dialog(cx);
     }
 

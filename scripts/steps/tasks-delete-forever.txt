@@ -17,9 +17,6 @@ key Delete
 text Delete ticket?
 click 825 532
 entity task "title=Remove the obsolete ticket" deleted=true
-# The toast that says it was made covers the buttons at the top right for 5 s, and leaves the
-# accessibility tree before it has faded, so there is nothing to wait on.
-wait 7000
 click More options
 click Recently deleted
 text Restore

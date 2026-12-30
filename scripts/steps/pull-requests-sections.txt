@@ -29,9 +29,8 @@ shot list
 click PR-2 Check the footer
 within 20 text Approve
 shot open
-# Approving ends it: it leaves Waiting on you for Done, collapsed, and a notification says so.
+# Approving ends it: it leaves Waiting on you for Done, collapsed.
 click Approve
-# The notification isn't in the accessibility tree; the shot shows it.
 within 30 entity review id=r2 status=closed
 shot answered
 # Both are of the one branch, which is merged now: nothing waits on you, and both are done,

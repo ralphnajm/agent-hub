@@ -1,4 +1,4 @@
-//! Acting on a pull request on GitHub from its review, and what goes wrong sending it: a toast
+//! Acting on a pull request on GitHub from its review, and what goes wrong sending it: a line in the status bar
 //! for each change GitHub refused or that couldn't go out, with Retry.
 
 use std::collections::BTreeSet;
@@ -8,17 +8,14 @@ use ar_data::{Actor, Effect, Entity as _};
 use ar_tasks::PullRequest;
 use ar_tasks::PullRequestId;
 use ar_tasks::hosted::github_edits::{self, GITHUB, GithubEditAction};
-use gpui::{App, AppContext as _, Context, SharedString};
+use gpui::{App, AppContext as _, Context};
+use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::notification::Notification;
-use gpui_component::{Sizable as _, WindowExt as _};
 
-use super::notifications::{success_status, toast};
+use super::outcomes::{Outcome, clear, say};
 use super::workspace::WorkspaceView;
 
-struct FailedNotice;
-
-/// What a change is, for a list or a toast: "#17 · merge".
+/// What a change is, for a list or the status bar: "#17 · merge".
 pub(super) fn change_label(effect: &Effect) -> String {
     let number = effect.payload["target"]["number"].as_u64().map_or_else(String::new, |n| format!("#{n} · "));
     let kind = match effect.kind.as_str() {
@@ -35,13 +32,13 @@ pub(super) fn change_label(effect: &Effect) -> String {
     format!("{number}{kind}")
 }
 
-/// Applies `action` as the operator, with a toast for a refusal here.
+/// Applies `action` as the operator, saying why it's refused here.
 pub(super) fn apply(action: GithubEditAction, cx: &mut App) {
     let hub = crate::data::hub(cx);
     let work = cx.background_spawn(async move { hub.apply(&Actor::Operator, &action) });
     cx.spawn(async move |cx| {
         if let Err(error) = work.await {
-            cx.update(|cx| toast(Notification::error(error.to_string()), cx));
+            cx.update(|cx| say(Outcome::error(error.to_string()), cx));
         }
     })
     .detach();
@@ -74,6 +71,11 @@ enum Notice {
     Done(String),
     ClearFailure(String),
     Overridden(String),
+}
+
+/// What the outcomes of sending the edit `effect` are about.
+fn about(effect: &str) -> String {
+    format!("github-{effect}")
 }
 
 /// What shows when a change went through, of those that change the pull request itself.
@@ -191,23 +193,15 @@ pub(super) fn watch(cx: &mut Context<WorkspaceView>) -> gpui::Task<()> {
                 for notice in notices {
                     match notice {
                         Notice::Failed { id, text } if told.insert(id.clone()) => {
-                            let toast_id: SharedString = id.clone().into();
-                            let retry_id: SharedString = format!("retry-github-toast-{id}").into();
-                            let note = Notification::error(text)
-                                .id1::<FailedNotice>(toast_id)
-                                .action(move |_, _, _| retry_button(retry_id.clone(), id.clone()));
-                            toast(note, cx);
+                            let about = about(&id);
+                            let retry = move |_: &mut gpui::Window, cx: &mut App| {
+                                apply(GithubEditAction::Retry { id: id.clone() }, cx);
+                            };
+                            say(Outcome::error(text).about(about).action("Retry", retry), cx);
                         }
-                        Notice::Done(text) => toast(success_status(text), cx),
-                        Notice::Overridden(text) => toast(Notification::warning(text), cx),
-                        Notice::ClearFailure(id) if told.remove(&id) => {
-                            for window in cx.windows() {
-                                let id: SharedString = id.clone().into();
-                                let _ = window.update(cx, |_, window, cx| {
-                                    window.remove_notification1::<FailedNotice>(id, cx);
-                                });
-                            }
-                        }
+                        Notice::Done(text) => say(Outcome::success(text), cx),
+                        Notice::Overridden(text) => say(Outcome::warning(text), cx),
+                        Notice::ClearFailure(id) if told.remove(&id) => clear(about(&id), cx),
                         Notice::ClearFailure(_) | Notice::Failed { .. } => {}
                     }
                 }

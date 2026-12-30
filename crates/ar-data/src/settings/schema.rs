@@ -258,6 +258,7 @@ pub fn shortcuts() -> Vec<(&'static str, &'static str, String)> {
         ("quick_open", "Search", secondary("p")),
         ("fixed.filter_tasks", "Filter tasks", "f".into()),
         ("fixed.search_tasks", "Find on the page or search tasks", "ctrl-f".into()),
+        ("fixed.undo", "Undo what the status bar says was done", secondary("z")),
         ("fixed.inbox_read", "Inbox: mark as read or unread", "u".into()),
         ("fixed.inbox_read_all", "Inbox: mark all as read", "alt-u".into()),
         ("fixed.inbox_delete", "Inbox: delete", "backspace".into()),

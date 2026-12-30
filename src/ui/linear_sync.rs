@@ -8,16 +8,13 @@ use ar_tasks::connection::Connection;
 use ar_tasks::hosted::linear_edits::{IssueEdit, LinearEditAction};
 use ar_tasks::{Host, Task, TaskId};
 use gpui::{App, AppContext as _, Context, SharedString};
+use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::notification::Notification;
-use gpui_component::{Sizable as _, WindowExt as _};
 
-use super::notifications::toast;
+use super::outcomes::{Outcome, clear, say};
 use super::workspace::WorkspaceView;
 
 const LINEAR: &str = "linear";
-
-struct FailedNotice;
 
 pub(super) fn edit_reason(task: &Task, connection: Option<&Connection>) -> Option<SharedString> {
     let remote = task.remote.as_ref()?;
@@ -37,7 +34,7 @@ pub(super) fn apply(action: LinearEditAction, cx: &mut App) {
     let work = cx.background_spawn(async move { hub.apply(&Actor::Operator, &action) });
     cx.spawn(async move |cx| {
         if let Err(error) = work.await {
-            cx.update(|cx| toast(Notification::error(error.to_string()), cx));
+            cx.update(|cx| say(Outcome::error(error.to_string()), cx));
         }
     })
     .detach();
@@ -72,6 +69,11 @@ enum Notice {
     Failed { id: String, description: String, create: bool },
     Overridden(String),
     ClearFailure(String),
+}
+
+/// What the outcomes of sending the edit `effect` are about.
+fn about(effect: &str) -> String {
+    format!("linear-{effect}")
 }
 
 fn override_message(read: &Reader<'_>, note: &OverrideNote) -> Result<String, ar_data::Error> {
@@ -162,32 +164,24 @@ pub(super) fn watch(cx: &mut Context<WorkspaceView>) -> gpui::Task<()> {
                     for notice in notices {
                         match notice {
                             Notice::Failed { id, description, create } if told.insert(id.clone()) => {
-                                let toast_id: SharedString = id.clone().into();
-                                let retry_id: SharedString = format!("retry-linear-toast-{id}").into();
-                                let note = Notification::error(description)
-                                    .id1::<FailedNotice>(toast_id)
-                                    // A ticket Linear refused can stay here instead.
-                                    .action(move |_, _, _| {
-                                        if create {
-                                            keep_local_button(retry_id.clone(), id.clone())
-                                        } else {
-                                            retry_button(retry_id.clone(), id.clone())
-                                        }
-                                    });
-                                toast(note, cx);
+                                let failed = Outcome::error(description).about(about(&id));
+                                // A ticket Linear refused can stay here instead.
+                                let failed = if create {
+                                    failed.action("Keep as local", move |_, cx| {
+                                        apply(LinearEditAction::KeepLocal { id: id.clone() }, cx);
+                                    })
+                                } else {
+                                    failed.action("Retry", move |_, cx| {
+                                        apply(LinearEditAction::Retry { id: id.clone() }, cx);
+                                    })
+                                };
+                                say(failed, cx);
                             }
                             Notice::Overridden(message) => {
                                 tracing::info!("Linear edit overridden: {message}");
-                                toast(Notification::warning(message), cx);
+                                say(Outcome::warning(message), cx);
                             }
-                            Notice::ClearFailure(id) if told.remove(&id) => {
-                                for window in cx.windows() {
-                                    let id: SharedString = id.clone().into();
-                                    let _ = window.update(cx, |_, window, cx| {
-                                        window.remove_notification1::<FailedNotice>(id, cx);
-                                    });
-                                }
-                            }
+                            Notice::ClearFailure(id) if told.remove(&id) => clear(about(&id), cx),
                             Notice::ClearFailure(_) | Notice::Failed { .. } => {}
                         }
                     }
@@ -196,14 +190,6 @@ pub(super) fn watch(cx: &mut Context<WorkspaceView>) -> gpui::Task<()> {
             }
         }
     })
-}
-
-pub(super) fn keep_local_button(id: impl Into<gpui::ElementId>, effect: String) -> Button {
-    Button::new(id)
-        .label("Keep as local")
-        .small()
-        .ghost()
-        .on_click(move |_, _, cx| apply(LinearEditAction::KeepLocal { id: effect.clone() }, cx))
 }
 
 pub(super) fn retry_button(id: impl Into<gpui::ElementId>, effect: String) -> Button {

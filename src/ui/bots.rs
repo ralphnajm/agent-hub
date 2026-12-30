@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::notifications::toast;
+use super::outcomes::{Outcome, say};
 use gpui::StatefulInteractiveElement as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -12,7 +12,6 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_component::notification::Notification;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
@@ -302,7 +301,7 @@ impl WorkspaceView {
         }
         match self.make_bot(&new, agents::for_new_work(), BotStart::Form(from_chat.as_ref()), cx) {
             Ok(bot) => self.open_bot(&bot.id, window, cx),
-            Err(err) => toast(Notification::error(err), cx),
+            Err(err) => say(Outcome::error(err), cx),
         }
     }
 

@@ -1,4 +1,4 @@
-//! The bottom bar shows software updates and the plans' usage.
+//! The bottom bar: what was just done on the left, software updates and the plans' usage on the right.
 
 use gpui::{
     Anchor, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -43,11 +43,13 @@ impl Render for StatusBar {
             .w_full()
             .h(px(HEIGHT))
             .flex_none()
-            .justify_end()
-            .px_2()
+            .pl_1()
+            .pr_2()
             .border_t_1()
             .border_color(theme.border)
             .bg(theme.title_bar)
+            // What was done, in the room the rest leaves.
+            .child(div().flex_1().min_w_0().h_full().children(super::outcomes::view(cx)))
             .children(super::software_updates::SoftwareUpdates::trigger(&self.updates, cx))
             .when_some(
                 book.as_ref().map(|book| book.read(cx)).filter(|book| book.plans().next().is_some()),

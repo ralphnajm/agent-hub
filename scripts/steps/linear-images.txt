@@ -34,13 +34,14 @@ file data/agent-hub/tasks/drafts/*-comment/files/*/Screenshot* PNG
 # An empty file is refused as it's added.
 drop 700 675 $REPO/../inbox/empty.png
 wait 600
-# (the toast is up only briefly; the shot shows it)
+# (the status bar says it only briefly; the shot shows it)
 shot empty-refused
 nofile data/agent-hub/tasks/drafts/*-comment/files/*/empty.png
 key ctrl+Return
 within 20 sql SELECT state FROM outbox WHERE kind = 'comment.create' => failed
 sh rm "$XDG/state/linear-send-mode"
-click Retry
+# It waits its turn in the status bar, after the refused file.
+within 12 click Retry
 within 20 sql SELECT state FROM outbox WHERE kind = 'comment.create' => done
 sh test "$(grep -c '"operation": "FileUpload"' "$XDG/state/linear-mutations.jsonl")" = 1
 sh test "$(wc -l < "$XDG/state/linear-puts")" = 1

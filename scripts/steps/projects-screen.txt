@@ -41,9 +41,6 @@ within 9 entity task "title=Pricing page" project=p1
 click Project Website
 text AH-1 Pricing page
 shot board
-# The toast that says it was made covers the buttons at the top right for 5 s, and leaves the
-# accessibility tree before it has faded, so there is nothing to wait on.
-wait 7000
 # The board is the tickets view: a column's + makes one in the project, a card drags to another
 # column, and the list is one click away, kept for this project.
 click Display options
@@ -130,8 +127,7 @@ within 9 entity task title=Header project=p1
 text AH-2 Header
 text Project tickets
 notext Back to Website
-# N on Overview stays there; the toast opens the ticket under the project, and Escape goes back.
-wait 7000                     # the same toast, again
+# N on Overview stays there; Open in the status bar opens the ticket under the project, and Escape goes back.
 click Project overview
 key n
 text Ticket title
@@ -191,11 +187,12 @@ click Remove
 within 9 notext Milestone Launch 100%
 entity project_milestone name=Launch archived=true
 sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.milestone') IS NOT NULL => 0
-# Archiving and restoring it, each told in a toast (not in the accessibility tree; the shot shows it).
+# Archiving and restoring it, each said in the status bar.
 click Project Website
 click Archive project
 entity project id=p1 archived=true
 notext Project Website
+within 20 text Archived Website
 shot archived
 # The list's tabs: an archived project is on its own, and a search by name narrows the rest.
 click Back to Projects

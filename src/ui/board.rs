@@ -35,6 +35,7 @@ use crate::app_usage::ran;
 use crate::clock::now;
 use crate::ui::host_mark::ticket_key;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::outcomes::{Outcome, say};
 use crate::ui::places;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::app_usage::{Command, How};
@@ -380,10 +381,7 @@ impl WorkspaceView {
             let name = if name.is_empty() { "New view".to_owned() } else { name };
             self.board.save_view(scope, name.clone());
             self.set_showing(Showing::Tickets);
-            super::notifications::toast(
-                gpui_component::notification::Notification::success(format!("Saved the view {name}")),
-                cx,
-            );
+            say(Outcome::success(format!("Saved the view {name}")), cx);
         } else {
             edit.apply(self.board.view_in_mut(scope).view_edits_mut());
         }
@@ -396,7 +394,7 @@ impl WorkspaceView {
             self.set_showing(Showing::Tickets);
         }
         if self.board.view_in_mut(scope).edit(edit) {
-            super::notifications::toast(gpui_component::notification::Notification::success("Deleted the view"), cx);
+            say(Outcome::success("Deleted the view"), cx);
         }
         self.save_settings();
         cx.notify();
@@ -473,7 +471,7 @@ impl WorkspaceView {
         match self.apply_task(&Role::Operator, op, cx) {
             Ok(applied) => Some(applied),
             Err(err) => {
-                super::notifications::toast(gpui_component::notification::Notification::error(err.to_string()), cx);
+                say(Outcome::error(err.to_string()), cx);
                 None
             }
         }
@@ -1665,7 +1663,6 @@ impl WorkspaceView {
 
     /// Decides on ticket `id` in Triage, and says so: its row goes.
     fn decide(&mut self, id: TaskId, status: Status, cx: &mut Context<Self>) {
-        struct Decided;
         let Some(key) = self.tasks.tasks().get(id).map(Task::key) else { return };
         if self.task_op(Op::SetStatus { id, status, comment: None }, cx).is_none() {
             return;
@@ -1675,11 +1672,7 @@ impl WorkspaceView {
             Status::ToDo => format!("Accepted {key} to To do"),
             _ => format!("Accepted {key}"),
         };
-        // One at a time and out of the way: at the top right it would cover the next row's buttons.
-        let note = gpui_component::notification::Notification::success(said)
-            .id::<Decided>()
-            .placement(gpui::Anchor::BottomRight);
-        super::notifications::toast(note, cx);
+        say(Outcome::success(said).about("triage"), cx);
     }
 
     fn render_list_row(&self, task: &Task, columns: ListColumns, cx: &mut Context<Self>) -> AnyElement {

@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::notifications::toast;
+use super::outcomes::{Outcome, say};
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, ExternalPaths, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
@@ -13,7 +13,6 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_component::notification::Notification;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
@@ -126,7 +125,7 @@ impl WorkspaceView {
             Ok(text) => text,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(err) => {
-                toast(Notification::error(format!("Couldn't read {file}: {err}")), cx);
+                say(Outcome::error(format!("Couldn't read {file}: {err}")), cx);
                 String::new()
             }
         };
@@ -149,7 +148,7 @@ impl WorkspaceView {
             Ok(()) => {
                 memory.original = text;
             }
-            Err(err) => toast(Notification::error(format!("Couldn't save it: {err}")), cx),
+            Err(err) => say(Outcome::error(format!("Couldn't save it: {err}")), cx),
         }
         cx.notify();
     }
@@ -226,7 +225,7 @@ impl WorkspaceView {
         };
         match saved {
             Ok(()) => self.automation_form = None,
-            Err(err) => toast(Notification::error(format!("Couldn't save it: {err}")), cx),
+            Err(err) => say(Outcome::error(format!("Couldn't save it: {err}")), cx),
         }
         cx.notify();
     }
@@ -520,7 +519,7 @@ impl WorkspaceView {
             let to = ContinueWith { agent: AgentKind::Hub, model: Some(model.to_owned()), effort: None, reason: None };
             let thread = ar_tasks::ThreadRef { repo, id: bot.thread.clone() };
             if let Err(err) = self.continue_thread(&thread, &to, &ar_tasks::Role::Operator, cx) {
-                toast(Notification::error(err), cx);
+                say(Outcome::error(err), cx);
             }
         } else {
             runner.update(cx, |runner, cx| runner.start_on(model, cx));
@@ -586,7 +585,7 @@ impl WorkspaceView {
                 self.bots = ar_store::bots::in_use(&all);
                 cx.notify();
             }
-            Err(err) => toast(Notification::error(format!("Couldn't change the avatar: {err}")), cx),
+            Err(err) => say(Outcome::error(format!("Couldn't change the avatar: {err}")), cx),
         }
     }
 
@@ -626,7 +625,7 @@ impl WorkspaceView {
                     let result = this.bot_store.set_picture(&ar_data::Actor::Operator, &id, &png);
                     this.avatar_changed(result, cx);
                 }
-                Err(err) => toast(Notification::error(err.to_string()), cx),
+                Err(err) => say(Outcome::error(err.to_string()), cx),
             });
         })
         .detach();
@@ -697,7 +696,7 @@ impl WorkspaceView {
     fn bot_changed_avatar(&mut self, bot: &Bot, cx: &mut Context<Self>) -> Response {
         self.avatar_changed(Ok(()), cx);
         tracing::info!(bot = %bot.id, "A bot changed its avatar");
-        toast(Notification::info(format!("{} changed its avatar", bot.name)), cx);
+        say(Outcome::info(format!("{} changed its avatar", bot.name)), cx);
         Response::Text { text: "Changed your avatar".into() }
     }
 

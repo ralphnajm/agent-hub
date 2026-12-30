@@ -15,8 +15,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp, OutdentInline};
-use gpui_component::notification::Notification;
-use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::board::{Rail, status_icon};
 use super::files::Folder;
@@ -28,6 +27,7 @@ use super::sizes::{IconSize, SizeExt as _, Text};
 use super::trail;
 use super::workspace::WorkspaceView;
 use crate::quick_open::{Hit, Index, LIMIT, Row, Tab, Target};
+use crate::ui::outcomes::{Outcome, say};
 use ar_data::app_usage::Count;
 use ar_repo::files::Entry;
 use ar_repo::grep::{self, Running};
@@ -893,7 +893,7 @@ impl WorkspaceView {
     ) {
         let absolute = folder.join(&path);
         if !absolute.is_file() {
-            window.push_notification(Notification::error(format!("{path} is gone")), cx);
+            say(Outcome::warning(format!("{path} is gone")), cx);
             return;
         }
         if line.is_none() && super::attachments::is_image(&absolute) {
@@ -907,7 +907,7 @@ impl WorkspaceView {
         } else if self.workspace.repos().iter().any(|repo| repo == folder) {
             self.open_repo_file(folder, path, line, cx);
         } else {
-            window.push_notification(Notification::error("That folder isn't a repo here"), cx);
+            say(Outcome::warning("That folder isn't a repo here"), cx);
         }
     }
 }

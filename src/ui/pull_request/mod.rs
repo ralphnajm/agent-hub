@@ -28,6 +28,7 @@ use super::workspace::WorkspaceView;
 use crate::pull_requests::PullRequestEvent;
 use crate::runner::ThreadRunner;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::outcomes::{Outcome, say};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_tasks::PullRequestHost;
 use ar_tasks::model::{PullRequestItem, PullRequestState};
@@ -523,7 +524,6 @@ impl WorkspaceView {
             PullRequestEvent::Answer { id, answer } => match self.tasks.answer(*id, answer.clone()) {
                 Ok(applied) => {
                     use ar_tasks::model::Verdict;
-                    use gpui_component::{WindowExt as _, notification::Notification};
                     self.keep_answer_files(*id, answer);
                     // A box with unsent text keeps the screen, and its text, to post or discard.
                     // Opened from another page, it goes back there; picked in Pull requests, it stays.
@@ -545,19 +545,14 @@ impl WorkspaceView {
                             .then(|| format!("Asked for the merge of {key}")),
                         Verdict::Closed => Some(format!("Closed {key}")),
                         Verdict::Chose(choice) => Some(format!("Answered {key}: {choice}")),
-                        // The page says approved itself, and a toast would lie over Merge, often clicked next.
+                        // The page says approved itself, and Merge is often clicked next.
                         Verdict::Approved | Verdict::Commented => None,
                     };
                     // The merge request is asynchronous in any view. Other answers only
-                    // need a toast where they leave the review in place.
+                    // need saying where they leave the review in place.
                     let beside = self.rail() == super::board::Rail::Reviews && self.sidebar.review == Some(id.0);
                     if let Some(done) = done.filter(|_| beside || answer.verdict == Verdict::Merge) {
-                        let note = if answer.verdict == Verdict::Merge {
-                            super::notifications::success_status(done)
-                        } else {
-                            Notification::success(done)
-                        };
-                        window.push_notification(note, cx);
+                        say(Outcome::success(done), cx);
                     }
                     // A plain comment (not offered in the UI) keeps the screen open.
                     if screen.is_some() && !unsent && answer.verdict != Verdict::Commented {
@@ -565,8 +560,7 @@ impl WorkspaceView {
                     }
                 }
                 Err(err) => {
-                    use gpui_component::{WindowExt as _, notification::Notification};
-                    window.push_notification(Notification::error(err.to_string()), cx);
+                    say(Outcome::error(err.to_string()), cx);
                 }
             },
             PullRequestEvent::Comment { id, thread, text, resolve } => {
@@ -579,8 +573,7 @@ impl WorkspaceView {
                 match self.apply_task(&Role::Operator, comment, cx) {
                     Ok(_) => self.keep_review_files(*id, &[&text]),
                     Err(err) => {
-                        use gpui_component::{WindowExt as _, notification::Notification};
-                        window.push_notification(Notification::error(err.to_string()), cx);
+                        say(Outcome::error(err.to_string()), cx);
                     }
                 }
             }
@@ -603,8 +596,7 @@ impl WorkspaceView {
                         }
                     }
                     Err(err) => {
-                        use gpui_component::{WindowExt as _, notification::Notification};
-                        window.push_notification(Notification::error(err.to_string()), cx);
+                        say(Outcome::error(err.to_string()), cx);
                     }
                 }
             }
@@ -613,8 +605,7 @@ impl WorkspaceView {
                 match self.apply_task(&Role::Operator, op, cx) {
                     Ok(_) => self.keep_review_files(*id, &[summary.as_deref().unwrap_or_default()]),
                     Err(err) => {
-                        use gpui_component::{WindowExt as _, notification::Notification};
-                        window.push_notification(Notification::error(err.to_string()), cx);
+                        say(Outcome::error(err.to_string()), cx);
                     }
                 }
             }
@@ -623,23 +614,20 @@ impl WorkspaceView {
                 match self.apply_task(&Role::Operator, op, cx) {
                     Ok(_) => self.keep_review_files(*id, &[text.as_deref().unwrap_or_default()]),
                     Err(err) => {
-                        use gpui_component::{WindowExt as _, notification::Notification};
-                        window.push_notification(Notification::error(err.to_string()), cx);
+                        say(Outcome::error(err.to_string()), cx);
                     }
                 }
             }
             PullRequestEvent::OverrideGate { id } => {
                 let op = Op::OverrideGate { id: *id, note: String::new(), head: String::new(), reasons: Vec::new() };
                 if let Err(err) = self.apply_task(&Role::Operator, op, cx) {
-                    use gpui_component::{WindowExt as _, notification::Notification};
-                    window.push_notification(Notification::error(err.to_string()), cx);
+                    say(Outcome::error(err.to_string()), cx);
                 }
             }
             PullRequestEvent::AddReviewer { id, party } => {
                 let add = Op::AddReviewer { id: *id, party: party.clone(), note: None };
                 if let Err(err) = self.apply_task(&Role::Operator, add, cx) {
-                    use gpui_component::{WindowExt as _, notification::Notification};
-                    window.push_notification(Notification::error(err.to_string()), cx);
+                    say(Outcome::error(err.to_string()), cx);
                 }
             }
         }

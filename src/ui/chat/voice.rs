@@ -11,11 +11,11 @@ use gpui::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, point, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::notification::Notification;
-use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex};
+use gpui_component::{ActiveTheme as _, Sizable as _, h_flex};
 
 use super::ChatView;
 use crate::ui::icons::{IconName, icon};
+use crate::ui::outcomes::{Outcome, say};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::voice::{self, Capture};
 use ar_data::app_usage::{Command, How};
@@ -83,9 +83,6 @@ struct Problem {
     in_settings: bool,
 }
 
-/// Identifies voice input's notification: a new problem replaces the last.
-struct VoiceProblem;
-
 /// Voice input's state in one chat.
 #[derive(Default)]
 pub(super) struct VoiceInput {
@@ -100,7 +97,7 @@ impl ChatView {
             return;
         }
         match &mut self.voice.state {
-            State::Idle => self.start_recording(Some(source), window, cx),
+            State::Idle => self.start_recording(Some(source), cx),
             State::Recording { held: None, .. } => self.stop_recording(false, window, cx),
             State::Recording { held: Some(held), .. } if held.source == Source::Key && source == Source::Key => {
                 if held.last.elapsed() > REPEAT_GAP {
@@ -134,7 +131,7 @@ impl ChatView {
     /// The microphone button activated from the keyboard: starts or stops.
     fn voice_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.voice.state {
-            State::Idle => self.start_recording(None, window, cx),
+            State::Idle => self.start_recording(None, cx),
             State::Recording { .. } => self.stop_recording(false, window, cx),
             State::Transcribing { .. } => {}
         }
@@ -162,12 +159,12 @@ impl ChatView {
         }
     }
 
-    fn start_recording(&mut self, held: Option<Source>, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_recording(&mut self, held: Option<Source>, cx: &mut Context<Self>) {
         // Known to have no key: say so rather than record what can't be transcribed.
         if voice::has_key() == Some(false)
             && let Some(problem) = self.needs_key(false, cx)
         {
-            self.report(problem, window, cx);
+            self.report(problem, cx);
             return;
         }
         // Not known yet: find out while recording.
@@ -202,31 +199,27 @@ impl ChatView {
             }
             Err(err) => {
                 tracing::warn!("Voice input couldn't record: {err:#}");
-                self.report(Problem { message: format!("{err:#}"), in_settings: false }, window, cx);
+                self.report(Problem { message: format!("{err:#}"), in_settings: false }, cx);
             }
         }
         cx.notify();
     }
 
-    /// Tells the user what went wrong in a notification, with Open Settings where that fixes it.
-    fn report(&self, problem: Problem, window: &mut Window, cx: &mut Context<Self>) {
+    /// Tells the user what went wrong, with Open Settings where that fixes it.
+    fn report(&self, problem: Problem, cx: &mut Context<Self>) {
         let workspace = self.workspace.clone();
-        let note = if problem.in_settings {
-            Notification::warning(problem.message).action(move |_, _, _| {
-                let workspace = workspace.clone();
-                Button::new("voice-settings").label("Open Settings").small().ghost().on_click(move |_, window, cx| {
-                    window.remove_notification::<VoiceProblem>(cx);
-                    if let Some(workspace) = workspace.as_ref().and_then(gpui::WeakEntity::upgrade) {
-                        workspace.update(cx, |workspace, cx| {
-                            workspace.open_setting("voice.openai_key", window, cx);
-                        });
-                    }
-                })
+        let outcome = if problem.in_settings {
+            Outcome::warning(problem.message).stays().action("Open Settings", move |window, cx| {
+                if let Some(workspace) = workspace.as_ref().and_then(gpui::WeakEntity::upgrade) {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.open_setting("voice.openai_key", window, cx);
+                    });
+                }
             })
         } else {
-            Notification::error(problem.message)
+            Outcome::error(problem.message)
         };
-        window.push_notification(note.id::<VoiceProblem>(), cx);
+        say(outcome.about("voice"), cx);
     }
 
     /// Stops recording and transcribes it into the message box; with `send`, sends the message too.
@@ -263,7 +256,7 @@ impl ChatView {
                             this.submit(window, cx);
                         }
                     }
-                    Err(problem) => this.report(problem, window, cx),
+                    Err(problem) => this.report(problem, cx),
                 }
                 cx.notify();
             });

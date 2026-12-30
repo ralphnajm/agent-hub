@@ -11,9 +11,6 @@ key ctrl+Return
 entity task "title=Check the filters"
 notext Ticket title
 text AH-1 Check the filters
-# The toast that says it was made covers the buttons at the top right for 5 s, and leaves the
-# accessibility tree before it has faded, so there is nothing to wait on.
-wait 7000
 mark
 click Filter
 mark

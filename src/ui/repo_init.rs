@@ -4,10 +4,11 @@ use std::path::PathBuf;
 
 use ar_repo::git::Repo;
 use gpui::{AppContext as _, AsyncWindowContext, SharedString};
-use gpui_component::{WindowExt as _, notification::Notification};
+use gpui_component::WindowExt as _;
 
 use super::icons::{IconName, icon};
 use super::sizes::IconSize;
+use crate::ui::outcomes::{Outcome, say};
 
 pub(super) enum Ready {
     Existing,
@@ -53,8 +54,8 @@ pub(super) async fn ensure_repo(path: PathBuf, cx: &mut AsyncWindowContext) -> O
         Ok(_) => Some(Ready::Initialized),
         Err(err) => {
             tracing::warn!("Could not initialize Git repo: {err:#}");
-            let _ = cx.update(|window, cx| {
-                window.push_notification(Notification::error(format!("Could not initialize Git repo. {err:#}")), cx);
+            let _ = cx.update(|_, cx| {
+                say(Outcome::error(format!("Could not initialize Git repo. {err:#}")), cx);
             });
             None
         }

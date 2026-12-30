@@ -14,7 +14,6 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::notification::Notification;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::switch::Switch;
 use gpui_component::{
@@ -25,7 +24,7 @@ use super::page::SettingsPage;
 use super::sections::{Action, Integrations, menu, picker_menu, row, status_text, watch_connections};
 use crate::data::Live;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::notifications::toast;
+use crate::ui::outcomes::{Outcome, clear, say};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::Actor;
 use ar_data::sync::{ConnectorState, ConnectorStatus, Unsent};
@@ -177,20 +176,20 @@ impl IntegrationDialog {
             if let Some(error) = &connection.token_error {
                 self.pending = None;
                 self.said = Some(error.clone());
-                toast(Notification::error(error.clone()), cx);
+                say(Outcome::error(error.clone()).about(about(host)), cx);
             } else if connection.viewer.is_some() && (new_viewer || reached) {
                 self.pending = None;
                 let said = if first { format!("Connected to {host}") } else { format!("{host} sign-in updated") };
-                toast(Notification::success(said), cx);
+                say(Outcome::success(said).about(about(host)), cx);
             } else if connection.viewer.is_none()
                 && let Some(down) = down
             {
                 self.pending = None;
-                toast(Notification::error(down), cx);
+                say(Outcome::error(down).about(about(host)), cx);
             }
         } else if connection.token_error != self.said {
             if let Some(error) = &connection.token_error {
-                toast(Notification::error(error.clone()), cx);
+                say(Outcome::error(error.clone()).about(about(host)), cx);
             }
             self.said.clone_from(&connection.token_error);
         }
@@ -215,6 +214,7 @@ impl IntegrationDialog {
                 if typed.is_empty() {
                     return;
                 }
+                clear(about(host), cx);
                 self.pending = Some(pending);
                 let save = crate::integrations::save(host, &typed, cx);
                 cx.spawn_in(window, async move |this, cx| {
@@ -227,7 +227,7 @@ impl IntegrationDialog {
                             }
                             Err(err) => {
                                 this.pending = None;
-                                toast(Notification::error(format!("{err:#}")), cx);
+                                say(Outcome::error(format!("{err:#}")).about(about(host)), cx);
                             }
                         }
                         cx.notify();
@@ -236,6 +236,7 @@ impl IntegrationDialog {
                 .detach();
             }
             Method::Cli => {
+                clear(about(host), cx);
                 self.pending = Some(pending);
                 let signed_in = cx.background_spawn(async { ar_github::gh_auth_token().is_some() });
                 cx.spawn(async move |this, cx| {
@@ -247,17 +248,20 @@ impl IntegrationDialog {
                             cx.spawn(async move |_, cx| {
                                 if let Err(err) = forget.await {
                                     cx.update(|cx| {
-                                        toast(Notification::error(format!("Could not forget the token: {err:#}")), cx);
+                                        say(
+                                            Outcome::error(format!("Could not forget the token: {err:#}"))
+                                                .about(about(Host::Github)),
+                                            cx,
+                                        );
                                     });
                                 }
                             })
                             .detach();
                         } else {
                             this.pending = None;
-                            toast(
-                                Notification::error(
-                                    "The GitHub CLI isn't signed in. Run gh auth login, then try again",
-                                ),
+                            say(
+                                Outcome::error("The GitHub CLI isn't signed in. Run gh auth login, then try again")
+                                    .about(about(Host::Github)),
                                 cx,
                             );
                         }
@@ -276,8 +280,8 @@ impl IntegrationDialog {
         cx.spawn(async move |_, cx| {
             let result = disconnected.await;
             cx.update(|cx| match result {
-                Ok(()) => toast(Notification::success(format!("Disconnected from {host}")), cx),
-                Err(err) => toast(Notification::error(format!("Could not disconnect: {err:#}")), cx),
+                Ok(()) => say(Outcome::success(format!("Disconnected from {host}")).about(about(host)), cx),
+                Err(err) => say(Outcome::error(format!("Could not disconnect: {err:#}")).about(about(host)), cx),
             });
         })
         .detach();
@@ -300,6 +304,11 @@ impl IntegrationDialog {
 }
 
 /// A line of help under a field.
+/// What the outcomes of connecting to `host` are about.
+fn about(host: Host) -> String {
+    format!("connect-{host}")
+}
+
 fn help(text: impl Into<SharedString>, cx: &App) -> AnyElement {
     div().text(Text::Xs, cx).text_color(cx.theme().muted_foreground).child(text.into()).into_any_element()
 }

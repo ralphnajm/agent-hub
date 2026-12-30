@@ -28,7 +28,8 @@ disabled Run
 described Run => AH-1 has no repo to work in
 mark
 key r
-changed 910 55 360 40         # a toast says it too
+# The status bar says it too.
+text AH-1 has no repo to work in
 shot no-repo
 entity task id=t1 status=to_do
 click 1083 240                # No repo

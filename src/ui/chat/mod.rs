@@ -43,12 +43,12 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, TextareaState};
 use gpui_component::message_scroller::{MessageScroller, MessageScrollerState};
-use gpui_component::notification::Notification;
-use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::runner::{ContinueWith, ItemsChanged, ItemsPrepended, TRANSCRIPT_PAGE, ThreadRunner};
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::files::{FilesPanel, Folder};
+use crate::ui::outcomes::{Outcome, say};
 use crate::ui::processes::ProcessesSection;
 use crate::ui::sizes::{SizeExt as _, Text};
 use crate::ui::workspace::Catalog;
@@ -697,7 +697,7 @@ impl ChatView {
                     this.input.update(cx, |input, cx| input.clean(window, cx));
                     cx.notify();
                 }),
-                Ok(Err(err)) => window.push_notification(Notification::error(err), cx),
+                Ok(Err(err)) => say(Outcome::error(err), cx),
                 Err(_) => {}
             }
         });

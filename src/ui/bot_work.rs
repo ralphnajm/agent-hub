@@ -70,9 +70,8 @@ impl WorkspaceView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ar_orbs::OrbState;
 
-    const TURN: WorkState = WorkState::Working(OrbState::Working, "Working");
+    const TURN: WorkState = WorkState::Working("Working");
 
     fn label(chat: &WorkState, busy: bool, agents: &[WorkState]) -> Option<String> {
         BotWork::of(chat, busy, agents).label()

@@ -29,14 +29,13 @@ use super::sidebar::path_name;
 use super::work_state::WorkState;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
-use crate::ui::chat::activity_orb;
+use crate::ui::chat::activity_look;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::orb::orb;
 use crate::ui::outcomes::{Outcome, say};
 use crate::ui::parts::{Selectable as _, muted_ink, selected_fill};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::work_circle::{Look, work_circle};
 use ar_data::app_usage::{Command, How};
-use ar_orbs::{OrbSize, OrbState};
 use ar_repo::worktree::Removal;
 use ar_store::bots::Bot;
 use ar_store::threads::{Participants, Pause, ThreadMeta, ThreadState, TitleSource, ago, relative_time};
@@ -670,7 +669,6 @@ impl WorkspaceView {
     }
 
     fn render_chat_row(&self, repo: &Path, thread: &ThreadMeta, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let state = self.thread_state(thread, cx);
         let runner = self.runners.get(&thread.id);
         let activity = runner.and_then(|runner| runner.read(cx).activity());
@@ -681,14 +679,8 @@ impl WorkspaceView {
         let repo = repo.to_path_buf();
         let id = thread.id.clone();
         let timestamp = if state == ThreadState::Done { thread.finished_at() } else { thread.updated };
-        let marker = if state == ThreadState::Running || self.thread_in_background(&id, cx) {
-            orb(
-                SharedString::from(format!("thread-orb-{id}")),
-                activity.map_or(OrbState::Working, |activity| activity_orb(activity).0),
-                OrbSize::Small,
-            )
-            .tint(theme.primary)
-            .into_any_element()
+        let (look, tip) = if state == ThreadState::Running || self.thread_in_background(&id, cx) {
+            (activity_look(activity), None)
         } else {
             let (glyph, color, label) = state_mark(state, cx);
             // Who paused it, or its agent's usage limit.
@@ -696,13 +688,13 @@ impl WorkspaceView {
                 Some(pause) if state == ThreadState::Paused => pause.label().into(),
                 _ => label.into(),
             };
-            div()
-                .id("thread-state")
-                .flex_none()
-                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-                .child(icon(glyph, IconSize::Sm).text_color(color))
-                .into_any_element()
+            (Look::Settled(glyph, color), Some(label))
         };
+        let marker = div()
+            .id("thread-state")
+            .flex_none()
+            .when_some(tip, |mark, tip| mark.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)))
+            .child(work_circle(SharedString::from(format!("thread-mark-{id}")), IconSize::Sm, look));
         let title = SharedString::from(thread.title.clone());
         let renaming = self.renaming_chat.as_ref().filter(|renaming| renaming.id == id).map(|r| r.input.clone());
         let checkout = self.thread_checkout(&repo, thread, cx);
@@ -875,7 +867,7 @@ fn show_chat_delete_dialog(
 }
 
 /// How a thread shows where it stands: an icon, its color and the word for
-/// it. A running one shows an orb in the icon's place where there's room.
+/// it. A running one shows the moving circle in the icon's place.
 pub(super) fn state_mark(state: ThreadState, cx: &App) -> (IconName, gpui::Hsla, &'static str) {
     let theme = cx.theme();
     match state {
@@ -968,21 +960,24 @@ impl BotMark {
     }
 
     /// The mark itself, in the looks thread and task rows use: the attention
-    /// pill or the unread dot, the working orb, the paused icon.
+    /// pill or the unread dot, the working circle, the paused icon.
     fn render(&self, bot: &str, cx: &App) -> Option<AnyElement> {
-        let theme = cx.theme();
         let label = SharedString::from(self.label());
-        let mark = match self {
+        let look = match self {
             Self::Idle => return None,
             Self::NeedsYou { asks: true } => return Some(needs_you_pill("bot-needs-you", cx).into_any_element()),
-            Self::NeedsYou { asks: false } => super::notifications::unread_dot(cx).into_any_element(),
-            Self::Working(_) => orb(SharedString::from(format!("bot-orb-{bot}")), OrbState::Working, OrbSize::Small)
-                .tint(theme.primary)
-                .into_any_element(),
+            Self::NeedsYou { asks: false } => None,
+            Self::Working(_) => Some(Look::Working),
             Self::Paused { .. } => {
                 let (glyph, color, _) = state_mark(ThreadState::Paused, cx);
-                icon(glyph, IconSize::Sm).text_color(color).into_any_element()
+                Some(Look::Settled(glyph, color))
             }
+        };
+        let mark = match look {
+            Some(look) => {
+                work_circle(SharedString::from(format!("bot-circle-{bot}")), IconSize::Sm, look).into_any_element()
+            }
+            None => super::notifications::unread_dot(cx).into_any_element(),
         };
         Some(
             div()

@@ -1,0 +1,40 @@
+# The circle of a chat, in its row: still and in the warning color while the agent waits for the user,
+# moving while it works, still again with Animations off, and gone into the icon of how the turn ended.
+click 835 444
+type which colour, a question
+key Return
+text Your own answer
+move 700 600
+wait 500
+mark
+# Nothing moves while it waits: give it time to.
+wait 1000
+unchanged 64 121 24 24
+shot waiting
+sh convert "$XDG/../work-circle-waiting.png" -crop 24x24+64+121 -fuzz 12% -fill '#DEC184' -opaque '#DEC184' -format %c histogram:info: | grep -i '#DEC184' >/dev/null
+click Skip
+item without an answer.
+entity thread "title=which colour, a question" state=idle
+# Its turn's icon, still.
+wait 500
+mark
+wait 500
+unchanged 64 121 24 24
+shot settled
+click Message Hub
+type keep busy until stopped
+key Return
+entity thread "title=which colour, a question" state=running
+mark
+changed 64 121 24 24
+mark
+changed 64 121 24 24
+shot moving
+sh python3 scripts/mcp-call.py "which colour, a question" settings_set '{"id":"appearance.animations","value":false}' 'Changed Appearance'
+wait 500
+mark
+wait 1000
+unchanged 64 121 24 24
+shot still
+sh python3 scripts/mcp-call.py "which colour, a question" settings_set '{"id":"appearance.animations","value":true}' 'Changed Appearance'
+changed 64 121 24 24

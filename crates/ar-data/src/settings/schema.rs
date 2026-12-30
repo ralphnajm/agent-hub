@@ -427,7 +427,7 @@ fn build() -> Vec<Def> {
         )
         .describe("Room around rows and messages"),
         Def::new("appearance.animations", Appearance, "Animations", Kind::Toggle)
-            .describe("The orbs while an agent works"),
+            .describe("The circle moves while an agent works"),
     ];
     let (claude, chatgpt) = (Provider::Claude.name(), Provider::ChatGpt.name());
     defs.extend([

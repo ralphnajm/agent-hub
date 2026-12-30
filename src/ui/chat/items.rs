@@ -12,6 +12,7 @@ use super::worked;
 use super::{COLUMN, ChatView, TOOL_RADIUS};
 use crate::runner::{AppPrompt, ThreadRunner};
 use crate::ui::avatar::BotAvatar;
+use crate::ui::work_circle::{Look, work_circle};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -28,13 +29,11 @@ use gpui_component::{Disableable as _, Sizable as _};
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::lightbox::Picture;
-use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::subscriptions::{self, Provider, Spot};
 use crate::ui::syntax;
 use ar_agents::ToolKind;
 use ar_agents::transcript::{Activity, Item, NO_REPLY, ToolStatus, is_no_reply};
-use ar_orbs::{OrbSize, OrbState};
 use ar_repo::hash;
 
 /// A message of the user's, with clickable references.
@@ -688,36 +687,43 @@ pub(super) fn render_activity(
         .mx_auto()
         .px_4()
         .gap_2()
-        // As tall blank as with its orb.
+        // As tall blank as with its mark.
         .h(px(space.unwrap_or(ACTIVITY_HEIGHT)))
         .text(Text::Sm, cx)
         .text_color(cx.theme().muted_foreground);
     if shown && matches!(activity, Activity::Tool(_)) {
         return row.into_any_element();
     }
-    let (state, label) = activity_orb(activity);
-    let label: SharedString = match bot {
-        Some(bot) if activity == Activity::Waiting => format!("Waiting on {bot}").into(),
-        _ => label.into(),
+    let (look, label): (_, SharedString) = match bot {
+        // The user has nothing to do.
+        Some(bot) if activity == Activity::Waiting => {
+            (Look::Settled(IconName::Circle, cx.theme().muted_foreground), format!("Waiting on {bot}").into())
+        }
+        _ => (activity_look(Some(activity)), activity_word(activity).into()),
     };
-    row.child(orb("activity-orb", state, OrbSize::Small).tint(cx.theme().primary)).child(label).into_any_element()
+    row.child(work_circle("activity-mark", IconSize::Md, look)).child(label).into_any_element()
 }
 
-/// The orb and the word for what the agent is doing.
-pub fn activity_orb(activity: Activity) -> (OrbState, &'static str) {
+/// How the circle of an agent at `activity` looks.
+pub fn activity_look(activity: Option<Activity>) -> Look {
+    if activity == Some(Activity::Waiting) { Look::Waiting } else { Look::Working }
+}
+
+/// The word for what the agent is doing.
+pub fn activity_word(activity: Activity) -> &'static str {
     match activity {
-        Activity::Starting => (OrbState::Connecting, "Starting"),
+        Activity::Starting => "Starting",
         // A bot handing over to a fresh session is just thinking, as far as the user sees.
-        Activity::Thinking | Activity::HandingOver => (OrbState::Solving, "Thinking"),
-        Activity::Writing => (OrbState::Composing, "Writing"),
-        Activity::Waiting => (OrbState::Breathing, "Waiting for you"),
-        Activity::Tool(ToolKind::Read) => (OrbState::Searching, "Reading"),
-        Activity::Tool(ToolKind::Search) => (OrbState::Searching, "Searching"),
-        Activity::Tool(ToolKind::Edit) => (OrbState::Shaping, "Editing"),
-        Activity::Tool(ToolKind::Run) => (OrbState::Working, "Running"),
-        Activity::Tool(ToolKind::Delegate) => (OrbState::Weaving, "Delegating"),
-        Activity::Tool(ToolKind::Skill) => (OrbState::Solving, "Using a skill"),
-        Activity::Tool(ToolKind::Other) => (OrbState::Working, "Working"),
+        Activity::Thinking | Activity::HandingOver => "Thinking",
+        Activity::Writing => "Writing",
+        Activity::Waiting => "Waiting for you",
+        Activity::Tool(ToolKind::Read) => "Reading",
+        Activity::Tool(ToolKind::Search) => "Searching",
+        Activity::Tool(ToolKind::Edit) => "Editing",
+        Activity::Tool(ToolKind::Run) => "Running",
+        Activity::Tool(ToolKind::Delegate) => "Delegating",
+        Activity::Tool(ToolKind::Skill) => "Using a skill",
+        Activity::Tool(ToolKind::Other) => "Working",
     }
 }
 

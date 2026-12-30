@@ -5,7 +5,7 @@
 click Conversations
 text Start a chat
 shot start
-# Crew is idle while two agents of its work: its row has the orb, and says what its pill does.
+# Crew is idle while two agents of its work: its row has the moving circle, and says what its pill does.
 click Crew
 text Message Crew
 click Message Crew
@@ -29,7 +29,7 @@ within 28 item Noted.
 text 1 agent waiting
 notext 1 agent working
 notext Working
-# No orb in the pill or the row: once the bot's turn is over nothing there moves.
+# No moving circle in the pill or the row: once the bot's turn is over nothing there moves.
 within 1 mark
 shot waits
 # Both has an agent at work, then its own turn too.
@@ -82,7 +82,7 @@ entity thread "title=hit the limit" state=paused
 # Away from them all, in Quiet, which has nothing going on.
 click Quiet
 text Message Quiet
-# One mark each: Alone's orb moves while it works, and so does Crew's, whose agents do.
+# One mark each: Alone's circle moves while it works, and so does Crew's, whose agents do.
 text Needs you
 text 2 agents working
 mark

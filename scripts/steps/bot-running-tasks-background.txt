@@ -21,7 +21,7 @@ sh python3 scripts/mcp-call.py "hello watcher" thread_list '{}' "[running in bac
 click last 1 agent working
 text Open AH-1 · Long check
 # The row's "Running in background" and its mark are only painted: see the shot.
-# The orb keeps the window changing, so it can't settle: give the panel a moment to open.
+# The circle keeps the window changing, so it can't settle: give the panel a moment to open.
 wait 500
 shot panel
 key Escape

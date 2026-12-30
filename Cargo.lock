@@ -138,7 +138,6 @@ dependencies = [
  "ar-http",
  "ar-linear",
  "ar-oauth",
- "ar-orbs",
  "ar-pi",
  "ar-profiles",
  "ar-pty",
@@ -422,10 +421,6 @@ dependencies = [
  "tempfile",
  "url",
 ]
-
-[[package]]
-name = "ar-orbs"
-version = "0.1.0"
 
 [[package]]
 name = "ar-pi"

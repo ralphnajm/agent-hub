@@ -1444,8 +1444,8 @@ impl WorkspaceView {
                     .children(self.status_beside(task, cx).map(|mark| div().mt_1().flex_none().child(mark)))
                     .child(div().flex_1().min_w_0().child(SharedString::from(task.title.clone())))
                     .children(working.map(|state| {
-                        // The orb of what it's at; a retry's own mark.
-                        self.work_mark(format!("card-orb-{id}"), &state, IconSize::Sm, cx).0
+                        // The moving circle; a retry's own mark.
+                        self.work_mark(format!("card-mark-{id}"), &state, IconSize::Sm, cx).0
                     }))
                     .when_some(task.agent.as_ref(), |this, spec| {
                         let (mark, _) = self.catalog.read(cx).face(spec.kind, spec.model.as_deref());

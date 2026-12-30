@@ -176,12 +176,14 @@ icon stands only where no particular bot is meant.
 - **Reserve space.** A control or status that comes and goes keeps its place while it's away.
 - **Streaming text never re-wraps.** Its width and what's above it are the same from the first word to the last.
 - **Lists keep their order** while anything in them is working; only the user's actions and a finished turn move a row.
-- **Orbs** (`ui::orb`, ported from thinking-orbs) show what an agent is doing, in place of
-  spinners: in the title bar, beside the running tool, and above the message box with one word
-  ("Searching", "Editing", "Waiting for you"). Starting → connecting, thinking → solving,
-  writing → composing, reading and searching → searching, editing → shaping, commands →
-  working, other agents → weaving, waiting for the user → breathing. Tinted with the accent.
-  They move at 30 frames a second, not the display's rate: each frame draws the window again.
+- **The working circle** (`ui::work_circle`) shows that an agent works, in place of spinners: the status circle, as
+  large and as thick as the status icons, in the accent. Its outline slowly turns into an oval, a rounded triangle or a
+  rounded square and settles back to a circle, 2.4s each. It moves alike for all work, and the word beside it, where
+  there is one, says what the agent does ("Searching", "Editing"). Waiting for the user is the still circle in the
+  warning color. When work ends, it settles in 200ms into the icon of where it stands, in the same place and size.
+  With Animations off it's the still half-filled circle, the sign for work under way. It moves at 30 frames a second,
+  not the display's rate, as each frame draws the window again, and not at all out of sight or in a window in the
+  background.
 - **Running**: while the agent works, the message box's edge takes a quiet accent color; a tool call waiting for permission has a warning edge. Nothing travels around them.
 
 ## Interaction
@@ -317,17 +319,17 @@ icon stands only where no particular bot is meant.
 - **Beside the inbox** the page is in one column where the main area is under 720px: its properties come under its text,
   and the title bar has no toggle for them.
 - **Conversations list**: a heading per section, **Bots** then **Chats**. A bot row is
-  its avatar, name and one mark: a "Needs you" badge, a dot for unread replies, an orb while it works, or
+  its avatar, name and one mark: a "Needs you" badge, a dot for unread replies, the working circle while it works, or
   a pause icon while a usage limit holds it. The threads
-  of its workers aren't listed, and links to them open their tickets. A chat row is its state mark (an orb while running), title, the repo (and
+  of its workers aren't listed, and links to them open their tickets. A chat row is its state mark (the working circle while running), title, the repo (and
   the branch or worktree when it isn't the default) in muted 12px, and its time. No grouping by
   repo. **History** is pinned below the list and opens the full history page. Its rows show the
   conversation title, repo, agent, date and a one-line message excerpt. Secondary actions on
   active chats live in context menus.
 - **A bot works** while its own turn runs, a command of its runs in the background or any of its agents works,
-  and every place that shows its state says so alike (`bot_work`): the same orb, with "Working", "2 agents working"
+  and every place that shows its state says so alike (`bot_work`): the same circle, with "Working", "2 agents working"
   or "Working · 2 agents working" in its tooltip. The pill above its message box counts its agents alone, with the same number.
-  Agents that wait (on a review, the bot, the user or a usage limit) don't move an orb. What needs the user comes
+  Agents that wait (on a review, the bot, the user or a usage limit) don't move it. What needs the user comes
   first, and the pause icon shows only when nothing of the bot's works.
 - **A bot's turn** has its avatar and name from its start, above what it's doing, and its first words or tools
   come below them.

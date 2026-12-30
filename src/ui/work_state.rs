@@ -14,22 +14,21 @@ use super::parts::property_row;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::runner::{ThreadRunner, retry_text};
-use crate::ui::chat::activity_orb;
+use crate::ui::chat::activity_word;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::orb::orb;
 use crate::ui::sizes::IconSize;
+use crate::ui::work_circle::{Look, work_circle};
 use crate::usage::clock_time;
 use ar_agents::delivery::{BotNotice, NoticeKind, Origin};
 use ar_agents::transcript::{Activity, Item};
-use ar_orbs::{OrbSize, OrbState};
 use ar_store::threads::{Pause, PausedBy, ThreadMeta, ThreadState};
 use ar_tasks::{Assignee, Task, TaskId, ThreadRef};
 
 /// What a thread is doing now.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum WorkState {
-    /// The agent works: the orb and the word for what it's at.
-    Working(OrbState, &'static str),
+    /// The agent works: the word for what it's at.
+    Working(&'static str),
     /// Its turn ended with work running in the background.
     Background,
     /// It waits on the bot, named, to answer what it asked.
@@ -97,10 +96,7 @@ impl WorkState {
         match (seen.asks, seen.state) {
             (Some(Asked::Bot(name)), _) => Self::OnBot(name),
             (Some(Asked::Operator), _) => Self::OnYou,
-            (None, ThreadState::Running) => {
-                let (orb, word) = seen.activity.map_or((OrbState::Working, "Working"), activity_orb);
-                Self::Working(orb, word)
-            }
+            (None, ThreadState::Running) => Self::Working(seen.activity.map_or("Working", activity_word)),
             (None, ThreadState::Retrying) => Self::Retrying,
             (None, ThreadState::Failed) => Self::Failed,
             (None, ThreadState::Interrupted) => Self::Stopped,
@@ -111,7 +107,7 @@ impl WorkState {
 
     pub(super) fn standing(&self) -> Standing {
         match self {
-            Self::Working(..) | Self::Background | Self::Retrying => Standing::Running,
+            Self::Working(_) | Self::Background | Self::Retrying => Standing::Running,
             Self::OnBot(_) | Self::OnYou | Self::Failed | Self::Stopped => Standing::Waiting,
             Self::Paused(_) => Standing::Paused,
             Self::Idle => Standing::Idle,
@@ -122,7 +118,7 @@ impl WorkState {
     /// is paused.
     pub(super) fn at_work(&self) -> bool {
         match self {
-            Self::Working(..) | Self::Background | Self::Retrying | Self::OnBot(_) | Self::OnYou | Self::Paused(_) => {
+            Self::Working(_) | Self::Background | Self::Retrying | Self::OnBot(_) | Self::OnYou | Self::Paused(_) => {
                 true
             }
             Self::Failed | Self::Stopped | Self::Idle => false,
@@ -132,7 +128,7 @@ impl WorkState {
     /// The state in a word or two, at `now`.
     pub(super) fn word(&self, now: i64) -> SharedString {
         match self {
-            Self::Working(_, word) => (*word).into(),
+            Self::Working(word) => (*word).into(),
             Self::Background => "Running in background".into(),
             Self::OnBot(name) => format!("Waiting on {name}").into(),
             Self::OnYou => "Waiting on you".into(),
@@ -151,7 +147,7 @@ impl WorkState {
     fn control(&self) -> Control {
         match self {
             Self::Paused(_) => Control::Resume,
-            Self::Working(..) | Self::Background | Self::OnBot(_) | Self::OnYou | Self::Retrying => Control::Pause,
+            Self::Working(_) | Self::Background | Self::OnBot(_) | Self::OnYou | Self::Retrying => Control::Pause,
             Self::Failed => Control::Off("Nothing to pause: the agent failed"),
             Self::Stopped => Control::Off("Nothing to pause: the agent was stopped"),
             Self::Idle => Control::Off("Nothing to pause: the agent is idle"),
@@ -212,30 +208,27 @@ impl WorkspaceView {
         cx: &App,
     ) -> (AnyElement, Hsla) {
         let theme = cx.theme();
-        let running = |shape| orb(id.into(), shape, OrbSize::Small).tint(theme.primary).into_any_element();
         let saved = |state| {
             let (glyph, color, _) = state_mark(state, cx);
-            (icon(glyph, size).text_color(color).into_any_element(), color)
+            (Look::Settled(glyph, color), color)
         };
-        match state {
-            WorkState::Working(shape, _) => (running(*shape), theme.muted_foreground),
-            WorkState::Background => (running(OrbState::Working), theme.muted_foreground),
+        let (look, color) = match state {
+            WorkState::Working(_) | WorkState::Background => (Look::Working, theme.muted_foreground),
             WorkState::OnBot(name) => {
                 // The thread names the bot it waits on.
                 let bot =
                     self.bots.iter().find(|bot| bot.name == *name).map_or_else(|| name.clone(), |bot| bot.id.clone());
                 let avatar = crate::ui::avatar::BotAvatar::new(bot, IconSize::Md.px());
-                (avatar.into_any_element(), theme.muted_foreground)
+                return (avatar.into_any_element(), theme.muted_foreground);
             }
-            WorkState::OnYou => {
-                (icon(IconName::CircleAlert, size).text_color(theme.warning).into_any_element(), theme.warning)
-            }
+            WorkState::OnYou => (Look::Waiting, theme.warning),
             WorkState::Paused(_) => saved(ThreadState::Paused),
             WorkState::Retrying => saved(ThreadState::Retrying),
             WorkState::Failed => saved(ThreadState::Failed),
             WorkState::Stopped => saved(ThreadState::Interrupted),
             WorkState::Idle => saved(ThreadState::Idle),
-        }
+        };
+        (work_circle(id.into(), size, look).into_any_element(), color)
     }
 
     /// What `state` of `thread` leaves out: who paused it and why, or why its agent is out;
@@ -277,7 +270,7 @@ impl WorkspaceView {
         let state = self.work_state(task, cx)?;
         let thread = task.work_thread()?;
         let id = task.id;
-        let (mark, _) = self.work_mark(format!("work-orb-{id}"), &state, IconSize::Md, cx);
+        let (mark, _) = self.work_mark(format!("work-mark-{id}"), &state, IconSize::Md, cx);
         let word = state.word(now());
         let detail = self.work_detail(thread, &state, cx);
         let name = detail.as_ref().map_or_else(|| format!("Work: {word}"), |detail| format!("Work: {word} · {detail}"));
@@ -426,7 +419,7 @@ mod tests {
             activity: Some(Activity::Tool(ToolKind::Edit)),
             ..Seen::default()
         });
-        assert_eq!(editing, WorkState::Working(OrbState::Shaping, "Editing"));
+        assert_eq!(editing, WorkState::Working("Editing"));
         assert_eq!(saved(ThreadState::Running).word(0), "Working");
         let background = WorkState::of(Seen { background: true, ..Seen::default() });
         assert_eq!(background, WorkState::Background);

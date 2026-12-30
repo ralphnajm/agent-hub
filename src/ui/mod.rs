@@ -45,8 +45,6 @@ mod mcp_servers;
 mod mentions;
 mod models;
 mod notifications;
-#[allow(dead_code)]
-mod orb;
 mod outcomes;
 mod pages;
 mod parts;
@@ -103,6 +101,7 @@ mod title_bar;
 mod trail;
 mod upcoming;
 mod usage_resets;
+mod work_circle;
 mod work_state;
 pub(crate) mod workspace;
 mod worktrees;

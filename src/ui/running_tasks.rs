@@ -22,9 +22,8 @@ use super::work_state::{Standing, WorkState};
 use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_orbs::{OrbSize, OrbState};
+use crate::ui::work_circle::{Look, work_circle};
 use ar_store::threads::ThreadState;
 use ar_store::ui_state::PageStep;
 use ar_tasks::{TaskId, ThreadRef};
@@ -120,18 +119,17 @@ impl WorkspaceView {
         };
         let theme = cx.theme().clone();
         let label = summary(&standings);
-        // The running animation while any works, else the mark of the most pressing state.
-        let mark = match first {
-            Standing::Running => {
-                orb("running-tasks-orb", OrbState::Working, OrbSize::Small).tint(theme.primary).into_any_element()
-            }
-            Standing::Waiting => icon(IconName::CircleAlert, IconSize::Sm).text_color(theme.warning).into_any_element(),
+        // The moving circle while any works, else the mark of the most pressing state.
+        let look = match first {
+            Standing::Running => Look::Working,
+            Standing::Waiting => Look::Settled(IconName::CircleAlert, theme.warning),
             // An idle one isn't counted.
             Standing::Paused | Standing::Idle => {
                 let (glyph, color, _) = state_mark(ThreadState::Paused, cx);
-                icon(glyph, IconSize::Sm).text_color(color).into_any_element()
+                Look::Settled(glyph, color)
             }
         };
+        let mark = work_circle("running-tasks-mark", IconSize::Sm, look);
         let trigger = Button::new("running-tasks")
             .small()
             .outline()
@@ -228,7 +226,7 @@ impl WorkspaceView {
 
     fn render_running_row(&self, index: usize, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let (mark, color) = self.work_mark(format!("running-orb-{}", row.thread.id), &row.doing, IconSize::Sm, cx);
+        let (mark, color) = self.work_mark(format!("running-mark-{}", row.thread.id), &row.doing, IconSize::Sm, cx);
         // Who paused it and why, which its page has in a tooltip.
         let word = match &row.doing {
             WorkState::Paused(Some(pause)) => pause.label().into(),

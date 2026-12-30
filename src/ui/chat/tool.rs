@@ -4,7 +4,6 @@
 //! asked and what it was told; they're answered in the message box's place.
 
 use super::find::{self, Part};
-use super::items::activity_orb;
 use super::links::{self, linked_text};
 use super::{ChatView, TOOL_RADIUS};
 use super::{pull_request_card, subagent, tool_diff};
@@ -22,12 +21,11 @@ use serde_json::Value;
 use crate::agents;
 use crate::pull_requests::review_id;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::syntax;
-use ar_agents::transcript::{Activity, Tool, ToolStatus, relative_paths};
+use crate::ui::work_circle::{Look, work_circle};
+use ar_agents::transcript::{Tool, ToolStatus, relative_paths};
 use ar_agents::{Answer, Prompt, Question, ToolKind};
-use ar_orbs::OrbSize;
 use ar_syntax::Language;
 use ar_tools::mcp::{self, Described};
 
@@ -106,15 +104,12 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
         ToolStatus::Denied => (IconName::CircleSlash, "Denied".into(), theme.muted_foreground),
         ToolStatus::Interrupted | ToolStatus::Held(_) => (IconName::CircleX, "Stopped".into(), theme.muted_foreground),
     };
-    let mark = if tool.status == ToolStatus::Running {
-        orb(("tool-orb", index), activity_orb(Activity::Tool(tool.kind)).0, OrbSize::Small)
-            .tint(theme.primary)
-            .into_any_element()
-    } else if tool.kind == ToolKind::Skill && tool.status == ToolStatus::Done {
-        icon(IconName::Sparkles, IconSize::Md).text_color(color).into_any_element()
-    } else {
-        icon(glyph, IconSize::Md).text_color(color).into_any_element()
+    let look = match tool.status {
+        ToolStatus::Running => Look::Working,
+        ToolStatus::Done if tool.kind == ToolKind::Skill => Look::Settled(IconName::Sparkles, color),
+        _ => Look::Settled(glyph, color),
     };
+    let mark = work_circle(("tool-mark", index), IconSize::Md, look);
     // A change to files shows as a diff.
     let edits = agents::edits(&tool.name, &tool.input);
     let failed = tool.status == ToolStatus::Failed;

@@ -25,7 +25,6 @@ ar-github = { path = "crates/ar-github" }
 ar-http = { path = "crates/ar-http" }
 ar-linear = { path = "crates/ar-linear" }
 ar-oauth = { path = "crates/ar-oauth" }
-ar-orbs = { path = "crates/ar-orbs" }
 ar-profiles = { path = "crates/ar-profiles" }
 ar-pty = { path = "crates/ar-pty" }
 ar-repo = { path = "crates/ar-repo" }
@@ -66,10 +65,6 @@ hot-reload = ["gpui/hot-reload"]
 gpui = { version = "=0.3.15", package = "gpui-pre", features = ["test-support"] }
 rusqlite.workspace = true
 tempfile.workspace = true
-
-# The orbs are worked out per frame; keep them smooth in debug builds too.
-[profile.dev.package.ar-orbs]
-opt-level = 3
 
 # Highlighting is regex-heavy; unoptimized, a large file takes ten times as long.
 [profile.dev.package.ar-syntax]

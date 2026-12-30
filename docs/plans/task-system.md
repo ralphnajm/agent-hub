@@ -290,7 +290,7 @@ Following DESIGN.md: labels, not explanations; whole cards as targets; one title
 - **Board**: columns Backlog, To do, In progress, In review, Blocked, Done (Cancelled behind the
   filter). Cards (Raised, radius 10): title, the assignee's mark (agent logo, `bot`, `user`),
   priority icon when not normal, repo in muted 12px, subtasks "2/5", a blocked-by icon, and
-  the thread's orb while it runs. Dragging a card between columns sets its status; within a
+  the thread's working circle while it runs. Dragging a card between columns sets its status; within a
   column, order is priority then age (no manual ranking yet). "+" atop a column adds a task
   there by title (Enter), details after.
 - **List**: grouped by status, columns title, assignee, repo, priority, updated; sortable.

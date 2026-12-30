@@ -18,12 +18,11 @@ use crate::repo_discovery;
 use crate::ui::assets::provider_icon;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::mcp_import::{self, Choice};
-use crate::ui::orb::orb;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text, space};
 use crate::ui::subscriptions::{self, Spot};
 use crate::ui::title_bar::{self, TitleBar};
+use crate::ui::work_circle::{Look, work_circle};
 use ar_agents::{AgentKind, Provider};
-use ar_orbs::{OrbSize, OrbState};
 use ar_store::mcp::Own;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,9 +291,7 @@ impl SetupView {
         };
         let description = h_flex()
             .gap_2()
-            .when(self.searching, |this| {
-                this.child(orb("search-orb", OrbState::Searching, OrbSize::Small).tint(theme.primary))
-            })
+            .when(self.searching, |this| this.child(work_circle("search-mark", IconSize::Md, Look::Working)))
             .child(SharedString::from(description));
         let selected = self.repos.iter().filter(|repo| repo.selected).count();
 

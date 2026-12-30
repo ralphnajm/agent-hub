@@ -11,7 +11,7 @@ move 835 700
 changed 535 212 120 18
 mark
 wait 1000
-# Nothing under the group: an activity row's orb would have moved (transcript text isn't in the accessibility tree).
+# Nothing under the group: an activity row's circle would have moved (transcript text isn't in the accessibility tree).
 unchanged 472 270 300 50
 shot running
 within 40 item Done.

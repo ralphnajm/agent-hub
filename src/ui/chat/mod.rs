@@ -28,7 +28,7 @@ mod voice;
 mod worked;
 mod workspace_picker;
 
-pub use items::activity_orb;
+pub use items::{activity_look, activity_word};
 use items::{render_activity, render_carry_on, render_item};
 pub(crate) use links::{find_references, link_references, open_internal, open_target, task_text_links};
 pub(super) use picker::effort_label;

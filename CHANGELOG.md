@@ -73,6 +73,7 @@ notes of its GitHub release.
 
 ### Changed
 
+- An agent at work shows as the status circle, whose outline slowly changes shape and settles into the status icon when the work ends. It replaces the dotted orbs everywhere, moves alike for all work, and is as large as the icons beside it. Waiting for you is the still circle in the warning color. With Animations off in Settings, work is a still half-filled circle.
 - The selected row looks the same in every list, a neutral fill that stays as it is under the pointer, and no other row looks like it. A thin blue ring shows where the keyboard is.
 - Comments on tickets and pull requests are sent with the round button chats have. It's off while there's nothing to send, and its shortcut is in its tooltip.
 - A project's tabs show their count beside the name, and the arrow keys move between them.
@@ -201,7 +202,7 @@ notes of its GitHub release.
 
 - A thread whose agent's program is no longer installed stays that agent's and says so, instead of turning into another agent's thread.
 - The edits an agent made keep showing as diffs after its thread goes on with another agent.
-- Agent Hub uses far less of the processor, both while your agents work and while nothing happens. GitHub sync no longer reads every page of a repository's pull requests over and over: a repo with thousands of them kept it busy all the time. The whole list is now read once an hour, so a deleted pull request, or a change to its base branch alone, can take up to an hour to show. Threads working off screen no longer redraw the window as they write, and the working orbs move at 30 frames a second.
+- Agent Hub uses far less of the processor, both while your agents work and while nothing happens. GitHub sync no longer reads every page of a repository's pull requests over and over: a repo with thousands of them kept it busy all the time. The whole list is now read once an hour, so a deleted pull request, or a change to its base branch alone, can take up to an hour to show. Threads working off screen no longer redraw the window as they write, and what moves while they work does so at 30 frames a second.
 - Signing in to ChatGPT or an MCP server brings the browser to the front, instead of opening the page in a window behind Agent Hub.
 - Screen readers say what each switch is for, in Settings and elsewhere: for example, "Enable Codex", "Require unit", or "Sync pull requests from GitHub".
 - Agents that start or stop at the same moment no longer garble the record that lets Agent Hub stop the ones left running after a crash.

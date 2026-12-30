@@ -1,0 +1,27 @@
+# In a pull request's Files, the global search offers the files it changes first, and opens one in the pull request.
+# Elsewhere it doesn't.
+# setup: seq 90 | sed 's/^/Demo line /' > "$REPO/README.md" && printf 'fn main() {\n    println!("hello");\n}\n' > "$REPO/src/main.rs" && "$ROOT/scripts/commit-work.sh" "$REPO"
+# env: AR_TEST_REVIEW=Check the greeting|Greets by name now.|src/main.rs
+text Approve
+key ctrl+p
+text README.md · demo
+notext README.md · PR-1
+key Escape
+notext Search Files
+click Files
+text Filter files
+text Demo line 5
+key ctrl+p
+text README.md · PR-1
+text main.rs · PR-1
+text main.rs · demo
+shot offered
+type MAIN
+notext README.md · PR-1
+text main.rs · PR-1
+key Return
+notext Search Files
+text PR-1, current page
+textmatch .*hello.*
+settled
+shot opened

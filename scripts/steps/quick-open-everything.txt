@@ -1,0 +1,66 @@
+# The global search finds what each screen's own search does: chats by what was said in them, done ones too, projects and
+# settings, closed and deleted tickets by any of their fields, archived projects. Tabs there's no room for are in More,
+# which the Tab key goes through too. (An archived document: documents-done-plan-archived.txt. A pull request's files:
+# quick-open-pull-request.txt.)
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$REPO" 19e0000000a-1-0 "Release notes" "" done "The release includes a zirconium marker."
+sh python3 scripts/seed-search.py "$HUB" "$REPO"
+restart
+# A done chat, by a word only its reply has, as History finds it.
+key ctrl+p
+click Search Conversations
+text Release notes · demo
+type ZIRCON
+text Release notes · demo · The release includes a zirconium marker.
+shot chat-text
+key ctrl+a
+type absent
+text No matches
+key ctrl+a
+type release marker
+click Release notes · demo · The release includes a zirconium marker.
+text Reopen
+notext Search Files
+# What there's no room for is in More, named after the tab shown.
+key ctrl+p
+text More tabs
+notext Search Settings
+click More tabs
+shot more
+click last Projects
+text Website
+text Old portal
+shot projects
+type portal
+notext Website
+key Return
+text Project tickets
+notext Search Files
+sql SELECT json_extract(body, '$.value.project') FROM entities WHERE kind = 'ui_state' AND id = 'sidebar' => p2
+# Back from the first tab is the last one: Settings, whose descriptions are searched too.
+key ctrl+p
+key shift+Tab
+text Theme file
+type themes folder
+text Theme file
+notext Default repo
+shot settings
+key Return
+notext Search Files
+text Search settings
+text Appearance settings
+shot setting
+# A closed ticket by its status and title, a deleted one after it.
+key ctrl+p
+click Search Tickets
+type export
+text AH-1 Export the board · demo
+text AH-2 Export the list · demo
+shot tickets
+key ctrl+a
+type done export
+notext AH-2 Export the list · demo
+key ctrl+a
+type list export
+key Return
+text AH-2, current page
+text Restore

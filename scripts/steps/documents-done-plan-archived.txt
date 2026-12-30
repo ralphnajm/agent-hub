@@ -34,11 +34,11 @@ within 9000 sql SELECT count(*) FROM entities WHERE kind = 'doc_version' AND jso
 entity document id=DOC-1 state=archived
 # An agent reads and updates it too.
 sh python3 scripts/mcp-call.py "Done plan" doc_get '{"key":"DOC-1"}' 'More steps'
-# Ctrl+P finds it by its title.
+# Ctrl+P finds it by its title, archived as it is.
 key ctrl+p
 click Search Documents
 type export the board
-text AH-1 plan: Export the board
+text DOC-1 AH-1 plan: Export the board
 shot search
 # A manual restore stays in effect across a restart.
 key Escape

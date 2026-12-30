@@ -126,7 +126,7 @@ impl Default for ProjectsPage {
 }
 
 /// A project's status icon and its color.
-fn project_icon(status: ProjectStatus, cx: &gpui::App) -> (IconName, Hsla) {
+pub(super) fn project_icon(status: ProjectStatus, cx: &gpui::App) -> (IconName, Hsla) {
     let theme = cx.theme();
     match status {
         ProjectStatus::Backlog => (IconName::CircleDashed, theme.muted_foreground),

@@ -30,6 +30,20 @@ use super::{
 
 type Query = (String, Vec<(String, String)>);
 
+/// How long after the last key the text of chats is searched: pasting or typing several letters
+/// should only start one read.
+pub(super) const TYPING_PAUSE: Duration = Duration::from_millis(80);
+
+/// The chats of `threads` (their ids and titles) whose title and messages have `query`, in their
+/// order: what History and the global search find. Reads the database, so never on the UI thread.
+pub(super) fn find_text(threads: &[(String, String)], query: &str) -> Result<Vec<Hit>, ar_data::Error> {
+    let hits = crate::data::database().read(|read| history::search(read, threads, query));
+    if let Err(err) = &hits {
+        tracing::error!("Could not search conversation history: {err}");
+    }
+    hits
+}
+
 #[derive(Default)]
 struct Search {
     query: Option<Query>,
@@ -46,16 +60,10 @@ impl Search {
         self.hits = None;
         self.task = Some(cx.spawn(async move |view, cx| {
             let (query, threads) = query;
-            // Pasting or typing several letters should only start one database read.
             if !query.is_empty() {
-                cx.background_executor().timer(Duration::from_millis(80)).await;
+                cx.background_executor().timer(TYPING_PAUSE).await;
             }
-            let hub = crate::data::database().clone();
-            let hits =
-                cx.background_spawn(async move { hub.read(|read| history::search(read, &threads, &query)) }).await;
-            if let Err(err) = &hits {
-                tracing::error!("Could not search conversation history: {err}");
-            }
+            let hits = cx.background_spawn(async move { find_text(&threads, &query) }).await;
             let _ = view.update(cx, |view, cx| {
                 view.history.page.hits = Some(hits);
                 cx.notify();

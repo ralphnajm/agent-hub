@@ -65,18 +65,21 @@ impl PullRequestRow {
         }
     }
 
-    /// Whether every word of `query` (lowercase) is in what the row shows.
-    pub fn matches(&self, query: &str) -> bool {
-        let ticket = self.ticket_key.clone().unwrap_or_default();
-        let fields = [
+    /// What a search of pull requests looks at.
+    pub fn search_fields(&self) -> [&str; 6] {
+        [
             self.key.as_str(),
             self.title.as_str(),
             self.repo.as_deref().unwrap_or_default(),
             self.host.map_or("", Host::label),
-            ticket.as_str(),
+            self.ticket_key.as_deref().unwrap_or_default(),
             self.requester.as_deref().unwrap_or_default(),
-        ];
-        crate::ui::sidebar::matches_query(query, &fields)
+        ]
+    }
+
+    /// Whether every word of `query` (lowercase) is in what the row shows.
+    pub fn matches(&self, query: &str) -> bool {
+        crate::ui::sidebar::matches_query(query, &self.search_fields())
     }
 
     /// What the second line says: its key, when it last moved, then where, whose and how it stands.

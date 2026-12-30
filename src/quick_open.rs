@@ -1,21 +1,28 @@
 //! What the global search (Ctrl+P) finds: a source per tab turns its local
 //! data into [`Row`]s, and [`Index::search`] ranks them for what's typed, with
-//! the matched letters for marking. Text in files isn't ranked: [`found_rows`]
-//! has the lines `ar_repo::grep` finds, in its order. No GPUI here: the palette in
+//! the matched letters for marking. What has the words as typed comes before what only
+//! has their letters, so nothing a list's own search finds is crowded out. Text in files
+//! isn't ranked: [`found_rows`] has the lines `ar_repo::grep` finds, in its order; and the
+//! text of chats is found by `ar_data::history`, as History finds it. No GPUI here: the palette in
 //! `ui::quick_open` draws the hits and opens the [`Target`] of the one chosen.
 //!
 //! GitHub and Linear items (a pull request, an issue) can come in as rows of
 //! their own through the same sources: `host` says where one lives.
 
-use std::collections::HashSet;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use ar_data::app_usage::SearchTab;
+use ar_data::history;
+use ar_data::settings::schema::Def;
 use ar_repo::files::Entry;
 use ar_repo::fuzzy;
 use ar_repo::grep::Match;
 use ar_tasks::documents::DocId;
+use ar_tasks::projects::{Project, ProjectId, ProjectStatus};
 use ar_tasks::{Host, PullRequestId, Status, TaskId, ThreadRef};
 
 /// The most results shown.
@@ -35,11 +42,21 @@ pub enum Tab {
     Documents,
     Reviews,
     Conversations,
+    Projects,
+    Settings,
 }
 
 impl Tab {
-    pub const ALL: [Self; 6] =
-        [Self::Files, Self::Contents, Self::Tickets, Self::Documents, Self::Reviews, Self::Conversations];
+    pub const ALL: [Self; 8] = [
+        Self::Files,
+        Self::Contents,
+        Self::Tickets,
+        Self::Documents,
+        Self::Reviews,
+        Self::Conversations,
+        Self::Projects,
+        Self::Settings,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -49,6 +66,8 @@ impl Tab {
             Self::Documents => "Documents",
             Self::Reviews => "Pull requests",
             Self::Conversations => "Conversations",
+            Self::Projects => "Projects",
+            Self::Settings => "Settings",
         }
     }
 
@@ -61,6 +80,8 @@ impl Tab {
             Self::Documents => SearchTab::Documents,
             Self::Reviews => SearchTab::PullRequests,
             Self::Conversations => SearchTab::Conversations,
+            Self::Projects => SearchTab::Projects,
+            Self::Settings => SearchTab::Settings,
         }
     }
 
@@ -88,10 +109,18 @@ pub enum Target {
         path: String,
         line: Option<u32>,
     },
+    /// A changed file of the pull request on screen, in its Files.
+    Changed {
+        review: PullRequestId,
+        path: String,
+    },
     Ticket(TaskId),
     Document(DocId),
     Review(PullRequestId),
     Conversation(ThreadRef),
+    Project(ProjectId),
+    /// The setting with this id.
+    Setting(&'static str),
     /// Not an item: the repo the files are narrowed to, picked from the repo chip; none for all repos.
     Repo(Option<PathBuf>),
 }
@@ -112,10 +141,14 @@ pub struct Row {
     pub badge: Option<String>,
     /// A ticket's status, drawn as its icon.
     pub status: Option<Status>,
+    /// A project's status, drawn as its icon.
+    pub project: Option<ProjectStatus>,
     /// Where it lives when not here; none for a local item.
     pub host: Option<Host>,
-    /// More words a ticket is found by, after the title and key.
-    pub purpose: String,
+    /// More it's found by, after the title and key.
+    pub words: String,
+    /// Whether it comes after everything else that matches, as a deleted ticket does.
+    pub last: bool,
 }
 
 impl Row {
@@ -128,8 +161,10 @@ impl Row {
             repo: None,
             badge: None,
             status: None,
+            project: None,
             host: None,
-            purpose: String::new(),
+            words: String::new(),
+            last: false,
         }
     }
 
@@ -170,8 +205,14 @@ impl Row {
     }
 
     #[must_use]
-    pub fn purpose(mut self, purpose: impl Into<String>) -> Self {
-        self.purpose = purpose.into();
+    pub fn words(mut self, words: impl Into<String>) -> Self {
+        self.words = words.into();
+        self
+    }
+
+    #[must_use]
+    pub fn last(mut self) -> Self {
+        self.last = true;
         self
     }
 }
@@ -183,15 +224,64 @@ pub struct Hit {
     pub index: usize,
     pub key_marks: Vec<usize>,
     pub title_marks: Vec<usize>,
+    /// Letters of the detail, or of the excerpt in its place.
     pub detail_marks: Vec<usize>,
+    /// The part of a chat's text that was found, in place of the row's detail.
+    pub excerpt: Option<String>,
 }
 
 /// Rows with the text each is matched against, made once so every keystroke
-/// only ranks.
+/// only ranks: by the first search for something typed, in the background, so
+/// opening doesn't wait for it.
 #[derive(Debug, Default)]
 struct Part {
     rows: Vec<Row>,
-    texts: Vec<String>,
+    files: bool,
+    texts: OnceLock<Vec<String>>,
+    /// Whether its rows that have what's typed come before the other parts'.
+    first: bool,
+    /// Each row's text, then its text with its words, in lowercase.
+    lower: OnceLock<Vec<(String, String)>>,
+}
+
+impl Part {
+    fn new(rows: Vec<Row>, files: bool, first: bool) -> Self {
+        Self { rows, files, texts: OnceLock::new(), first, lower: OnceLock::new() }
+    }
+
+    fn texts(&self) -> &[String] {
+        self.texts.get_or_init(|| self.rows.iter().map(|row| text_of(row, self.files)).collect())
+    }
+
+    fn lower(&self) -> &[(String, String)] {
+        self.lower.get_or_init(|| {
+            let lower = |(row, text): (&Row, &String)| {
+                let text = text.to_lowercase();
+                let all = format!("{text}\n{}", row.words.to_lowercase());
+                (text, all)
+            };
+            self.rows.iter().zip(self.texts()).map(lower).collect()
+        })
+    }
+}
+
+/// How a row matched, best first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum How {
+    /// Its key and title have every word typed.
+    Text,
+    /// Every word is somewhere in it.
+    Words,
+    /// Its key and title have the letters typed, in order.
+    Letters,
+}
+
+/// A row that matched, before it's known whether it's among those shown.
+struct Found {
+    index: usize,
+    /// What it's sorted by: how it matched, then how well.
+    order: (bool, How, Reverse<i32>),
+    positions: Vec<usize>,
 }
 
 /// A tab's rows, in one part or several shared ones (the files of each repo,
@@ -205,8 +295,17 @@ pub struct Index {
 impl Index {
     pub fn new(tab: Tab, rows: Vec<Row>) -> Self {
         let files = tab == Tab::Files;
-        let texts = rows.iter().map(|row| text_of(row, files)).collect();
-        Self { files, parts: vec![Arc::new(Part { rows, texts })] }
+        Self { files, parts: vec![Arc::new(Part::new(rows, files, false))] }
+    }
+
+    /// The files a pull request changes: those with what's typed in their path come before any
+    /// other file, once merged with the rest.
+    pub fn changed_files(review: PullRequestId, key: &str, paths: &[String]) -> Self {
+        let row = |path: &String| {
+            let (detail, name) = path.rsplit_once('/').unwrap_or(("", path));
+            Row::new(Target::Changed { review, path: path.clone() }, name).detail(detail).repo(key)
+        };
+        Self { files: true, parts: vec![Arc::new(Part::new(paths.iter().map(row).collect(), true, true))] }
     }
 
     /// The rows of `indexes` one after the other, sharing their rows and texts.
@@ -235,46 +334,82 @@ impl Index {
     }
 
     /// The rows `query` matches, best first, at most `limit`. Without a query,
-    /// the first rows in the order they were given. Tickets are also found by
-    /// the words of their purpose, after those found by key and title.
+    /// the first rows in the order they were given. First come those with every word in their
+    /// key and title, then those with every word somewhere, such as a ticket's description,
+    /// then those with only the letters.
     pub fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
-        let hits = self.ranked(query, limit);
+        self.search_chats(query, Vec::new(), limit)
+    }
+
+    /// The chats among the rows: their ids and titles, as [`history::search`] takes them.
+    pub fn chats(&self) -> Vec<(String, String)> {
+        self.rows()
+            .filter_map(|row| match &row.target {
+                Target::Conversation(thread) => Some((thread.id.clone(), row.title.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// As [`Self::search`], with the chats [`history::search`] found by their text for the same
+    /// query, which come in its order after those with every word in their title.
+    pub fn search_chats(&self, query: &str, chats: Vec<history::Hit>, limit: usize) -> Vec<Hit> {
+        let chats: HashMap<String, (usize, history::Hit)> =
+            chats.into_iter().enumerate().map(|(at, hit)| (hit.id.clone(), (at, hit))).collect();
+        let hits = self.ranked(query, &chats, limit);
         // A pull request asked for by the key it had.
         match PullRequestId::current_query(query) {
-            Some(current) if hits.is_empty() => self.ranked(&current, limit),
+            Some(current) if hits.is_empty() => self.ranked(&current, &chats, limit),
             _ => hits,
         }
     }
 
-    fn ranked(&self, query: &str, limit: usize) -> Vec<Hit> {
+    fn ranked(&self, query: &str, chats: &HashMap<String, (usize, history::Hit)>, limit: usize) -> Vec<Hit> {
+        if query.trim().is_empty() {
+            let rows = 0..self.rows().count().min(limit);
+            return rows.map(|index| Hit { index, ..Hit::default() }).collect();
+        }
+        let lower = query.to_lowercase();
+        let words: Vec<&str> = lower.split_whitespace().collect();
         let mut found = Vec::new();
         let mut offset = 0;
         for part in &self.parts {
-            for mut ranked in fuzzy::rank(query, &part.texts, limit) {
-                ranked.index += offset;
-                found.push(ranked);
+            if self.files && !part.first {
+                // There can be very many files, and their letters are what they're found by.
+                found.extend(fuzzy::rank(query, part.texts(), limit).into_iter().map(|ranked| Found {
+                    index: offset + ranked.index,
+                    order: (false, How::Letters, Reverse(ranked.score)),
+                    positions: ranked.positions,
+                }));
+            } else {
+                let rows = part.rows.iter().zip(part.texts()).zip(part.lower()).enumerate();
+                found.extend(rows.filter_map(|(at, ((row, text), lowered))| {
+                    let (how, score, positions) = matched(query, &words, row, text, lowered, chats)?;
+                    Some(Found { index: offset + at, order: (row.last, how, Reverse(score)), positions })
+                }));
             }
             offset += part.rows.len();
         }
-        // Stable, so equal scores keep the parts' order.
-        found.sort_by_key(|ranked| std::cmp::Reverse(ranked.score));
+        // Stable, so equals keep the parts' order.
+        found.sort_by_key(|found| found.order);
         found.truncate(limit);
-        let mut hits: Vec<Hit> = found
+        found
             .into_iter()
-            .filter_map(|found| Some(self.split(found.index, self.row(found.index)?, &found.positions)))
-            .collect();
-        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        if hits.len() < limit && !words.is_empty() {
-            let found: HashSet<usize> = hits.iter().map(|hit| hit.index).collect();
-            let by_purpose = self.rows().enumerate().filter(|(index, row)| {
-                !found.contains(index) && {
-                    let purpose = row.purpose.to_lowercase();
-                    !purpose.is_empty() && words.iter().all(|word| purpose.contains(word))
-                }
-            });
-            hits.extend(by_purpose.take(limit - hits.len()).map(|(index, _)| Hit { index, ..Hit::default() }));
-        }
-        hits
+            .filter_map(|found| {
+                let row = self.row(found.index)?;
+                let chat = chat_of(row, chats).filter(|_| found.order.1 == How::Words);
+                Some(match chat {
+                    Some((_, chat)) => Hit {
+                        index: found.index,
+                        title_marks: chars_in(&row.title, &chat.title_matches),
+                        detail_marks: chars_in(&chat.excerpt.text, &chat.excerpt.matches),
+                        excerpt: Some(chat.excerpt.text.clone()),
+                        ..Hit::default()
+                    },
+                    None => self.split(found.index, row, &found.positions),
+                })
+            })
+            .collect()
     }
 
     /// Where the matched letters of `row`'s text (`positions`) fall in its parts.
@@ -307,6 +442,45 @@ impl Index {
         }
         hit
     }
+}
+
+fn chat_of<'a>(row: &Row, chats: &'a HashMap<String, (usize, history::Hit)>) -> Option<&'a (usize, history::Hit)> {
+    match &row.target {
+        Target::Conversation(thread) => chats.get(&thread.id),
+        _ => None,
+    }
+}
+
+/// How `row` matches `query`, whose lowercase words are `words`: how well, and the letters of its text to mark.
+fn matched(
+    query: &str,
+    words: &[&str],
+    row: &Row,
+    text: &str,
+    (lower, all): &(String, String),
+    chats: &HashMap<String, (usize, history::Hit)>,
+) -> Option<(How, i32, Vec<usize>)> {
+    let score = |words: &[&str]| fuzzy::score(&words.join(" "), text).map(|found| (found.score, found.positions));
+    if words.iter().all(|word| lower.contains(word)) {
+        let (score, positions) = score(words).unwrap_or_default();
+        return Some((How::Text, score, positions));
+    }
+    if let Some((at, _)) = chat_of(row, chats) {
+        // In the order found.
+        return Some((How::Words, -i32::try_from(*at).unwrap_or(i32::MAX), Vec::new()));
+    }
+    if words.iter().all(|word| all.contains(word)) {
+        let here: Vec<&str> = words.iter().copied().filter(|word| lower.contains(word)).collect();
+        return Some((How::Words, 0, score(&here).unwrap_or_default().1));
+    }
+    let found = fuzzy::score(query, text)?;
+    Some((How::Letters, found.score, found.positions))
+}
+
+/// The characters of `text` in the byte `ranges`, as char indices.
+fn chars_in(text: &str, ranges: &[Range<usize>]) -> Vec<usize> {
+    let within = |at: usize| ranges.iter().any(|range| range.contains(&at));
+    text.char_indices().enumerate().filter(|(_, (at, _))| within(*at)).map(|(index, _)| index).collect()
 }
 
 /// What a row is matched against: a file's whole path, or its key and title.
@@ -345,6 +519,47 @@ fn file_row(folder: &Arc<Path>, repo: Option<&str>, path: &str) -> Row {
         Some(repo) => row.repo(repo),
         None => row,
     }
+}
+
+/// A row for each document (its title, its folder's path and whether it's archived), found by
+/// title and key as in Documents.
+pub fn document_rows(docs: Vec<(DocId, String, String, bool)>) -> Vec<Row> {
+    let row = |(id, title, folder, archived): (DocId, String, String, bool)| {
+        let detail = match (folder.is_empty(), archived) {
+            (_, false) => folder,
+            (true, true) => "Archived".to_owned(),
+            (false, true) => format!("{folder} · Archived"),
+        };
+        Row::new(Target::Document(id), title).key(id.key()).detail(detail)
+    };
+    docs.into_iter().map(row).collect()
+}
+
+/// A row for each project, the archived ones last, found by name as in the list of projects.
+pub fn project_rows(projects: &[Project]) -> Vec<Row> {
+    let (archived, current): (Vec<&Project>, Vec<&Project>) = projects.iter().partition(|project| project.archived);
+    let row = |project: &Project| {
+        let status = project.status.label();
+        let mut row = Row::new(Target::Project(project.id), project.name.clone());
+        row.detail = if project.archived { format!("{status} · Archived") } else { status.to_owned() };
+        row.project = Some(project.status);
+        row.host = project.remote.as_ref().map(|remote| remote.host);
+        row
+    };
+    current.into_iter().chain(archived).map(row).collect()
+}
+
+/// A row for each setting, found by all that Settings' own search looks at.
+pub fn setting_rows(defs: &'static [Def]) -> Vec<Row> {
+    let row = |def: &'static Def| {
+        let place = match &def.group {
+            Some(group) => format!("{} · {group}", def.tab.label()),
+            None => def.tab.label().to_owned(),
+        };
+        let words = format!("{place} {}", def.description);
+        Row::new(Target::Setting(&def.id), def.label.clone()).detail(place).words(words)
+    };
+    defs.iter().map(row).collect()
 }
 
 /// A row for each line found in the files of `repos` (their folders and what
@@ -419,7 +634,7 @@ mod tests {
     }
 
     fn ticket(id: u64, title: &str, purpose: &str) -> Row {
-        Row::new(Target::Ticket(TaskId(id)), title).key(TaskId(id).to_string()).purpose(purpose)
+        Row::new(Target::Ticket(TaskId(id)), title).key(TaskId(id).to_string()).words(purpose)
     }
 
     #[test]
@@ -490,7 +705,7 @@ mod tests {
     }
 
     #[test]
-    fn the_purpose_finds_a_ticket_after_the_titles() {
+    fn the_words_find_a_ticket_after_the_titles() {
         let index = Index::new(
             Tab::Tickets,
             vec![ticket(1, "Palette", "a quick way to jump to files"), ticket(2, "Jump to files", "")],
@@ -499,6 +714,130 @@ mod tests {
         assert_eq!(hits.iter().map(|hit| hit.index).collect::<Vec<_>>(), vec![1, 0]);
         assert!(hits[1].title_marks.is_empty(), "found by purpose, nothing to mark");
         assert_eq!(index.search("jump nothing", 10), Vec::<Hit>::new());
+    }
+
+    fn titles<'a>(index: &'a Index, hits: &[Hit]) -> Vec<&'a str> {
+        hits.iter().map(|hit| index.row(hit.index).unwrap().title.as_str()).collect()
+    }
+
+    #[test]
+    fn what_has_the_words_is_never_crowded_out_by_letters() {
+        // More titles with the letters of "sync" in order than are shown.
+        let mut rows: Vec<Row> = (1..=300).map(|id| ticket(id, "Save your name once", "")).collect();
+        rows.push(ticket(301, "Imports", "Keep them in SYNC with Linear"));
+        rows.push(ticket(302, "Linear sync", ""));
+        let index = Index::new(Tab::Tickets, rows);
+        let hits = index.search("sync", LIMIT);
+        assert_eq!(hits.len(), LIMIT);
+        assert_eq!(titles(&index, &hits)[..3], ["Linear sync", "Imports", "Save your name once"]);
+        // Words in the title and in the rest together, whatever the case.
+        let hits = index.search("Imports LINEAR", LIMIT);
+        assert_eq!(titles(&index, &hits), ["Imports"]);
+        assert_eq!(hits[0].title_marks, vec![0, 1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn a_deleted_ticket_comes_after_the_others() {
+        let rows = vec![ticket(1, "Export", "").last(), ticket(2, "Old board", "has an export")];
+        let index = Index::new(Tab::Tickets, rows);
+        assert_eq!(titles(&index, &index.search("export", 10)), ["Old board", "Export"]);
+    }
+
+    #[test]
+    fn documents_are_found_by_title_and_key_the_archived_ones_too() {
+        let doc = |id, title: &str, folder: &str, archived| (DocId(id), title.to_owned(), folder.to_owned(), archived);
+        let docs = vec![
+            doc(12, "Release guide", "Guides", false),
+            doc(1, "Old plan", "Plans", true),
+            doc(3, "Loose note", "", true),
+        ];
+        let index = Index::new(Tab::Documents, document_rows(docs));
+        let details: Vec<&str> = index.rows().map(|row| row.detail.as_str()).collect();
+        assert_eq!(details, ["Guides", "Plans · Archived", "Archived"]);
+        assert_eq!(titles(&index, &index.search("PLAN", 10)), ["Old plan"]);
+        assert_eq!(titles(&index, &index.search("doc-1", 10)), ["Old plan", "Release guide"]);
+    }
+
+    #[test]
+    fn projects_are_found_by_name_the_archived_ones_too() {
+        let project = |id: u64, name: &str, status: &str, archived: bool| -> Project {
+            let body = serde_json::json!({
+                "id": ProjectId(id), "name": name, "status": status, "created": 0, "updated": 0, "archived": archived,
+            });
+            serde_json::from_value(body).unwrap()
+        };
+        let projects = [project(1, "Old website", "completed", true), project(2, "Website", "started", false)];
+        let index = Index::new(Tab::Projects, project_rows(&projects));
+        assert_eq!(titles(&index, &index.search("", 10)), ["Website", "Old website"]);
+        assert_eq!(titles(&index, &index.search("WEBSITE", 10)), ["Website", "Old website"]);
+        let hits = index.search("old", 10);
+        let row = index.row(hits[0].index).unwrap();
+        assert_eq!((&row.target, row.project), (&Target::Project(ProjectId(1)), Some(ProjectStatus::Completed)));
+        assert!(row.detail.ends_with(" · Archived"), "{}", row.detail);
+    }
+
+    #[test]
+    fn every_setting_its_own_search_finds_is_found() {
+        use ar_data::settings::schema;
+        let index = Index::new(Tab::Settings, setting_rows(schema::defs()));
+        // By label, description, group, tab, and several of them at once.
+        for query in ["Theme file", "caches", "needs your input", "startup", "keyboard", "claude", "general repo"] {
+            let wanted = schema::search(query);
+            assert!(!wanted.is_empty(), "{query}");
+            let hits = index.search(query, LIMIT);
+            let found: Vec<&Target> = hits.iter().map(|hit| &index.row(hit.index).unwrap().target).collect();
+            for def in wanted {
+                assert!(found.contains(&&Target::Setting(&def.id)), "{query}: {}", def.id);
+            }
+        }
+        let hits = index.search("theme file", LIMIT);
+        assert_eq!(index.row(hits[0].index).unwrap().target, Target::Setting("theme"));
+    }
+
+    fn chat(id: &str, title: &str) -> Row {
+        Row::new(Target::Conversation(ThreadRef { repo: "/repo".into(), id: id.into() }), title)
+    }
+
+    #[test]
+    fn chats_are_found_by_their_text_between_titles_and_letters() {
+        let index = Index::new(
+            Tab::Conversations,
+            vec![chat("a", "Mend a row kept in English"), chat("b", "Café notes"), chat("c", "Fix the marker")],
+        );
+        assert_eq!(index.chats()[1], ("b".to_owned(), "Café notes".to_owned()));
+        let text = "A café with a marker.";
+        let found = history::Hit {
+            id: "b".into(),
+            title_matches: std::iter::once(0..5).collect(),
+            excerpt: history::Excerpt { text: text.into(), matches: vec![2..7, 15..21] },
+        };
+        let hits = index.search_chats("marke", vec![found], 10);
+        assert_eq!(titles(&index, &hits), ["Fix the marker", "Café notes", "Mend a row kept in English"]);
+        assert_eq!(hits[0].excerpt, None, "its title says it");
+        assert_eq!(hits[1].excerpt.as_deref(), Some(text));
+        assert_eq!(hits[1].title_marks, [0, 1, 2, 3]);
+        assert_eq!(hits[1].detail_marks, [2, 3, 4, 5, 14, 15, 16, 17, 18, 19], "as characters, not bytes");
+        // Nothing found by text: titles as before.
+        assert_eq!(titles(&index, &index.search_chats("fxmk", Vec::new(), 10)), ["Fix the marker"]);
+    }
+
+    #[test]
+    fn a_pull_requests_files_come_first() {
+        let paths = ["src/Main.rs".to_owned(), "docs/remains.md".to_owned(), "gone.rs".to_owned()];
+        let changed = Index::changed_files(PullRequestId(3), "PR-3", &paths);
+        let all = Index::merge([&changed, &repo_files("demo", &["main.rs", "src/Main.rs", "domain/a.rs"])]);
+        assert_eq!(titles(&all, &all.search("", 4)), ["Main.rs", "remains.md", "gone.rs", "main.rs"]);
+        let hits = all.search("main", 10);
+        assert_eq!(titles(&all, &hits)[..2], ["Main.rs", "remains.md"], "before a better match elsewhere");
+        assert_eq!(repo_of(&all, &hits[0]), "PR-3");
+        assert_eq!(hits[0].title_marks, vec![0, 1, 2, 3]);
+        assert_eq!(
+            all.row(hits[0].index).unwrap().target,
+            Target::Changed { review: PullRequestId(3), path: "src/Main.rs".into() }
+        );
+        // Whatever the case, as its own filter; letters alone aren't enough to go first.
+        assert_eq!(titles(&all, &all.search("SRC/main", 10)), ["Main.rs"]);
+        assert_eq!(repo_of(&all, &all.search("mars", 10)[0]), "demo");
     }
 
     #[test]
@@ -603,8 +942,9 @@ mod tests {
     fn tabs_wrap_around() {
         assert_eq!(Tab::Files.next(), Tab::Contents);
         assert_eq!(Tab::Contents.next(), Tab::Tickets);
-        assert_eq!(Tab::Conversations.next(), Tab::Files);
-        assert_eq!(Tab::Files.previous(), Tab::Conversations);
+        assert_eq!(Tab::Conversations.next(), Tab::Projects);
+        assert_eq!(Tab::Settings.next(), Tab::Files);
+        assert_eq!(Tab::Files.previous(), Tab::Settings);
         assert_eq!(Tab::Reviews.previous(), Tab::Documents);
     }
 }

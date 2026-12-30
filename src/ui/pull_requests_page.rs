@@ -23,7 +23,7 @@ use crate::clock::now;
 use crate::ui::icons::IconName;
 use crate::ui::outcomes::{Outcome, say};
 use crate::ui::sizes::{SizeExt as _, Text};
-use ar_tasks::PullRequestId;
+use ar_tasks::{PullRequestId, ThreadRef};
 
 /// How many reviews' screens stay alive, the last ones shown, besides those in a path.
 const KEPT: usize = 8;
@@ -82,17 +82,19 @@ impl WorkspaceView {
         self.tasks.tasks().review_inbox().waiting_on_you.len()
     }
 
-    fn review_requester(&self, review: &ar_tasks::PullRequest) -> String {
-        review
-            .requester
-            .as_ref()
-            .and_then(|thread| self.workspace.thread(&thread.repo, &thread.id))
-            .map_or_else(|| self.actor_name(&review.created_by), |meta| meta.title.clone())
+    fn listed_review(&self, review: &ar_tasks::PullRequest) -> PullRequestRow {
+        self.titled_review(review, |thread| Some(self.workspace.thread(&thread.repo, &thread.id)?.title.clone()))
     }
 
-    fn listed_review(&self, review: &ar_tasks::PullRequest) -> PullRequestRow {
+    /// Its row, with the title of the thread that asked for it from `title`.
+    pub(super) fn titled_review(
+        &self,
+        review: &ar_tasks::PullRequest,
+        title: impl Fn(&ThreadRef) -> Option<String>,
+    ) -> PullRequestRow {
         // An open one is its author's or its ticket's, which its page says; the history is searched by it.
-        let requester = (!review.is_open()).then(|| self.review_requester(review));
+        let requester = (!review.is_open())
+            .then(|| review.requester.as_ref().and_then(title).unwrap_or_else(|| self.actor_name(&review.created_by)));
         PullRequestRow::new(review, self.tasks.tasks(), requester)
     }
 

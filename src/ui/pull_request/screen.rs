@@ -1083,6 +1083,11 @@ impl PullRequestScreen {
         }
     }
 
+    /// The paths of the files it changes, in the order Files lists them.
+    pub fn changed_paths(&self) -> Vec<String> {
+        self.files().iter().map(|file| file.path.clone()).collect()
+    }
+
     /// Whether the review still takes comments and an answer.
     fn open(&self, cx: &App) -> bool {
         self.reviews.read(cx).get(self.id).is_some_and(PullRequest::is_open)

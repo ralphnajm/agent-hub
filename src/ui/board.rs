@@ -2,6 +2,7 @@
 //! and the tickets view shown (`tickets_view.rs`): the board (or list) of the view picked in the
 //! sidebar (`tickets_sidebar.rs`). A ticket opens over it (`task_detail.rs`).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
@@ -264,6 +265,27 @@ pub fn assignee_mark(assignee: &Assignee, cx: &App) -> Option<AnyElement> {
     assignee.party().map(|party| crate::ui::avatar::face(&party, IconSize::Md, cx))
 }
 
+/// What the search of tickets looks at, here and from anywhere.
+pub(super) fn search_fields(task: &Task) -> [Cow<'_, str>; 10] {
+    [
+        task.title.as_str().into(),
+        task.purpose.as_str().into(),
+        task.key().into(),
+        task.aliases.join(" ").into(),
+        // As it was written before keys.
+        task.id.key().into(),
+        task.status.label().into(),
+        match &task.assignee {
+            Assignee::Person { .. } if task.assignee.is_operator() => crate::ui::avatar::YOU.into(),
+            Assignee::Person { id } | Assignee::Bot { id } => id.as_str().into(),
+            Assignee::Unassigned => "No assignee".into(),
+        },
+        task.agent.as_ref().and_then(ar_tasks::AgentSpec::provider).map_or("", ar_agents::Provider::name).into(),
+        task.agent.as_ref().and_then(|spec| spec.model.as_deref()).unwrap_or_default().into(),
+        task.repo.as_deref().map_or_else(String::new, path_name).into(),
+    ]
+}
+
 impl WorkspaceView {
     /// Whether the thread asks the user or has stopped and needs attention.
     fn thread_needs_user(&self, thread: &ThreadRef, cx: &App) -> bool {
@@ -315,26 +337,8 @@ impl WorkspaceView {
     }
 
     fn task_matches_search(task: &Task, query: &str) -> bool {
-        matches_query(
-            query,
-            &[
-                &task.title,
-                &task.purpose,
-                &task.key(),
-                &task.aliases.join(" "),
-                // As it was written before keys.
-                &task.id.key(),
-                task.status.label(),
-                match &task.assignee {
-                    Assignee::Person { .. } if task.assignee.is_operator() => crate::ui::avatar::YOU,
-                    Assignee::Person { id } | Assignee::Bot { id } => id,
-                    Assignee::Unassigned => "No assignee",
-                },
-                task.agent.as_ref().and_then(ar_tasks::AgentSpec::provider).map_or("", ar_agents::Provider::name),
-                task.agent.as_ref().and_then(|spec| spec.model.as_deref()).unwrap_or_default(),
-                &task.repo.as_deref().map_or_else(String::new, path_name),
-            ],
-        )
+        let fields = search_fields(task);
+        matches_query(query, &fields.each_ref().map(|field| &**field))
     }
 
     /// The tasks matching the current filters and search.

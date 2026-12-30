@@ -1,8 +1,10 @@
 //! The global search, opened over any screen with Ctrl+P (⌘P): a palette
-//! with a tab for files, the text in them, tickets, documents, reviews and conversations.
+//! with a tab for files, the text in them, tickets, documents, reviews, conversations, projects
+//! and settings.
 //! What each tab finds and how it ranks is in `crate::quick_open`; here are
 //! the palette, where its rows come from, and what opening one does.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,18 +12,22 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, TextRun, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp, OutdentInline};
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::board::{Rail, status_icon};
+use super::conversation_history::{TYPING_PAUSE as CHATS_PAUSE, find_text};
 use super::files::Folder;
 use super::host_mark::host_mark;
 use super::icons::{IconName, icon};
 use super::marks::marked;
+use super::projects_page::project_icon;
+use super::pull_request::ScreenTab;
 use super::sidebar::path_name;
 use super::sizes::{IconSize, SizeExt as _, Text};
 use super::trail;
@@ -31,10 +37,14 @@ use crate::ui::outcomes::{Outcome, say};
 use ar_data::app_usage::Count;
 use ar_repo::files::Entry;
 use ar_repo::grep::{self, Running};
+use ar_tasks::{PullRequestId, ThreadRef};
 
 const ROW_HEIGHT: f32 = 32.;
 const ROWS: f32 = 12.;
 const WIDTH: f32 = 640.;
+/// Between two tabs, and on each side of a tab's label and of all of them.
+const TAB_GAP: f32 = 4.;
+const TAB_PADDING: f32 = 8.;
 /// How long after the last key the files' text is searched.
 const TYPING_PAUSE: Duration = Duration::from_millis(150);
 
@@ -63,6 +73,17 @@ pub struct Sources {
     pub documents: Vec<Row>,
     pub reviews: Vec<Row>,
     pub conversations: Vec<Row>,
+    pub projects: Vec<Row>,
+    pub settings: Vec<Row>,
+}
+
+/// The pull request whose Files are on screen: what it changes is offered first.
+pub struct Changed {
+    pub review: PullRequestId,
+    /// Its key as shown, such as `PR-12`.
+    pub key: String,
+    pub repo: Option<PathBuf>,
+    pub paths: Vec<String>,
 }
 
 /// One repo's files: followed while the palette is open, an index of its own
@@ -88,6 +109,8 @@ pub struct QuickOpen {
     indexes: HashMap<Tab, Arc<Index>>,
     /// Every repo's files, the repo shown first at the top. While the palette is open they're followed.
     repos: Vec<RepoFiles>,
+    /// The files of the pull request on screen, and its repo.
+    changed: Option<(Option<PathBuf>, Arc<Index>)>,
     /// The one repo the files are narrowed to; none for all of them.
     filter: Option<PathBuf>,
     /// What the repo chip offers, as rows to search: all repos, then each.
@@ -117,6 +140,7 @@ impl QuickOpen {
             input,
             indexes: HashMap::new(),
             repos: Vec::new(),
+            changed: None,
             filter: None,
             choices: Arc::default(),
             choosing_repo: false,
@@ -136,12 +160,13 @@ impl QuickOpen {
 
     /// Opens on Files with nothing typed, in every repo. The files last read
     /// show at once while they're read again in the background. `primary` is
-    /// the folder whose files come first.
+    /// the folder whose files come first, after those of `changed`.
     pub fn show(
         &mut self,
         sources: Sources,
         repos: Vec<(PathBuf, Entity<Folder>)>,
         primary: Option<Entity<Folder>>,
+        changed: Option<Changed>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -155,6 +180,12 @@ impl QuickOpen {
         self.indexes.insert(Tab::Documents, Arc::new(Index::new(Tab::Documents, sources.documents)));
         self.indexes.insert(Tab::Reviews, Arc::new(Index::new(Tab::Reviews, sources.reviews)));
         self.indexes.insert(Tab::Conversations, Arc::new(Index::new(Tab::Conversations, sources.conversations)));
+        self.indexes.insert(Tab::Projects, Arc::new(Index::new(Tab::Projects, sources.projects)));
+        self.indexes.insert(Tab::Settings, Arc::new(Index::new(Tab::Settings, sources.settings)));
+        self.changed = changed.map(|changed| {
+            let files = Index::changed_files(changed.review, &changed.key, &changed.paths);
+            (changed.repo, Arc::new(files))
+        });
         let paths: Vec<PathBuf> = repos.iter().map(|(path, _)| path.clone()).collect();
         let labels = crate::quick_open::repo_labels(&paths);
         let mut entries: Vec<(PathBuf, String, Entity<Folder>)> =
@@ -242,13 +273,23 @@ impl QuickOpen {
     /// The index of every repo's files, from the repos read so far; each
     /// repo's rows are shared with it, not copied.
     fn merge_files(&mut self) {
-        let parts: Vec<&Index> = self.repos.iter().filter_map(|repo| repo.index.as_deref()).collect();
-        if parts.is_empty() {
-            self.indexes.remove(&Tab::Files);
-        } else {
-            let merged = Index::merge(parts);
-            self.indexes.insert(Tab::Files, Arc::new(merged));
-        }
+        match self.files_of(None) {
+            Some(files) => self.indexes.insert(Tab::Files, files),
+            None => self.indexes.remove(&Tab::Files),
+        };
+    }
+
+    /// The files of the repo at `only`, or of every one, those of the pull request on screen
+    /// first; none while none are read.
+    fn files_of(&self, only: Option<&Path>) -> Option<Arc<Index>> {
+        let changed = self.changed.as_ref().filter(|(repo, _)| only.is_none() || repo.as_deref() == only);
+        let repos = self.repos.iter().filter(|repo| only.is_none_or(|only| repo.path == only));
+        let parts: Vec<&Index> = changed
+            .map(|(_, files)| &**files)
+            .into_iter()
+            .chain(repos.filter_map(|repo| repo.index.as_deref()))
+            .collect();
+        (!parts.is_empty()).then(|| Arc::new(Index::merge(parts)))
     }
 
     fn active_index(&self) -> Option<Arc<Index>> {
@@ -256,7 +297,7 @@ impl QuickOpen {
             return Some(self.choices.clone());
         }
         match (&self.filter, self.tab) {
-            (Some(path), Tab::Files) => self.repos.iter().find(|repo| repo.path == *path)?.index.clone(),
+            (Some(path), Tab::Files) => self.files_of(Some(path)),
             _ => self.indexes.get(&self.tab).cloned(),
         }
     }
@@ -266,12 +307,12 @@ impl QuickOpen {
         self.search_after(Duration::ZERO, cx);
     }
 
-    /// As [`Self::search`], reading the files' text only after `pause`.
+    /// As [`Self::search`], reading the text of files and chats only after a pause: `pause` for files.
     fn search_after(&mut self, pause: Duration, cx: &mut Context<Self>) {
         if self.tab == Tab::Contents && !self.choosing_repo {
             self.search_text(pause, cx);
         } else {
-            self.rank(cx);
+            self.rank(pause.min(CHATS_PAUSE), cx);
         }
     }
 
@@ -316,8 +357,8 @@ impl QuickOpen {
         cx.notify();
     }
 
-    /// Ranks the rows for what's typed.
-    fn rank(&mut self, cx: &mut Context<Self>) {
+    /// Ranks the rows for what's typed; chats also by their text, read after `pause`.
+    fn rank(&mut self, pause: Duration, cx: &mut Context<Self>) {
         let query = self.input.read(cx).value().to_string();
         let Some(index) = self.active_index() else {
             self.hits.clear();
@@ -326,13 +367,25 @@ impl QuickOpen {
             return;
         };
         let (tab, choosing) = (self.tab, self.choosing_repo);
-        let work = cx.background_spawn(async move { index.search(&query, LIMIT) });
+        let reads_chats = tab == Tab::Conversations && !choosing && !query.trim().is_empty();
         self.searching = Some(cx.spawn(async move |this, cx| {
+            if reads_chats {
+                cx.background_executor().timer(pause).await;
+            }
+            let work = cx.background_spawn(async move {
+                if !reads_chats {
+                    return index.search(&query, LIMIT);
+                }
+                // The titles are still searched when the text can't be read.
+                let chats = find_text(&index.chats(), &query).unwrap_or_default();
+                index.search_chats(&query, chats, LIMIT)
+            });
             let hits = work.await;
             let _ = this.update(cx, |this, cx| {
                 if this.tab == tab && this.choosing_repo == choosing {
                     this.hits = hits;
                     this.selected = 0;
+                    this.searching = None;
                     this.scroll.scroll_to_item(0);
                     cx.notify();
                 }
@@ -430,23 +483,68 @@ impl QuickOpen {
         }
     }
 
-    fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The tabs in their order; those there's no room for are in More, whose button is named after
+    /// the one shown. Nothing before it moves.
+    fn render_tabs(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let room = px(WIDTH).min(window.viewport_size().width) - px(2. + 2. * TAB_PADDING);
+        let widths = Tab::ALL.map(|tab| label_width(tab.label(), window, cx) + px(2. * TAB_PADDING));
+        let more = label_width("More", window, cx) + px(2. * TAB_PADDING);
+        let shown = tabs_that_fit(&widths, more, IconSize::Sm.px() + px(TAB_GAP), room);
+        let hidden = &Tab::ALL[shown..];
+        let overflow = (!hidden.is_empty()).then(|| {
+            let current = hidden.iter().copied().find(|tab| *tab == self.tab && !self.choosing_repo);
+            let view = cx.weak_entity();
+            let hidden = hidden.to_vec();
+            Button::new("quick-open-more-tabs")
+                .ghost()
+                .small()
+                .h(px(28.))
+                .px(px(TAB_PADDING))
+                .when(current.is_some(), |button| button.bg(theme.accent))
+                .accessibility_label("More tabs")
+                .child(
+                    h_flex()
+                        .gap(px(TAB_GAP))
+                        .text(Text::Sm, cx)
+                        .text_color(if current.is_some() { theme.foreground } else { theme.muted_foreground })
+                        .when(current.is_some(), |label| label.font_weight(gpui::FontWeight::MEDIUM))
+                        .child(current.map_or("More", Tab::label))
+                        .child(icon(IconName::ChevronDown, IconSize::Sm)),
+                )
+                .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
+                    hidden.iter().fold(menu, |menu, &tab| {
+                        let view = view.clone();
+                        menu.item(PopupMenuItem::new(tab.label()).checked(current == Some(tab)).on_click(
+                            move |_, window, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.set_tab(tab, cx);
+                                    this.input.update(cx, |input, cx| input.focus(window, cx));
+                                });
+                            },
+                        ))
+                    })
+                })
+        });
         h_flex()
             .h(px(36.))
             .flex_none()
-            .px_2()
-            .gap_1()
+            .px(px(TAB_PADDING))
+            .gap(px(TAB_GAP))
             .items_center()
             .border_b_1()
             .border_color(theme.border)
-            .children(Tab::ALL.into_iter().enumerate().map(|(at, tab)| {
+            .children(Tab::ALL.into_iter().take(shown).enumerate().map(|(at, tab)| {
                 let active = tab == self.tab && !self.choosing_repo;
                 div()
                     .id(("quick-open-tab", at))
                     .role(gpui::Role::Tab)
                     .aria_label(SharedString::from(format!("Search {}", tab.label())))
-                    .px_2()
+                    .flex_none()
+                    // As wide shown as not, so the tabs stay where they are.
+                    .w(widths[at])
+                    .flex()
+                    .justify_center()
                     .py_1()
                     .rounded_md()
                     .cursor_pointer()
@@ -460,6 +558,7 @@ impl QuickOpen {
                     }))
                     .child(tab.label())
             }))
+            .children(overflow)
             .into_any_element()
     }
 
@@ -468,6 +567,8 @@ impl QuickOpen {
         let theme = cx.theme().clone();
         let selected = at == self.selected;
         let status = row.status.map(|status| status_icon(status, cx));
+        let status = status.or_else(|| row.project.map(|status| project_icon(status, cx)));
+        let detail = hit.excerpt.as_ref().unwrap_or(&row.detail);
         // A line of a file, with its place after it: the end of the place says the most.
         let found_line = matches!(row.target, Target::File { line: Some(_), .. });
         h_flex()
@@ -478,11 +579,11 @@ impl QuickOpen {
                     Some(key) => format!("{key} {}", row.title),
                     None => row.title.clone(),
                 };
-                match &row.repo {
-                    Some(repo) if found_line => format!("{name} · {repo} · {}", row.detail),
+                let name = match &row.repo {
                     Some(repo) => format!("{name} · {repo}"),
                     None => name,
-                }
+                };
+                if found_line || hit.excerpt.is_some() { format!("{name} · {detail}") } else { name }
             }))
             .h(px(ROW_HEIGHT))
             .flex_none()
@@ -529,15 +630,15 @@ impl QuickOpen {
                             div().flex_none().max_w_1_3().truncate().child(SharedString::from(repo.clone()))
                         }),
                     )
-                    .when(row.repo.is_some() && !row.detail.is_empty(), |this| this.child(div().flex_none().child("·")))
-                    .when(!row.detail.is_empty(), |this| {
+                    .when(row.repo.is_some() && !detail.is_empty(), |this| this.child(div().flex_none().child("·")))
+                    .when(!detail.is_empty(), |this| {
                         this.child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
                                 .when(found_line, gpui::Styled::text_ellipsis_start)
-                                .child(marked(&row.detail, &hit.detail_marks, cx)),
+                                .child(marked(detail, &hit.detail_marks, cx)),
                         )
                     }),
             )
@@ -572,7 +673,7 @@ impl QuickOpen {
             Some("No repos")
         } else if contents && !grep::searchable(&self.input.read(cx).value()) {
             Some("Type at least 2 characters")
-        } else if contents && self.searching.is_some() {
+        } else if (contents || self.tab == Tab::Conversations) && self.searching.is_some() {
             Some("Searching…")
         } else if self.tab == Tab::Files && index.is_none() {
             Some("Reading files…")
@@ -583,6 +684,8 @@ impl QuickOpen {
                 Tab::Documents => "No documents",
                 Tab::Reviews => "No pull requests",
                 Tab::Conversations => "No conversations",
+                Tab::Projects => "No projects",
+                Tab::Settings => "No settings",
             })
         } else {
             Some("No matches")
@@ -649,7 +752,7 @@ impl QuickOpen {
 }
 
 impl Render for QuickOpen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.shown {
             return div().into_any_element();
         }
@@ -727,11 +830,38 @@ impl Render for QuickOpen {
                             )
                             .child(self.render_repo_chip(cx)),
                     )
-                    .child(self.render_tabs(cx))
+                    .child(self.render_tabs(window, cx))
                     .child(self.render_list(cx)),
             )
             .into_any_element()
     }
+}
+
+/// How wide a tab's label is at its widest, when it's the one shown.
+fn label_width(label: &'static str, window: &Window, cx: &App) -> Pixels {
+    let theme = cx.theme();
+    let font = gpui::Font { weight: gpui::FontWeight::MEDIUM, ..gpui::font(theme.font_family.clone()) };
+    let run = TextRun {
+        len: label.len(),
+        font,
+        color: theme.foreground,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window.text_system().shape_line(label.into(), Text::Sm.px(cx), &[run], None).width.ceil()
+}
+
+/// How many of the tabs, by their `widths`, fit in `room`. When not all do, the More button after
+/// them fits too: `more` wide or as wide as a tab it holds, whose name it takes, and its `caret`.
+fn tabs_that_fit(widths: &[Pixels], more: Pixels, caret: Pixels, room: Pixels) -> usize {
+    let gap = px(TAB_GAP);
+    let taken = |count: usize| widths[..count].iter().fold(px(0.), |sum, width| sum + *width + gap);
+    if taken(widths.len()) - gap <= room {
+        return widths.len();
+    }
+    let button = |count: usize| widths[count..].iter().fold(more, |widest, width| widest.max(*width)) + caret;
+    (0..widths.len()).rev().find(|count| taken(*count) + button(*count) <= room).unwrap_or(0)
 }
 
 /// `path` unless it is the folder of a chat with no repo.
@@ -750,7 +880,16 @@ impl WorkspaceView {
         let primary = self.quick_folder(cx);
         let repos: Vec<(PathBuf, Entity<Folder>)> =
             self.quick_repos().into_iter().map(|repo| (repo.clone(), self.folder(&repo, cx))).collect();
-        self.quick_open.update(cx, |palette, cx| palette.show(sources, repos, primary, window, cx));
+        let changed = self.quick_changed(cx);
+        self.quick_open.update(cx, |palette, cx| palette.show(sources, repos, primary, changed, window, cx));
+    }
+
+    /// What the pull request on screen changes, while it shows its Files.
+    fn quick_changed(&self, cx: &App) -> Option<Changed> {
+        let id = self.review_on_screen()?;
+        let screen = self.review_page()?.read(cx);
+        let review = self.tasks.tasks().review(id).filter(|_| screen.tab == ScreenTab::Files)?;
+        Some(Changed { review: id, key: review.key(), repo: review.repo.clone(), paths: screen.changed_paths() })
     }
 
     /// The folder whose files are searched first: the workspace of the chat on screen, else the repo
@@ -795,50 +934,44 @@ impl WorkspaceView {
         let mut closed: Vec<&ar_tasks::Task> = tasks.all().filter(|task| !task.is_open()).collect();
         open.sort_by_key(|task| std::cmp::Reverse(task.updated));
         closed.sort_by_key(|task| std::cmp::Reverse(task.updated));
-        let tickets = open
-            .into_iter()
-            .chain(closed)
-            .map(|task| {
-                let mut row = Row::new(Target::Ticket(task.id), task.title.clone())
-                    .key(task.key())
-                    .status(task.status)
-                    .purpose(if task.aliases.is_empty() {
-                        task.purpose.clone()
-                    } else {
-                        format!("{} {}", task.aliases.join(" "), task.purpose)
-                    });
-                if let Some(remote) = &task.remote {
-                    row = row.host(remote.host);
-                }
-                if let Some(party) = task.assignee.party() {
-                    row = row.badge(self.party_name(&party));
-                }
-                if let Some(repo) = &task.repo {
-                    row = row.repo(label(repo));
-                }
-                row
-            })
-            .collect();
-        let documents = self
-            .documents
-            .read(cx)
-            .for_search()
-            .into_iter()
-            .map(|(id, title, folder, archived)| {
-                let detail = if archived { format!("{folder} · Archived") } else { folder };
-                Row::new(Target::Document(id), title).detail(detail)
-            })
-            .collect();
+        let row = |task: &ar_tasks::Task| {
+            let mut row = Row::new(Target::Ticket(task.id), task.title.clone())
+                .key(task.key())
+                .status(task.status)
+                .words(super::board::search_fields(task).join("\n"));
+            if let Some(remote) = &task.remote {
+                row = row.host(remote.host);
+            }
+            if let Some(party) = task.assignee.party() {
+                row = row.badge(self.party_name(&party));
+            }
+            if let Some(repo) = &task.repo {
+                row = row.repo(label(repo));
+            }
+            row
+        };
+        let deleted = tasks.deleted().into_iter().map(|task| row(task).badge("Deleted").last());
+        let tickets = open.into_iter().chain(closed).map(row).chain(deleted).collect();
+        let documents = crate::quick_open::document_rows(self.documents.read(cx).for_search());
+        // Found one by one, each would be looked for among all its repo's threads.
+        let titles = RefCell::new(HashMap::<PathBuf, HashMap<&str, &str>>::new());
+        let title = |thread: &ThreadRef| {
+            let mut titles = titles.borrow_mut();
+            if !titles.contains_key(&thread.repo) {
+                let threads = self.workspace.threads(&thread.repo).iter();
+                titles.insert(thread.repo.clone(), threads.map(|meta| (&*meta.id, &*meta.title)).collect());
+            }
+            titles.get(&thread.repo)?.get(&*thread.id).map(|title| (*title).to_owned())
+        };
         let inbox = tasks.review_inbox();
         let reviews = [&inbox.waiting_on_you, &inbox.waiting_on_others, &inbox.done]
             .into_iter()
-            .flat_map(|reviews| {
-                reviews.iter().map(|review| super::pull_request_row::PullRequestRow::new(review, tasks, None))
-            })
+            .flat_map(|reviews| reviews.iter().map(|review| self.titled_review(review, title)))
             .map(|review| {
                 let mut row = Row::new(Target::Review(review.id), review.title.clone())
                     .key(review.key.clone())
-                    .detail(review.state_label.clone());
+                    .detail(review.state_label.clone())
+                    .words(review.search_fields().join("\n"));
                 if let Some(repo) = &review.repo {
                     row = row.repo(repo.clone());
                 }
@@ -848,24 +981,24 @@ impl WorkspaceView {
                 row
             })
             .collect();
-        let active = self.chat_order(cx).into_iter().map(|(repo, id)| (repo, id, false));
-        let finished = self.done_conversations(cx).into_iter().map(|(thread, _)| (thread.repo, thread.id, true));
+        let active = self.chat_order(cx).into_iter().map(|(repo, id)| (ThreadRef { repo, id }, false));
+        let finished = self.done_conversations(cx).into_iter().map(|(thread, _)| (thread, true));
         let conversations = active
             .chain(finished)
-            .filter_map(|(repo, id, done)| {
-                let title = self.workspace.thread(&repo, &id)?.title.clone();
-                let in_repo = repo_of(Some(&repo)).is_some();
-                let mut row = Row::new(Target::Conversation(ar_tasks::ThreadRef { repo: repo.clone(), id }), title);
-                if in_repo {
-                    row = row.repo(label(&repo));
-                }
+            .filter_map(|(thread, done)| {
+                let title = title(&thread)?;
+                let repo = repo_of(Some(&thread.repo)).map(|repo| label(&repo));
+                let mut row = Row::new(Target::Conversation(thread), title);
+                row.repo = repo;
                 if done {
                     row = row.badge("Done");
                 }
                 Some(row)
             })
             .collect();
-        Sources { tickets, documents, reviews, conversations }
+        let projects = crate::quick_open::project_rows(self.tasks.projects());
+        let settings = crate::quick_open::setting_rows(ar_store::settings::schema::defs());
+        Sources { tickets, documents, reviews, conversations, projects, settings }
     }
 
     /// Does what Enter on a row of the search means.
@@ -877,6 +1010,14 @@ impl WorkspaceView {
             Target::Review(id) => self.open_fresh(trail::pull_request(id), window, cx),
             Target::Conversation(thread) => self.open_thread(&thread.repo, &thread.id, window, cx),
             Target::File { folder, path, line } => self.open_found_file(&folder, path, line, window, cx),
+            Target::Project(id) => self.select_project(id, window, cx),
+            Target::Setting(id) => self.open_setting(id, window, cx),
+            Target::Changed { path, .. } => {
+                // The search was over it, and is closed by now.
+                if let Some(screen) = self.review_page() {
+                    screen.update(cx, |screen, cx| screen.select(&path, cx));
+                }
+            }
             Target::Repo(_) => {}
         }
     }
@@ -909,5 +1050,41 @@ impl WorkspaceView {
         } else {
             say(Outcome::warning("That folder isn't a repo here"), cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_closed_ticket_is_found_by_all_the_tickets_search_looks_at() {
+        let task: ar_tasks::Task = serde_json::from_value(serde_json::json!({
+            "id": "t7", "title": "Export the board", "purpose": "As a file", "repo": "/work/site", "status": "done",
+            "aliases": ["WW-3"], "assignee": {"type": "bot", "id": "hubie"}, "created_by": {"type": "operator"},
+            "created": 1, "updated": 1,
+        }))
+        .unwrap();
+        let row = Row::new(Target::Ticket(task.id), task.title.clone())
+            .key(task.key())
+            .words(super::super::board::search_fields(&task).join("\n"));
+        let index = Index::new(Tab::Tickets, vec![row]);
+        for query in ["board", "AH-7", "ww-3", "file", "done", "Hubie", "site", "export hubie done"] {
+            assert_eq!(index.search(query, LIMIT).len(), 1, "{query}");
+        }
+        assert_eq!(index.search("blocked", LIMIT), Vec::<Hit>::new());
+    }
+
+    #[test]
+    fn tabs_without_room_go_into_more() {
+        let widths = [px(40.), px(60.), px(50.), px(100.)];
+        let fit = |room| tabs_that_fit(&widths, px(45.), px(18.), px(room));
+        // All of them with the gaps between, and no More.
+        assert_eq!(fit(262.), 4);
+        // More takes the name of the widest it holds.
+        assert_eq!(fit(261.), 2, "40 + 60 + 50, three gaps and 118 are 280");
+        assert_eq!(fit(226.), 2);
+        assert_eq!(fit(225.), 1);
+        assert_eq!(fit(10.), 0);
     }
 }

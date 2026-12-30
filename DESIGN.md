@@ -233,6 +233,12 @@ icon stands only where no particular bot is meant.
   floating bar, never a field that's always there. It floats over the page's top right corner and moves nothing as it comes and goes:
   the field, "3 of 12", previous, next and close. Enter and Shift+Enter step, Escape closes it and gives the keyboard
   back. Matches are marked in the warning color, the current one stronger.
+- **Global search** (Ctrl+P): what finds things across the app, over any screen, 640px wide with 12 rows of 32px. A tab per
+  kind, in a fixed order; those there's no room for are in **More** at the end, which takes the name of the one
+  shown. Showing a tab moves none of the others, and Tab goes through all of them. It finds whatever a list's own search
+  does, closed, archived and deleted things included, said at the end of their row. What has the words typed comes
+  first in a title, then anywhere else, then what only has the letters. A chat found by its text shows that text, marked,
+  in place of its details. In a pull request's Files, the files it changes come first, under its key.
 - **Process page**: the state, address and folder over a terminal whose first line is the command. **Follow output** floats over
   its end while it's scrolled up. Stop is here, in the title bar, not on the rows of the Processes list.
 - **Run** (a ticket's page): a ghost button with a play icon at the end of the status row, there only while there's

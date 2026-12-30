@@ -161,6 +161,8 @@ named! {
         Documents = "documents",
         PullRequests = "pull_requests",
         Conversations = "conversations",
+        Projects = "projects",
+        Settings = "settings",
     }
 }
 

@@ -59,8 +59,7 @@ impl Documents {
         if self.open(cx).is_some() {
             return main.child(self.page.clone()).into_any_element();
         }
-        let hint = "Pick one in the sidebar, or make one with +.";
-        main.child(empty_state(IconName::FileText, "No document open", hint, None, cx)).into_any_element()
+        main.child(empty_state(IconName::FileText, "Select a document", None, None, cx)).into_any_element()
     }
 }
 

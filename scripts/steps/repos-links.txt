@@ -46,7 +46,7 @@ text Approve
 settled
 shot pull-request
 key Escape
-click Repos
+click last Repos
 notext Search branches
 click Branches: main
 text Local (6)
@@ -54,7 +54,7 @@ settled
 # In the list: the graph under it has the same links.
 click 815 144
 sql SELECT count(*) FROM entities WHERE kind = 'ui_state' AND id = 'chat' AND body LIKE '%19d0000000c-1-0%' => 1
-click Repos
+click last Repos
 click Branches: main
 type signup
 text Local (1)
@@ -64,7 +64,7 @@ settled
 shot more
 click Sign up
 sql SELECT count(*) FROM entities WHERE kind = 'ui_state' AND id = 'chat' AND body LIKE '%19d0000000b-1-0%' => 1
-click Repos
+click last Repos
 click Branches: main
 type ww-9514
 text Local (1)
@@ -78,7 +78,7 @@ key Escape
 click Open pull request PR-1
 text Approve
 key Escape
-click Repos
+click last Repos
 click Open ticket WW-9514
 text Delete ticket
 text Open chat Sign up
@@ -86,14 +86,14 @@ key Escape
 click Open chat Try a dark theme
 sql SELECT count(*) FROM entities WHERE kind = 'ui_state' AND id = 'chat' AND body LIKE '%19d0000000c-1-0%' => 1
 # From the commit panel too.
-click Repos
+click last Repos
 click Merge the greeting
 text Commit Merge the greeting
 click 1064 116
 text Merged
 notext Approve
 key Escape
-click Repos
+click last Repos
 # A ticket the chat takes on shows by itself, before the chat.
 text Branch dark, chat Try a dark theme
 sh python3 scripts/mcp-call.py "Try a dark theme" task_create '{"title": "Darker colors"}'

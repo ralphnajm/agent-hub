@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
@@ -24,8 +23,8 @@ use super::sidebar::{chevron, path_name};
 use super::workspace::WorkspaceView;
 use crate::app_usage::ran;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::parts::{Selectable as _, muted_ink};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::parts::{SidebarRow, heading_button, muted_ink, sidebar_heading, sidebar_note};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text, Type, space};
 use ar_data::app_usage::{Command, How};
 use ar_store::ui_state::{Pane, RepoPage, RepoTab, RepoView, SidebarGroup, SidebarState};
 
@@ -172,35 +171,18 @@ impl WorkspaceView {
 
     /// The sidebar's top row in Repos: its name and Add repo.
     pub(super) fn render_repos_bar(cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        h_flex()
-            .pl_3()
-            .pr_2()
-            .justify_between()
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("Repos"))
-            .child(
-                Button::new("add-repo")
-                    .icon(icon(IconName::Plus, IconSize::Sm))
-                    .ghost()
-                    .small()
-                    .accessibility_label("Add repo")
-                    .tooltip("Add repo")
-                    .on_click(cx.listener(|_, _, window, cx| Self::add_repo_to_repos(window, cx))),
-            )
+        let add = heading_button("add-repo", IconName::Plus, "Add repo")
+            .on_click(cx.listener(|_, _, window, cx| Self::add_repo_to_repos(window, cx)));
+        sidebar_heading("Repos", Some(add.into_any_element()), cx)
     }
 
     /// The repos, by name, each with its files under it while open.
     pub(super) fn render_repos_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let repos = self.repos_by_name();
         if repos.is_empty() {
-            return div()
-                .px_3()
-                .py_2()
-                .text_color(cx.theme().muted_foreground)
-                .child("No repos yet")
-                .into_any_element();
+            return sidebar_note("No repos yet", cx).into_any_element();
         }
-        let mut list = v_flex().gap_0p5();
+        let mut list = v_flex();
         for (index, repo) in repos.iter().enumerate() {
             list = list.child(self.render_repo_row(index, repo, cx));
             if self.sidebar.expanded.contains(&SidebarGroup::Repo(repo.clone()))
@@ -208,18 +190,12 @@ impl WorkspaceView {
             {
                 let page = self.sidebar.repo_page.as_ref();
                 let mark_open = page.is_some_and(|page| page.repo == *repo);
-                let rows = panel.update(cx, |panel, cx| panel.render_tree(1, mark_open, cx));
+                let rows = panel.update(cx, |panel, cx| panel.render_tree(true, mark_open, cx));
                 let tree = if rows.is_empty() {
-                    div()
-                        .pl_10()
-                        .h_7()
-                        .flex()
-                        .items_center()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("No files")
-                        .into_any_element()
+                    // Under the files' names.
+                    sidebar_note("No files", cx).pl(space::XXXL + space::M).into_any_element()
                 } else {
-                    v_flex().mx_1().children(rows).into_any_element()
+                    v_flex().children(rows).into_any_element()
                 };
                 list = list.child(div().id(("repo-tree", index)).child(tree));
             }
@@ -245,57 +221,36 @@ impl WorkspaceView {
             .flatten()
             .collect::<Vec<_>>()
             .join(" · ");
-        h_flex()
-            .id(("repo", index))
-            .role(gpui::Role::ListItem)
+        let toggle = Button::new("repo-toggle")
+            .icon(icon(chevron(open), IconSize::Sm))
+            .ghost()
+            .small()
+            .accessibility_label(SharedString::from(format!("{hide_or_show} of {name}")))
+            .tooltip(hide_or_show)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_repo(&toggled, cx);
+            }));
+        let mut row = SidebarRow::new(("repo", index), name).selected(selected).leading(toggle);
+        if dirty {
+            row = row.trailing(
+                div()
+                    .id("repo-dirty")
+                    .flex_none()
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(theme.warning)
+                    .tooltip(|window, cx| Tooltip::new("Uncommitted changes").build(window, cx)),
+            );
+        }
+        // Last, so that it stays as changes come and go.
+        if let Some(branch) = branch {
+            let branch = div().min_w_0().max_w_1_2().truncate().child(SharedString::from(branch));
+            row = row.trailing(branch.typeset(Type::Meta, cx).text_color(muted_ink(selected, cx)));
+        }
+        row.build(cx)
             .aria_label(SharedString::from(label))
-            .mx_1()
-            .h_8()
-            .pl_0p5()
-            .pr_2()
-            .gap_1()
-            .rounded_md()
-            .tab_index(0)
-            .cursor_pointer()
-            .selectable(selected, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.open_repo_graph(&clicked, cx)))
-            .child(
-                Button::new("repo-toggle")
-                    .icon(icon(chevron(open), IconSize::Sm))
-                    .ghost()
-                    .small()
-                    .accessibility_label(SharedString::from(format!("{hide_or_show} of {name}")))
-                    .tooltip(hide_or_show)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle_repo(&toggled, cx);
-                    })),
-            )
-            .child(icon(IconName::Repo, IconSize::Md).text_color(muted_ink(selected, cx)))
-            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(name.clone())))
-            .when_some(branch, |row, branch| {
-                row.child(
-                    div()
-                        .flex_shrink(1.)
-                        .min_w_0()
-                        .max_w_1_2()
-                        .truncate()
-                        .text(Text::Xs, cx)
-                        .text_color(muted_ink(selected, cx))
-                        .child(SharedString::from(branch)),
-                )
-            })
-            .when(dirty, |row| {
-                row.child(
-                    div()
-                        .id("repo-dirty")
-                        .flex_none()
-                        .size(px(6.))
-                        .rounded_full()
-                        .bg(theme.warning)
-                        .tooltip(|window, cx| Tooltip::new("Uncommitted changes").build(window, cx)),
-                )
-            })
             .context_menu(move |menu, _, _| {
                 let (chat, reveal, settings) = (view.clone(), menu_repo.clone(), view.clone());
                 let (chat_repo, settings_repo) = (menu_repo.clone(), menu_repo.clone());

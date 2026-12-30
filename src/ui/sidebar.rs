@@ -16,7 +16,7 @@ use super::resize_handle::Split;
 use super::workspace::WorkspaceView;
 use super::{OpenSettings, ToggleSidebar};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, NAV_BUTTON_SIZE, NAV_RAIL_WIDTH, SizeExt as _, TITLE_BAR_CONTROL_SIZE, Text};
+use crate::ui::sizes::{IconSize, NAV_BUTTON_SIZE, NAV_RAIL_WIDTH, SizeExt as _, TITLE_BAR_CONTROL_SIZE, Text, space};
 use ar_data::app_usage::{Command, How};
 use ar_store::settings::schema::Tab;
 use ar_store::ui_state::SidebarState;
@@ -275,7 +275,7 @@ impl WorkspaceView {
             Rail::Inbox => self.render_inbox_sidebar(window, cx),
             Rail::Conversations => self.render_conversations(cx),
             Rail::Tasks => self.render_tickets_sidebar(cx),
-            Rail::Reviews => self.render_reviews_sidebar(cx),
+            Rail::Reviews => self.render_reviews_sidebar(window, cx),
             Rail::Repos => self.render_repos_sidebar(cx),
             Rail::Documents => self.documents.update(cx, |documents, cx| documents.render_tree(cx)),
             Rail::Settings => self.app_settings.as_ref().map_or_else(
@@ -289,8 +289,7 @@ impl WorkspaceView {
             .w(width)
             .h_full()
             .flex_none()
-            .py_2()
-            .gap_2()
+            .py(space::S)
             .text(Text::Sm, cx)
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
@@ -298,7 +297,7 @@ impl WorkspaceView {
             .border_color(theme.sidebar_border)
             .when_some(input, |sidebar, input| {
                 sidebar.child(
-                    div().px_2().child(
+                    div().px(space::S).pb(space::S).child(
                         Input::new(&input)
                             .small()
                             .cleanable(true)

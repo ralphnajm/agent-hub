@@ -1,21 +1,20 @@
-//! A review as one row of a list: its key, title, where it is, its open
-//! threads and when it last moved, with its state and who asked for it where
-//! the list's heading leaves them open. It holds no state
+//! A review as one row of a list: its state's icon, title and open threads,
+//! then its key, where it is and when it last moved, with its ticket, who asked
+//! for it and how it ended once it's done. It holds no state
 //! of the list showing it, so the Reviews screen and any other list (a
 //! search) draw it the same; the caller adds what a click does.
 
 use std::path::Path;
 
 use gpui::{
-    App, InteractiveElement as _, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, div,
+    App, Div, Hsla, ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, div,
 };
-use gpui_component::{h_flex, v_flex};
+use gpui_component::h_flex;
 
 use crate::ui::host_mark::host_mark;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::parts::{Selectable as _, muted_ink};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::parts::{Selectable as _, SidebarRow, muted_ink};
+use crate::ui::sizes::{IconSize, SizeExt as _, Type, space};
 use ar_tasks::model::PullRequestState;
 use ar_tasks::{Host, PullRequest, PullRequestId, Tasks, review_activity};
 
@@ -83,13 +82,14 @@ impl PullRequestRow {
         crate::ui::sidebar::matches_query(query, &self.search_fields())
     }
 
-    /// What the second line says: its key, when it last moved, then where, whose and how it stands.
-    fn meta(&self, time: String) -> String {
+    /// What the second line says: its key and where it is; of a done one, also whose it was and how it
+    /// ended, which its list doesn't.
+    fn meta(&self) -> String {
+        let done = self.requester.is_some();
         [
             Some(self.key.clone()),
-            Some(time),
             self.repo.clone(),
-            self.ticket_key.clone(),
+            self.ticket_key.clone().filter(|_| done),
             self.requester.clone(),
             (!self.waits).then(|| self.state_label.clone()),
         ]
@@ -99,45 +99,38 @@ impl PullRequestRow {
         .join(" · ")
     }
 
-    /// The row, for the caller to add its click to. `selected` marks the review open, `cursor` the
-    /// one the keys are on; neither changes its size.
-    pub fn render(&self, selected: bool, cursor: bool, now: i64, cx: &App) -> Stateful<gpui::Div> {
-        let time = ar_store::threads::relative_time(now, self.activity);
-        let threads = (self.open_threads > 0).then(|| {
-            h_flex()
-                .flex_none()
-                .gap_1()
-                .child(icon(IconName::Chat, IconSize::Sm))
-                .child(SharedString::from(self.open_threads.to_string()))
-        });
-        v_flex()
-            .id(SharedString::from(format!("review-row-{}", self.id.0)))
-            .role(gpui::Role::ListItem)
-            .aria_label(SharedString::from(format!("{} {}", self.key, self.title)))
-            .mx_1()
-            .px_2()
-            .py_1p5()
-            .min_w_0()
-            .rounded_md()
-            // The room of the border it had, whose place the ring takes.
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .tab_index(0)
-            .cursor_pointer()
-            .selectable(selected, cx)
-            .keys_here(cursor, cx)
-            .child(div().w_full().min_w_0().truncate().child(SharedString::from(self.title.clone())))
-            .child(
+    /// The row, for the caller to add its click to, led by its state's icon, `mark`. `selected` marks
+    /// the pull request open, `cursor` the one the keys are on; neither changes its size.
+    pub fn render(
+        &self,
+        mark: Option<(IconName, Hsla)>,
+        selected: bool,
+        cursor: bool,
+        now: i64,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let mut row = SidebarRow::new(SharedString::from(format!("review-row-{}", self.id.0)), self.title.clone())
+            .selected(selected)
+            .detail(self.meta())
+            .time(ar_store::threads::relative_time(now, self.activity));
+        if let Some((glyph, color)) = mark {
+            row = row.leading(icon(glyph, IconSize::Md).text_color(color));
+        }
+        if let Some(host) = self.host {
+            row = row.detail_mark(div().flex_none().child(host_mark(host, cx)));
+        }
+        if self.open_threads > 0 {
+            row = row.trailing(
                 h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap_1()
-                    .text(Text::Xs, cx)
+                    .flex_none()
+                    .gap(space::XS)
+                    .typeset(Type::Count, cx)
                     .text_color(muted_ink(selected, cx))
-                    .children(self.host.map(|host| div().flex_none().child(host_mark(host, cx))))
-                    .child(div().flex_1().min_w_0().truncate().child(SharedString::from(self.meta(time))))
-                    .children(threads),
-            )
+                    .child(icon(IconName::Chat, IconSize::Sm))
+                    .child(SharedString::from(self.open_threads.to_string())),
+            );
+        }
+        row.build(cx).aria_label(SharedString::from(format!("{} {}", self.key, self.title))).keys_here(cursor, cx)
     }
 }
 
@@ -166,12 +159,12 @@ mod tests {
     }
 
     #[test]
-    fn second_line_leads_with_key_and_time() {
+    fn second_line_leads_with_key_and_repo() {
         let mut full = row(Some("wg"), Some("AH-291"), None);
-        assert_eq!(full.meta("now".into()), "PR-21 · now · wg · AH-291");
+        assert_eq!(full.meta(), "PR-21 · wg");
         full.requester = Some("Do you have linear access?".into());
         (full.waits, full.state_label) = (false, PullRequestState::Merged.label());
-        assert_eq!(full.meta("now".into()), "PR-21 · now · wg · AH-291 · Do you have linear access? · Merged");
-        assert_eq!(row(None, None, None).meta("2h ago".into()), "PR-21 · 2h ago");
+        assert_eq!(full.meta(), "PR-21 · wg · AH-291 · Do you have linear access? · Merged");
+        assert_eq!(row(None, None, None).meta(), "PR-21");
     }
 }

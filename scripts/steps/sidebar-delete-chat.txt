@@ -20,7 +20,7 @@ type draft for deletion
 sql SELECT count(*) FROM entities WHERE kind = 'thread_draft' => 1
 # Its agent's process, as the stand-in noted it with the turn. The idle chat has none.
 sh python3 -c 'import json, os; turns = open(os.environ["XDG"] + "/state/hub-prompts.jsonl").read().splitlines(); print(json.loads(turns[-1])["pid"])' > "$XDG/agent-pid" && kill -0 "$(cat "$XDG/agent-pid")"
-rclick 180 131
+rclick 180 158
 text Delete
 key Up Return
 text Delete this chat?
@@ -29,7 +29,7 @@ shot confirm
 key Escape
 notext Delete this chat?
 entity thread "title=go slow" state=running
-rclick 180 131
+rclick 180 158
 text Delete
 key Up Return
 text Delete this chat?

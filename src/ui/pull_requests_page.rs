@@ -5,12 +5,12 @@
 //! has the same screen (`pages.rs`), which stays as long as it's in a path.
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
     div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{WindowExt as _, v_flex};
 
 use super::board::Rail;
 use super::conversation_history::{history_empty, history_link, history_page};
@@ -22,7 +22,8 @@ use super::workspace::WorkspaceView;
 use crate::clock::now;
 use crate::ui::icons::IconName;
 use crate::ui::outcomes::{Outcome, say};
-use crate::ui::sizes::{SizeExt as _, Text};
+use crate::ui::parts::{sidebar_heading, sidebar_note};
+use crate::ui::sizes::space;
 use ar_tasks::{PullRequestId, ThreadRef};
 
 /// How many reviews' screens stay alive, the last ones shown, besides those in a path.
@@ -283,12 +284,18 @@ impl WorkspaceView {
         cx.stop_propagation();
     }
 
+    /// The icon of where review `id` stands.
+    fn review_mark(&self, id: PullRequestId, cx: &App) -> Option<(IconName, Hsla)> {
+        self.tasks.tasks().review(id).map(|review| super::pull_request::state_icon(review, cx))
+    }
+
     /// The sidebar: the open reviews by section, and the link to the history of the done ones.
-    pub(super) fn render_reviews_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+    pub(super) fn render_reviews_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let listing = self.review_listing();
         let (now, selected) = (now(), self.sidebar.review.map(PullRequestId));
-        let cursor = self.reviews_page.cursor;
+        // The keyboard's ring, which a click doesn't bring.
+        let keys = self.reviews_page.focus.is_focused(window) && window.last_input_was_keyboard();
+        let cursor = self.reviews_page.cursor.filter(|_| keys);
         let total: usize = listing.sections.iter().map(|(_, rows)| rows.len()).sum();
 
         let mut list: Vec<AnyElement> = Vec::new();
@@ -301,26 +308,12 @@ impl WorkspaceView {
                 Section::WaitingOnOthers => "Waiting on others",
             };
             let heading = SharedString::from(format!("{label} · {}", rows.len()));
-            list.push(
-                h_flex()
-                    .id(SharedString::from(format!("reviews-section-{label}")))
-                    .mx_1()
-                    .px_2()
-                    .h_7()
-                    .gap_1p5()
-                    .rounded_md()
-                    .text(Text::Xs, cx)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
-                    .role(gpui::Role::Heading)
-                    .aria_label(heading.clone())
-                    .child(heading)
-                    .into_any_element(),
-            );
+            let heading = sidebar_heading(heading, None, cx);
+            list.push(heading.when(!list.is_empty(), |heading| heading.mt(space::L)).into_any_element());
             for row in rows {
                 let id = row.id;
                 list.push(
-                    row.render(selected == Some(id), cursor == Some(id), now, cx)
+                    row.render(self.review_mark(id, cx), selected == Some(id), cursor == Some(id), now, cx)
                         .on_click(cx.listener(move |this, _, window, cx| this.select_review(id, true, window, cx)))
                         .into_any_element(),
                 );
@@ -337,16 +330,10 @@ impl WorkspaceView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .pt_2()
-                    .gap_0p5()
                     .overflow_y_scroll()
                     .track_scroll(&self.sidebar_scroll[&Rail::Reviews])
                     .children(list)
-                    .when(total == 0, |list| {
-                        list.child(
-                            div().px_3().py_2().text_color(theme.muted_foreground).child("No open pull requests"),
-                        )
-                    }),
+                    .when(total == 0, |list| list.child(sidebar_note("No open pull requests", cx))),
             )
             .into_any_element()
     }
@@ -397,7 +384,7 @@ impl WorkspaceView {
                 .pb_4()
                 .children(rows.into_iter().map(|row| {
                     let id = row.id;
-                    row.render(false, false, now, cx)
+                    row.render(self.review_mark(id, cx), false, false, now, cx)
                         .on_click(cx.listener(move |this, _, window, cx| this.select_review(id, true, window, cx)))
                 }))
                 .into_any_element()
@@ -411,14 +398,7 @@ impl WorkspaceView {
         let body = match screen {
             Some(screen) => div().size_full().child(screen).into_any_element(),
             None if self.review_history_showing() => return self.render_review_history(cx),
-            None => empty_state(
-                IconName::GitPullRequest,
-                "No pull request open",
-                "Pick a pull request from the list, or press Enter on one.",
-                None,
-                cx,
-            )
-            .into_any_element(),
+            None => empty_state(IconName::GitPullRequest, "Select a pull request", None, None, cx).into_any_element(),
         };
         div().flex_1().min_w_0().h_full().child(body).into_any_element()
     }

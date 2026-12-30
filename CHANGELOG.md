@@ -74,6 +74,9 @@ notes of its GitHub release.
 ### Changed
 
 - An agent at work shows as the status circle, whose outline slowly changes shape and settles into the status icon when the work ends. It replaces the dotted orbs everywhere, moves alike for all work, and is as large as the icons beside it. Waiting for you is the still circle in the warning color. With Animations off in Settings, work is a still half-filled circle.
+- The sidebars of Inbox, Conversations, Tickets, Pull requests, Repos and Documents are the same: one heading, one height of rows, names that start at one edge, and nothing that moves when you point at a row or open it. An unread chat or inbox entry has a bolder title and a dot at its left. In the inbox and in Pull requests the title comes first, with the key and the time under it, and pull requests show their state as an icon. History shows its count only when there's something in it.
+- A project that isn't in progress has its own row in the Tickets sidebar while it's open, selected like any other.
+- The Documents sidebar has no search field any more: Ctrl+P finds documents.
 - The selected row looks the same in every list, a neutral fill that stays as it is under the pointer, and no other row looks like it. A thin blue ring shows where the keyboard is.
 - Comments on tickets and pull requests are sent with the round button chats have. It's off while there's nothing to send, and its shortcut is in its tooltip.
 - A project's tabs show their count beside the name, and the arrow keys move between them.

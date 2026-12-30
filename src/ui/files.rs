@@ -31,7 +31,7 @@ use crate::data::Live;
 use crate::ui::avatar::Who;
 use crate::ui::empty::empty_state;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::parts::Selectable as _;
+use crate::ui::parts::{Selectable as _, SidebarRow};
 use crate::ui::resize_handle::{Split, pane_visible};
 use crate::ui::syntax;
 
@@ -867,7 +867,7 @@ impl FilesPanel {
     }
 
     fn render_files(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let rows = self.render_tree(0, true, cx);
+        let rows = self.render_tree(false, true, cx);
         if rows.is_empty() {
             let hint = "The workspace folder has no files yet.";
             return empty_state(IconName::FileTree, "No files", hint, None, cx).into_any_element();
@@ -876,19 +876,24 @@ impl FilesPanel {
     }
 
     /// The rows of the file tree, its open folders' entries under them,
-    /// indented from `depth`: a folder's row opens or closes it, a file's
-    /// opens it. `mark_open` marks the open file's row. Folders are read
+    /// indented: a folder's row opens or closes it, a file's opens it. In a
+    /// `sidebar` they're its rows, under the repo's. `mark_open` marks the open file's row. Folders are read
     /// when first shown, without what git ignores.
-    pub fn render_tree(&mut self, depth: usize, mark_open: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub fn render_tree(&mut self, sidebar: bool, mark_open: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let mut rows = Vec::new();
-        self.tree("", depth, &mut rows, cx);
+        self.tree("", usize::from(sidebar), &mut rows, cx);
         let changes = self.folder.read(cx).changes.clone();
         let open = self.open_path().filter(|_| mark_open).map(str::to_owned);
         let items = rows.into_iter().enumerate().map(|(index, (depth, entry))| {
             #[allow(clippy::cast_precision_loss)]
             let indent = px(8. + depth as f32 * 14.);
             let Some(entry) = entry else {
+                if sidebar {
+                    let row = SidebarRow::new(("loading-folder", index), "Loading…").depth(depth).keys_in_list();
+                    let row = row.build(cx).role(gpui::Role::Status).cursor_default();
+                    return row.text_color(theme.muted_foreground).into_any_element();
+                }
                 return h_flex()
                     .id(("loading-folder", index))
                     .role(gpui::Role::Status)
@@ -911,35 +916,42 @@ impl FilesPanel {
                 (true, false) => IconName::ChevronRight,
                 (false, _) => IconName::File,
             };
-            let row = h_flex()
-                .id(("file", index))
-                .role(gpui::Role::TreeItem)
-                .aria_label(SharedString::from(entry.name.clone()))
-                .pl(indent)
-                .pr_2()
-                .h_7()
-                .gap_1p5()
-                .rounded_md()
-                .cursor_pointer()
-                .selectable(!entry.is_dir && open.as_deref() == Some(entry.path.as_str()), cx)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if entry.is_dir {
-                        this.toggle_dir(path.clone(), cx);
-                    } else {
-                        this.pick_file(&path, window, cx);
-                    }
-                }))
-                .child(icon(glyph, IconSize::Sm).text_color(theme.muted_foreground))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .when_some(kind, |this, kind| this.text_color(kind_color(kind, cx)))
-                        .when(holds_changes, |this| this.text_color(theme.warning))
-                        .child(SharedString::from(entry.name.clone())),
-                )
-                .when_some(kind, |this, kind| this.child(kind_badge(kind, cx)));
+            let name = SharedString::from(entry.name.clone());
+            let selected = !entry.is_dir && open.as_deref() == Some(entry.path.as_str());
+            let color = kind.map(|kind| kind_color(kind, cx)).or(holds_changes.then_some(theme.warning));
+            let badge = kind.map(|kind| kind_badge(kind, cx));
+            let glyph = icon(glyph, IconSize::Sm);
+            let row = if sidebar {
+                let mut row = SidebarRow::new(("file", index), name).depth(depth).selected(selected).leading(glyph);
+                if let Some(color) = color {
+                    row = row.color(color);
+                }
+                if let Some(badge) = badge {
+                    row = row.trailing(badge);
+                }
+                row.build(cx)
+            } else {
+                h_flex()
+                    .id(("file", index))
+                    .aria_label(name.clone())
+                    .pl(indent)
+                    .pr_2()
+                    .h_7()
+                    .gap_1p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .selectable(selected, cx)
+                    .child(glyph.text_color(theme.muted_foreground))
+                    .child(div().flex_1().min_w_0().truncate().when_some(color, gpui::Styled::text_color).child(name))
+                    .children(badge)
+            };
+            let row = row.role(gpui::Role::TreeItem).on_click(cx.listener(move |this, _, window, cx| {
+                if entry.is_dir {
+                    this.toggle_dir(path.clone(), cx);
+                } else {
+                    this.pick_file(&path, window, cx);
+                }
+            }));
             let Some((view, path)) = history else { return row.into_any_element() };
             row.context_menu(move |menu, _, _| {
                 let (view, path) = (view.clone(), path.clone());

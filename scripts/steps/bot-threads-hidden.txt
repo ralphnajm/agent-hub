@@ -45,7 +45,7 @@ notext Leave a comment…
 # Not in History, once it's done.
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t2", "status": "done"}'
 entity thread "title=Task AH-2: Quick look" state=done
-click History, 0
+click History
 text No chats in history
 notext Task AH-2: Quick look
 shot history

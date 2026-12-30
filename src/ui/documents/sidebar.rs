@@ -1,19 +1,18 @@
-//! Documents' sidebar: the search, what makes folders and documents, and the folder tree.
+//! Documents' sidebar: what makes folders and documents, and the folder tree.
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
-    Window, div, prelude::FluentBuilder as _,
+    AnyElement, AppContext as _, Context, ElementId, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
+    prelude::FluentBuilder as _,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Input;
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Sizable as _, v_flex};
 
 use super::Documents;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::parts::{Selectable as _, muted_ink};
-use crate::ui::sidebar::{chevron, matches_query};
+use crate::ui::parts::{SidebarRow, heading_button, sidebar_heading, sidebar_note};
+use crate::ui::sidebar::chevron;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::ui_state::SidebarGroup;
 use ar_tasks::documents::{DocId, DocState, Document, Folder, FolderId};
@@ -48,98 +47,42 @@ impl Render for Dragged {
     }
 }
 
-/// How far a row at `depth` is from the left.
-fn indent(depth: usize) -> gpui::Pixels {
-    #[allow(clippy::cast_precision_loss)]
-    gpui::px(4. + depth as f32 * 14.)
+fn row_id(kind: &'static str, id: u64) -> ElementId {
+    (kind, usize::try_from(id).unwrap_or_default()).into()
 }
 
 /// One row of the tree: how deep it is, and what it shows.
 enum Row {
     Folder { folder: Folder, depth: usize },
-    Document { doc: Box<Document>, depth: usize, place: Option<String> },
+    Document { doc: Box<Document>, depth: usize },
 }
 
 impl Documents {
-    /// The title and the buttons above the tree: making a folder or a document, and the search.
+    /// The section's name above the tree, and what makes a folder or a document.
     pub fn render_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let (this, target) = (cx.weak_entity(), self.target);
-        v_flex()
-            .gap_2()
-            .child(
-                h_flex()
-                    .pl_3()
-                    .pr_2()
-                    .justify_between()
-                    .child(
-                        div().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("Documents"),
-                    )
-                    .child(
-                        Button::new("documents-new")
-                            .icon(icon(IconName::Plus, IconSize::Sm))
-                            .ghost()
-                            .small()
-                            .accessibility_label("New")
-                            .tooltip("New document or folder")
-                            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
-                                let (document, folder) = (this.clone(), this.clone());
-                                menu.item(
-                                    PopupMenuItem::new("New document")
-                                        .icon(icon(IconName::FilePlus, IconSize::Sm))
-                                        .on_click(move |_, window, cx| {
-                                            let _ =
-                                                document.update(cx, |this, cx| this.new_document(target, window, cx));
-                                        }),
-                                )
-                                .item(
-                                    PopupMenuItem::new("New folder")
-                                        .icon(icon(IconName::FolderPlus, IconSize::Sm))
-                                        .on_click(move |_, window, cx| {
-                                            let _ = folder.update(cx, |this, cx| this.new_folder(target, window, cx));
-                                        }),
-                                )
-                            }),
+        let new = heading_button("documents-new", IconName::Plus, "New")
+            .tooltip("New document or folder")
+            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
+                let (document, folder) = (this.clone(), this.clone());
+                menu.item(PopupMenuItem::new("New document").icon(icon(IconName::FilePlus, IconSize::Sm)).on_click(
+                    move |_, window, cx| {
+                        let _ = document.update(cx, |this, cx| this.new_document(target, window, cx));
+                    },
+                ))
+                .item(
+                    PopupMenuItem::new("New folder").icon(icon(IconName::FolderPlus, IconSize::Sm)).on_click(
+                        move |_, window, cx| {
+                            let _ = folder.update(cx, |this, cx| this.new_folder(target, window, cx));
+                        },
                     ),
-            )
-            .child(
-                div().px_2().child(
-                    Input::new(&self.search)
-                        .small()
-                        .cleanable(true)
-                        .prefix(icon(IconName::Search, IconSize::Sm).text_color(theme.muted_foreground)),
-                ),
-            )
-            .into_any_element()
-    }
-
-    fn query(&self, cx: &App) -> String {
-        self.search.read(cx).value().trim().to_lowercase()
-    }
-
-    /// The rows to show: the folders opened with their documents; or, while searching, the
-    /// documents matching. Archived documents aren't listed.
-    fn rows(&self, cx: &App) -> Vec<Row> {
-        let query = self.query(cx);
-        let mut rows = Vec::new();
-        if query.is_empty() {
-            self.folder_rows(None, 0, &mut rows);
-        } else {
-            for doc in self.library.docs.iter().filter(|doc| doc.state == DocState::Active) {
-                if matches_query(&query, &[&doc.title, &doc.id.key()]) {
-                    let place = doc.folder.map(|folder| self.folder_path(folder));
-                    rows.push(Row::Document { doc: Box::new(doc.clone()), depth: 0, place });
-                }
-            }
-            rows.sort_by_key(|row| match row {
-                Row::Document { doc, .. } => doc.title.to_lowercase(),
-                Row::Folder { .. } => String::new(),
+                )
             });
-        }
-        rows
+        sidebar_heading("Documents", Some(new.into_any_element()), cx).into_any_element()
     }
 
-    /// The folders in `parent` with what they hold, then the documents there.
+    /// The folders in `parent` with what those opened hold, then the documents there. Archived
+    /// documents aren't listed.
     fn folder_rows(&self, parent: Option<FolderId>, depth: usize, rows: &mut Vec<Row>) {
         for folder in self.library.folders.iter().filter(|folder| folder.parent == parent) {
             rows.push(Row::Folder { folder: folder.clone(), depth });
@@ -150,40 +93,33 @@ impl Documents {
         let mut docs: Vec<&Document> =
             self.library.docs.iter().filter(|doc| doc.folder == parent && doc.state == DocState::Active).collect();
         docs.sort_by_key(|doc| (doc.title.to_lowercase(), doc.id));
-        rows.extend(docs.into_iter().map(|doc| Row::Document { doc: Box::new(doc.clone()), depth, place: None }));
+        rows.extend(docs.into_iter().map(|doc| Row::Document { doc: Box::new(doc.clone()), depth }));
     }
 
     /// The folder tree.
     pub fn render_tree(&self, cx: &mut Context<Self>) -> AnyElement {
-        let rows = self.rows(cx);
-        let searching = !self.query(cx).is_empty();
+        let mut rows = Vec::new();
+        self.folder_rows(None, 0, &mut rows);
         let empty = rows.is_empty();
         let root = cx.weak_entity();
-        let mut list = v_flex().gap_0p5();
+        let mut list = v_flex();
         for row in rows {
             list = list.child(match row {
                 Row::Folder { folder, depth } => self.render_folder(&folder, depth, cx),
-                Row::Document { doc, depth, place } => self.render_document_row(&doc, depth, place, cx),
+                Row::Document { doc, depth } => self.render_document_row(&doc, depth, cx),
             });
         }
         v_flex()
             .id("documents-tree")
             .size_full()
             .min_h_32()
-            .gap_1()
             // Dropped on bare ground, a row goes back to the library's root.
             .drag_over::<Dragged>(|style, _, _, cx| style.bg(cx.theme().sidebar_accent.opacity(0.4)))
             .on_drop(move |dragged: &Dragged, _, cx| {
                 let _ = root.update(cx, |this, cx| this.drop_on(&dragged.item, None, cx));
             })
             .child(list)
-            .when(empty, |tree| {
-                tree.child(div().px_3().py_2().text_color(cx.theme().muted_foreground).child(if searching {
-                    "No documents match"
-                } else {
-                    "No documents yet"
-                }))
-            })
+            .when(empty, |tree| tree.child(sidebar_note("No documents yet", cx)))
             .into_any_element()
     }
 
@@ -196,7 +132,6 @@ impl Documents {
     }
 
     fn render_folder(&self, folder: &Folder, depth: usize, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let id = folder.id;
         let group = SidebarGroup::DocFolder(id.0);
         let open = self.is_open(&group);
@@ -209,19 +144,22 @@ impl Documents {
         let destinations = self.destinations(|dest| dest != id && !self.within(dest, id));
         let dragged = Dragged { item: Item::Folder(id), label: SharedString::from(folder.name.clone()) };
         let toggled = group.clone();
-        h_flex()
-            .id(ElementId::from(("doc-folder", usize::try_from(id.0).unwrap_or_default())))
-            .role(gpui::Role::ListItem)
+        let mut row = SidebarRow::new(row_id("doc-folder", id.0), folder.name.clone())
+            .depth(depth)
+            .selected(selected)
+            .leading(icon(chevron(open), IconSize::Sm));
+        if let Some(input) = renaming {
+            let field = div().child(Input::new(&input).small()).on_key_down(cx.listener(
+                |this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.cancel_rename(cx);
+                    }
+                },
+            ));
+            row = row.editing(field);
+        }
+        row.build(cx)
             .aria_label(SharedString::from(format!("Folder {}", folder.name)))
-            .mx_1()
-            .h_8()
-            .pl(indent(depth))
-            .pr_2()
-            .gap_1()
-            .rounded_md()
-            .tab_index(0)
-            .cursor_pointer()
-            .selectable(selected, cx)
             .drag_over::<Dragged>(|style, _, _, cx| {
                 style.bg(cx.theme().sidebar_accent).border_1().border_color(cx.theme().ring)
             })
@@ -240,29 +178,6 @@ impl Documents {
                 this.target = Some(id);
                 this.toggle(toggled.clone(), cx);
             }))
-            .child(icon(chevron(open), IconSize::Sm).text_color(theme.muted_foreground))
-            .child(
-                icon(if open { IconName::FolderOpen } else { IconName::Folder }, IconSize::Md)
-                    .text_color(muted_ink(selected, cx)),
-            )
-            .child(match renaming {
-                Some(input) => div()
-                    .flex_1()
-                    .min_w_0()
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                        if event.keystroke.key == "escape" {
-                            this.cancel_rename(cx);
-                        }
-                    }))
-                    .child(Input::new(&input).small())
-                    .into_any_element(),
-                None => div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(SharedString::from(folder.name.clone()))
-                    .into_any_element(),
-            })
             .context_menu({
                 let name = folder.name.clone();
                 move |menu, window, cx| {
@@ -310,51 +225,21 @@ impl Documents {
             .into_any_element()
     }
 
-    fn render_document_row(
-        &self,
-        doc: &Document,
-        depth: usize,
-        place: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
+    fn render_document_row(&self, doc: &Document, depth: usize, cx: &mut Context<Self>) -> AnyElement {
         let key = doc.id;
         let selected = self.open(cx) == Some(key);
-        let archived = doc.state == DocState::Archived;
         let view = cx.weak_entity();
         let destinations = self.destinations(|_| true);
         let current = doc.folder;
         let dragged = Dragged { item: Item::Document(key), label: SharedString::from(doc.title.clone()) };
-        h_flex()
-            .id(ElementId::from(("doc-row", usize::try_from(key.0).unwrap_or_default())))
-            .role(gpui::Role::ListItem)
+        SidebarRow::new(row_id("doc-row", key.0), doc.title.clone())
+            .depth(depth)
+            .selected(selected)
+            .leading(icon(IconName::FileText, IconSize::Md))
+            .build(cx)
             .aria_label(SharedString::from(format!("{key} {}", doc.title)))
-            .mx_1()
-            .h_8()
-            .pl(indent(depth))
-            .pr_2()
-            .gap_1()
-            .rounded_md()
-            .tab_index(0)
-            .cursor_pointer()
-            .when(archived, |row| row.text_color(theme.muted_foreground))
-            .selectable(selected, cx)
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .on_click(cx.listener(move |this, _, _, cx| this.pick(key, cx)))
-            .child(icon(IconName::FileText, IconSize::Md).text_color(muted_ink(selected, cx)))
-            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(doc.title.clone())))
-            .when_some(place, |row, place| {
-                row.child(
-                    div()
-                        .flex_shrink(1.)
-                        .min_w_0()
-                        .max_w_1_2()
-                        .truncate()
-                        .text(Text::Xs, cx)
-                        .text_color(theme.muted_foreground)
-                        .child(SharedString::from(place)),
-                )
-            })
             .context_menu({
                 move |menu, window, cx| {
                     let (rename, archive, mover) = (view.clone(), view.clone(), view.clone());
@@ -374,14 +259,11 @@ impl Documents {
                     })
                     .separator()
                     .item(
-                        PopupMenuItem::new(if archived { "Restore" } else { "Archive" })
-                            .icon(icon(
-                                if archived { IconName::ArchiveRestore } else { IconName::Archive },
-                                IconSize::Sm,
-                            ))
-                            .on_click(move |_, _, cx| {
-                                let _ = archive.update(cx, |this, cx| this.set_archived(key, !archived, cx));
-                            }),
+                        PopupMenuItem::new("Archive").icon(icon(IconName::Archive, IconSize::Sm)).on_click(
+                            move |_, _, cx| {
+                                let _ = archive.update(cx, |this, cx| this.set_archived(key, true, cx));
+                            },
+                        ),
                     )
                 }
             })

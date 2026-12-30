@@ -8,14 +8,13 @@ use gpui::{
     AnyElement, Context, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window, div,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::ContextMenuExt as _;
-use gpui_component::{ActiveTheme as _, Sizable as _, v_flex};
+use gpui_component::{ActiveTheme as _, v_flex};
 
 use super::board::{Rail, Showing};
 use super::filter::quick::{self, OnQuick, QuickEdit};
 use super::filter::{Clock, QuickFilter, Tone};
-use super::parts::{SidebarRow, muted_ink, sidebar_heading};
+use super::parts::{SidebarRow, heading_button, muted_ink, sidebar_heading};
 use super::task_filters::{Facts, view_count, view_icon};
 use super::tickets_view::TicketScope;
 use super::workspace::WorkspaceView;
@@ -89,7 +88,8 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// The sidebar: the views of all tickets, then the projects in progress and All projects.
+    /// The sidebar: the views of all tickets, then the projects in progress, All projects, and the project
+    /// open if it's none of those.
     pub(super) fn render_tickets_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let page = self.tickets_page();
         let open = self.open_project().filter(|_| page == TicketsPage::Project).map(|project| project.id);
@@ -99,13 +99,11 @@ impl WorkspaceView {
             .iter()
             .filter(|project| !project.archived && project.status == ProjectStatus::Started)
             .collect();
-        // A project that isn't in progress is behind All projects, so that row stays marked.
-        let listed = open.is_some_and(|id| started.iter().any(|project| project.id == id));
-        let new_ticket = Button::new("tickets-new")
-            .icon(icon(IconName::Plus, IconSize::Sm))
-            .ghost()
-            .small()
-            .accessibility_label("New ticket")
+        // One that isn't in progress has a row while it's open: the last, so that no other moves.
+        let visiting = self
+            .open_project()
+            .filter(|project| open == Some(project.id) && !started.iter().any(|listed| listed.id == project.id));
+        let new_ticket = heading_button("tickets-new", IconName::Plus, "New ticket")
             .tooltip("New ticket (N)")
             .on_click(cx.listener(|this, _, window, cx| this.run(Command::NewTicket, How::Button, window, cx)));
         let projects: Vec<AnyElement> =
@@ -118,11 +116,12 @@ impl WorkspaceView {
             .children(projects)
             .child(
                 SidebarRow::new("sidebar-all-projects", "All projects")
-                    .selected(page == TicketsPage::Projects || (page == TicketsPage::Project && !listed))
+                    .selected(page == TicketsPage::Projects)
                     .leading(icon(IconName::Cube, IconSize::Md))
                     .build(cx)
                     .on_click(cx.listener(|this, _, window, cx| this.show_all_projects(window, cx))),
             )
+            .children(visiting.map(|project| self.sidebar_project_row(project, true, cx)))
             .into_any_element()
     }
 

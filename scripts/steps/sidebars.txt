@@ -1,0 +1,142 @@
+# Every section's sidebar is made of the same parts: a heading 8px under the bar, rows whose text
+# starts at one edge, and one selected row, told apart from the one under the pointer and the one
+# with the keyboard. Nothing moves as a row is hovered, selected or read. One picture each, at both
+# densities.
+# setup: mkdir -p "$XDG/data/agent-hub/bots/hubie/memory" && printf '%s' '{"version":3,"id":"hubie","name":"Hubie","agent":"hub","access":"all","thread":"19d0000000b-1-0","created":0}' > "$XDG/data/agent-hub/bots/hubie/bot.json" && printf 'Plan.' > "$XDG/data/agent-hub/bots/hubie/instructions.md"
+# setup: python3 "$ROOT/scripts/seed-thread.py" "$XDG" "$XDG/data/agent-hub/bots/hubie" 19d0000000b-1-0 "Hubie chat"
+# setup: printf '\nMore about the demo.\n' >> "$REPO/README.md" && "$ROOT/scripts/commit-work.sh" "$REPO" "Say more"
+click 835 444
+type review the demo
+key Return
+item OK: review the demo
+key ctrl+n
+click 835 444
+type second chat
+key Return
+item OK: second chat
+sh python3 scripts/mcp-call.py "review the demo" pull_request_open '{"target":"main","title":"Check the demo","summary":"Says more."}' "Pull request PR-1 is open"
+# Apart by a second, which is what the inbox orders its entries by.
+wait 1100
+sh python3 scripts/mcp-call.py "second chat" pull_request_open '{"target":"main","title":"Check the footer","summary":"Footer."}' "Pull request PR-2 is open"
+click Hubie
+text Message Hubie
+wait 1100
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Export the board as CSV", "assignee": "operator", "status": "to_do"}'
+wait 1100
+sh python3 scripts/mcp-call.py "Hubie chat" task_create '{"title": "Agree on the export", "assignee": "operator", "status": "to_do"}'
+text Inbox, 4 unread
+sh printf 'draft\n' > "$REPO/draft.txt"
+# Conversations: bots, then chats.
+click last second chat
+text Message Hub
+move 700 600
+settled
+shot conversations
+mark
+# The pointer changes only the row it's on.
+move 200 100
+changed 56 80 312 36
+unchanged 52 116 320 640
+unchanged 52 40 320 40
+move 700 600
+restored 52 40 320 700
+# Inbox: opening an entry moves nothing in its row; a click brings no ring, the keys do.
+click Inbox, 4 unread
+settled
+shot inbox-unread
+click AH-1 Export the board as CSV, unread
+text AH-1, current page
+move 700 600
+settled
+shot inbox
+mark
+key j
+text PR-2, current page
+key k
+text AH-1, current page
+settled
+changed 56 80 312 240
+shot inbox-keys
+# Pull requests.
+click Pull requests
+click PR-1 Check the demo
+within 20 text Approve
+move 700 600
+settled
+shot pull-requests
+# The keys' row isn't the selected one.
+key Escape
+key k
+settled
+shot pull-requests-keys
+click PR-1 Check the demo
+# Tickets: a project that isn't in progress has the last row while it's open, and moves no other.
+click Tickets
+click All projects
+settled
+mark
+click New project
+type Website
+key Return
+text Project Website
+sql SELECT json_extract(body, '$.status') FROM entities WHERE kind = 'project' => backlog
+move 700 600
+settled
+unchanged 56 48 312 290
+shot tickets
+click All tickets
+notext Project Website
+click All projects
+click Website
+text Project Website
+# Repos: a repo, its folders and files.
+click Repos
+textmatch demo · .*Uncommitted changes
+click Show files of demo
+click src
+click main.rs
+move 700 600
+settled
+shot repos
+# Documents: folders and what's in them, no search.
+click Documents
+text No documents yet
+shot documents-none
+click New
+click New folder
+settled
+shot documents-naming
+key ctrl+a
+type Guides
+key Return
+text Folder Guides
+notext Search documents
+click New
+click New document
+key ctrl+a
+type Release guide
+key Return
+text DOC-1 Release guide
+move 700 600
+settled
+shot documents
+# Compact: one-line rows are lower, the rest is as it was.
+sh python3 scripts/mcp-call.py "Hubie chat" settings_set '{"id":"appearance.density","value":"compact"}' 'comfortable → compact'
+settled
+shot compact-documents
+click last Repos
+settled
+shot compact-repos
+click last Tickets
+settled
+shot compact-tickets
+click last Pull requests
+settled
+shot compact-pull-requests
+click last Inbox, 1 unread
+settled
+shot compact-inbox
+click Conversations
+click last second chat
+settled
+shot compact-conversations

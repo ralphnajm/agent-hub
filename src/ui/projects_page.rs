@@ -21,7 +21,7 @@ use super::attachments::{self, editor_content};
 use super::board::Rail;
 use super::empty::empty_state;
 use super::host_mark::{host_mark, host_row};
-use super::parts::{Tab, Tabs, facts, property_column, property_section};
+use super::parts::{Tab, Tabs, facts, heading_button, property_column, property_section};
 use super::resize_handle::{Side, Split, pane_toggle, pane_visible, workspace_width};
 use super::task_files::{self, Editor, attach_button, takes_files};
 use super::task_picker::mark_slot;
@@ -815,12 +815,7 @@ impl WorkspaceView {
     /// The `+` of the projects, New project: with Linear connected, a menu of where the project is made.
     pub(super) fn new_project_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let teams = self.linear_teams(cx);
-        let button = Button::new("projects-new")
-            .icon(icon(IconName::Plus, IconSize::Sm))
-            .ghost()
-            .small()
-            .tooltip("New project")
-            .accessibility_label("New project");
+        let button = heading_button("projects-new", IconName::Plus, "New project");
         if teams.is_empty() {
             return button
                 .on_click(cx.listener(|this, _, window, cx| this.start_new_project(None, window, cx)))

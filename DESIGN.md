@@ -230,10 +230,18 @@ icon stands only where no particular bot is meant.
 ## Components
 
 - **One of each, shared by every screen** (`ui::parts`): one selected row (`Selectable`), one breadcrumb (`ui::breadcrumbs`), one properties column (`property_column`), one message box (`message_box`, `send_button`).
-- **Sidebar** (`sidebar_heading`, `SidebarRow`): 8px under the bar and 16px between sections. A heading is muted 14px
-  medium, 32px high, 12px in, with a 28px **+** at its end when it makes something. A row is inset 4px and starts with
-  a 24px slot for its icon or avatar, so every title starts 44px in, 16px further for each level of a tree; its time
-  or count ends 12px from the edge.
+- **Sidebar** (`sidebar_heading`, `heading_button`, `SidebarRow`), the same in every section: 8px under the bar and
+  16px between sections. A heading is muted 14px medium, 32px high, 12px in, with a 28px **+** at its end when it makes
+  something. A row is inset 4px and starts with a 24px slot for its icon, avatar or disclosure arrow, so every title
+  starts 44px in, 16px further for each level of a tree. What opens onto rows of its own is led by its arrow, in place
+  of an icon. Counts and state end the title's line, 12px from the edge. A second line, muted 12px, says where or what,
+  and ends with the time; a row without one has the time after its title. An unread row has a semibold title and a dot
+  in its left inset. Renaming puts a field over the title. Nothing in a row moves as it's hovered, selected, read or
+  renamed.
+- **Selected, hovered and focused** are told apart: what's open has the selected fill and medium text, also while the
+  keyboard is elsewhere; the row under the pointer has the lighter fill; the ring is only where the keyboard is, once
+  it's used, never from a click. What's open always has a row to mark: a project that isn't in progress gets one after
+  All projects while it's open.
 - **Tabs** (`Tabs`): labels, or icons with a tooltip, with a count after them where there's something to count, 28px
   high in a group of 32, 4px apart, no outlines. The one shown has the selected fill. The keyboard is on the group as
   a whole, and the arrows move between them.
@@ -317,18 +325,19 @@ icon stands only where no particular bot is meant.
   checked out over a searchable dropdown, and how it stands to its upstream; at the end, when the remotes were
   fetched, with Fetch, while the graph shows. The branch gives way first as the room narrows, and what comes from
   Git keeps its place.
-- **Inbox list**: an entry is a row of 60px. On the left a dot while it's unread, whose place stays, and the face of who
-  did it (20px); then the subject's status icon, its key in muted text, its title (14px, semibold while unread) and the
-  time, and under them what happened in muted 12px. The open one has the accent ring while the list has the
-  keyboard. Actions are in the … menu over the list and each row's context menu, never on the row. What's deleted has
-  Undo in the status bar.
+- **Inbox list**: an entry is a sidebar row with a second line. It's led by the face of who did it (20px); then the
+  subject's title with its status icon at the end, and under it its key, what happened and the time. Actions are in the
+  … menu over the list and each row's context menu, never on the row. What's deleted has Undo in the status bar.
+- **Pull requests list**: a sidebar row with a second line, led by the icon of its state: title and open threads, then
+  key, repo and time. The heading says who it waits on, so the row doesn't. In the history it also has its ticket, who
+  asked for it and how it ended.
 - **Beside the inbox** the page is in one column where the main area is under 720px: its properties come under its text,
   and the title bar has no toggle for them.
 - **Conversations list**: a heading per section, **Bots** then **Chats**. A bot row is
   its avatar, name and one mark: a "Needs you" badge, a dot for unread replies, the working circle while it works, or
   a pause icon while a usage limit holds it. The threads
-  of its workers aren't listed, and links to them open their tickets. A chat row is its state mark (the working circle while running), title, the repo (and
-  the branch or worktree when it isn't the default) in muted 12px, and its time. No grouping by
+  of its workers aren't listed, and links to them open their tickets. A chat row is its state mark (the working circle while running), title, and under it the repo (and
+  the branch or worktree when it isn't the default) and its time. No grouping by
   repo. **History** is pinned below the list and opens the full history page. Its rows show the
   conversation title, repo, agent, date and a one-line message excerpt. Secondary actions on
   active chats live in context menus.

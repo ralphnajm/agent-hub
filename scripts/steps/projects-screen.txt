@@ -193,11 +193,13 @@ sql SELECT count(*) FROM entities WHERE kind = 'task' AND json_extract(body, '$.
 click Project Website
 click Archive project
 entity project id=p1 archived=true
-notext Project Website
 within 20 text Archived Website
+# It has its row in the sidebar while it's open.
+text Project Website
 shot archived
 # The list's tabs: an archived project is on its own.
 click Back to Projects
+notext Project Website
 notext Website
 click Archived
 click Website

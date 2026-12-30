@@ -11,17 +11,15 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px, size,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, div, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Confirm, DialogFooter};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_component::{
-    ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, tooltip::Tooltip, v_flex, v_virtual_list,
-};
+use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, tooltip::Tooltip, v_flex, v_virtual_list};
 
 use super::board::Rail;
 use super::bot_work::BotWork;
@@ -32,8 +30,8 @@ use crate::clock::now;
 use crate::ui::chat::activity_look;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::outcomes::{Outcome, say};
-use crate::ui::parts::{Selectable as _, muted_ink, selected_fill};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::parts::{SidebarRow, heading_button, muted_ink, sidebar_heading};
+use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Text, Type, space};
 use crate::ui::work_circle::{Look, work_circle};
 use ar_data::app_usage::{Command, How};
 use ar_repo::worktree::Removal;
@@ -88,6 +86,14 @@ impl Heading {
         }
     }
 
+    /// The room above it, from the section before.
+    fn above(self) -> Pixels {
+        match self {
+            Self::Bots => px(0.),
+            Self::Chats => space::L,
+        }
+    }
+
     /// Its +'s tooltip, and its accessible name: apart from the new chat's
     /// row and the new bot's form, which say "New chat" and "New bot".
     fn new_labels(self) -> (&'static str, &'static str) {
@@ -110,9 +116,9 @@ impl Row {
     /// How tall the row is. A chat in `no_repo` has no repo to name under its title.
     fn height(&self, no_repo: &Path, cx: &App) -> Pixels {
         match self {
-            Self::Chat(at) if at.repo != no_repo => Text::Sm.px(cx) * 1.5 + Text::Xs.px(cx) * 1.5 + px(12.),
-            Self::Heading(_) => px(30.),
-            Self::Bot(_) | Self::Draft | Self::Chat(_) => px(36.),
+            Self::Chat(at) if at.repo != no_repo => RowHeight::Detail.px(cx),
+            Self::Heading(heading) => heading.above() + RowHeight::Heading.px(cx),
+            Self::Bot(_) | Self::Draft | Self::Chat(_) => RowHeight::Line.px(cx),
         }
     }
 }
@@ -563,29 +569,17 @@ impl WorkspaceView {
 
     /// A section's name, and its + at the right end.
     fn render_heading(heading: Heading, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let (tooltip, label) = heading.new_labels();
-        h_flex()
-            .h_full()
-            .pl_3()
-            .pr_1()
-            .pt_1()
-            .text(Text::Xs, cx)
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.muted_foreground)
-            .child(div().flex_1().min_w_0().child(heading.name()))
-            .child(
-                Button::new(SharedString::from(format!("new-{}", heading.name().to_lowercase())))
-                    .icon(icon(IconName::Plus, IconSize::Sm))
-                    .ghost()
-                    .small()
-                    .accessibility_label(label)
-                    .tooltip(tooltip)
-                    .on_click(cx.listener(move |this, _, window, cx| match heading {
-                        Heading::Bots => this.open_bot_form(window, cx),
-                        Heading::Chats => this.run(Command::NewChat, How::Button, window, cx),
-                    })),
-            )
+        let id = SharedString::from(format!("new-{}", heading.name().to_lowercase()));
+        let new = heading_button(id, IconName::Plus, label).tooltip(tooltip).on_click(cx.listener(
+            move |this, _, window, cx| match heading {
+                Heading::Bots => this.open_bot_form(window, cx),
+                Heading::Chats => this.run(Command::NewChat, How::Button, window, cx),
+            },
+        ));
+        div()
+            .pt(heading.above())
+            .child(sidebar_heading(heading.name(), Some(new.into_any_element()), cx))
             .into_any_element()
     }
 
@@ -597,19 +591,13 @@ impl WorkspaceView {
             !self.sidebar.history_open && self.bot_side() && self.open_bot_id.as_deref() == Some(bot.id.as_str());
         let (bot_id, menu_id, view) = (bot.id.clone(), bot.id.clone(), cx.weak_entity());
         let home = bot.thread.clone();
-        h_flex()
-            .id(SharedString::from(format!("bot-{}", bot.id)))
-            .role(gpui::Role::ListItem)
-            .aria_label(bot.name.clone())
-            .mx_1()
-            .h_full()
-            .pl_2()
-            .pr_1()
-            .gap_2()
-            .rounded_md()
-            .tab_index(0)
-            .cursor_pointer()
-            .selectable(selected, cx)
+        let mut row = SidebarRow::new(SharedString::from(format!("bot-{}", bot.id)), bot.name.clone())
+            .selected(selected)
+            .leading(crate::ui::avatar::BotAvatar::new(bot.id.clone(), IconSize::Xl.px()));
+        if let Some(mark) = mark {
+            row = row.trailing(mark);
+        }
+        row.build(cx)
             .tooltip(move |window, cx| Tooltip::new(status.clone()).build(window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_bot(&bot_id, window, cx);
@@ -619,9 +607,6 @@ impl WorkspaceView {
                     this.show_operator_request(&thread, cx);
                 }
             }))
-            .child(crate::ui::avatar::BotAvatar::new(bot.id.clone(), IconSize::Xl.px()))
-            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(bot.name.clone())))
-            .children(mark)
             .context_menu(move |menu, _, _| {
                 let (view, id) = (view.clone(), menu_id.clone());
                 let (delete_view, delete_id) = (view.clone(), id.clone());
@@ -647,25 +632,13 @@ impl WorkspaceView {
 
     fn render_draft_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let repo_label = self.new_chat_place(cx).and_then(|(repo, checkout)| self.repo_label(&repo, checkout, cx));
-        h_flex()
-            .mx_1()
-            .h_full()
-            .px_2()
-            .gap_2()
-            .rounded_md()
-            .bg(selected_fill(cx))
-            .font_weight(FontWeight::MEDIUM)
-            .child(row_mark(icon(IconName::Circle, IconSize::Sm).text_color(muted_ink(true, cx))))
-            .child(div().flex_none().child("New chat"))
-            .children(repo_label.map(|repo| {
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text(Text::Xs, cx)
-                    .text_color(muted_ink(true, cx))
-                    .child(SharedString::from(repo))
-            }))
-            .into_any_element()
+        let mut row =
+            SidebarRow::new("new-chat-row", "New chat").selected(true).leading(icon(IconName::Circle, IconSize::Sm));
+        if let Some(repo) = repo_label {
+            let repo = div().min_w_0().max_w_2_3().truncate().child(SharedString::from(repo));
+            row = row.trailing(repo.typeset(Type::Meta, cx).text_color(muted_ink(true, cx)));
+        }
+        row.build(cx).on_click(cx.listener(|this, _, window, cx| this.focus_main(window, cx))).into_any_element()
     }
 
     fn render_chat_row(&self, repo: &Path, thread: &ThreadMeta, cx: &mut Context<Self>) -> AnyElement {
@@ -707,50 +680,26 @@ impl WorkspaceView {
         let thread_ref = ThreadRef { repo: repo.clone(), id: id.clone() };
         let can_delete = self.can_delete_chat(&thread_ref);
         let current = thread.title.clone();
-        h_flex()
-            .id(SharedString::from(format!("thread-{id}")))
-            .role(gpui::Role::ListItem)
-            .aria_label(title.clone())
-            .mx_1()
-            .h_full()
-            .px_2()
-            .gap_2()
-            .rounded_md()
-            .tab_index(0)
-            .cursor_pointer()
-            .selectable(selected, cx)
+        let mut row = SidebarRow::new(SharedString::from(format!("thread-{id}")), title)
+            .selected(selected)
+            .unread(self.thread_unread_for_user(&repo, &id, cx))
+            .leading(marker)
+            .time(relative_time(now(), timestamp));
+        if let Some(repo) = repo_label {
+            row = row.detail(repo);
+        }
+        if let Some(input) = renaming {
+            let field = div().child(Input::new(&input).small()).on_key_down(cx.listener(
+                |this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.cancel_chat_rename(cx);
+                    }
+                },
+            ));
+            row = row.editing(field);
+        }
+        row.build(cx)
             .on_click(cx.listener(move |this, _, window, cx| this.open_thread(&open_repo, &open_id, window, cx)))
-            .child(row_mark(marker))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(match renaming {
-                        Some(input) => div()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                                if event.keystroke.key == "escape" {
-                                    this.cancel_chat_rename(cx);
-                                }
-                            }))
-                            .child(Input::new(&input).small())
-                            .into_any_element(),
-                        None => div().truncate().child(title).into_any_element(),
-                    })
-                    .child(
-                        h_flex().min_w_0().gap_1().text(Text::Xs, cx).text_color(muted_ink(selected, cx)).children(
-                            repo_label.map(|repo| div().min_w_0().truncate().child(SharedString::from(repo))),
-                        ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text(Text::Xs, cx)
-                    .text_color(muted_ink(selected, cx))
-                    .child(SharedString::from(relative_time(now(), timestamp))),
-            )
-            .when(self.thread_unread_for_user(&repo, &id, cx), |row| row.child(super::notifications::unread_dot(cx)))
             .context_menu(move |menu, window, cx| {
                 let mut menu = menu
                     .item(open_thread_item(workspace.clone(), repo.clone(), id.clone()))
@@ -793,12 +742,6 @@ impl WorkspaceView {
             })
             .into_any_element()
     }
-}
-
-/// The space before a row's name, the same for every mark, so names line up
-/// under each other and with the bots' whatever a chat is at.
-fn row_mark(mark: impl IntoElement) -> impl IntoElement {
-    h_flex().flex_none().size(IconSize::Xl.px()).justify_center().child(mark)
 }
 
 fn show_chat_delete_dialog(

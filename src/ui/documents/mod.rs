@@ -65,16 +65,14 @@ pub struct Documents {
     renaming: Option<Renaming>,
     /// The folder new documents and folders go in.
     target: Option<FolderId>,
-    search: Entity<InputState>,
     _pane_events: Subscription,
     _live: Subscription,
-    _search_events: Subscription,
 }
 
 impl EventEmitter<DocumentsEvent> for Documents {}
 
 impl Documents {
-    pub fn new(sidebar: &SidebarState, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(sidebar: &SidebarState, cx: &mut Context<Self>) -> Self {
         let hub = data::hub(cx);
         let live = Live::new(KINDS, read_library, cx);
         let library = live.read(cx).get().clone();
@@ -84,12 +82,6 @@ impl Documents {
         let live_events = cx.observe(&live, |this, live, cx| {
             this.library = live.read(cx).get().clone();
             cx.notify();
-        });
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search documents"));
-        let search_events = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
         });
         let expanded =
             sidebar.expanded.iter().filter(|group| matches!(group, SidebarGroup::DocFolder(_))).cloned().collect();
@@ -102,10 +94,8 @@ impl Documents {
             pane,
             renaming: None,
             target: None,
-            search,
             _pane_events: pane_events,
             _live: live_events,
-            _search_events: search_events,
         };
         if let Some(key) = sidebar.document.as_deref().and_then(|key| key.parse().ok()) {
             this.open_document(key, cx);

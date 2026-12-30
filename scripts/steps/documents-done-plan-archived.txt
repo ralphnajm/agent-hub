@@ -12,7 +12,7 @@ sh python3 scripts/mcp-call.py "Done plan" task_update '{"id":"t1","status":"don
 entity document id=DOC-1 state=archived
 # Gone from the explorer, with no Archived section there.
 click Documents
-text Search documents
+notext Search documents
 click Folder Plans
 notext AH-1 plan: Export the board
 notext Archived

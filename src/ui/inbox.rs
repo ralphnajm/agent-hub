@@ -10,18 +10,16 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
+    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
-use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_component::{Disableable as _, WindowExt as _, v_flex};
 
 use super::board::{Rail, status_icon};
 use super::empty::empty_state;
 use super::keep_place::KeepPlace;
-use super::notifications::{Opens, unread_dot};
+use super::notifications::Opens;
 use super::outcomes::{Outcome, say};
 use super::privacy::private_lock;
 use super::trail;
@@ -30,8 +28,8 @@ use crate::app_usage::ran;
 use crate::clock::now;
 use crate::data::{self, Live};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::parts::Selectable as _;
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::parts::{Selectable as _, SidebarRow, heading_button, sidebar_heading};
+use crate::ui::sizes::IconSize;
 use ar_data::Actor as DataActor;
 use ar_data::app_usage::{Command, How};
 use ar_store::threads::relative_time;
@@ -39,9 +37,6 @@ use ar_store::ui_state::{PageStep, SectionPage};
 use ar_tasks::inbox::{self, Inbox, InboxAction, InboxEntry, Place, Subject, What};
 use ar_tasks::model::Verdict;
 use ar_tasks::{Actor, TaskId};
-
-/// An entry's height: two lines, with more room between entries than inside one.
-const ROW_HEIGHT: f32 = 60.;
 
 /// The section's live state; the entry open is in the sidebar's saved state.
 pub struct InboxPage {
@@ -511,10 +506,10 @@ impl WorkspaceView {
 
     /// The sidebar: the entries, newest first, under the section's name and its menu.
     pub(super) fn render_inbox_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let entries = self.inbox_entries(cx).to_vec();
         let open = self.open_entry_subject();
-        let focused = self.inbox.focus.is_focused(window);
+        // The keyboard's ring, which a click doesn't bring.
+        let focused = self.inbox.focus.is_focused(window) && window.last_input_was_keyboard();
         let rows: Vec<AnyElement> = entries
             .iter()
             .filter_map(|entry| {
@@ -528,7 +523,6 @@ impl WorkspaceView {
             .role(gpui::Role::List)
             .aria_label("Entries")
             .size_full()
-            .gap_0p5()
             .overflow_y_scroll()
             .track_scroll(scroll)
             .children(rows);
@@ -536,16 +530,7 @@ impl WorkspaceView {
             .size_full()
             .track_focus(&self.inbox.focus)
             .on_key_down(cx.listener(Self::inbox_key))
-            .child(
-                h_flex()
-                    .flex_none()
-                    .pl_3()
-                    .pr_2()
-                    .pb_1()
-                    .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("Inbox"))
-                    .child(self.inbox_menu_button(cx)),
-            )
+            .child(sidebar_heading("Inbox", Some(self.inbox_menu_button(cx)), cx))
             .child(div().flex_1().min_h_0().w_full().child(self.inbox.keep.column(scroll, list)))
             .into_any_element()
     }
@@ -554,12 +539,7 @@ impl WorkspaceView {
         let view = cx.weak_entity();
         let inbox = self.inbox.entries.read(cx).get();
         let (none_unread, none_read) = (inbox.unread == 0, inbox.unread == inbox.entries.len());
-        Button::new("inbox-menu")
-            .icon(icon(IconName::Ellipsis, IconSize::Sm))
-            .ghost()
-            .small()
-            .accessibility_label("Inbox actions")
-            .tooltip("Inbox actions")
+        heading_button("inbox-menu", IconName::Ellipsis, "Inbox actions")
             .disabled(inbox.entries.is_empty())
             .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
                 let (read, delete) = (view.clone(), view.clone());
@@ -607,83 +587,32 @@ impl WorkspaceView {
         focused: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let theme = cx.theme().clone();
         let Of { mark, key, title } = self.entry_of(&entry.subject, cx)?;
         let said = SharedString::from(words(entry, self.entry_actor(entry).as_deref()));
         let (subject, unread) = (entry.subject.clone(), entry.unread);
         let name = SharedString::from(format!("{key} {title}{}", if unread { ", unread" } else { "" }));
         let view = cx.weak_entity();
         let menu_of = subject.clone();
-        let row = h_flex()
-            .id(SharedString::from(format!("inbox-{subject}")))
-            .role(gpui::Role::ListItem)
+        // Its title leads, with where it stands at the end; then its key and what happened.
+        let mut row = SidebarRow::new(SharedString::from(format!("inbox-{subject}")), title)
+            .selected(open)
+            .unread(unread)
+            .keys_in_list()
+            .trailing(mark)
+            .detail(format!("{key} · {said}"))
+            .time(relative_time(now(), entry.at));
+        if let Some(by) = &entry.by {
+            row = row.leading(self.actor_avatar(by, IconSize::Lg, cx));
+        }
+        if entry.private {
+            row = row.detail_trailing(private_lock(&format!("entry-{}", entry.subject), cx));
+        }
+        let row = row
+            .build(cx)
             .aria_label(name)
-            .aria_description(said.clone())
-            .mx_1()
-            .px_2()
-            .h(px(ROW_HEIGHT))
-            .flex_none()
-            .min_w_0()
-            .gap_2()
-            .rounded_md()
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .cursor_pointer()
-            .selectable(open, cx)
+            .aria_description(said)
             .keys_here(open && focused, cx)
             .on_click(cx.listener(move |this, _, window, cx| this.open_entry(&subject, window, cx)))
-            // Its place stays when it's read.
-            .child(div().w(px(6.)).flex_none().when(unread, |slot| slot.child(unread_dot(cx))))
-            .child(
-                div()
-                    .flex_none()
-                    .w(IconSize::Lg.px())
-                    .children(entry.by.as_ref().map(|by| self.actor_avatar(by, IconSize::Lg, cx))),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap_1p5()
-                            .child(mark)
-                            .child(div().flex_none().text_color(theme.muted_foreground).child(SharedString::from(key)))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .when(unread, |title| title.font_weight(FontWeight::SEMIBOLD))
-                                    .child(SharedString::from(title)),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text(Text::Xs, cx)
-                                    .text_color(theme.muted_foreground)
-                                    .child(SharedString::from(relative_time(now(), entry.at))),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text(Text::Xs, cx)
-                                    .text_color(theme.muted_foreground)
-                                    .child(said),
-                            )
-                            .children(entry.private.then(|| private_lock(&format!("entry-{}", entry.subject), cx))),
-                    ),
-            )
             .context_menu(move |menu, _, _| {
                 let (read, delete) = (view.clone(), view.clone());
                 let (read_of, delete_of) = (menu_of.clone(), menu_of.clone());

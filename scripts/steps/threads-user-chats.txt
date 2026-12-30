@@ -22,7 +22,7 @@ mark
 sh python3 scripts/mcp-call.py "hello watcher" task_update '{"id": "t1", "status": "in_development"}'
 entity task "title=Tidy the readme" status=in_development idle=true
 # The chats below the bot are as they were (the times and the bot's row left out).
-unchanged 52 111 262 650
+unchanged 52 118 262 650
 shot user-chats
 # Open the worker from the task page, then return to the user chat via its row.
 click Tickets
@@ -49,4 +49,4 @@ notext Continue with…
 notext Delete
 key Escape
 move 835 444
-restored 52 111 262 650
+restored 52 118 262 650

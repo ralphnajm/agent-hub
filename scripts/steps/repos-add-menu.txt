@@ -24,7 +24,7 @@ shot menu
 click Settings
 text Remove repo
 shot settings
-click Repos
+click last Repos
 rclick plain · main · Uncommitted changes
 text New chat in this repo
 click New chat in this repo

@@ -33,11 +33,6 @@ impl Fill {
     }
 }
 
-/// The fill of what's selected, for what can't be [`Selectable`].
-pub fn selected_fill(cx: &App) -> Hsla {
-    Fill::Selected.color(cx)
-}
-
 /// How far muted text goes toward the text's color on a selected fill, which takes from its contrast.
 const MUTED_ON_SELECTED: f32 = 0.3;
 

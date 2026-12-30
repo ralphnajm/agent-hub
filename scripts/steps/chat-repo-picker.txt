@@ -103,7 +103,7 @@ text Choose workspace: added · added-main
 shot default-after-pick
 # A restart keeps the chat with no repo: listed, and it goes on.
 restart
-click 150 212
+click loose chat
 text Show files: No repo
 click 835 795
 type loose again

@@ -8,7 +8,7 @@ use gpui::{
     StyledText, Task, Window, accesskit::Role, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    ActiveTheme as _, Selectable as _, Sizable as _,
+    ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -23,8 +23,9 @@ use super::{
     board::Rail,
     empty::empty_state,
     icons::{IconName, icon},
+    parts::{SidebarRow, muted_ink},
     sidebar::path_name,
-    sizes::{IconSize, SizeExt as _, Text},
+    sizes::{IconSize, SizeExt as _, Text, Type, space},
     workspace::WorkspaceView,
 };
 
@@ -313,22 +314,18 @@ pub(super) fn history_link(
     cx: &mut Context<WorkspaceView>,
     open: fn(&mut WorkspaceView, &mut Window, &mut Context<WorkspaceView>),
 ) -> impl IntoElement + use<> {
-    let theme = cx.theme().clone();
-    let count = count.to_string();
-    div().flex_none().px_1().pt_1().border_t_1().border_color(theme.sidebar_border).child(
-        Button::new(id)
-            .ghost()
-            .w_full()
-            .h_8()
-            .gap_2()
-            .selected(selected)
-            .accessibility_label(format!("History, {count}"))
-            .toggled(selected)
-            .child(icon(IconName::Archive, IconSize::Md).text_color(theme.muted_foreground))
-            .child(div().flex_1().text_left().text(Text::Sm, cx).child("History"))
-            .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(count))
-            .on_click(cx.listener(move |this, _, window, cx| open(this, window, cx))),
-    )
+    let name = if count > 0 { format!("History, {count}") } else { "History".to_owned() };
+    let mut row = SidebarRow::new(id, "History").selected(selected).leading(icon(IconName::Archive, IconSize::Md));
+    if count > 0 {
+        let color = muted_ink(selected, cx);
+        row = row.trailing(div().flex_none().typeset(Type::Count, cx).text_color(color).child(count.to_string()));
+    }
+    let row = row
+        .build(cx)
+        .role(Role::Button)
+        .aria_label(name)
+        .on_click(cx.listener(move |this, _, window, cx| open(this, window, cx)));
+    div().flex_none().pt(space::XS).border_t_1().border_color(cx.theme().sidebar_border).child(row)
 }
 
 /// The top bar of a history page.

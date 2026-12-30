@@ -541,7 +541,7 @@ impl WorkspaceView {
         })
         .detach();
         let hover_cards = HoverCards::install(cx.entity().downgrade(), cx);
-        let documents = cx.new(|cx| super::documents::Documents::new(&sidebar, window, cx));
+        let documents = cx.new(|cx| super::documents::Documents::new(&sidebar, cx));
         cx.observe(&documents, |this, _, cx| {
             this.follow_document(cx);
             this.drop_gone(cx);

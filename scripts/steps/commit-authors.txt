@@ -22,7 +22,7 @@ sh test "$(wc -l < "$XDG/state/questions")" = 1
 sh test ! -e "$XDG/cache/agent-hub/profiles/commits"
 sh touch "$XDG/state/online"
 restart
-click Repos
+click last Repos
 click demo · main
 text Moth 50
 entity git_author email=kay@example.test name="Kay Unknown" github.login=kay-u github.number=77

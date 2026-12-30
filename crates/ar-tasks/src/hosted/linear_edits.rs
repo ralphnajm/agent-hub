@@ -5,7 +5,7 @@ use ar_data::sync::RemoteField;
 use ar_data::{Action, Actor, Effect, Entity, Error, Reader, Refused, Tx};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::connection::{Connection, StateMap, connection};
 use crate::data::{HistoryEntry, append_history, invalid};
@@ -329,6 +329,24 @@ impl IssueBaseline {
         }
         Ok(())
     }
+}
+
+/// The tickets Linear last said are assigned to one of `accounts`, without those whose assignee waits to be
+/// sent: their word is the ticket's own.
+pub(crate) fn issues_held_by(tx: &Tx<'_>, accounts: &BTreeSet<String>) -> Result<BTreeSet<String>, Refused> {
+    if accounts.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let mut held = BTreeSet::new();
+    for issue in tx.read().filter::<IssueBaseline>("json_extract(body, '$.assignee') NOT NULL", &[]).map_err(invalid)? {
+        let field = IssueField::Assignee.target(issue.task);
+        if issue.assignee.as_ref().is_some_and(|account| accounts.contains(account))
+            && tx.unsent_field_edits(Host::Linear.key(), &field).map_err(invalid)?.is_empty()
+        {
+            held.insert(issue.id());
+        }
+    }
+    Ok(held)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

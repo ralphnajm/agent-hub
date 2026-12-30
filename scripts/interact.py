@@ -22,7 +22,7 @@ in the window, from its top left, in pixels:
     disabled name             wait for a disabled accessible button with this name
     described name => text    wait for a visible button with this name whose accessible
                               description (its tooltip) holds the text
-    move 120 40
+    move 120 40               to rest there; or `move Not them`, by name as a click
     click 120 40              left button; `rclick` right, `dclick` double
     click Release check       ... in the middle of the one visible accessible node with that
                               name, once there is one (where a layout may move it)
@@ -694,9 +694,7 @@ def run(steps, window, out, name):
                     return f"no button named {label!r} is described with {wanted!r}: {said}"
                 if error := eventually(check, timeout):
                     raise AssertionError(error)
-            elif verb == "move":
-                move(*args[:2])
-            elif verb in ("click", "rclick", "dclick"):
+            elif verb in ("move", "click", "rclick", "dclick"):
                 if len(args) != 2 or not all(arg.lstrip("-").isdigit() for arg in args):
                     # By name: the middle of the one visible node with it, once there is one.
                     found = []
@@ -711,7 +709,8 @@ def run(steps, window, out, name):
                         raise AssertionError(error)
                     args = found
                 move(*args[:2])
-                press(3 if verb == "rclick" else 1, 2 if verb == "dclick" else 1)
+                if verb != "move":
+                    press(3 if verb == "rclick" else 1, 2 if verb == "dclick" else 1)
             elif verb == "drag":
                 move(*args[:2])
                 button(display, 1, 1, 0)

@@ -48,6 +48,7 @@ mod notifications;
 mod outcomes;
 mod pages;
 mod parts;
+mod person_card;
 mod places;
 mod planner;
 mod privacy;

@@ -15,6 +15,7 @@ use ar_tasks::history::Entry;
 use ar_tasks::hosted_keys::HostedKeys;
 use ar_tasks::milestones::{self, MilestoneAction};
 use ar_tasks::model::ReviewAnswer;
+use ar_tasks::people::by_hand::PersonAction;
 use ar_tasks::people::{self, Person};
 use ar_tasks::project_updates::{self, Health, ProjectUpdate, ProjectUpdateAction, ProjectUpdateId};
 use ar_tasks::projects::{self, Project, ProjectAction, ProjectId};
@@ -302,6 +303,14 @@ impl TaskBook {
         self.snapshot = self.hub.read(snapshot)?;
         self.reindex();
         Ok(id)
+    }
+
+    /// Says for the operator who is the same person, or isn't: committed before it returns, the view refreshed.
+    pub fn say_who(&mut self, said: &PersonAction) -> Result<(), TaskError> {
+        self.hub.apply(&stored::actor(&Role::Operator), said)?;
+        self.snapshot = self.hub.read(snapshot)?;
+        self.reindex();
+        Ok(())
     }
 
     /// The updates on project `id`, newest first.

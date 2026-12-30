@@ -15,7 +15,8 @@ mod tabs;
 
 pub use message_box::{BoxState, PLACEHOLDER, message_box, message_text, send_button, send_keys};
 pub use properties::{
-    fact, fact_name, facts, preview_fact, property_column, property_list, property_row, property_section,
+    fact, fact_name, facts, named, preview_fact, property_column, property_list, property_row, property_row_of,
+    property_section,
 };
 pub use settings::{
     SettingRow, path_text, settings_group, settings_heading, settings_line, settings_note, settings_page,

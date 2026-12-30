@@ -6,9 +6,9 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::board::status_icon;
 use super::models::{From, Group, Section, SignIn};
+use super::person_card::Whose;
 use super::sidebar::{matches_query, path_name};
 use super::workspace::WorkspaceView;
 use crate::app_usage::ran;
@@ -58,6 +59,8 @@ pub enum Field {
     Host,
     /// Which of a ticket's unset properties to set (on its page only).
     Add,
+    /// Whom the person of the open hover card is ([`super::person_card`]).
+    Person,
 }
 
 /// The properties a ticket's page shows only once they're set, as Add property offers them.
@@ -88,7 +91,8 @@ impl Field {
             | Self::Blocking
             | Self::Watchers
             | Self::Host
-            | Self::Add => {
+            | Self::Add
+            | Self::Person => {
                 return None;
             }
         })
@@ -100,7 +104,7 @@ impl Field {
         }
         let remote = task.remote.as_ref()?;
         match self {
-            Self::Run | Self::Repo | Self::Project | Self::Add => None,
+            Self::Run | Self::Repo | Self::Project | Self::Add | Self::Person => None,
             // A Linear ticket's relations and watchers sync with Linear, or stay here where it can't hold them.
             Self::BlockedBy | Self::Blocking | Self::Watchers if remote.host == ar_tasks::Host::Linear => None,
             Self::Estimate => {
@@ -138,6 +142,7 @@ impl Field {
             Self::Watchers => "Change watchers…",
             Self::Host => "Create in…",
             Self::Add => "Add property…",
+            Self::Person => "Same person as…",
         }
     }
 
@@ -167,12 +172,16 @@ pub enum Target {
     Task(TaskId),
     /// The new task being written.
     Draft,
+    /// The person of the open hover card.
+    Person,
 }
 
 /// An open picker.
 pub struct Picker {
     pub field: Field,
     pub target: Target,
+    /// Whom it's about, on a person's hover card, and what had the keyboard before.
+    pub(super) person: Option<(Whose, Option<FocusHandle>)>,
     search: Entity<InputState>,
     highlighted: usize,
     /// Whether it's under Add property, where one of a property that isn't set opens.
@@ -194,7 +203,7 @@ impl Picker {
 
 /// A list behind a row of Run's menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Step {
+pub(super) enum Step {
     /// The newest models of an agent.
     Agent(AgentKind),
     /// The rest of those of one of its sections, by its name.
@@ -244,7 +253,7 @@ impl Default for Props {
 
 /// What choosing an entry does.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Pick {
+pub(super) enum Pick {
     Status(Status),
     Priority(Priority),
     Assignee(Assignee),
@@ -273,10 +282,12 @@ enum Pick {
     Watcher(Party),
     /// Where a new ticket is made: a Linear team's id, or here.
     Host(Option<String>),
+    /// They're this person, by id.
+    Person(String),
 }
 
 /// What an entry shows before its label.
-enum Mark {
+pub(super) enum Mark {
     None,
     Icon(IconName, Hsla),
     Agent(AgentKind),
@@ -289,11 +300,13 @@ enum Mark {
 }
 
 /// An entry of a picker.
-struct Choice {
+pub(super) struct Choice {
     /// The heading of the group it starts, if any.
     group: Option<&'static str>,
     label: String,
     mark: Mark,
+    /// What tells it from another of the same name, muted after it.
+    note: Option<String>,
     /// The open tasks it has, for assignees.
     count: Option<usize>,
     checked: bool,
@@ -303,8 +316,8 @@ struct Choice {
 }
 
 impl Choice {
-    fn new(label: impl Into<String>, mark: Mark, checked: bool, pick: Pick) -> Self {
-        Self { group: None, label: label.into(), mark, count: None, checked, more: false, pick }
+    pub(super) fn new(label: impl Into<String>, mark: Mark, checked: bool, pick: Pick) -> Self {
+        Self { group: None, label: label.into(), mark, note: None, count: None, checked, more: false, pick }
     }
 
     /// Something to read, in place of what there would be to pick.
@@ -312,8 +325,13 @@ impl Choice {
         Self::new(label, Mark::None, false, Pick::Note)
     }
 
-    fn group(mut self, group: &'static str) -> Self {
+    pub(super) fn group(mut self, group: &'static str) -> Self {
         self.group = Some(group);
+        self
+    }
+
+    pub(super) fn known_by(mut self, note: Option<String>) -> Self {
+        self.note = note;
         self
     }
 
@@ -404,6 +422,7 @@ impl WorkspaceView {
                 })
             }
             Target::Draft => self.board.new_task.as_ref().map(|form| form.props.clone()),
+            Target::Person => None,
         }
     }
 
@@ -466,6 +485,19 @@ impl WorkspaceView {
             return;
         }
         let added = field == Field::Add || matches!(target, Target::Task(id) if self.is_unset(field, id));
+        self.show_picker(field, target, None, added, window, cx);
+    }
+
+    /// Opens a picker, with its search focused.
+    pub(super) fn show_picker(
+        &mut self,
+        field: Field,
+        target: Target,
+        person: Option<(Whose, Option<FocusHandle>)>,
+        added: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(field.prompt()));
         cx.subscribe_in(&search, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => {
@@ -483,7 +515,7 @@ impl WorkspaceView {
         window.defer(cx, move |window, cx| {
             let _ = focus.update(cx, |search, cx| search.focus(window, cx));
         });
-        self.board.picker = Some(Picker { field, target, search, highlighted: 0, added, steps: Vec::new() });
+        self.board.picker = Some(Picker { field, target, person, search, highlighted: 0, added, steps: Vec::new() });
         cx.notify();
     }
 
@@ -532,6 +564,11 @@ impl WorkspaceView {
         match picker.target {
             Target::Draft => self.focus_new_task(window, cx),
             Target::Task(_) => self.focus_board(window, cx),
+            Target::Person => {
+                if let Some(back) = picker.person.and_then(|(_, back)| back) {
+                    back.focus(window, cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -556,7 +593,8 @@ impl WorkspaceView {
     /// The open picker's entries, as its search narrows them.
     fn picker_choices(&self, cx: &App) -> Vec<Choice> {
         let Some(picker) = &self.board.picker else { return Vec::new() };
-        let Some(props) = self.props_of(picker.target) else { return Vec::new() };
+        let props = if picker.target == Target::Person { Some(Props::default()) } else { self.props_of(picker.target) };
+        let Some(props) = props else { return Vec::new() };
         let query = picker.search.read(cx).value().trim().to_lowercase();
         let theme = cx.theme();
         let triage = self.target_in_triage(picker.target);
@@ -590,13 +628,13 @@ impl WorkspaceView {
                         .get(id)
                         .and_then(|task| task.remote.as_ref())
                         .is_some_and(|remote| remote.host == ar_tasks::Host::Linear),
-                    Target::Draft => props.linear_team.is_some(),
+                    Target::Draft | Target::Person => props.linear_team.is_some(),
                 };
                 self.assignee_choices(&props.assignee, linear, cx)
             }
             Field::Run => match picker.target {
                 Target::Task(id) => self.run_choices(id, picker, &query, cx),
-                Target::Draft => Vec::new(),
+                Target::Draft | Target::Person => Vec::new(),
             },
             Field::Repo => std::iter::once(Choice::new(
                 "No repo",
@@ -665,18 +703,21 @@ impl WorkspaceView {
                         Choice::new(name, Mark::Icon(glyph, theme.muted_foreground), false, Pick::Add(field))
                     })
                     .collect(),
-                Target::Draft => Vec::new(),
+                Target::Draft | Target::Person => Vec::new(),
             },
+            Field::Person => picker.person.as_ref().map_or_default(|(whose, _)| self.person_choices(whose, cx)),
             Field::BlockedBy | Field::Blocking => self.relation_choices(picker, &props, cx),
             Field::Watchers => match picker.target {
                 Target::Task(id) => self.watcher_choices(id),
-                Target::Draft => Vec::new(),
+                Target::Draft | Target::Person => Vec::new(),
             },
         };
         let mut shown: Vec<Choice> = choices
             .into_iter()
             .filter(|choice| {
-                matches!(choice.pick, Pick::Back | Pick::NewLabel(_)) || matches_query(&query, &[&choice.label])
+                matches!(choice.pick, Pick::Back | Pick::NewLabel(_)) || {
+                    matches_query(&query, &[&choice.label, choice.note.as_deref().unwrap_or_default()])
+                }
             })
             .collect();
         // Each group's heading shows once, above its first entry left.
@@ -809,6 +850,7 @@ impl WorkspaceView {
                 let conn = conn.as_ref()?;
                 Some(Remote { scope: Some(team), ..Remote::new(ar_tasks::Host::Linear, &conn.id) })
             }
+            Target::Person => None,
         }
     }
 
@@ -1048,7 +1090,7 @@ impl WorkspaceView {
         let tasks = self.tasks.tasks();
         let own = match picker.target {
             Target::Task(id) => Some(id),
-            Target::Draft => None,
+            Target::Draft | Target::Person => None,
         };
         let chosen = |task: &Task| match picker.field {
             Field::BlockedBy => props.blocked_by.contains(&task.id),
@@ -1079,6 +1121,10 @@ impl WorkspaceView {
         let Some((field, target)) = self.board.picker.as_ref().map(|picker| (picker.field, picker.target)) else {
             return;
         };
+        if let Pick::Person(id) = &pick {
+            self.pick_person(id, window, cx);
+            return;
+        }
         let Some(props) = self.props_of(target) else { return };
         let stays = field.stays_open();
         match &pick {
@@ -1191,6 +1237,7 @@ impl WorkspaceView {
                     self.task_op(op, cx);
                 }
             }
+            Target::Person => {}
             Target::Draft => {
                 if let Some(form) = &mut self.board.new_task {
                     match pick {
@@ -1257,10 +1304,14 @@ impl WorkspaceView {
         let row = ButtonCustomVariant::new(cx).hover(cx.theme().secondary).active(cx.theme().secondary);
         let task = match target {
             Target::Task(id) => self.tasks.tasks().get_including_deleted(id),
-            Target::Draft => None,
+            Target::Draft | Target::Person => None,
         };
         let disabled = task.and_then(|task| field.disabled_on(self, task, cx));
         let state = task.and_then(|task| task.remote_state.as_ref()).filter(|_| field == Field::Status);
+        let has_card = field == Field::Assignee
+            && wide
+            && disabled.is_none()
+            && matches!(task.map(Task::handler).and_then(|handler| handler.party()), Some(Party::Person { .. }));
         let hint = field.prompt().trim_end_matches('…');
         let tooltip = if let Some(why) = &disabled {
             why.to_string()
@@ -1276,7 +1327,8 @@ impl WorkspaceView {
             .when(!wide, |button| button.outline().rounded_full())
             .when_some(name, Button::accessibility_label)
             .child(h_flex().w_full().gap_2().child(content))
-            .tooltip(tooltip);
+            // A person assigned has their card on hover, in its place.
+            .when(!has_card, |button| button.tooltip(tooltip));
         self.picker_popover(field, target, trigger, gpui::Anchor::TopLeft, cx)
             .when(wide, |popover| popover.trigger_style(gpui::StyleRefinement::default().w_full()))
             .into_any_element()
@@ -1382,7 +1434,7 @@ impl WorkspaceView {
     }
 
     /// The open picker: its search, then its entries in groups.
-    fn render_picker(&self, view: &Entity<Self>, cx: &App) -> AnyElement {
+    pub(super) fn render_picker(&self, view: &Entity<Self>, cx: &App) -> AnyElement {
         let Some(picker) = &self.board.picker else { return div().into_any_element() };
         let theme = cx.theme();
         let choices = self.picker_choices(cx);
@@ -1428,7 +1480,10 @@ impl WorkspaceView {
                 let row = h_flex()
                     .id(("picker-choice", index))
                     .role(gpui::Role::Button)
-                    .aria_label(SharedString::from(choice.label.clone()))
+                    .aria_label(SharedString::from(match &choice.note {
+                        Some(note) => format!("{}, {note}", choice.label),
+                        None => choice.label.clone(),
+                    }))
                     .h_8()
                     .px_2()
                     .gap_2()
@@ -1448,6 +1503,15 @@ impl WorkspaceView {
                     .on_click(move |_, window, cx| chosen.update(cx, |this, cx| this.pick(pick.clone(), window, cx)))
                     .child(div().flex_none().child(mark))
                     .child(div().flex_1().min_w_0().truncate().child(SharedString::from(choice.label)))
+                    .children(choice.note.map(|note| {
+                        div()
+                            .max_w(relative(0.6))
+                            .flex_none()
+                            .truncate()
+                            .text(Text::Xs, cx)
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(note))
+                    }))
                     .when(choice.checked, |row| {
                         row.child(icon(IconName::Check, IconSize::Sm).text_color(theme.foreground))
                     })
@@ -1470,7 +1534,8 @@ impl WorkspaceView {
         let empty = rows.is_empty();
         let (up, down, escape) = (view.clone(), view.clone(), view.clone());
         v_flex()
-            .w(px(280.))
+            // In a card's place it's as wide as the card.
+            .w(px(if picker.target == Target::Person { super::hover_card::WIDTH } else { 280. }))
             .occlude()
             .rounded(cx.theme().radius_lg)
             .border_1()

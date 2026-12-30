@@ -5,7 +5,9 @@
 //! [`OPEN_DELAY`] after the pointer reaches a link, stays while the pointer is
 //! on the link or the card, and closes when it leaves both, on Escape, a click
 //! elsewhere or a scroll. It never takes the keyboard focus, and it's placed
-//! below its link, or above when there's no room, inside the window.
+//! below its link, or above when there's no room, inside the window. A person's card
+//! ([`super::person_card`]) also has what the user can say of them; the picker of whom they are takes
+//! the card's place, with the keyboard, and closes with it.
 //!
 //! Links tell it they're hovered in one of two ways: an element (a row, a
 //! button) through [`HoverCardExt::hover_card`], or a link inside text through
@@ -22,16 +24,18 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, ElementId, Entity, Global, HighlightStyle, Hsla,
-    InteractiveElement as _, InteractiveText, IntoElement, MouseDownEvent, ParentElement as _, Pixels, Point, Render,
-    ScrollEvent, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task,
-    WeakEntity, Window, accesskit::Role, anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px, size,
+    AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, Bounds, Context, Div, ElementId, Entity, Global,
+    HighlightStyle, Hsla, InteractiveElement as _, InteractiveText, IntoElement, MouseDownEvent, ParentElement as _,
+    Pixels, Point, Render, ScrollEvent, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    StyledText, Subscription, Task, WeakEntity, Window, accesskit::Role, anchored, canvas, deferred, div, point,
+    prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::{ActiveTheme as _, ThemeStyled as _, h_flex, v_flex};
 
-use super::avatar::face;
+use super::avatar::{face, face_on_card};
 use super::icons::{IconName, icon};
 use super::parts::preview_fact;
+use super::person_card::{Known, PersonFacts, Whose};
 use super::sizes::{IconSize, SizeExt as _, Type, space};
 use super::thread_route::Route;
 use super::workspace::WorkspaceView;
@@ -48,7 +52,7 @@ pub const OPEN_DELAY: Duration = Duration::from_millis(350);
 /// enough to cross from one to the other.
 const CLOSE_DELAY: Duration = Duration::from_millis(200);
 /// The card's width, at most.
-const WIDTH: f32 = 344.;
+pub(super) const WIDTH: f32 = 344.;
 /// The space between a link and its card, and the card and the window's edge.
 const GAP: f32 = 4.;
 const MARGIN: f32 = 12.;
@@ -64,6 +68,8 @@ pub enum Target {
     /// A document of the library.
     Document(DocId),
     Thread(ThreadRef),
+    /// A person, or whoever made a commit.
+    Person(Whose),
     /// A file of the workspace folder `folder`.
     File {
         folder: PathBuf,
@@ -114,6 +120,9 @@ pub struct HoverCards {
     open: Option<Open>,
     /// Whether the pointer is on the card.
     on_card: bool,
+    /// The window, while the picker of whom the card's person is has its place: only a pick, Escape or a
+    /// click elsewhere closes it.
+    picking: Option<AnyWindowHandle>,
     /// Where the card was drawn, so a click on it doesn't close it.
     card_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Whether a probed link said it's hovered since the last frame was painted.
@@ -141,6 +150,7 @@ impl HoverCards {
             over: None,
             open: None,
             on_card: false,
+            picking: None,
             card_bounds: Rc::default(),
             probed_this_frame: false,
             timer: None,
@@ -160,6 +170,9 @@ impl HoverCards {
 
     fn enter(&mut self, target: Target, place: Place, probed: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.probed_this_frame |= probed;
+        if self.picking.is_some() {
+            return;
+        }
         if let Some(over) = self.over.as_mut().filter(|over| over.target == target) {
             // Still on it: until it opens, the card follows the pointer along the link.
             over.place = place;
@@ -188,6 +201,9 @@ impl HoverCards {
 
     fn hover_card(&mut self, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.on_card = hovered;
+        if self.picking.is_some() {
+            return;
+        }
         if hovered {
             self.timer = None;
         } else if self.over.is_none() {
@@ -200,7 +216,33 @@ impl HoverCards {
         self.over = None;
         self.timer = None;
         self.on_card = false;
+        if let Some(window) = self.picking.take() {
+            // The workspace may be what closes it.
+            let workspace = self.workspace.clone();
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    let _ = workspace.update(cx, |workspace, cx| workspace.close_person_picker(window, cx));
+                });
+            });
+        }
         if self.open.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Puts the picker of whom the open card's person is in its place.
+    fn pick(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.open.is_some() {
+            self.timer = None;
+            self.picking = Some(window.window_handle());
+            cx.notify();
+        }
+    }
+
+    /// Has the open card say what's known now.
+    fn read_again(&mut self, cx: &mut Context<Self>) {
+        if let (Some(open), Some(workspace)) = (&mut self.open, self.workspace.upgrade()) {
+            open.card = workspace.read(cx).card(&open.target, cx);
             cx.notify();
         }
     }
@@ -267,7 +309,11 @@ impl Render for HoverCards {
         .absolute()
         .size_0();
         div().absolute().size_0().child(watch).children(self.open.as_ref().map(|open| {
-            let card = render_card(&open.card, window, cx);
+            let picker = self.workspace.upgrade().filter(|_| self.picking.is_some());
+            let card = picker.map_or_else(
+                || render_card(&open.card, window, cx),
+                |workspace| workspace.read(cx).render_picker(&workspace, cx),
+            );
             let measured = self.card_bounds.clone();
             let hover = cx.listener(|this, hovered: &bool, window, cx| this.hover_card(*hovered, window, cx));
             deferred(
@@ -276,9 +322,15 @@ impl Render for HoverCards {
                     .anchor(gpui::Anchor::TopLeft)
                     .offset(point(px(0.), px(GAP)))
                     .snap_to_window_with_margin(px(MARGIN))
-                    .child(div().id("hover-card").occlude().on_hover(hover).child(card).child(
-                        canvas(move |bounds, _, _| measured.set(bounds), |_, (), _, _| {}).absolute().size_full(),
-                    )),
+                    .child(
+                        div().id("hover-card").occlude().on_hover(hover).child(card).child(
+                            canvas(move |bounds, _, _| measured.set(bounds), |_, (), _, _| {})
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
+                        ),
+                    ),
             )
             .with_priority(2)
         }))
@@ -347,6 +399,20 @@ pub fn linked_text(
                 enter(target.clone(), Place::Pointer(event.position), window, cx);
             }
         })
+}
+
+/// Puts the picker, which the workspace has opened, in the place of the open card.
+pub(super) fn pick(window: &Window, cx: &mut App) {
+    if let Some(cards) = HoverCards::global(cx) {
+        cards.update(cx, |cards, cx| cards.pick(window, cx));
+    }
+}
+
+/// Has the open card say what's known now, after what was done on it.
+pub(super) fn read_again(cx: &mut App) {
+    if let Some(cards) = HoverCards::global(cx) {
+        cards.update(cx, HoverCards::read_again);
+    }
 }
 
 /// Closes the card, if one is open; whether one was.
@@ -429,6 +495,7 @@ pub enum Kind {
     Document,
     /// Its agent, with the model it runs on.
     Thread(Option<(AgentKind, Option<String>)>),
+    Person(PersonFacts),
     File,
 }
 
@@ -463,11 +530,12 @@ pub struct Fact {
 impl Card {
     /// The card in a line, for screen readers: what it is, its id, title and state.
     pub fn label(&self) -> String {
-        let kind = match self.kind {
+        let kind = match &self.kind {
             Kind::Ticket => "Ticket",
             Kind::Review => "Pull request",
             Kind::Document => "Document",
             Kind::Thread(_) => "Chat",
+            Kind::Person(facts) => facts.kind(),
             Kind::File => "File",
         };
         let mut label = kind.to_owned();
@@ -485,6 +553,9 @@ impl Card {
     /// The rest of the card, a fact a line.
     pub fn description(&self) -> String {
         let mut lines: Vec<String> = self.facts.iter().map(|fact| format!("{}: {}", fact.label, fact.value)).collect();
+        if let Kind::Person(facts) = &self.kind {
+            lines.extend(facts.known.iter().map(Known::label));
+        }
         lines.extend(self.excerpt.clone());
         lines.extend(self.lines.map(|(added, removed)| format!("{added} lines added, {removed} removed")));
         lines.extend(self.footer.clone());
@@ -835,6 +906,7 @@ impl WorkspaceView {
                 Some(Route::Ticket(id)) => ticket_card(id, tasks, &names, now),
                 _ => thread_card(self.thread_facts(thread, cx).as_ref(), now),
             },
+            Target::Person(whose) => self.person_card(whose, cx),
             Target::File { folder, path, line } => {
                 let folder = self.folders.get(folder).map(|folder| folder.read(cx));
                 let change = folder.and_then(|folder| folder.changes.files.iter().find(|file| file.path == *path));
@@ -900,6 +972,7 @@ fn render_card(card: &Card, window: &Window, cx: &App) -> AnyElement {
             (super::models::mark(*agent, model.as_deref()).size(IconSize::Sm.px()).into_any_element(), "Chat")
         }
         Kind::Thread(None) => (glyph(IconName::Chats), "Chat"),
+        Kind::Person(facts) => (glyph(IconName::User), facts.kind()),
         Kind::File => (glyph(IconName::File), "File"),
     };
     // What has a key is called by it.
@@ -923,6 +996,18 @@ fn render_card(card: &Card, window: &Window, cx: &App) -> AnyElement {
         .line_clamp(2)
         .text_ellipsis()
         .child(SharedString::from(card.title.clone()));
+    let person = match &card.kind {
+        Kind::Person(facts) => Some(facts),
+        _ => None,
+    };
+    let title = match person {
+        Some(facts) => h_flex()
+            .gap(space::S)
+            .child(face_on_card(facts.whose.who(), IconSize::Xl, cx))
+            .child(title.flex_1().min_w_0())
+            .into_any_element(),
+        None => title.into_any_element(),
+    };
     let facts = card.facts.iter().map(|fact| {
         preview_fact(fact.label, cx)
             .children(fact.parties.iter().map(|party| face(party, IconSize::Md, cx)))
@@ -930,7 +1015,8 @@ fn render_card(card: &Card, window: &Window, cx: &App) -> AnyElement {
     });
     v_flex()
         .id("hover-card-content")
-        .role(Role::Tooltip)
+        // A person's has buttons.
+        .role(if person.is_some() { Role::Group } else { Role::Tooltip })
         .aria_label(card.label())
         .aria_description(card.description())
         .w(px(WIDTH).min(room.width - px(2. * MARGIN)))
@@ -943,6 +1029,7 @@ fn render_card(card: &Card, window: &Window, cx: &App) -> AnyElement {
         .child(top)
         .child(title)
         .when(!card.facts.is_empty(), |this| this.child(v_flex().children(facts)))
+        .children(person.filter(|facts| !facts.known.is_empty()).map(|facts| facts.render(cx)))
         .children(
             card.excerpt.clone().map(|excerpt| {
                 div().text_color(muted).line_clamp(2).text_ellipsis().child(SharedString::from(excerpt))

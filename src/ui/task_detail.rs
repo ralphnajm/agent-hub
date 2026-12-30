@@ -26,6 +26,7 @@ use super::board::status_icon;
 use super::host_mark::host_row;
 use super::hover_card::{self, HoverCardExt as _, Target as Link};
 use super::mentions::PickerBox;
+use super::person_card::with_actors_card;
 use super::places;
 use super::privacy::{choice, kept, private_mark};
 use super::sidebar::path_name;
@@ -812,6 +813,21 @@ impl WorkspaceView {
         }
     }
 
+    /// Who did something, their face and name, with a person's card on hover.
+    fn actor_named(&self, id: String, by: &Actor, weight: FontWeight, cx: &App) -> AnyElement {
+        let mark = match by.party() {
+            Some(party) => crate::ui::avatar::face_on_card(&party, IconSize::Md, cx),
+            None => self.actor_avatar(by, IconSize::Md, cx),
+        };
+        let name = SharedString::from(self.actor_name(by));
+        let named = h_flex()
+            .flex_none()
+            .gap(space::S)
+            .child(mark)
+            .child(div().flex_none().font_weight(weight).text_color(cx.theme().foreground).child(name));
+        with_actors_card(SharedString::from(id), by, named)
+    }
+
     /// Who did something, in words.
     pub(super) fn actor_name(&self, actor: &Actor) -> String {
         match actor {
@@ -944,8 +960,7 @@ impl WorkspaceView {
         h_flex()
             .gap(space::S)
             .text_color(cx.theme().muted_foreground)
-            .child(self.actor_avatar(by, IconSize::Md, cx))
-            .child(div().flex_none().text_color(cx.theme().foreground).child(SharedString::from(self.actor_name(by))))
+            .child(self.actor_named(format!("{id}-by"), by, FontWeight::NORMAL, cx))
             .child(did)
             .child(h_flex().flex_none().gap(space::XS).text(Text::Xs, cx).child("·").child(moment(id, at, cx)))
     }
@@ -1002,11 +1017,11 @@ impl WorkspaceView {
         let header = h_flex().id("outcome-header").role(gpui::Role::Label).gap(space::S);
         let header = match entry {
             Some(row) => {
-                let (by, name) = (&row.entry.actor, SharedString::from(self.actor_name(&row.entry.actor)));
+                let by = &row.entry.actor;
+                let name = self.actor_name(by);
                 header
                     .aria_value(SharedString::from(format!("Outcome recorded by {name}")))
-                    .child(self.actor_avatar(by, IconSize::Md, cx))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                    .child(self.actor_named("outcome-by".into(), by, FontWeight::SEMIBOLD, cx))
                     .child(div().text_color(theme.muted_foreground).child("recorded the outcome"))
                     .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(moment(
                         "outcome",
@@ -1110,15 +1125,13 @@ impl WorkspaceView {
                     )
                     .into_any_element()
                 };
-                let name = self.actor_name(&entry.actor);
-                let avatar = self.actor_avatar(&entry.actor, IconSize::Md, cx);
+                let by = self.actor_named(format!("comment-{n}-by"), &entry.actor, FontWeight::SEMIBOLD, cx);
                 let when = format!("comment-{n}");
                 comment_card(cx)
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(avatar)
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
+                            .child(by)
                             .child(
                                 h_flex()
                                     .flex_none()

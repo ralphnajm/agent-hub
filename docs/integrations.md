@@ -657,6 +657,10 @@ Tools: `project_list`, `project_get`, `project_create` (`name`, `lead`, `status`
   makes, or Git's own address here for the operator. A name never does. Two with accounts in use on the
   same host stay two, as do an app and a human. The rules, and what joining rewrites, are in
   [Tickets' people](architecture.md#tickets-people).
+- Where nothing tells it, the user does, on the person's card: **Same person as…** joins, also two accounts on one
+  host, and **Not them** splits an account or address off with its tickets and pull requests. It's kept between accounts and
+  addresses, so it holds after every sync, and nothing is sent to either host. The account of a connection's
+  `viewer` stays the operator's.
 - With several accounts on a host, `Person::account` is the one that's sent. An issue another of their
   Linear accounts holds isn't reassigned unless the assignee changes, and unwatching goes to each of them.
 - Who makes commits is no person of their own but a `git_author`, one for each address, with the GitHub

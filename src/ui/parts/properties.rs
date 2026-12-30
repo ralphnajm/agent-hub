@@ -52,7 +52,17 @@ pub fn property_heading(title: &'static str, cx: &App) -> Stateful<Div> {
 
 /// A row led by its mark, whose text says by itself what it is: a person, a ticket, an event.
 pub fn property_row(mark: impl IntoElement, cx: &App) -> Div {
-    h_flex().h_8().px(space::S).gap(space::S).rounded(cx.theme().radius).child(mark_slot(mark))
+    property_row_of(cx).child(mark_slot(mark))
+}
+
+/// The same for what brings its mark along, as [`named`] does.
+pub fn property_row_of(cx: &App) -> Div {
+    h_flex().h_8().px(space::S).gap(space::S).rounded(cx.theme().radius)
+}
+
+/// A face or another mark with the name beside it, in one, such as for a hover card over both.
+pub fn named(mark: impl IntoElement, name: impl Into<SharedString>) -> Div {
+    h_flex().min_w_0().gap(space::S).child(mark_slot(mark)).child(div().min_w_0().truncate().child(name.into()))
 }
 
 /// A property by its name, for the caller to add its value to: an icon in a

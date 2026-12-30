@@ -4,11 +4,13 @@
 //! their picture and whether they're still a member follow from that in one place
 //! ([`Person::settle`]), whichever host answered last. The operator is the first, built in: the
 //! app shows them as their profile in the open repo has them. Who is the same person is found by
-//! [`matching`] and joined by [`join`]; what still names someone by a former id finds them through
-//! [`Former`].
+//! [`matching`] and joined by [`join`], and the user says it where nothing tells ([`by_hand`]); what
+//! still names someone by a former id finds them through [`Former`].
 
+pub mod by_hand;
 pub mod join;
 pub mod matching;
+mod undo;
 
 use std::collections::BTreeMap;
 

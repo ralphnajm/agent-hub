@@ -382,6 +382,11 @@ icon stands only where no particular bot is meant.
   word, never in a box. Then its title (14px medium), its facts in the property column's 88px names and rows of 28px
   (`preview_fact`), at most two lines of its text, and when it changed. A fact that isn't set isn't there, and a ticket's
   has no model. A pull request among them is "PR", so that no name wraps.
+- **A person's card** is the hover card with their face (24px) beside the name, then a row of 28px for each account and
+  address, led by the host's logo or an @ in a slot as wide as the face. An account is its address in Linear and its login on
+  GitHub; a closed one is muted. A row that can be split off ends with **Not them**, and **Same person as…** is the last row.
+  Its picker opens in the card's place, as wide and from the same corner, with an address or login at the end of each row.
+  A face or name with a card has no tooltip as well. A bot has none.
 - **A commit's details** (author, time, id, how many files; not its parents, which the graph shows) are muted 12px
   wherever they show, ids in mono;
   its title and the names of files are 14px.

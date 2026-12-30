@@ -82,8 +82,8 @@ struct Portrait {
     picture: Option<PathBuf>,
     /// Their initials and the color behind them; none for nobody known.
     initials: Option<Avatar>,
-    /// Their id, when their host has deactivated them.
-    deactivated: Option<String>,
+    /// Whether their host has deactivated them.
+    deactivated: bool,
 }
 
 impl People {
@@ -183,11 +183,11 @@ impl People {
         let Some(id) = self.person(who) else {
             // Nobody known: as Git has them, a person icon where it has no name.
             let Who::Commit { name, email } = who else {
-                return Portrait { picture: None, initials: None, deactivated: None };
+                return Portrait { picture: None, initials: None, deactivated: false };
             };
             let key = address(email).unwrap_or_else(|| name.to_owned());
             let initials = (!name.trim().is_empty()).then(|| ar_profiles::initials(name, &key));
-            return Portrait { picture: of_address(email), initials, deactivated: None };
+            return Portrait { picture: of_address(email), initials, deactivated: false };
         };
         // The color goes by who they are, so it's the same whatever they're known by.
         if id == OPERATOR {
@@ -199,20 +199,16 @@ impl People {
             // The picture of their accounts, where GitHub's own sign-in here gave none.
             let picture = picture.or_else(|| self.by_id.get(id)?.picture().map(Path::to_path_buf));
             let initials = operator.map(|profile| ar_profiles::initials(&profile.name, id));
-            return Portrait { picture, initials, deactivated: None };
+            return Portrait { picture, initials, deactivated: false };
         }
         let Some(person) = self.by_id.get(id) else {
-            return Portrait { picture: None, initials: None, deactivated: None };
+            return Portrait { picture: None, initials: None, deactivated: false };
         };
         let picture = person
             .picture()
             .map(Path::to_path_buf)
             .or_else(|| person.emails.iter().find_map(|email| of_address(email)));
-        Portrait {
-            picture,
-            initials: Some(ar_profiles::initials(&person.name, id)),
-            deactivated: (!person.active).then(|| id.to_owned()),
-        }
+        Portrait { picture, initials: Some(ar_profiles::initials(&person.name, id)), deactivated: !person.active }
     }
 }
 
@@ -403,10 +399,32 @@ pub fn look_up_authors(repo: &Path, commits: impl IntoIterator<Item = CommitAuth
     }
 }
 
+/// All that's known of the person `who` is; none for a bot and for a commit's author nobody knows.
+pub fn known<'a>(who: Who<'a>, cx: &'a App) -> Option<&'a Person> {
+    let people = cx.try_global::<People>()?;
+    people.by_id.get(people.person(who)?)
+}
+
 /// The face of `who` at `size`: a bot's tile, or a person's picture, else their initials, else
 /// a person icon. Every surface draws people and bots with this. One their host has
 /// deactivated is muted, and says so on hover.
 pub fn face<'a>(who: impl Into<Who<'a>>, size: IconSize, cx: &App) -> AnyElement {
+    let who = who.into();
+    let face = face_on_card(who, size, cx);
+    let Some(id) = known(who, cx).filter(|person| !person.active && !person.is_operator()).map(|person| &person.id)
+    else {
+        return face;
+    };
+    div()
+        .id(SharedString::from(format!("person-face-{id}")))
+        .flex_none()
+        .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Deactivated").build(window, cx))
+        .child(face)
+        .into_any_element()
+}
+
+/// [`face`] without anything of its own on hover, where their card says it all.
+pub fn face_on_card<'a>(who: impl Into<Who<'a>>, size: IconSize, cx: &App) -> AnyElement {
     let who = who.into();
     if let Who::Party(Party::Bot { id }) = who {
         return BotAvatar::new(id.clone(), size.px()).into_any_element();
@@ -428,14 +446,10 @@ pub fn face<'a>(who: impl Into<Who<'a>>, size: IconSize, cx: &App) -> AnyElement
         }
         None => drawn.into_any_element(),
     };
-    let Some(id) = portrait.deactivated else { return face };
-    div()
-        .id(SharedString::from(format!("person-face-{id}")))
-        .flex_none()
-        .opacity(0.45)
-        .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Deactivated").build(window, cx))
-        .child(face)
-        .into_any_element()
+    if !portrait.deactivated {
+        return face;
+    }
+    div().flex_none().opacity(0.45).child(face).into_any_element()
 }
 
 /// Someone's initials in a circle, or a person icon without any.

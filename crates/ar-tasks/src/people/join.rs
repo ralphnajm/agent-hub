@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use ar_data::data_migrations::EntityRow;
-use ar_data::sync::OverrideNote;
+use ar_data::sync::{OverrideNote, Waiting};
 use ar_data::{Action, Actor, Entity, Error, Reader, Refused, ToSql, Tx};
 
 use super::Person;
@@ -91,13 +91,17 @@ impl Entity for GitIdentity {
     }
 }
 
+/// The addresses Git has for the operator here, in each repo.
+pub(super) fn git_emails(read: &Reader<'_>) -> Result<Vec<String>, Error> {
+    Ok(read.all::<GitIdentity>()?.into_iter().filter_map(|identity| identity.profile.email).collect())
+}
+
 /// Who is to be joined in what's stored now, and whose the addresses in commits are.
 pub fn pending(read: &Reader<'_>) -> Result<Matched, Error> {
-    let git = read.all::<GitIdentity>()?.into_iter().filter_map(|identity| identity.profile.email);
     Ok(matched(Facts {
         people: &read.all::<Person>()?,
         authors: &read.all::<GitAuthor>()?,
-        git_emails: &git.collect::<Vec<_>>(),
+        git_emails: &git_emails(read)?,
         choices: &read.all::<PersonChoice>()?,
     }))
 }
@@ -162,54 +166,45 @@ impl Action for JoinPeople {
 }
 
 /// Has every kind that names people name those joined by who they are.
-fn rewrite_all(tx: &mut Tx<'_>, moved: &mut Moved) -> Result<(), Refused> {
-    rewrite::<crate::Task>(tx, moved, None)?;
-    rewrite::<crate::data::HistoryEntry>(tx, moved, None)?;
-    rewrite::<crate::Project>(tx, moved, None)?;
-    rewrite::<crate::ProjectUpdate>(tx, moved, None)?;
-    rewrite::<crate::documents::Document>(tx, moved, None)?;
-    rewrite::<crate::documents::DocVersion>(tx, moved, None)?;
-    rewrite::<crate::plan::PlanRecord>(tx, moved, None)?;
-    rewrite::<crate::PullRequest>(tx, moved, None)?;
-    rewrite::<crate::reviews::ReviewDraft>(tx, moved, None)?;
-    rewrite::<crate::pull_request_git::MergeClaim>(tx, moved, None)?;
-    rewrite::<crate::inbox::InboxEntry>(tx, moved, None)?;
-    rewrite::<OverrideNote>(tx, moved, None)?;
+pub(super) fn rewrite_all(tx: &mut Tx<'_>, pass: &mut impl Rewrite) -> Result<(), Refused> {
+    rewrite::<crate::Task>(tx, pass, None)?;
+    rewrite::<crate::data::HistoryEntry>(tx, pass, None)?;
+    rewrite::<crate::Project>(tx, pass, None)?;
+    rewrite::<crate::ProjectUpdate>(tx, pass, None)?;
+    rewrite::<crate::documents::Document>(tx, pass, None)?;
+    rewrite::<crate::documents::DocVersion>(tx, pass, None)?;
+    rewrite::<crate::plan::PlanRecord>(tx, pass, None)?;
+    rewrite::<crate::PullRequest>(tx, pass, None)?;
+    rewrite::<crate::reviews::ReviewDraft>(tx, pass, None)?;
+    rewrite::<crate::pull_request_git::MergeClaim>(tx, pass, None)?;
+    rewrite::<crate::inbox::InboxEntry>(tx, pass, None)?;
+    rewrite::<OverrideNote>(tx, pass, None)?;
     // The filters of automations call the operator `operator`, as events do; a view's call them `me`.
-    rewrite::<ar_store::automations::StoredAutomation>(tx, moved, Some(OPERATOR))?;
-    rewrite::<ar_store::automation_pending::Pending>(tx, moved, Some(OPERATOR))?;
-    for row in &mut rows(&tx.read(), ar_data::ui_state::KIND, moved)? {
+    rewrite::<ar_store::automations::StoredAutomation>(tx, pass, Some(OPERATOR))?;
+    rewrite::<ar_store::automation_pending::Pending>(tx, pass, Some(OPERATOR))?;
+    for mut row in pass.rows(&tx.read(), ar_data::ui_state::KIND)? {
         // A section of it, whatever is in it.
-        if moved.rewrite(ar_data::ui_state::KIND, &row.id, &mut row.body, Some("me")) {
+        if pass.body(ar_data::ui_state::KIND, &row.id, &mut row.body, Some("me")) {
             row.put(tx, ar_data::ui_state::KIND);
         }
     }
-    tx.rewrite_waiting(|effect| {
-        let kind = ar_data::sync::Unsent::KIND;
-        let mut said = moved.rewrite(kind, &effect.id, &mut effect.payload, None);
-        if effect.kind.starts_with("issue.") {
-            said |= moved.rewrite_subscriber(kind, &effect.id, &mut effect.payload);
-        }
-        if let Some(field) = effect.field.as_deref().and_then(|field| moved.watcher(field)) {
-            effect.field = Some(field);
-            said = true;
-        }
-        said
-    })
-    .map_err(invalid)
+    tx.rewrite_waiting(|effect| pass.effect(effect)).map_err(invalid)
 }
 
-/// The rows of `kind` that may name someone of `moved`.
-fn rows(read: &Reader<'_>, kind: &str, moved: &Moved) -> Result<Vec<EntityRow>, Refused> {
-    let ids: Vec<&String> = moved.ids.keys().collect();
-    let named: Vec<String> = (2..ids.len() + 2).map(|n| format!("instr(body, ?{n})")).collect();
-    let ids: Vec<&dyn ToSql> = ids.iter().map(|id| id as &dyn ToSql).collect();
-    EntityRow::matching(read, kind, &named.join(" OR "), &ids).map_err(invalid)
+/// Something that goes through all that names people ([`rewrite_all`]) and changes who it names.
+pub(super) trait Rewrite {
+    /// The rows of `kind` to look at.
+    fn rows(&self, read: &Reader<'_>, kind: &str) -> Result<Vec<EntityRow>, Refused>;
+    /// Changes the entity `id` of `kind`; whether it did. `operator` is what the filters in it call the
+    /// operator, when it has filters.
+    fn body(&mut self, kind: &str, id: &str, body: &mut Value, operator: Option<&str>) -> bool;
+    /// Changes an effect that waits to be sent; whether it did.
+    fn effect(&mut self, effect: &mut Waiting) -> bool;
 }
 
-fn rewrite<T: Entity>(tx: &mut Tx<'_>, moved: &mut Moved, operator: Option<&str>) -> Result<(), Refused> {
-    for mut row in rows(&tx.read(), T::KIND, moved)? {
-        if moved.rewrite(T::KIND, &row.id, &mut row.body, operator) {
+fn rewrite<T: Entity>(tx: &mut Tx<'_>, pass: &mut impl Rewrite, operator: Option<&str>) -> Result<(), Refused> {
+    for mut row in pass.rows(&tx.read(), T::KIND)? {
+        if pass.body(T::KIND, &row.id, &mut row.body, operator) {
             // Read as it's written: the operator is an actor of their own.
             let entity: T = serde_json::from_value(row.body)
                 .map_err(|err| Refused::Invalid(format!("{} {}: {err}", T::KIND, row.id)))?;
@@ -230,16 +225,36 @@ struct Moved {
     changed: BTreeMap<String, Vec<Changed>>,
 }
 
-impl Moved {
-    /// Has `body` of `kind` name them as who they are, noting where it didn't; whether it changed.
-    /// `operator` is what the filters in it call the operator, when it has filters.
-    fn rewrite(&mut self, kind: &str, id: &str, body: &mut Value, operator: Option<&str>) -> bool {
-        let mut fields = Vec::new();
-        let walk = Walk { ids: &self.ids, operator };
-        walk.value(body, String::new(), &mut fields);
+impl Rewrite for Moved {
+    /// Those that may name someone of these.
+    fn rows(&self, read: &Reader<'_>, kind: &str) -> Result<Vec<EntityRow>, Refused> {
+        let ids: Vec<&String> = self.ids.keys().collect();
+        let named: Vec<String> = (2..ids.len() + 2).map(|n| format!("instr(body, ?{n})")).collect();
+        let ids: Vec<&dyn ToSql> = ids.iter().map(|id| id as &dyn ToSql).collect();
+        EntityRow::matching(read, kind, &named.join(" OR "), &ids).map_err(invalid)
+    }
+
+    /// Has `body` name them as who they are, noting where it didn't.
+    fn body(&mut self, kind: &str, id: &str, body: &mut Value, operator: Option<&str>) -> bool {
+        let fields = renamed(&self.ids, body, operator);
         self.note(kind, id, fields)
     }
 
+    fn effect(&mut self, effect: &mut Waiting) -> bool {
+        let kind = ar_data::sync::Unsent::KIND;
+        let mut said = self.body(kind, &effect.id, &mut effect.payload, None);
+        if effect.kind.starts_with("issue.") {
+            said |= self.rewrite_subscriber(kind, &effect.id, &mut effect.payload);
+        }
+        if let Some(field) = effect.field.as_deref().and_then(|field| self.watcher(field)) {
+            effect.field = Some(field);
+            said = true;
+        }
+        said
+    }
+}
+
+impl Moved {
     /// The person of an effect that has them watch an issue, or not.
     fn rewrite_subscriber(&mut self, kind: &str, id: &str, payload: &mut Value) -> bool {
         let Some(Value::String(person)) = payload.get_mut("person") else { return false };
@@ -265,13 +280,20 @@ impl Moved {
     }
 }
 
+/// Has `body` name each of `ids` as who they are, and says where it didn't.
+pub(super) fn renamed(ids: &BTreeMap<String, String>, body: &mut Value, operator: Option<&str>) -> Found {
+    let mut found = Found::new();
+    Walk { ids, operator }.value(body, String::new(), &mut found);
+    found
+}
+
 /// Goes through a value, collecting the former ids it found with where they were.
 struct Walk<'a> {
     ids: &'a BTreeMap<String, String>,
     operator: Option<&'a str>,
 }
 
-type Found = Vec<(String, ChangedField)>;
+pub(super) type Found = Vec<(String, ChangedField)>;
 
 impl Walk<'_> {
     fn value(&self, value: &mut Value, at: String, found: &mut Found) {
@@ -389,7 +411,7 @@ impl Walk<'_> {
 }
 
 /// What `entry` doesn't say and `other`, which is of the same person, does: such as a reviewer's answer.
-fn merge(entry: &mut Value, other: &Value) {
+pub(super) fn merge(entry: &mut Value, other: &Value) {
     if let (Value::Object(entry), Value::Object(other)) = (entry, other) {
         for (field, value) in other {
             entry.entry(field).or_insert_with(|| value.clone());
@@ -403,4 +425,4 @@ fn pointer(key: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -284,6 +284,8 @@ pub struct WorkspaceView {
     /// The Tasks side: the board, its views and the open task.
     pub(super) board: Board,
     pub(super) linear_connection: Entity<Live<Option<ar_tasks::Connection>>>,
+    /// The accounts and addresses that are the user's whatever they say of who is who.
+    pub(super) own_identities: Entity<Live<BTreeSet<ar_tasks::people::matching::Identity>>>,
     _linear_notices: gpui::Task<()>,
     _github_notices: gpui::Task<()>,
     pub(super) bot_store: BotStore,
@@ -651,6 +653,7 @@ impl WorkspaceView {
             operator: None,
             board: Board::new(),
             linear_connection,
+            own_identities: Live::new(ar_tasks::people::by_hand::OWN_KINDS, ar_tasks::people::by_hand::own, cx),
             _linear_notices: super::linear_sync::watch(cx),
             _github_notices: super::github_sync::watch(cx),
             bot_store: BotStore::new(data::hub(cx), settings::bots_dir(), settings::bots_trash_dir()),

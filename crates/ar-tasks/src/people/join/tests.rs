@@ -22,10 +22,10 @@ use crate::{
     Actor as Who, Assignee, GitAuthor, GithubAuthor, Op, Project, ProjectUpdate, PullRequest, Role, TaskAction,
 };
 
-type Write = Box<dyn Fn(&mut Tx<'_>)>;
+pub(in crate::people) type Write = Box<dyn Fn(&mut Tx<'_>)>;
 
 /// Writes what a test needs, which no action of the app would.
-struct Put(Vec<Write>);
+pub(in crate::people) struct Put(pub(in crate::people) Vec<Write>);
 
 impl Action for Put {
     fn name(&self) -> &'static str {
@@ -38,7 +38,7 @@ impl Action for Put {
     }
 }
 
-fn put<T: Entity + 'static>(entity: T) -> Write {
+pub(in crate::people) fn put<T: Entity + 'static>(entity: T) -> Write {
     Box::new(move |tx| tx.put(&entity))
 }
 
@@ -53,11 +53,11 @@ fn typed<T: Entity + 'static>(body: Value) -> Write {
     put(entity)
 }
 
-const FORMER: &str = "ivy-2";
-const KEPT: &str = "ivy-larsen";
+pub(in crate::people) const FORMER: &str = "ivy-2";
+pub(in crate::people) const KEPT: &str = "ivy-larsen";
 
 /// Ivy Larsen of Linear, and `kept`, who is her on GitHub: GitHub says so of a commit of hers.
-fn ivy(kept: &str) -> Vec<Write> {
+pub(in crate::people) fn ivy(kept: &str) -> Vec<Write> {
     let account = |id: &str| PersonAccount { login: Some(id.into()), ..PersonAccount::new(id) };
     let mut known = if kept == OPERATOR { Person::operator() } else { Person::new(kept, "Ivy Larsen") };
     known.learn(Host::Linear, PersonAccount { email: Some("ivy@example.test".into()), ..account("l-ivy") });
@@ -69,7 +69,7 @@ fn ivy(kept: &str) -> Vec<Write> {
 
 /// The kinds that name people, each with every field that can filled with Ivy's former id, and with
 /// the kept one beside it in the lists.
-fn everything(kept: &str) -> Vec<Write> {
+pub(in crate::people) fn everything(kept: &str) -> Vec<Write> {
     let ivy = json!({"type": "person", "id": FORMER});
     let both = json!([{"type": "person", "id": kept}, ivy, {"type": "bot", "id": "hubie"}]);
     let thread = json!({"repo": "/r", "id": "th"});
@@ -227,7 +227,7 @@ const KINDS: &[&str] = &[
 ];
 
 /// Every entity and unsent effect, by kind and id.
-fn stored(hub: &Hub) -> BTreeMap<(String, String), Value> {
+pub(in crate::people) fn stored(hub: &Hub) -> BTreeMap<(String, String), Value> {
     hub.read(|read| {
         let mut all = BTreeMap::new();
         for kind in KINDS {

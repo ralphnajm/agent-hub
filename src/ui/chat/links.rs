@@ -254,7 +254,7 @@ pub(crate) fn open_target(target: &Target, window: &mut Window, cx: &mut App) ->
         Target::Ticket(id) => Reference::Ticket(*id),
         Target::Review(name) => Reference::Review(*name),
         Target::Document(key) => Reference::Document(*key),
-        Target::Thread(_) | Target::File { .. } => return false,
+        Target::Thread(_) | Target::Person(_) | Target::File { .. } => return false,
     };
     open_reference(reference, window, cx);
     true

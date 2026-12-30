@@ -12,16 +12,18 @@ use gpui_component::{ActiveTheme as _, h_flex};
 use super::board::status_icon;
 use super::host_mark::host_row;
 use super::hover_card::{HoverCardExt as _, Target as Link};
+use super::person_card::with_card;
 use super::sidebar::path_name;
 use super::task_picker::{Field, Target, mark_slot, priority_label, priority_mark};
 use super::trail;
 use super::workspace::WorkspaceView;
 use crate::clock::now;
+use crate::ui::avatar::face_on_card;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::parts::{fact, facts, property_list, property_row, property_section};
+use crate::ui::parts::{fact, fact_name, facts, named, property_list, property_row, property_row_of, property_section};
 use crate::ui::sizes::{IconSize, SizeExt as _, Type, space};
 use ar_store::threads::relative_time;
-use ar_tasks::{Assignee, PullRequest, Task, ThreadRef};
+use ar_tasks::{Assignee, PullRequest, Task, TaskId, ThreadRef};
 
 impl WorkspaceView {
     /// The column's sections, all on one left edge.
@@ -139,9 +141,7 @@ impl WorkspaceView {
         let value = (mark, priority_label(task.priority).to_owned(), false);
         let priority = self.property_fact(Field::Priority, id, "Priority", value, cx);
         let handler = task.handler();
-        let mark = Self::assignee_avatar(&handler, IconSize::Md, cx);
-        let value = (mark, self.assignee_name(&handler), handler == Assignee::Unassigned);
-        let assignee = self.property_fact(Field::Assignee, id, "Assignee", value, cx);
+        let assignee = self.assignee_fact(id, &handler, cx);
         // Work can't start without a repo, so it shows without one too.
         let repo = task.repo.as_deref().map_or_else(|| "No repo".to_owned(), path_name);
         let value = (muted(IconName::Repo), repo, task.repo.is_none());
@@ -171,6 +171,21 @@ impl WorkspaceView {
             .children(estimate)
             .children(self.chat_rows(task, cx))
             .children(self.add_property(id, cx))
+    }
+
+    /// Whom ticket `id` is assigned to; a person has their card.
+    fn assignee_fact(&self, id: TaskId, handler: &Assignee, cx: &mut Context<Self>) -> AnyElement {
+        let name = self.assignee_name(handler);
+        let said = format!("Assignee: {name}");
+        let value = match handler.party() {
+            Some(party) => {
+                let named = Self::chip_content(face_on_card(&party, IconSize::Md, cx), name, false, cx);
+                with_card("ticket-assignee", &party, div().min_w_0().child(named))
+            }
+            None => Self::chip_content(Self::assignee_avatar(handler, IconSize::Md, cx), name, true, cx),
+        };
+        let row = h_flex().w_full().min_w_0().gap(space::S).child(fact_name("Assignee", cx)).child(value);
+        self.chip(Field::Assignee, Target::Task(id), row.into_any_element(), Some(said), true, cx)
     }
 
     /// The models and effort the agent reported, under what it's at: nothing before it has run.
@@ -260,7 +275,8 @@ impl WorkspaceView {
             .enumerate()
             .map(|(index, party)| {
                 let name = SharedString::from(self.party_name(party));
-                property_row(crate::ui::avatar::face(party, IconSize::Md, cx), cx)
+                let named = named(face_on_card(party, IconSize::Md, cx), name.clone());
+                property_row_of(cx)
                     .id(("task-watcher", index))
                     .role(gpui::Role::Button)
                     .aria_label(SharedString::from(format!("Watched by {name}")))
@@ -269,7 +285,7 @@ impl WorkspaceView {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_picker(Field::Watchers, Target::Task(id), window, cx);
                     }))
-                    .child(div().flex_1().min_w_0().truncate().child(name))
+                    .child(with_card(("task-watcher-card", index), party, named))
                     .into_any_element()
             })
             .collect();

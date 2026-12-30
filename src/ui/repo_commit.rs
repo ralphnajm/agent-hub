@@ -25,6 +25,7 @@ use crate::data::Live;
 use crate::ui::avatar::{self, Who};
 use crate::ui::empty::empty_state;
 use crate::ui::icons::IconName;
+use crate::ui::person_card::with_card;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::Entity as _;
 use ar_repo::commit::{CommitInfo, FileStat, Listed, Signature};
@@ -325,10 +326,8 @@ fn render_about(made: Option<&Made>, id: &str, cx: &App) -> AnyElement {
     let age = made.map(|made| relative_time(now(), made.time));
     let said = [who.clone(), age.clone(), Some(id.to_owned())];
     let said = said.into_iter().flatten().collect::<Vec<_>>().join(" · ");
-    let full = author.map(|author| SharedString::from(avatar::name_in_full(author, cx)));
     h_flex()
         .id("commit-about")
-        .when_some(full, |about, full| about.tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx)))
         .role(gpui::Role::Label)
         .aria_value(SharedString::from(said))
         .gap_2()
@@ -338,8 +337,12 @@ fn render_about(made: Option<&Made>, id: &str, cx: &App) -> AnyElement {
             let who = h_flex()
                 .min_w_0()
                 .gap_1p5()
-                .children(author.map(|author| avatar::face(author, IconSize::Md, cx)))
+                .children(author.map(|author| avatar::face_on_card(author, IconSize::Md, cx)))
                 .child(div().min_w_0().truncate().child(SharedString::from(who)));
+            let who = match author {
+                Some(author) => with_card("commit-author", author, who),
+                None => who.into_any_element(),
+            };
             h_flex().min_w_0().gap_2().child(who).child(div().flex_none().child(age))
         }))
         .child(div().flex_none().font_family(theme.mono_font_family.clone()).child(SharedString::from(id.to_owned())))
@@ -348,9 +351,12 @@ fn render_about(made: Option<&Made>, id: &str, cx: &App) -> AnyElement {
 
 /// Who committed it, where that's someone else than its author.
 fn render_committer(by: &Signature, cx: &App) -> AnyElement {
-    let name = avatar::name(Who::commit(&by.name, &by.email), cx);
+    let who = Who::commit(&by.name, &by.email);
+    let name = avatar::name(who, cx);
     let name = if name == avatar::YOU { "you" } else { &name };
-    words("commit-committer", &format!("Committed by {name}"), cx)
+    let said = words("commit-committer", &format!("Committed by {name}"), cx);
+    // As wide as the words, for the card to be of them.
+    h_flex().child(with_card("commit-committer-card", who, div().min_w_0().child(said))).into_any_element()
 }
 
 /// A muted line of the panel.

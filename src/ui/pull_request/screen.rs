@@ -67,8 +67,10 @@ use crate::ui::keep_place::KeepPlace;
 use crate::ui::lightbox::{self, Picture};
 use crate::ui::outcomes::{Outcome, say};
 use crate::ui::parts::{
-    PLACEHOLDER, Selectable as _, fact, facts, property_column, property_row, property_section, send_button, send_keys,
+    PLACEHOLDER, Selectable as _, fact, facts, named, property_column, property_row_of, property_section, send_button,
+    send_keys,
 };
+use crate::ui::person_card::{with_actors_card, with_card};
 use crate::ui::privacy::{Mark, choice, private_mark, time_and_mark};
 use crate::ui::resize_handle::{Side, Split, pane_toggle, pane_visible, workspace_width};
 use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Text, Type, space};
@@ -2877,12 +2879,12 @@ impl PullRequestScreen {
         let theme = cx.theme().clone();
         let muted = |glyph| icon(glyph, IconSize::Md).text_color(theme.muted_foreground).into_any_element();
         let author = self.name(&review.created_by, cx);
+        let author_named = named(face(&review.created_by, IconSize::Md, cx), author.clone());
         let author_row = fact("Author", cx)
-            .child(mark_slot(face(&review.created_by, IconSize::Md, cx)))
             .id("review-author")
             .role(gpui::Role::ListItem)
             .aria_label(SharedString::from(format!("Author {author}")))
-            .child(div().min_w_0().truncate().child(SharedString::from(author)));
+            .child(with_actors_card("review-author-card", &review.created_by, author_named));
         let ticket = match review.ticket() {
             Some(ticket) => {
                 let reviews = self.reviews.read(cx);
@@ -2989,12 +2991,13 @@ impl PullRequestScreen {
         let outgoing = self.reviews.read(cx).outgoing(self.id);
         let rows = review.reviewers.iter().enumerate().map(|(index, reviewer)| {
             let name = crate::ui::avatar::name(&reviewer.party, cx);
-            let mark = crate::ui::avatar::face(&reviewer.party, IconSize::Md, cx);
-            property_row(mark, cx)
+            let mark = crate::ui::avatar::face_on_card(&reviewer.party, IconSize::Md, cx);
+            let named = named(mark, name.clone());
+            property_row_of(cx)
                 .id(("review-reviewer", index))
                 .role(gpui::Role::ListItem)
                 .aria_label(SharedString::from(format!("Reviewer {name}")))
-                .child(div().min_w_0().truncate().child(SharedString::from(name)))
+                .child(with_card(("review-reviewer-card", index), &reviewer.party, named))
                 .children({
                     let party = serde_json::to_value(&reviewer.party).unwrap_or_default();
                     let waiting = outgoing
@@ -3252,7 +3255,6 @@ impl PullRequestScreen {
         let theme = cx.theme();
         let author = Who::commit(&commit.author, &commit.email);
         let name = crate::ui::avatar::name(author, cx);
-        let full = SharedString::from(crate::ui::avatar::name_in_full(author, cx));
         let label = if name.is_empty() {
             format!("Commit {}: {}", commit.short_id(), commit.subject)
         } else {
@@ -3266,13 +3268,11 @@ impl PullRequestScreen {
             .gap_3()
             .child(gutter(div().bg(theme.background).child(icon(IconName::GitCommitVertical, IconSize::Sm)), cx))
             .text_color(theme.foreground)
-            .child(
-                div()
-                    .id(SharedString::from(format!("review-commit-author-{}", commit.id)))
-                    .flex_none()
-                    .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
-                    .child(crate::ui::avatar::face(author, IconSize::Md, cx)),
-            )
+            .child(with_card(
+                SharedString::from(format!("review-commit-author-{}", commit.id)),
+                author,
+                div().flex_none().child(crate::ui::avatar::face_on_card(author, IconSize::Md, cx)),
+            ))
             .child(
                 div()
                     .id(SharedString::from(format!("review-commit-open-{}", commit.id)))
@@ -3356,7 +3356,14 @@ impl PullRequestScreen {
             .aria_label(SharedString::from(format!("{line}: {text}")))
             .gap_3()
             .items_start()
-            .child(gutter(face(&event.by, IconSize::Xl, cx), cx))
+            .child(gutter(
+                with_actors_card(
+                    SharedString::from(format!("{id}-face")),
+                    &event.by,
+                    div().child(face(&event.by, IconSize::Xl, cx)),
+                ),
+                cx,
+            ))
             .child(
                 v_flex()
                     .flex_1()
@@ -3372,7 +3379,8 @@ impl PullRequestScreen {
                             .pt(space::S)
                             .gap_1p5()
                             .when(!name.is_empty(), |this| {
-                                this.child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
+                                let name = div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name));
+                                this.child(with_actors_card(SharedString::from(format!("{id}-by")), &event.by, name))
                             })
                             .child(
                                 div()
@@ -3722,7 +3730,7 @@ fn small_row(
 /// the mark of an agent or the app on a circle.
 fn face(actor: &Actor, size: IconSize, cx: &App) -> AnyElement {
     if let Some(party) = actor.party() {
-        return crate::ui::avatar::face(&party, size, cx);
+        return crate::ui::avatar::face_on_card(&party, size, cx);
     }
     let mark = if size == IconSize::Xl { IconSize::Md } else { IconSize::Sm };
     let theme = cx.theme();
@@ -4065,7 +4073,11 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<PullRequestScreen>, cx: &A
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(author)))
+                        .child(with_actors_card(
+                            SharedString::from(format!("{key}-by")),
+                            &comment.by,
+                            div().font_weight(FontWeight::MEDIUM).child(SharedString::from(author)),
+                        ))
                         .child(time(&key, comment.at, card.now, card.marks.get(index).copied().flatten(), cx))
                         .when(comment.edited.is_some() && !comment.deleted, |this| this.child(edited_tag(cx)))
                         .child(div().flex_1())

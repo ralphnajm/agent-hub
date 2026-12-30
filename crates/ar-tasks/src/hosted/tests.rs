@@ -541,6 +541,45 @@ fn the_operator_keeps_a_deactivated_account_given_to_them() {
 }
 
 #[test]
+fn an_account_the_user_says_is_theirs_stays_so_until_they_say_it_isnt() {
+    use crate::people::by_hand::{PersonAction, Someone};
+    use crate::people::matching::Identity;
+    let hub = hub();
+    let assigned = |id: &str, key: &str, to: &str, updated: i64| PulledTicket {
+        assignee: Some(to.into()),
+        updated,
+        ..ticket(id, key, "s-todo")
+    };
+    let pull = |tickets: Vec<PulledTicket>| {
+        let mut pulled = page(tickets);
+        pulled.people.push(PulledPerson { active: false, ..person("u-old", "Ada (old)", "old@example.test") });
+        assert_eq!(store(&hub, pulled).effects, []);
+    };
+    let say = |said: PersonAction| assert_eq!(hub.apply(&DataActor::Operator, &said).unwrap().effects, []);
+    let of = |issue: &str| task_of(&hub, issue).assignee;
+    let old = Assignee::Person { id: "ada-old".into() };
+    let first = || vec![assigned("i-1", "WW-1", "u-old", 2_000), assigned("i-2", "WW-2", "u-ada", 2_000)];
+    pull(first());
+    assert_eq!((of("i-1"), of("i-2")), (old.clone(), Assignee::operator()));
+
+    say(PersonAction::Same(Someone::Person("operator".into()), Someone::Person("ada-old".into())));
+    pull(first());
+    // One it gets while they're one, and one that goes from it to the user's own.
+    pull(vec![assigned("i-3", "WW-3", "u-old", 3_000)]);
+    assert_eq!([of("i-1"), of("i-2"), of("i-3")], [Assignee::operator(), Assignee::operator(), Assignee::operator()]);
+    assert_eq!(hub.read(crate::people::all).unwrap().len(), 2, "the user and Grace");
+    pull(vec![assigned("i-1", "WW-1", "u-ada", 4_000)]);
+
+    let what = Identity::Account { host: LINEAR, id: "u-old".into() };
+    say(PersonAction::NotThem { person: "operator".into(), what });
+    let apart = [Assignee::operator(), Assignee::operator(), old];
+    assert_eq!([of("i-1"), of("i-2"), of("i-3")], apart, "each has the tickets Linear says are theirs");
+    pull(first());
+    assert_eq!([of("i-1"), of("i-2"), of("i-3")], apart);
+    assert_eq!(hub.read(crate::people::all).unwrap().len(), 3);
+}
+
+#[test]
 fn only_the_hosts_connector_stores_and_a_disconnected_host_keeps_nothing_new() {
     let hub = hub();
     let pulled = page(vec![ticket("i-1", "WW-1", "s-todo")]);

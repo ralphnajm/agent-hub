@@ -102,6 +102,12 @@ impl PersonChoice {
         let (one, other) = if one <= other { (one, other) } else { (other, one) };
         Self { one, other, same, at }
     }
+
+    /// Whether it's between something of `some` and something of `others`.
+    pub(super) fn is_between(&self, some: &BTreeSet<Identity>, others: &BTreeSet<Identity>) -> bool {
+        (some.contains(&self.one) && others.contains(&self.other))
+            || (some.contains(&self.other) && others.contains(&self.one))
+    }
 }
 
 impl Entity for PersonChoice {
@@ -190,13 +196,13 @@ struct Evidence {
 }
 
 /// The number of a GitHub account: the one it's stored with, or its id where that's the number.
-fn number(account: &PersonAccount) -> Option<u64> {
+pub(super) fn number(account: &PersonAccount) -> Option<u64> {
     account.github.or_else(|| account.id.parse().ok())
 }
 
 /// The account GitHub made a noreply address for: its login, and its number in the newer form
 /// (`1234+ada@users.noreply.github.com`).
-fn noreply(email: &str) -> Option<(&str, Option<u64>)> {
+pub(super) fn noreply(email: &str) -> Option<(&str, Option<u64>)> {
     let account = email.strip_suffix("@users.noreply.github.com")?;
     match account.split_once('+') {
         Some((number, login)) => Some((login, Some(number.parse().ok()?))),

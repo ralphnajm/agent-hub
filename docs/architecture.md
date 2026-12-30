@@ -1918,8 +1918,7 @@ in the pickers: an app (GitHub's bots, Linear's app users) keeps its name and fa
 
 **Who is the same person** is found by [`people::matching`](../crates/ar-tasks/src/people/matching.rs), a
 pure function of the people, the `git_author` rows, Git's addresses here and the user's choices. The
-strongest evidence goes first: what the user said (a `person_choice` between two accounts or addresses,
-which nothing writes yet), one account on a host, Linear's link to a GitHub number, a shared address, a
+strongest evidence goes first: what the user said (a `person_choice` between two accounts or addresses), one account on a host, Linear's link to a GitHub number, a shared address, a
 GitHub noreply address, the account GitHub says makes an address's commits, and Git's `user.email` for the
 operator. A name never joins anyone. Evidence joins nobody when two would have accounts in use on the same
 host, the address leads to two GitHub accounts, one is an app, or the user said they aren't the same; the
@@ -1936,6 +1935,26 @@ must be added to its `rewrite_all`. The rewrite runs under `Tx::quietly`, so no 
 effect follows from it. Each join leaves a `person_join`: the person as they were, the rule, and each place
 that was changed, for undoing it. What isn't rewritten (a mention in a comment, a bot's notes, a tool call
 with `person:<former id>`) is resolved through `people::Former`.
+
+**What the user says** ([`people::by_hand`](../crates/ar-tasks/src/people/by_hand.rs)) is a `PersonAction`, taken
+from the operator alone: no tool has it, and any other actor is refused.
+
+- `Same` puts a choice between an account (or address) of each, drops what was said against it, and runs the
+  join above. It may join two accounts in use on one host, never an app with a human. An address that's
+  nobody's, as a commit's author has, goes to the person.
+- `NotThem` splits an account or address off. The smallest join that brought it is undone: whoever it was is a
+  person again under their former id, and `people::undo` names them where `person_join` says they were named, wherever
+  that still names the person they were joined with. An account that never was a person becomes a new one.
+  A choice against each pair of what the two have keeps them apart through every sync.
+- **What was written while they were one** names only the one who stayed. Everything on a host where only the one split off
+  has an account goes with them, and so does a Linear ticket whose assignee Linear last said is their account
+  (`IssueBaseline`). The rest on a host both are on stays until that host sends it again.
+- The account a connection is signed in with and Git's own address here are always the operator's (`by_hand::own`), so
+  neither can be split off, nor can the last thing someone is known by.
+
+Like a join, both run under `Tx::quietly` in one transaction. The user does it on the person's hover card
+([`person_card`](../src/ui/person_card.rs)), a `Target::Person` of the shared one. Its picker is the tickets' own
+(`Field::Person`), in the card's place; `by_hand::likeness` only orders it, by names and logins.
 
 - **Assignee**: one party, or nobody (`Assignee`). The ticket's agent works on their behalf,
   and its finished work waits on them in review.

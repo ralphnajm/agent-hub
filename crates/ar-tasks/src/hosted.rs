@@ -42,6 +42,7 @@ use crate::model::{Actor, Assignee, Party, Priority, RemoteState, Status, Task, 
 use crate::people::{Person, PersonAccount, is_app_account, join};
 use crate::remote::{Host, Remote, RemoteId};
 
+pub(crate) use linear_edits::issues_held_by;
 use linear_edits::{IssueBaseline, IssueField, apply_comment_body, apply_issue_field, pending_comment_entries};
 
 /// A workspace's team and its workflow states.
@@ -640,7 +641,7 @@ fn account_of(host: Host, person: &PulledPerson) -> PersonAccount {
 }
 
 /// An id for a new person from their name (`ada-lovelace`), not one in use.
-fn unique_id(name: &str, taken: &mut BTreeSet<String>) -> String {
+pub(crate) fn unique_id(name: &str, taken: &mut BTreeSet<String>) -> String {
     let mut slug = String::new();
     for c in name.chars().flat_map(char::to_lowercase) {
         if c.is_alphanumeric() {

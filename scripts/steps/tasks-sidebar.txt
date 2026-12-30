@@ -7,9 +7,18 @@ settled
 shot sidebar
 # A row's hover fills its width, as on the rows of tickets.
 mark
-move 1150 180                 # Priority
-changed 1030 166 250 28
+move 1150 150                 # Priority
+changed 1030 136 250 28
 shot hover
+# Your card has your Git address, also with nothing connected.
+move Assignee: You
+text Person You (Demo)
+text Address demo@example.com
+notext Same person as…
+settled
+shot card
+move 700 700
+notext Person You (Demo)
 # The tickets on either side have a heading each.
 text Blocked by
 text Blocking

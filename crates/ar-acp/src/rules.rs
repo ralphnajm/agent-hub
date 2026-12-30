@@ -9,6 +9,13 @@ use serde_json::Value;
 
 use crate::calls::{BASH, SHELL};
 
+/// Whether `rest`, what follows a command's allowed start, could run another
+/// command or write a file. The shell isn't parsed: one of these inside
+/// quotes counts too, and the user is asked once too often.
+fn does_more(rest: &str) -> bool {
+    rest.contains([';', '&', '|', '\n', '\r', '`', '<', '>']) || rest.contains("$(")
+}
+
 /// Whether `rule` covers `request`.
 pub fn covers(rule: &AllowRule, request: &PermissionRequest) -> bool {
     if rule.tool != request.tool {
@@ -25,7 +32,9 @@ pub fn covers(rule: &AllowRule, request: &PermissionRequest) -> bool {
         return command == content
             || prefix.is_some_and(|prefix| {
                 command == prefix
-                    || command.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(char::is_whitespace))
+                    || command
+                        .strip_prefix(prefix)
+                        .is_some_and(|rest| rest.starts_with(char::is_whitespace) && !does_more(rest))
             });
     }
     if let Some(domain) = content.strip_prefix("domain:") {
@@ -73,6 +82,32 @@ mod tests {
         assert!(!covered("Bash", Some("git status"), command("git status -s")));
         assert!(covered("Shell", Some("cargo test"), command("cargo test -p x")));
         assert!(!covered("Shell", Some("cargo test"), command("cargo tests")));
+        // The start allows its own arguments, not what else a shell is told after it.
+        for more in [
+            "; rm -rf x",
+            " ; rm -rf x",
+            " && rm x",
+            " & rm x",
+            " || rm x",
+            " | sh",
+            "\nrm x",
+            " \n rm x",
+            " `rm x`",
+            " $(rm x)",
+            " \"$(rm x)\"",
+            " <(rm x)",
+            " > file",
+            " 2>file",
+            " < file",
+        ] {
+            for (tool, rule) in [("Bash", "git status *"), ("Bash", "git status:*"), ("Shell", "git status")] {
+                let line = format!("git status{more}");
+                assert!(!covered(tool, Some(rule), command(&line)), "{tool} {rule}: {line:?}");
+                // Allowed as a whole, it's what the user read.
+                assert!(covered(tool, Some(&line), command(&line)), "{tool}: {line:?}");
+            }
+        }
+        assert!(covered("Shell", Some("git status"), command("git status -s \"$HOME\"")));
         assert!(covered("Edit", Some("//src/**"), json!({"file_path": "/src/a.rs"})));
         assert!(!covered("Edit", Some("//src/**"), json!({"file_path": "/srcs/a.rs"})));
         assert!(covered("WebFetch", Some("domain:docs.rs"), json!({"url": "https://docs.rs/serde"})));

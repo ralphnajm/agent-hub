@@ -16,7 +16,7 @@ use jiff::tz::TimeZone;
 
 use super::NEWS_FOR;
 use crate::connection::{ConnectionAction, Team};
-use crate::documents::{DocAction, DocId, Op as DocOp};
+use crate::documents::{DocAction, DocId, Op as DocOp, Place};
 use crate::hosted::linear_projects::UpdatePost;
 use crate::hosted::{Pulled, PulledPerson, PulledProject, PulledProjectUpdate};
 use crate::project_updates::{Op as UpdateOp, ProjectUpdateAction};
@@ -213,7 +213,12 @@ fn a_documents_versions_are_told_and_a_plan_isnt_one_of_them() {
     let bench = Bench::new();
     let id = bench.ticket(Op::Create(NewTask { title: "Fix".into(), ..NewTask::default() })).unwrap();
     bench.events();
-    let create = DocOp::Create { title: "Notes".into(), folder: None, text: "One".into(), ticket: Some((id, None)) };
+    let create = DocOp::Create {
+        title: "Notes".into(),
+        place: Place::Folder(None),
+        text: "One".into(),
+        ticket: Some((id, None)),
+    };
     bench.write(Role::Operator, create);
     let events = bench.events();
     assert_eq!((events.len(), events[0].event.as_str()), (1, DOCUMENT_CREATED));
@@ -222,10 +227,10 @@ fn a_documents_versions_are_told_and_a_plan_isnt_one_of_them() {
     assert_eq!((events[0].author.as_deref(), events[0].item.as_str()), (Some("operator"), "document:DOC-1"));
 
     let key = DocId(1);
-    bench.write(hubie(), DocOp::Update { key, text: "Two".into(), note: Some("Tidied".into()) });
+    bench.write(hubie(), DocOp::Update { key, text: "Two".into(), note: Some("Tidied".into()), base: None });
     // The one still waiting gives way to where its writer got to; another writer's stays.
-    bench.write(hubie(), DocOp::Update { key, text: "Three".into(), note: None });
-    bench.write(Role::Operator, DocOp::Update { key, text: "Four".into(), note: Some("Mine".into()) });
+    bench.write(hubie(), DocOp::Update { key, text: "Three".into(), note: None, base: None });
+    bench.write(Role::Operator, DocOp::Update { key, text: "Four".into(), note: Some("Mine".into()), base: None });
     assert_eq!(
         bench.told(),
         ["Hubie wrote version 3 of DOC-1 (\"Notes\").", "The user wrote version 4 of DOC-1 (\"Notes\"). > Mine",]

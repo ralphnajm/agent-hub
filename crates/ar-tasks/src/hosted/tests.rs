@@ -1010,6 +1010,7 @@ fn hosted_edits_refuse_disconnected_teams() {
 }
 
 mod create;
+mod documents;
 mod github_push;
 mod labels;
 mod milestones;

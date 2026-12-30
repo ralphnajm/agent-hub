@@ -252,7 +252,7 @@ providers' limits for one user.
 | --- | --- |
 | Items changed since the cursor (issues, comments, projects, documents; pull requests) | Every 60 s while connected |
 | Reference data (Linear teams, workflow states, labels, users; GitHub repo and viewer) | At start and every 15 min |
-| The hosted item on screen | Every 15 s while it's open, as the git connector does for a pull request on screen |
+| The hosted ticket or pull request on screen | Every 15 s while it's open, as the git connector does for a pull request on screen. Projects and documents come with the 60 s poll |
 | Now | After the connector's own push (`Trigger::Action`), when a hosted item opens (a `host_refresh_request` entity, as `git_request` works), when the window is focused after 5 minutes away, and Sync now in Settings |
 
 Both connectors read the rate-limit headers of each response and return `RetryAfter` or lengthen
@@ -277,7 +277,7 @@ app midway loses at most a page, and that page is fetched again. Storing is an u
 `remote.id`, so a page pulled twice changes nothing: that's the "replayable" the engine asks for.
 How far back the import goes is an open question (question 1).
 
-An import's pages, of issues, comments, projects and milestones, are marked (`Pulled::backfill`), so none of them sets
+An import's pages, of issues, comments, projects, milestones and documents, are marked (`Pulled::backfill`), so none of them sets
 an [automation](architecture.md#events-that-set-automations-off) off. That's also so when every issue is read again after
 an upgrade (`ISSUE_FIELDS_VERSION`): a change that first arrives that way is missed. What the pulls after it bring does,
 unless it's dated more than a day ago.
@@ -317,7 +317,8 @@ action also queues the effect, so the two commit together.
 | `linear` | `relation.create`, `relation.delete` (`issueRelationCreate` with a client id, type `blocks`; a delete looks the relation up first) | `Op::Block` and `Op::Unblock` (and a new ticket's `blocked_by`) between two Linear tickets. One field each, `blocked_by:<blocker>`, through `Tx::sync_field_effect`; a blocker that is a local ticket queues nothing |
 | `linear` | `issue.subscribe`, `issue.unsubscribe` (`issueSubscribe` / `issueUnsubscribe` with the person's Linear user) | `Op::SetWatcher` of a person who has a Linear account. One field each, `watcher:<person>`; a bot, or a person without an account, queues nothing |
 | `linear` | `comment.create`, `comment.update` | `Op::Comment` by the operator, and `Op::CommentForOperator` by a bot or agent (`Change::Comment.for_operator`); a private one, as a bot's or agent's plain comment is, queues nothing. An edit follows the comment's own `remote` |
-| `linear` | `project.create`, `project.update` (one field each), `document.create`, `document.update` | Project and document ops |
+| `linear` | `project.create`, `project.update` (one field each) | Project ops |
+| `linear` | `document.create`, `document.update` (one field each: title, text, archived, the last sent as `documentDelete`, Linear's trash, or `documentUnarchive`) | `DocAction` on a document with a Linear `remote`. A save replaces the one that waits (and what waits to be created), as the editor saves at every pause |
 | `linear` | `project_update.post`, `project_update.edit`, `project_update.delete` (`projectUpdateCreate`, `projectUpdateUpdate`, `projectUpdateDelete`) | `ProjectUpdateAction`, on a hosted project's update (AH-247; local for now) |
 | `github` | `pr.comment` | A comment in the Overview box (`PullRequestChange::Comment`) by the operator, or by a bot or agent with `for_operator`, unless it's private |
 | `github` | `pr.review` | A submitted round: the verdict, the summary, the threads it starts and its replies, without its private comments |
@@ -371,7 +372,9 @@ sent." Fields don't block each other: a title edited here and a status changed t
 Per field is enough for everything but long text. For a ticket's description the whole field is
 the unit, and the overridden text is in the ticket's history. For a document, a remote change is
 stored as a new `DocVersion` and a local edit is one too, so both stay in the document's history
-whichever is current. We don't merge text.
+whichever is current, with Linear's the current one. We don't merge text. What's typed in the editor
+while Linear's change arrives isn't queued yet, and follows the same rule: the save says which
+version it was written from (`Op::Update::base`).
 
 ### A Linear issue, end to end
 
@@ -469,12 +472,26 @@ Backlog, moved on or cancelled. Assigning, editing and blocking it leave it in T
 The ticket also keeps the state's own name, colour and type (`remote_state`), the first shown on hover over its
 status, so "QA" and "In progress" aren't indistinguishable when both map to In development.
 
-**Documents.** A Linear document has a title, Markdown content, and a project (or initiative) it
-belongs to. It becomes a `Document` with a `remote`. Its place in our library: a top folder named
-for the host, "Linear", with a folder per project, kept by the sync (renamed with the project, and
-read-only as a structure: a hosted document isn't moved out of it). A remote content change is a
-new `DocVersion` by the person who made it; saving here makes a version and queues
-`document.update`.
+**Documents** (built, AH-248). A Linear document has a title, Markdown content, and something it
+belongs to. Only a project's own documents are synced: not those of a team, an initiative, an issue,
+a cycle, a release or the workspace. It becomes a `Document` with a `remote`.
+
+- **Place.** A top folder named for the host, "Linear", with a folder per project, kept by the sync
+  (`Folder::host` and `Folder::project`, by which they're found, never by name). A project's folder is made
+  with its first document, named as the project is, and removed when it holds none. Nothing is moved into or out of
+  them, and they aren't renamed, moved or deleted by hand. A document that changes project there changes folder here;
+  one that leaves the synced projects, or that Linear no longer returns, is archived here.
+- **What changed.** Linear writes the Markdown it's sent in its own way (`*` bullets), and the editor saves often, so
+  a pull is compared with what Linear last had (`linear_document_baseline`: title, text, archived, and the text last
+  sent), both texts normalised by `ar-doc`, not with what's here. A change is one `DocVersion` by who Linear says
+  updated it, dated by Linear: one a poll, however often it was saved there meanwhile.
+- **Writing.** A save makes a version and queues `document.update`. Linear ignores an empty `content`, so an
+  emptied text is kept here, not sent, and the page says so. Sending replaces the whole text, so inline comments in
+  Linear may lose their place. A text that links a file on this computer is refused: a document has no files.
+  With the connection off it's read-only. Archiving puts it in Linear's trash, and restoring brings it back.
+- **Creating.** In a project Linear has already, with a client id. Refused, it can be kept here instead, at the
+  library's root.
+- Images uploaded to Linear don't show in documents yet: the document editor doesn't use the image cache.
 
 **Doesn't map**
 
@@ -974,6 +991,7 @@ detail is.
   folder.
 - **Depends on.** 5 and 9.
 - **Size.** M.
+- **Built** (AH-248), as section 3 "Documents" says.
 
 ### 11. GitHub pull: show pull requests
 

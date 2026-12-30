@@ -521,16 +521,27 @@ fn file_row(folder: &Arc<Path>, repo: Option<&str>, path: &str) -> Row {
     }
 }
 
-/// A row for each document (its title, its folder's path and whether it's archived), found by
-/// title and key as in Documents.
-pub fn document_rows(docs: Vec<(DocId, String, String, bool)>) -> Vec<Row> {
-    let row = |(id, title, folder, archived): (DocId, String, String, bool)| {
+/// A document to be found: its title, its folder's path, whether it's archived, and its host.
+#[derive(Debug, Clone)]
+pub struct FoundDocument {
+    pub id: DocId,
+    pub title: String,
+    pub folder: String,
+    pub archived: bool,
+    pub host: Option<Host>,
+}
+
+/// A row for each document, found by title and key as in Documents.
+pub fn document_rows(docs: Vec<FoundDocument>) -> Vec<Row> {
+    let row = |FoundDocument { id, title, folder, archived, host }| {
         let detail = match (folder.is_empty(), archived) {
             (_, false) => folder,
             (true, true) => "Archived".to_owned(),
             (false, true) => format!("{folder} · Archived"),
         };
-        Row::new(Target::Document(id), title).key(id.key()).detail(detail)
+        let mut row = Row::new(Target::Document(id), title).key(id.key()).detail(detail);
+        row.host = host;
+        row
     };
     docs.into_iter().map(row).collect()
 }
@@ -745,15 +756,22 @@ mod tests {
 
     #[test]
     fn documents_are_found_by_title_and_key_the_archived_ones_too() {
-        let doc = |id, title: &str, folder: &str, archived| (DocId(id), title.to_owned(), folder.to_owned(), archived);
+        let doc = |id, title: &str, folder: &str, archived| FoundDocument {
+            id: DocId(id),
+            title: title.to_owned(),
+            folder: folder.to_owned(),
+            archived,
+            host: None,
+        };
         let docs = vec![
-            doc(12, "Release guide", "Guides", false),
+            FoundDocument { host: Some(Host::Linear), ..doc(12, "Release guide", "Guides", false) },
             doc(1, "Old plan", "Plans", true),
             doc(3, "Loose note", "", true),
         ];
         let index = Index::new(Tab::Documents, document_rows(docs));
         let details: Vec<&str> = index.rows().map(|row| row.detail.as_str()).collect();
         assert_eq!(details, ["Guides", "Plans · Archived", "Archived"]);
+        assert_eq!(index.rows().filter_map(|row| row.host).collect::<Vec<_>>(), [Host::Linear]);
         assert_eq!(titles(&index, &index.search("PLAN", 10)), ["Old plan"]);
         assert_eq!(titles(&index, &index.search("doc-1", 10)), ["Old plan", "Release guide"]);
     }

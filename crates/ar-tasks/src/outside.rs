@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use ar_store::automation_events::quoted;
 use ar_store::quoting::{NOTE, lines, quote};
 
+use crate::documents::Document;
 use crate::history::{Change, Entry, Field};
 use crate::model::{Actor, OPERATOR, Task};
 use crate::pull_request::PullRequest;
@@ -55,6 +56,13 @@ impl Task {
     /// Its title as agents get it.
     pub fn told_title(&self) -> Cow<'_, str> {
         title(&self.title, &self.created_by)
+    }
+}
+
+impl Document {
+    /// Its title as agents get it.
+    pub fn told_title(&self) -> Cow<'_, str> {
+        title(&self.title, &self.author)
     }
 }
 

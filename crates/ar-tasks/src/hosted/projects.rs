@@ -196,6 +196,7 @@ fn store_project(
         remote.synced = Some(tx.now());
     }
     tx.put(&project);
+    crate::documents::name_hosted_folder(tx, id, &project.name)?;
     Ok(Some(id))
 }
 

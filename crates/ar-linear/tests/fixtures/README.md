@@ -24,3 +24,8 @@ the schema's `IssueLabel`, `Query.issueLabels`, `Issue.labelIds`,
 Triage (`states_triage.json`, `issues_triage.json`) is hand-written the same way: the WW team with a
 `triage` state before its others, three issues in it and one in its Backlog. `scripts/fake-curl.sh`
 answers with them while `linear-stage` says `triage`.
+
+Documents (`documents*.json`, `document_*.json`) are hand-written the same way, from the schema's
+`Document`, `Query.documents`, `DocumentFilter.project`, `documentCreate`, `documentUpdate`,
+`documentDelete` and `documentUnarchive`. The stand-in keeps what's sent to them
+(`scripts/fake_linear_documents.py`) and answers with the text's bullets as `*`, as Linear writes them.

@@ -8,8 +8,8 @@ use ar_tasks::connection::ProjectStatusDef;
 use ar_tasks::connection::WorkflowState;
 use ar_tasks::estimates::{EstimateKind, EstimateScale};
 use ar_tasks::hosted::{
-    PulledComment, PulledLabel, PulledMilestone, PulledPerson, PulledProject, PulledProjectStatus, PulledProjectUpdate,
-    PulledTeam, PulledTicket,
+    PulledComment, PulledDocument, PulledLabel, PulledMilestone, PulledPerson, PulledProject, PulledProjectStatus,
+    PulledProjectUpdate, PulledTeam, PulledTicket,
 };
 use serde_json::Value;
 
@@ -399,4 +399,38 @@ pub fn milestone_ids(data: &Value) -> (Vec<String>, bool) {
     let connection = &data["projectMilestones"];
     let more = connection["pageInfo"]["hasNextPage"].as_bool() == Some(true);
     (nodes(connection).filter_map(|node| text(&node["id"])).collect(), more)
+}
+
+/// A document as a query or a mutation answers with it.
+pub fn document(node: &Value) -> Option<PulledDocument> {
+    let created = seconds(&node["createdAt"])?;
+    Some(PulledDocument {
+        id: text(&node["id"])?,
+        url: text(&node["url"]),
+        title: text(&node["title"]).unwrap_or_default(),
+        content: text(&node["content"]).unwrap_or_default(),
+        project: text(&node["project"]["id"]),
+        creator: text(&node["creator"]["id"]),
+        updated_by: text(&node["updatedBy"]["id"]),
+        created,
+        updated: seconds(&node["updatedAt"]).unwrap_or(created),
+        archived: node["archivedAt"].is_string() || node["trashed"].as_bool() == Some(true),
+    })
+}
+
+/// A page of documents, changed since a time.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Documents {
+    pub documents: Vec<PulledDocument>,
+    pub next: Option<String>,
+    pub newest: Option<i64>,
+}
+
+pub fn documents(data: &Value) -> Documents {
+    let connection = &data["documents"];
+    Documents {
+        documents: nodes(connection).filter_map(document).collect(),
+        next: next(&connection["pageInfo"]),
+        newest: nodes(connection).filter_map(|node| seconds(&node["updatedAt"])).max(),
+    }
 }

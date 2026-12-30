@@ -3,19 +3,23 @@
 use gpui::{
     AnyElement, AppContext as _, Context, ElementId, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
-    prelude::FluentBuilder as _,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::Input;
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Sizable as _, v_flex};
 
 use super::Documents;
+use crate::ui::assets::host_icon;
+use crate::ui::host_mark::host_mark;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::parts::{SidebarRow, heading_button, sidebar_heading, sidebar_note};
 use crate::ui::sidebar::chevron;
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_store::ui_state::SidebarGroup;
+use ar_tasks::Host;
 use ar_tasks::documents::{DocId, DocState, Document, Folder, FolderId};
+use ar_tasks::hosted::linear_documents::is_editable;
 
 /// What a row being dragged is.
 #[derive(Clone)]
@@ -61,30 +65,49 @@ impl Documents {
     /// The section's name above the tree, and what makes a folder or a document.
     pub fn render_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let (this, target) = (cx.weak_entity(), self.target);
+        let projects = self.library.projects.clone();
         let new = heading_button("documents-new", IconName::Plus, "New")
             .tooltip("New document or folder")
-            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, window, cx| {
                 let (document, folder) = (this.clone(), this.clone());
-                menu.item(PopupMenuItem::new("New document").icon(icon(IconName::FilePlus, IconSize::Sm)).on_click(
-                    move |_, window, cx| {
-                        let _ = document.update(cx, |this, cx| this.new_document(target, window, cx));
-                    },
-                ))
-                .item(
-                    PopupMenuItem::new("New folder").icon(icon(IconName::FolderPlus, IconSize::Sm)).on_click(
+                let menu = menu.item(
+                    PopupMenuItem::new("New document").icon(icon(IconName::FilePlus, IconSize::Sm)).on_click(
                         move |_, window, cx| {
-                            let _ = folder.update(cx, |this, cx| this.new_folder(target, window, cx));
+                            let _ = document.update(cx, |this, cx| this.new_document(target, window, cx));
                         },
                     ),
-                )
+                );
+                let menu = if projects.is_empty() {
+                    menu
+                } else {
+                    let (view, projects) = (this.clone(), projects.clone());
+                    let mark = host_icon(Host::Linear).size(IconSize::Sm.px());
+                    menu.submenu_with_icon(Some(mark), "New document in Linear", window, cx, move |menu, _, _| {
+                        let menu = menu.max_w(px(360.)).max_h(px(320.)).scrollable(true);
+                        projects.iter().fold(menu, |menu, (id, name)| {
+                            let (view, id) = (view.clone(), *id);
+                            menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, window, cx| {
+                                let _ = view.update(cx, |this, cx| this.new_linear_document(id, window, cx));
+                            }))
+                        })
+                    })
+                };
+                menu.item(PopupMenuItem::new("New folder").icon(icon(IconName::FolderPlus, IconSize::Sm)).on_click(
+                    move |_, window, cx| {
+                        let _ = folder.update(cx, |this, cx| this.new_folder(target, window, cx));
+                    },
+                ))
             });
         sidebar_heading("Documents", Some(new.into_any_element()), cx).into_any_element()
     }
 
     /// The folders in `parent` with what those opened hold, then the documents there. Archived
-    /// documents aren't listed.
+    /// documents aren't listed, nor a folder the sync keeps that has no others.
     fn folder_rows(&self, parent: Option<FolderId>, depth: usize, rows: &mut Vec<Row>) {
         for folder in self.library.folders.iter().filter(|folder| folder.parent == parent) {
+            if folder.is_kept() && !self.has_active(folder.id) {
+                continue;
+            }
             rows.push(Row::Folder { folder: folder.clone(), depth });
             if self.is_open(&SidebarGroup::DocFolder(folder.id.0)) {
                 self.folder_rows(Some(folder.id), depth + 1, rows);
@@ -94,6 +117,12 @@ impl Documents {
             self.library.docs.iter().filter(|doc| doc.folder == parent && doc.state == DocState::Active).collect();
         docs.sort_by_key(|doc| (doc.title.to_lowercase(), doc.id));
         rows.extend(docs.into_iter().map(|doc| Row::Document { doc: Box::new(doc.clone()), depth }));
+    }
+
+    /// Whether a document that isn't archived is in `folder`, or in one inside it.
+    fn has_active(&self, folder: FolderId) -> bool {
+        let mut active = self.library.docs.iter().filter(|doc| doc.state == DocState::Active);
+        active.any(|doc| doc.folder.is_some_and(|at| self.within(at, folder)))
     }
 
     /// The folder tree.
@@ -157,6 +186,9 @@ impl Documents {
                 },
             ));
             row = row.editing(field);
+        }
+        if folder.is_kept() {
+            return self.render_kept_folder(folder, row, cx);
         }
         row.build(cx)
             .aria_label(SharedString::from(format!("Folder {}", folder.name)))
@@ -225,12 +257,47 @@ impl Documents {
             .into_any_element()
     }
 
+    /// A folder the sync keeps, whose `row` is as any other's: nothing is moved into it, and it isn't changed.
+    fn render_kept_folder(&self, folder: &Folder, row: SidebarRow, cx: &mut Context<Self>) -> AnyElement {
+        let id = folder.id;
+        let top = folder.host.filter(|_| folder.project.is_none());
+        let row = match top {
+            Some(host) => row.trailing(host_mark(host, cx)),
+            None => row,
+        };
+        let row = row
+            .build(cx)
+            .aria_label(SharedString::from(format!("Folder {}", folder.name)))
+            // Over the tree's own ground, which would take it to the root.
+            .on_drop(|_: &Dragged, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.target = Some(id);
+                this.toggle(SidebarGroup::DocFolder(id.0), cx);
+            }));
+        let Some(project) = folder.project else { return row.into_any_element() };
+        let (view, on) = (cx.weak_entity(), self.library.linear.is_some());
+        row.context_menu(move |menu, _, _| {
+            let view = view.clone();
+            menu.item(
+                PopupMenuItem::new("New document here")
+                    .icon(icon(IconName::FilePlus, IconSize::Sm))
+                    .disabled(!on)
+                    .on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| this.new_linear_document(project, window, cx));
+                    }),
+            )
+        })
+        .into_any_element()
+    }
+
     fn render_document_row(&self, doc: &Document, depth: usize, cx: &mut Context<Self>) -> AnyElement {
         let key = doc.id;
         let selected = self.open(cx) == Some(key);
         let view = cx.weak_entity();
         let destinations = self.destinations(|_| true);
         let current = doc.folder;
+        let hosted = doc.remote.as_ref().map(|remote| remote.host);
+        let editable = is_editable(doc, self.library.linear.as_ref());
         let dragged = Dragged { item: Item::Document(key), label: SharedString::from(doc.title.clone()) };
         SidebarRow::new(row_id("doc-row", key.0), doc.title.clone())
             .depth(depth)
@@ -238,32 +305,42 @@ impl Documents {
             .leading(icon(IconName::FileText, IconSize::Md))
             .build(cx)
             .aria_label(SharedString::from(format!("{key} {}", doc.title)))
-            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            // One in Linear stays in its project's folder.
+            .when(hosted.is_none(), |row| row.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone())))
             .on_click(cx.listener(move |this, _, _, cx| this.pick(key, cx)))
             .context_menu({
                 move |menu, window, cx| {
                     let (rename, archive, mover) = (view.clone(), view.clone(), view.clone());
                     let destinations = destinations.clone();
-                    menu.item(PopupMenuItem::new("Rename").icon(icon(IconName::Pencil, IconSize::Sm)).on_click(
-                        move |_, window, cx| {
-                            let _ = rename.update(cx, |this, cx| {
-                                this.pick(key, cx);
-                                this.pane.update(cx, |pane, cx| pane.start_title(window, cx));
-                            });
-                        },
-                    ))
-                    .submenu("Move to…", window, cx, move |menu, _, _| {
-                        move_items(menu, &destinations, &[current], &mover, move |this, dest, cx| {
-                            this.move_document(key, dest, cx);
+                    let menu = menu.item(
+                        PopupMenuItem::new("Rename")
+                            .icon(icon(IconName::Pencil, IconSize::Sm))
+                            .disabled(!editable)
+                            .on_click(move |_, window, cx| {
+                                let _ = rename.update(cx, |this, cx| {
+                                    this.pick(key, cx);
+                                    this.pane.update(cx, |pane, cx| pane.start_title(window, cx));
+                                });
+                            }),
+                    );
+                    let menu = if hosted.is_some() {
+                        menu
+                    } else {
+                        menu.submenu("Move to…", window, cx, move |menu, _, _| {
+                            move_items(menu, &destinations, &[current], &mover, move |this, dest, cx| {
+                                this.move_document(key, dest, cx);
+                            })
                         })
-                    })
-                    .separator()
-                    .item(
-                        PopupMenuItem::new("Archive").icon(icon(IconName::Archive, IconSize::Sm)).on_click(
-                            move |_, _, cx| {
+                    };
+                    let label =
+                        hosted.map_or_else(|| "Archive".to_owned(), |host| format!("Archive here and in {host}"));
+                    menu.separator().item(
+                        PopupMenuItem::new(label)
+                            .icon(icon(IconName::Archive, IconSize::Sm))
+                            .disabled(!editable)
+                            .on_click(move |_, _, cx| {
                                 let _ = archive.update(cx, |this, cx| this.set_archived(key, true, cx));
-                            },
-                        ),
+                            }),
                     )
                 }
             })
@@ -276,7 +353,7 @@ impl Documents {
             .library
             .folders
             .iter()
-            .filter(|folder| allowed(folder.id))
+            .filter(|folder| !folder.is_kept() && allowed(folder.id))
             .map(|folder| (Some(folder.id), SharedString::from(self.folder_path(folder.id))))
             .collect();
         folders.sort_by_key(|(_, path)| path.to_lowercase());

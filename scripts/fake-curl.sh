@@ -101,7 +101,8 @@ linear() {
         IssueUpdate | CommentCreate | CommentUpdate | FindComment | IssueCreate | FindIssue | IssueArchive | IssueUnarchive \
             | IssueRelationCreate | IssueRelations | IssueRelationDelete | IssueSubscribe | IssueUnsubscribe \
             | ProjectCreate | FindProject | ProjectEdit | ProjectDelete | ProjectUnarchive | ProjectUpdatePost | FindProjectUpdate \
-            | ProjectUpdateEdit | ProjectUpdateArchive | ProjectUpdateUnarchive | FileUpload)
+            | ProjectUpdateEdit | ProjectUpdateArchive | ProjectUpdateUnarchive | FileUpload \
+            | DocumentCreate | FindDocument | DocumentUpdate | DocumentDelete | DocumentUnarchive)
             local mode
             mode=$(cat "$XDG_STATE_HOME/linear-send-mode" 2>/dev/null || true)
             python3 "$root/scripts/fake-linear-mutation.py" "$op" "$mode" "$XDG_STATE_HOME"                 "$root/crates/ar-linear/tests/fixtures" <<< "$config"
@@ -121,6 +122,12 @@ linear() {
         ProjectMilestones) answer ar-linear project_milestones.json 200 ;;
         ChangedProjectMilestones) if [ "$stage" = updated ]; then answer ar-linear project_milestones_updated.json 200; else answer ar-linear project_milestones_empty.json 200; fi ;;
         MilestoneIds) answer ar-linear milestone_ids.json 200 ;;
+        # The documents of its projects: Launch plan in Website relaunch and Store checklist in Mobile app, with
+        # what was sent to them. Launch plan gets a line more once Linear says `updated`.
+        Documents | ChangedDocuments | DocumentsById)
+            python3 "$here/fake_linear_documents.py" "$op" "$stage" "$XDG_STATE_HOME" \
+                "$root/crates/ar-linear/tests/fixtures" <<< "$config"
+            ;;
         ProjectUpdates) if grep -q proj-1 <<< "$config"; then answer ar-linear project_updates.json 200; else answer ar-linear project_updates_empty.json 200; fi ;;
         ChangedProjectUpdates) if [ "$stage" = updated ]; then answer ar-linear project_updates_updated.json 200; else answer ar-linear project_updates_empty.json 200; fi ;;
         IssueComments)

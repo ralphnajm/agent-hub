@@ -1,0 +1,84 @@
+# A Linear document is edited here and the edits go out through the outbox: its text, its title, archiving it
+# and restoring it. What comes back from Linear, which writes the text its own way, is no new version. With
+# Linear off it's read-only. Recorded responses only (scripts/fake-curl.sh).
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+settled
+click Enable Linear
+type lin_api_good
+key Return
+within 15 entity connection id=linear viewer.login=ada on=true
+text Done
+click Sync Workgenius
+within 60 sql SELECT count(*) FROM entities WHERE kind = 'document' => 2
+click Done
+click Documents
+click Folder Linear
+click Folder Website relaunch
+click DOC-1 Launch plan
+click Document
+key ctrl+End
+type , soon
+within 15 sql SELECT count(*) FROM outbox WHERE kind = 'document.update' AND state = 'done' => 1
+sh grep -q '"operation": "DocumentUpdate".*"content": ".*- Pick a date, soon' "$XDG/state/linear-mutations.jsonl"
+entity document id=DOC-1 latest=2
+# The pull after it brings the text with Linear's bullets.
+within 15 sql SELECT json_extract(body, '$.content') LIKE '%* Pick a date, soon' FROM entities WHERE kind = 'linear_document_baseline' AND id = 'DOC-1' => 1
+type  or later
+within 15 sql SELECT count(*) FROM outbox WHERE kind = 'document.update' AND state = 'done' => 2
+within 15 sql SELECT json_extract(body, '$.content') LIKE '%* Pick a date, soon or later' FROM entities WHERE kind = 'linear_document_baseline' AND id = 'DOC-1' => 1
+entity document id=DOC-1 latest=3
+shot edited
+rclick DOC-1 Launch plan
+click Rename
+key ctrl+a
+type Launch
+key Return
+within 15 sql SELECT count(*) FROM outbox WHERE kind = 'document.update' AND state = 'done' => 3
+sh grep -q '"operation": "DocumentUpdate".*"title": "Launch"' "$XDG/state/linear-mutations.jsonl"
+# Archived, it's in Linear's trash, and its folder, empty now, isn't listed.
+rclick DOC-1 Launch
+click Archive here and in Linear
+entity document id=DOC-1 state=archived
+notext Folder Website relaunch
+within 15 sql SELECT count(*) FROM outbox WHERE kind = 'document.update' AND state = 'done' => 4
+sh grep -q '"operation": "DocumentDelete".*"doc-1"' "$XDG/state/linear-mutations.jsonl"
+click Restore
+within 15 sql SELECT count(*) FROM outbox WHERE kind = 'document.update' AND state = 'done' => 5
+sh grep -q '"operation": "DocumentUnarchive".*"doc-1"' "$XDG/state/linear-mutations.jsonl"
+text Folder Website relaunch
+entity document id=DOC-1 title=Launch state=active latest=3
+# Emptied, it stays as it was in Linear, and says so.
+click Document
+key ctrl+a BackSpace
+within 9 text Linear keeps the text of a document that's emptied
+entity document id=DOC-1 latest=4
+sql SELECT count(*) FROM outbox WHERE connector = 'linear' AND state != 'done' => 0
+click Version 3
+click Restore this version
+entity document id=DOC-1 latest=5
+sql SELECT count(*) FROM outbox WHERE kind = 'document.update' => 5
+shot restored
+# With Linear off it's there to read, and nothing in it changes.
+click Demo · Settings
+click Integrations settings
+click Manage Linear
+click Disconnect Linear
+entity connection id=linear on=false
+click Documents
+click DOC-1 Launch
+text Read-only while Linear is off
+click Document
+type Not taken
+# Longer than the pause it saves after.
+wait 2500
+entity document id=DOC-1 latest=5
+rclick DOC-1 Launch
+click Archive here and in Linear
+key Escape
+entity document id=DOC-1 state=active latest=5
+sh ! grep -aq lin_api_good "$HUB"*
+shot off

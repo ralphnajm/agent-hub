@@ -433,6 +433,8 @@ fn texts<'a>(kind: &str, payload: &'a Value) -> Vec<&'a str> {
             .collect(),
         "pr.edit" if payload["field"] == "summary" => text(&payload["text"]).into_iter().collect(),
         "comment.update" => text(&payload["value"]).into_iter().collect(),
+        "document.create" => text(&payload["content"]).into_iter().collect(),
+        "document.update" if payload["field"] == "content" => text(&payload["value"]).into_iter().collect(),
         "issue.create" | "project.create" => text(&payload["description"]).into_iter().collect(),
         "issue.update" | "project.update" if payload["field"] == "description" => {
             text(&payload["value"]).into_iter().collect()
@@ -447,7 +449,9 @@ fn field_value(kind: &str, payload: &Value) -> Option<Value> {
     match kind {
         "pr.edit" => Some(payload["text"].clone()),
         "pr.comment.edit" => Some(payload["body"].clone()),
-        "comment.update" | "issue.update" | "project.update" | "project_update.edit" => Some(payload["value"].clone()),
+        "comment.update" | "issue.update" | "project.update" | "project_update.edit" | "document.update" => {
+            Some(payload["value"].clone())
+        }
         _ => None,
     }
 }
@@ -497,13 +501,20 @@ pub fn upload<E>(
 ) -> Result<Option<Effect>, Failed<E>> {
     let texts = texts(&effect.kind, &effect.payload);
     if let Some(path) = texts.iter().find_map(|text| stray(text)) {
-        return Err(Failed::Refused(format!("{path} is a file on this computer: attach it to the text to send it")));
+        // A document has no files of its own to attach it to.
+        let how = if effect.kind.starts_with("document.") { "take it out of" } else { "attach it to" };
+        return Err(Failed::Refused(format!("{path} is a file on this computer: {how} the text to send it")));
     }
     let mut embeds: Vec<Embed> = texts.iter().flat_map(|text| files::shown_embeds(text)).collect();
     embeds.sort_by(|a, b| a.link.cmp(&b.link));
     embeds.dedup_by(|a, b| a.link == b.link);
     if embeds.is_empty() {
         return Ok(None);
+    }
+    // A document has no files of its own to send.
+    if effect.kind.starts_with("document.") {
+        let path = &embeds[0].link;
+        return Err(Failed::Refused(format!("{path} is a file on this computer: take it out of the text to send it")));
     }
     let Some((host, scope, home)) = ctx.read(|read| destination(read, store, effect))? else {
         return Err(Failed::Refused("The files of this text can't be found".into()));

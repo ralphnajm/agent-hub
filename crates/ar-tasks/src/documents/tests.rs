@@ -15,11 +15,11 @@ fn operator(hub: &Hub, op: Op) -> Applied {
 }
 
 fn create(folder: Option<FolderId>, ticket: Option<(TaskId, Option<String>)>) -> Op {
-    Op::Create { title: "  Zürich guide  ".into(), folder, text: "# Start\n\n".into(), ticket }
+    Op::Create { title: "  Zürich guide  ".into(), place: Place::Folder(folder), text: "# Start\n\n".into(), ticket }
 }
 
 fn update(key: DocId, text: &str, note: Option<&str>) -> Op {
-    Op::Update { key, text: text.into(), note: note.map(str::to_owned) }
+    Op::Update { key, text: text.into(), note: note.map(str::to_owned), base: None }
 }
 
 fn folder(hub: &Hub, name: &str, parent: Option<FolderId>) -> FolderId {

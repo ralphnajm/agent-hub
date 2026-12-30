@@ -915,7 +915,13 @@ impl Action for LinearEditAction {
             Self::RelationSent { id, edit } => tx.supersede_field_edits(&edit.target(), id),
             Self::SubscriberSent { id, edit } => tx.supersede_field_edits(&edit.target(), id),
             Self::IssueCreated { create, issue } => issue_created(tx, create, issue),
-            Self::KeepLocal { id } => keep_local(tx, id),
+            // A project or a document kept here is one whose creation is given up.
+            Self::KeepLocal { id } => match tx.read().unsent_effect(LINEAR, id).map_err(invalid)? {
+                Some(row) if matches!(row.effect.kind.as_str(), "project.create" | "document.create") => {
+                    discard(tx, id)
+                }
+                _ => keep_local(tx, id),
+            },
         }
     }
 }
@@ -1147,6 +1153,8 @@ fn discard(tx: &mut Tx<'_>, id: &str) -> Result<(), Refused> {
         // Giving up on creating it is keeping it here.
         "issue.create" => return keep_local(tx, id),
         "project.create" => return super::linear_projects::keep_local(tx, id, &payload),
+        "document.create" => return super::linear_documents::keep_local(tx, id, &payload),
+        "document.update" => super::linear_documents::undo(tx, id, &payload)?,
         kind if kind.starts_with("project") => super::linear_projects::undo(tx, id, kind, &payload)?,
         _ => return Err(Refused::Invalid("Unknown Linear change".into())),
     }

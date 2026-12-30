@@ -16,7 +16,8 @@
 //!   Linear no longer returns are archived here;
 //! - the projects of those teams and their updates come first (a page of projects, then a
 //!   page of their updates, and so on), and then follow the changes like issues do; a project an
-//!   issue is in that isn't stored yet is asked for by id.
+//!   issue is in that isn't stored yet is asked for by id;
+//! - their milestones and then their documents follow, each imported once and then by its changes.
 //!
 //! Gradually: every query is small (see `queries`), and every request goes through one
 //! [`Pacer`], which keeps a gap between them, slows down when Linear's rate-limit headers
@@ -26,6 +27,7 @@
 mod avatars;
 mod images;
 mod push;
+mod push_documents;
 mod push_projects;
 mod queries;
 mod uploads;
@@ -43,10 +45,10 @@ use ar_http::pace::{Paced, Pacer};
 use ar_http::{Http, Request, Response};
 use ar_tasks::connection::{Connection, Team, connection};
 use ar_tasks::hosted::{
-    HostRefreshRequest, HostedAction, Pulled, PulledComment, PulledTicket, open_milestone_ids, open_project_ids,
-    open_remote_ids_in, project_by_remote, requests, task_by_remote,
+    HostRefreshRequest, HostedAction, Pulled, PulledComment, PulledTicket, open_document_ids, open_milestone_ids,
+    open_project_ids, open_remote_ids_in, project_by_remote, requests, task_by_remote,
 };
-use ar_tasks::hosted::{PulledMilestone, PulledProject, PulledProjectUpdate};
+use ar_tasks::hosted::{PulledDocument, PulledMilestone, PulledProject, PulledProjectUpdate};
 use ar_tasks::{Account, ConnectionAction, Host, Task, TaskId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -255,6 +257,21 @@ pub struct Cursor {
     pub milestones_page: Option<String>,
     #[serde(default)]
     pub milestones_newest: i64,
+    /// The documents' import going on, a page a pull, once the milestones are in.
+    #[serde(default)]
+    pub documents_import: Option<DocumentsStep>,
+    /// Documents changed after this (Unix seconds) are pulled; none until every one is read.
+    #[serde(default)]
+    pub documents_after: Option<i64>,
+    #[serde(default)]
+    pub documents_page: Option<String>,
+    #[serde(default)]
+    pub documents_newest: i64,
+    /// The same pass as `archive_at`, for the documents.
+    #[serde(default)]
+    pub archive_documents_at: i64,
+    #[serde(default)]
+    pub archive_documents_after: Option<String>,
     /// Which fields of an issue the tickets stored were read with ([`ISSUE_FIELDS_VERSION`]).
     #[serde(default)]
     pub issue_fields: u32,
@@ -268,6 +285,14 @@ pub const ISSUE_FIELDS_VERSION: u32 = 2;
 /// The import of the milestones: every one of the teams' projects, a page at a time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MilestonesStep {
+    /// When it started (Unix seconds): what changes later is the incremental pull's.
+    pub started: i64,
+    pub after: Option<String>,
+}
+
+/// The import of the documents: every one of the teams' projects, a page at a time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentsStep {
     /// When it started (Unix seconds): what changes later is the incremental pull's.
     pub started: i64,
     pub after: Option<String>,
@@ -337,6 +362,11 @@ impl Cursor {
             || self.archive_projects_after.is_some()
             || self.milestones_import.is_some()
             || self.milestones_page.is_some()
+            || self.documents_import.is_some()
+            || self.documents_page.is_some()
+            || self.archive_documents_after.is_some()
+            // The documents, not read yet (once the milestones are).
+            || (!wanted.is_empty() && self.milestones_after.is_some() && self.documents_after.is_none())
             // The milestones, not read yet (once the projects are).
             || (!wanted.is_empty() && self.projects_after.is_some() && self.milestones_after.is_none())
             // The projects of the teams, not read yet (also for a cursor from before them).
@@ -363,6 +393,8 @@ pub struct Env<'a> {
     pub open_projects: &'a dyn Fn() -> Vec<String>,
     /// The ids of the milestones stored for the projects with these ids.
     pub open_milestones: &'a dyn Fn(&[String]) -> Vec<String>,
+    /// The ids of the open hosted documents.
+    pub open_documents: &'a dyn Fn() -> Vec<String>,
 }
 
 /// The pull's stop for a request that wasn't sent or got no answer.
@@ -385,6 +417,10 @@ fn stop_unwanted(cursor: &mut Cursor, wanted: &BTreeSet<String>) {
         cursor.projects_page = None;
         cursor.updates_page = None;
         cursor.milestones_page = None;
+        cursor.documents_page = None;
+        if let Some(step) = cursor.documents_import.as_mut() {
+            step.after = None;
+        }
     }
     if let Some(import) = cursor.import.as_mut() {
         let before = import.teams.len();
@@ -459,6 +495,8 @@ pub fn run(net: &Net<'_>, env: &mut Env<'_>) -> Result<Vec<Box<dyn Action>>, Fai
             if !env.cursor.teams.is_empty() {
                 env.cursor.projects_after = None;
                 env.cursor.milestones_after = None;
+                env.cursor.documents_after = None;
+                env.cursor.documents_import = None;
             }
             env.cursor.import = Some(Import {
                 teams: pending,
@@ -489,6 +527,12 @@ pub fn run(net: &Net<'_>, env: &mut Env<'_>) -> Result<Vec<Box<dyn Action>>, Fai
     // Then their milestones, which tickets refer to.
     if env.cursor.milestones_after.is_none() {
         milestones_step(net, env, &teams, &mut actions)?;
+        return Ok(actions);
+    }
+
+    // Then their documents.
+    if env.cursor.documents_after.is_none() {
+        documents_step(net, env, &teams, &mut actions)?;
         return Ok(actions);
     }
 
@@ -578,11 +622,28 @@ pub fn run(net: &Net<'_>, env: &mut Env<'_>) -> Result<Vec<Box<dyn Action>>, Fai
             env.cursor.milestones_newest = 0;
         }
     }
+    if let Some(after) = env.cursor.documents_after {
+        let request =
+            queries::changed_documents(&teams, &wire::iso(after - OVERLAP), env.cursor.documents_page.as_deref(), key);
+        let page = wire::documents(&net.call(&request)?);
+        env.cursor.documents_newest = env.cursor.documents_newest.max(page.newest.unwrap_or(0));
+        store_documents(net, env, &mut actions, page.documents, false)?;
+        if let Some(next) = page.next {
+            env.cursor.documents_page = Some(next);
+        } else {
+            env.cursor.documents_after = Some(after.max(env.cursor.documents_newest));
+            env.cursor.documents_page = None;
+            env.cursor.documents_newest = 0;
+        }
+    }
     if env.now - env.cursor.archive_at >= ARCHIVE_EVERY || env.cursor.archive_after.is_some() {
         archive_pass(net, env, &mut actions)?;
     }
     if env.now - env.cursor.archive_projects_at >= ARCHIVE_EVERY || env.cursor.archive_projects_after.is_some() {
         archive_projects_pass(net, env, &mut actions)?;
+    }
+    if env.now - env.cursor.archive_documents_at >= ARCHIVE_EVERY || env.cursor.archive_documents_after.is_some() {
+        archive_documents_pass(net, env, &mut actions)?;
     }
     Ok(actions)
 }
@@ -642,6 +703,78 @@ fn milestones_step(
             env.cursor.milestones_import = Some(step);
         }
         None => env.cursor.milestones_after = Some(step.started - OVERLAP),
+    }
+    Ok(())
+}
+
+/// One request of the documents' import: a page of every document of the teams' projects.
+fn documents_step(
+    net: &Net<'_>,
+    env: &mut Env<'_>,
+    teams: &[String],
+    actions: &mut Vec<Box<dyn Action>>,
+) -> Result<(), Failure> {
+    let mut step = env.cursor.documents_import.take().unwrap_or(DocumentsStep { started: env.now, after: None });
+    let page = wire::documents(&net.call(&queries::import_documents(teams, step.after.as_deref(), net.key))?);
+    store_documents(net, env, actions, page.documents, true)?;
+    if let Some(more) = page.next {
+        step.after = Some(more);
+        env.cursor.documents_import = Some(step);
+    } else {
+        env.cursor.documents_after = Some(step.started - OVERLAP);
+        env.cursor.archive_documents_at = env.now;
+    }
+    Ok(())
+}
+
+/// Adds a page of documents to `actions`, after the projects they're in that aren't stored yet, asked for by id: a
+/// document can only be put in one that is. `backfill`: the page is an import's.
+fn store_documents(
+    net: &Net<'_>,
+    env: &Env<'_>,
+    actions: &mut Vec<Box<dyn Action>>,
+    documents: Vec<PulledDocument>,
+    backfill: bool,
+) -> Result<(), Failure> {
+    let missing: BTreeSet<String> =
+        documents.iter().filter_map(|doc| doc.project.clone()).filter(|id| !(env.stored_project)(id)).collect();
+    if !missing.is_empty() {
+        // A page has no more of them than one request asks for.
+        let ids: Vec<String> = missing.into_iter().collect();
+        let found = wire::projects(&net.call(&queries::projects_by_id(&ids, net.key))?);
+        let page = pulled_projects(found.projects, Vec::new());
+        actions.push(Box::new(HostedAction::store(Pulled { backfill, ..page })));
+    }
+    actions.push(Box::new(HostedAction::store(Pulled { documents, backfill, ..Pulled::new(Host::Linear) })));
+    Ok(())
+}
+
+/// Asks for a batch of the open hosted documents by id, as [`archive_pass`] does for tickets.
+fn archive_documents_pass(net: &Net<'_>, env: &mut Env<'_>, actions: &mut Vec<Box<dyn Action>>) -> Result<(), Failure> {
+    let mut open = (env.open_documents)();
+    open.sort();
+    let after = env.cursor.archive_documents_after.clone();
+    let batch: Vec<String> = open
+        .into_iter()
+        .filter(|id| after.as_ref().is_none_or(|after| id > after))
+        .take(queries::IDS_PER_REQUEST)
+        .collect();
+    if !batch.is_empty() {
+        let found = wire::documents(&net.call(&queries::documents_by_id(&batch, net.key))?);
+        let returned: BTreeSet<&str> = found.documents.iter().map(|doc| doc.id.as_str()).collect();
+        let mut gone = Pulled::new(Host::Linear);
+        gone.missing_documents = batch.iter().filter(|id| !returned.contains(id.as_str())).cloned().collect();
+        gone.documents = found.documents;
+        actions.push(Box::new(HostedAction::store(gone)));
+    }
+    match batch.last() {
+        Some(last) if batch.len() == queries::IDS_PER_REQUEST => {
+            env.cursor.archive_documents_after = Some(last.clone());
+        }
+        _ => {
+            env.cursor.archive_documents_at = env.now;
+            env.cursor.archive_documents_after = None;
+        }
     }
     Ok(())
 }
@@ -1031,6 +1164,7 @@ impl Connector for LinearConnector {
         let open_projects = || ctx.read(|read| open_project_ids(read, host)).unwrap_or_default();
         let open_milestones =
             |projects: &[String]| ctx.read(|read| open_milestone_ids(read, host, projects)).unwrap_or_default();
+        let open_documents = || ctx.read(|read| open_document_ids(read, host)).unwrap_or_default();
         let mut env = Env {
             now: jiff::Timestamp::now().as_second(),
             connection: &linked,
@@ -1041,6 +1175,7 @@ impl Connector for LinearConnector {
             stored_project: &stored_project,
             open_projects: &open_projects,
             open_milestones: &open_milestones,
+            open_documents: &open_documents,
         };
         let net = Net { http: &self.http, pacer: &self.pacer, key: &key, avatars: self.avatars.as_deref() };
         match run(&net, &mut env) {

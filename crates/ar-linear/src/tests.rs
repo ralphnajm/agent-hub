@@ -5,9 +5,10 @@ use ar_data::sync::Engine;
 use ar_data::{Actor, Hub};
 use ar_tasks::connection::ConnectionAction;
 use ar_tasks::data::HistoryEntry;
+use ar_tasks::documents::{self, DocAction, DocId, DocState, Op as DocOp, Place};
 use ar_tasks::hosted::files::HostedFiles;
 use ar_tasks::hosted::linear_edits::LinearEditAction;
-use ar_tasks::hosted::{open_milestone_ids, open_project_ids, open_remote_ids, project_by_remote};
+use ar_tasks::hosted::{document_by_remote, open_project_ids, open_remote_ids, project_by_remote};
 use ar_tasks::{Assignee, Edit, FileStore, Op, Role, Status, TaskAction};
 
 use super::*;
@@ -193,6 +194,7 @@ fn pull_paced(
     let open_projects = || hub.read(|read| open_project_ids(read, Host::Linear)).unwrap();
     let open_milestones =
         |projects: &[String]| hub.read(|read| open_milestone_ids(read, Host::Linear, projects)).unwrap();
+    let open_documents = || hub.read(|read| open_document_ids(read, Host::Linear)).unwrap();
     let mut env = Env {
         now,
         connection: &linked,
@@ -203,6 +205,7 @@ fn pull_paced(
         stored_project: &stored_project,
         open_projects: &open_projects,
         open_milestones: &open_milestones,
+        open_documents: &open_documents,
     };
     let actions = run(&Net { http, pacer, key: KEY, avatars: None }, &mut env)?;
     let connector = Actor::Connector { name: "linear".into() };
@@ -284,6 +287,15 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
     cursor = pull(&hub, &http, cursor, NOW + 8, Vec::new()).unwrap();
     assert_eq!(asked(dir.path()).last().map(String::as_str), Some("ProjectMilestones"));
     assert!(cursor.milestones_import.is_none() && cursor.milestones_after.is_some());
+    // And their documents, in a folder for each project.
+    cursor = pull(&hub, &http, cursor, NOW + 9, Vec::new()).unwrap();
+    assert_eq!(asked(dir.path()).last().map(String::as_str), Some("Documents"));
+    assert!(cursor.documents_import.is_none() && cursor.documents_after.is_some());
+    let plan = || hub.read(|read| document_by_remote(read, Host::Linear, "doc-1")).unwrap().unwrap();
+    assert_eq!((plan().title.as_str(), plan().latest), ("Launch plan", 1));
+    let folders = hub.read(documents::folders).unwrap();
+    let names: Vec<_> = folders.iter().map(|folder| folder.name.as_str()).collect();
+    assert_eq!(names, ["Linear", "Website relaunch", "Mobile app"]);
     let editor = hub
         .read(|read| ar_tasks::milestones::by_remote(read, Host::Linear, "ms-1"))
         .unwrap()
@@ -322,7 +334,15 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
     let still = pull(&hub, &http, cursor.clone(), NOW + 60, Vec::new()).unwrap();
     assert_eq!(
         &asked(dir.path())[before..],
-        ["Workspace", "Issues", "Comments", "ChangedProjects", "ChangedProjectUpdates", "ChangedProjectMilestones"]
+        [
+            "Workspace",
+            "Issues",
+            "Comments",
+            "ChangedProjects",
+            "ChangedProjectUpdates",
+            "ChangedProjectMilestones",
+            "ChangedDocuments"
+        ]
     );
     assert_eq!(still.issues_after, cursor.issues_after);
 
@@ -349,6 +369,8 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
     // And a milestone was renamed there.
     let renamed = hub.read(|read| ar_tasks::milestones::milestone(read, editor.id)).unwrap().unwrap();
     assert_eq!(renamed.name, "Document editor (v2)");
+    // And a line was written in a document there.
+    assert_eq!(plan().latest, 2);
 
     // A quarter of an hour on, the open tickets are asked for: WW-2 isn't returned any more.
     let http = linear(dir.path(), "");
@@ -359,6 +381,8 @@ fn the_import_goes_page_by_page_then_follows_changes_and_archives_what_is_gone()
     assert!(asked(dir.path())[before..].contains(&"ProjectsById".to_owned()));
     assert!(asked(dir.path())[before..].contains(&"MilestoneIds".to_owned()), "the stored milestones are checked too");
     assert_eq!(cursor.archive_projects_at, NOW + 20 * 60);
+    assert!(asked(dir.path())[before..].contains(&"DocumentsById".to_owned()));
+    assert_eq!(cursor.archive_documents_at, NOW + 20 * 60);
     assert!(task(&hub, "iss-2").unwrap().deleted, "gone from Linear is archived here");
     assert!(!task(&hub, "iss-1").unwrap().deleted && !task(&hub, "iss-3").unwrap().deleted);
 }
@@ -416,6 +440,7 @@ fn a_rate_limit_and_a_refused_key_are_told_apart() {
             stored_project: &|_| false,
             open_projects: &Vec::<String>::new,
             open_milestones: &|_| Vec::new(),
+            open_documents: &Vec::<String>::new,
         },
     );
     assert!(matches!(refused, Err(Failure::Rejected(_))));
@@ -428,6 +453,7 @@ fn the_cursor_round_trips_and_a_team_dropped_from_the_scope_stops_being_followed
     cursor.issues_after = Some(5);
     cursor.projects_after = Some(5);
     cursor.milestones_after = Some(5);
+    cursor.documents_after = Some(5);
     let json = serde_json::to_value(&cursor).unwrap();
     assert_eq!(Cursor::of(Some(&json)), cursor);
     assert_eq!(Cursor::of(None), Cursor::default());
@@ -437,6 +463,8 @@ fn the_cursor_round_trips_and_a_team_dropped_from_the_scope_stops_being_followed
     assert!(unread.busy(&wanted), "the projects of the teams aren't read yet");
     let unread = Cursor { milestones_after: None, ..cursor.clone() };
     assert!(unread.busy(&wanted), "the milestones of the projects aren't read yet");
+    let unread = Cursor { documents_after: None, ..cursor.clone() };
+    assert!(unread.busy(&wanted), "the documents of the projects aren't read yet");
     let more: BTreeSet<String> = ["a".to_owned(), "b".to_owned()].into();
     assert!(cursor.busy(&more), "a team just chosen is imported at once");
     cursor.comments_page = Some("p".into());
@@ -446,11 +474,11 @@ fn the_cursor_round_trips_and_a_team_dropped_from_the_scope_stops_being_followed
 /// The pulls an import takes (its pages, and their comments), the cursor at the end.
 fn imported(dir: &Path, hub: &Hub, http: &Http) -> Cursor {
     let mut cursor = Cursor::default();
-    for step in 0..9 {
+    for step in 0..10 {
         cursor = pull(hub, http, cursor, NOW + step, Vec::new()).unwrap();
     }
     assert!(
-        cursor.import.is_none() && cursor.projects_import.is_none() && cursor.milestones_after.is_some(),
+        cursor.import.is_none() && cursor.projects_import.is_none() && cursor.documents_after.is_some(),
         "imported: {:?}",
         asked(dir)
     );
@@ -598,6 +626,9 @@ fn every_query_stays_under_a_quarter_of_linears_complexity_cap() {
         queries::import_milestones(&teams, Some("c"), key),
         queries::changed_project_milestones(&teams, "2026-09-15T00:00:00Z", Some("c"), key),
         queries::milestone_ids(&ids, key),
+        queries::import_documents(&teams, Some("c"), key),
+        queries::changed_documents(&teams, "2026-09-15T00:00:00Z", Some("c"), key),
+        queries::documents_by_id(&ids, key),
     ];
     for request in asked {
         let body: Value = serde_json::from_str(request.body.as_deref().unwrap()).unwrap();
@@ -641,6 +672,7 @@ fn an_answer_with_errors_is_not_stored_and_does_not_move_the_cursor() {
         stored_project: &|_| true,
         open_projects: &Vec::<String>::new,
         open_milestones: &|_| Vec::new(),
+        open_documents: &Vec::<String>::new,
     };
     let result = run(&Net { http: &http, pacer: &Pacer::new(Duration::ZERO), key: KEY, avatars: None }, &mut env);
     assert!(matches!(&result, Err(Failure::Failed(_))), "{:?}", result.map(|actions| actions.len()));
@@ -776,6 +808,8 @@ fn following(at: i64) -> Cursor {
         updates_after: Some(at),
         archive_projects_at: at,
         milestones_after: Some(at),
+        documents_after: Some(at),
+        archive_documents_at: at,
         issue_fields: ISSUE_FIELDS_VERSION,
         ..Cursor::default()
     }
@@ -925,11 +959,11 @@ fn an_import_sets_no_automation_off_and_what_changes_after_it_does() {
     let now = hub.now();
     let http = linear_today(dir.path(), "", now);
     let mut cursor = Cursor::default();
-    for step in 0..9 {
+    for step in 0..10 {
         cursor = pull(&hub, &http, cursor, now + step, Vec::new()).unwrap();
         assert_eq!(told(), [""; 0], "pull {step} of the import");
     }
-    assert!(cursor.import.is_none() && cursor.projects_import.is_none() && cursor.milestones_after.is_some());
+    assert!(cursor.import.is_none() && cursor.projects_import.is_none() && cursor.documents_after.is_some());
     let http = linear_today(dir.path(), "updated", now);
     pull(&hub, &http, cursor, now + 60, Vec::new()).unwrap();
     let told = told();
@@ -979,6 +1013,131 @@ fn a_cursor_from_before_milestones_reads_every_milestone_once_and_imports_the_is
     let before = asked(dir.path()).len();
     pull(&hub, &http, cursor, NOW + 100, Vec::new()).unwrap();
     assert!(!asked(dir.path())[before..].iter().any(|op| op == "ProjectMilestones" || op == "Projects"));
+}
+
+#[test]
+fn documents_are_read_from_their_answers() {
+    let page = wire::documents(&data("documents.json"));
+    assert!(page.next.is_none() && page.newest.is_some());
+    let (one, two) = (&page.documents[0], &page.documents[1]);
+    assert_eq!((one.title.as_str(), one.project.as_deref()), ("Launch plan", Some("proj-1")));
+    assert!(one.content.contains("* Write the copy") && !one.archived);
+    assert_ne!(one.creator, two.creator);
+    assert!(one.updated > two.updated && one.updated > one.created);
+    let answer = |file: &str, name: &str, field: &str| wire::document(&data(file)[name][field]).unwrap();
+    assert_eq!(answer("document_create.json", "documentCreate", "document").title, "Untitled");
+    assert_eq!(answer("document_update.json", "documentUpdate", "document").id, "doc-1");
+    assert!(answer("document_delete.json", "documentDelete", "entity").archived);
+    assert!(!answer("document_unarchive.json", "documentUnarchive", "entity").archived);
+    let duplicate = answer_of_a_duplicate();
+    assert!(matches!(push::failure(&duplicate, "key"), Ok(Outcome::Rejected { .. })));
+}
+
+fn answer_of_a_duplicate() -> Response {
+    answer("document_create_duplicate.json", 400)
+}
+
+#[test]
+fn a_cursor_from_before_documents_reads_them_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = connected();
+    let http = linear(dir.path(), "");
+    let mut old = serde_json::to_value(following(NOW)).unwrap();
+    for field in ["documents_import", "documents_after", "documents_page", "documents_newest"] {
+        old.as_object_mut().unwrap().remove(field);
+    }
+    let mut cursor = Cursor::of(Some(&old));
+    assert_eq!((cursor.documents_after, cursor.milestones_after), (None, Some(NOW)));
+    for step in 0..3 {
+        cursor = pull(&hub, &http, cursor, NOW + step, Vec::new()).unwrap();
+    }
+    let reads = asked(dir.path());
+    assert_eq!(reads.iter().filter(|op| *op == "Documents").count(), 1);
+    // The projects they're in weren't stored: they were asked for first.
+    assert!(reads.contains(&"ProjectsById".to_owned()));
+    assert_eq!(hub.read(|read| open_document_ids(read, Host::Linear)).unwrap(), ["doc-1", "doc-2"]);
+}
+
+/// A hub that syncs with the fake Linear, with its documents in.
+fn writing(dir: &Path) -> Arc<Hub> {
+    let hub = Arc::new(connected());
+    imported(dir, &hub, &linear(dir, ""));
+    hub
+}
+
+fn write_document(hub: &Hub, op: DocOp) -> DocId {
+    let action = DocAction::new(Role::Operator, op);
+    hub.apply(&Actor::Operator, &action).unwrap();
+    match action.take() {
+        Some(documents::Applied::Document { key, .. }) => key,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_documents_edits_are_sent_and_come_back_as_no_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = writing(dir.path());
+    let sending = Sending { dir, hub, ticket: TaskId(1) };
+    let stored = |key| sending.hub.read(|read| documents::document(read, key)).unwrap().unwrap();
+    let key = sending.hub.read(|read| document_by_remote(read, Host::Linear, "doc-1")).unwrap().unwrap().id;
+    let engine = sending.start();
+    write_document(&sending.hub, DocOp::Update { key, text: "- Mine\n".into(), note: None, base: Some(1) });
+    write_document(&sending.hub, DocOp::Rename { key, title: "Plan".into() });
+    write_document(&sending.hub, DocOp::Archive { key });
+    assert_eq!(sending.drained().len(), 0);
+    let ops: Vec<_> = asked(sending.dir.path()).into_iter().filter(|op| op.starts_with("Document")).collect();
+    assert!(ops.contains(&"DocumentUpdate".to_owned()) && ops.contains(&"DocumentDelete".to_owned()), "{ops:?}");
+    write_document(&sending.hub, DocOp::Restore { key });
+    assert_eq!(sending.drained().len(), 0);
+    engine.shutdown();
+    assert_eq!(sending.count("DocumentUnarchive"), 1);
+    // Linear has it with its own bullets.
+    let http = linear(sending.dir.path(), "");
+    pull(&sending.hub, &http, following(sending.hub.now()), sending.hub.now(), Vec::new()).unwrap();
+    let doc = stored(key);
+    assert_eq!((doc.title.as_str(), doc.latest, doc.state), ("Plan", 2, DocState::Active));
+}
+
+#[test]
+fn a_new_document_whose_answer_was_lost_is_found_by_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = writing(dir.path());
+    let sending = Sending { dir, hub, ticket: TaskId(1) };
+    let project = sending.hub.read(|read| project_by_remote(read, Host::Linear, "proj-1")).unwrap().unwrap().id;
+    let create =
+        DocOp::Create { title: "Notes".into(), place: Place::Linear(project), text: "One".into(), ticket: None };
+    let key = write_document(&sending.hub, create);
+    sending.mode("lose-ack");
+    let engine = sending.start();
+    let until = Instant::now() + Duration::from_secs(20);
+    while sending.count("DocumentCreate") == 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    sending.mode("");
+    assert_eq!(sending.drained().len(), 0);
+    engine.shutdown();
+    assert_eq!((sending.count("DocumentCreate"), sending.count("FindDocument")), (2, 1));
+    let doc = sending.hub.read(|read| documents::document(read, key)).unwrap().unwrap();
+    assert!(doc.remote.unwrap().url.is_some());
+    assert_eq!(sending.hub.read(|read| open_document_ids(read, Host::Linear)).unwrap().len(), 3);
+}
+
+#[test]
+fn a_document_with_a_file_of_this_computer_is_refused_unsent() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = writing(dir.path());
+    let sending = Sending { dir, hub, ticket: TaskId(1) };
+    let key = sending.hub.read(|read| document_by_remote(read, Host::Linear, "doc-1")).unwrap().unwrap().id;
+    let engine = sending.start();
+    let path = sending.dir.path().join("curl");
+    for text in [SHOT.to_owned(), format!("[it]({})", path.display())] {
+        write_document(&sending.hub, DocOp::Update { key, text, note: None, base: None });
+        let left = sending.drained();
+        assert!(left[0].failed && left[0].error.as_deref().unwrap().contains("is a file on this computer"));
+    }
+    engine.shutdown();
+    assert_eq!((sending.count("DocumentUpdate"), sending.count("FileUpload")), (0, 0));
 }
 
 // ---- the files a text embeds ----

@@ -11,13 +11,16 @@
 //!
 //! [`TaskAction`]: crate::TaskAction
 
+mod documents;
 pub mod files;
 pub mod github_edits;
 pub mod images;
+pub mod linear_documents;
 pub mod linear_edits;
 pub mod linear_projects;
 pub mod linear_relations;
 mod projects;
+pub use documents::{document_by_remote, open_document_ids};
 pub mod publish;
 pub use projects::{open_milestone_ids, open_project_ids, project_by_remote};
 pub mod pull_requests;
@@ -190,6 +193,26 @@ pub struct PulledProjectUpdate {
     pub archived: bool,
 }
 
+/// A document, as a pull saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PulledDocument {
+    pub id: String,
+    pub url: Option<String>,
+    pub title: String,
+    /// Its text (Markdown).
+    pub content: String,
+    /// The project it's in (its remote id); none for one of a team, an initiative or an issue.
+    pub project: Option<String>,
+    /// Account ids.
+    pub creator: Option<String>,
+    pub updated_by: Option<String>,
+    /// Unix seconds.
+    pub created: i64,
+    pub updated: i64,
+    /// Archived or in the trash there.
+    pub archived: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PulledComment {
     pub id: String,
@@ -215,6 +238,7 @@ pub struct Pulled {
     pub projects: Vec<PulledProject>,
     pub project_updates: Vec<PulledProjectUpdate>,
     pub milestones: Vec<PulledMilestone>,
+    pub documents: Vec<PulledDocument>,
     /// Every label of the workspace, when the page read them all.
     pub labels: Option<Vec<PulledLabel>>,
     /// The workspace's project statuses, when the page read them.
@@ -223,6 +247,8 @@ pub struct Pulled {
     pub missing_projects: Vec<String>,
     /// Remote ids of milestones the host no longer returns: archived here, never deleted.
     pub missing_milestones: Vec<String>,
+    /// Remote ids of documents the host no longer returns: archived here, never deleted.
+    pub missing_documents: Vec<String>,
     /// Remote ids of issues the host no longer returns: archived here, never deleted.
     pub missing: Vec<String>,
     /// When the read that found it started (Unix seconds): refresh requests asked before it are answered.
@@ -246,10 +272,12 @@ impl Pulled {
             projects: Vec::new(),
             project_updates: Vec::new(),
             milestones: Vec::new(),
+            documents: Vec::new(),
             labels: None,
             project_statuses: Vec::new(),
             missing_projects: Vec::new(),
             missing_milestones: Vec::new(),
+            missing_documents: Vec::new(),
             missing: Vec::new(),
             asked_at: None,
             asked: Vec::new(),
@@ -427,6 +455,7 @@ fn store(tx: &mut Tx<'_>, host: Host, pulled: &Pulled) -> Result<(), Refused> {
     store_comments(tx, host, &conn, &people, &ids, pulled)?;
     projects::store_updates(tx, host, &people, &projects, pulled)?;
     projects::store_milestones(tx, host, &conn, &projects, pulled)?;
+    documents::store(tx, host, &conn, &people, &projects, pulled)?;
     for id in &pulled.missing {
         archive(tx, host, id)?;
     }

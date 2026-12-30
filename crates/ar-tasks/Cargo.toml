@@ -12,6 +12,7 @@ anyhow.workspace = true
 jiff.workspace = true
 ar-agents = { path = "../ar-agents" }
 ar-data = { path = "../ar-data" }
+ar-doc = { path = "../ar-doc" }
 ar-repo = { path = "../ar-repo" }
 ar-store = { path = "../ar-store" }
 ar-video = { path = "../ar-video" }

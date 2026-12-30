@@ -3,7 +3,7 @@
 
 use ar_data::Hub;
 
-use crate::documents::{self, DocAction, DocId, DocState, Op as DocOp};
+use crate::documents::{self, DocAction, DocId, DocState, Op as DocOp, Place};
 use crate::model::{Actor, Assignee};
 use crate::plan::{FOLDER, LINK_LABEL, PlanState};
 use crate::{NewTask, Op, Role, TaskAction, TaskId, data};
@@ -95,7 +95,8 @@ fn editing_the_document_makes_one_version_per_save_decided_by_the_tickets_rules(
     let hub = Hub::in_memory().unwrap();
     let id = ticket(&hub, Some("1. Read"));
     let edit = |role: &Role, text: &str| {
-        doc_op(&hub, role, DocOp::Update { key: DocId(1), text: text.into(), note: Some("Edited".into()) }).unwrap();
+        doc_op(&hub, role, DocOp::Update { key: DocId(1), text: text.into(), note: Some("Edited".into()), base: None })
+            .unwrap();
     };
     // The operator's save is approved as written, and a second save is another version.
     edit(&Role::Operator, "1. Read\n2. Change");
@@ -155,7 +156,12 @@ fn a_done_ticket_archives_its_plan_and_nothing_else() {
     doc_op(
         &hub,
         &Role::Operator,
-        DocOp::Create { title: "Notes".into(), folder: None, text: "Notes".into(), ticket: Some((id, None)) },
+        DocOp::Create {
+            title: "Notes".into(),
+            place: Place::Folder(None),
+            text: "Notes".into(),
+            ticket: Some((id, None)),
+        },
     )
     .unwrap();
     let state = |key: u64| hub.read(|read| Ok(documents::document(read, DocId(key))?.unwrap().state)).unwrap();
@@ -172,8 +178,12 @@ fn a_done_ticket_archives_its_plan_and_nothing_else() {
     status(id, crate::Status::ToDo);
     assert_eq!(state(1), DocState::Archived);
     // The archived plan is edited as any plan: a version of it, by its ticket's rules.
-    doc_op(&hub, &Role::Operator, DocOp::Update { key: DocId(1), text: "1. Read\n2. More".into(), note: None })
-        .unwrap();
+    doc_op(
+        &hub,
+        &Role::Operator,
+        DocOp::Update { key: DocId(1), text: "1. Read\n2. More".into(), note: None, base: None },
+    )
+    .unwrap();
     assert_eq!(state(1), DocState::Archived);
     assert_eq!(states(&hub, id).len(), 2);
 }

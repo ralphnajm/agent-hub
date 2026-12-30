@@ -49,12 +49,12 @@ fn payload<T: DeserializeOwned>(effect: &Effect) -> Result<T, SyncError> {
 }
 
 /// What Linear answered to a mutation: its result, or why it isn't one.
-enum Answer {
+pub(crate) enum Answer {
     Done(Value),
     Not(Outcome),
 }
 
-fn call(
+pub(crate) fn call(
     http: &Http,
     pacer: &Pacer,
     key: &str,

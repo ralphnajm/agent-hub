@@ -1,0 +1,60 @@
+# The documents of Linear's projects arrive after them, in a Linear folder with a folder for each project,
+# written by who wrote them there. A line a teammate adds there is a version by her here. Recorded responses
+# only (scripts/fake-curl.sh): nothing reaches Linear, and nothing is written to it.
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+settled
+click Enable Linear
+type lin_api_good
+key Return
+within 15 entity connection id=linear viewer.login=ada on=true
+text Done
+click Sync Workgenius
+within 60 sql SELECT count(*) FROM entities WHERE kind = 'document' => 2
+click Done
+click Documents
+entity doc_folder name=Linear host=linear parent=null
+entity doc_folder name="Website relaunch" host=linear parent=1
+entity document id=DOC-1 "title=Launch plan" folder=2 author.id=grace-hopper latest=1 remote.id=doc-1
+entity document id=DOC-2 "title=Store checklist" author.type=operator
+click Folder Linear
+click Folder Website relaunch
+shot tree
+# The folders are the sync's: the only thing in a project's menu makes a document there.
+rclick Folder Website relaunch
+text New document here
+notext Rename
+notext Move to…
+key Escape
+rclick DOC-1 Launch plan
+text Archive here and in Linear
+notext Move to…
+key Escape
+# Nor can the document be dragged out.
+drag 150 178 150 600
+click DOC-1 Launch plan
+within 9 text Open DOC-1 in Linear
+text Version 1
+sql SELECT json_extract(body, '$.folder') FROM entities WHERE kind = 'document' AND id = 'DOC-1' => 2
+shot document
+# Found from anywhere, with Linear's mark.
+key ctrl+p
+click Search Documents
+type launch pl
+text DOC-1 Launch plan
+shot search
+key Escape
+sh printf updated > "$XDG/state/linear-stage"
+within 100 entity document id=DOC-1 latest=2
+text Version 2
+sql SELECT json_extract(body, '$.author.id') FROM entities WHERE kind = 'doc_version' AND id = 'DOC-1.0000000002' => grace-hopper
+sql SELECT json_extract(body, '$.text') LIKE '%Tell the press' FROM entities WHERE kind = 'doc_version' AND id = 'DOC-1.0000000002' => 1
+# The project was renamed there too, and its folder with it.
+within 9 text Folder Website relaunch (live)
+shot updated
+sh test ! -e "$XDG/state/linear-mutations.jsonl"
+sql SELECT count(*) FROM outbox WHERE connector = 'linear' => 0
+sh ! grep -aq lin_api_good "$HUB"*

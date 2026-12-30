@@ -509,6 +509,7 @@ dependencies = [
  "anyhow",
  "ar-agents",
  "ar-data",
+ "ar-doc",
  "ar-repo",
  "ar-store",
  "ar-video",

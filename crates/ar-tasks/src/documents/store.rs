@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 use super::{DocId, DocLink, DocState, DocVersion, Document, Folder, FolderFilter, FolderId};
 use crate::data::{acts_as, append_history};
 use crate::history::{Change, Entry, Field};
+use crate::hosted::linear_documents as linear;
 use crate::plan::PlanRecord;
+use crate::projects::ProjectId;
+use crate::remote::Host;
 use crate::{Actor, Role, Task, TaskId};
 
 /// Reads a document by stable key, including archived documents.
@@ -108,20 +111,67 @@ impl Entity for Counter {
     }
 }
 
+/// Where a new document goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// Here, in a folder or at the library's root.
+    Folder(Option<FolderId>),
+    /// In Linear, in this project, which is there already.
+    Linear(ProjectId),
+}
+
 #[derive(Debug)]
 pub enum Op {
-    Create { title: String, folder: Option<FolderId>, text: String, ticket: Option<(TaskId, Option<String>)> },
-    Update { key: DocId, text: String, note: Option<String> },
-    Archive { key: DocId },
-    Restore { key: DocId },
-    Move { key: DocId, folder: Option<FolderId> },
-    Rename { key: DocId, title: String },
-    CreateFolder { name: String, parent: Option<FolderId> },
-    RenameFolder { id: FolderId, name: String },
-    MoveFolder { id: FolderId, parent: Option<FolderId> },
-    DeleteFolder { id: FolderId },
-    Attach { task: TaskId, link: DocLink },
-    Detach { task: TaskId, key: DocId },
+    Create {
+        title: String,
+        place: Place,
+        text: String,
+        ticket: Option<(TaskId, Option<String>)>,
+    },
+    Update {
+        key: DocId,
+        text: String,
+        note: Option<String>,
+        /// The version the text was written from, when that's known: what a host changed since isn't written over.
+        base: Option<u32>,
+    },
+    Archive {
+        key: DocId,
+    },
+    Restore {
+        key: DocId,
+    },
+    Move {
+        key: DocId,
+        folder: Option<FolderId>,
+    },
+    Rename {
+        key: DocId,
+        title: String,
+    },
+    CreateFolder {
+        name: String,
+        parent: Option<FolderId>,
+    },
+    RenameFolder {
+        id: FolderId,
+        name: String,
+    },
+    MoveFolder {
+        id: FolderId,
+        parent: Option<FolderId>,
+    },
+    DeleteFolder {
+        id: FolderId,
+    },
+    Attach {
+        task: TaskId,
+        link: DocLink,
+    },
+    Detach {
+        task: TaskId,
+        key: DocId,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -179,8 +229,8 @@ impl Action for DocAction {
 
 fn run(tx: &mut Tx<'_>, role: &Role, op: &Op) -> Result<Applied, Refused> {
     match op {
-        Op::Create { title, folder, text, ticket } => create(tx, role, title, *folder, text, ticket.as_ref()),
-        Op::Update { key, text, note } => {
+        Op::Create { title, place, text, ticket } => create(tx, role, title, *place, text, ticket.as_ref()),
+        Op::Update { key, text, note, base } => {
             let mut doc = require_document(&tx.read(), *key)?;
             // A plan's edit is a version of the plan, which its ticket's rules decide on:
             // approved as written by the operator or the assignee, else proposed.
@@ -189,10 +239,15 @@ fn run(tx: &mut Tx<'_>, role: &Role, op: &Op) -> Result<Applied, Refused> {
                 crate::data::run_as(tx, role, &op, None)?;
                 return Ok(doc_result(&require_document(&tx.read(), *key)?));
             }
-            doc.latest = doc.latest.checked_add(1).ok_or_else(|| Refused::Invalid("Version limit reached".into()))?;
-            doc.updated = tx.now();
-            write_version(tx, &doc, text, role, note.clone());
+            linear::require_editable(&tx.read(), &doc)?;
+            if linear::keep_beside(tx, &mut doc, text, &role.actor(), *base)? {
+                return Ok(doc_result(&doc));
+            }
+            let now = tx.now();
+            doc.updated = now;
+            add_version(tx, &mut doc, text, role.actor(), now, note.clone())?;
             tx.put(&doc);
+            linear::queue(tx, &doc, &doc, Some(text))?;
             Ok(doc_result(&doc))
         }
         Op::Archive { key } => set_state(tx, *key, DocState::Archived),
@@ -201,6 +256,13 @@ fn run(tx: &mut Tx<'_>, role: &Role, op: &Op) -> Result<Applied, Refused> {
             let mut doc = require_document(&tx.read(), *key)?;
             check_folder(&tx.read(), *folder)?;
             if doc.folder != *folder {
+                if let Some(remote) = &doc.remote {
+                    return Err(Refused::Invalid(format!(
+                        "{key} is in {}: it stays in its project's folder",
+                        remote.host
+                    )));
+                }
+                own_folder(&tx.read(), *folder)?;
                 doc.folder = *folder;
                 doc.updated = tx.now();
                 tx.put(&doc);
@@ -211,15 +273,17 @@ fn run(tx: &mut Tx<'_>, role: &Role, op: &Op) -> Result<Applied, Refused> {
             let mut doc = require_document(&tx.read(), *key)?;
             let title = named(title, "A document needs a title")?;
             if doc.title != title {
+                let before = doc.clone();
                 doc.title = title;
                 doc.updated = tx.now();
                 tx.put(&doc);
+                linear::queue(tx, &before, &doc, None)?;
             }
             Ok(doc_result(&doc))
         }
         Op::CreateFolder { name, parent } => create_folder(tx, name, *parent),
         Op::RenameFolder { id, name } => {
-            let mut folder = require_folder(&tx.read(), *id)?;
+            let mut folder = require_own_folder(&tx.read(), *id)?;
             let name = named(name, "A folder needs a name")?;
             if folder.name != name {
                 folder.name = name;
@@ -246,21 +310,34 @@ fn create(
     tx: &mut Tx<'_>,
     role: &Role,
     title: &str,
-    folder: Option<FolderId>,
+    place: Place,
     text: &str,
     ticket: Option<&(TaskId, Option<String>)>,
 ) -> Result<Applied, Refused> {
     let title = named(title, "A document needs a title")?;
-    check_folder(&tx.read(), folder)?;
-    let mut counter = counter(&tx.read())?;
-    let key = DocId(counter.next_doc);
-    counter.next_doc = next_number(counter.next_doc)?;
+    let (folder, remote) = match place {
+        Place::Folder(folder) => {
+            check_folder(&tx.read(), folder)?;
+            if let Some(kept) = folder.map(|id| require_folder(&tx.read(), id)).transpose()?.filter(Folder::is_kept) {
+                return Err(Refused::Invalid(format!(
+                    "The folder {} holds what's in Linear: name the project to create it in Linear",
+                    kept.name
+                )));
+            }
+            (folder, None)
+        }
+        Place::Linear(project) => {
+            let (project, remote) = linear::new_remote(&tx.read(), project)?;
+            (Some(hosted_folder(tx, remote.host, Some((project.id, &project.name)))?), Some(remote))
+        }
+    };
+    let key = next_document(tx)?;
     if let Some((task, label)) = ticket {
         change_link(tx, role, *task, key, Some(&DocLink { key, label: label.clone() }))?;
     }
     let now = tx.now();
-    let doc = Document {
-        remote: None,
+    let mut doc = Document {
+        remote,
         id: key,
         title,
         folder,
@@ -269,12 +346,75 @@ fn create(
         author: role.actor(),
         created: now,
         updated: now,
-        latest: 1,
+        latest: 0,
     };
-    write_version(tx, &doc, text, role, None);
+    add_version(tx, &mut doc, text, role.actor(), now, None)?;
     tx.put(&doc);
-    tx.put(&counter);
+    linear::queue_create(tx, &doc, text)?;
     Ok(doc_result(&doc))
+}
+
+/// The next document's key.
+pub(crate) fn next_document(tx: &mut Tx<'_>) -> Result<DocId, Refused> {
+    let mut counter = counter(&tx.read())?;
+    let key = DocId(counter.next_doc);
+    counter.next_doc = next_number(counter.next_doc)?;
+    tx.put(&counter);
+    Ok(key)
+}
+
+/// The folder the sync keeps for `host`, or for its `project` (with its name), made when it's first needed.
+/// It's found by what it's for: a folder of the user's may have the same name.
+pub(crate) fn hosted_folder(
+    tx: &mut Tx<'_>,
+    host: Host,
+    project: Option<(ProjectId, &str)>,
+) -> Result<FolderId, Refused> {
+    let all = folders(&tx.read()).map_err(invalid)?;
+    let of = project.map(|(id, _)| id);
+    if let Some(found) = all.iter().find(|folder| folder.host == Some(host) && folder.project == of) {
+        return Ok(found.id);
+    }
+    let parent = if project.is_some() { Some(hosted_folder(tx, host, None)?) } else { None };
+    let name = project.map_or(host.label(), |(_, name)| name).to_owned();
+    let order = next_sibling_order(&tx.read(), parent)?;
+    let id = next_folder(tx)?;
+    tx.put(&Folder { id, name, parent, order, host: Some(host), project: of });
+    Ok(id)
+}
+
+/// The folder the sync keeps for `project`, if there's one.
+fn folder_of_project(read: &Reader<'_>, project: ProjectId) -> Result<Option<Folder>, Refused> {
+    let found = read.filter::<Folder>("json_extract(body, '$.project') = ?2", &[&project.key()]).map_err(invalid)?;
+    Ok(found.into_iter().next())
+}
+
+/// Names the folder of `project`, if it has one, as the project is named now.
+pub(crate) fn name_hosted_folder(tx: &mut Tx<'_>, project: ProjectId, name: &str) -> Result<(), Refused> {
+    if let Some(mut folder) = folder_of_project(&tx.read(), project)?
+        && folder.name != name
+    {
+        name.clone_into(&mut folder.name);
+        tx.put(&folder);
+    }
+    Ok(())
+}
+
+/// Removes folder `id` if it's a project's that holds no document any more, archived or not.
+pub(crate) fn prune_hosted_folder(tx: &mut Tx<'_>, id: Option<FolderId>) -> Result<(), Refused> {
+    let Some(id) = id else { return Ok(()) };
+    let kept = tx.read().get::<Folder>(&id.0.to_string()).map_err(invalid)?.is_some_and(|f| f.project.is_some());
+    if kept && !holds_documents(&tx.read(), id)? {
+        tx.delete::<Folder>(&id.0.to_string());
+    }
+    Ok(())
+}
+
+fn holds_documents(read: &Reader<'_>, id: FolderId) -> Result<bool, Refused> {
+    let count = read
+        .count_where::<Document>("CAST(json_extract(body, '$.folder') AS TEXT) = ?2", &[&id.0.to_string()])
+        .map_err(invalid)?;
+    Ok(count > 0)
 }
 
 /// The library's Plans folder (at its root), made when the first plan needs it.
@@ -293,9 +433,7 @@ pub(crate) fn plan_folder(tx: &mut Tx<'_>) -> Result<FolderId, Refused> {
 /// follow, through [`put_plan_version`].
 pub(crate) fn new_plan_document(tx: &mut Tx<'_>, title: &str, author: Actor, now: i64) -> Result<DocId, Refused> {
     let folder = plan_folder(tx)?;
-    let mut counter = counter(&tx.read())?;
-    let key = DocId(counter.next_doc);
-    counter.next_doc = next_number(counter.next_doc)?;
+    let key = next_document(tx)?;
     let title = named(title, "A document needs a title")?;
     tx.put(&Document {
         remote: None,
@@ -309,7 +447,6 @@ pub(crate) fn new_plan_document(tx: &mut Tx<'_>, title: &str, author: Actor, now
         updated: now,
         latest: 0,
     });
-    tx.put(&counter);
     Ok(key)
 }
 
@@ -329,15 +466,18 @@ pub(crate) fn link_plan(tx: &mut Tx<'_>, role: &Role, task: TaskId, key: DocId) 
     change_link(tx, role, task, key, Some(&link)).map(drop)
 }
 
-fn write_version(tx: &mut Tx<'_>, doc: &Document, text: &str, role: &Role, note: Option<String>) {
-    tx.put(&DocVersion {
-        document: doc.id,
-        n: doc.latest,
-        text: text.to_owned(),
-        author: role.actor(),
-        written: tx.now(),
-        note,
-    });
+/// Writes the next version of `doc`, which is its latest then. The document itself is the caller's to put.
+pub(crate) fn add_version(
+    tx: &mut Tx<'_>,
+    doc: &mut Document,
+    text: &str,
+    author: Actor,
+    written: i64,
+    note: Option<String>,
+) -> Result<(), Refused> {
+    doc.latest = doc.latest.checked_add(1).ok_or_else(|| Refused::Invalid("Version limit reached".into()))?;
+    tx.put(&DocVersion { document: doc.id, n: doc.latest, text: text.to_owned(), author, written, note });
+    Ok(())
 }
 
 fn doc_result(doc: &Document) -> Applied {
@@ -352,31 +492,39 @@ pub(crate) fn archive_plan(tx: &mut Tx<'_>, key: DocId) -> Result<(), Refused> {
 fn set_state(tx: &mut Tx<'_>, key: DocId, state: DocState) -> Result<Applied, Refused> {
     let mut doc = require_document(&tx.read(), key)?;
     if doc.state != state {
+        let before = doc.clone();
         doc.state = state;
         if state == DocState::Active {
             doc.restored = true;
         }
         doc.updated = tx.now();
         tx.put(&doc);
+        linear::queue(tx, &before, &doc, None)?;
     }
     Ok(doc_result(&doc))
 }
 
 fn create_folder(tx: &mut Tx<'_>, name: &str, parent: Option<FolderId>) -> Result<Applied, Refused> {
     let name = named(name, "A folder needs a name")?;
-    check_folder(&tx.read(), parent)?;
+    own_folder(&tx.read(), parent)?;
     let order = next_sibling_order(&tx.read(), parent)?;
-    let mut counter = counter(&tx.read())?;
-    let id = FolderId(counter.next_folder);
-    counter.next_folder = next_number(counter.next_folder)?;
-    tx.put(&Folder { id, name, parent, order });
-    tx.put(&counter);
+    let id = next_folder(tx)?;
+    tx.put(&Folder { id, name, parent, order, host: None, project: None });
     Ok(Applied::Folder(id))
 }
 
+fn next_folder(tx: &mut Tx<'_>) -> Result<FolderId, Refused> {
+    let mut counter = counter(&tx.read())?;
+    let id = FolderId(counter.next_folder);
+    counter.next_folder = next_number(counter.next_folder)?;
+    tx.put(&counter);
+    Ok(id)
+}
+
 fn move_folder(tx: &mut Tx<'_>, id: FolderId, parent: Option<FolderId>) -> Result<Applied, Refused> {
-    let mut folder = require_folder(&tx.read(), id)?;
+    let mut folder = require_own_folder(&tx.read(), id)?;
     if folder.parent != parent {
+        own_folder(&tx.read(), parent)?;
         let mut ancestor = parent;
         while let Some(at) = ancestor {
             if at == id {
@@ -392,13 +540,10 @@ fn move_folder(tx: &mut Tx<'_>, id: FolderId, parent: Option<FolderId>) -> Resul
 }
 
 fn delete_folder(tx: &mut Tx<'_>, id: FolderId) -> Result<Applied, Refused> {
-    let folder = require_folder(&tx.read(), id)?;
+    let folder = require_own_folder(&tx.read(), id)?;
     let read = tx.read();
     let id_text = id.0.to_string();
-    let has_docs = read
-        .count_where::<Document>("CAST(json_extract(body, '$.folder') AS TEXT) = ?2", &[&id_text])
-        .map_err(invalid)?
-        > 0;
+    let has_docs = holds_documents(&read, id)?;
     let has_folders = read
         .count_where::<Folder>("CAST(json_extract(body, '$.parent') AS TEXT) = ?2", &[&id_text])
         .map_err(invalid)?
@@ -469,13 +614,30 @@ fn check_folder(read: &Reader<'_>, id: Option<FolderId>) -> Result<(), Refused> 
     Ok(())
 }
 
+/// Checks that what's put in `folder` may be put there by hand: it exists, and isn't one the sync keeps.
+fn own_folder(read: &Reader<'_>, id: Option<FolderId>) -> Result<(), Refused> {
+    match id.map(|id| require_folder(read, id)).transpose()?.filter(Folder::is_kept) {
+        Some(kept) => Err(Refused::Invalid(format!("The folder {} only holds what's in Linear", kept.name))),
+        None => Ok(()),
+    }
+}
+
+/// Folder `id`, to be changed by hand: not one the sync keeps.
+fn require_own_folder(read: &Reader<'_>, id: FolderId) -> Result<Folder, Refused> {
+    let folder = require_folder(read, id)?;
+    if folder.is_kept() {
+        return Err(Refused::Invalid(format!("The folder {} is kept as it is in Linear", folder.name)));
+    }
+    Ok(folder)
+}
+
 fn require_folder(read: &Reader<'_>, id: FolderId) -> Result<Folder, Refused> {
     read.get(&id.0.to_string())
         .map_err(invalid)?
         .ok_or_else(|| Refused::NotFound(format!("There's no folder {}", id.0)))
 }
 
-fn require_document(read: &Reader<'_>, key: DocId) -> Result<Document, Refused> {
+pub(crate) fn require_document(read: &Reader<'_>, key: DocId) -> Result<Document, Refused> {
     document(read, key).map_err(invalid)?.ok_or_else(|| Refused::NotFound(format!("There's no document {key}")))
 }
 

@@ -677,6 +677,7 @@ pub(super) fn undo(tx: &mut Tx<'_>, id: &str, kind: &str, payload: &Value) -> Re
                     edit.field.restore(&mut project, edit.previous)?;
                     project.updated = tx.now();
                     tx.put(&project);
+                    crate::documents::name_hosted_folder(tx, project.id, &project.name)?;
                 }
             }
         }

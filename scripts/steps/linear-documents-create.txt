@@ -1,0 +1,52 @@
+# New document in Linear makes it in the project picked: it's here at once, in the project's folder, and goes
+# out with the id it has. New document stays local, though a folder of Linear's is selected. Recorded responses
+# only (scripts/fake-curl.sh).
+# setup: ln -s "$ROOT/scripts/fake-curl.sh" "$XDG/../bin/fake-curl"
+# env: AGENT_HUB_SECRETS=file
+# env: AR_TEST_CURL=$REPO/../bin/fake-curl
+# env: AR_TEST_SETTINGS=integrations
+window
+settled
+click Enable Linear
+type lin_api_good
+key Return
+within 15 entity connection id=linear viewer.login=ada on=true
+text Done
+click Sync Workgenius
+within 60 sql SELECT count(*) FROM entities WHERE kind = 'document' => 2
+click Done
+click Documents
+click New
+text New document in Linear
+click New document in Linear
+text Mobile app
+shot menu
+click Mobile app
+key ctrl+a
+type Release notes
+key Return
+entity document id=DOC-3 "title=Release notes" remote.host=linear author.type=operator
+text Folder Mobile app
+within 20 sql SELECT count(*) FROM outbox WHERE kind = 'document.create' AND state = 'done' => 1
+sh grep -q '"operation": "DocumentCreate".*"projectId": "proj-2"' "$XDG/state/linear-mutations.jsonl"
+within 20 text Open DOC-3 in Linear
+type First words
+within 20 entity document id=DOC-3 latest=2
+within 20 sql SELECT count(*) FROM outbox WHERE connector = 'linear' AND state != 'done' => 0
+sh python3 -c 'import json, sys; doc = list(json.load(open(sys.argv[1])).values()); assert [(d["title"], d["content"]) for d in doc] == [("Release notes", "First words")], doc' "$XDG/state/linear-documents.json"
+sql SELECT count(*) FROM entities WHERE kind = 'document' => 3
+sh test "$(grep -c DocumentCreate "$XDG/state/linear-mutations.jsonl")" = 1
+shot made
+click Folder Mobile app
+click New
+click New document
+key ctrl+a
+type Private notes
+key Return
+entity document id=DOC-4 "title=Private notes" folder=null
+sql SELECT json_extract(body, '$.remote') IS NULL FROM entities WHERE kind = 'document' AND id = 'DOC-4' => 1
+type Only here
+within 9 entity document id=DOC-4 latest=2
+sql SELECT count(*) FROM outbox WHERE payload LIKE '%DOC-4%' => 0
+sh ! grep -q "Only here" "$XDG/state/fake-curl.bodies"
+shot local

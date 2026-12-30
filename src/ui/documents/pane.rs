@@ -15,7 +15,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 
 use crate::clock::now;
 use crate::data::{self, Live};
@@ -26,16 +26,19 @@ use crate::ui::outcomes::{Outcome, say};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use ar_data::{Error, Hub, Reader};
 use ar_store::threads::ago;
+use ar_tasks::connection::connection;
 use ar_tasks::documents::{self, Applied, DocAction, DocId, DocState, DocVersion, Document, Op};
-use ar_tasks::{Actor, Role, TaskId};
+use ar_tasks::hosted::linear_documents::is_editable;
+use ar_tasks::{Actor, Host, Role, TaskId};
 
 /// How long after the last edit the document is saved.
 const SAVE_IDLE: Duration = Duration::from_secs(2);
 /// The longest an edit waits to be saved, while typing doesn't pause.
 const SAVE_LONGEST: Duration = Duration::from_secs(30);
 
-/// The kinds of entity a document's page shows: the library, and the tickets that link into it.
-const KINDS: &[&str] = &["doc_folder", "document", "doc_version", "task"];
+/// The kinds of entity a document's page shows: the library, the tickets that link into it, and whether what's
+/// written in it can be sent to its host.
+const KINDS: &[&str] = &["doc_folder", "document", "doc_version", "task", "connection"];
 
 /// The widest the document's column is, as the design keeps every column of reading.
 const COLUMN: f32 = 720.;
@@ -56,6 +59,8 @@ pub(super) struct Detail {
     pub backlinks: Vec<Backlink>,
     /// The folder it's in, as a path.
     pub place: String,
+    /// Whether it can be changed: not one of a host whose connection is off.
+    pub editable: bool,
 }
 
 impl Detail {
@@ -191,7 +196,8 @@ impl DocPane {
                 .map(|task| Backlink { id: task.id, title: task.title, deleted: task.deleted })
                 .collect();
             let place = documents::folder_path(read, doc.folder)?;
-            Ok(Some(Detail { doc, versions, backlinks, place }))
+            let editable = is_editable(&doc, connection(read, Host::Linear)?.as_ref());
+            Ok(Some(Detail { doc, versions, backlinks, place, editable }))
         };
         self.hub.read(read).unwrap_or_else(|err| {
             tracing::error!("Could not read {key}: {err}");
@@ -203,11 +209,18 @@ impl DocPane {
     /// edits here that aren't saved.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if let Some(key) = self.key {
+            let was_editable = self.detail.as_ref().is_some_and(|detail| detail.editable);
             self.detail = self.read_detail(key);
-            if self.detail.is_none() {
-                self.key = None;
-            } else {
-                self.show_latest(false, cx);
+            match &self.detail {
+                None => self.key = None,
+                Some(detail) => {
+                    // What couldn't be saved while its host was off is saved now.
+                    let again = detail.editable && !was_editable && self.dirty_since.is_some();
+                    self.show_latest(false, cx);
+                    if again {
+                        self.edited(cx);
+                    }
+                }
             }
         }
         cx.notify();
@@ -220,11 +233,12 @@ impl DocPane {
         let (latest, text) = (detail.doc.latest, detail.latest().map(|version| version.text.clone()));
         let editing = self.dirty_since.is_some() && !force;
         let past = self.viewing.is_some() && !force;
+        let locked = !detail.editable;
         self.editor.update(cx, |editor, cx| {
             if !editing && !past && (force || latest != self.loaded) {
                 editor.set_markdown(text.as_deref().unwrap_or_default(), cx);
             }
-            editor.set_read_only(past, cx);
+            editor.set_read_only(past || locked, cx);
         });
         if !editing && !past {
             self.loaded = latest;
@@ -234,6 +248,7 @@ impl DocPane {
     /// Opens document `key`, saving what was typed in the one before.
     pub fn open(&mut self, key: DocId, cx: &mut Context<Self>) {
         self.flush(cx);
+        self.dirty_since = None;
         self.title = None;
         self.viewing = None;
         self.detail = self.read_detail(key);
@@ -246,6 +261,7 @@ impl DocPane {
     /// Saves what was typed and shows no document.
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.flush(cx);
+        self.dirty_since = None;
         (self.key, self.detail, self.title, self.viewing) = (None, None, None, None);
         cx.notify();
     }
@@ -285,17 +301,35 @@ impl DocPane {
         }
         let text = self.editor.read(cx).markdown();
         if detail.latest().is_some_and(|version| version.text == text) {
+            self.loaded = detail.doc.latest;
             return;
         }
+        let hosted = detail.doc.remote.is_some();
+        let emptied = hosted && text.trim().is_empty();
         // A plan is saved by its ticket's rules, which the window applies; it makes the next version.
         let plan = self.hub.read(|read| documents::plan_of(read, key)).ok().flatten();
         if let Some(plan) = plan {
             self.loaded = detail.doc.latest.saturating_add(1);
             cx.emit(DocPaneEvent::WritePlan { task: plan.task, text });
-        } else if let Some(Applied::Document { version, .. }) =
-            apply(&self.hub, Op::Update { key, text, note: None }, cx)
-        {
-            self.loaded = version;
+            return;
+        }
+        let op = Op::Update { key, text: text.clone(), note: None, base: Some(self.loaded) };
+        let Some(Applied::Document { version, .. }) = apply(&self.hub, op, cx) else {
+            // Refused (it was said why): what was typed stays, unsaved until the next edit.
+            self.dirty_since = Some(Instant::now());
+            return;
+        };
+        if hosted {
+            self.detail = self.read_detail(key);
+            // Its host changed it meanwhile: that text is the current one, and what was typed is in the history.
+            if self.detail.as_ref().and_then(Detail::latest).is_some_and(|latest| latest.text != text) {
+                self.show_latest(true, cx);
+                return;
+            }
+        }
+        self.loaded = version;
+        if emptied {
+            say(Outcome::warning("Linear keeps the text of a document that's emptied"), cx);
         }
     }
 
@@ -308,7 +342,7 @@ impl DocPane {
     // ---- the open document ----
 
     pub(super) fn start_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(detail) = &self.detail else { return };
+        let Some(detail) = self.detail.as_ref().filter(|detail| detail.editable) else { return };
         let title = detail.doc.title.clone();
         let input = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder("Title");
@@ -358,6 +392,10 @@ impl DocPane {
     /// Shows version `n` read-only in place of the current one.
     pub(super) fn view_version(&mut self, n: u32, cx: &mut Context<Self>) {
         self.flush(cx);
+        // What couldn't be saved is only in the editor.
+        if self.dirty_since.is_some() {
+            return;
+        }
         let Some(detail) = &self.detail else { return };
         if n == detail.doc.latest {
             self.back_to_current(cx);
@@ -389,7 +427,7 @@ impl DocPane {
             return;
         };
         let note = Some(format!("Restored version {n}"));
-        if apply(&self.hub, Op::Update { key, text, note }, cx).is_some() {
+        if apply(&self.hub, Op::Update { key, text, note, base: None }, cx).is_some() {
             self.viewing = None;
             done(format!("Restored version {n}"), cx);
             // The new version is read in with the commit; show it now.
@@ -411,6 +449,7 @@ impl Render for DocPane {
         let theme = cx.theme().clone();
         let doc = &detail.doc;
         let archived = doc.state == DocState::Archived;
+        let editable = detail.editable;
         let title = match &self.title {
             Some((input, _)) => div()
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -427,8 +466,9 @@ impl Render for DocPane {
                 .truncate()
                 .text(Text::Xl, cx)
                 .font_weight(FontWeight::SEMIBOLD)
-                .cursor_text()
-                .on_click(cx.listener(|this, _, window, cx| this.start_title(window, cx)))
+                .when(editable, |title| {
+                    title.cursor_text().on_click(cx.listener(|this, _, window, cx| this.start_title(window, cx)))
+                })
                 .child(SharedString::from(doc.title.clone()))
                 .into_any_element(),
         };
@@ -447,8 +487,15 @@ impl Render for DocPane {
             ))
             .child(icon(IconName::Folder, IconSize::Sm))
             .child(div().min_w_0().truncate().child(SharedString::from(detail.place.clone())))
-            .when(archived, |meta| {
-                meta.child(div().flex_none().child("Archived")).child(
+            .when(!editable, |meta| {
+                let why = "Read-only while Linear is off";
+                meta.child(
+                    div().id("document-read-only").role(gpui::Role::Label).aria_value(why).flex_none().child(why),
+                )
+            })
+            .when(archived, |meta| meta.child(div().flex_none().child("Archived")))
+            .when(archived && editable, |meta| {
+                meta.child(
                     Button::new("document-restore")
                         .ghost()
                         .small()
@@ -487,6 +534,7 @@ impl Render for DocPane {
                         .primary()
                         .small()
                         .label("Restore this version")
+                        .disabled(!editable)
                         .on_click(cx.listener(|this, _, _, cx| this.restore_version(cx))),
                 )
         });

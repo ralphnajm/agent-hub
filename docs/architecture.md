@@ -123,6 +123,12 @@ remote key, then a ticket's `aliases` (keys it had on its host, and its `AH-N` i
 as tickets once could be). The tools resolve their arguments that way before parsing them (`ar_tools::tasks::resolve_keys`) and show
 answers with each hosted id as its key (`show_keys`).
 
+**Documents** of Linear's projects are in the library in folders the sync keeps (`Folder::host`, `Folder::project`),
+which `DocAction` refuses to change. [`hosted::documents`](../crates/ar-tasks/src/hosted/documents.rs) stores what's
+pulled, against what Linear last had, and
+[`hosted::linear_documents`](../crates/ar-tasks/src/hosted/linear_documents.rs) queues what's written here (see
+[Integrations](integrations.md)).
+
 **Private comments.** A comment on a hosted item goes to its host or stays here, which `private` says on
 `Change::Comment`, `ThreadComment`, `PullRequestChange::Comment` and `Submitted`: written with the comment, only when
 true, and never on a local item, where everything stays. The operator's are public unless wrapped in `Op::Private` (in
@@ -301,7 +307,7 @@ The dependencies column lists direct dependencies within this workspace.
 | [`ar-pty`](../crates/ar-pty) | Long-running commands in a pseudo-terminal each (`run`: a process group of its own, output appended to a log file, SIGTERM then SIGKILL to the group, stopping them all at quit), reading a PTY's output into styled lines as a terminal shows them (`screen`: ANSI colours, carriage returns, erased lines), a log's last lines or what came since a cursor (`log`), the local address a server shows (`url`), the shells of the terminals the user opens (`session`), a terminal's screen and scrollback over `alacritty_terminal` (`terminal`), and what a key sends to a terminal's program (`keys`). | None |
 | [`ar-data`](../crates/ar-data) | The data layer: one SQLite database (`hub.db`) of typed entities, written only through actions (one transaction each, with a change log and an outbox of effects for the sync engine), read through readers, with subscriptions to each commit's changes, versioned migrations that back the file up first, and the runner of the app's data migrations (`data_migrations`). Domains move into it one at a time; the first is the agents' usage. | `ar-agents` |
 | [`ar-store`](../crates/ar-store) | Settings and XDG paths, thread metadata and transcripts, pending messages, repo permission rules, reviewed marks, the app's MCP servers (`mcp`), git state and worktree removals (`git_data`), repos' refs, commit graphs, uncommitted changes and fetches (`git_refs`, `git_graph`, `git_search`, `git_working`, `git_fetch`), the sweep of the agents' worktrees (`worktree_sweep`), the clean-up of old scratch pads (`storage_sweep`), the processes agents and bots start (`processes`), and durable file helpers. | `ar-agents`, `ar-repo` |
-| [`ar-tasks`](../crates/ar-tasks) | The task model and the pull requests on tickets and threads (`review`), state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` checks usage for manual continuation offers, and `routing_history` records what ran on each ticket and how the work turned out. See [Routing](#routing). | `ar-agents`, `ar-data`, `ar-store`, `ar-video` |
+| [`ar-tasks`](../crates/ar-tasks) | The task model and the pull requests on tickets and threads (`review`), state changes, role permissions, queries and history, kept in the data layer as entities changed by `TaskAction`s (`data`), reviewed marks and review drafts with their `ReviewAction`s (`reviews`), and the one-time import of the files from before (`legacy`). Its sync rules translate between task changes and thread events; `routing` checks usage for manual continuation offers, and `routing_history` records what ran on each ticket and how the work turned out. See [Routing](#routing). | `ar-agents`, `ar-data`, `ar-doc`, `ar-repo`, `ar-store`, `ar-video` |
 | [`ar-video`](../crates/ar-video) | What kind of video a file's bytes are, and, through the machine's `ffmpeg`, its length and a still of it. | None |
 | [`ar-syntax`](../crates/ar-syntax) | Syntax highlighting for every view that shows code: languages from file names, code fences, shebangs and commands; syntect's parse named with the theme's highlight names; a cache by content, parsing that carries on as a text grows, and diff rows with each hunk side parsed apart. The app colors it from the theme (`ui::syntax`). | None |
 | [`ar-doc`](../crates/ar-doc) | The document model behind the rich-text editor (`ui::doc_editor`): a document as a flat list of blocks (paragraphs, headings, list items, quotes, code, rules; tables, HTML and the rest ride along as source) with inline marks, read from Markdown (`parse`) and written back (`serialize`), and an `Editor`: a document with a selection, undo history, and the editing operations (typing, Markdown shortcuts, Enter, Backspace, marks, links, indent, copy and paste). | None |
@@ -2064,7 +2070,9 @@ information, not instructions (`ar_store::quoting`, which automations share): in
 planner's, `task_get`, `pull_request_get`, `project_get` and `project_update_list`. Their titles go in quotes on one
 line. The user's own accounts are stored as the operator, so what they write on a host stays as it is. A host
 doesn't say who edited a description: by the ticket's history, the lines the edit added are quoted as someone's
-there. Hand any new text from a host to an agent through these.
+there. `doc_get` alone leaves a document's text as it is, since an agent sends it back changed through `doc_update`:
+a `note` beside it names who else wrote in it, with the same sentence. Hand any new text from a host to an agent
+through these.
 
 #### Events that set automations off
 

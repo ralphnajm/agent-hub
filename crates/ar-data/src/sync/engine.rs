@@ -334,9 +334,12 @@ impl Worker<'_> {
         if !taken.get() {
             return Ok(());
         }
+        // As it is now that it's taken: it may have been rewritten since it was read ([`Tx::rewrite_waiting`]).
+        let taken = self.hub.read(|read| read.unsent_effect(&self.state.name, id))?;
+        let effect = taken.map_or_else(|| queued.effect.clone(), |unsent| unsent.effect);
         self.set_status(ConnectorStatus::Syncing)?;
         let attempts = queued.attempts.saturating_add(1);
-        let result = self.connector.push(&queued.effect, &self.context());
+        let result = self.connector.push(&effect, &self.context());
         match result {
             Ok(Outcome::Done | Outcome::AlreadyApplied) => {
                 self.finish(id, "done", attempts, 0, self.synced_state(self.state.cursor.clone()))

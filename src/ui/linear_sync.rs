@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use ar_data::sync::{OverrideNote, Unsent};
 use ar_data::{Actor, Effect, Entity as _, Reader};
 use ar_tasks::connection::Connection;
+use ar_tasks::documents::Document;
 use ar_tasks::hosted::linear_edits::{IssueEdit, LinearEditAction};
 use ar_tasks::{Host, Task, TaskId};
 use gpui::{App, AppContext as _, Context, SharedString};
@@ -48,6 +49,9 @@ pub(super) fn change_label(read: &Reader<'_>, effect: &Effect) -> Result<String,
     if let Some(label) = ar_tasks::hosted::linear_projects::change_label(read, effect)? {
         return Ok(label);
     }
+    if let Some(label) = ar_tasks::hosted::linear_documents::change_label(effect) {
+        return Ok(label);
+    }
     let label = match effect.kind.as_str() {
         "issue.update" => {
             serde_json::from_value::<IssueEdit>(effect.payload.clone()).ok().map_or("Edit", |edit| edit.field.label())
@@ -88,6 +92,16 @@ fn override_message(read: &Reader<'_>, note: &OverrideNote) -> Result<String, ar
     }
     if target.entity_kind == ar_tasks::ProjectUpdate::KIND {
         return Ok(format!("Linear changed the {} of a project update. Your edit was overridden.", target.field));
+    }
+    if target.entity_kind == Document::KIND {
+        let (field, key) = (&target.field, &target.entity_id);
+        return Ok(if field == "text" {
+            format!("Linear changed the text of {key}. What you wrote is in its history.")
+        } else if field == "archived" {
+            format!("Linear archived or restored {key}. Your change was overridden.")
+        } else {
+            format!("Linear changed the {field} of {key}. Your edit was overridden.")
+        });
     }
     let (ticket, field) = if target.entity_kind == Task::KIND {
         (target.entity_id.as_str(), target.field.as_str())
@@ -136,7 +150,7 @@ pub(super) fn watch(cx: &mut Context<WorkspaceView>) -> gpui::Task<()> {
                                         notices.push(Notice::Failed {
                                             create: matches!(
                                                 row.effect.kind.as_str(),
-                                                "issue.create" | "project.create"
+                                                "issue.create" | "project.create" | "document.create"
                                             ),
                                             id: change.id,
                                             description: format!("{label} could not sync. {reason}"),
@@ -165,7 +179,7 @@ pub(super) fn watch(cx: &mut Context<WorkspaceView>) -> gpui::Task<()> {
                         match notice {
                             Notice::Failed { id, description, create } if told.insert(id.clone()) => {
                                 let failed = Outcome::error(description).about(about(&id));
-                                // A ticket Linear refused can stay here instead.
+                                // What Linear refused to make can stay here instead.
                                 let failed = if create {
                                     failed.action("Keep as local", move |_, cx| {
                                         apply(LinearEditAction::KeepLocal { id: id.clone() }, cx);

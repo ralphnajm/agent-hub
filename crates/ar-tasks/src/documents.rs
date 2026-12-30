@@ -3,10 +3,13 @@
 mod store;
 
 pub use store::{
-    Applied, DocAction, Op, Written, backlinks, document, folder_path, folders, keep_plan_document, list, plan_of,
-    version, versions,
+    Applied, DocAction, Op, Place, Written, backlinks, document, folder_path, folders, keep_plan_document, list,
+    plan_of, version, versions,
 };
-pub(crate) use store::{archive_plan, link_plan, new_plan_document, put_plan_version};
+pub(crate) use store::{
+    add_version, archive_plan, hosted_folder, link_plan, name_hosted_folder, new_plan_document, next_document,
+    prune_hosted_folder, put_plan_version, require_document,
+};
 
 use std::fmt;
 use std::str::FromStr;
@@ -15,6 +18,8 @@ use ar_data::Entity;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::model::{Actor, number, strip_key};
+use crate::projects::ProjectId;
+use crate::remote::Host;
 
 /// A document's stable key, such as DOC-3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -70,6 +75,20 @@ pub struct Folder {
     pub name: String,
     pub parent: Option<FolderId>,
     pub order: u64,
+    /// The host whose documents it holds, for a folder the sync keeps: that host's own folder, or with a
+    /// `project` that project's. Nobody else changes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<Host>,
+    /// The project whose documents it holds. Theirs is their folder's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectId>,
+}
+
+impl Folder {
+    /// Whether the sync keeps it: it isn't renamed, moved, deleted or filled by hand.
+    pub fn is_kept(&self) -> bool {
+        self.host.is_some()
+    }
 }
 
 impl Entity for Folder {

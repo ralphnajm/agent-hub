@@ -5,6 +5,10 @@ import pathlib
 import sys
 import uuid
 
+sys.dont_write_bytecode = True
+
+from fake_linear_documents import Documents, now  # noqa: E402
+
 operation, mode, state_path, fixtures_path = sys.argv[1:]
 state = pathlib.Path(state_path)
 fixtures = pathlib.Path(fixtures_path)
@@ -197,3 +201,31 @@ elif operation == "ProjectUpdateArchive":
     fixture("project_update_archive.json")
 elif operation == "ProjectUpdateUnarchive":
     fixture("project_update_unarchive.json")
+elif operation == "DocumentCreate":
+    fields = variables["input"]
+    documents = Documents(state, fixtures)
+    assert uuid.UUID(fields["id"]).version == 4
+    assert fields["projectId"], "a document made here is in a project"
+    if fields["id"] in documents.all():
+        fixture("document_create_duplicate.json", 400)
+    else:
+        me = json.loads((fixtures / "reference.json").read_text())["data"]["viewer"]["id"]
+        node = documents.change(
+            fields["id"], id=fields["id"], url=f"https://linear.app/example/document/{fields['id']}",
+            title=fields["title"], content=fields["content"], project={"id": fields["projectId"]}, createdAt=now(),
+            archivedAt=None, trashed=False, creator={"id": me}, updatedBy={"id": me},
+        )
+        if mode == "lose-ack":
+            print("curl: (28) The fixture lost the acknowledgement", file=sys.stderr)
+            sys.exit(28)
+        reply({"data": {"documentCreate": {"success": True, "document": node}}})
+elif operation == "FindDocument":
+    reply({"data": {"document": Documents(state, fixtures).all().get(variables["id"])}})
+elif operation == "DocumentUpdate":
+    assert variables["input"].get("content", "text").strip(), "Linear ignores an empty text"
+    node = Documents(state, fixtures).change(variables["id"], **variables["input"])
+    reply({"data": {"documentUpdate": {"success": True, "document": node}}})
+elif operation in ("DocumentDelete", "DocumentUnarchive"):
+    gone = operation == "DocumentDelete"
+    node = Documents(state, fixtures).change(variables["id"], archivedAt=now() if gone else None, trashed=gone)
+    reply({"data": {"documentDelete" if gone else "documentUnarchive": {"success": True, "entity": node}}})

@@ -23,11 +23,11 @@ pub(super) fn observe(tx: &mut Tx<'_>, touched: &[Touched]) -> Result<(), Refuse
             continue;
         }
         let Some(version) = tx.read().get::<DocVersion>(&touched.id).map_err(invalid)? else { continue };
-        if version.written <= tx.now() - NEWS_FOR || plan_of(&tx.read(), version.document).map_err(invalid)?.is_some() {
-            continue;
-        }
         let key = version.document;
         let Some(document) = tx.read().get::<Document>(&key.key()).map_err(invalid)? else { continue };
+        if written(&document, &version) <= tx.now() - NEWS_FOR || plan_of(&tx.read(), key).map_err(invalid)?.is_some() {
+            continue;
+        }
         let mut linked = backlinks(&tx.read(), key).map_err(invalid)?;
         linked.retain(|task| !task.deleted);
         linked.sort_by_key(|task| task.id);
@@ -39,10 +39,18 @@ pub(super) fn observe(tx: &mut Tx<'_>, touched: &[Touched]) -> Result<(), Refuse
     raise(tx, &happened, tx.now())
 }
 
+/// When what `version` of `document` says happened: the first one is its creation, which for a document of a
+/// host is before the text it was first seen with.
+fn written(document: &Document, version: &DocVersion) -> i64 {
+    if version.n == 1 { document.created } else { version.written }
+}
+
 impl Known<'_> {
     /// What writing `version` of `document`, which the tickets `linked` link, did.
     fn document_event(&self, document: &Document, version: &DocVersion, linked: &[Task]) -> Event {
-        let by = capitalised(&self.name(&version.author));
+        // Someone else may have written in it before it was first seen here.
+        let writer = if version.n == 1 { &document.author } else { &version.author };
+        let by = capitalised(&self.name(writer));
         let of = format!("{} ({})", document.id, quoted(&document.title));
         let (name, text) = if version.n == 1 {
             (DOCUMENT_CREATED, format!("{by} created {of}."))
@@ -59,7 +67,7 @@ impl Known<'_> {
             title: Some(document.title.clone()),
             url: document.remote.as_ref().and_then(|remote| remote.url.clone()),
             comment: version.note.clone(),
-            ..self.event(name, version.written, Some(&version.author), linked.first())
+            ..self.event(name, written(document, version), Some(writer), linked.first())
         }
     }
 }

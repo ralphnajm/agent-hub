@@ -174,6 +174,9 @@ pub(super) fn send(
         if let Some(outcome) = crate::push_projects::refused(effect, ctx)? {
             return Ok(Some(outcome));
         }
+        if let Some(outcome) = crate::push_documents::refused(effect, ctx)? {
+            return Ok(Some(outcome));
+        }
         match Edit::decode(effect) {
             Some(edit) if !allow_send(ctx, &edit)? => Ok(Some(Outcome::Rejected { message: GONE_TICKET.into() })),
             _ => Ok(None),
@@ -185,6 +188,9 @@ pub(super) fn send(
     };
     let effect = uploaded.as_ref().unwrap_or(effect);
     if let Some(outcome) = crate::push_projects::send(http, pacer, key, effect, ctx)? {
+        return Ok(outcome);
+    }
+    if let Some(outcome) = crate::push_documents::send(http, pacer, key, effect, ctx)? {
         return Ok(outcome);
     }
     let Some(edit) = Edit::decode(effect) else {

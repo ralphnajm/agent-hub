@@ -9,6 +9,7 @@ notes of its GitHub release.
 
 ### Added
 
+- Linear's documents are in Documents: those of your teams' projects, in a Linear folder with a folder for each project. A change made in Linear is a version here, by whoever made it, and what you write, rename or archive here goes to Linear. **New document in Linear**, in the New menu, makes one in the project you pick (`doc_create` takes `host` and `project`). If someone changes the text in Linear while you write, theirs is the current version and yours stays in the history. A Linear document stays in its project's folder, and is read-only while Linear is off. Images uploaded to Linear don't show in documents yet.
 - Run, a button beside the status on a ticket's page, starts its agent. Its menu names the model first, so a click and Enter are enough, or pick another behind its provider, with its effort: the newest models show, and the rest are under Older models. The ticket keeps the model you ran it with. A bot's ticket starts at once, on the model the bot chose. The R key does the same, and without a repo the button says what's missing. A ticket already worked on goes on in the same thread, on the model you pick.
 - An inbox, first in the left rail with a count of what's unread: your tickets, plans and pull requests with news, one entry each, newest first. It says who did what: a question, a plan to approve, a review asked of you, an answer, finished work. Click an entry to open the ticket, plan or pull request itself beside the list, at the comment it's about, and answer, approve or change it right there. Opening it anywhere marks it read. Right-click an entry to mark it unread or delete it, which never touches the ticket or pull request and has Undo. The … menu marks all as read or deletes all read. The first time, it holds what waits on you now.
 - Keys in the inbox, as in Linear: J and K or the arrows move, Enter goes into the page and Escape comes back, U marks read or unread, Alt+U marks all as read, Backspace or Delete deletes, and Shift+Backspace deletes all read.
@@ -187,6 +188,7 @@ notes of its GitHub release.
 
 ### Fixed
 
+- **Keep as local**, on a project Linear refused to make, keeps it here. It failed with an error.
 - An agent's question shows only where you answer it, not in the conversation and as "Waiting for you" too. Once answered it stays in the conversation. The box is as tall for each question of several, and long lists of choices scroll in it.
 - A usage limit shows once, in the Paused bar, which no longer pushes the conversation up. If you go on past it, the conversation says what stopped the turn. "Thinking" shows once too.
 - An automation's cron schedule reads in words where it showed the cron expression, such as "Daily at 09:00" for `0 9 * * *` or "Weekdays, every hour from 09:00 to 17:00". One that can't be put in words says "Custom schedule", with its next run.

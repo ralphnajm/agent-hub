@@ -21,6 +21,8 @@ pub const PROJECTS_PER_PAGE: u32 = 25;
 pub const PROJECT_UPDATES_PER_PAGE: u32 = 50;
 /// Project milestones to a page.
 pub const PROJECT_MILESTONES_PER_PAGE: u32 = 50;
+/// Documents to a page: each comes with its whole text.
+pub const DOCUMENTS_PER_PAGE: u32 = 25;
 /// Milestone ids one request lists for the archive pass (a project has few).
 pub const MILESTONE_IDS_PER_REQUEST: u32 = 250;
 /// The ids one request names.
@@ -147,6 +149,23 @@ fn project_milestones_query(operation: &str) -> String {
     pageInfo {{ hasNextPage endCursor }}
   }}
 }}"
+    )
+}
+
+pub(crate) const DOCUMENT_FIELDS: &str = "fragment DocumentFields on Document {
+  id url title content createdAt updatedAt archivedAt trashed
+  project { id } creator { id } updatedBy { id }
+}";
+
+fn documents_query(operation: &str, archived: bool) -> String {
+    format!(
+        "query {operation}($filter: DocumentFilter, $after: String) {{
+  documents(first: {DOCUMENTS_PER_PAGE}, after: $after, includeArchived: {archived}, orderBy: updatedAt, filter: $filter) {{
+    nodes {{ ...DocumentFields }}
+    pageInfo {{ hasNextPage endCursor }}
+  }}
+}}
+{DOCUMENT_FIELDS}"
     )
 }
 
@@ -307,4 +326,26 @@ pub fn milestone_ids(projects: &[String], key: &str) -> Request {
 }}"
     );
     request("MilestoneIds", &query, &json!({ "filter": filter }), key)
+}
+
+/// The documents of `teams`' projects to import, a page at a time: not the archived ones.
+pub fn import_documents(teams: &[String], after: Option<&str>, key: &str) -> Request {
+    let filter = json!({ "project": { "accessibleTeams": { "some": { "id": { "in": teams } } } } });
+    request("Documents", &documents_query("Documents", false), &json!({ "filter": filter, "after": after }), key)
+}
+
+/// The documents of `teams`' projects changed after `since`, archived ones too, a page at a time.
+pub fn changed_documents(teams: &[String], since: &str, after: Option<&str>, key: &str) -> Request {
+    let filter = json!({
+        "project": { "accessibleTeams": { "some": { "id": { "in": teams } } } },
+        "updatedAt": { "gt": since },
+    });
+    let query = documents_query("ChangedDocuments", true);
+    request("ChangedDocuments", &query, &json!({ "filter": filter, "after": after }), key)
+}
+
+/// These documents, by id, archived ones too and wherever they are now.
+pub fn documents_by_id(ids: &[String], key: &str) -> Request {
+    let query = documents_query("DocumentsById", true);
+    request("DocumentsById", &query, &json!({ "filter": { "id": { "in": ids } } }), key)
 }

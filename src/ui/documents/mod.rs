@@ -21,22 +21,41 @@ use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Subscription, Wi
 use gpui_component::input::{InputEvent, InputState};
 
 use crate::data::{self, Live};
+use crate::quick_open::FoundDocument;
 use ar_data::{Error, Hub, Reader};
 use ar_store::ui_state::{SidebarGroup, SidebarState};
-use ar_tasks::documents::{self, Applied, DocId, DocState, Document, Folder, FolderFilter, FolderId, Op};
+use ar_tasks::connection::{Connection, connection};
+use ar_tasks::documents::{self, Applied, DocId, DocState, Document, Folder, FolderFilter, FolderId, Op, Place};
+use ar_tasks::{Host, ProjectId, projects};
 
-/// The kinds of entity the tree shows: the library.
-const KINDS: &[&str] = &["doc_folder", "document"];
+/// The kinds of entity the tree shows: the library, and where in Linear a document can be made.
+const KINDS: &[&str] = &["doc_folder", "document", "project", "connection"];
 
 /// Every folder and document, as last committed.
 #[derive(Debug, Clone, Default)]
 pub struct Library {
     folders: Vec<Folder>,
     docs: Vec<Document>,
+    /// The connection to Linear, when it's on.
+    linear: Option<Connection>,
+    /// The open projects that are in Linear, for a new document.
+    projects: Vec<(ProjectId, String)>,
 }
 
 fn read_library(read: &Reader<'_>) -> Result<Library, Error> {
-    Ok(Library { folders: documents::folders(read)?, docs: documents::list(read, FolderFilter::All, true, "")? })
+    let linear = connection(read, Host::Linear)?.filter(|connection| connection.on);
+    let mut open = projects::list(read, false)?;
+    open.retain(|project| {
+        // One whose creation wasn't answered yet can't have documents.
+        let made = project.remote.as_ref().is_some_and(|remote| remote.remote_updated.is_some());
+        made && !project.status.is_closed() && linear.as_ref().is_some_and(|on| project.is_on(Host::Linear, &on.id))
+    });
+    Ok(Library {
+        folders: documents::folders(read)?,
+        docs: documents::list(read, FolderFilter::All, true, "")?,
+        linear,
+        projects: open.into_iter().map(|project| (project.id, project.name)).collect(),
+    })
 }
 
 /// What Documents tells the window.
@@ -148,8 +167,8 @@ impl Documents {
     }
 
     /// The documents, archived ones too, newest first, with the folders holding each
-    /// (`Guides/Releases`) and whether it's archived, for finding them from anywhere.
-    pub fn for_search(&self) -> Vec<(DocId, String, String, bool)> {
+    /// (`Guides/Releases`), for finding them from anywhere.
+    pub fn for_search(&self) -> Vec<FoundDocument> {
         let folder_path = |mut at: Option<FolderId>| {
             let mut names = Vec::new();
             // Folders are never deep, and a loop in the data mustn't hang the app.
@@ -166,7 +185,13 @@ impl Documents {
         let mut docs: Vec<&Document> = self.library.docs.iter().collect();
         docs.sort_by_key(|doc| std::cmp::Reverse(doc.updated));
         docs.into_iter()
-            .map(|doc| (doc.id, doc.title.clone(), folder_path(doc.folder), doc.state == DocState::Archived))
+            .map(|doc| FoundDocument {
+                id: doc.id,
+                title: doc.title.clone(),
+                folder: folder_path(doc.folder),
+                archived: doc.state == DocState::Archived,
+                host: doc.remote.as_ref().map(|remote| remote.host),
+            })
             .collect()
     }
 
@@ -197,20 +222,42 @@ impl Documents {
         self.pane.update(cx, DocPane::flush);
     }
 
+    /// Makes a document here, in `folder`; at the library's root when that's one the sync keeps.
     pub fn new_document(&mut self, folder: Option<FolderId>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Applied::Document { key, .. }) =
-            self.apply(Op::Create { title: "Untitled".into(), folder, text: String::new(), ticket: None }, cx)
-        else {
-            return;
-        };
-        if let Some(folder) = folder {
-            self.expanded.insert(SidebarGroup::DocFolder(folder.0));
-        }
+        self.create_document(Place::Folder(self.own_folder(folder)), window, cx);
+    }
+
+    /// Makes a document in Linear, in `project`.
+    fn new_linear_document(&mut self, project: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_document(Place::Linear(project), window, cx);
+    }
+
+    /// `folder`, unless the sync keeps it.
+    fn own_folder(&self, folder: Option<FolderId>) -> Option<FolderId> {
+        folder.filter(|id| !self.library.folders.iter().any(|folder| folder.id == *id && folder.is_kept()))
+    }
+
+    fn create_document(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        let op = Op::Create { title: "Untitled".into(), place, text: String::new(), ticket: None };
+        let Some(Applied::Document { key, .. }) = self.apply(op, cx) else { return };
+        // The folder of a project, which may have been made for it, and the one that's in.
+        let path = self.hub.read(|read| {
+            let mut at = documents::document(read, key)?.and_then(|doc| doc.folder);
+            let folders = documents::folders(read)?;
+            let mut path = Vec::new();
+            while let Some(folder) = at.filter(|id| !path.contains(id)) {
+                path.push(folder);
+                at = folders.iter().find(|found| found.id == folder).and_then(|found| found.parent);
+            }
+            Ok(path)
+        });
+        self.expanded.extend(path.unwrap_or_default().into_iter().map(|folder| SidebarGroup::DocFolder(folder.0)));
         self.pick(key, cx);
         self.pane.update(cx, |pane, cx| pane.start_title(window, cx));
     }
 
     pub fn new_folder(&mut self, parent: Option<FolderId>, window: &mut Window, cx: &mut Context<Self>) {
+        let parent = self.own_folder(parent);
         let Some(Applied::Folder(id)) = self.apply(Op::CreateFolder { name: "New folder".into(), parent }, cx) else {
             return;
         };

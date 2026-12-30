@@ -297,6 +297,7 @@ fn run(tx: &mut Tx<'_>, op: &Op) -> Result<ProjectId, Refused> {
     // What changed goes to its host, in the same transaction.
     let after = require(&tx.read(), id)?;
     linear::queue_project(tx, &before, &after)?;
+    crate::documents::name_hosted_folder(tx, id, &after.name)?;
     Ok(id)
 }
 

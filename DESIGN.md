@@ -148,6 +148,10 @@ icon stands only where no particular bot is meant.
   text color at 14px (`ui::host_mark::host_mark`), before its key on rows. On the item's page it's a row of its
   properties with the logo and the key (`host_row`), which opens it on the host, never in the title bar; a ticket's
   has its copy button there too, so the key shows once. A local item has neither.
+- A private comment, one that stays in Agent Hub on an item of a host, has the lock and "Private" after its time, muted
+  12px (`ui::privacy::private_mark`), whoever wrote it; where a narrow row quotes one, the lock alone. The box of a
+  comment on such an item has a ghost button beside the + with where it goes, the host's logo and name or the lock and
+  "Private" (`ui::privacy::choice`), as wide either way. A local item has neither.
 - Every icon-only button has a tooltip naming its action.
 
 ## Motion

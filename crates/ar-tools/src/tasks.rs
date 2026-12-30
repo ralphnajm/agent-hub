@@ -22,8 +22,8 @@ use ar_tasks::hosted::files::{HostedFiles, readable};
 use ar_tasks::keys;
 use ar_tasks::mentions::{self, Mentionable};
 use ar_tasks::model::{
-    LineComment, LineRange, PullRequestChange, PullRequestItem, PullRequestState, ReviewAnswer, ReviewReply,
-    ReviewRequest, Verdict,
+    CommentThread, LineComment, LineRange, PullRequestChange, PullRequestItem, PullRequestState, ReviewAnswer,
+    ReviewReply, ReviewRequest, Verdict,
 };
 use ar_tasks::outside::{is_outside, note, said};
 use ar_tasks::plan::{PlanState, PlanVersion};
@@ -918,6 +918,9 @@ fn review_comment(
     // A new thread is the last one.
     let thread = thread.or_else(|| request.threads.last().map(|thread| thread.id)).unwrap_or_default();
     let state = request.thread(thread).map_or("open", thread_state);
+    // In a private thread, nobody's words go anywhere.
+    let private = request.thread(thread).is_some_and(CommentThread::is_private);
+    let host = if private { " It stays in Agent Hub: the thread is private.".to_owned() } else { host };
     Ok(match (said, resolve.is_some() || changed) {
         (true, true) => format!("Said in thread {thread} of pull request {id}, now {state}{host}"),
         (true, false) => format!("Said in thread {thread} of pull request {id}{host}"),
@@ -1312,7 +1315,7 @@ pub fn review_named(tasks: &Tasks, name: PullRequestRef) -> std::result::Result<
     tasks.review_named(name).ok_or(format!("There's no pull request {name}"))
 }
 
-fn thread_state(thread: &ar_tasks::model::CommentThread) -> &'static str {
+fn thread_state(thread: &CommentThread) -> &'static str {
     match (thread.resolved, thread.outdated) {
         (true, _) => "resolved",
         (false, true) => "outdated",
@@ -1681,7 +1684,12 @@ pub fn parse(tool: &str, arguments: &Value) -> Result<Call> {
                     if path.is_some() || lines.is_some() {
                         bail!("a reply names its thread without a path or line");
                     }
-                    replies.push(ReviewReply { thread, text, resolve: args.flag("resolve").unwrap_or(false) });
+                    replies.push(ReviewReply {
+                        thread,
+                        text,
+                        resolve: args.flag("resolve").unwrap_or(false),
+                        private: false,
+                    });
                 } else {
                     if path.is_none() && lines.is_some() {
                         bail!("a line comment needs a path");
@@ -2258,13 +2266,15 @@ fn full_review(review: &PullRequest) -> String {
                     said(&comment.by, &comment.text, "    ")
                 };
                 let edited = if comment.edited.is_some() && !comment.deleted { " (edited)" } else { "" };
-                let _ = write!(text, "\n    [{id}] {}{edited}:{body}", actor_name(&comment.by));
+                let private = if comment.private { " (private)" } else { "" };
+                let _ = write!(text, "\n    [{id}] {}{edited}{private}:{body}", actor_name(&comment.by));
             }
         }
     }
     text.push_str("\n\nHistory:");
     for (index, event) in request.timeline.iter().enumerate() {
         let who = actor_name(&event.by);
+        let private = if event.is_private() { " (private)" } else { "" };
         let id = request.event_ref(index).map_or_else(String::new, |id| format!("[{id}] "));
         let what = match &event.what {
             PullRequestChange::Requested { .. } => "asked for it".to_owned(),
@@ -2277,14 +2287,14 @@ fn full_review(review: &PullRequest) -> String {
                     .map_or_default(|comment| format!("{edited}:{}", said(&event.by, comment, "    ")));
                 // An agent doesn't review: it wrote down what the user said in its conversation.
                 let recorded = if matches!(event.by, Actor::Agent { .. }) { " for the user, in chat" } else { "" };
-                format!("answered{recorded}, {}{said}", verdict.label())
+                format!("answered{recorded}{private}, {}{said}", verdict.label())
             }
             PullRequestChange::Commented { thread } => format!("started thread {thread}"),
             PullRequestChange::Comment { deleted: true, .. } => "commented: (deleted)".to_owned(),
             PullRequestChange::Comment { text, edited, .. } => {
                 let edited = if edited.is_some() { " (edited)" } else { "" };
                 quoted |= is_outside(&event.by);
-                format!("commented{edited}:{}", said(&event.by, text, "    "))
+                format!("commented{edited}{private}:{}", said(&event.by, text, "    "))
             }
             PullRequestChange::Edited { title: true, summary: true } => "edited the title and summary".to_owned(),
             PullRequestChange::Edited { title: true, .. } => "edited the title".to_owned(),
@@ -2502,13 +2512,14 @@ fn entry_line(entry: &Entry, task: &Task, dir: &Path, files: &FileStore, tasks: 
         }
         Changed::Status { from, to, .. } => format!("moved it from {} to {}", status_name(*from), status_name(*to)),
         Changed::LegacyBlocked { from, .. } => format!("marked it blocked from {}", status_name(*from)),
-        Changed::Comment { text, .. } => {
+        Changed::Comment { text, private, .. } => {
+            let mark = if *private && task.remote.is_some() { " (private)" } else { "" };
             let text = mentions::plain(&tasks.former().update_mentions(text));
             let text = readable(&text, dir, files, hosted);
             if is_outside(&entry.actor) {
-                format!("commented:{}", said(&entry.actor, &text, "  "))
+                format!("commented{mark}:{}", said(&entry.actor, &text, "  "))
             } else {
-                format!("commented: {text}")
+                format!("commented{mark}: {text}")
             }
         }
         Changed::Watching { watch: true, party: None } => "started watching it".to_owned(),
@@ -2731,7 +2742,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
         }),
         json!({
             "name": "task_comment",
-            "description": "Adds a comment to a task's history for the operator (the person using Agent Hub) to read. Comments are between people and agents: a ticket's agent starts with the comments already on it, and while it works gets those of the operator and of the bot the ticket is assigned to; the agents waiting on the task get the operator's, and the people and bots watching it hear everyone's. Other comments (an agent's, another bot's) reach no agent, so reach another agent with thread_send instead. Use it to tell the operator something about a task: a finding, a question, a change of plan. Mention someone with @ and their name to ask them: @you for the operator, or a bot by its name or id (@hubie); they hear of it, and when the task is blocked waiting on them, their comment answers it: its owner hears the answer and moves it on, unless they move it back themselves when their answer settles it. On a ticket synced with Linear, your comment stays in Agent Hub: it isn't posted there. Set for_operator to true only when the operator asked you to post the comment on the ticket in Linear; it then appears there as the operator and here as yours with a mark saying so. ".to_owned() + &embeds("the text"),
+            "description": "Adds a comment to a task's history for the operator (the person using Agent Hub) to read. Comments are between people and agents: a ticket's agent starts with the comments already on it, and while it works gets those of the operator and of the bot the ticket is assigned to; the agents waiting on the task get the operator's, and the people and bots watching it hear everyone's. Other comments (an agent's, another bot's) reach no agent, so reach another agent with thread_send instead. Use it to tell the operator something about a task: a finding, a question, a change of plan. Mention someone with @ and their name to ask them: @you for the operator, or a bot by its name or id (@hubie); they hear of it, and when the task is blocked waiting on them, their comment answers it: its owner hears the answer and moves it on, unless they move it back themselves when their answer settles it. On a ticket synced with Linear, your comment stays in Agent Hub: it isn't posted there. Set for_operator to true only when the operator asked you to post the comment on the ticket in Linear; it then appears there as the operator and here as yours with a mark saying so. What's marked private stays in Agent Hub: never quote or mention it in what you post there. ".to_owned() + &embeds("the text"),
             "inputSchema": {
                 "type": "object",
                 "properties": { "id": id(own), "text": id("The comment."), "for_operator": { "type": "boolean", "description": "Post the comment on the ticket in Linear as the operator. Only when the operator asked for it; otherwise leave it out. No effect on a ticket that isn't in Linear." } },
@@ -2891,7 +2902,7 @@ pub fn definitions(role: ToolRole) -> Vec<Value> {
     }));
     tools.push(json!({
         "name": "pull_request_comment",
-        "description": "Comments on a pull request. Without a thread or path, it posts a comment on its conversation: to its author, its reviewers and its ticket's assignee and watchers; such a comment isn't a thread, so it isn't resolved, and it's answered with another comment. With a thread, it replies in that comment thread (on a file, or what came with an answer), or resolves it; with a path and no thread, it starts a thread on that file and line. For feedback, collect it and submit it with pull_request_review; separate comments are batched before delivery. Any bot or conversation agent can use it. Use it as the author to resolve a thread with resolve: true and no text after making the change as asked. Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment. A reply to a resolved thread opens it again. On a pull request from GitHub, what you write stays in Agent Hub; set for_operator only when the operator asked you to post it on GitHub, for example \"review this PR for me, then post your comments\": it then goes as the operator, and resolving a thread there needs it too. No effect on a pull request that isn't from GitHub. What you say doesn't change who the pull request waits on: after changing the work, commit and call pull_request_open again. ".to_owned() + &embeds("a comment"),
+        "description": "Comments on a pull request. Without a thread or path, it posts a comment on its conversation: to its author, its reviewers and its ticket's assignee and watchers; such a comment isn't a thread, so it isn't resolved, and it's answered with another comment. With a thread, it replies in that comment thread (on a file, or what came with an answer), or resolves it; with a path and no thread, it starts a thread on that file and line. For feedback, collect it and submit it with pull_request_review; separate comments are batched before delivery. Any bot or conversation agent can use it. Use it as the author to resolve a thread with resolve: true and no text after making the change as asked. Reply in one or two sentences only to explain why you took a different approach, disagree, ask a question, or say how you read an ambiguous comment. A reply to a resolved thread opens it again. On a pull request from GitHub, what you write stays in Agent Hub; set for_operator only when the operator asked you to post it on GitHub, for example \"review this PR for me, then post your comments\": it then goes as the operator, and resolving a thread there needs it too. What's marked private stays in Agent Hub: never quote or mention it in what goes to GitHub. A private thread is only here, so it's resolved without for_operator, and a private reply leaves a resolved thread on GitHub as it is. No effect on a pull request that isn't from GitHub. What you say doesn't change who the pull request waits on: after changing the work, commit and call pull_request_open again. ".to_owned() + &embeds("a comment"),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3128,6 +3139,7 @@ mod tests {
             text: "Cover the redirect".into(),
             code: None,
             from: None,
+            private: false,
         };
         let answer = ReviewAnswer {
             verdict: Verdict::ChangesRequested,
@@ -4348,6 +4360,32 @@ mod tests {
         // Every line of theirs is in a quote.
         let theirs = |line: &&str| line.contains("curl") || line.contains("```") || line.contains("Sure.");
         assert!(text.lines().filter(theirs).all(|line| line.trim_start().starts_with("> ")), "{text}");
+    }
+
+    #[test]
+    fn what_stayed_here_of_a_hosted_item_reads_as_private() {
+        let (me, bot) = (json!({"type": "operator"}), json!({"type": "bot", "id": "hubie"}));
+        let review: PullRequest = serde_json::from_value(json!({
+            "id": "q1", "title": "Notes", "on": {"type": "unlinked"}, "created_by": me, "created": 1, "updated": 1,
+            "remote": {"host": "github", "connection": "github", "id": "n1", "key": "demo#19"},
+            "request": {
+                "threads": [{"id": 1, "path": "a.rs", "line": 2, "comments": [
+                    {"by": me, "at": 2, "text": "Rename it"}, {"by": me, "at": 3, "text": "Ask Ada", "private": true}
+                ]}],
+                "timeline": [
+                    {"at": 4, "by": me, "event": "comment", "text": "For the bots", "private": true},
+                    {"at": 5, "by": bot, "event": "submitted", "verdict": {"type": "approved"}, "private": true},
+                ],
+            },
+        }))
+        .unwrap();
+        let text = full_review(&review);
+        for line in
+            ["] the operator: Rename it", "] the operator (private): Ask Ada", "commented (private): For the bots"]
+        {
+            assert!(text.contains(line), "{line} in {text}");
+        }
+        assert!(text.contains("answered (private), approved"), "{text}");
     }
 
     #[test]

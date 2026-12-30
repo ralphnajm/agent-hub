@@ -349,7 +349,7 @@ impl Action for TaskAction {
             Op::SetIdle { .. } => "task.set_idle",
             Op::WritePlan { .. } => "task.write_plan",
             Op::DecidePlan { .. } => "task.decide_plan",
-            Op::ForOperator(_) => unreachable!("unwrapped above"),
+            Op::ForOperator(_) | Op::Private(_) => unreachable!("unwrapped above"),
         }
     }
 
@@ -366,7 +366,7 @@ fn uploaded_links(tx: &Tx<'_>, tasks: &Tasks, op: &mut Op) -> Result<(), Error> 
     use crate::hosted::files::{linear_text, review_text};
     let read = tx.read();
     match op {
-        Op::ForOperator(inner) => return uploaded_links(tx, tasks, inner),
+        Op::ForOperator(inner) | Op::Private(inner) => return uploaded_links(tx, tasks, inner),
         Op::Edit { id, edit } => {
             if let (Some(task), Some(text)) = (tasks.get(*id), &mut edit.purpose) {
                 *text = linear_text(&read, task.remote.as_ref(), text)?;

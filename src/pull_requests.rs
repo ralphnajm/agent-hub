@@ -33,7 +33,7 @@ pub enum PullRequestEvent {
     /// Sent their comments, with a verdict or without.
     Answer { id: PullRequestId, answer: ReviewAnswer },
     /// Said something in a thread, resolved it or opened it again.
-    Comment { id: PullRequestId, thread: u64, text: Option<String>, resolve: Option<bool> },
+    Comment { id: PullRequestId, thread: u64, text: Option<String>, resolve: Option<bool>, private: bool },
     /// Posted a single comment on a line, file or the conversation.
     Single { id: PullRequestId, comment: LineComment },
     /// Asked someone else to review it too.
@@ -43,7 +43,13 @@ pub enum PullRequestEvent {
     /// Lets the review through the merge gate at its head anyway.
     OverrideGate { id: PullRequestId },
     /// Rewrote one of the operator's posted comments, or (without text) deleted it.
-    EditComment { id: PullRequestId, comment: ar_tasks::pull_request_edit::CommentRef, text: Option<String> },
+    /// `private` is what the comment was as it was opened, which one that took its place may not be.
+    EditComment {
+        id: PullRequestId,
+        comment: ar_tasks::pull_request_edit::CommentRef,
+        text: Option<String>,
+        private: bool,
+    },
 }
 
 impl EventEmitter<PullRequestEvent> for PullRequests {}
@@ -56,6 +62,9 @@ pub struct Draft {
     /// The comment being edited at the end of the Overview.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub overall: String,
+    /// Whether that one stays in Agent Hub, on a pull request from GitHub.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub overall_private: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<ReviewReply>,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -65,6 +74,11 @@ pub struct Draft {
 impl Draft {
     pub fn written(&self) -> usize {
         self.comments.len() + self.replies.len()
+    }
+
+    /// The draft with only the comment on the whole.
+    fn only_overall(&self) -> Self {
+        Self { overall: self.overall.clone(), overall_private: self.overall_private, ..Self::default() }
     }
 }
 
@@ -197,14 +211,14 @@ impl PullRequests {
                 let review = self.reviews.get(id);
                 // What's in the comment box of the whole review stays while it takes comments.
                 let commenting = review.is_some_and(|review| !review.closed_with_ticket())
-                    && **draft == Draft { overall: draft.overall.clone(), ..Draft::default() }
+                    && **draft == draft.only_overall()
                     && !draft.overall.is_empty();
                 !review.is_some_and(PullRequest::is_open) && !commenting
             })
             .map(|(id, _)| *id)
             .collect();
         for id in closed {
-            let mut draft = self.drafts.remove(&id).unwrap_or_default();
+            let draft = self.drafts.remove(&id).unwrap_or_default();
             // Their files go with them; the comment box of a review that's over still takes comments.
             let commented = self.reviews.get(&id).is_some_and(|review| !review.closed_with_ticket());
             let store = FileStore::app();
@@ -221,8 +235,7 @@ impl PullRequests {
                 tracing::warn!("Couldn't drop the files of the draft of pull request {id}: {err}");
             }
             if commented && !draft.overall.is_empty() {
-                let overall = std::mem::take(&mut draft.overall);
-                self.drafts.insert(id, Draft { overall, ..Draft::default() });
+                self.drafts.insert(id, draft.only_overall());
             }
             self.keep_draft(id, cx);
         }
@@ -314,6 +327,28 @@ impl PullRequests {
         self.drafts.get(&id).map_or("", |draft| draft.overall.as_str())
     }
 
+    /// Whether that comment stays in Agent Hub.
+    pub fn overall_is_private(&self, id: PullRequestId) -> bool {
+        self.drafts.get(&id).is_some_and(|draft| draft.overall_private)
+    }
+
+    pub fn set_overall_private(&mut self, id: PullRequestId, private: bool, cx: &mut Context<Self>) {
+        self.drafts.entry(id).or_default().overall_private = private;
+        self.keep_draft(id, cx);
+        cx.notify();
+    }
+
+    /// Whether what waits to be sent on review `id` all stays in Agent Hub: then nothing of it, a verdict
+    /// included, is for GitHub.
+    pub fn only_private(&self, id: PullRequestId) -> bool {
+        self.drafts.get(&id).is_some_and(|draft| {
+            draft.written() > 0
+                && draft.summary.trim().is_empty()
+                && draft.comments.iter().all(|comment| comment.private)
+                && draft.replies.iter().all(|reply| reply.private)
+        })
+    }
+
     /// How many comments and replies wait to be sent on review `id`.
     pub fn pending(&self, id: PullRequestId) -> usize {
         self.drafts.get(&id).map_or(0, Draft::written)
@@ -332,8 +367,8 @@ impl PullRequests {
         cx.notify();
     }
 
-    /// Changes the text of the comment written `index`th; an empty text removes it.
-    pub fn edit_comment(&mut self, id: PullRequestId, index: usize, text: &str, cx: &mut Context<Self>) {
+    /// Changes the text of the comment written `index`th, and whether it's private; an empty text removes it.
+    pub fn edit_comment(&mut self, id: PullRequestId, index: usize, text: &str, private: bool, cx: &mut Context<Self>) {
         let Some(draft) = self.drafts.get_mut(&id) else { return };
         if text.trim().is_empty() {
             if index < draft.comments.len() {
@@ -341,6 +376,7 @@ impl PullRequests {
             }
         } else if let Some(comment) = draft.comments.get_mut(index) {
             text.trim().clone_into(&mut comment.text);
+            comment.private = private;
         }
         self.keep_draft(id, cx);
         cx.notify();
@@ -348,7 +384,7 @@ impl PullRequests {
 
     /// Removes the comment written `index`th.
     pub fn remove_comment(&mut self, id: PullRequestId, index: usize, cx: &mut Context<Self>) {
-        self.edit_comment(id, index, "", cx);
+        self.edit_comment(id, index, "", false, cx);
     }
 
     /// Keeps `text` as the comment on review `id` as a whole.
@@ -414,9 +450,9 @@ impl PullRequests {
 
     pub fn submitted(&mut self, id: PullRequestId, cx: &mut Context<Self>) {
         // The comment box of the whole review isn't part of an answer: its text stays.
-        let overall = self.drafts.remove(&id).map_or_else(String::new, |draft| draft.overall);
-        if !overall.is_empty() {
-            self.drafts.insert(id, Draft { overall, ..Draft::default() });
+        let left = self.drafts.remove(&id).unwrap_or_default().only_overall();
+        if left != Draft::default() {
+            self.drafts.insert(id, left);
             self.keep_draft(id, cx);
         }
         cx.notify();
@@ -438,9 +474,10 @@ impl PullRequests {
         id: PullRequestId,
         comment: ar_tasks::pull_request_edit::CommentRef,
         text: Option<String>,
+        private: bool,
         cx: &mut Context<Self>,
     ) {
-        cx.emit(PullRequestEvent::EditComment { id, comment, text });
+        cx.emit(PullRequestEvent::EditComment { id, comment, text, private });
     }
 
     /// Asks `party` to review `id` too.
@@ -448,13 +485,14 @@ impl PullRequests {
         cx.emit(PullRequestEvent::AddReviewer { id, party });
     }
 
-    /// Says `text` in thread `thread` of review `id`, and resolves it or opens it again.
+    /// Says `text` (kept in Agent Hub if it's `private`) in thread `thread` of review `id`, and resolves it.
     pub fn reply(
         &mut self,
         id: PullRequestId,
         thread: u64,
         text: Option<String>,
         resolve: Option<bool>,
+        private: bool,
         cx: &mut Context<Self>,
     ) {
         let text = text.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
@@ -465,11 +503,12 @@ impl PullRequests {
                 thread,
                 text,
                 resolve: resolve == Some(true),
+                private,
             });
             self.keep_draft(id, cx);
             cx.notify();
         } else if text.is_some() || resolve.is_some() {
-            cx.emit(PullRequestEvent::Comment { id, thread, text, resolve });
+            cx.emit(PullRequestEvent::Comment { id, thread, text, resolve, private });
         }
     }
 }
@@ -547,6 +586,7 @@ mod tests {
             text: text.into(),
             code: None,
             from: None,
+            private: false,
         }
     }
 
@@ -576,12 +616,17 @@ mod tests {
         reviews.update(&mut cx.clone(), |reviews, cx| {
             reviews.add_comment(id, comment("Handle the empty list"), cx);
             reviews.set_overall(id, "Add a test.", cx);
-            reviews.reply(id, 3, Some("One more case.".into()), None, cx);
+            reviews.reply(id, 3, Some("One more case.".into()), None, true, cx);
+            reviews.set_overall_private(id, true, cx);
+            assert!(!reviews.only_private(id));
+            reviews.edit_comment(id, 0, "Handle the empty list", true, cx);
+            assert!(reviews.only_private(id));
         });
         let stored = hub.read(ar_tasks::reviews::drafts).unwrap();
         let draft: Draft = serde_json::from_value(stored[0].draft.clone()).unwrap();
         assert_eq!(draft.written(), 2);
         assert_eq!(draft.overall, "Add a test.");
+        assert!(draft.overall_private && draft.comments[0].private && draft.replies[0].private);
 
         reviews.update(&mut cx.clone(), |reviews, cx| reviews.answer(id, Verdict::Commented, cx));
         let sent = sent.lock().unwrap();
@@ -590,6 +635,7 @@ mod tests {
         assert_eq!(sent[0].comment, None);
         assert_eq!(sent[0].line_comments.len(), 1);
         assert_eq!(sent[0].replies[0].thread, 3);
+        assert!(sent[0].line_comments[0].private && sent[0].replies[0].private);
         // Draft deletion belongs to the commit that records the answer.
         assert_eq!(hub.read(ar_tasks::reviews::drafts).unwrap().len(), 1);
     }

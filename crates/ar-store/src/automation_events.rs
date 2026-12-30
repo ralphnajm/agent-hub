@@ -330,6 +330,9 @@ pub struct Event {
     pub updated: Option<bool>,
     /// What someone wrote, whole: from anyone who can comment, so only ever shown quoted.
     pub comment: Option<String>,
+    /// Whether what they wrote, or some of it, stays in Agent Hub though what it's on lives on a host.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 /// The most of a comment an event keeps, in characters.
@@ -435,6 +438,9 @@ impl Event {
             if let Some(value) = value {
                 given[name] = json!(value);
             }
+        }
+        if self.private {
+            given["private"] = json!(true);
         }
         if let Some(updated) = self.updated {
             given["updated"] = json!(updated);

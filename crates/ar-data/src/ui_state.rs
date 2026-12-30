@@ -977,6 +977,9 @@ pub struct BoardDrafts {
     pub new_task: Option<NewTaskDraft>,
     /// The comment being written on each task, by task number.
     pub comments: BTreeMap<u64, String>,
+    /// The tasks whose comment being written stays in Agent Hub, rather than going to the ticket's host.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub private_comments: BTreeSet<u64>,
 }
 
 /// The list view's scroll key.
@@ -1014,9 +1017,11 @@ pub fn read(reader: &Reader<'_>) -> Result<UiState, Error> {
 pub fn forget_tasks(tx: &mut crate::Tx<'_>, tasks: &BTreeSet<u64>) -> Result<(), crate::Refused> {
     let mut state = read(&tx.read()).map_err(sections::refuse)?;
     let drafts = &mut state.board_drafts;
-    let before = drafts.comments.len();
+    let count = |drafts: &BoardDrafts| drafts.comments.len() + drafts.private_comments.len();
+    let before = count(drafts);
     drafts.comments.retain(|task, _| !tasks.contains(task));
-    if drafts.comments.len() != before {
+    drafts.private_comments.retain(|task| !tasks.contains(task));
+    if count(drafts) != before {
         let value = serde_json::to_value(drafts).map_err(|err| crate::Refused::Invalid(err.to_string()))?;
         sections::put::<UiState>(tx, "board_drafts".into(), value);
     }
@@ -1448,6 +1453,7 @@ mod tests {
                 ..NewTaskDraft::default()
             }),
             comments: [(4, "Looks right".into())].into(),
+            private_comments: [4].into(),
         };
         let store = open(&path);
         store.update(|state| state.board_drafts = drafts.clone());

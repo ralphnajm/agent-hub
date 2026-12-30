@@ -316,17 +316,25 @@ action also queues the effect, so the two commit together.
 | `linear` | `issue.create` | Creating in Linear |
 | `linear` | `relation.create`, `relation.delete` (`issueRelationCreate` with a client id, type `blocks`; a delete looks the relation up first) | `Op::Block` and `Op::Unblock` (and a new ticket's `blocked_by`) between two Linear tickets. One field each, `blocked_by:<blocker>`, through `Tx::sync_field_effect`; a blocker that is a local ticket queues nothing |
 | `linear` | `issue.subscribe`, `issue.unsubscribe` (`issueSubscribe` / `issueUnsubscribe` with the person's Linear user) | `Op::SetWatcher` of a person who has a Linear account. One field each, `watcher:<person>`; a bot, or a person without an account, queues nothing |
-| `linear` | `comment.create`, `comment.update` | `Op::Comment` by the operator, and `Op::CommentForOperator` by a bot or agent (`Change::Comment.for_operator`); a bot's or agent's plain comment queues nothing. An edit follows the comment's own `remote` |
+| `linear` | `comment.create`, `comment.update` | `Op::Comment` by the operator, and `Op::CommentForOperator` by a bot or agent (`Change::Comment.for_operator`); a private one, as a bot's or agent's plain comment is, queues nothing. An edit follows the comment's own `remote` |
 | `linear` | `project.create`, `project.update` (one field each), `document.create`, `document.update` | Project and document ops |
 | `linear` | `project_update.post`, `project_update.edit`, `project_update.delete` (`projectUpdateCreate`, `projectUpdateUpdate`, `projectUpdateDelete`) | `ProjectUpdateAction`, on a hosted project's update (AH-247; local for now) |
-| `github` | `pr.comment` | A comment in the Overview box (`PullRequestChange::Comment`) by the operator, or by a bot or agent with `for_operator` |
-| `github` | `pr.review` | A submitted round: the verdict, the summary, the threads it starts and its replies |
-| `github` | `pr.thread.reply`, `pr.thread.resolve`, `pr.thread.unresolve` | `Op::ReviewComment` by the operator, or by a bot or agent with `for_operator` (`Op::ForOperator`); a bot's resolve without it is refused |
+| `github` | `pr.comment` | A comment in the Overview box (`PullRequestChange::Comment`) by the operator, or by a bot or agent with `for_operator`, unless it's private |
+| `github` | `pr.review` | A submitted round: the verdict, the summary, the threads it starts and its replies, without its private comments |
+| `github` | `pr.thread.reply`, `pr.thread.resolve`, `pr.thread.unresolve` | `Op::ReviewComment` by the operator, or by a bot or agent with `for_operator` (`Op::ForOperator`), unless it's private; a bot's resolve without it is refused, but for a private thread's, which queues nothing |
 | `github` | `pr.merge`, `pr.close` | Merge and Close, operator only |
 | `github` | `pr.update` (title, description) | Edits (not built yet) |
 | `github` | `pr.create` | Publishing a local pull request (section 6) |
 
 A payload names the item and the field and carries the value. It never carries a token.
+
+**A private comment queues nothing.** `private` on a comment, a thread's comment or a round says it stays in Agent
+Hub: the operator chose it in the box, or a bot, an agent or the app wrote it without `for_operator`. It's stored when
+the comment is written, and nothing about it is queued: not its text or files, a later edit, its deletion, or
+resolving a thread it started. As a payload is fixed when it's queued, a retry or a restart can't send it either. A round
+goes out with its verdict, note and public comments, and not at all when it has none of them. A pull and an
+acknowledgement never take a private comment for a sent one with the same words. The tests
+(`hosted/tests/private_comments.rs`) look for the private words in every row the outbox ever had.
 
 **Field edits use `sync_field_effect`**, one effect per field, so a pull can retire each on its
 own. Two edits to the same field before the first went out: the worker sends them in order, and
@@ -815,6 +823,9 @@ disabled controls say why on hover.
    bot's, marked "Posted to Linear for you". Its replies and edits follow its own `remote`. Status,
    priority, parent and the rest still push as the operator, and a bot assigned to a Linear ticket
    is its local `delegate` while Linear keeps the operator as assignee (section 5).
+   What stays local is private and marked so, and since Dec 30 (AH-477) the operator can keep a comment of their own
+   private too, for the bots: each box has the choice, which starts as public. Whoever hears of a private comment is
+   told not to quote it on the host.
 3. **Blocked and In review on a Linear ticket:** local statuses there, unless the team's map names
    a state for them.
 4. **A ticket in a project of another host:** allowed, kept locally and not sent.

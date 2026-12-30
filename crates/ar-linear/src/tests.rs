@@ -1074,6 +1074,27 @@ fn an_image_is_uploaded_once_and_linked_by_linears_address_though_the_send_is_re
 }
 
 #[test]
+fn a_private_comments_image_is_never_uploaded_nor_its_words_sent() {
+    let sending = Sending::new(b"png");
+    let id = sending.ticket;
+    let private = |text: &str| Op::Private(Box::new(Op::Comment { id, text: text.into() }));
+    sending.say(private(&format!("Plumage {SHOT}")));
+    sending.mode("reject");
+    let engine = sending.start();
+    // What's public goes, is refused and goes again; what's private never does.
+    sending.say(Op::Comment { id, text: "For everyone".into() });
+    let left = sending.drained();
+    assert_eq!((left.len(), left[0].failed), (1, true));
+    sending.mode("");
+    sending.hub.apply(&Actor::Operator, &LinearEditAction::Retry { id: left[0].effect.id.clone() }).unwrap();
+    assert_eq!(sending.drained().len(), 0);
+    engine.shutdown();
+    assert_eq!((sending.count("FileUpload"), sending.puts()), (0, 0));
+    let sent = sending.mutations();
+    assert!(sent.contains("For everyone") && !sent.contains("Plumage") && !sent.contains("shot.png"), "{sent}");
+}
+
+#[test]
 fn a_refused_upload_or_an_empty_file_leaves_the_text_unsent_with_the_reason() {
     for (bytes, mode, why) in
         [(&b"png"[..], "reject-upload", "Linear refused shot.png: "), (b"", "", "shot.png is empty")]

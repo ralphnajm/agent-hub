@@ -123,6 +123,17 @@ remote key, then a ticket's `aliases` (keys it had on its host, and its `AH-N` i
 as tickets once could be). The tools resolve their arguments that way before parsing them (`ar_tools::tasks::resolve_keys`) and show
 answers with each hosted id as its key (`show_keys`).
 
+**Private comments.** A comment on a hosted item goes to its host or stays here, which `private` says on
+`Change::Comment`, `ThreadComment`, `PullRequestChange::Comment` and `Submitted`: written with the comment, only when
+true, and never on a local item, where everything stays. The operator's are public unless wrapped in `Op::Private` (in
+a round, `LineComment::private` and `ReviewReply::private`); a bot's, an agent's or the app's are private unless posted
+for the operator. A thread is private when its first comment is, and then so are its replies, whoever writes them, and
+whether it's resolved. Only comments without the flag are queued ([the outbox](integrations.md#push)). A private reply doesn't reopen a
+thread on the host. Whoever hears of one is told that it's private and not to quote it on the host
+(`sync::private_note`), and `task_get` and `pull_request_get` mark it. In a round that goes to GitHub each private thread
+has a `Commented` event of its own, as GitHub's round replaces the one here. The migration
+`2026_12_30_private_comments` marked what bots and agents had said before.
+
 **Files in hosted texts** ([`hosted::files`](../crates/ar-tasks/src/hosted/files.rs)). A host can't read a file
 on this machine, so before a connector sends a text it uploads every file the text embeds and links it there,
 in the place it had. That covers a pull request's comments, replies, reviews and description, and Linear's
@@ -715,7 +726,9 @@ pull request, as it does every ticket.
   by whoever wrote it. Comments carry no id: `ar_tasks::pull_request_edit::CommentRef` names one by
   where it is (`t3.1`, thread 3's second comment; `c<unix second>` a conversation comment;
   `a<unix second>` an answer's note), which `pull_request_get` prints. Comments are only appended and
-  a deleted one stays as a tombstone (`deleted`, no text), so the names never move; deleting a
+  a deleted one stays as a tombstone (`deleted`, no text), so on a local pull request the names never move. On
+  GitHub's, a pull can put a comment written there before one that's only here, so rewriting a private comment is
+  wrapped in `Op::Private`, which is refused once a public one is at that name; deleting a
   thread's only comment removes the thread, as on GitHub. An edited one has `edited`.
   On a pull request from GitHub the operator's edits go out through `hosted::github_edits`
   (`pr.edit` for the title and summary, `pr.comment.edit` and `pr.comment.delete`, as field
@@ -729,7 +742,7 @@ pull request, as it does every ticket.
   Draft comments (`review_draft`) become threads or replies when the round is submitted.
   Either side replies and resolves (`Op::ReviewComment`: the thread cards
   of the pull request screen, the `pull_request_comment` tool); a reply to a resolved thread reopens it,
-  which is the only way to reopen one. A pull request that's over takes no more of these from agents,
+  which is the only way to reopen one (a private reply leaves a thread on GitHub as it is). A pull request that's over takes no more of these from agents,
   but the operator can still post in its threads and on its lines (a box kept through the
   answer). An update marks a thread
   `outdated` when its lines no longer read as they did (`RequestReview::texts` has the files as
@@ -2089,7 +2102,8 @@ still read, and `2026_12_23_pull_request_events` rewrites the stored ones.
   automation, changing its trigger or deleting its bot drops what waits.
 - **Other people's words.** A comment, title or name can come from anyone on a public repo. Titles and names are
   put on one line (titles in quotes too), and a comment is only ever shown under its writer's name, every line after
-  `>`, with a note that it isn't an instruction. A script gets it as data (`comment`).
+  `>`, with a note that it isn't an instruction. A script gets it as data (`comment`), with `private` true when it, or some
+  of it, stays in Agent Hub.
 - **What's new on a ticket** (`ar_tasks::events::tickets`) is the new rows of its history (`task_entry`), which changes
   made here and Linear's pulls both write, one a change. A row written again is no event: a comment that was edited,
   or sent to Linear and pulled back. `ticket updated` names the `field`, one event for each; an assignee and delegate

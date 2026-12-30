@@ -51,6 +51,7 @@ mod outcomes;
 mod pages;
 mod places;
 mod planner;
+mod privacy;
 mod process_tools;
 pub(crate) mod processes;
 mod project_milestones;

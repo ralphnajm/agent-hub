@@ -135,6 +135,8 @@ icon_names! {
     ListChecks => "list-checks",
     ListFilter => "funnel-simple",
     Loader => "circle-notch",
+    /// Private: it stays in Agent Hub.
+    Lock => "lock",
     Mic => "microphone",
     Milestone => "flag-pennant",
     Minus => "minus",

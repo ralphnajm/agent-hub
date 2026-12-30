@@ -23,6 +23,7 @@ use super::empty::empty_state;
 use super::keep_place::KeepPlace;
 use super::notifications::{Opens, unread_dot};
 use super::outcomes::{Outcome, say};
+use super::privacy::private_lock;
 use super::trail;
 use super::workspace::WorkspaceView;
 use crate::app_usage::ran;
@@ -252,7 +253,10 @@ impl WorkspaceView {
                 self.inbox.told.remove(&entry.subject);
                 continue;
             };
-            let reason = words(&entry, self.entry_actor(&entry).as_deref());
+            let mut reason = words(&entry, self.entry_actor(&entry).as_deref());
+            if entry.private {
+                reason.push_str(" · Private");
+            }
             self.desktop_notify(of, reason, Opens::Entry(entry.subject), cx);
         }
         cx.notify();
@@ -664,13 +668,19 @@ impl WorkspaceView {
                             ),
                     )
                     .child(
-                        div()
+                        h_flex()
                             .w_full()
-                            .min_w_0()
-                            .truncate()
-                            .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(said),
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text(Text::Xs, cx)
+                                    .text_color(theme.muted_foreground)
+                                    .child(said),
+                            )
+                            .children(entry.private.then(|| private_lock(&format!("entry-{}", entry.subject), cx))),
                     ),
             )
             .context_menu(move |menu, _, _| {
@@ -724,6 +734,7 @@ mod tests {
             unread,
             n,
             deleted: false,
+            private: false,
         }
     }
 

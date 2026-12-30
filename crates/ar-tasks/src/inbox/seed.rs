@@ -45,6 +45,7 @@ fn ticket(read: &Reader<'_>, tasks: &Tasks, task: &Task) -> Result<Option<News>,
         excerpt: excerpt.to_owned(),
         place,
         at: task.updated,
+        private: false,
     };
     if let Some(version) = plan {
         return Ok(Some(entry(What::PlanReady, Some(version.author.clone()), "", Some(Place::Plan(version.n)))));

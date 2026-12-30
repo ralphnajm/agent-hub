@@ -1135,9 +1135,10 @@ impl CommentThread {
     }
 
     /// Adds a reply (reopening a resolved thread), or resolves the thread.
-    /// Returns the new state if it changed.
+    /// Returns the new state if it changed. A private reply leaves a thread
+    /// that's on GitHub as it is: reopening it would show there.
     pub(crate) fn reply(&mut self, said: Option<ThreadComment>, resolve: Option<bool>) -> Option<bool> {
-        let replied = said.is_some();
+        let replied = said.as_ref().is_some_and(|said| !said.private || self.is_private());
         self.comments.extend(said);
         let resolved = resolve.or(replied.then_some(false)).filter(|resolved| *resolved != self.resolved)?;
         self.resolved = resolved;
@@ -1187,6 +1188,12 @@ impl CommentThread {
         block
     }
 
+    /// Whether it's only in Agent Hub, as what started it is: so is all that's said in it, and
+    /// whether it's resolved.
+    pub fn is_private(&self) -> bool {
+        self.comments.first().is_some_and(|comment| comment.private)
+    }
+
     /// Resolved, or outdated: shown folded away.
     pub fn is_settled(&self) -> bool {
         self.resolved || self.outdated
@@ -1209,12 +1216,22 @@ pub struct ThreadComment {
     /// Taken back: it keeps its place in the thread, with no text, as on GitHub.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
+    /// Kept in Agent Hub, on a pull request that's on GitHub: it never goes there. Never set on a
+    /// local one, where nothing goes anywhere.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 impl ThreadComment {
     /// `text`, said by `by` at `at`.
     pub fn new(by: Actor, at: i64, text: String) -> Self {
-        Self { by, at, text, remote: None, edited: None, deleted: false }
+        Self { by, at, text, remote: None, edited: None, deleted: false, private: false }
+    }
+
+    /// It, kept in Agent Hub if `private`.
+    #[must_use]
+    pub fn kept_private(self, private: bool) -> Self {
+        Self { private, ..self }
     }
 }
 
@@ -1243,6 +1260,14 @@ impl PullRequestVersion {
 }
 
 impl PullRequestEvent {
+    /// Whether it's a comment, or a round, that stays in Agent Hub.
+    pub fn is_private(&self) -> bool {
+        matches!(
+            self.what,
+            PullRequestChange::Comment { private: true, .. } | PullRequestChange::Submitted { private: true, .. }
+        )
+    }
+
     pub fn version(&self) -> Option<&PullRequestVersion> {
         match &self.what {
             PullRequestChange::Requested { version } | PullRequestChange::Updated { version, .. } => version.as_ref(),
@@ -1285,6 +1310,9 @@ pub enum PullRequestChange {
         /// When the comment on the whole was last rewritten.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         edited: Option<i64>,
+        /// The round stays in Agent Hub, as [`ThreadComment::private`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private: bool,
     },
     /// A thread on a file was started outside a reviewer's answer.
     Commented {
@@ -1303,6 +1331,9 @@ pub enum PullRequestChange {
         /// Taken back; kept only so the references to later comments stay.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         deleted: bool,
+        /// Kept in Agent Hub, as [`ThreadComment::private`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private: bool,
     },
     /// Its author rewrote its title or its summary (what it said isn't kept).
     Edited {
@@ -1386,6 +1417,9 @@ pub struct ReviewReply {
     pub text: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resolve: bool,
+    /// Kept in Agent Hub, when the pull request is on GitHub.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1460,13 +1494,16 @@ pub struct LineComment {
     /// (before reviews stayed open through updates).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<TaskId>,
+    /// Kept in Agent Hub, when the pull request is on GitHub.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 impl LineComment {
     /// A comment on `lines` of `path`, or (none) on the whole file.
     pub fn on(path: String, lines: Option<LineRange>, text: String, code: Option<String>) -> Self {
         let (line, end_line, old_side, start_old_side) = LineRange::fields(lines);
-        Self { path, line, end_line, old_side, start_old_side, text, code, from: None }
+        Self { path, line, end_line, old_side, start_old_side, text, code, from: None, private: false }
     }
 
     /// Where it is: `path:line`, `path:first-last`, `path (removed line n)`,
@@ -1700,6 +1737,7 @@ mod tests {
             text: "x".into(),
             code: None,
             from: None,
+            private: false,
         };
         assert_eq!(comment(Some(4), None, false).place(), "src/a.rs:4");
         assert_eq!(comment(Some(67), Some(72), false).place(), "src/a.rs:67-72");

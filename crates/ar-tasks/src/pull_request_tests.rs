@@ -117,6 +117,7 @@ fn on_line(path: &str, line: u32, code: &str, text: &str) -> LineComment {
         text: text.into(),
         code: Some(code.into()),
         from: None,
+        private: false,
     }
 }
 
@@ -204,10 +205,17 @@ fn requesting_changes_keeps_the_review_open_and_the_next_request_updates_it() {
                 comment: Some("Nearly".into()),
                 threads: vec![1],
                 round: Some(vec![crate::model::SubmittedComment { thread: 1, index: 0 }]),
-                edited: None
+                edited: None,
+                private: false,
             },
             &PullRequestChange::Updated { version: None, changed: vec![] },
-            &PullRequestChange::Comment { remote: None, text: "Explained it".into(), edited: None, deleted: false },
+            &PullRequestChange::Comment {
+                remote: None,
+                text: "Explained it".into(),
+                edited: None,
+                deleted: false,
+                private: false
+            },
         ]
     );
     // What it first said stays its summary.
@@ -389,7 +397,8 @@ fn threads_take_replies_and_are_resolved_by_either_side_and_reopened_by_a_reply(
                 remote: None,
                 text: "Should I split this?".into(),
                 edited: None,
-                deleted: false
+                deleted: false,
+                private: false,
             },
             &PullRequestChange::Commented { thread: 2 },
         ]
@@ -614,7 +623,8 @@ fn an_agent_records_the_answer_the_user_gave_in_its_conversation() {
             comment: Some("\"Ok you can commit to main\"".into()),
             threads: vec![],
             round: Some(vec![]),
-            edited: None
+            edited: None,
+            private: false,
         }
     );
 
@@ -828,7 +838,8 @@ fn a_comment_on_the_conversation_is_posted_at_once_and_is_no_thread_to_resolve()
             remote: None,
             text: "Looks close, one question".into(),
             edited: None,
-            deleted: false
+            deleted: false,
+            private: false,
         }
     );
     assert_eq!(request.last_activity(), Some(4));
@@ -841,7 +852,13 @@ fn a_comment_on_the_conversation_is_posted_at_once_and_is_no_thread_to_resolve()
     tasks.apply(&worker(), say(id, None, Some("Ask away"), None), 5).unwrap();
     assert_eq!(
         events(&tasks, id).last(),
-        Some(&&PullRequestChange::Comment { remote: None, text: "Ask away".into(), edited: None, deleted: false })
+        Some(&&PullRequestChange::Comment {
+            remote: None,
+            text: "Ask away".into(),
+            edited: None,
+            deleted: false,
+            private: false
+        })
     );
     assert_eq!(review(&tasks, id).threads, Vec::new());
     // Nothing to say is refused.
@@ -851,7 +868,13 @@ fn a_comment_on_the_conversation_is_posted_at_once_and_is_no_thread_to_resolve()
     tasks.apply(&worker(), say(id, None, Some("Thanks"), None), 7).unwrap();
     assert_eq!(
         events(&tasks, id).last(),
-        Some(&&PullRequestChange::Comment { remote: None, text: "Thanks".into(), edited: None, deleted: false })
+        Some(&&PullRequestChange::Comment {
+            remote: None,
+            text: "Thanks".into(),
+            edited: None,
+            deleted: false,
+            private: false
+        })
     );
 }
 

@@ -18,7 +18,7 @@ use crate::pull_request::{PullRequestChecks, PullRequestId};
 use crate::pull_request_checks::{CheckRun, CheckSource, CheckState};
 use crate::{Account, HostedAction, Op, PullRequest, RemoteId, Role, Status, TaskAction};
 
-fn connector() -> DataActor {
+pub(super) fn connector() -> DataActor {
     DataActor::Connector { name: GITHUB.into() }
 }
 
@@ -36,7 +36,7 @@ fn viewer() -> PulledPerson {
     }
 }
 
-fn comment(id: &str, by: &str, at: i64, body: &str) -> PulledPullRequestComment {
+pub(super) fn comment(id: &str, by: &str, at: i64, body: &str) -> PulledPullRequestComment {
     PulledPullRequestComment {
         remote: RemoteId { id: Some(id.into()), url: None },
         by: Some(by.into()),
@@ -47,7 +47,7 @@ fn comment(id: &str, by: &str, at: i64, body: &str) -> PulledPullRequestComment 
     }
 }
 
-fn pulled() -> PulledPullRequest {
+pub(super) fn pulled() -> PulledPullRequest {
     PulledPullRequest {
         id: "PR_1".into(),
         number: 17,
@@ -89,7 +89,7 @@ fn pulled() -> PulledPullRequest {
     }
 }
 
-fn store(hub: &Hub, review: PulledPullRequest, asked_at: i64) {
+pub(super) fn store(hub: &Hub, review: PulledPullRequest, asked_at: i64) {
     let page = PulledPullRequests {
         repo: PathBuf::from("/demo"),
         scope: "o/demo".into(),
@@ -106,6 +106,12 @@ fn store(hub: &Hub, review: PulledPullRequest, asked_at: i64) {
 
 fn world() -> (Hub, PullRequestId) {
     let hub = Hub::in_memory().unwrap();
+    let id = connected(&hub);
+    (hub, id)
+}
+
+/// GitHub connected in `hub`, with one pull request there.
+pub(super) fn connected(hub: &Hub) -> PullRequestId {
     hub.apply(
         &connector(),
         &ConnectionAction::Verified {
@@ -122,25 +128,24 @@ fn world() -> (Hub, PullRequestId) {
         },
     )
     .unwrap();
-    store(&hub, pulled(), 3);
-    let id = hub.read(|read| Ok(read.all::<PullRequest>()?[0].id)).unwrap();
-    (hub, id)
+    store(hub, pulled(), 3);
+    hub.read(|read| Ok(read.all::<PullRequest>()?[0].id)).unwrap()
 }
 
-fn review(hub: &Hub, id: PullRequestId) -> PullRequest {
+pub(super) fn review(hub: &Hub, id: PullRequestId) -> PullRequest {
     hub.read(|read| crate::data::review(read, id)).unwrap().unwrap()
 }
 
-fn say(hub: &Hub, role: Role, op: Op) -> Result<ar_data::Applied, ar_data::Error> {
+pub(super) fn say(hub: &Hub, role: Role, op: Op) -> Result<ar_data::Applied, ar_data::Error> {
     let actor = crate::data::actor(&role);
     hub.apply(&actor, &TaskAction::new(role, op))
 }
 
-fn comment_op(id: PullRequestId, thread: Option<u64>, text: &str) -> Op {
+pub(super) fn comment_op(id: PullRequestId, thread: Option<u64>, text: &str) -> Op {
     Op::ReviewComment { id, thread, text: Some(text.into()), resolve: None, path: None, lines: None, code: None }
 }
 
-fn resolve_op(id: PullRequestId, thread: u64, resolve: bool) -> Op {
+pub(super) fn resolve_op(id: PullRequestId, thread: u64, resolve: bool) -> Op {
     Op::ReviewComment {
         id,
         thread: Some(thread),
@@ -152,12 +157,12 @@ fn resolve_op(id: PullRequestId, thread: u64, resolve: bool) -> Op {
     }
 }
 
-fn unsent(hub: &Hub) -> Vec<(String, serde_json::Value)> {
+pub(super) fn unsent(hub: &Hub) -> Vec<(String, serde_json::Value)> {
     hub.read(|read| Ok(read.unsent(GITHUB)?.into_iter().map(|row| (row.effect.kind, row.effect.payload)).collect()))
         .unwrap()
 }
 
-fn bot() -> Role {
+pub(super) fn bot() -> Role {
     Role::Bot { id: "hubie".into() }
 }
 
@@ -380,6 +385,7 @@ fn a_round_sent_before_its_answer_came_back_keeps_the_numbers_of_its_threads() {
                 code: None,
                 from: None,
                 text: "Rename this".into(),
+                private: false,
             }],
             replies: Vec::new(),
         },
@@ -501,7 +507,7 @@ fn with_my_comments() -> (Hub, PullRequestId) {
     (hub, id)
 }
 
-fn edit_comment(id: PullRequestId, comment: &str, text: Option<&str>) -> Op {
+pub(super) fn edit_comment(id: PullRequestId, comment: &str, text: Option<&str>) -> Op {
     Op::EditReviewComment { id, comment: comment.parse().unwrap(), text: text.map(str::to_owned) }
 }
 

@@ -1109,6 +1109,7 @@ mod tests {
             text: "Handle no name".into(),
             code: None,
             from: None,
+            private: false,
         };
         let answer = ar_tasks::model::ReviewAnswer {
             verdict: ar_tasks::model::Verdict::ChangesRequested,

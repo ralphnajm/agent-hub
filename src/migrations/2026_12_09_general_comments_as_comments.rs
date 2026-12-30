@@ -85,7 +85,13 @@ fn make_comments(request: &mut ReviewRequest, threads: &BTreeSet<u64>) {
         .map(|said| PullRequestEvent {
             at: said.at,
             by: said.by,
-            what: PullRequestChange::Comment { remote: None, text: said.text, edited: None, deleted: false },
+            what: PullRequestChange::Comment {
+                remote: None,
+                text: said.text,
+                edited: None,
+                deleted: false,
+                private: false,
+            },
         })
         .collect();
     comments.sort_by_key(|comment| comment.at);
@@ -195,6 +201,7 @@ mod tests {
             comment: None,
             threads,
             round: None,
+            private: false,
         };
         // r1: an Overview comment (an answer without a verdict carrying only it), replied to and
         // resolved; a comment from review_comment; a line thread; and changes requested with a
@@ -221,6 +228,7 @@ mod tests {
                         comment: None,
                         threads: vec![4, 3],
                         round: None,
+                        private: false,
                     },
                 ),
             ],
@@ -247,6 +255,7 @@ mod tests {
             text: text.to_owned(),
             edited: None,
             deleted: false,
+            private: false,
         };
         let r1 = request(1);
         assert_eq!(r1.threads.iter().map(|thread| thread.id).collect::<Vec<_>>(), [3, 4]);
@@ -266,7 +275,8 @@ mod tests {
                         verdict: Verdict::ChangesRequested,
                         comment: None,
                         threads: vec![4, 3],
-                        round: None
+                        round: None,
+                        private: false,
                     }
                 ),
             ]

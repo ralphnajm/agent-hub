@@ -721,17 +721,14 @@ pub(crate) fn resolve_new_host(
     Ok(())
 }
 
-/// Whether a comment goes to Linear: the operator's own do, and so do a bot's or
-/// agent's that the operator asked to have posted. The rest stay local.
-fn sent_to_host(actor: &crate::Actor, for_operator: bool) -> bool {
-    for_operator || matches!(actor, crate::Actor::Operator)
-}
-
+/// Queues a comment that goes to Linear: the operator's own do, and so do a bot's or agent's that the
+/// operator asked to have posted. A private one never does, whoever wrote it, nor do its images.
 pub(crate) fn queue_comment(tx: &mut Tx<'_>, task: &Task, entry: &HistoryEntry) -> Result<(), Refused> {
-    let (Some(remote), Change::Comment { text, for_operator, .. }) = (remote(task), &entry.entry.change) else {
+    let (Some(remote), Change::Comment { text, for_operator, private, .. }) = (remote(task), &entry.entry.change)
+    else {
         return Ok(());
     };
-    if !sent_to_host(&entry.entry.actor, *for_operator) {
+    if *private || !super::github_edits::sent_to_host(&entry.entry.actor, *for_operator) {
         return Ok(());
     }
     require_connection(&tx.read(), task)?;
@@ -821,7 +818,7 @@ pub(super) fn apply_comment_body(tx: &mut Tx<'_>, entry: &HistoryEntry, body: &s
 
 pub fn can_edit_comment(task: &Task, entry: &crate::history::Entry) -> bool {
     remote(task).is_some()
-        && matches!(entry.change, Change::Comment { remote: Some(ref remote), .. } if remote.id.is_some())
+        && matches!(entry.change, Change::Comment { remote: Some(ref remote), private: false, .. } if remote.id.is_some())
         && matches!(entry.actor, crate::Actor::Operator | crate::Actor::Agent { .. } | crate::Actor::Bot { .. })
 }
 
@@ -1059,7 +1056,7 @@ fn keep_local(tx: &mut Tx<'_>, id: &str) -> Result<(), Refused> {
 
 fn comment_created(tx: &mut Tx<'_>, create: &CommentCreate, remote: &RemoteId) -> Result<(), Refused> {
     if let Some(mut entry) = tx.read().get::<HistoryEntry>(&create.entry).map_err(invalid)?
-        && let Change::Comment { remote: saved, .. } = &mut entry.entry.change
+        && let Change::Comment { remote: saved, private: false, .. } = &mut entry.entry.change
     {
         *saved = Some(remote.clone());
         tx.put(&entry);

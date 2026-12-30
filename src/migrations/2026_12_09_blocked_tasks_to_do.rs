@@ -129,7 +129,7 @@ mod tests {
         assert_eq!(entries[1].at, 2);
         assert_eq!(
             entries[1].change,
-            Change::Comment { remote: None, text: "Blocked: Needs a key".into(), for_operator: false }
+            Change::Comment { remote: None, text: "Blocked: Needs a key".into(), for_operator: false, private: false }
         );
         assert_eq!(hub.read(|read| history(read, TaskId(3))).unwrap(), Vec::new());
         assert_eq!(

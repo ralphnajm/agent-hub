@@ -153,7 +153,8 @@ mod tests {
                         remote: None,
                         text: "Renamed it".into(),
                         edited: None,
-                        deleted: false
+                        deleted: false,
+                        private: false,
                     }
                 ),
                 (8, updated(&[])),
@@ -171,7 +172,8 @@ mod tests {
                     remote: None,
                     text: "Renamed it".into(),
                     edited: None,
-                    deleted: false
+                    deleted: false,
+                    private: false,
                 }
             }
         );

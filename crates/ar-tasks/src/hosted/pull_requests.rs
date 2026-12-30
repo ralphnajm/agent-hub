@@ -199,6 +199,7 @@ pub(super) fn store(tx: &mut Tx<'_>, pulled: &PulledPullRequests) -> Result<(), 
                     remote: None,
                     edited: None,
                     deleted: false,
+                    private: false,
                 },
             });
             tx.put(&old);
@@ -247,7 +248,10 @@ fn store_review(
     }
     let author = actor(people, fresh.author.as_ref());
     let local = Local::read(tx, kept, fresh, pulled.asked_at)?;
-    let request = review_request(kept, fresh, people, &author, admitted, &local);
+    let mut request = review_request(kept, fresh, people, &author, admitted, &local);
+    if kept.is_some_and(|old| old.host() == PullRequestHost::Local) {
+        keep_private(&mut request);
+    }
     let status = if fresh.open { PullRequestStatus::Open } else { PullRequestStatus::Closed };
     let mut stored = PullRequest {
         id,
@@ -307,6 +311,20 @@ fn store_review(
         move_ticket(tx, &stored, actor(people, None))?;
     }
     Ok(())
+}
+
+/// Marks what was said on a local pull request, which GitHub never had, as it becomes one there.
+fn keep_private(request: &mut ReviewRequest) {
+    for comment in request.threads.iter_mut().flat_map(|thread| &mut thread.comments) {
+        comment.private |= comment.remote.is_none();
+    }
+    for event in &mut request.timeline {
+        if let PullRequestChange::Comment { remote: None, private, .. }
+        | PullRequestChange::Submitted { remote: None, private, .. } = &mut event.what
+        {
+            *private = true;
+        }
+    }
 }
 
 /// Makes the review's GitHub check runs those of its head: the local ones stay.
@@ -652,7 +670,21 @@ fn conversation(
             ids.insert(id, thread.id);
         }
     }
-    let was_hosted: BTreeSet<_> = ids.values().copied().collect();
+    // Gone from GitHub, or past the threads a pull reads: what was said in it only here still stands,
+    // and so does the thread around it.
+    let still_said = fresh.threads.iter().filter(|thread| !thread.comments.is_empty());
+    let on_github: BTreeSet<&str> = still_said.map(|thread| thread.id.as_str()).collect();
+    let left: Vec<CommentThread> = request
+        .threads
+        .iter()
+        .filter(|thread| {
+            let id = thread.remote.as_ref().and_then(|remote| remote.id.as_deref());
+            id.is_some_and(|id| !on_github.contains(id)) && thread.comments.iter().any(|said| said.remote.is_none())
+        })
+        .cloned()
+        .collect();
+    let was_hosted: BTreeSet<_> =
+        ids.values().copied().filter(|id| left.iter().all(|thread| thread.id != *id)).collect();
     request.timeline.retain(|event| match &event.what {
         PullRequestChange::Requested { .. } | PullRequestChange::Merged { .. } => false,
         PullRequestChange::Submitted { remote, .. } | PullRequestChange::Comment { remote, .. } => remote.is_none(),
@@ -660,6 +692,7 @@ fn conversation(
         _ => true,
     });
     let mut threads: Vec<_> = request.threads.iter().filter(|t| t.remote.is_none()).cloned().collect();
+    threads.extend(left.iter().cloned());
     // What was said here in a thread that's on GitHub, and hasn't gone out, is still said.
     let mut unsent: BTreeMap<String, Vec<ThreadComment>> = request
         .threads
@@ -669,7 +702,7 @@ fn conversation(
             Some((id, thread.comments.iter().filter(|comment| comment.remote.is_none()).cloned().collect()))
         })
         .collect();
-    // Sent, and its answer not back: the pulled one is it.
+    // Sent, and its answer not back: the pulled one is it. A private one never went, whatever it says.
     let mut claimed: Vec<(String, String)> = Vec::new();
     let mut reused = BTreeMap::<String, u64>::new();
     let round_nonce: BTreeMap<&str, (String, i64)> = fresh
@@ -682,7 +715,7 @@ fn conversation(
         .collect();
     for (_, at) in round_nonce.values() {
         if let Some(position) = request.timeline.iter().position(|event| {
-            event.at == *at && matches!(event.what, PullRequestChange::Submitted { remote: None, .. })
+            event.at == *at && matches!(event.what, PullRequestChange::Submitted { remote: None, private: false, .. })
         }) {
             request.timeline.remove(position);
         }
@@ -690,7 +723,8 @@ fn conversation(
     for comment in &fresh.comments {
         if nonce_of(&comment.body).is_some()
             && let Some(position) = request.timeline.iter().position(|event| {
-                matches!(&event.what, PullRequestChange::Comment { text, remote: None, .. } if *text == clean(&comment.body))
+                matches!(&event.what, PullRequestChange::Comment { text, remote: None, private: false, .. }
+                    if *text == clean(&comment.body))
             })
         {
             request.timeline.remove(position);
@@ -706,6 +740,8 @@ fn conversation(
                     && !ids.contains_key(thread.id.as_str())
                     && let Some(position) = threads.iter().position(|local| {
                         local.path.as_deref() == Some(thread.path.as_str())
+                            && local.remote.is_none()
+                            && !local.is_private()
                             && local.comments.first().is_some_and(|first| first.text == clean(&comment.body))
                     })
                 {
@@ -716,7 +752,7 @@ fn conversation(
     }
     for (thread, text) in claimed {
         if let Some(comments) = unsent.get_mut(&thread)
-            && let Some(position) = comments.iter().position(|comment| comment.text == text)
+            && let Some(position) = comments.iter().position(|comment| !comment.private && comment.text == text)
         {
             comments.remove(position);
         }
@@ -734,14 +770,39 @@ fn conversation(
     );
     for thread in &fresh.threads {
         let Some(first) = thread.comments.first() else { continue };
-        // Deleted here, and not yet there: its thread goes with it, as it does there.
-        if thread.comments.iter().all(|c| matches!(local.rewritten(&c.remote), Some(None))) {
+        // Deleted here, and not yet there: its thread goes with it, as it does there, unless something
+        // was said in it that's only here.
+        let mut only_here = unsent.remove(&thread.id).unwrap_or_default();
+        if only_here.is_empty() && thread.comments.iter().all(|c| matches!(local.rewritten(&c.remote), Some(None))) {
             continue;
         }
         let id = ids.get(thread.id.as_str()).or_else(|| reused.get(&thread.id)).copied().unwrap_or_else(|| {
             next += 1;
             next
         });
+        // What's only here goes where it was said among GitHub's, never before what started the thread.
+        let mut comments: Vec<(Option<usize>, ThreadComment)> = thread
+            .comments
+            .iter()
+            .enumerate()
+            .map(|(index, c)| {
+                let (text, edited, deleted) = local.said(&c.remote, clean(&c.body), c.edited);
+                let said = ThreadComment {
+                    by: actor(people, c.by.as_ref()),
+                    at: c.at,
+                    text,
+                    remote: Some(c.remote.clone()),
+                    edited,
+                    deleted,
+                    private: false,
+                };
+                (Some(index), said)
+            })
+            .collect();
+        comments.extend(only_here.drain(..).map(|said| (None, said)));
+        comments[1..].sort_by_key(|(_, said)| said.at);
+        let place: BTreeMap<usize, usize> =
+            comments.iter().enumerate().filter_map(|(at, (index, _))| Some(((*index)?, at))).collect();
         threads.push(CommentThread {
             id,
             path: Some(thread.path.clone()),
@@ -750,28 +811,14 @@ fn conversation(
             old_side: thread.old_side,
             start_old_side: thread.start_old_side,
             code: None,
-            comments: thread
-                .comments
-                .iter()
-                .map(|c| {
-                    let (text, edited, deleted) = local.said(&c.remote, clean(&c.body), c.edited);
-                    ThreadComment {
-                        by: actor(people, c.by.as_ref()),
-                        at: c.at,
-                        text,
-                        remote: Some(c.remote.clone()),
-                        edited,
-                        deleted,
-                    }
-                })
-                .chain(unsent.remove(&thread.id).unwrap_or_default())
-                .collect(),
+            comments: comments.into_iter().map(|(_, said)| said).collect(),
             remote: Some(RemoteId { id: Some(thread.id.clone()), url: first.remote.url.clone() }),
             resolved: local.resolved.get(&thread.id).copied().unwrap_or(thread.resolved),
             outdated: thread.outdated,
         });
         for (index, comment) in thread.comments.iter().enumerate() {
             if let Some(round) = comment.round.as_deref().filter(|id| rounds.contains(id)) {
+                let index = place[&index];
                 comments_by_round.entry(round).or_default().push((comment.at, SubmittedComment { thread: id, index }));
             } else if index == 0 {
                 timeline.push(PullRequestEvent {
@@ -797,6 +844,7 @@ fn conversation(
                 round: Some(comments),
                 remote: Some(round.remote.clone()),
                 edited,
+                private: false,
             },
         });
     }
@@ -805,7 +853,13 @@ fn conversation(
         PullRequestEvent {
             at: comment.at,
             by: actor(people, comment.by.as_ref()),
-            what: PullRequestChange::Comment { text, remote: Some(comment.remote.clone()), edited, deleted },
+            what: PullRequestChange::Comment {
+                text,
+                remote: Some(comment.remote.clone()),
+                edited,
+                deleted,
+                private: false,
+            },
         }
     }));
     if let Some(merged) = &fresh.merged {
@@ -814,6 +868,16 @@ fn conversation(
             by: Actor::Host { host: HOST },
             what: PullRequestChange::Merged { commit: merged.commit.clone(), subject: merged.subject.clone() },
         });
+    }
+    // The round that started one of those is GitHub's to say, and it no longer says it did.
+    for thread in left {
+        let shown = timeline
+            .iter()
+            .any(|event| matches!(event.what, PullRequestChange::Commented { thread: id } if id == thread.id));
+        if let Some(first) = thread.comments.first().filter(|_| !shown) {
+            let what = PullRequestChange::Commented { thread: thread.id };
+            timeline.push(PullRequestEvent { at: first.at, by: first.by.clone(), what });
+        }
     }
     threads.sort_by_key(|thread| thread.id);
     timeline.sort_by_key(|event| event.at);
@@ -1110,6 +1174,19 @@ mod tests {
         );
         hub.apply(&DataActor::Operator, &action).unwrap();
         let id = action.take().unwrap().0.review.unwrap();
+        // What was said on it while it was local never went to GitHub.
+        let said = |path: Option<&str>| Op::ReviewComment {
+            id,
+            thread: None,
+            text: Some("Said here".into()),
+            resolve: None,
+            path: path.map(Into::into),
+            lines: None,
+            code: None,
+        };
+        for op in [said(None), said(Some("a.rs"))] {
+            hub.apply(&DataActor::Operator, &TaskAction::new(Role::Operator, op)).unwrap();
+        }
         let fresh = PulledPullRequest {
             id: "node".into(),
             number: 17,
@@ -1157,6 +1234,8 @@ mod tests {
         let got = || hub.read(|read| review(read, id)).unwrap().unwrap();
         assert_eq!(got().ticket(), Some(branch));
         assert_eq!(got().key(), "demo#17");
+        assert!(got().request.threads[0].is_private());
+        assert!(got().request.timeline.iter().any(PullRequestEvent::is_private));
         assert!(got().awaits_operator());
         let saved = got();
         store(&page);
@@ -1280,6 +1359,7 @@ mod tests {
                 round: None,
                 remote: None,
                 edited: None,
+                private: false,
             },
         };
         let me = Actor::Operator;

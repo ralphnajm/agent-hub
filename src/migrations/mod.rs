@@ -64,6 +64,8 @@ mod person_accounts_as_lists;
 mod person_external_as_accounts;
 #[path = "2026_12_11_plans_as_documents.rs"]
 mod plans_as_documents;
+#[path = "2026_12_30_private_comments.rs"]
+mod private_comments;
 #[path = "2026_12_11_project_as_repo.rs"]
 mod project_as_repo;
 #[path = "2026_12_11_project_history_as_repo.rs"]
@@ -239,6 +241,8 @@ pub const SCRIPTS: &[Script] = &[
     // After them all: it reads people and commits' authors typed, and rewrites whatever names a person,
     // typed too, when it finds two who are one.
     people_joined::SCRIPT,
+    // Typed comments and pull requests, after every script that changes either.
+    private_comments::SCRIPT,
 ];
 
 /// Runs every script on `hub`, logging what each converted or why it failed; whether none did.

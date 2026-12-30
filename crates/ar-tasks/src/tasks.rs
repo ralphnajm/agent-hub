@@ -350,6 +350,10 @@ pub enum Op {
     /// review's host as the operator, at their request. It is `op` itself for the operator and
     /// for a review with no host.
     ForOperator(Box<Op>),
+    /// `op`, an [`Self::Comment`], [`Self::AddFiles`], [`Self::SetStatus`], [`Self::ReviewComment`] or
+    /// [`Self::EditReviewComment`], whose words stay in Agent Hub and never go to the item's host: a private comment.
+    /// Rewriting one is refused when the comment isn't private. It is `op` itself for an item with no host.
+    Private(Box<Op>),
     /// The thread working on it goes on with another agent or model
     /// (`with`, as shown), which becomes the task's; `reason` says why.
     /// Someone asked for it: Agent Hub never moves a thread by itself.
@@ -388,10 +392,10 @@ pub enum Op {
 }
 
 impl Op {
-    /// The op itself, without what says it goes to the host as the operator.
+    /// The op itself, without what says it goes to the host as the operator, or that it stays here.
     pub fn unwrapped(&self) -> &Self {
         match self {
-            Self::ForOperator(op) => op.unwrapped(),
+            Self::ForOperator(op) | Self::Private(op) => op.unwrapped(),
             op => op,
         }
     }
@@ -399,7 +403,7 @@ impl Op {
     /// The task the op is about; none for a new one, or one on a review.
     pub fn task(&self) -> Option<TaskId> {
         match self {
-            Self::ForOperator(op) => op.task(),
+            Self::ForOperator(op) | Self::Private(op) => op.task(),
             Self::Create(_)
             | Self::RequestReview { .. }
             | Self::ReviewComment { .. }
@@ -444,7 +448,7 @@ impl Op {
     /// The review the op is about, if it's about one already there.
     pub fn review(&self) -> Option<PullRequestId> {
         match self {
-            Self::ForOperator(op) => op.review(),
+            Self::ForOperator(op) | Self::Private(op) => op.review(),
             Self::ReviewComment { id, .. }
             | Self::EditReview { id, .. }
             | Self::EditReviewComment { id, .. }
@@ -465,6 +469,11 @@ struct ReviewAnchor {
     path: Option<String>,
     lines: Option<LineRange>,
     code: Option<String>,
+}
+
+/// Why nobody posts a reply for the operator in a thread that's only here.
+fn private_thread(thread: u64) -> Refused {
+    Refused::NotAllowed(format!("Thread {thread} is private: it's only in Agent Hub, so leave out for_operator"))
 }
 
 fn reply_state(thread: u64, resolved: bool, at: i64, by: Actor) -> PullRequestEvent {
@@ -1081,7 +1090,8 @@ impl Tasks {
         thread_meta: impl Fn(&ThreadRef) -> Result<Option<ThreadMeta>, Refused>,
     ) -> Result<Applied, Refused> {
         let op = permissions::admit(self, role, op)?;
-        let mut run = Run { tasks: self, actor: role.actor(), now, applied: Applied::default() };
+        let (for_operator, private) = (matches!(op, Op::ForOperator(_)), matches!(op, Op::Private(_)));
+        let mut run = Run { tasks: self, actor: role.actor(), now, for_operator, private, applied: Applied::default() };
         run.op(op, default_model, thread_meta)?;
         Ok(run.applied)
     }
@@ -1092,6 +1102,9 @@ struct Run<'a> {
     tasks: &'a mut Tasks,
     actor: Actor,
     now: i64,
+    /// Whether the op was wrapped in [`Op::ForOperator`], or in [`Op::Private`].
+    for_operator: bool,
+    private: bool,
     applied: Applied,
 }
 
@@ -1111,6 +1124,14 @@ impl Run<'_> {
                 _ => Err(Refused::Invalid(
                     "Only a pull request's comments, edits and reviews can be posted for the operator".into(),
                 )),
+            },
+            Op::Private(inner) => match *inner {
+                inner @ (Op::Comment { .. }
+                | Op::AddFiles { .. }
+                | Op::SetStatus { .. }
+                | Op::ReviewComment { .. }
+                | Op::EditReviewComment { .. }) => self.op(inner, default_model, thread_meta),
+                _ => Err(Refused::Invalid("Only a comment can be private".into())),
             },
             Op::Create(new) => self.create(new),
             Op::RequestReview { review, texts } => self.request_review(review, &texts, &thread_meta),
@@ -1793,6 +1814,7 @@ impl Run<'_> {
                     text: summary.to_owned(),
                     edited: None,
                     deleted: false,
+                    private: false,
                 },
             });
         }
@@ -1840,6 +1862,7 @@ impl Run<'_> {
                     text: summary.to_owned(),
                     edited: None,
                     deleted: false,
+                    private: false,
                 },
             });
         }
@@ -1937,6 +1960,7 @@ impl Run<'_> {
                     threads: Vec::new(),
                     round: None,
                     edited: None,
+                    private: false,
                 };
                 request.timeline.push(PullRequestEvent { at, by: by.clone(), what });
             }
@@ -1987,7 +2011,8 @@ impl Run<'_> {
             let outcome = Some(text.clone());
             let from = std::mem::replace(&mut self.task_mut(id).outcome, outcome.clone());
             self.set(id, Field::Outcome, &from, &outcome);
-            self.record(id, Change::Comment { remote: None, text, for_operator: false });
+            let private = self.stays_private(self.tasks.tasks[&id].remote.is_some());
+            self.record(id, Change::Comment { remote: None, text, for_operator: false, private });
         }
         self.move_to(id, Status::Done, Some(cause));
     }
@@ -2029,6 +2054,7 @@ impl Run<'_> {
         // Over, the operator still posts in its threads and on its lines: a box left open as
         // they answered keeps its text until they post it.
         let review = self.review_ref(id)?;
+        let (private, posted) = (self.stays_private(review.remote.is_some()), self.posted_for_operator(review));
         let over = by == Actor::Operator && !review.is_open() && !review.closed_with_ticket();
         let request = if over { &mut self.review_mut(id)?.request } else { self.open_review(id)? };
         let Some(number) = thread else {
@@ -2036,7 +2062,7 @@ impl Run<'_> {
             let number = request.next_thread();
             // Naming no thread, it names a file: on neither, it went on the conversation.
             let path = path.unwrap_or_default();
-            let said = ThreadComment::new(by.clone(), at, text);
+            let said = ThreadComment::new(by.clone(), at, text).kept_private(private);
             request.threads.push(CommentThread::start(number, path, lines, code, said));
             request.timeline.push(PullRequestEvent { at, by, what: PullRequestChange::Commented { thread: number } });
             self.tell(id, PullRequestNews::Said { thread: number, new: true });
@@ -2052,8 +2078,13 @@ impl Run<'_> {
                 "Pull request {id} has no thread {number}: pull_request_get lists its threads"
             )));
         };
+        if posted && thread.is_private() {
+            return Err(private_thread(number));
+        }
+        let private = private || thread.is_private();
         let replied = text.is_some();
-        let resolved = thread.reply(text.map(|text| ThreadComment::new(by.clone(), at, text)), resolve);
+        let said = text.map(|text| ThreadComment::new(by.clone(), at, text).kept_private(private));
+        let resolved = thread.reply(said, resolve);
         if let Some(resolved) = resolved {
             request.timeline.push(reply_state(number, resolved, at, by));
         }
@@ -2112,7 +2143,16 @@ impl Run<'_> {
         text: Option<&str>,
     ) -> Result<(), Refused> {
         let at = self.now;
+        let (private, posted) = (self.private, self.for_operator);
         let review = self.review_mut(id)?;
+        let kept = review.request.comment_is_private(comment);
+        // It's named by where it is, which a pull can change: private words never replace public ones.
+        if private && !kept {
+            return Err(Refused::Invalid("This comment moved: open it again".into()));
+        }
+        if posted && kept {
+            return Err(Refused::NotAllowed(format!("Comment {comment} is private: it isn't on GitHub")));
+        }
         if crate::pull_request_edit::rewrite(review, comment, text, at)? != crate::pull_request_edit::Rewrote::Nothing {
             review.updated = at;
         }
@@ -2124,6 +2164,7 @@ impl Run<'_> {
     fn comment_on_review(&mut self, id: PullRequestId, text: Option<String>) -> Result<(), Refused> {
         let (at, by) = (self.now, self.actor.clone());
         let text = text.ok_or_else(|| Refused::Invalid("Say what to comment, or which thread to reply in".into()))?;
+        let private = self.stays_private(self.review_ref(id)?.remote.is_some());
         let review = self.review_mut(id)?;
         if review.closed_with_ticket() {
             return Err(Refused::Invalid(format!("Pull request {id} closed with its ticket")));
@@ -2131,10 +2172,21 @@ impl Run<'_> {
         review.request.timeline.push(PullRequestEvent {
             at,
             by,
-            what: PullRequestChange::Comment { remote: None, text, edited: None, deleted: false },
+            what: PullRequestChange::Comment { remote: None, text, edited: None, deleted: false, private },
         });
         self.tell(id, PullRequestNews::Commented);
         Ok(())
+    }
+
+    /// Whether what's said now stays in Agent Hub, on an item that's `hosted`: it was said to be
+    /// private, or whoever says it never writes on a host.
+    fn stays_private(&self, hosted: bool) -> bool {
+        hosted && (self.private || !crate::hosted::github_edits::sent_to_host(&self.actor, self.for_operator))
+    }
+
+    /// Whether someone else's words go to `review`'s host as the operator's, at their request.
+    fn posted_for_operator(&self, review: &PullRequest) -> bool {
+        self.for_operator && self.actor != Actor::Operator && review.remote.is_some()
     }
 
     /// Notes what happened to review `id`, now.
@@ -2404,7 +2456,9 @@ impl Run<'_> {
         let text = self.tasks.former.update_mentions(text).into_owned();
         let mentioned = crate::mentions::parties(&text);
         let asks: Vec<Party> = mentioned.iter().filter(|party| Some(*party) != own.as_ref()).cloned().collect();
-        self.record(id, Change::Comment { remote: None, text, for_operator });
+        let hosted = self.tasks.tasks[&id].remote.is_some();
+        let private = hosted && (self.private || !crate::hosted::github_edits::sent_to_host(&self.actor, for_operator));
+        self.record(id, Change::Comment { remote: None, text, for_operator, private });
         let task = self.task_mut(id);
         let responded = own.filter(|party| task.asked.contains(party));
         task.asked.retain(|party| Some(party) != responded.as_ref());
@@ -2581,6 +2635,7 @@ impl Run<'_> {
         let merge_already_asked = review.awaits_agent_merge();
         // A pull request stays open until it's merged or closed on GitHub, which its own buttons ask for.
         let github = review.host() == PullRequestHost::Github;
+        let (stays, posted) = (self.stays_private(github), self.posted_for_operator(review));
         if github && matches!(answer.verdict, Verdict::Merge | Verdict::Closed | Verdict::Chose(_)) {
             return Err(Refused::Invalid(format!(
                 "{id} is a pull request on GitHub: it's merged or closed there, by the operator"
@@ -2607,8 +2662,11 @@ impl Run<'_> {
             return Err(Refused::Invalid(format!("Pull request {id} has no branch of its own to merge")));
         }
         for reply in &replies {
-            if request.thread(reply.thread).is_none() {
+            let Some(thread) = request.thread(reply.thread) else {
                 return Err(Refused::Invalid(format!("Pull request {id} has no thread {}", reply.thread)));
+            };
+            if posted && thread.is_private() {
+                return Err(private_thread(reply.thread));
             }
         }
         if line_comments.iter().any(|comment| comment.text.trim().is_empty())
@@ -2616,21 +2674,37 @@ impl Run<'_> {
         {
             return Err(Refused::Invalid("A review comment is empty".into()));
         }
+        // With nothing for GitHub in it, the round stays here whole. One that goes there is replaced by
+        // GitHub's own once it's pulled, so each thread that stays here has its place apart from it.
+        let public = |request: &ReviewRequest| {
+            line_comments.iter().any(|comment| !comment.private)
+                || replies
+                    .iter()
+                    .any(|reply| !reply.private && !request.thread(reply.thread).is_some_and(CommentThread::is_private))
+        };
+        let goes = github && !stays && (verdict != Verdict::Commented || comment.is_some() || public(request));
         let mut started = Vec::new();
         let mut round = Vec::new();
+        let mut thread_events = Vec::new();
         for comment in line_comments {
             let number = request.next_thread();
             let lines = comment.lines();
-            let said = ThreadComment::new(by.clone(), at, comment.text);
+            let private = github && (stays || comment.private);
+            let said = ThreadComment::new(by.clone(), at, comment.text).kept_private(private);
             request.threads.push(CommentThread::start(number, comment.path, lines, comment.code, said));
-            started.push(number);
+            if private && goes {
+                let what = PullRequestChange::Commented { thread: number };
+                thread_events.push(PullRequestEvent { at, by: by.clone(), what });
+            } else {
+                started.push(number);
+            }
             round.push(SubmittedComment { thread: number, index: 0 });
         }
-        let mut thread_events = Vec::new();
         for reply in replies {
             let thread = request.threads.iter_mut().find(|thread| thread.id == reply.thread).expect("checked above");
             round.push(SubmittedComment { thread: reply.thread, index: thread.comments.len() });
-            let said = ThreadComment::new(by.clone(), at, reply.text);
+            let private = github && (stays || reply.private || thread.is_private());
+            let said = ThreadComment::new(by.clone(), at, reply.text).kept_private(private);
             if let Some(resolved) = thread.reply(Some(said), reply.resolve.then_some(true)) {
                 thread_events.push(reply_state(reply.thread, resolved, at, by.clone()));
             }
@@ -2645,6 +2719,7 @@ impl Run<'_> {
             threads: started,
             round: Some(round),
             edited: None,
+            private: github && !goes,
         };
         request.timeline.push(PullRequestEvent { at, by: by.clone(), what });
         request.timeline.extend(thread_events);
@@ -2668,8 +2743,11 @@ impl Run<'_> {
         if verdict.ends() && !github && !awaits_merge {
             self.review_mut(id)?.status = PullRequestStatus::Closed;
         }
-        // On GitHub too, at once: the next pull confirms it.
-        self.review_mut(id)?.record_reviewer_answer(&by, &verdict);
+        // On GitHub too, at once: the next pull confirms it. What the operator only told their bots
+        // answers nothing there.
+        if goes || !github || by != Actor::Operator {
+            self.review_mut(id)?.record_reviewer_answer(&by, &verdict);
+        }
         self.tell(id, PullRequestNews::Answered { verdict: verdict.clone(), ask_to_merge });
         // The review decides where the ticket's work goes.
         let Some(ticket) = ticket else { return Ok(()) };

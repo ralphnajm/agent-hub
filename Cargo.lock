@@ -517,6 +517,7 @@ dependencies = [
  "ar-store",
  "ar-video",
  "jiff 1.0.3",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

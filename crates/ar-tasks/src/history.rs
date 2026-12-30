@@ -53,6 +53,10 @@ pub enum Change {
         /// the operator asked for it. Others by them stay local.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         for_operator: bool,
+        /// Kept in Agent Hub, on a ticket that's on a host: it never goes there. Never set on a
+        /// local one, where nothing goes anywhere.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        private: bool,
     },
     /// Someone started or stopped watching it: `party`, or (when none) whoever did it.
     Watching {

@@ -13,6 +13,7 @@ use ar_store::automation_pending::{awaited, raise};
 use super::{Known, NEWS_FOR, host, status, who};
 use crate::data::{HistoryEntry, invalid};
 use crate::history::{Change, Entry, Field, PlanEvent};
+use crate::sync::{private_note, with_note};
 use crate::{Task, TaskId, Tasks};
 
 /// Raises the events of the tickets whose history `touched` has new entries of, if any automation waits for one.
@@ -91,10 +92,14 @@ impl Known<'_> {
                     };
                     event(TICKET_ASSIGNED, text)
                 }
-                Change::Comment { text, .. } if !text.trim().is_empty() => Event {
-                    comment: Some(crate::mentions::plain(text.trim())),
-                    ..event(TICKET_COMMENTED, format!("{by} commented on {of}."))
-                },
+                Change::Comment { text, private, .. } if !text.trim().is_empty() => {
+                    let note = task.remote.as_ref().filter(|_| *private).map(|remote| private_note(remote.host));
+                    Event {
+                        comment: Some(crate::mentions::plain(text.trim())),
+                        private: note.is_some(),
+                        ..event(TICKET_COMMENTED, with_note(format!("{by} commented on {of}."), note, " "))
+                    }
+                }
                 Change::Plan { version, event: PlanEvent::Proposed } => {
                     event(TICKET_PLANNED, format!("{by} wrote version {version} of the plan of {of}, to be approved."))
                 }

@@ -978,6 +978,7 @@ fn store_comments(
                     text: comment.body.clone(),
                     remote: Some(RemoteId { id: Some(comment.id.clone()), url: comment.url.clone() }),
                     for_operator: false,
+                    private: false,
                 },
             });
         }

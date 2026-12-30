@@ -22,6 +22,7 @@ use gpui_component::{ActiveTheme as _, h_flex};
 
 pub use screen::{PullRequestScreen, ScreenEvent, ScreenTab};
 
+use super::privacy::kept;
 use super::thread_route::Route;
 use super::trail;
 use super::workspace::WorkspaceView;
@@ -563,14 +564,14 @@ impl WorkspaceView {
                     say(Outcome::error(err.to_string()), cx);
                 }
             },
-            PullRequestEvent::Comment { id, thread, text, resolve } => {
+            PullRequestEvent::Comment { id, thread, text, resolve, private } => {
                 let (thread, text, resolve) = (Some(*thread), text.clone(), *resolve);
                 let comment = Op::ReviewComment { id: *id, thread, text, resolve, path: None, lines: None, code: None };
                 let text = match &comment {
                     Op::ReviewComment { text: Some(text), .. } => text.clone(),
                     _ => String::new(),
                 };
-                match self.apply_task(&Role::Operator, comment, cx) {
+                match self.apply_task(&Role::Operator, kept(comment, *private), cx) {
                     Ok(_) => self.keep_review_files(*id, &[&text]),
                     Err(err) => {
                         say(Outcome::error(err.to_string()), cx);
@@ -588,11 +589,15 @@ impl WorkspaceView {
                     lines: comment.lines(),
                     code: comment.code.clone(),
                 };
-                match self.apply_task(&Role::Operator, op, cx) {
+                match self.apply_task(&Role::Operator, kept(op, comment.private), cx) {
                     Ok(_) => {
                         self.keep_review_files(*id, &[&comment.text]);
                         if overall {
-                            self.reviews.update(cx, |reviews, cx| reviews.set_overall(*id, "", cx));
+                            self.reviews.update(cx, |reviews, cx| {
+                                reviews.set_overall(*id, "", cx);
+                                // The next one goes to GitHub, unless it says otherwise again.
+                                reviews.set_overall_private(*id, false, cx);
+                            });
                         }
                     }
                     Err(err) => {
@@ -609,8 +614,8 @@ impl WorkspaceView {
                     }
                 }
             }
-            PullRequestEvent::EditComment { id, comment, text } => {
-                let op = Op::EditReviewComment { id: *id, comment: *comment, text: text.clone() };
+            PullRequestEvent::EditComment { id, comment, text, private } => {
+                let op = kept(Op::EditReviewComment { id: *id, comment: *comment, text: text.clone() }, *private);
                 match self.apply_task(&Role::Operator, op, cx) {
                     Ok(_) => self.keep_review_files(*id, &[text.as_deref().unwrap_or_default()]),
                     Err(err) => {
@@ -746,6 +751,7 @@ impl WorkspaceView {
                     text: "Handle the empty list here too.".to_owned(),
                     code: None,
                     from: None,
+                    private: false,
                 }),
                 _ => None,
             });

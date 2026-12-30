@@ -28,6 +28,7 @@ use crate::model::{Actor, Assignee, Priority, PullRequestChange, Status, Task, T
 use crate::outside::{self, is_outside};
 use crate::plan::PlanVersion;
 use crate::pull_request::{PullRequestId, PullRequestNews};
+use crate::remote::Host;
 use crate::tasks::{Applied, Op, Tasks};
 
 /// Where a thread stands, as the app follows it.
@@ -237,6 +238,31 @@ fn failure_notices(tasks: &Tasks, task: &Task, text: &str) -> Vec<Effect> {
     effects
 }
 
+/// What whoever hears of a private comment on an item of `host` is told with it.
+pub(crate) fn private_note(host: Host) -> String {
+    format!(
+        "This is private: it stays in Agent Hub. Don't quote it or mention it in anything posted on {}.",
+        host.label()
+    )
+}
+
+/// [`private_note`], for several comments of which the private ones say so.
+pub(crate) fn marked_private_note(host: Host) -> String {
+    format!(
+        "What's marked private stays in Agent Hub. Don't quote it or mention it in anything posted on {}.",
+        host.label()
+    )
+}
+
+/// `text` with `note` after `between`, if there is one.
+pub(crate) fn with_note(mut text: String, note: Option<String>, between: &str) -> String {
+    if let Some(note) = note {
+        text.push_str(between);
+        text.push_str(&note);
+    }
+    text
+}
+
 /// What follows on threads from `applied`, given the tasks after it.
 pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
     let mut effects = Vec::new();
@@ -287,14 +313,15 @@ pub fn effects(tasks: &Tasks, applied: &Applied) -> Vec<Effect> {
             // the task and waiting on it, the bot's a ticket is for reach its worker, and
             // anyone's its watchers; agents talk to each other through their threads. A
             // ticket in review is answered in its comments: its agent hears how to go on.
-            Change::Comment { text, .. } => {
+            Change::Comment { text, private, .. } => {
                 // Those it mentions hear it as asking them.
                 let mentioned: Vec<Actor> = crate::mentions::parties(text)
                     .iter()
                     .filter_map(crate::model::Party::actor)
                     .filter(|to| *to != entry.actor)
                     .collect();
-                let said = crate::mentions::plain(text);
+                let note = task.remote.as_ref().filter(|_| *private).map(|remote| private_note(remote.host));
+                let said = with_note(crate::mentions::plain(text), note, "\n\n");
                 let text = format!("Comment on {} from {}: {said}", task.known_key(), actor_name(&entry.actor));
                 if answered(applied, *id, &entry.actor) {
                     effects.extend(answer(task, &entry.actor, &said, by_executor));
@@ -524,6 +551,8 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(P
                 let name = format!("thread {number} of pull request {id} ({})", thread.place());
                 // A thread starting on both sides of the diff comes with its lines.
                 let lines = if *new { thread.excerpt_block("") } else { String::new() };
+                let note = review.host().remote().filter(|_| said.private).map(private_note);
+                let lines = with_note(lines, note, "\n\n");
                 if from_author {
                     let text = format!("{} replied in {name}: {}{lines}", capitalised(&actor_name(actor)), said.text);
                     for to in reviewers.iter().filter(|to| **to != Actor::Operator) {
@@ -543,11 +572,14 @@ pub(crate) fn review_effects(tasks: &Tasks, applied: &Applied, behind: &dyn Fn(P
                 }
             }
             PullRequestNews::Commented => {
-                let Some(PullRequestChange::Comment { text, .. }) = request.timeline.last().map(|event| &event.what)
+                let Some(PullRequestChange::Comment { text, private, .. }) =
+                    request.timeline.last().map(|event| &event.what)
                 else {
                     continue;
                 };
-                effects.extend(commented(tasks, review, &audience, actor, to_requester, text));
+                let note = review.host().remote().filter(|_| *private).map(private_note);
+                let text = with_note(text.clone(), note, "\n\n");
+                effects.extend(commented(tasks, review, &audience, actor, to_requester, &text));
             }
             // A bot asked to review hears of it; the operator's inbox has it.
             PullRequestNews::Opened => {
@@ -1021,10 +1053,12 @@ const COMMENTS_BUDGET: usize = 4_000;
 /// someone else's words. Their files link by their paths from the task's folder.
 fn comments_brief(tasks: &Tasks, id: TaskId, history: &[Entry], files: &FileStore) -> Option<(String, bool)> {
     let (key, dir, hosted) = (tasks.known_key(id), &files.task_dir(id), tasks.hosted_files());
+    let host = tasks.get(id).and_then(|task| task.remote.as_ref()).map(|remote| remote.host);
+    let mut any_private = false;
     let comments: Vec<(String, bool)> = history
         .iter()
         .filter_map(|entry| match &entry.change {
-            Change::Comment { text, .. } if !text.trim().is_empty() => {
+            Change::Comment { text, private, .. } if !text.trim().is_empty() => {
                 let text = crate::mentions::plain(&tasks.former().update_mentions(text));
                 let mut said = readable(text.trim(), dir, files, hosted);
                 let outside = is_outside(&entry.actor);
@@ -1032,7 +1066,9 @@ fn comments_brief(tasks: &Tasks, id: TaskId, history: &[Entry], files: &FileStor
                     said = quote(&said, "");
                 }
                 let who = capitalised(&actor_name(&entry.actor));
-                Some((format!("{who}, {}:\n{said}", comment_date(entry.at)), outside))
+                let mark = if *private && host.is_some() { " (private)" } else { "" };
+                any_private |= !mark.is_empty();
+                Some((format!("{who}, {}{mark}:\n{said}", comment_date(entry.at)), outside))
             }
             _ => None,
         })
@@ -1060,7 +1096,7 @@ fn comments_brief(tasks: &Tasks, id: TaskId, history: &[Entry], files: &FileStor
     for comment in shown {
         let _ = write!(text, "\n\n{comment}");
     }
-    Some((text, quoted))
+    Some((with_note(text, host.filter(|_| any_private).map(marked_private_note), "\n\n"), quoted))
 }
 
 /// `text`, cut to at most `budget` bytes on a character boundary, saying
@@ -1090,12 +1126,12 @@ fn comment_date(at: i64) -> String {
 pub fn answer_message(review: &crate::pull_request::PullRequest, behind: usize, ask_to_merge: bool) -> String {
     let (id, request, repo) = (review.key(), &review.request, review.repo.as_deref());
     let answer = request.timeline.iter().rev().find_map(|event| match &event.what {
-        PullRequestChange::Submitted { verdict, comment, threads, round, .. } => {
-            Some((&event.by, verdict, comment, threads, round))
+        PullRequestChange::Submitted { verdict, comment, threads, round, private, .. } => {
+            Some((&event.by, verdict, comment, threads, round, *private))
         }
         _ => None,
     });
-    let Some((by, verdict, comment, threads, round)) = answer else {
+    let Some((by, verdict, comment, threads, round, whole)) = answer else {
         return format!("Pull request {id} has no answer yet");
     };
     let mut text = format!("Pull request {id}: {}", verdict.label());
@@ -1106,6 +1142,8 @@ pub fn answer_message(review: &crate::pull_request::PullRequest, behind: usize, 
             let _ = write!(text, "\n\n{comment}");
         }
     }
+    // All of it private is said once; else each that is says so.
+    let mut some_private = false;
     if let Some(round) = round {
         if !round.is_empty() {
             text.push('\n');
@@ -1115,7 +1153,9 @@ pub fn answer_message(review: &crate::pull_request::PullRequest, behind: usize, 
             let Some(said) = thread.comments.get(comment.index) else { continue };
             let body = outside::said(&said.by, &said.text, "  ");
             let lines = if comment.index == 0 { thread.excerpt_block("  ") } else { String::new() };
-            let _ = write!(text, "\n- {} (thread {}):{body}{lines}", thread.place(), thread.id);
+            let mark = if said.private && !whole { ", private" } else { "" };
+            some_private |= !mark.is_empty();
+            let _ = write!(text, "\n- {} (thread {}{mark}):{body}{lines}", thread.place(), thread.id);
         }
     } else {
         let started: Vec<_> = threads.iter().filter_map(|thread| request.thread(*thread)).collect();
@@ -1133,6 +1173,9 @@ pub fn answer_message(review: &crate::pull_request::PullRequest, behind: usize, 
             let _ = write!(text, "\n- {} (thread {}):{}{lines}", thread.place(), thread.id, body(thread));
         }
     }
+    let host = review.host().remote();
+    let private = host.filter(|_| whole).map(private_note).or(host.filter(|_| some_private).map(marked_private_note));
+    text = with_note(text, private, "\n\n");
     if let Some(note) = outside::note(false, is_outside(by)) {
         let _ = write!(text, "\n\n{note}");
     }
@@ -1827,7 +1870,7 @@ mod tests {
         let mut tasks = Tasks::default();
         let id = tasks.apply(&Role::Operator, Op::Create(new("Quiet rows")), 1).unwrap().created.unwrap();
         let mut moved = tasks.get(id).unwrap().clone();
-        moved.remote = Some(crate::remote::Remote::new(crate::remote::Host::Linear, "work"));
+        moved.remote = Some(crate::remote::Remote::new(Host::Linear, "work"));
         let files = FileStore::new("/data/tasks");
         // Until its host answers, its own key is the one there is.
         let pending = Tasks::new([moved.clone()], 2);
@@ -1905,13 +1948,13 @@ mod tests {
         let mut tasks = Tasks::default();
         let id = tasks.apply(&Role::Operator, Op::Create(new("Fix it")), 1).unwrap().created.unwrap();
         let mut task = tasks.get(id).unwrap().clone();
-        task.remote = Some(crate::remote::Remote::new(crate::remote::Host::Linear, "work"));
+        task.remote = Some(crate::remote::Remote::new(Host::Linear, "work"));
         task.purpose = PLANTED.into();
         let ada = Actor::Person { id: "ada".into() };
         let comment = |actor: &Actor, text: &str| Entry {
             at: 1,
             actor: actor.clone(),
-            change: Change::Comment { remote: None, text: text.into(), for_operator: false },
+            change: Change::Comment { remote: None, text: text.into(), for_operator: false, private: false },
         };
         let files = FileStore::new("/data/tasks");
         let messages = |task: &Task, history: &[Entry]| {
@@ -1950,7 +1993,7 @@ mod tests {
         let comment = |at: i64, text: String| Entry {
             at,
             actor: Actor::Operator,
-            change: Change::Comment { remote: None, text, for_operator: false },
+            change: Change::Comment { remote: None, text, for_operator: false, private: false },
         };
         let history: Vec<Entry> = (0..10).map(|n| comment(n, format!("Note {n}: {}", "x".repeat(900)))).collect();
         let text = task_message(&tasks, id, &FileStore::new("/data/tasks"), &history).unwrap();
@@ -2007,7 +2050,17 @@ mod tests {
 
     fn comment(path: &str, line: Option<u32>, text: &str) -> LineComment {
         let (path, text) = (path.into(), text.into());
-        LineComment { path, line, end_line: None, old_side: false, start_old_side: None, text, code: None, from: None }
+        LineComment {
+            path,
+            line,
+            end_line: None,
+            old_side: false,
+            start_old_side: None,
+            text,
+            code: None,
+            from: None,
+            private: false,
+        }
     }
 
     fn approval() -> ReviewAnswer {

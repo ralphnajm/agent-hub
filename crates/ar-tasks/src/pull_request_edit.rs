@@ -3,7 +3,8 @@
 //!
 //! Comments carry no id of their own, so one is named by where it is ([`CommentRef`]):
 //! - `t3.1`: the second comment (counting from 0) of thread 3. Comments are only appended and a
-//!   deleted one stays as a tombstone, so the position never changes.
+//!   deleted one stays as a tombstone, so on a local pull request the position never changes. On
+//!   GitHub's, a pull can put a comment from there before one that's only here.
 //! - `c1766300000`, or `c1766300000.1` for the second one in that second: a comment on the
 //!   review's conversation, by the second it was written, in timeline order.
 //! - `a1766300000`: the note of the answer sent at that second, in the same way.
@@ -127,6 +128,16 @@ impl ReviewRequest {
         match comment {
             CommentRef::Thread { thread, index } => Some(&self.thread(thread)?.comments.get(index)?.by),
             _ => Some(&self.timeline.get(self.event_index(comment)?)?.by),
+        }
+    }
+
+    /// Whether `comment` is private: only in Agent Hub, on a pull request that's on GitHub.
+    pub fn comment_is_private(&self, comment: CommentRef) -> bool {
+        match comment {
+            CommentRef::Thread { thread, index } => {
+                self.thread(thread).and_then(|thread| thread.comments.get(index)).is_some_and(|said| said.private)
+            }
+            _ => self.event_index(comment).is_some_and(|at| self.timeline[at].is_private()),
         }
     }
 

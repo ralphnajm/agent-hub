@@ -128,7 +128,10 @@ fn actions_keep_the_tasks_their_history_and_the_next_number() {
     let history: Vec<Change> =
         hub.read(|read| data::history(read, one)).unwrap().into_iter().map(|e| e.change).collect();
     assert_eq!(history[0], Change::Created);
-    assert_eq!(history[1], Change::Comment { remote: None, text: "Short, please".into(), for_operator: false });
+    assert_eq!(
+        history[1],
+        Change::Comment { remote: None, text: "Short, please".into(), for_operator: false, private: false }
+    );
     assert!(matches!(history[2], Change::Status { from: Status::ToDo, to: Status::Done, .. }));
     assert_eq!(hub.read(|read| read.get::<Counter>("next")).unwrap(), Some(Counter { next: 2 }));
     assert_eq!(create(&hub, &Role::Operator, work("Two")), TaskId(2));
@@ -361,7 +364,7 @@ fn files_stay_with_a_deleted_task_and_come_back_with_it() {
     assert!(refused.is_err());
     let changes: Vec<Change> =
         hub.read(|read| data::history(read, id)).unwrap().into_iter().map(|e| e.change).collect();
-    assert!(changes.contains(&Change::Comment { remote: None, text: comment, for_operator: false }));
+    assert!(changes.contains(&Change::Comment { remote: None, text: comment, for_operator: false, private: false }));
     assert_eq!(changes.last(), Some(&Change::FileRemoved { file: pdf.id, name: "report.pdf".into() }));
 }
 

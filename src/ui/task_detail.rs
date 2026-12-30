@@ -27,6 +27,7 @@ use super::host_mark::host_row;
 use super::hover_card::{self, HoverCardExt as _, Target as Link};
 use super::mentions::PickerBox;
 use super::places;
+use super::privacy::{Mark, choice, kept, time_and_mark};
 use super::sidebar::path_name;
 use super::task_files::{self, Editor};
 use super::task_picker::{Field, Target, mark_slot, priority_label, priority_mark};
@@ -334,7 +335,10 @@ impl WorkspaceView {
     pub(super) fn add_comment(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = self.page(id) else { return };
         let (Some(input), blocking) = (page.comment.clone(), page.blocking) else { return };
-        if self.tasks.tasks().get(id).is_some_and(|task| self.hosted_edit_reason(task, cx).is_some()) {
+        let Some(task) = self.tasks.tasks().get(id) else { return };
+        let private = super::board::comment_is_private(task);
+        // What stays here needs no connection.
+        if !private && self.hosted_edit_reason(task, cx).is_some() {
             return;
         }
         // Names typed without the picker count as mentions too.
@@ -347,14 +351,15 @@ impl WorkspaceView {
         let files = editor.staged(&store, &text);
         let posted = if blocking {
             // The comment is what it asks; the files it shows are kept after.
-            let blocked = self.task_op(Op::SetStatus { id, status: Status::Blocked, comment: Some(text) }, cx);
+            let block = Op::SetStatus { id, status: Status::Blocked, comment: Some(text) };
+            let blocked = self.task_op(kept(block, private), cx);
             blocked.is_some()
                 && (files.is_empty()
                     || self.task_op(Op::AddFiles { id, files: files.clone(), comment: None }, cx).is_some())
         } else if files.is_empty() {
-            self.task_op(Op::Comment { id, text }, cx).is_some()
+            self.task_op(kept(Op::Comment { id, text }, private), cx).is_some()
         } else {
-            self.task_op(Op::AddFiles { id, files: files.clone(), comment: Some(text) }, cx).is_some()
+            self.task_op(kept(Op::AddFiles { id, files: files.clone(), comment: Some(text) }, private), cx).is_some()
         };
         if posted {
             if let Some(page) = self.page_mut(id) {
@@ -365,6 +370,7 @@ impl WorkspaceView {
             input.update(cx, |input, cx| input.set_value("", window, cx));
             // Setting the box's text tells nobody, so its draft goes here.
             super::board::keep_comment(id, "");
+            super::board::keep_comment_private(id, false);
         }
     }
 
@@ -1005,7 +1011,9 @@ impl WorkspaceView {
             .collect();
         let (comment, blocking) = page.map_or((None, false), |page| (page.comment.clone(), page.blocking));
         let editor = Editor::Comment(id);
-        let read_only = self.hosted_edit_reason(task, cx);
+        let private = super::board::comment_is_private(task);
+        let read_only = self.hosted_edit_reason(task, cx).filter(|_| !private);
+        let host = task.remote.as_ref().map(|remote| remote.host);
         v_flex()
             .gap_3()
             .text(Text::Sm, cx)
@@ -1045,6 +1053,20 @@ impl WorkspaceView {
                         h_flex()
                             .gap_2()
                             .child(task_files::attach_button(editor, "comment-attach", cx.weak_entity()))
+                            .children(host.map(|host| {
+                                let view = cx.weak_entity();
+                                choice(
+                                    "comment-privacy".into(),
+                                    "Comment",
+                                    host,
+                                    private,
+                                    false,
+                                    move |private, _, cx| {
+                                        super::board::keep_comment_private(id, private);
+                                        let _ = view.update(cx, |_, cx| cx.notify());
+                                    },
+                                )
+                            }))
                             .child(div().flex_1())
                             .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child("Ctrl+Enter"))
                             .child(if blocking {
@@ -1076,9 +1098,10 @@ impl WorkspaceView {
         let time = relative_time(now(), entry.at);
         let avatar = self.actor_avatar(&entry.actor, IconSize::Md, cx);
         match &entry.change {
-            Change::Comment { text, for_operator, remote } => {
+            Change::Comment { text, for_operator, remote, private } => {
                 let (id, n) = (task.id, row.n);
                 let for_you = *for_operator && remote.is_some();
+                let private = *private && task.remote.is_some();
                 let editing = self.page(id).and_then(|page| page.comment_edit.as_ref()).filter(|(of, _)| *of == n);
                 let editable = can_edit_comment(task, entry) && self.hosted_edit_reason(task, cx).is_none();
                 let body = if let Some((_, input)) = editing {
@@ -1128,12 +1151,7 @@ impl WorkspaceView {
                             .gap_2()
                             .child(avatar)
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(name)))
-                            .child(
-                                div()
-                                    .text(Text::Xs, cx)
-                                    .text_color(theme.muted_foreground)
-                                    .child(SharedString::from(time)),
-                            )
+                            .child(time_and_mark(&format!("comment-{n}"), &time, private.then_some(Mark::Private), cx))
                             .when(for_you, |header| {
                                 header.child(
                                     div()

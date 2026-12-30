@@ -66,7 +66,16 @@ pub(crate) fn admit(tasks: &Tasks, role: &Role, op: Op) -> Result<Op, Refused> {
 /// [`admit`], where `for_operator` says `op` was wrapped in [`Op::ForOperator`].
 fn admit_for(tasks: &Tasks, role: &Role, op: Op, for_operator: bool) -> Result<Op, Refused> {
     if let Op::ForOperator(inner) = op {
+        if matches!(*inner, Op::Private(_)) {
+            return Err(both_ways());
+        }
         return Ok(Op::ForOperator(Box::new(admit_for(tasks, role, *inner, true)?)));
+    }
+    if let Op::Private(inner) = op {
+        if matches!(*inner, Op::ForOperator(_) | Op::CommentForOperator { .. }) {
+            return Err(both_ways());
+        }
+        return Ok(Op::Private(Box::new(admit_for(tasks, role, *inner, false)?)));
     }
     admit_hosted(tasks, &op)?;
     if let Op::Delete { id, .. } | Op::Restore { id, .. } = op {
@@ -225,6 +234,10 @@ fn referenced(op: &Op) -> Vec<TaskId> {
     }
 }
 
+fn both_ways() -> Refused {
+    Refused::Invalid("A private comment stays in Agent Hub: it can't be posted for the operator too".into())
+}
+
 fn only_the_app() -> Refused {
     Refused::NotAllowed("Only Agent Hub pins what a pull request shows".into())
 }
@@ -333,6 +346,6 @@ fn admit_agent(tasks: &Tasks, thread: &ThreadRef, op: Op) -> Result<Op, Refused>
         | Op::Complete { .. }
         | Op::WritePlan { .. }
         | Op::DecidePlan { .. } => Ok(op),
-        Op::ForOperator(_) => unreachable!("admit unwraps it"),
+        Op::ForOperator(_) | Op::Private(_) => unreachable!("admit unwraps it"),
     }
 }

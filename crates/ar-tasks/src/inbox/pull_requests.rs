@@ -71,6 +71,7 @@ pub(super) fn waiting(review: &PullRequest, by: Option<&Actor>, excerpt: &str, a
         what: What::ReviewRequested,
         by: by.cloned(),
         excerpt: excerpt.to_owned(),
+        private: false,
         place: None,
         at,
     }
@@ -181,11 +182,14 @@ fn said<'a>(review: &PullRequest, item: &Item<'a>, new: &[Item<'a>]) -> Option<(
 }
 
 fn news(review: &PullRequest, what: What, item: &Item<'_>, text: &str, place: CommentRef) -> News {
+    // What it says may be its first comment's on a line, which has a state of its own.
+    let private = review.host() == PullRequestHost::Github && review.request.comment_is_private(place);
     News {
         subject: Subject::PullRequest(review.id),
         what,
         by: Some(item.by.clone()),
         excerpt: text.to_owned(),
+        private,
         place: Some(Place::Said(place)),
         at: item.at,
     }

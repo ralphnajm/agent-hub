@@ -6,7 +6,9 @@
 //! The operator's own comments, replies, verdicts and resolves go by themselves. A bot's or
 //! agent's go only when it said they're for the operator (`Op::ForOperator`), as the operator's
 //! (the token is theirs), without a prefix. Merging and closing are the operator's alone.
-//! Everything is sent as it was written here; each body that goes ends with a hidden marker
+//! A private comment ([`crate::model::ThreadComment::private`]) never goes, nor does a later edit
+//! of it, its images, or resolving a thread it started: nothing here queues any of them.
+//! Everything else is sent as it was written here; each body that goes ends with a hidden marker
 //! (`<!-- agent-hub:<nonce> -->`), which is how a send that may have gone out already is found.
 
 use ar_data::sync::{RemoteField, Unsent};
@@ -258,12 +260,18 @@ fn verdict_event(verdict: &Verdict) -> Option<&'static str> {
     }
 }
 
-/// What a change added to a review.
+/// What a change added to a review that goes to GitHub: nothing private is in it.
 struct Added<'a> {
     comments: Vec<(i64, &'a str)>,
     threads: Vec<&'a CommentThread>,
     replies: Vec<(u64, &'a ThreadComment)>,
     flips: Vec<(u64, bool, bool)>,
+}
+
+impl Added<'_> {
+    fn is_empty(&self) -> bool {
+        self.comments.is_empty() && self.threads.is_empty() && self.replies.is_empty() && self.flips.is_empty()
+    }
 }
 
 fn added<'a>(before: &PullRequest, after: &'a PullRequest) -> Added<'a> {
@@ -275,18 +283,21 @@ fn added<'a>(before: &PullRequest, after: &'a PullRequest) -> Added<'a> {
         .timeline
         .iter()
         .filter_map(|event| match &event.what {
-            PullRequestChange::Comment { text, .. } => Some((event.at, text.as_str())),
+            PullRequestChange::Comment { text, private, .. } => Some((event.at, text.as_str(), *private)),
             _ => None,
         })
         .skip(said(before))
+        .filter(|(_, _, private)| !private)
+        .map(|(at, text, _)| (at, text))
         .collect();
     let mut added = Added { comments, threads: Vec::new(), replies: Vec::new(), flips: Vec::new() };
-    for thread in &after.request.threads {
+    for thread in after.request.threads.iter().filter(|thread| !thread.is_private()) {
         let Some(old) = before.request.thread(thread.id) else {
             added.threads.push(thread);
             continue;
         };
-        added.replies.extend(thread.comments.iter().skip(old.comments.len()).map(|comment| (thread.id, comment)));
+        let new = thread.comments.iter().skip(old.comments.len());
+        added.replies.extend(new.filter(|comment| !comment.private).map(|comment| (thread.id, comment)));
         if old.resolved != thread.resolved {
             added.flips.push((thread.id, thread.resolved, old.resolved));
         }
@@ -349,37 +360,46 @@ pub(crate) fn queue(
         }
         return Ok(());
     }
+    // The round just answered, unless all of it stays here.
+    let round = matches!(op.unwrapped(), Op::Answer { .. })
+        .then(|| {
+            new.request.timeline.iter().rev().find_map(|event| match &event.what {
+                PullRequestChange::Submitted { verdict, comment, remote: None, private, .. } => {
+                    Some((event.at, verdict, comment.clone().unwrap_or_default(), *private))
+                }
+                _ => None,
+            })
+        })
+        .flatten()
+        .filter(|(_, _, _, private)| !private);
+    // What's private needs no connection.
+    if round.is_none() && new_added.is_empty() {
+        return Ok(());
+    }
     require_connection(&tx.read(), new)?;
     let target = target(new)?;
     let head = new.request.snapshot.as_ref().map(|snapshot| snapshot.head.clone());
     #[allow(clippy::single_match_else)] // Answer is a round; every other op is the same kind of comment
     match op.unwrapped() {
         Op::Answer { .. } => {
-            let Some(event) = new.request.timeline.iter().rev().find_map(|event| match &event.what {
-                PullRequestChange::Submitted { verdict, comment, remote: None, .. } => {
-                    Some((event.at, verdict, comment.clone().unwrap_or_default()))
-                }
-                _ => None,
-            }) else {
-                return Ok(());
-            };
-            let Some(kind) = verdict_event(event.1) else { return Ok(()) };
-            let id = nonce();
-            let push = ReviewPush {
-                target: target.clone(),
-                nonce: id,
-                event: kind.into(),
-                body: event.2,
-                at: event.0,
-                head,
-                threads: new_added.threads.iter().map(|thread| new_thread(thread)).collect(),
-                replies: new_added
-                    .replies
-                    .iter()
-                    .map(|(thread, comment)| Reply { thread: *thread, body: comment.text.clone() })
-                    .collect(),
-            };
-            tx.effect(GITHUB, REVIEW, json!(push));
+            if let Some((at, verdict, body, _)) = round {
+                let Some(event) = verdict_event(verdict) else { return Ok(()) };
+                let push = ReviewPush {
+                    target: target.clone(),
+                    nonce: nonce(),
+                    event: event.into(),
+                    body,
+                    at,
+                    head,
+                    threads: new_added.threads.iter().map(|thread| new_thread(thread)).collect(),
+                    replies: new_added
+                        .replies
+                        .iter()
+                        .map(|(thread, comment)| Reply { thread: *thread, body: comment.text.clone() })
+                        .collect(),
+                };
+                tx.effect(GITHUB, REVIEW, json!(push));
+            }
         }
         _ => {
             for (at, text) in &new_added.comments {
@@ -452,7 +472,8 @@ fn queue_comment_edit(
     sent: bool,
 ) -> Result<(), Refused> {
     use crate::pull_request_edit::CommentRef;
-    if new.host() != PullRequestHost::Github {
+    // A private comment is only here, whatever is done to it.
+    if new.host() != PullRequestHost::Github || old.request.comment_is_private(comment) {
         return Ok(());
     }
     // What the comment was, and what it says now: none for a comment deleted or a thread gone.
@@ -793,7 +814,8 @@ impl Action for GithubEditAction {
             Self::Close { review } => land(tx, *review, CLOSE),
             Self::CommentSent { push, remote } => edit(tx, push.target.review, |review| {
                 for event in &mut review.request.timeline {
-                    if let PullRequestChange::Comment { text, remote: saved @ None, .. } = &mut event.what
+                    if let PullRequestChange::Comment { text, remote: saved @ None, private: false, .. } =
+                        &mut event.what
                         && event.at == push.at
                         && *text == push.body
                     {
@@ -809,7 +831,7 @@ impl Action for GithubEditAction {
             Self::ReviewSent { push, round, threads, replies } => edit(tx, push.target.review, |review| {
                 let mut changed = false;
                 for event in &mut review.request.timeline {
-                    if let PullRequestChange::Submitted { remote: saved @ None, .. } = &mut event.what
+                    if let PullRequestChange::Submitted { remote: saved @ None, private: false, .. } = &mut event.what
                         && event.at == push.at
                     {
                         *saved = Some(round.clone());
@@ -820,6 +842,7 @@ impl Action for GithubEditAction {
                 for (n, node, first) in threads {
                     if let Some(thread) = review.request.threads.iter_mut().find(|thread| thread.id == *n)
                         && thread.remote.is_none()
+                        && !thread.is_private()
                     {
                         thread.remote = Some(node.clone());
                         if let Some(comment) = thread.comments.first_mut() {
@@ -843,8 +866,8 @@ fn reply_sent(review: &mut PullRequest, thread: u64, body: &str, remote: &Remote
     let Some(thread) = review.request.threads.iter_mut().find(|candidate| candidate.id == thread) else {
         return false;
     };
-    let Some(comment) = thread.comments.iter_mut().find(|comment| comment.remote.is_none() && comment.text == body)
-    else {
+    let sent = |comment: &&mut ThreadComment| comment.remote.is_none() && !comment.private && comment.text == body;
+    let Some(comment) = thread.comments.iter_mut().find(sent) else {
         return false;
     };
     comment.remote = Some(remote.clone());

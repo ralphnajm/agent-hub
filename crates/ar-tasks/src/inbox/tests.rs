@@ -506,6 +506,7 @@ fn a_refused_action_leaves_nothing_and_only_the_operator_changes_the_inbox() {
         excerpt: "Which?".into(),
         place: Some(Place::Comment(n)),
         at: bench.now,
+        private: false,
     };
     bench.hub.apply(&bot, &InboxAction::Happened(news(7))).unwrap_err();
     for (n, count) in [(7, 2), (7, 2), (8, 3)] {
@@ -851,6 +852,7 @@ fn entries_are_newest_first() {
             excerpt: String::new(),
             place: None,
             at,
+            private: false,
         };
         bench.hub.apply(&DataActor::App, &InboxAction::Happened(news)).unwrap();
     }

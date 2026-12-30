@@ -231,8 +231,13 @@ fn merge(chain: &[ReviewTask], ticket_open: bool) -> ReviewTask {
         // What a later round said is a comment of its own, as an update's is.
         let summary = asked.summary.trim();
         if round > 0 && !summary.is_empty() {
-            let what =
-                PullRequestChange::Comment { remote: None, text: summary.to_owned(), edited: None, deleted: false };
+            let what = PullRequestChange::Comment {
+                remote: None,
+                text: summary.to_owned(),
+                edited: None,
+                deleted: false,
+                private: false,
+            };
             request.timeline.push(PullRequestEvent { at: task.created, by: task.created_by.clone(), what });
         }
         let reviewer = task.assignee.actor().unwrap_or(Actor::Operator);
@@ -285,6 +290,7 @@ fn merge(chain: &[ReviewTask], ticket_open: bool) -> ReviewTask {
                 threads,
                 round: None,
                 edited: None,
+                private: false,
             };
             request.timeline.push(PullRequestEvent { at: task.updated, by: reviewer, what });
         } else if task.status == Status::Cancelled && round + 1 == chain.len() {
@@ -722,10 +728,16 @@ mod tests {
             threads,
             round: None,
             edited: None,
+            private: false,
         };
         let updated = PullRequestChange::Updated { version: None, changed: vec![] };
-        let said =
-            |text: &str| PullRequestChange::Comment { remote: None, text: text.into(), edited: None, deleted: false };
+        let said = |text: &str| PullRequestChange::Comment {
+            remote: None,
+            text: text.into(),
+            edited: None,
+            deleted: false,
+            private: false,
+        };
         let timeline: Vec<(i64, PullRequestChange)> =
             request.timeline.iter().map(|event| (event.at, event.what.clone())).collect();
         assert_eq!(
@@ -780,7 +792,8 @@ mod tests {
                 comment: Some("Good".into()),
                 threads: vec![],
                 round: None,
-                edited: None
+                edited: None,
+                private: false,
             }
         );
     }

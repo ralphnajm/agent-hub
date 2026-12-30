@@ -132,6 +132,8 @@ pub struct News {
     pub by: Option<Actor>,
     /// What was said, if something was; kept as one short line.
     pub excerpt: String,
+    /// Whether that's a private comment.
+    pub private: bool,
     pub place: Option<Place>,
     /// Unix seconds.
     pub at: i64,
@@ -147,6 +149,9 @@ pub struct InboxEntry {
     /// The start of what was said, on one line.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub excerpt: String,
+    /// Whether that's from a private comment: one that stays in Agent Hub, on an item of a host.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<Place>,
     /// When it happened, in Unix seconds.
@@ -174,6 +179,7 @@ impl InboxEntry {
             what: news.what,
             by: news.by,
             excerpt: one_line(&crate::mentions::shown(&news.excerpt), EXCERPT),
+            private: news.private,
             place: news.place,
             // What a host tells late still moves it up, never down.
             at: last.map_or(news.at, |last| last.at.max(news.at)),

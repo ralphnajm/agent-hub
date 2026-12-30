@@ -114,6 +114,7 @@ pub(crate) fn resolve_bots(op: &mut Op, bots: &[Bot]) -> Result<(), TaskRefused>
         Ok(())
     };
     match op {
+        Op::Private(inner) => resolve_bots(inner, bots),
         Op::Create(new) => {
             assignee(&mut new.assignee)?;
             new.watchers.iter_mut().try_for_each(party)
@@ -127,7 +128,7 @@ pub(crate) fn resolve_bots(op: &mut Op, bots: &[Bot]) -> Result<(), TaskRefused>
 /// Has `op` name the people it names by a former id by the one they have now.
 pub(crate) fn resolve_people(op: &mut Op, former: &Former) {
     match op {
-        Op::ForOperator(inner) => resolve_people(inner, former),
+        Op::ForOperator(inner) | Op::Private(inner) => resolve_people(inner, former),
         Op::Create(new) => {
             former.update_assignee(&mut new.assignee);
             new.watchers.iter_mut().for_each(|party| former.update_party(party));

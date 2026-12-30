@@ -946,7 +946,9 @@ fn bot_and_agent_comments_stay_local_unless_posted_for_the_operator() {
     let rows: Vec<_> = history(&hub, &task)
         .into_iter()
         .filter_map(|entry| match entry.change {
-            Change::Comment { text, for_operator, remote } => Some((entry.actor, text, for_operator, remote.is_some())),
+            Change::Comment { text, for_operator, remote, .. } => {
+                Some((entry.actor, text, for_operator, remote.is_some()))
+            }
             _ => None,
         })
         .collect();
@@ -971,15 +973,17 @@ fn bot_and_agent_comments_stay_local_unless_posted_for_the_operator() {
 #[test]
 fn a_comment_without_the_flag_reads_as_local_and_the_flag_is_written_only_when_set() {
     let mut json =
-        serde_json::to_value(Change::Comment { text: "Hi".into(), remote: None, for_operator: true }).unwrap();
+        serde_json::to_value(Change::Comment { text: "Hi".into(), remote: None, for_operator: true, private: false })
+            .unwrap();
     assert_eq!(json["for_operator"], true);
     json.as_object_mut().unwrap().remove("for_operator");
     let old: Change = serde_json::from_value(json).unwrap();
-    assert_eq!(old, Change::Comment { text: "Hi".into(), remote: None, for_operator: false });
+    assert_eq!(old, Change::Comment { text: "Hi".into(), remote: None, for_operator: false, private: false });
     let plain = serde_json::to_string(&old).unwrap();
     assert!(!plain.contains("for_operator"), "{plain}");
     let marked =
-        serde_json::to_string(&Change::Comment { text: "Hi".into(), remote: None, for_operator: true }).unwrap();
+        serde_json::to_string(&Change::Comment { text: "Hi".into(), remote: None, for_operator: true, private: false })
+            .unwrap();
     assert!(marked.contains("\"for_operator\":true"), "{marked}");
 }
 
@@ -1009,6 +1013,7 @@ mod create;
 mod github_push;
 mod labels;
 mod milestones;
+mod private_comments;
 mod projects;
 mod relations;
 mod triage;

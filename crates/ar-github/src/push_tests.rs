@@ -337,8 +337,14 @@ fn a_review_with_a_thread_and_a_reply_is_one_review_and_the_ids_are_stored() {
                 code: None,
                 from: None,
                 text: "Rename this".into(),
+                private: false,
             }],
-            replies: vec![ar_tasks::model::ReviewReply { thread: 1, text: "Agreed, done.".into(), resolve: false }],
+            replies: vec![ar_tasks::model::ReviewReply {
+                thread: 1,
+                text: "Agreed, done.".into(),
+                resolve: false,
+                private: false,
+            }],
         },
     };
     world.say(Role::Operator, answer);
@@ -740,6 +746,46 @@ fn an_embedded_image_is_uploaded_and_linked_by_its_address_here_and_there() {
     });
     assert_eq!(world.comments(), [format!("See\n\n![shot]({HOSTED})")]);
     assert_eq!(world.review().request.timeline.len(), history);
+}
+
+#[test]
+fn of_a_round_with_a_public_and_a_private_image_only_the_public_one_is_uploaded() {
+    let mut world = World::new();
+    world.keep("shot.png", b"png");
+    world.keep("secret.png", b"png");
+    let line = |text: &str, private| ar_tasks::model::LineComment {
+        private,
+        ..ar_tasks::model::LineComment::on(
+            "src/lib.rs".into(),
+            Some(ar_tasks::model::LineRange::one(false, 4)),
+            text.into(),
+            None,
+        )
+    };
+    let secret = "Plumage ![secret](files/ab12/secret.png)";
+    let answer = ReviewAnswer {
+        verdict: Verdict::ChangesRequested,
+        comment: None,
+        line_comments: vec![line(SHOT, false), line(secret, true)],
+        replies: vec![ar_tasks::model::ReviewReply { thread: 1, text: secret.into(), resolve: false, private: true }],
+    };
+    world.say(Role::Operator, Op::Answer { id: world.review, answer });
+    world.say(Role::Operator, Op::Private(Box::new(comment_op(world.review, None, secret))));
+    let nonce = world.nonce();
+    world.start(
+        &[
+            REPO,
+            UPLOAD,
+            ("FindReview", &["push_find_review_empty.json", "push_find_review_sent.json"], 200),
+            ("AddReview", &["push_add_review.json"], 200),
+            ("Submit", &["push_submit.json"], 200),
+        ],
+        Some(&nonce),
+    );
+    assert!(world.drained().is_empty(), "{:?}", world.unsent());
+    assert_eq!(world.uploads(), 1);
+    let asked = world.asked();
+    assert!(asked.contains(HOSTED) && !asked.contains("Plumage") && !asked.contains("secret.png"), "{asked}");
 }
 
 #[test]

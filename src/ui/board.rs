@@ -1975,6 +1975,22 @@ pub(super) fn keep_comment(id: TaskId, text: &str) {
     });
 }
 
+/// Keeps whether that comment stays in Agent Hub, until it's sent.
+pub(super) fn keep_comment_private(id: TaskId, private: bool) {
+    places::store().update(|state| {
+        if private {
+            state.board_drafts.private_comments.insert(id.0);
+        } else {
+            state.board_drafts.private_comments.remove(&id.0);
+        }
+    });
+}
+
+/// Whether the comment being written on task `id` stays in Agent Hub: only one on a host can go anywhere.
+pub(super) fn comment_is_private(task: &Task) -> bool {
+    task.remote.is_some() && places::store().read(|state| state.board_drafts.private_comments.contains(&task.id.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

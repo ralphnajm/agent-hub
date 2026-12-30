@@ -64,6 +64,7 @@ use crate::ui::icons::{IconName, icon};
 use crate::ui::keep_place::KeepPlace;
 use crate::ui::lightbox::{self, Picture};
 use crate::ui::outcomes::{Outcome, say};
+use crate::ui::privacy::{Mark, choice, private_mark, time_and_mark};
 use crate::ui::resize_handle::{Side, Split, pane_toggle, pane_visible, workspace_width};
 use crate::ui::sizes::{IconSize, SizeExt as _, Text};
 use crate::ui::syntax;
@@ -87,7 +88,7 @@ use ar_tasks::model::{
 use ar_tasks::pull_request_checks::Gate;
 use ar_tasks::pull_request_edit::CommentRef;
 use ar_tasks::pull_request_git::{PullRequestGit, PullRequestGitAction, ThreadPlace};
-use ar_tasks::{Party, PullRequest, PullRequestId, RemoteId, TaskId, ThreadRef};
+use ar_tasks::{Host, Party, PullRequest, PullRequestId, RemoteId, TaskId, ThreadRef};
 
 /// The width of the list of files.
 const FILES_WIDTH: f32 = 300.;
@@ -270,15 +271,23 @@ impl TakesFiles for PullRequestScreen {
     fn add_files(&mut self, text: TextBox, clipped: Vec<Clipped>, window: &mut Window, cx: &mut Context<Self>) {
         let input = match (text, &self.editing) {
             (TextBox::Line, _) => self.composer.as_ref().map(|composer| &composer.input),
-            (TextBox::Reply, _) => self.reply.as_ref().map(|(_, input)| input),
+            (TextBox::Reply, _) => self.reply.as_ref().map(|reply| &reply.input),
             (TextBox::Overall, _) => Some(&self.overall),
-            (TextBox::Comment, Some(Editing::Comment(_, input)))
+            (TextBox::Comment, Some(Editing::Comment(_, input, _)))
             | (TextBox::Summary, Some(Editing::Summary(input))) => Some(input),
             _ => None,
         };
         let Some(input) = input.cloned() else { return };
         // What the pull request's repository won't take is said now.
-        let review = self.reviews.read(cx).get(self.id).cloned();
+        // One that stays here goes to no repository.
+        let private = match (text, &self.editing) {
+            (TextBox::Line, _) => self.composer.as_ref().is_some_and(|composer| composer.private),
+            (TextBox::Reply, _) => self.reply.as_ref().is_some_and(|reply| reply.private),
+            (TextBox::Overall, _) => self.overall_is_private(cx),
+            (TextBox::Comment, Some(Editing::Comment(_, _, was))) => was.is_some(),
+            _ => false,
+        };
+        let review = self.reviews.read(cx).get(self.id).filter(|_| !private).cloned();
         let hub = crate::data::hub(cx);
         let refused = |name: &str, size: u64| {
             let review = review.as_ref()?;
@@ -322,8 +331,42 @@ struct Composer {
     input: Entity<TextareaState>,
     /// The index of the written comment it changes.
     editing: Option<usize>,
-    /// What it said as it opened: it holds nothing unsent while it still does.
-    was: String,
+    /// Whether it stays in Agent Hub, on a pull request from GitHub.
+    private: bool,
+    /// What it said, and whether it was private, as it opened: it holds nothing unsent while it still is.
+    was: (String, bool),
+}
+
+impl Composer {
+    fn unsent(&self, cx: &App) -> bool {
+        unsent(&self.input, &self.was.0, cx) || self.private != self.was.1
+    }
+}
+
+/// The reply being written.
+struct Replying {
+    /// The thread it's in.
+    thread: u64,
+    input: Entity<TextareaState>,
+    /// Whether it stays in Agent Hub, on a pull request from GitHub.
+    private: bool,
+}
+
+/// Whether the text of a box goes to GitHub, for a pull request from there.
+#[derive(Debug, Clone, Copy)]
+struct Goes {
+    private: bool,
+    /// In a private thread, everything is.
+    fixed: bool,
+}
+
+/// The choice whether the text of box `which` goes to GitHub.
+fn privacy(which: TextBox, goes: Goes, view: WeakEntity<PullRequestScreen>) -> Button {
+    let id = SharedString::from(format!("{}-privacy", which.id()));
+    let what = if matches!(which, TextBox::Reply) { "Reply" } else { "Comment" };
+    choice(id, what, Host::Github, goes.private, goes.fixed, move |private, _, cx| {
+        let _ = view.update(cx, |this, cx| this.set_private(which, private, cx));
+    })
 }
 
 /// A press of the left button, to close the boxes it was outside of once it's a click.
@@ -415,7 +458,7 @@ type Seen = (Option<PullRequestSnapshot>, Option<PullRequestGit>, bool);
 enum Note {
     Written { index: usize, comment: LineComment, shown: Arc<Shown> },
     Thread(ThreadCard),
-    Composer { label: String, input: Entity<TextareaState>, editing: bool },
+    Composer { label: String, input: Entity<TextareaState>, editing: bool, goes: Option<Goes> },
 }
 
 /// What's being rewritten in place: the title, the summary or one posted comment.
@@ -423,7 +466,8 @@ enum Note {
 enum Editing {
     Title(Entity<InputState>),
     Summary(Entity<TextareaState>),
-    Comment(CommentRef, Entity<TextareaState>),
+    /// With when it was written, if it's private: the comment there may be another by the time it's saved.
+    Comment(CommentRef, Entity<TextareaState>, Option<i64>),
 }
 
 /// A comment thread as its card shows it.
@@ -434,8 +478,9 @@ struct ThreadCard {
     place: String,
     /// Who wrote each of its comments.
     authors: Vec<String>,
-    /// What shows by each comment's time, of one on GitHub that's on its way, didn't go or was posted for the operator.
-    marks: Vec<Option<&'static str>>,
+    /// What shows by each comment's time, of one on GitHub that's on its way, didn't go or was posted for the operator,
+    /// or that it's private.
+    marks: Vec<Option<Mark>>,
     /// Which of its comments the operator may rewrite or delete.
     editable: Vec<bool>,
     /// The comment being rewritten, by its place in the thread.
@@ -447,8 +492,11 @@ struct ThreadCard {
     /// Opened in place in the Overview: its code shows, and Files is a link away.
     inline: bool,
     /// The reply being written in it.
-    reply: Option<Entity<TextareaState>>,
-    pending: Vec<(usize, String)>,
+    reply: Option<(Entity<TextareaState>, Option<Goes>)>,
+    /// The replies waiting for the round: which each is, what it says and whether it's private.
+    pending: Vec<(usize, String, bool)>,
+    /// The thread is only in Agent Hub, of a pull request from GitHub.
+    private: bool,
     reviewing: bool,
     now: i64,
     /// What its comments embed.
@@ -698,8 +746,7 @@ pub struct PullRequestScreen {
     expanded: HashSet<u64>,
     /// The threads opened in place in the Overview.
     overview_open: HashSet<u64>,
-    /// The reply being written, and the thread it's in.
-    reply: Option<(u64, Entity<TextareaState>)>,
+    reply: Option<Replying>,
     /// The title, summary or comment being rewritten.
     editing: Option<Editing>,
     /// Who the review's actors are, in words.
@@ -1094,24 +1141,70 @@ impl PullRequestScreen {
     }
 
     /// What shows beside the time of something said on a pull request from GitHub: that it's on its
-    /// way, that it didn't go, or (for a bot's or agent's words that were posted) that it did for the operator.
+    /// way, that it didn't go, (for a bot's or agent's words that were posted) that it did for the operator, or
+    /// that it's `private` and stays here.
     fn sent_mark(
         &self,
         by: &Actor,
+        private: bool,
         remote: Option<&RemoteId>,
         waiting: Option<github_edits::Mark>,
         cx: &App,
-    ) -> Option<&'static str> {
-        if !self.reviews.read(cx).get(self.id).is_some_and(|review| review.host() == PullRequestHost::Github) {
+    ) -> Option<Mark> {
+        if !self.on_github(cx) {
             return None;
         }
+        // One that stays here never waits, whatever another says that does.
+        if private {
+            return Some(Mark::Private);
+        }
         match (remote.is_some(), waiting) {
-            (_, Some(github_edits::Mark::Sending)) => Some("Sending…"),
-            (_, Some(github_edits::Mark::NotSent)) => Some("Not sent"),
-            (true, None) if matches!(by, Actor::Bot { .. } | Actor::Agent { .. }) => Some("Posted to GitHub for you"),
-            (false, None) if *by == Actor::Operator => Some("Not sent"),
+            (_, Some(github_edits::Mark::Sending)) => Some(Mark::Sending),
+            (_, Some(github_edits::Mark::NotSent)) => Some(Mark::NotSent),
+            (true, None) if matches!(by, Actor::Bot { .. } | Actor::Agent { .. }) => Some(Mark::Posted(Host::Github)),
+            (false, None) if *by == Actor::Operator => Some(Mark::NotSent),
             _ => None,
         }
+    }
+
+    fn on_github(&self, cx: &App) -> bool {
+        self.reviews.read(cx).get(self.id).is_some_and(|review| review.host() == PullRequestHost::Github)
+    }
+
+    fn overall_is_private(&self, cx: &App) -> bool {
+        self.on_github(cx) && self.reviews.read(cx).overall_is_private(self.id)
+    }
+
+    /// Whether `thread` is one that's only in Agent Hub.
+    fn thread_is_private(&self, thread: u64, cx: &App) -> bool {
+        let request = self.reviews.read(cx).request(self.id);
+        request.and_then(|request| request.thread(thread)).is_some_and(CommentThread::is_private)
+    }
+
+    /// Where the text of a box goes that's `private`, in `thread` if it's a reply; none on a local pull
+    /// request, which has nowhere for it to go.
+    fn goes(&self, private: bool, thread: Option<u64>, cx: &App) -> Option<Goes> {
+        let fixed = thread.is_some_and(|thread| self.thread_is_private(thread, cx));
+        self.on_github(cx).then_some(Goes { private: private || fixed, fixed })
+    }
+
+    fn set_private(&mut self, which: TextBox, private: bool, cx: &mut Context<Self>) {
+        let id = self.id;
+        match which {
+            TextBox::Line => {
+                if let Some(composer) = &mut self.composer {
+                    composer.private = private;
+                }
+            }
+            TextBox::Reply => {
+                if let Some(reply) = &mut self.reply {
+                    reply.private = private;
+                }
+            }
+            TextBox::Overall => self.reviews.update(cx, |reviews, cx| reviews.set_overall_private(id, private, cx)),
+            TextBox::Comment | TextBox::Summary => {}
+        }
+        cx.notify();
     }
 
     /// Whether its title and summary can be rewritten.
@@ -1121,8 +1214,8 @@ impl PullRequestScreen {
 
     /// Whether the operator may rewrite or delete a comment written by `by`: their own, posted
     /// (not still on its way to GitHub), and not deleted.
-    fn may_rewrite(&self, by: &Actor, deleted: bool, mark: Option<&str>, cx: &App) -> bool {
-        *by == Actor::Operator && !deleted && mark.is_none() && self.can_edit_review(cx)
+    fn may_rewrite(&self, by: &Actor, deleted: bool, mark: Option<Mark>, cx: &App) -> bool {
+        *by == Actor::Operator && !deleted && matches!(mark, None | Some(Mark::Private)) && self.can_edit_review(cx)
     }
 
     /// Turns the title into a field, in place.
@@ -1189,22 +1282,33 @@ impl PullRequestScreen {
             input.focus(window, cx);
             input
         });
+        let written = self.private_since(comment, cx);
         let watched = input.clone();
         cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, window, cx| {
-            let current = matches!(&this.editing, Some(Editing::Comment(_, now)) if *now == watched);
+            let current = matches!(&this.editing, Some(Editing::Comment(_, now, _)) if *now == watched);
             if current && matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
                 this.save_editing(window, cx);
             }
         })
         .detach();
         self.editing_was = input.read(cx).value().to_string();
-        self.editing = Some(Editing::Comment(comment, input));
+        self.editing = Some(Editing::Comment(comment, input, written));
         cx.notify();
+    }
+
+    /// When `comment` was written, if it's private: what tells it from one that takes its place as GitHub's
+    /// comments are read.
+    fn private_since(&self, comment: CommentRef, cx: &App) -> Option<i64> {
+        let request = self.reviews.read(cx).request(self.id).filter(|request| request.comment_is_private(comment))?;
+        match comment {
+            CommentRef::Thread { thread, index } => Some(request.thread(thread)?.comments.get(index)?.at),
+            CommentRef::Overview { at, .. } | CommentRef::Answer { at, .. } => Some(at),
+        }
     }
 
     /// Whether another rewrite holds unsent changes, which it then goes back to.
     fn keeps_editing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(Editing::Summary(input) | Editing::Comment(_, input)) = &self.editing else { return false };
+        let Some(Editing::Summary(input) | Editing::Comment(_, input, _)) = &self.editing else { return false };
         let kept = unsent(input, &self.editing_was, cx);
         if kept {
             input.update(cx, |input, cx| input.focus(window, cx));
@@ -1215,9 +1319,9 @@ impl PullRequestScreen {
     /// The inputs of the boxes open now.
     fn open_boxes(&self) -> Vec<EntityId> {
         let composer = self.composer.as_ref().map(|composer| &composer.input);
-        let reply = self.reply.as_ref().map(|(_, input)| input);
+        let reply = self.reply.as_ref().map(|reply| &reply.input);
         let editing = match &self.editing {
-            Some(Editing::Summary(input) | Editing::Comment(_, input)) => Some(input),
+            Some(Editing::Summary(input) | Editing::Comment(_, input, _)) => Some(input),
             _ => None,
         };
         composer.into_iter().chain(reply).chain(editing).map(Entity::entity_id).collect()
@@ -1229,17 +1333,20 @@ impl PullRequestScreen {
             !ids.contains(&input.entity_id()) || unsent(input, was, cx)
         };
         let mut closed = Vec::new();
-        if let Some(composer) = self.composer.take_if(|composer| !used(&composer.input, &composer.was, cx)) {
+        if let Some(composer) = self
+            .composer
+            .take_if(|composer| !used(&composer.input, &composer.was.0, cx) && composer.private == composer.was.1)
+        {
             self.diff.update(cx, |diff, cx| diff.set_selected_lines(None, cx));
             closed.push(composer.input);
         }
-        if let Some((_, input)) = self.reply.take_if(|(_, input)| !used(input, "", cx)) {
-            closed.push(input);
+        if let Some(reply) = self.reply.take_if(|reply| !used(&reply.input, "", cx)) {
+            closed.push(reply.input);
         }
         let was = &self.editing_was;
-        if let Some(Editing::Summary(input) | Editing::Comment(_, input)) =
+        if let Some(Editing::Summary(input) | Editing::Comment(_, input, _)) =
             self.editing.take_if(|editing| match editing {
-                Editing::Summary(input) | Editing::Comment(_, input) => !used(input, was, cx),
+                Editing::Summary(input) | Editing::Comment(_, input, _) => !used(input, was, cx),
                 Editing::Title(_) => false,
             })
         {
@@ -1263,7 +1370,7 @@ impl PullRequestScreen {
         // The pending comment being changed went as it was: the change is a comment of its own.
         if let Some(composer) = self.composer.as_mut().filter(|composer| composer.editing.is_some()) {
             composer.editing = None;
-            composer.was = String::new();
+            composer.was = (String::new(), composer.private);
         }
         !self.open_boxes().is_empty() || !self.overall.read(cx).value().trim().is_empty()
     }
@@ -1287,12 +1394,20 @@ impl PullRequestScreen {
                     self.reviews.update(cx, |_, cx| PullRequests::edit_review(id, None, Some(summary), cx));
                 }
             }
-            Editing::Comment(comment, input) => {
+            Editing::Comment(comment, input, written) => {
+                // Another is there now: its words stay in the box rather than take that one's place.
+                if written.is_some() && self.private_since(comment, cx) != written {
+                    self.editing = Some(Editing::Comment(comment, input, written));
+                    say(Outcome::error("This comment moved: open it again"), cx);
+                    return;
+                }
                 let text = input.read(cx).value().trim().to_owned();
                 if text.is_empty() {
                     self.drop_files(input.read(cx).value().as_ref(), cx);
                 } else {
-                    self.reviews.update(cx, |_, cx| PullRequests::rewrite_comment(id, comment, Some(text), cx));
+                    self.reviews.update(cx, |_, cx| {
+                        PullRequests::rewrite_comment(id, comment, Some(text), written.is_some(), cx);
+                    });
                 }
             }
         }
@@ -1301,7 +1416,7 @@ impl PullRequestScreen {
     }
 
     fn cancel_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(Editing::Summary(input) | Editing::Comment(_, input)) = self.editing.take() {
+        if let Some(Editing::Summary(input) | Editing::Comment(_, input, _)) = self.editing.take() {
             self.drop_files(input.read(cx).value().as_ref(), cx);
         }
         self.focus.focus(window, cx);
@@ -1312,9 +1427,9 @@ impl PullRequestScreen {
     /// kept or still open embeds them.
     fn drop_files(&self, dropped: &str, cx: &App) {
         let composer = self.composer.as_ref().map(|composer| &composer.input);
-        let reply = self.reply.as_ref().map(|(_, input)| input);
+        let reply = self.reply.as_ref().map(|reply| &reply.input);
         let editing = match &self.editing {
-            Some(Editing::Summary(input) | Editing::Comment(_, input)) => Some(input),
+            Some(Editing::Summary(input) | Editing::Comment(_, input, _)) => Some(input),
             _ => None,
         };
         let open: Vec<String> =
@@ -1336,7 +1451,7 @@ impl PullRequestScreen {
 
     /// Closes the reply box, its text thrown away.
     fn drop_reply(&mut self, cx: &App) {
-        if let Some((_, input)) = self.reply.take() {
+        if let Some(Replying { input, .. }) = self.reply.take() {
             self.drop_files(input.read(cx).value().as_ref(), cx);
         }
     }
@@ -1344,7 +1459,8 @@ impl PullRequestScreen {
     /// Deletes the posted comment `comment`.
     fn delete_comment(&mut self, comment: CommentRef, cx: &mut Context<Self>) {
         let id = self.id;
-        self.reviews.update(cx, |_, cx| PullRequests::rewrite_comment(id, comment, None, cx));
+        let private = self.private_since(comment, cx).is_some();
+        self.reviews.update(cx, |_, cx| PullRequests::rewrite_comment(id, comment, None, private, cx));
     }
 
     /// What shows while the git connector hasn't pinned what the review's
@@ -1416,14 +1532,14 @@ impl PullRequestScreen {
             return;
         }
         // One comment box at a time: one with unsent text is finished or thrown away first.
-        if let Some(composer) = self.composer.as_ref().filter(|composer| unsent(&composer.input, &composer.was, cx)) {
+        if let Some(composer) = self.composer.as_ref().filter(|composer| composer.unsent(cx)) {
             composer.input.update(cx, |input, cx| input.focus(window, cx));
             self.diff.update(cx, |diff, cx| diff.set_selected_lines(None, cx));
             return;
         }
-        let text = editing
+        let (text, private) = editing
             .and_then(|index| self.reviews.read(cx).written(self.id).get(index))
-            .map_or_default(|comment| comment.text.clone());
+            .map_or_default(|comment| (comment.text.clone(), comment.private));
         let input = cx.new(|cx| {
             let mut input = TextareaState::new(window, cx).auto_grow(2, 12).placeholder("Leave a comment");
             input.set_value(written_content(&text, self.reviews.read(cx).get(self.id), cx), window, cx);
@@ -1434,8 +1550,8 @@ impl PullRequestScreen {
         self.drop_composer(cx);
         let diff = self.file_diff(&target.path);
         let target = target.in_order(diff);
-        let was = input.read(cx).value().to_string();
-        self.composer = Some(Composer { target, input, editing, was });
+        let was = (input.read(cx).value().to_string(), private);
+        self.composer = Some(Composer { target, input, editing, private, was });
         // Its lines show tinted instead (see `render_files`).
         self.diff.update(cx, |diff, cx| diff.set_selected_lines(None, cx));
         cx.notify();
@@ -1450,14 +1566,18 @@ impl PullRequestScreen {
         let was = composer.editing.and_then(|index| self.reviews.read(cx).written(id).get(index));
         let was = was.map(|comment| comment.text.clone());
         let open = self.open(cx);
+        let private = composer.private && self.on_github(cx);
         self.reviews.update(cx, |reviews, cx| {
             if let Some(index) = composer.editing {
-                reviews.edit_comment(id, index, &text, cx);
-            } else if open {
-                reviews.add_comment(id, composer.target.comment(text, code), cx);
+                reviews.edit_comment(id, index, &text, private, cx);
+                return;
+            }
+            let comment = LineComment { private, ..composer.target.comment(text, code) };
+            if open {
+                reviews.add_comment(id, comment, cx);
             } else {
                 // Over, nothing is left to send it with: it's posted on its own.
-                PullRequests::post_single(id, composer.target.comment(text, code), cx);
+                PullRequests::post_single(id, comment, cx);
             }
         });
         if let Some(was) = was {
@@ -1546,7 +1666,7 @@ impl PullRequestScreen {
     /// Shows what `commit` changed on its own in Files.
     fn open_commit(&mut self, commit: PullRequestCommit, cx: &mut Context<Self>) {
         // A box with unsent text waits for all the changes to show again.
-        if self.composer.as_ref().is_some_and(|composer| !unsent(&composer.input, &composer.was, cx)) {
+        if self.composer.as_ref().is_some_and(|composer| !composer.unsent(cx)) {
             self.drop_composer(cx);
         }
         self.commit = Some(commit);
@@ -1629,22 +1749,23 @@ impl PullRequestScreen {
             return;
         }
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 12).placeholder("Reply"));
-        if let Some((_, replying)) = self.reply.as_ref().filter(|(_, replying)| unsent(replying, "", cx)) {
-            replying.update(cx, |input, cx| input.focus(window, cx));
+        if let Some(replying) = self.reply.as_ref().filter(|reply| unsent(&reply.input, "", cx)) {
+            replying.input.update(cx, |input, cx| input.focus(window, cx));
             return;
         }
         input.update(cx, |input, cx| input.focus(window, cx));
         self.drop_reply(cx);
-        self.reply = Some((thread, input));
+        self.reply = Some(Replying { thread, input, private: false });
         cx.notify();
     }
 
     /// Sends the reply being written.
     fn send_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((thread, input)) = self.reply.take() else { return };
+        let Some(Replying { thread, input, private }) = self.reply.take() else { return };
         let text = input.read(cx).value().to_string();
         let id = self.id;
-        self.reviews.update(cx, |reviews, cx| reviews.reply(id, thread, Some(text), None, cx));
+        let private = self.goes(private, Some(thread), cx).is_some_and(|goes| goes.private);
+        self.reviews.update(cx, |reviews, cx| reviews.reply(id, thread, Some(text), None, private, cx));
         self.focus.focus(window, cx);
         cx.notify();
     }
@@ -1657,21 +1778,28 @@ impl PullRequestScreen {
 
     /// Resolves `thread`, with the reply being written in it.
     fn resolve(&mut self, thread: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let replying = self.reply.take_if(|(replying, _)| *replying == thread);
-        let text = replying.map(|(_, input)| input.read(cx).value().to_string());
+        let replying = self.reply.take_if(|reply| reply.thread == thread);
+        let private = replying.as_ref().is_some_and(|reply| reply.private);
+        let private = self.goes(private, Some(thread), cx).is_some_and(|goes| goes.private);
+        let text = replying.map(|reply| reply.input.read(cx).value().to_string());
         // Resolved, it folds away again.
         self.expanded.remove(&thread);
         let id = self.id;
-        self.reviews.update(cx, |reviews, cx| reviews.reply(id, thread, text, Some(true), cx));
+        self.reviews.update(cx, |reviews, cx| reviews.reply(id, thread, text, Some(true), private, cx));
         self.focus.focus(window, cx);
         cx.notify();
     }
 
     /// The header's answer button: approves with nothing pending, otherwise
-    /// requests changes with what is.
+    /// requests changes with what is. With nothing in it for GitHub, no verdict goes there.
     fn answer_round(&self, cx: &mut Context<Self>) {
-        let verdict =
-            if self.reviews.read(cx).pending(self.id) == 0 { Verdict::Approved } else { Verdict::ChangesRequested };
+        let verdict = if self.reviews.read(cx).pending(self.id) == 0 {
+            Verdict::Approved
+        } else if self.sends_only_private(cx) {
+            Verdict::Commented
+        } else {
+            Verdict::ChangesRequested
+        };
         if verdict == Verdict::Approved
             && self.reviews.read(cx).get(self.id).is_some_and(|review| {
                 review.awaits_agent_merge()
@@ -1681,6 +1809,11 @@ impl PullRequestScreen {
             return;
         }
         self.answer(verdict, cx);
+    }
+
+    /// Whether all that's pending stays in Agent Hub, for the bots.
+    fn sends_only_private(&self, cx: &App) -> bool {
+        self.on_github(cx) && self.reviews.read(cx).only_private(self.id)
     }
 
     /// Sends what was written with `verdict`. Plain comments keep the screen open.
@@ -1754,8 +1887,9 @@ impl PullRequestScreen {
             return;
         }
         let id = self.id;
-        self.reviews
-            .update(cx, |_, cx| PullRequests::post_single(id, LineComment::on(String::new(), None, text, None), cx));
+        let private = self.overall_is_private(cx);
+        let comment = LineComment { private, ..LineComment::on(String::new(), None, text, None) };
+        self.reviews.update(cx, |_, cx| PullRequests::post_single(id, comment, cx));
         self.overall.update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
     }
@@ -1770,11 +1904,11 @@ impl PullRequestScreen {
         let focused = |input: &Entity<TextareaState>| input.focus_handle(cx).contains_focused(window, cx);
         let editing = match &self.editing {
             Some(Editing::Title(input)) => input.focus_handle(cx).contains_focused(window, cx),
-            Some(Editing::Summary(input) | Editing::Comment(_, input)) => focused(input),
+            Some(Editing::Summary(input) | Editing::Comment(_, input, _)) => focused(input),
             None => false,
         };
         let composing = self.composer.as_ref().is_some_and(|composer| focused(&composer.input));
-        let replying = self.reply.as_ref().is_some_and(|(_, input)| focused(input));
+        let replying = self.reply.as_ref().is_some_and(|reply| focused(&reply.input));
         if editing {
             self.save_editing(window, cx);
         } else if composing {
@@ -1965,6 +2099,7 @@ impl PullRequestScreen {
         let reviews = self.reviews.read(cx);
         let open = self.open(cx);
         let pending = reviews.pending(self.id);
+        let only_private = self.sends_only_private(cx);
         let merges = reviews.request(self.id).is_some_and(|request| request.merges().is_some())
             && self.loaded.as_ref().and_then(|loaded| loaded.as_ref().ok()).is_some_and(|loaded| loaded.commits > 0);
         let pinning = self.pinning(cx).map(SharedString::from);
@@ -2100,7 +2235,9 @@ impl PullRequestScreen {
                 .child(
                     Button::new("review-answer")
                         .icon(icon(if pending == 0 { IconName::Check } else { IconName::Chat }, IconSize::Sm))
-                        .label(if pending > 0 {
+                        .label(if only_private {
+                            format!("Send · {pending}")
+                        } else if pending > 0 {
                             format!("Request changes · {pending}")
                         } else if approved {
                             "Approved".into()
@@ -2112,7 +2249,9 @@ impl PullRequestScreen {
                         // The longer label's width, so the bar doesn't shift as it changes.
                         .min_w(px(ANSWER_WIDTH))
                         .disabled(unapprovable.is_some())
-                        .tooltip(unapprovable.unwrap_or_else(|| "Ctrl+Enter".into()))
+                        .tooltip(unapprovable.unwrap_or_else(|| {
+                            if only_private { "Only to your bots: Ctrl+Enter".into() } else { "Ctrl+Enter".into() }
+                        }))
                         .on_click(cx.listener(|this, _, _, cx| this.answer_round(cx))),
                 )
             })
@@ -2390,7 +2529,7 @@ impl PullRequestScreen {
             .map(|comment| {
                 let waiting =
                     outgoing.in_thread(thread.id, Some(comment.at), &comment.text).filter(|_| comment.remote.is_none());
-                self.sent_mark(&comment.by, comment.remote.as_ref(), waiting, cx)
+                self.sent_mark(&comment.by, comment.private, comment.remote.as_ref(), waiting, cx)
             })
             .collect::<Vec<_>>();
         let editable = thread
@@ -2403,7 +2542,7 @@ impl PullRequestScreen {
             .iter()
             .enumerate()
             .filter(|(_, reply)| reply.thread == thread.id)
-            .map(|(index, reply)| (index, reply.text.clone()))
+            .map(|(index, reply)| (index, reply.text.clone(), reply.private))
             .collect();
         ThreadCard {
             place,
@@ -2417,14 +2556,20 @@ impl PullRequestScreen {
             marks,
             editable,
             editing: match &self.editing {
-                Some(Editing::Comment(CommentRef::Thread { thread: number, index }, input)) if *number == thread.id => {
+                Some(Editing::Comment(CommentRef::Thread { thread: number, index }, input, _))
+                    if *number == thread.id =>
+                {
                     Some((*index, input.clone()))
                 }
                 _ => None,
             },
             open: self.open(cx),
             inline: false,
-            reply: self.reply.as_ref().filter(|(replying, _)| *replying == thread.id).map(|(_, input)| input.clone()),
+            reply: self.reply.as_ref().filter(|reply| reply.thread == thread.id).map(|reply| {
+                let goes = self.goes(reply.private, Some(thread.id), cx);
+                (reply.input.clone(), goes)
+            }),
+            private: thread.is_private() && self.on_github(cx),
             now: crate::clock::now(),
             shown: self.shown(cx),
             thread,
@@ -2432,7 +2577,7 @@ impl PullRequestScreen {
     }
 
     fn replying(&self, thread: u64) -> bool {
-        self.reply.as_ref().is_some_and(|(replying, _)| *replying == thread)
+        self.reply.as_ref().is_some_and(|reply| reply.thread == thread)
     }
 
     /// The comment box above the diff, when an update took its file out of it.
@@ -2447,6 +2592,7 @@ impl PullRequestScreen {
             label: format!("{} · {}", composer.target.path, composer.target.label()),
             input: composer.input.clone(),
             editing: composer.editing.is_some(),
+            goes: self.goes(composer.private, None, cx),
         };
         Some(div().flex_none().py_2().child(render_note(&note, &view, cx)).into_any_element())
     }
@@ -2515,6 +2661,7 @@ impl PullRequestScreen {
                 label: composer.target.label(),
                 input: composer.input.clone(),
                 editing: composer.editing.is_some(),
+                goes: self.goes(composer.private, None, cx),
             };
             place("composer".to_owned(), &composer.target, note);
         }
@@ -3237,17 +3384,19 @@ impl PullRequestScreen {
                     moment.child(self.render_card(&id, index, event, &who, &line, text, &images, now, cx))
                 }
                 // An event, with what was said to whom in a card under it.
-                _ => moment.child(small_row(id, glyph, &line, event.at, now, cx)).children(said.map(|said| {
-                    let card = note_card(cx).id(("review-note", index)).role(gpui::Role::Note);
-                    let card = card.aria_label(SharedString::from(said.clone()));
-                    indented(card.child(review_text(
-                        ("review-said", index),
-                        said,
-                        &images,
-                        &cx.entity().downgrade(),
-                        cx,
-                    )))
-                })),
+                _ => moment
+                    .child(small_row(id, glyph, &line, event.at, now, self.private_event(event, cx), cx))
+                    .children(said.map(|said| {
+                        let card = note_card(cx).id(("review-note", index)).role(gpui::Role::Note);
+                        let card = card.aria_label(SharedString::from(said.clone()));
+                        indented(card.child(review_text(
+                            ("review-said", index),
+                            said,
+                            &images,
+                            &cx.entity().downgrade(),
+                            cx,
+                        )))
+                    })),
             };
             for thread in started {
                 moment = moment.child(indented(self.render_started(thread, cx)));
@@ -3318,6 +3467,7 @@ impl PullRequestScreen {
             )
             .children(face)
             .child(div().flex_1().min_w_0().truncate().child(SharedString::from(said)))
+            .children((thread.is_private() && self.on_github(cx)).then(|| private_mark(&format!("started-{id}"), cx)))
             .when(!status.is_empty(), |this| {
                 this.child(
                     div()
@@ -3351,7 +3501,7 @@ impl PullRequestScreen {
         let id = SharedString::from(format!("review-pushed-{first}"));
         v_flex()
             .gap_1p5()
-            .child(small_row(id, IconName::GitCommitVertical, &line, at, now, cx))
+            .child(small_row(id, IconName::GitCommitVertical, &line, at, now, None, cx))
             .children(commits.iter().map(|commit| Self::render_commit(commit, now, cx)))
             .into_any_element()
     }
@@ -3405,19 +3555,24 @@ impl PullRequestScreen {
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(commit.short_id().to_owned())),
             )
-            .child(time(commit.time, now, None, cx))
+            .child(time("commit", commit.time, now, None, cx))
             .into_any_element()
     }
 
     /// What shows by the time of something said in a round or on the conversation of a pull request from GitHub.
-    fn event_mark(&self, event: &PullRequestEvent, cx: &App) -> Option<&'static str> {
+    fn event_mark(&self, event: &PullRequestEvent, cx: &App) -> Option<Mark> {
         let outgoing = self.reviews.read(cx).outgoing(self.id);
         let (remote, waiting) = match &event.what {
             PullRequestChange::Comment { text, remote, .. } => (remote.as_ref(), outgoing.comment(event.at, text)),
             PullRequestChange::Submitted { remote, .. } => (remote.as_ref(), outgoing.round(event.at)),
             _ => return None,
         };
-        self.sent_mark(&event.by, remote, waiting.filter(|_| remote.is_none()), cx)
+        self.sent_mark(&event.by, event.is_private(), remote, waiting.filter(|_| remote.is_none()), cx)
+    }
+
+    /// The mark of a round without words of its own, if it stayed here.
+    fn private_event(&self, event: &PullRequestEvent, cx: &App) -> Option<Mark> {
+        (event.is_private() && self.on_github(cx)).then_some(Mark::Private)
     }
 
     /// Something said on the review, as a card: its writer's face beside it,
@@ -3445,7 +3600,7 @@ impl PullRequestScreen {
         };
         let view = cx.entity().downgrade();
         let rewriting = match (&self.editing, reference) {
-            (Some(Editing::Comment(editing, input)), Some(reference)) if *editing == reference => Some(input),
+            (Some(Editing::Comment(editing, input, _)), Some(reference)) if *editing == reference => Some(input),
             _ => None,
         };
         let tools = reference
@@ -3490,7 +3645,7 @@ impl PullRequestScreen {
                                     .text_color(theme.muted_foreground)
                                     .child(SharedString::from(rest)),
                             )
-                            .child(time(event.at, now, mark, cx))
+                            .child(time(id, event.at, now, mark, cx))
                             .when(edited.is_some(), |this| this.child(edited_tag(cx)))
                             .children(tools),
                     )
@@ -3570,15 +3725,23 @@ impl PullRequestScreen {
                     .children(pending)
                     .child(text_box(TextBox::Overall, &self.overall, view.clone()))
                     .child(
-                        h_flex().gap_2().child(attach(TextBox::Overall, view.clone())).child(div().flex_1()).child(
-                            Button::new("review-post-comment")
-                                .label("Comment")
-                                .primary()
-                                .small()
-                                .disabled(empty || busy)
-                                .tooltip("Ctrl+Enter")
-                                .on_click(cx.listener(|this, _, window, cx| this.keep_overall(window, cx))),
-                        ),
+                        h_flex()
+                            .gap_2()
+                            .child(attach(TextBox::Overall, view.clone()))
+                            .children(
+                                self.goes(self.overall_is_private(cx), None, cx)
+                                    .map(|goes| privacy(TextBox::Overall, goes, view.clone())),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                Button::new("review-post-comment")
+                                    .label("Comment")
+                                    .primary()
+                                    .small()
+                                    .disabled(empty || busy)
+                                    .tooltip("Ctrl+Enter")
+                                    .on_click(cx.listener(|this, _, window, cx| this.keep_overall(window, cx))),
+                            ),
                     ),
             )
             .into_any_element()
@@ -3753,25 +3916,22 @@ fn indented(child: impl IntoElement) -> gpui::Div {
     div().pl(px(GUTTER + 12.)).child(child)
 }
 
-/// When something happened, as the stream says it, and where it stands on its host if that's worth saying.
-fn time_text(now: i64, at: i64, mark: Option<&str>) -> String {
-    match mark {
-        Some(mark) => format!("{} · {mark}", relative_time(now, at)),
-        None => relative_time(now, at),
-    }
-}
-
-/// When something happened, as the stream says it.
-fn time(at: i64, now: i64, mark: Option<&str>, cx: &App) -> gpui::Div {
-    div()
-        .flex_none()
-        .text(Text::Xs, cx)
-        .text_color(cx.theme().muted_foreground)
-        .child(SharedString::from(time_text(now, at, mark)))
+/// When something happened, as the stream says it, and where it (`id`) stands on its host if that's worth saying.
+fn time(id: &str, at: i64, now: i64, mark: Option<Mark>, cx: &App) -> gpui::Div {
+    time_and_mark(id, &relative_time(now, at), mark, cx)
 }
 
 /// Something that happened, as a small muted row on the stream's line.
-fn small_row(id: SharedString, glyph: IconName, line: &str, at: i64, now: i64, cx: &App) -> AnyElement {
+fn small_row(
+    id: SharedString,
+    glyph: IconName,
+    line: &str,
+    at: i64,
+    now: i64,
+    mark: Option<Mark>,
+    cx: &App,
+) -> AnyElement {
+    let time = time(&id, at, now, mark, cx);
     h_flex()
         .id(id)
         .role(gpui::Role::ListItem)
@@ -3781,7 +3941,7 @@ fn small_row(id: SharedString, glyph: IconName, line: &str, at: i64, now: i64, c
         .child(
             div().flex_1().min_w_0().text_color(cx.theme().muted_foreground).child(SharedString::from(line.to_owned())),
         )
-        .child(time(at, now, None, cx))
+        .child(time)
         .into_any_element()
 }
 
@@ -4039,6 +4199,8 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<PullRequestScreen>, cx: &A
                 .text_color(theme.muted_foreground)
                 .child(SharedString::from(card.place.clone())),
         )
+        // Folded, it shows none of its comments, which say it themselves.
+        .children((card.private && !card.expanded).then(|| private_mark(&format!("thread-{id}"), cx)))
         .children(state.map(|state| {
             div()
                 .flex_none()
@@ -4133,9 +4295,7 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<PullRequestScreen>, cx: &A
                     h_flex()
                         .gap_2()
                         .child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(author)))
-                        .child(div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(SharedString::from(
-                            time_text(card.now, comment.at, card.marks.get(index).copied().flatten()),
-                        )))
+                        .child(time(&key, comment.at, card.now, card.marks.get(index).copied().flatten(), cx))
                         .when(comment.edited.is_some() && !comment.deleted, |this| this.child(edited_tag(cx)))
                         .child(div().flex_1())
                         .when(card.editable.get(index).copied().unwrap_or(false) && rewriting.is_none(), |this| {
@@ -4145,7 +4305,7 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<PullRequestScreen>, cx: &A
                 .child(shown),
         );
     }
-    for (index, text) in &card.pending {
+    for (index, text, private) in &card.pending {
         let index = *index;
         let key = SharedString::from(format!("pending-reply-{index}"));
         let remove = view.clone();
@@ -4156,7 +4316,7 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<PullRequestScreen>, cx: &A
                 .border_t_1()
                 .border_color(theme.border)
                 .child(
-                    h_flex().gap_2().justify_between().child(pending_tag(cx)).child(
+                    h_flex().gap_2().justify_between().child(pending_tag(&key, *private, cx)).child(
                         Button::new(("pending-reply-delete", index))
                             .icon(icon(IconName::Trash, IconSize::Sm))
                             .ghost()
@@ -4182,13 +4342,14 @@ fn render_thread(card: &ThreadCard, view: &WeakEntity<PullRequestScreen>, cx: &A
         })
     });
     match &card.reply {
-        Some(input) => body
+        Some((input, goes)) => body
             .child(text_box(TextBox::Reply, input, view.clone()))
             .child(
                 h_flex()
                     .gap_2()
                     .justify_end()
                     .child(attach(TextBox::Reply, view.clone()))
+                    .children(goes.map(|goes| privacy(TextBox::Reply, goes, view.clone())))
                     .child(div().flex_1())
                     .child(Button::new(("thread-reply-cancel", id)).label("Cancel").ghost().small().on_click(
                         move |_, window, cx| {
@@ -4299,7 +4460,12 @@ fn edited_tag(cx: &App) -> impl IntoElement + use<> {
         .child("· edited")
 }
 
-fn pending_tag(cx: &App) -> impl IntoElement + use<> {
+/// That `key` waits for the round, and stays in Agent Hub if it's `private`.
+fn pending_tag(key: &str, private: bool, cx: &App) -> impl IntoElement + use<> {
+    h_flex().flex_none().gap_1p5().child(pending_label(cx)).children(private.then(|| private_mark(key, cx)))
+}
+
+fn pending_label(cx: &App) -> impl IntoElement + use<> {
     div()
         .id("pending")
         .role(gpui::Role::Label)
@@ -4315,7 +4481,7 @@ fn render_note(note: &Note, view: &WeakEntity<PullRequestScreen>, cx: &App) -> A
     let card = note_card(cx).mx_3();
     match note {
         Note::Thread(thread) => render_thread(thread, view, cx),
-        Note::Composer { label, input, editing } => {
+        Note::Composer { label, input, editing, goes } => {
             let (cancel, keep) = (view.clone(), view.clone());
             in_box(card, input, view.clone())
                 .border_color(theme.primary.opacity(0.6))
@@ -4334,6 +4500,7 @@ fn render_note(note: &Note, view: &WeakEntity<PullRequestScreen>, cx: &App) -> A
                         .gap_2()
                         .justify_end()
                         .child(attach(TextBox::Line, view.clone()))
+                        .children(goes.map(|goes| privacy(TextBox::Line, goes, view.clone())))
                         .child(div().flex_1())
                         .child(Button::new("comment-cancel").label("Cancel").ghost().small().on_click(
                             move |_, window, cx| {
@@ -4357,16 +4524,22 @@ fn render_note(note: &Note, view: &WeakEntity<PullRequestScreen>, cx: &App) -> A
             let target = Target::of_comment(comment);
             card.child(
                 h_flex()
-                    .gap_2()
+                    .gap_1p5()
                     .child(icon(IconName::Chat, IconSize::Sm).text_color(theme.primary))
-                    .child(div().flex_1().min_w_0().text(Text::Xs, cx).text_color(theme.muted_foreground).child(
-                        SharedString::from(if comment.path.is_empty() {
-                            "The pull request".to_owned()
-                        } else {
-                            target.place()
-                        }),
-                    ))
-                    .child(pending_tag(cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text(Text::Xs, cx)
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(if comment.path.is_empty() {
+                                "The pull request".to_owned()
+                            } else {
+                                target.place()
+                            })),
+                    )
+                    .child(pending_tag(&format!("written-{index}"), comment.private, cx))
                     .when(!comment.path.is_empty(), |this| {
                         this.child(
                             Button::new(("comment-edit", index))
@@ -4578,6 +4751,7 @@ mod tests {
             comment: None,
             threads: Vec::new(),
             round: None,
+            private: false,
         };
         assert_eq!(
             line(&event(agent(), PullRequestChange::Requested { version: None }), "Claude Code"),
@@ -4612,8 +4786,13 @@ mod tests {
         assert_eq!(line(&event(hubie.clone(), added(Party::operator())), "Hubie"), "Hubie asked you to review");
         let other = Party::Bot { id: "other".into() };
         assert_eq!(line(&event(hubie, added(other)), "Hubie"), "Hubie asked Bot { id: \"other\" } to review");
-        let comment =
-            PullRequestChange::Comment { remote: None, text: "Why a table?".into(), edited: None, deleted: false };
+        let comment = PullRequestChange::Comment {
+            remote: None,
+            text: "Why a table?".into(),
+            edited: None,
+            deleted: false,
+            private: false,
+        };
         assert_eq!(line(&event(Actor::Operator, comment), "You"), "You commented");
     }
 
@@ -4637,7 +4816,13 @@ mod tests {
                 event(10, PullRequestChange::Requested { version: None }),
                 event(
                     20,
-                    PullRequestChange::Comment { remote: None, text: "Why?".into(), edited: None, deleted: false },
+                    PullRequestChange::Comment {
+                        remote: None,
+                        text: "Why?".into(),
+                        edited: None,
+                        deleted: false,
+                        private: false,
+                    },
                 ),
                 event(
                     30,
@@ -4648,6 +4833,7 @@ mod tests {
                         comment: None,
                         threads: Vec::new(),
                         round: None,
+                        private: false,
                     },
                 ),
             ],

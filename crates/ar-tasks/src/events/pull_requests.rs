@@ -16,6 +16,7 @@ use crate::data::invalid;
 use crate::model::{PullRequestChange, PullRequestState, Verdict};
 use crate::pull_request::PullRequest;
 use crate::remote::RemoteId;
+use crate::sync::{marked_private_note, private_note, with_note};
 use crate::{Actor, Party, Task, Tasks};
 
 /// Raises the events of the reviews among `touched`, if any automation waits for one.
@@ -89,6 +90,8 @@ pub(crate) struct Item<'a> {
     pub(crate) text: &'a str,
     /// Its id on the review's host, once it's there.
     pub(crate) remote: Option<&'a str>,
+    /// Whether it stays in Agent Hub, of a review that's on a host.
+    pub(crate) private: bool,
     /// Where it is in the timeline; none for a comment in a thread.
     pub(crate) event: Option<usize>,
 }
@@ -109,7 +112,7 @@ fn items(review: &PullRequest) -> Vec<Item<'_>> {
             }
             _ => return None,
         };
-        Some(Item { what, at: event.at, by: &event.by, text, remote, event: Some(n) })
+        Some(Item { what, at: event.at, by: &event.by, text, remote, private: event.is_private(), event: Some(n) })
     });
     let threads = review.request.threads.iter().flat_map(|thread| {
         thread.comments.iter().enumerate().map(|(index, said)| Item {
@@ -118,6 +121,7 @@ fn items(review: &PullRequest) -> Vec<Item<'_>> {
             by: &said.by,
             text: &said.text,
             remote: id(said.remote.as_ref()),
+            private: said.private,
             event: None,
         })
     });
@@ -254,8 +258,10 @@ impl Known<'_> {
         let place = |thread: u64| {
             review.request.thread(thread).map_or_else(|| "the review".into(), |thread| one_line(&thread.place(), 200))
         };
+        let host = review.host().remote();
         let event = |name: &str, item: &Item<'_>, text: String, comment: &str| Event {
-            text,
+            text: with_note(text, host.filter(|_| item.private).map(private_note), " "),
+            private: item.private,
             comment: Some(comment.trim().to_owned()).filter(|comment| !comment.is_empty()),
             ..self.review(name, item.at, Some(item.by), review)
         };
@@ -278,12 +284,16 @@ impl Known<'_> {
                     let round = item.event.map_or_default(|n| in_round(&review.request.timeline[n].what));
                     let mut said = vec![item.text.trim().to_owned()];
                     let mut lines = 0;
+                    // In a round that went to its host, each that stayed is marked.
+                    let mut some_private = false;
                     for line in new {
                         if let What::Line { thread, index } = line.what
                             && round.contains(&(thread, index))
                         {
                             with_answers.insert((thread, index));
-                            said.push(format!("On {}: {}", place(thread), line.text.trim()));
+                            let mark = if line.private && !item.private { " (private)" } else { "" };
+                            some_private |= !mark.is_empty();
+                            said.push(format!("On {}{mark}: {}", place(thread), line.text.trim()));
                             lines += 1;
                         }
                     }
@@ -293,15 +303,20 @@ impl Known<'_> {
                     if *verdict == Verdict::Commented && item.text.is_empty() && lines == 0 {
                         continue;
                     }
+                    let told = |event: Event| Event {
+                        text: with_note(event.text, host.filter(|_| some_private).map(marked_private_note), " "),
+                        private: event.private || some_private,
+                        ..event
+                    };
                     // Merging it without an answer notes one: it's the merge.
                     if !(*verdict == Verdict::Merge && unmerged && review.request.merged.is_some()) {
-                        events.push(Event {
+                        events.push(told(Event {
                             to: Some(super::verdict(verdict).into()),
                             ..event(REVIEW_ANSWERED, item, answered(&by, verdict, &of), &said)
-                        });
+                        }));
                     }
                     if !said.is_empty() {
-                        events.push(event(REVIEW_COMMENTED, item, format!("{by} commented on {of}."), &said));
+                        events.push(told(event(REVIEW_COMMENTED, item, format!("{by} commented on {of}."), &said)));
                     }
                 }
                 _ => {}
@@ -660,10 +675,11 @@ mod tests {
             text: "Rename it".into(),
             code: None,
             from: None,
+            private: false,
         };
         let round = ReviewAnswer {
             line_comments: vec![line],
-            replies: vec![ReviewReply { thread: 1, text: "It is".into(), resolve: true }],
+            replies: vec![ReviewReply { thread: 1, text: "It is".into(), resolve: true, private: false }],
             ..answer(Verdict::ChangesRequested, Some("Not yet"))
         };
         bench.hub.apply(&DataActor::Operator, &crate::reviews::ReviewAction::answer(id, round)).unwrap();
@@ -723,6 +739,43 @@ mod tests {
         bench.comment(Role::Operator, id, None, Some("src/c.rs"), "And this");
         assert_eq!(bench.told(), ["commented: The user commented on src/c.rs in PR-1 (\"Look\"). > And this"]);
         assert_eq!(bench.told(), NONE);
+    }
+
+    #[test]
+    fn a_private_comment_is_an_event_that_says_so_once() {
+        let note =
+            |of: &str| format!("{of} stays in Agent Hub. Don't quote it or mention it in anything posted on GitHub.");
+        let bench = Bench::new();
+        let mut pr = bench.pr(4);
+        bench.pull(&pr);
+        bench.events();
+        let id = bench.review("demo#4").id;
+        let private = |op: Op| Op::Private(Box::new(op));
+        bench.apply(Role::Operator, private(comment(id, None, None, "For the bots")));
+        let events = bench.events();
+        let whole = note("This is private: it");
+        assert_eq!(events[0].text, format!("The user commented on demo#4 (\"A change\"). {whole}"));
+        assert_eq!((events.len(), events[0].private, events[0].comment.as_deref()), (1, true, Some("For the bots")));
+
+        let line = |text: &str, private| LineComment {
+            private,
+            ..LineComment::on("src/a.rs".into(), None, text.into(), None)
+        };
+        let round = ReviewAnswer {
+            line_comments: vec![line("Rename it", false), line("Ask Grace", true)],
+            ..answer(Verdict::ChangesRequested, None)
+        };
+        bench.apply(Role::Operator, Op::Answer { id, answer: round });
+        let events: Vec<Event> = bench.events().into_iter().filter(|event| event.comment.is_some()).collect();
+        assert_eq!(events.len(), 2, "one answer and one comment: {events:?}");
+        for event in events {
+            assert!(event.private && event.text.ends_with(&note("What's marked private")), "{}", event.text);
+            assert_eq!(event.comment.unwrap(), "On src/a.rs: Rename it\n\nOn src/a.rs (private): Ask Grace");
+        }
+        // Pulled again, what's only here isn't news.
+        pr.updated += 1;
+        bench.pull(&pr);
+        assert_eq!(bench.told().into_iter().filter(|told| told.contains("Ask Grace")).count(), 0);
     }
 
     #[test]

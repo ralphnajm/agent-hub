@@ -110,13 +110,22 @@ impl Changed {
     }
 
     fn news(&self, what: What, by: Option<&Actor>, at: i64) -> News {
-        News { subject: Subject::Ticket(self.after.id), what, by: by.cloned(), excerpt: String::new(), place: None, at }
+        News {
+            subject: Subject::Ticket(self.after.id),
+            what,
+            by: by.cloned(),
+            excerpt: String::new(),
+            private: false,
+            place: None,
+            at,
+        }
     }
 
     /// The news of comment `row`, with what it says.
     fn said(&self, what: What, row: &HistoryEntry) -> News {
         News {
             excerpt: comment(row).unwrap_or_default().to_owned(),
+            private: self.after.remote.is_some() && matches!(row.entry.change, Change::Comment { private: true, .. }),
             place: Some(Place::Comment(row.n)),
             ..self.news(what, Some(&row.entry.actor), row.entry.at)
         }

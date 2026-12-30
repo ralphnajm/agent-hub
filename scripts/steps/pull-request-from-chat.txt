@@ -14,7 +14,7 @@ type Look at Review r1
 key Return
 item OK: Look at Review r1
 shot asked
-click 600 395                 # the reply's Review PR-1
+click 604 244                 # the reply's Review PR-1
 text PR-1, current page
 text Approve
 # With the sidebar hidden, the coordinates below are from the left of the window.

@@ -346,16 +346,29 @@ icon stands only where no particular bot is meant.
   or "Working · 2 agents working" in its tooltip. The pill above its message box counts its agents alone, with the same number.
   Agents that wait (on a review, the bot, the user or a usage limit) don't move it. What needs the user comes
   first, and the pause icon shows only when nothing of the bot's works.
-- **A bot's turn** has its avatar and name from its start, above what it's doing, and its first words or tools
-  come below them.
+- **Conversation**: one column of 720px at most, as wide as the message box. Yours are the bubbles at the right, at
+  most 80% of the column, 12px and 8px inside; the agent's words have none. Nobody's name is above them: the title bar
+  has it. Only who isn't one of the two, the app or another agent, is named.
+- **The space between two things in it is decided once** (`ui::chat::rhythm`), by what they are, and kept above the
+  later: 24px between speakers (16 when compact), 12 between what follows in one turn, 8 from a row of work or a notice
+  to the words after it, 0 between notices. What shows nothing takes no room. The end keeps the row that says what the
+  agent does, blank once it's done, and a bar over the message box (Paused, Retrying) takes its room from there, so
+  nothing moves as a turn starts, streams or ends.
+- **What waits or works shows once.** The agent's question is only in the message box's place while it's there, a usage
+  limit only in the Paused bar, and a thought or a call that runs only as its step. The conversation has the record once
+  the question is answered, and the limit's error when the bar goes and the agent didn't go on.
+- **A notice**, what the app or another agent told this one, is a muted 14px line of 32px with a 16px icon: "Automation ·
+  Check in", "npm test ended · Exited (0)", or who wrote and their first words. The whole line opens to all of it.
 - **Questions** take the message box's place while the agent waits on them (Raised, radius 6,
   a warning edge): the question's header and progress dots, the question, then its options as
   rows (number key, radio or checkbox, label, muted description; selected rows in the accent at
-  15%), with the user's own answer as the last row. Back, Skip, and Next (Send on the last) below.
-  The conversation keeps a read-only record of each question and its answer.
+  15%), with the user's own answer as the last row. Rows are 36px, or 60 with a description. Back, Skip, and Next (Send
+  on the last) below. The box is as tall for each question as for the tallest, and the options scroll past half the
+  window. The conversation keeps a read-only record of each question and its answer.
 - **Worked row**: a turn's thoughts and tool calls, with what the agent said between them, fold into one
-  muted 14px row above its reply: a list icon, "Worked for 1m 12s · 8 tools", and a chevron; the whole row
-  opens and closes it. Open, the steps hang in order off a hairline under the icon, 12px apart. While the
+  muted 14px line of 32px above its reply: a list icon, "Worked for 1m 12s · 8 tools", and a chevron; the whole row
+  opens and closes it. Open, the steps are 32px, 4 apart, and hang in order off a hairline under the icon, starting
+  where its words do. A shell command is its mark and the command, without "Ran" or the shell's name. While the
   turn runs it reads "Working… · 3 tools" with only the latest step under it. What waits on the user, the
   questions asked and pull request cards stay outside it.
 - **Selectable card** (Raised): mark, name, one line of muted metadata, and its checkbox; the

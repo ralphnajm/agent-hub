@@ -11,7 +11,7 @@ use gpui_base::SelectableText;
 use std::path::Path;
 
 use gpui::{
-    AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -21,7 +21,7 @@ use serde_json::Value;
 use crate::agents;
 use crate::pull_requests::review_id;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Text, space};
 use crate::ui::syntax;
 use crate::ui::work_circle::{Look, work_circle};
 use ar_agents::transcript::{Tool, ToolStatus, relative_paths};
@@ -130,6 +130,7 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
     let has_body = body.is_some();
     // A failed call opens to its error, a change to its diff.
     let open = has_body && (show_match || view.read(cx).is_open(index, failed || !edits.is_empty()));
+    let name = format!("{status} {}", if is_command(tool) { &tool.summary } else { tool.label() });
     let what = match (&prompt, described) {
         // What the agent asks reads as what it is; the question follows below.
         (Some(prompt), _) => h_flex()
@@ -146,6 +147,10 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
             .child(div().flex_none().child(title))
             .when_some(file, |this, file| this.child(mono(file_link(&file, index, cwd, cx, view), cx)))
             .into_any_element(),
+        // A command says what it is: its mark tells how it went.
+        (None, _) if is_command(tool) => {
+            div().min_w_0().child(mono(summary(tool, index, cwd, cx, view), cx)).into_any_element()
+        }
         (None, _) => h_flex()
             .gap_2()
             .min_w_0()
@@ -159,17 +164,23 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
             .into_any_element(),
     };
     let toggle = view.clone();
+    let shown_body = body.filter(|_| open || (asking && prompt.is_none()));
     v_flex()
         .relative()
-        .gap_1p5()
-        .px_3()
-        .py_2()
-        .when(asking, |this| this.rounded(px(TOOL_RADIUS)).border_1().border_color(theme.warning))
+        .when(asking, |this| {
+            this.gap(space::S).px(space::M).py(space::S).rounded(px(TOOL_RADIUS)).border_1().border_color(theme.warning)
+        })
+        // A step's own room below what it opens to.
+        .when(!asking && shown_body.is_some(), |this| this.gap(space::XS).pb(space::S))
         .text(Text::Sm, cx)
+        .line_height(Text::Sm.line(cx))
         .child(
             h_flex()
                 .id(("tool-head", index))
-                .gap_2()
+                .role(Role::Button)
+                .aria_label(SharedString::from(name))
+                .gap(space::S)
+                .min_h(RowHeight::Heading.px(cx))
                 .min_w_0()
                 .when(has_body, |this| {
                     this.cursor_pointer().on_click(move |_, _, cx| toggle.update(cx, |this, cx| this.toggle(index, cx)))
@@ -186,7 +197,7 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
                 }),
         )
         .when(!open, |this| this.children(run.and_then(|run| subagent::render_progress(run, cx))))
-        .children(body.filter(|_| open || (asking && prompt.is_none())))
+        .children(shown_body)
         .when(
             asking && !read_only && !matches!(&tool.status, ToolStatus::Asking(request) if request.prompt.is_some()),
             |this| {
@@ -212,6 +223,15 @@ pub(super) fn render_tool(tool: &Tool, index: usize, cwd: &Path, cx: &App, view:
             },
         )
         .into_any_element()
+}
+
+/// Whether the call is a shell command that runs or ran, which reads as one by itself.
+fn is_command(tool: &Tool) -> bool {
+    tool.kind == ToolKind::Run
+        && tool.server.is_none()
+        && subagent::run_of(tool).is_none()
+        && !tool.summary.trim().is_empty()
+        && matches!(tool.status, ToolStatus::Running | ToolStatus::Done | ToolStatus::Failed)
 }
 
 /// The questions the tool call asks or asked, and the answers they got, if any.
@@ -279,9 +299,9 @@ fn render_asked(
     });
     v_flex()
         .id(("asked", index))
-        .gap_1p5()
-        .px_3()
-        .py_2()
+        .gap(space::S)
+        .px(space::M)
+        .py(space::S)
         .rounded(px(TOOL_RADIUS))
         .border_1()
         .border_color(if waiting.is_some() { theme.warning } else { theme.border })
@@ -299,7 +319,7 @@ fn render_asked(
                 }))
                 .children(answer),
         )
-        .child(v_flex().gap_1p5().children(asked))
+        .child(v_flex().gap(space::S).children(asked))
         .into_any_element()
 }
 

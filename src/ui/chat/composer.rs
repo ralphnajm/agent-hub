@@ -23,7 +23,7 @@ use crate::ui::avatar::{BotAvatar, bot_name};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::parts::send_button;
 use crate::ui::sidebar::path_name;
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text, space};
 use crate::ui::subscriptions::{self as sign_in, Provider, Spot};
 use ar_agents::AgentKind;
 use ar_agents::{Readiness, StepStatus};
@@ -393,7 +393,7 @@ impl ChatView {
                 .mx_auto()
                 .px_4()
                 .pb_3()
-                .gap_1p5()
+                .gap(space::S)
                 .children(self.render_plan(cx))
                 .children(self.render_paused(cx))
                 .children(self.render_retrying(cx))
@@ -544,7 +544,7 @@ impl ChatView {
             .mx_auto()
             .px_4()
             .pb_3()
-            .gap_1p5()
+            .gap(space::S)
             // Centered over the column; the wrapper takes no clicks, so the
             // conversation on either side of the pill still does.
             .children(running.map(|pill| {

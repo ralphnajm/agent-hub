@@ -5,6 +5,7 @@
 
 use super::ChatView;
 use super::find::{self, Part};
+use super::items::line;
 
 use gpui::{
     App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -14,10 +15,25 @@ use gpui_component::{ActiveTheme as _, h_flex, v_flex};
 
 use crate::runner::AppPrompt;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text, space};
+use crate::ui::work_circle::{Look, work_circle};
 use ar_agents::delivery::Origin;
 use ar_agents::transcript::{Continued, Item, tokens_label};
 use ar_tasks::TaskId;
+
+/// What a line of the conversation opens to: on a guide under its icon, starting where its words do.
+pub(super) fn opened(cx: &App) -> gpui::Div {
+    let guide = IconSize::Md.px() / 2.;
+    div()
+        .ml(guide)
+        .mb(space::S)
+        .pl(space::XL - guide - gpui::px(1.))
+        .border_l_1()
+        .border_color(cx.theme().border)
+        .text(Text::Sm, cx)
+        .line_height(Text::Sm.line(cx))
+        .text_color(cx.theme().muted_foreground)
+}
 
 /// "Thought for 8s", folded; the whole row opens it when there's text.
 pub(super) fn render_thinking(
@@ -36,37 +52,27 @@ pub(super) fn render_thinking(
     let has_text = !text.trim().is_empty();
     let chat = view.read(cx);
     let open = has_text && (chat.is_open(index, false) || chat.find_item() == Some(index));
+    let transcript = chat.transcript(cx);
+    let comes_in = seconds.is_none() && transcript.busy && index + 1 == transcript.items.len();
+    let look = if comes_in { Look::Working } else { Look::Settled(IconName::Brain, theme.muted_foreground) };
     let toggle = view.clone();
     v_flex()
-        .gap_1()
-        .text(Text::Sm, cx)
-        .text_color(theme.muted_foreground)
         .child(
-            h_flex()
+            line(cx)
                 .id(("thinking", index))
-                .gap_1p5()
                 .when(has_text, |this| {
                     this.cursor_pointer()
                         .hover(|style| style.text_color(theme.foreground))
                         .on_click(move |_, _, cx| toggle.update(cx, |this, cx| this.toggle(index, cx)))
                 })
-                .child(icon(IconName::Brain, IconSize::Sm))
+                .child(work_circle(("thinking-mark", index), IconSize::Md, look))
                 .child(label)
                 .when(has_text, |this| {
                     this.child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm))
                 }),
         )
         .when(open, |this| {
-            this.child(
-                div().ml(IconSize::Sm.px() / 2.).pl_3().border_l_1().border_color(theme.border).child(find::text(
-                    ("thinking-text", index),
-                    text.trim(),
-                    index,
-                    Part::Text,
-                    view,
-                    cx,
-                )),
-            )
+            this.child(opened(cx).child(find::text(("thinking-text", index), text.trim(), index, Part::Text, view, cx)))
         })
         .into_any_element()
 }
@@ -87,35 +93,22 @@ pub(super) fn render_continued(
     let open = handoff.is_some() && (chat.is_open(index, false) || chat.find_item() == Some(index));
     let toggle = view.clone();
     v_flex()
-        .gap_1()
-        .text(Text::Sm, cx)
-        .text_color(theme.muted_foreground)
         .child(
-            h_flex()
+            line(cx)
                 .id(("fresh-session", index))
-                .gap_1p5()
                 .when(handoff.is_some(), |this| {
                     this.cursor_pointer()
                         .hover(|style| style.text_color(theme.foreground))
                         .on_click(move |_, _, cx| toggle.update(cx, |this, cx| this.toggle(index, cx)))
                 })
-                .child(icon(IconName::CornerDownRight, IconSize::Sm))
+                .child(icon(IconName::CornerDownRight, IconSize::Md))
                 .child(SharedString::from(continued.label()))
                 .when(handoff.is_some(), |this| {
                     this.child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm))
                 }),
         )
         .when_some(handoff.filter(|_| open), |this, handoff| {
-            this.child(
-                div().ml(IconSize::Sm.px() / 2.).pl_3().border_l_1().border_color(theme.border).child(find::text(
-                    ("handoff-text", index),
-                    handoff,
-                    index,
-                    Part::Text,
-                    view,
-                    cx,
-                )),
-            )
+            this.child(opened(cx).child(find::text(("handoff-text", index), handoff, index, Part::Text, view, cx)))
         })
         .into_any_element()
 }

@@ -13,7 +13,7 @@ shot review
 click 391 19                  # back to the chat
 notext Approve
 shot chat
-click 624 351                 # the reply's link to src/big.rs
+click 628 298                 # the reply's link to src/big.rs
 within 30 log highlighted=true
 shot file
 scroll 800 500 150

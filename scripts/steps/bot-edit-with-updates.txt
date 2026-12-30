@@ -25,10 +25,10 @@ text 1 update: AH-1
 settled 380 50 900 660
 shot sent
 # Edit shows as the pointer rests on the message, left of its Copy.
-move 1144 344
+move 1144 188
 settled 380 50 900 660
 shot hover
-click 1045 335
+click Edit and send again
 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') = 'what is due' => 0
 sql SELECT count(*) FROM entities WHERE kind = 'thread_queue' AND id = '19d0000000a-1-0' AND json_extract(body, '$.notices') LIKE '%The index is ready to inspect%' => 1
 settled 380 50 900 660

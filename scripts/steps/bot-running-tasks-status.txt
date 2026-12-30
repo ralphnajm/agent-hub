@@ -27,6 +27,12 @@ item OK: third filler line of words
 type fourth filler line of words
 key Return
 item OK: fourth filler line of words
+type fifth filler line of words
+key Return
+item OK: fifth filler line of words
+type sixth filler line of words
+key Return
+item OK: sixth filler line of words
 within 20 sql SELECT count(*) FROM entities WHERE kind = 'agent_offer' AND id = 'codex' => 1
 # Two tasks whose agents answer and stop: nothing counts, though both are in development.
 sh for n in 1 2; do python3 scripts/mcp-call.py "hello watcher" task_create "{\"title\": \"Quick task $n\", \"repo\": \"$REPO\", \"assignee\": \"claude\"}" || exit; done
@@ -56,10 +62,10 @@ mark
 scroll 550 746 -1
 changed 472 100 300 500
 shot scrolled
-# The reply beside the pill, at its height, selects and copies.
-dclick 525 752
+# The message beside the pill, at its height, selects and copies.
+dclick 1025 732
 key ctrl+c
-clipboard fourth
+clipboard sixth
 # The jump to the latest message sits above the pill, clear of it.
 mark
 click 836 697

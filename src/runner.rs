@@ -4449,7 +4449,7 @@ impl ThreadRunner {
             match self.state() {
                 ThreadState::Paused => {
                     let plan = self.usage_plan().map_or(agent, Provider::name);
-                    Some(format!("{plan} reached its usage limit"))
+                    Some(format!("{plan} {LIMIT_REACHED}"))
                 }
                 ThreadState::Failed => Some(format!("{agent}'s turn failed")),
                 ThreadState::Interrupted => Some(format!("{agent} was interrupted")),
@@ -5443,6 +5443,9 @@ const RETRY_MESSAGE: &str = "Your last turn was cut off by a sign-in error. Carr
 const UNANSWERED_MESSAGE: &str = "Your turn ended without a reply to the user's message. They are always answered: reply to it now (thread_read \
      has it, if you don't see it).";
 
+/// How the reason ends for going on with another agent after a usage limit: whose it is comes before.
+pub const LIMIT_REACHED: &str = "reached its usage limit";
+
 /// How many times a turn is tried again after a passing error.
 pub const RETRY_ATTEMPTS: u32 = 3;
 
@@ -5525,7 +5528,7 @@ const RESTART_MESSAGE: &str = "Agent Hub restarted while you were working. Carry
 const CARRY_ON_MESSAGE: &str = "Your last turn was cut short before it finished. Carry on where you left off.";
 /// The reset note accompanies the continuation or the first message from the queue.
 const LIMIT_RESET_NOTE: &str = "Your usage limit has reset.";
-const LIMIT_CONTINUE_MESSAGE: &str =
+pub const LIMIT_CONTINUE_MESSAGE: &str =
     "Your last turn was cut short before it finished. Your usage limit has reset. Carry on where you left off.";
 const LEGACY_LIMIT_RESET_MESSAGE: &str = "Your usage limit has reset. Carry on where you left off.";
 /// How often a paused thread has its agent's usage read again, in seconds.

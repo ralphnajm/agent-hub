@@ -20,6 +20,7 @@ mod pull_request_card;
 mod questions;
 mod queue;
 mod read_only;
+mod rhythm;
 mod subagent;
 mod tool;
 mod tool_diff;
@@ -29,7 +30,7 @@ mod worked;
 mod workspace_picker;
 
 pub use items::{activity_look, activity_word};
-use items::{render_activity, render_carry_on, render_item};
+use items::{render_end, render_item};
 pub(crate) use links::{find_references, link_references, open_internal, open_target, task_text_links};
 pub(super) use picker::effort_label;
 pub(crate) use voice::Source as VoiceSource;
@@ -56,8 +57,10 @@ use ar_agents::transcript::Transcript;
 use ar_agents::{AgentKind, DetectedAgent, ModelOption};
 use ar_store::threads::Draft;
 
-/// The width of the conversation and the message box.
-const COLUMN: f32 = 760.;
+/// The width of the conversation and the message box, with their margins: 720 to read.
+const COLUMN: f32 = 752.;
+/// The most a message of the user's takes of it, about four fifths.
+const BUBBLE: f32 = 576.;
 /// How long typing pauses before the message being written is saved.
 const DRAFT_PAUSE: Duration = Duration::from_millis(400);
 /// The width of the file viewer beside the conversation.
@@ -120,6 +123,8 @@ pub struct ChatView {
     /// Whether the agent was working on a turn when last seen, to show the
     /// turn's work closed once it ends.
     busy: bool,
+    /// Whether Paused and Retrying showed over the message box then.
+    bars: (bool, bool),
     /// The tool calls whose whole output the user asked to see.
     full_output: std::collections::HashSet<usize>,
     copy_feedback: Entity<CopyFeedback>,
@@ -306,6 +311,7 @@ impl ChatView {
             ended_before,
             updates_open,
             busy,
+            bars: (false, false),
             full_output: std::collections::HashSet::new(),
             copy_feedback: CopyFeedback::new(cx),
             questionnaire: None,
@@ -433,6 +439,13 @@ impl ChatView {
         &self.thread(cx).transcript
     }
 
+    /// Whether it's a chat the user started, not a ticket's or a bot's thread.
+    fn is_user_chat(&self, cx: &App) -> bool {
+        let thread = ar_tasks::ThreadRef { repo: self.cwd.clone(), id: self.id.clone() };
+        let workspace = self.workspace.as_ref().and_then(gpui::WeakEntity::upgrade);
+        workspace.is_some_and(|workspace| workspace.read(cx).is_user_chat(&thread, cx))
+    }
+
     fn agent_kind(&self, cx: &App) -> Option<AgentKind> {
         self.thread(cx).agent_kind()
     }
@@ -527,8 +540,12 @@ impl ChatView {
     pub fn show_operator_request(&mut self, cx: &mut Context<Self>) {
         let Some((index, request)) = self.runner.read(cx).operator_request() else { return };
         let questions = matches!(request.prompt, Some(ar_agents::Prompt::Questions { .. }));
+        let read_only = self.read_only(cx);
         self.scroller.update(cx, |scroller, cx| {
-            if index < scroller.item_count() {
+            if questions && !read_only {
+                // They show in the message box's place, below what the agent said last.
+                scroller.scroll_to_end(cx);
+            } else if index < scroller.item_count() {
                 scroller.scroll_to_item(index, cx);
             }
         });
@@ -765,12 +782,6 @@ impl ChatView {
         let first = self.worked_start(first, cx).unwrap_or(first);
         // And a reply that ends a turn folds the one before it in a bot's chat.
         let first = self.earlier_start(first, cx).unwrap_or(first);
-        // The agent's words or a thought sit closer to what follows them in the turn.
-        let items = &self.transcript(cx).items;
-        let first = match first.checked_sub(1).and_then(|before| items.get(before)) {
-            Some(ar_agents::transcript::Item::Agent { .. } | ar_agents::transcript::Item::Thinking { .. }) => first - 1,
-            _ => first,
-        };
         if self.scroller.read(cx).item_count() > count {
             // The turns opened among the items taken back are forgotten.
             let end = self.transcript(cx).offset + count - 1;
@@ -808,8 +819,16 @@ impl ChatView {
 
     /// The turn that ended shows its work closed, without its latest step.
     fn busy_changed(&mut self, cx: &mut Context<Self>) {
-        let busy = self.thread(cx).is_busy();
+        let thread = self.thread(cx);
+        let (busy, bars) = (thread.is_busy(), (thread.pause().is_some(), thread.retry_pending().is_some()));
         self.turns_moved(cx);
+        // A bar takes its room from the end of the conversation, and says what an error there did.
+        if std::mem::replace(&mut self.bars, bars) != bars {
+            self.scroller.update(cx, |scroller, cx| {
+                let count = scroller.item_count();
+                scroller.remeasure_items(count.saturating_sub(2)..count, cx);
+            });
+        }
         if std::mem::replace(&mut self.busy, busy) == busy {
             return;
         }
@@ -865,28 +884,12 @@ impl Render for ChatView {
                             let item = render_item(&item, index, &cwd, cx, &view);
                             if clear { div().pt(px(find::CLEAR)).child(item).into_any_element() } else { item }
                         }
-                        None if view.read(cx).runner.read(cx).is_interrupted() => render_carry_on(&view, cx),
-                        None => {
-                            let runner = view.read(cx).runner.read(cx);
-                            if runner.transcript.review_turn_at(index.saturating_sub(1)).is_some_and(|turn| turn.live) {
-                                return div().into_any_element();
-                            }
-                            let shown = items::running_row_shown(&runner.transcript.items);
-                            let chat = view.read(cx);
-                            let space = items::activity_space(chat, cx);
-                            let activity = render_activity(runner.activity(), chat.asks_whom(cx), shown, space, cx);
-                            match chat.activity_byline(cx) {
-                                Some(bot) => v_flex()
-                                    .child(items::render_bot_byline(&bot, cx))
-                                    .child(activity)
-                                    .into_any_element(),
-                                None => activity,
-                            }
-                        }
+                        None => render_end(&view, cx),
                     }
                 })
-                // Items keep the space after them themselves, so a folded one takes none.
-                .with_row_style(StyleRefinement::default().pb(px(0.)))
+                // Items keep the space above them themselves, so what shows nothing takes none.
+                .with_row_style(StyleRefinement::default().px(px(0.)).pb(px(0.)))
+                .with_list_style(StyleRefinement::default().pt(px(0.)).pb(px(0.)))
                 // Clear of the pill of a bot's sessions, centered over the message box too.
                 .when(self.has_running_tasks(cx), |scroller| {
                     scroller.with_jump_button_style(StyleRefinement::default().mb(px(36.)))

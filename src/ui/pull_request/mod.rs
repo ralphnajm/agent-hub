@@ -20,6 +20,7 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme as _, h_flex};
 
+pub(super) use screen::comment_preview;
 pub use screen::{PullRequestScreen, ScreenEvent, ScreenTab};
 
 use super::privacy::kept;

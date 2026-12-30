@@ -28,7 +28,7 @@ shot cards
 sh python3 scripts/mcp-call.py "Where things stand" task_update '{"id":"t3","status":"backlog"}'
 text Work item AH-3 Translate the greeting · Backlog
 # An id shows its hover card, as anywhere else.
-move 514 332                  # AH-2
+move 526 292                  # AH-2
 text Ticket AH-2 Greet by name · To do
 shot hover
 move 1000 720
@@ -37,7 +37,7 @@ notext Ticket AH-2 Greet by name · To do
 notext Approve
 notext Request changes
 # A reply sends its message to the agent as the user, and the card says it's sent.
-click 1117 561
+click Start the next three
 item OK: Start AH-2, AH-3 and AH-5
 text Start the next three: Sent
 shot reply

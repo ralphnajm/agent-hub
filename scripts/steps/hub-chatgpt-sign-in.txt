@@ -104,7 +104,7 @@ within 30 item Hub has no model to run on yet
 within 10 textcount 2 Sign in to ChatGPT
 settled
 shot failed-turn
-click 1075 405
+click 1078 254
 within 30 notext Sign in to ChatGPT
 # No token or account detail is in the app's logs.
 sh ! grep -rIaF -f "$HOME/openai/secrets" "$XDG/state" "$XDG/cache" -l

@@ -13,22 +13,20 @@ use std::ops::Range;
 use std::path::Path;
 
 use gpui::{
-    App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, Styled as _, accesskit::Role, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_component::ActiveTheme as _;
 
+use super::ChatView;
+use super::items::{column, line};
 use super::marks::{duration, render_compacted, render_thinking};
 use super::tool::{Place, place, render_tool};
-use super::{COLUMN, ChatView};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::pages::open_page;
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{IconSize, space};
 use crate::ui::trail;
-use ar_agents::transcript::{Activity, Item, ReviewTurn, ToolStatus, in_silent_turn, is_no_reply};
-
-/// The space between the steps of an open row.
-const STEP_GAP: f32 = 12.;
+use ar_agents::transcript::{Item, ReviewTurn, ToolStatus, in_silent_turn, is_no_reply};
 
 /// What an item is to the turn's work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,58 +181,7 @@ pub(super) fn worked_at(items: &[Item], index: usize, busy: bool, ended: Option<
     Some(Worked { range, review: None, tools, live: busy && end == items.len(), latest, seconds })
 }
 
-/// Whether the work or thought at `index` comes right before the agent's
-/// words, which then sit close under it, a paragraph's gap away.
-pub(super) fn leads_to_words(items: &[Item], index: usize) -> bool {
-    matches!(items.get(index + 1), Some(Item::Agent { .. }))
-}
-
-/// Whether the agent's words at `index` come right before more of its turn's
-/// work (a run of it, or a thought), which then sits a little further below
-/// them than they sit below the work before. Turns stay further apart.
-pub(super) fn leads_to_work(items: &[Item], index: usize, busy: bool, ended: Option<usize>) -> bool {
-    matches!(items.get(index + 1), Some(Item::Thinking { .. })) || worked_at(items, index + 1, busy, ended).is_some()
-}
-
-/// Whether the item at `index` is the first a turn shows, below which all of
-/// it comes: what a turn starts with may show nothing, such as a lone call
-/// that sets the plan. Past the last item, whether the running turn shows
-/// nothing yet. `offset` is how many items came before those at hand.
-fn opens_turn(items: &[Item], index: usize, offset: usize, busy: bool, ended: Option<usize>) -> bool {
-    let shows = |at: usize| match &items[at] {
-        _ if worked_at(items, at, busy, ended).is_some() => true,
-        Item::Agent { text, .. } => !super::items::unsaid(text, busy && at + 1 == items.len()),
-        Item::Tool(tool) => place(tool) != Place::Hidden,
-        Item::Thinking { .. } | Item::Compacted { .. } => true,
-        _ => false,
-    };
-    let closes = |item: &Item| ends_turn(item) || matches!(item, Item::Agent { ends_turn: true, .. });
-    let before = items[..index].iter().rposition(closes);
-    // A turn that began before what's at hand opened there.
-    (before.is_some() || offset == 0)
-        && if index == items.len() { busy } else { shows(index) }
-        && !(before.map_or(0, |at| at + 1)..index).any(shows)
-}
-
 impl ChatView {
-    /// The bot whose name goes above the item at `index`: in a bot's own chat,
-    /// where a turn of it starts, whatever the turn goes on to do.
-    pub(super) fn byline_at(&self, index: usize, cx: &App) -> Option<String> {
-        let bot = self.thread(cx).bot_id()?;
-        let transcript = self.transcript(cx);
-        opens_turn(&transcript.items, index, transcript.offset, transcript.busy, self.ended(cx)).then(|| bot.to_owned())
-    }
-
-    /// The bot whose name goes above what the agent is doing, below the last
-    /// item: from the start of its turn until something of it shows, whose
-    /// place the name then keeps. Handing over to a fresh session isn't a turn.
-    pub(super) fn activity_byline(&self, cx: &App) -> Option<String> {
-        if self.thread(cx).activity() == Some(Activity::HandingOver) {
-            return None;
-        }
-        self.byline_at(self.transcript(cx).items.len(), cx)
-    }
-
     /// In a bot's own chat, how many of the items at hand are of turns that
     /// ended, whose notes fold; `None` elsewhere.
     pub(super) fn ended(&self, cx: &App) -> Option<usize> {
@@ -359,17 +306,13 @@ fn render_header(worked: &Worked, open: bool, view: &Entity<ChatView>, cx: &App)
         let label = worked.label();
         (label.clone(), label, None)
     };
-    h_flex()
+    line(cx)
         .id(("worked", worked.range.start))
         .role(Role::Button)
         .aria_label(SharedString::from(label))
-        .gap_1p5()
-        .min_h(px(28.))
         .cursor_pointer()
-        .text(Text::Sm, cx)
-        .text_color(theme.muted_foreground)
         .hover(|style| style.text_color(theme.foreground))
-        .child(icon(IconName::Tree, IconSize::Sm))
+        .child(icon(IconName::Tree, IconSize::Md))
         .child(SharedString::from(title))
         .children(link)
         .child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm))
@@ -377,12 +320,13 @@ fn render_header(worked: &Worked, open: bool, view: &Entity<ChatView>, cx: &App)
 }
 
 /// The item at `index`, in the run of work `worked`: the row on its first
-/// item; the steps under it, with a line beside them, while it's open; and
+/// item, `above` below what comes before; the steps under it, with a line beside them, while it's open; and
 /// only the latest step while it's closed and the turn runs.
 pub(super) fn render(
     item: &Item,
     index: usize,
     worked: &Worked,
+    above: Pixels,
     cwd: &Path,
     cx: &App,
     view: &Entity<ChatView>,
@@ -402,7 +346,7 @@ pub(super) fn render(
             Item::Tool(tool) => super::items::render_call(tool, index, cwd, cx, view),
             Item::Thinking { text, seconds } => Some(render_thinking(text, *seconds, index, cx, view)),
             Item::Agent { text, .. } if !super::items::unsaid(text, worked.live) => {
-                Some(super::items::render_agent(text, index, true, view, cx))
+                Some(super::items::render_agent(text, index, view, cx))
             }
             Item::Compacted { manual, tokens_before, tokens_after } => {
                 Some(render_compacted(*manual, *tokens_before, *tokens_after, cx))
@@ -418,40 +362,24 @@ pub(super) fn render(
     } else {
         None
     };
-    let last = if open {
-        index + 1 == worked.range.end
-    } else {
-        worked.review.is_some() || !worked.live || index == worked.latest
-    };
-    if content.is_none() && !first && !last {
+    if content.is_none() && !first {
         return div().into_any_element();
     }
-    let theme = cx.theme();
-    // The agent's words after the run sit close under it; what ends a turn, further.
-    let to_words = leads_to_words(&view.read(cx).transcript(cx).items, worked.range.end - 1);
-    let after = if crate::ui::settings::prefs(cx).compact() { 20. } else { 38. };
-    // The steps hang off a line under the row's icon, unbroken from one to the next.
+    let last = shows_latest || index + 1 == worked.range.end;
+    // The steps hang off a line under the row's icon, unbroken from one to the next, and start where its words do.
     let steps = content.map(|content| {
+        let guide = IconSize::Md.px() / 2.;
         div()
-            .ml(IconSize::Sm.px() / 2.)
-            .pl_4()
+            .ml(guide)
+            .pl(space::XL - guide - px(1.))
             .border_l_1()
-            .border_color(theme.border)
-            // The step shown while it runs keeps its place, whichever it is.
-            .when(first || shows_latest, gpui::Styled::mt_1)
-            .when(!last, |this| this.pb(px(STEP_GAP)))
+            .border_color(cx.theme().border)
+            .when(!last, |this| this.pb(space::XS))
             .child(content)
     });
-    v_flex()
-        .w_full()
-        .max_w(px(COLUMN))
-        .mx_auto()
-        .px_4()
-        .when(first, |this| this.pt_1p5().child(render_header(worked, open, view, cx)))
+    column(above, cx)
+        .when(first, |this| this.child(render_header(worked, open, view, cx)))
         .children(steps)
-        .when(last && to_words, gpui::Styled::pb_1)
-        .when(last && !to_words, |this| this.pb(px(after)))
-        .text(Text::Base, cx)
         .into_any_element()
 }
 
@@ -657,44 +585,6 @@ mod tests {
             said("It passed.", 140), // 7
         ];
         assert_eq!(rows(&items, 8), [None, Some(1), Some(1), None, Some(4), Some(4), Some(4), None]);
-    }
-
-    #[test]
-    fn a_bots_name_goes_once_where_its_turn_starts() {
-        let mut plan = tool(ToolKind::Other);
-        if let Item::Tool(tool) = &mut plan {
-            tool.server = Some(ar_tools::mcp::SERVER_NAME.into());
-            tool.name = "set_plan".into();
-            tool.label = "set_plan".into();
-        }
-        let reply = Item::Agent { text: "Started the job.".into(), at: Some(110), ends_turn: true };
-        let items = vec![
-            user(100),            // 0
-            said("On it.", 101),  // 1
-            tool(ToolKind::Run),  // 2
-            reply,                // 3
-            tool(ToolKind::Read), // 4: a turn it took by itself
-            said("Done.", 140),   // 5
-            user(150),            // 6
-            plan,                 // 7
-            said("Planned", 160), // 8
-        ];
-        let at = |items: &[Item], offset, busy, ended| {
-            (0..=items.len()).filter(|&at| opens_turn(items, at, offset, busy, Some(ended))).collect::<Vec<_>>()
-        };
-        assert_eq!(at(&items, 0, false, 9), [1, 4, 8]);
-        // From the start of its turn, before it shows anything, and by itself after a reply.
-        assert_eq!(at(&items[..1], 0, true, 1), [1]);
-        assert_eq!(at(&items[..4], 0, true, 4), [1, 4]);
-        assert_eq!(at(&items[..8], 0, true, 7), [1, 4, 8]);
-        // It stays as the turn goes on, from its first word to its fold.
-        for end in 2..=3 {
-            assert_eq!(at(&items[..end], 0, true, 1), [1], "{end} items");
-        }
-        // A turn that began before what's at hand has it there.
-        assert_eq!(at(&items[1..], 1, false, 8), [3, 7]);
-        // Words that may be its way of saying nothing don't show: it's above what the bot is doing.
-        assert_eq!(at(&[user(100), said("NO_RE", 101)], 0, true, 1), [2]);
     }
 
     #[test]

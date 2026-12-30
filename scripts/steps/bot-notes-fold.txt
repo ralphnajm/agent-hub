@@ -29,13 +29,13 @@ settled
 mark
 shot finished
 # The first row opens to the notes and calls in order, and closes again.
-click 560 211
+click 560 136
 move 835 760
-changed 472 228 728 200
+changed 472 152 728 200
 shot opened
-click 560 211
+click 560 136
 move 835 760
-restored 472 160 728 400
+restored 472 118 728 400
 # A turn the bot takes by itself, once its background job ends, has no message to
 # start it: the reply before it stays, after that turn ends and after a restart.
 click 835 795
@@ -48,7 +48,7 @@ move 835 760
 settled
 shot by-itself
 # Its words aren't in the accessibility tree: selecting the line copies them.
-drag 400 410 640 410
+drag 400 479 640 479
 key ctrl+c
 clipboard Started the job.
 click 400 700
@@ -59,6 +59,6 @@ textmatch Worked (for .*|briefly) · 2 tools
 move 835 760
 settled
 shot reopened
-drag 400 410 640 410
+drag 400 479 640 479
 key ctrl+c
 clipboard Started the job.

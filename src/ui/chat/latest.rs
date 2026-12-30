@@ -7,13 +7,14 @@ use std::ops::Range;
 
 use gpui::{
     App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, accesskit::Role, div,
+    StatefulInteractiveElement as _, Styled as _, accesskit::Role,
 };
-use gpui_component::{ActiveTheme as _, h_flex};
+use gpui_component::ActiveTheme as _;
 
 use super::ChatView;
+use super::items::line;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::IconSize;
 use ar_agents::transcript::{Item, unanswered_run, updates_in};
 
 /// The earlier replies of a run, which fold.
@@ -70,7 +71,8 @@ impl ChatView {
         if !self.earlier_open.remove(&range.start) {
             self.earlier_open.insert(range.start);
         }
-        self.scroller.update(cx, |scroller, cx| scroller.remeasure_items(range, cx));
+        // With the space above what follows.
+        self.scroller.update(cx, |scroller, cx| scroller.remeasure_items(range.start..range.end + 1, cx));
         cx.notify();
     }
 }
@@ -85,19 +87,14 @@ pub(super) fn render_header(
     let theme = cx.theme();
     let view = view.clone();
     let range = earlier.range.clone();
-    h_flex()
+    line(cx)
         .id(("earlier", range.start))
         .role(Role::Button)
         .aria_label(SharedString::from(label(earlier.replies)))
-        .gap_2()
-        .min_h(gpui::px(28.))
         .cursor_pointer()
-        .text(Text::Sm, cx)
-        .text_color(theme.muted_foreground)
         .hover(|style| style.text_color(theme.foreground))
-        .child(icon(IconName::Chats, IconSize::Sm))
+        .child(icon(IconName::Chats, IconSize::Md))
         .child(SharedString::from(label(earlier.replies)))
-        .child(div().flex_1())
         .child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm))
         .on_click(move |_, _, cx| view.update(cx, |this, cx| this.toggle_earlier(range.clone(), cx)))
 }

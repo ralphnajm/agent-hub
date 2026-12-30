@@ -7,17 +7,17 @@ use super::links::{self, chat_links, link_markdown};
 use super::marks::{
     old_task_status, render_app_prompt, render_compacted, render_continued, render_old_task_status, render_thinking,
 };
+use super::rhythm::Block;
 use super::tool::{Place, place, render_tool};
 use super::worked;
-use super::{COLUMN, ChatView, TOOL_RADIUS};
+use super::{BUBBLE, COLUMN, ChatView, TOOL_RADIUS};
 use crate::runner::{AppPrompt, ThreadRunner};
-use crate::ui::avatar::BotAvatar;
 use crate::ui::work_circle::{Look, work_circle};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    App, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    App, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -29,7 +29,7 @@ use gpui_component::{Disableable as _, Sizable as _};
 use crate::ui::copy_button::CopyFeedback;
 use crate::ui::icons::{IconName, icon};
 use crate::ui::lightbox::Picture;
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Text, space};
 use crate::ui::subscriptions::{self, Provider, Spot};
 use crate::ui::syntax;
 use ar_agents::ToolKind;
@@ -116,6 +116,7 @@ fn hover_edit(
                 .ghost()
                 .small()
                 .disabled(!can_edit)
+                .accessibility_label("Edit and send again")
                 .tooltip(if can_edit { "Edit and send again" } else { "Send or clear the message box first" })
                 .on_click(move |_, window, cx| view.update(cx, |this, cx| this.edit_last(window, cx))),
         ),
@@ -220,32 +221,10 @@ pub(super) fn unsaid(text: &str, streaming: bool) -> bool {
     is_no_reply(text) || (streaming && !text.is_empty() && NO_REPLY.starts_with(text))
 }
 
-/// The bot's face and name, above its turn, mirroring the user's above theirs.
-pub(super) fn render_bot_byline(bot: &str, cx: &App) -> impl IntoElement + use<> {
-    h_flex()
-        .w_full()
-        .max_w(px(COLUMN))
-        .mx_auto()
-        .px_4()
-        .pt_1p5()
-        .gap_2()
-        .text(Text::Sm, cx)
-        .text_color(cx.theme().muted_foreground)
-        .child(BotAvatar::new(bot.to_owned(), IconSize::Lg.px()))
-        .child(SharedString::from(crate::ui::avatar::bot_name(bot, cx)))
-}
-
-/// The agent's message, with its copy button below it on hover; over the end
-/// of its last line instead when `amid` its turn's work, so the message sits as
-/// close to the work after it as to the work before. The text is as wide either
-/// way: it doesn't wrap again as the agent goes on to a tool.
-pub(super) fn render_agent(
-    text: &str,
-    index: usize,
-    amid: bool,
-    view: &Entity<ChatView>,
-    cx: &App,
-) -> gpui::AnyElement {
+/// The agent's message, with its copy button over the end of its last line on
+/// hover: it takes no room, so the text is as wide and what follows as close
+/// whatever the agent goes on to.
+pub(super) fn render_agent(text: &str, index: usize, view: &Entity<ChatView>, cx: &App) -> gpui::AnyElement {
     let chat = view.read(cx);
     // While chat search has it, its ticket and review links stay links of
     // the text, which the search marks.
@@ -285,12 +264,13 @@ pub(super) fn render_agent(
             CopyFeedback::button(&feedback, id.into(), code.to_string(), cx)
         });
     let group = SharedString::from(format!("agent-{index}"));
-    let copy = hover_copy(&group, ("copy-agent", index), text, view, cx);
-    if amid {
-        let copy = copy.absolute().right_0().bottom_0().rounded_md().bg(cx.theme().background);
-        return v_flex().relative().group(group).child(markdown).child(copy).into_any_element();
-    }
-    v_flex().group(group).gap_1().child(markdown).child(h_flex().child(copy)).into_any_element()
+    let copy = hover_copy(&group, ("copy-agent", index), text, view, cx)
+        .absolute()
+        .right_0()
+        .bottom_0()
+        .rounded(cx.theme().radius)
+        .bg(cx.theme().background);
+    v_flex().relative().group(group).child(markdown).child(copy).into_any_element()
 }
 
 /// A tool call's card; a run of finished reads and searches shows as one row
@@ -313,7 +293,7 @@ pub(super) fn render_call(
             let header = fold::render_header(run, items, open, view, cx);
             Some(
                 v_flex()
-                    .gap_1p5()
+                    .gap(space::XS)
                     .child(header)
                     .when(open, |this| this.child(render_tool(tool, index, cwd, cx, view)))
                     .into_any_element(),
@@ -324,6 +304,29 @@ pub(super) fn render_call(
     }
 }
 
+/// The column everything in the conversation is in, `above` below what comes before it.
+pub(super) fn column(above: Pixels, cx: &App) -> gpui::Div {
+    v_flex()
+        .w_full()
+        .max_w(px(COLUMN))
+        .mx_auto()
+        .px(space::L)
+        .pt(above)
+        // The conversation reads at the size of the message box.
+        .text(Text::Base, cx)
+        .line_height(Text::Base.line(cx))
+}
+
+/// A muted line of the conversation, as tall as each of them: folded work, a notice, a thought.
+pub(super) fn line(cx: &App) -> gpui::Div {
+    h_flex()
+        .min_h(RowHeight::Heading.px(cx))
+        .gap(space::S)
+        .text(Text::Sm, cx)
+        .line_height(Text::Sm.line(cx))
+        .text_color(cx.theme().muted_foreground)
+}
+
 pub(super) fn render_item(
     item: &Item,
     index: usize,
@@ -331,106 +334,48 @@ pub(super) fn render_item(
     cx: &App,
     view: &Entity<ChatView>,
 ) -> gpui::AnyElement {
-    // In a bot's chat, the replies the user hasn't answered fold into one row above the newest.
     let chat = view.read(cx);
-    if let Some(turn) = chat.transcript(cx).review_turn_at(index) {
-        return worked::render(item, index, &worked::Worked::review(turn), cwd, cx, view);
-    }
-    let Some(earlier) = chat.earlier_at(index, cx) else {
-        return render_content(item, index, cwd, cx, view);
-    };
+    // In a bot's chat, the replies the user hasn't answered fold into one row above the newest.
+    let earlier = chat
+        .earlier_at(index, cx)
+        .filter(|earlier| index == earlier.range.start && chat.transcript(cx).review_turn_at(index).is_none());
+    let Some(earlier) = earlier else { return render_shown(item, index, cwd, cx, view) };
     let open = chat.earlier_is_open(&earlier);
-    if !open && index != earlier.range.start {
-        return div().into_any_element();
-    }
-    let header = div()
-        .w_full()
-        .max_w(px(COLUMN))
-        .mx_auto()
-        .px_4()
-        .pt_1p5()
-        .pb_2()
-        .child(latest::render_header(&earlier, open, view, cx));
+    let header = column(chat.gap_above_earlier(index, cx), cx).child(latest::render_header(&earlier, open, view, cx));
     if !open {
         return header.into_any_element();
     }
-    if index == earlier.range.start {
-        return v_flex().child(header).child(render_content(item, index, cwd, cx, view)).into_any_element();
-    }
-    render_content(item, index, cwd, cx, view)
-}
-
-/// The item, below the bot's name where a turn of a bot's starts.
-fn render_content(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<ChatView>) -> gpui::AnyElement {
-    let content = render_shown(item, index, cwd, cx, view);
-    match view.read(cx).byline_at(index, cx) {
-        Some(bot) => v_flex().child(render_bot_byline(&bot, cx)).child(content).into_any_element(),
-        None => content,
-    }
-}
-
-/// The space after an item, less of it when compact.
-fn space_after(cx: &App) -> f32 {
-    if crate::ui::settings::prefs(cx).compact() { 20. } else { 38. }
-}
-
-/// How tall the row is that says what the agent is doing, as is the one with Continue that takes its place.
-const ACTIVITY_HEIGHT: f32 = 36.;
-
-/// How much of the space after the last reply is the activity row's, which
-/// keeps it once the agent is done, so the conversation stays where it is as a
-/// turn ends; `None` when something else ends the conversation, or a bot's
-/// next turn has started, whose name takes its place below all of that space.
-pub(super) fn activity_space(chat: &ChatView, cx: &App) -> Option<f32> {
-    let transcript = chat.transcript(cx);
-    let last = transcript.items.len().checked_sub(1)?;
-    let Item::Agent { text, .. } = &transcript.items[last] else { return None };
-    let ended = chat.ended(cx);
-    let folded = transcript.review_turn_at(last).is_some()
-        || worked::worked_at(&transcript.items, last, transcript.busy, ended).is_some()
-        || (ended.is_some() && unsaid(text, transcript.busy));
-    (!folded && chat.activity_byline(cx).is_none()).then(|| space_after(cx).min(ACTIVITY_HEIGHT))
+    v_flex().child(header).child(render_shown(item, index, cwd, cx, view)).into_any_element()
 }
 
 fn render_shown(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<ChatView>) -> gpui::AnyElement {
     let theme = cx.theme();
-    // The conversation reads at the size of the message box.
-    // The space after each item is its own, so a folded one takes none.
-    let after = space_after(cx);
-    let row = div().w_full().max_w(px(COLUMN)).mx_auto().px_4().pt_1p5().pb(px(after)).text(Text::Base, cx);
-    if let Some(label) = old_task_status(item)
-        && let Some(workspace) = view.read(cx).workspace.as_ref().and_then(gpui::WeakEntity::upgrade)
-        && workspace
-            .read(cx)
-            .is_user_chat(&ar_tasks::ThreadRef { repo: cwd.to_path_buf(), id: view.read(cx).id.clone() }, cx)
+    let chat = view.read(cx);
+    // What shows nothing takes no room either.
+    let Some((block, start)) = chat.block_at(index, cx) else { return div().into_any_element() };
+    // Folded, with the updates it's among.
+    if chat.earlier_at(index, cx).is_some_and(|earlier| !chat.earlier_is_open(&earlier))
+        && chat.transcript(cx).review_turn_at(index).is_none()
     {
-        return row.py_3().child(render_old_task_status(label, cx)).into_any_element();
+        return div().into_any_element();
     }
+    let above = if index == start { chat.gap_above(index, block, cx) } else { px(0.) };
     // Each run of the turn's thoughts and tool calls folds into a row; the agent's words show between them.
-    let transcript = view.read(cx).transcript(cx);
-    let ended = view.read(cx).ended(cx);
-    if let Some(worked) = worked::worked_at(&transcript.items, index, transcript.busy, ended) {
-        return worked::render(item, index, &worked, cwd, cx, view);
+    if let Some(worked) = chat.worked_at(index, cx) {
+        return worked::render(item, index, &worked, above, cwd, cx, view);
+    }
+    let row = column(above, cx);
+    if let (Block::Mark, Some(label)) = (block, old_task_status(item)) {
+        return row.child(render_old_task_status(label, cx)).into_any_element();
     }
     match item {
-        // What the user wrote elsewhere, such as a comment on a review: the agent has it, the chat doesn't show it.
-        Item::User {
-            origin: ar_agents::delivery::Origin::Quiet | ar_agents::delivery::Origin::ReviewComment { .. },
-            ..
-        } => div().into_any_element(),
         // What the app told the agent for the user, to go on: a line, not a message.
         Item::User { text, origin, at, .. } if AppPrompt::of(text, *origin).is_some() => {
             let prompt = AppPrompt::of(text, *origin).expect("matched above");
-            row.py_3().child(render_app_prompt(prompt, *at, cx)).into_any_element()
+            row.child(render_app_prompt(prompt, *at, cx)).into_any_element()
         }
         Item::User { text, origin, cards, .. } if super::updates::is_update(*origin) => {
-            let batch = ar_agents::delivery::is_batch(text, cards) && view.read(cx).thread(cx).is_bot_home();
-            let row = row.pb_2();
-            if batch {
-                row.child(super::updates::render_batch(cards, text, *origin, index, view, cx)).into_any_element()
-            } else {
-                row.child(super::updates::render(cards, text, *origin, index, view, cx)).into_any_element()
-            }
+            row.child(super::updates::render(cards, text, *origin, index, view, cx)).into_any_element()
         }
         Item::User { text, attachments, images, origin, .. } => {
             let gallery: Arc<[Picture]> = super::attached::gallery(images, &view.read(cx).thread(cx).scratch()).into();
@@ -442,25 +387,18 @@ fn render_shown(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<C
                 v_flex()
                     .max_w_full()
                     .items_end()
-                    .gap_1p5()
-                    // Who it's from: the operator's name and face, or the app's, sending for them.
-                    .child({
-                        let header = h_flex().gap_2().text(Text::Sm, cx).text_color(theme.muted_foreground);
-                        if origin.is_user() {
-                            let you = ar_tasks::Party::operator();
-                            let name = crate::ui::avatar::name(&you, cx);
-                            header.child(SharedString::from(name)).child(crate::ui::avatar::face(
-                                &you,
-                                IconSize::Lg,
-                                cx,
-                            ))
-                        } else {
-                            header.child("Agent Hub").child(crate::ui::avatar::actor_mark(
-                                &ar_tasks::Actor::App,
-                                IconSize::Lg,
-                                cx,
-                            ))
-                        }
+                    .gap(space::S)
+                    // Who sent it, when that isn't the user: the app, for them.
+                    .when(!origin.is_user(), |this| {
+                        let mark = crate::ui::avatar::actor_mark(&ar_tasks::Actor::App, IconSize::Lg, cx);
+                        this.child(
+                            h_flex()
+                                .gap(space::S)
+                                .text(Text::Sm, cx)
+                                .text_color(theme.muted_foreground)
+                                .child("Agent Hub")
+                                .child(mark),
+                        )
                     })
                     .when(!attachments.is_empty(), |this| {
                         this.child(h_flex().flex_wrap().justify_end().gap_1p5().children(attachments.iter().map(
@@ -509,10 +447,10 @@ fn render_shown(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<C
                                 .child(
                                     div()
                                         .min_w_0()
-                                        .max_w(px(600.))
-                                        .px_3()
-                                        .py_2()
-                                        .rounded_lg()
+                                        .max_w(px(BUBBLE))
+                                        .px(space::M)
+                                        .py(space::S)
+                                        .rounded(theme.radius_lg)
                                         .bg(theme.secondary)
                                         .text_color(theme.secondary_foreground)
                                         .child(user_text(text, images, gallery.clone(), index, cx, view)),
@@ -522,53 +460,28 @@ fn render_shown(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<C
             )
             .into_any_element()
         }
-        // What a bot ends a turn without a reply with never shows, not even as it comes in.
-        Item::Agent { text, .. }
-            if ended.is_some() && unsaid(text, transcript.busy && index + 1 == transcript.items.len()) =>
-        {
-            div().into_any_element()
-        }
-        // A turn reads as one block: its words sit close to the work around them.
-        Item::Agent { text, ends_turn, .. }
-            if !(*ends_turn && ended.is_some())
-                && worked::leads_to_work(&transcript.items, index, transcript.busy, ended) =>
-        {
-            row.pb_3().child(render_agent(text, index, true, view, cx)).into_any_element()
-        }
-        // The last one leaves the activity row its part of the space after it.
-        Item::Agent { text, .. } => {
-            let activity = (index + 1 == transcript.items.len()).then(|| activity_space(view.read(cx), cx)).flatten();
-            row.pb(px(after - activity.unwrap_or_default()))
-                .child(render_agent(text, index, false, view, cx))
-                .into_any_element()
-        }
+        Item::Agent { text, .. } => row.child(render_agent(text, index, view, cx)).into_any_element(),
         Item::Tool(tool) => match render_call(tool, index, cwd, cx, view) {
             Some(call) => row.child(call).into_any_element(),
             None => div().into_any_element(),
         },
-        Item::Thinking { text, seconds } => row
-            .when(worked::leads_to_words(&transcript.items, index), gpui::Styled::pb_1)
-            .child(render_thinking(text, *seconds, index, cx, view))
-            .into_any_element(),
+        Item::Thinking { text, seconds } => {
+            row.child(render_thinking(text, *seconds, index, cx, view)).into_any_element()
+        }
         Item::Compacted { manual, tokens_before, tokens_after } => {
-            row.py_3().child(render_compacted(*manual, *tokens_before, *tokens_after, cx)).into_any_element()
+            row.child(render_compacted(*manual, *tokens_before, *tokens_after, cx)).into_any_element()
         }
         // A thread that went on with another agent or model says so, in one line.
         Item::FreshSession { handoff, continued: Some(continued), .. } => {
             row.child(render_continued(continued, handoff.as_deref(), index, cx, view)).into_any_element()
         }
-        // A bot's fresh session is how it keeps its own context: nothing to see, not even a gap.
+        // Hidden, above.
         Item::FreshSession { .. } => div().into_any_element(),
-        Item::Notice { .. } if hidden(item) => div().into_any_element(),
         Item::Notice { text } => row
             .child(
-                h_flex()
-                    // As tall with its Retry button as without, so the list's measure holds.
-                    .min_h(px(28.))
-                    .gap_1p5()
-                    .text(Text::Sm, cx)
-                    .text_color(theme.muted_foreground)
-                    .child(icon(IconName::Stop, IconSize::Sm))
+                // As tall with its Retry button as without, so the list's measure holds.
+                line(cx)
+                    .child(icon(IconName::Stop, IconSize::Md))
                     .child(find::text(("notice", index), text, index, Part::Text, view, cx))
                     .children(retry_button(index, view, cx)),
             )
@@ -579,9 +492,9 @@ fn render_shown(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<C
             row.child(
                 h_flex()
                     .items_start()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
+                    .gap(space::S)
+                    .px(space::M)
+                    .py(space::S)
                     .rounded(px(TOOL_RADIUS))
                     .border_1()
                     .border_color(theme.danger.opacity(0.5))
@@ -633,22 +546,31 @@ fn render_shown(item: &Item, index: usize, cwd: &Path, cx: &App, view: &Entity<C
     }
 }
 
+/// The end of the conversation: what the agent is doing, or Continue when its turn was cut short.
+/// It's there, blank, once the agent is done, so the conversation stays where it is as a turn ends.
+pub(super) fn render_end(view: &Entity<ChatView>, cx: &App) -> gpui::AnyElement {
+    let chat = view.read(cx);
+    let (above, height) = chat.end_space(cx);
+    let runner = chat.thread(cx);
+    if runner.is_interrupted() {
+        return column(above, cx).pb(space::S).child(render_carry_on(view, cx)).into_any_element();
+    }
+    let transcript = &runner.transcript;
+    let answers_review = transcript.review_turn_at(transcript.items.len().saturating_sub(1)).is_some();
+    let doing = runner.activity().filter(|activity| !answers_review && !shown_above(&transcript.items, *activity));
+    column(above.min(height), cx)
+        .h(height)
+        .children(doing.map(|activity| render_activity(activity, cx)))
+        .into_any_element()
+}
+
 /// Where a turn cut short (the app quit, or the agent ended, mid-turn) ended,
 /// with Continue to let the agent go on.
-pub(super) fn render_carry_on(view: &Entity<ChatView>, cx: &App) -> gpui::AnyElement {
+fn render_carry_on(view: &Entity<ChatView>, cx: &App) -> gpui::AnyElement {
     let read_only = view.read(cx).read_only(cx);
     let view = view.clone();
-    h_flex()
-        .w_full()
-        .max_w(px(COLUMN))
-        .mx_auto()
-        .px_4()
-        .py_1p5()
-        .gap_1p5()
-        .min_h(px(28.))
-        .text(Text::Sm, cx)
-        .text_color(cx.theme().muted_foreground)
-        .child(icon(IconName::CircleAlert, IconSize::Sm).text_color(cx.theme().warning))
+    line(cx)
+        .child(icon(IconName::CircleAlert, IconSize::Md).text_color(cx.theme().warning))
         .child("Interrupted")
         .children((!read_only).then(|| {
             Button::new("carry-on").icon(icon(IconName::Play, IconSize::Sm)).label("Continue").ghost().small().on_click(
@@ -660,48 +582,22 @@ pub(super) fn render_carry_on(view: &Entity<ChatView>, cx: &App) -> gpui::AnyEle
         .into_any_element()
 }
 
-/// Whether the last of `items` is a call's row that already shows it running,
-/// on its own or as the latest step of its run of work.
-pub(super) fn running_row_shown(items: &[Item]) -> bool {
-    matches!(items.last(), Some(Item::Tool(tool)) if tool.status == ToolStatus::Running && place(tool) == Place::Work)
+/// Whether something in the conversation, or in the message box's place, already says the agent is
+/// at `activity`: what waits for an answer, a call that runs, or the thought that comes in.
+fn shown_above(items: &[Item], activity: Activity) -> bool {
+    match (activity, items.last()) {
+        (Activity::Tool(_), Some(Item::Tool(tool))) => tool.status == ToolStatus::Running && place(tool) == Place::Work,
+        (Activity::Waiting, _) | (Activity::Thinking, Some(Item::Thinking { seconds: None, .. })) => true,
+        _ => false,
+    }
 }
 
-/// What the agent is doing, where its reply's text will appear.
-/// `bot`: the bot it waits on, by name, when it works for one.
-/// `shown`: a call's row above already says it; the row stays, blank, so
-/// nothing moves as calls come and go.
-/// `space`: what the reply above leaves it ([`activity_space`]), which it keeps.
-pub(super) fn render_activity(
-    activity: Option<Activity>,
-    bot: Option<SharedString>,
-    shown: bool,
-    space: Option<f32>,
-    cx: &App,
-) -> gpui::AnyElement {
-    let Some(activity) = activity else {
-        return div().when_some(space, |row, space| row.h(px(space))).into_any_element();
-    };
-    let row = h_flex()
-        .w_full()
-        .max_w(px(COLUMN))
-        .mx_auto()
-        .px_4()
-        .gap_2()
-        // As tall blank as with its mark.
-        .h(px(space.unwrap_or(ACTIVITY_HEIGHT)))
-        .text(Text::Sm, cx)
-        .text_color(cx.theme().muted_foreground);
-    if shown && matches!(activity, Activity::Tool(_)) {
-        return row.into_any_element();
-    }
-    let (look, label): (_, SharedString) = match bot {
-        // The user has nothing to do.
-        Some(bot) if activity == Activity::Waiting => {
-            (Look::Settled(IconName::Circle, cx.theme().muted_foreground), format!("Waiting on {bot}").into())
-        }
-        _ => (activity_look(Some(activity)), activity_word(activity).into()),
-    };
-    row.child(work_circle("activity-mark", IconSize::Md, look)).child(label).into_any_element()
+/// What the agent is doing, where its next step or words will come.
+fn render_activity(activity: Activity, cx: &App) -> gpui::AnyElement {
+    line(cx)
+        .child(work_circle("activity-mark", IconSize::Md, activity_look(Some(activity))))
+        .child(activity_word(activity))
+        .into_any_element()
 }
 
 /// How the circle of an agent at `activity` looks.
@@ -749,14 +645,23 @@ mod tests {
     }
 
     #[test]
-    fn a_running_call_last_says_it_already() {
-        assert!(running_row_shown(&[call(ToolStatus::Running, None, "Bash")]));
-        assert!(!running_row_shown(&[call(ToolStatus::Done, None, "Bash")]));
-        assert!(!running_row_shown(&[]));
+    fn what_shows_already_isnt_said_again_below() {
+        let running = Activity::Tool(ToolKind::Run);
+        assert!(shown_above(&[call(ToolStatus::Running, None, "Bash")], running));
+        assert!(!shown_above(&[call(ToolStatus::Done, None, "Bash")], running));
+        assert!(!shown_above(&[], running));
         // The agent's words after it say something else.
         let words = Item::Agent { text: "Hm".into(), at: None, ends_turn: false };
-        assert!(!running_row_shown(&[call(ToolStatus::Running, None, "Bash"), words]));
+        assert!(!shown_above(&[call(ToolStatus::Running, None, "Bash"), words], running));
         // A call that shows nowhere says nothing.
-        assert!(!running_row_shown(&[call(ToolStatus::Running, Some(ar_tools::mcp::SERVER_NAME), "set_plan")]));
+        let hidden = call(ToolStatus::Running, Some(ar_tools::mcp::SERVER_NAME), "set_plan");
+        assert!(!shown_above(&[hidden], running));
+        // A thought that comes in is the step that says so; between steps, only the row does.
+        let thought = |seconds| Item::Thinking { text: "Hm".into(), seconds };
+        assert!(shown_above(&[thought(None)], Activity::Thinking));
+        assert!(!shown_above(&[thought(Some(3))], Activity::Thinking));
+        assert!(!shown_above(&[call(ToolStatus::Done, None, "Bash")], Activity::Thinking));
+        // What waits is a card, or takes the message box's place.
+        assert!(shown_above(&[], Activity::Waiting));
     }
 }

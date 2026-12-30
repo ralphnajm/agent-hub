@@ -1,9 +1,10 @@
-//! Agent-facing updates have a compact, separately rendered transcript card.
+//! What the app and other agents tell a thread's agent: one line each that says
+//! what it is ("Automation · Check in"), and opens to what the agent was told.
 
 use std::sync::LazyLock;
 
 use gpui::{
-    App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, accesskit::Role, div, prelude::FluentBuilder as _,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -12,11 +13,13 @@ use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use regex::Regex;
 
 use super::ChatView;
+use super::items::line;
 use super::links::{chat_links, link_markdown};
+use super::marks::opened;
 use crate::ui::avatar::BotAvatar;
 use crate::ui::hover_card::hover_link;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{IconSize, RowHeight, space};
 use ar_agents::delivery::{MessageCard, Origin};
 use ar_tasks::{TaskId, ThreadRef};
 
@@ -79,15 +82,48 @@ fn batch_label(cards: &[MessageCard]) -> String {
     format!("{count}: {}", names.join(", "))
 }
 
+/// What a run of an automation is called in the conversation, by what it told
+/// its bot: "Automation · Check in".
+fn automation_label(text: &str) -> Option<String> {
+    static RUN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^Automation \S+ \((.+?)\)(?:: | made task )").expect("automation regex"));
+    Some(format!("Automation · {}", RUN.captures(text)?.get(1)?.as_str()))
+}
+
+/// What the line of one update says: an automation by its name, else the
+/// card's title, with what came of it when the card says that apart from what
+/// the agent was told (a command: "npm test ended · Exited (0)").
+fn label(card: &MessageCard, text: &str) -> String {
+    let title = THREAD_ID.replace_all(&card.title, "Chat");
+    if card.source.is_some() {
+        return title.into_owned();
+    }
+    if let Some(label) = automation_label(text) {
+        return label;
+    }
+    let outcome = card.text.trim();
+    if outcome.is_empty() || outcome.contains('\n') || outcome == text.trim() {
+        title.into_owned()
+    } else {
+        format!("{title} · {outcome}")
+    }
+}
+
+/// The first line of what another agent wrote, beside its name, without its Markdown.
+fn first_words(text: &str) -> Option<String> {
+    let first = text.trim().split("\n\n").next().unwrap_or_default();
+    Some(crate::ui::pull_request::comment_preview(first)).filter(|words| !words.is_empty())
+}
+
 impl ChatView {
-    /// Whether the user opened the batch of updates at `index`, or find has a match in it.
-    fn batch_is_open(&self, index: usize, cx: &App) -> bool {
+    /// Whether the user opened the updates at `index`, or find has a match in them.
+    fn update_is_open(&self, index: usize, cx: &App) -> bool {
         self.updates_open.contains(&(self.transcript(cx).offset + index)) || self.find_item() == Some(index)
     }
 
-    /// Opens or closes the batch at `index`, as the thread keeps it: by its
+    /// Opens or closes the updates at `index`, as the thread keeps it: by its
     /// place in the conversation.
-    fn toggle_batch(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn toggle_update(&mut self, index: usize, cx: &mut Context<Self>) {
         let item = self.transcript(cx).offset + index;
         if !self.updates_open.remove(&item) {
             self.updates_open.insert(item);
@@ -96,7 +132,7 @@ impl ChatView {
         self.remeasure(index, cx);
     }
 
-    /// Keeps which batches are open with the app's UI state.
+    /// Keeps which updates are open with the app's UI state.
     pub(super) fn save_updates_open(&self) {
         let (id, open) = (self.id.clone(), self.updates_open.clone());
         crate::ui::places::store().update_debounced(|state| {
@@ -109,43 +145,31 @@ impl ChatView {
     }
 }
 
-/// A batch of updates in a bot's own chat: one quiet row, which the whole row
-/// opens to the cards.
-pub(super) fn render_batch(
-    cards: &[MessageCard],
-    text: &str,
-    origin: Origin,
-    index: usize,
-    view: &Entity<ChatView>,
-    cx: &App,
-) -> impl IntoElement + use<> {
-    let theme = cx.theme();
-    let open = view.read(cx).batch_is_open(index, cx);
-    let label = SharedString::from(batch_label(cards));
-    let toggle = view.clone();
-    let header = h_flex()
-        .id(("batch", index))
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .w_full()
-        .gap_2()
-        .min_h(gpui::px(28.))
-        .cursor_pointer()
-        .text(Text::Sm, cx)
-        .text_color(theme.muted_foreground)
-        .hover(|style| style.text_color(theme.foreground))
-        .child(icon(IconName::Inbox, IconSize::Sm))
-        .child(div().min_w_0().truncate().child(label))
-        .child(div().flex_1())
-        .child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm))
-        .on_click(move |_, _, cx| toggle.update(cx, |chat, cx| chat.toggle_batch(index, cx)));
-    v_flex()
-        .w_full()
-        .gap_1()
-        .child(header)
-        .when(open, |batch| batch.child(render(cards, text, origin, index, view, cx)))
+/// The mark of who or what an update is from: a bot writing from its own chat
+/// as itself, a worker as its agent, the rest by what it is.
+fn mark(card: &MessageCard, text: &str, origin: Origin, chat: &ChatView, cx: &App) -> AnyElement {
+    let size = IconSize::Md;
+    if let Some(source) = &card.source {
+        if let Some(bot) = crate::ui::avatar::bot_of_chat(&source.thread, cx) {
+            return BotAvatar::new(bot, size.px()).into_any_element();
+        }
+        let (mark, _) = chat.catalog.read(cx).face(source.agent, source.model.as_deref());
+        return mark.size(size.px()).flex_none().into_any_element();
+    }
+    let glyph = match origin {
+        _ if automation_label(text).is_some() => IconName::Clock,
+        Origin::Command => IconName::Terminal,
+        Origin::Task => IconName::Kanban,
+        Origin::ReviewRound => IconName::GitPullRequest,
+        // A command's end, as a thread that isn't a bot's is told of it.
+        _ if text.starts_with("Your ") && card.title.ends_with(" ended") => IconName::Terminal,
+        _ => IconName::Inbox,
+    };
+    icon(glyph, size).flex_none().into_any_element()
 }
 
+/// The updates of one message to the agent: one line, which the whole of it
+/// opens to what the agent was told.
 pub(super) fn render(
     cards: &[MessageCard],
     text: &str,
@@ -163,90 +187,118 @@ pub(super) fn render(
     };
     let theme = cx.theme();
     let chat = view.read(cx);
-    let open = chat.toggled.contains(&index);
-    let workspace = chat.workspace.clone();
-    let view = view.clone();
-
-    let updates = cards.iter().enumerate().map(|(number, card)| {
-        let title = SharedString::from(THREAD_ID.replace_all(&card.title, "Chat").into_owned());
-        // A bot writing from its own chat shows as itself; a worker as its agent.
-        let mark = match card.source.as_ref() {
-            Some(source) => {
-                if let Some(bot) = crate::ui::avatar::bot_of_chat(&source.thread, cx) {
-                    BotAvatar::new(bot, IconSize::Md.px()).into_any_element()
-                } else {
-                    let (mark, _) = chat.catalog.read(cx).face(source.agent, source.model.as_deref());
-                    mark.size(IconSize::Sm.px()).flex_none().into_any_element()
-                }
-            }
-            None => icon(IconName::Sparkles, IconSize::Sm).flex_none().into_any_element(),
-        };
-        let label = h_flex().min_w_0().gap_2().child(mark).child(div().min_w_0().truncate().child(title.clone()));
-        // Where its source leads: a bot's worker to its ticket; plain text when nowhere.
-        let link = card.source.as_ref().zip(workspace.clone()).and_then(|(source, workspace)| {
-            let source = ThreadRef { repo: source.repo.clone(), id: source.thread.clone() };
-            let target = workspace.upgrade()?.read(cx).thread_target(&source, cx)?;
-            Some((source, target, workspace))
-        });
-        let header = if let Some((source, target, workspace)) = link {
-            let button = Button::new(("update-source", number))
-                .link()
-                .small()
-                .h(gpui::px(28.))
-                .max_w_full()
-                .accessibility_label(title)
-                .child(label)
-                .on_click(move |_, window, cx| {
-                    let _ = workspace.update(cx, |workspace, cx| workspace.open_linked_thread(&source, window, cx));
-                });
-            hover_link(("update-source-card", number), target, button).max_w_full().into_any_element()
-        } else {
-            label.max_w_full().min_h(gpui::px(28.)).text_color(theme.muted_foreground).into_any_element()
-        };
-
-        // Keep markdown intact when collapsed, including emphasis around
-        // wrapped words, lists and code fences that span the preview.
-        let body = THREAD_ID.replace_all(card.text.trim(), "the chat");
-        let folder = chat.folder.read(cx);
-        let body = link_markdown(&body, folder.path(), |_| false, &crate::tasks::hosted_keys(cx));
-        let body = TextView::markdown(("update-body", number), SharedString::from(body));
-        let markdown = chat_links(body.markdown_extensions(super::links::extensions()), &view)
-            .selectable(open)
-            .selection_format(SelectionFormat::Plain);
-        v_flex().w_full().items_start().child(header).child(
-            div()
-                .w_full()
-                .line_height(gpui::relative(1.4))
-                .when(!open, |preview| preview.max_h(Text::Sm.px(cx) * 4.2).overflow_hidden())
-                .child(markdown),
-        )
-    });
-    v_flex()
+    let open = chat.update_is_open(index, cx);
+    let batch = ar_agents::delivery::is_batch(text, cards) && chat.thread(cx).is_bot_home();
+    let (label, glyph, preview) = match cards {
+        [card] if !batch => {
+            let written = matches!(origin, Origin::Thread | Origin::Worker) && !open;
+            (label(card, text), mark(card, text, origin, chat, cx), first_words(&card.text).filter(|_| written))
+        }
+        _ => (batch_label(cards), icon(IconName::Inbox, IconSize::Md).into_any_element(), None),
+    };
+    let label = SharedString::from(label);
+    let toggle = view.clone();
+    let header = line(cx)
         .id(("update", index))
-        .w_full()
-        .items_start()
-        .gap_1()
-        .px_3()
-        .py_1()
-        .rounded_lg()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.secondary)
-        .text(Text::Sm, cx)
-        .child(v_flex().w_full().gap_2().children(updates))
-        .child(
-            Button::new("update-more")
-                .label(if open { "Show less" } else { "Show more" })
-                .small()
-                .h(gpui::px(28.))
-                .ghost()
-                .on_click(move |_, _, cx| view.update(cx, |chat, cx| chat.toggle(index, cx))),
-        )
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .cursor_pointer()
+        .hover(|style| style.text_color(theme.foreground))
+        .child(glyph)
+        .child(div().min_w_0().truncate().when(preview.is_some(), gpui::Styled::flex_none).child(label))
+        .children(preview.map(|preview| div().min_w_0().truncate().child(SharedString::from(preview))))
+        .child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm).flex_none())
+        .on_click(move |_, _, cx| toggle.update(cx, |chat, cx| chat.toggle_update(index, cx)));
+    v_flex().w_full().child(header).when(open, |this| {
+        // What the agent was told, all of it, unless its parts say where they're from.
+        let whole = !batch && cards.iter().all(|card| card.source.is_none());
+        let parts: Vec<AnyElement> = if whole {
+            vec![body(text, 0, view, cx)]
+        } else {
+            cards.iter().enumerate().map(|(number, card)| render_part(card, number, text, origin, view, cx)).collect()
+        };
+        this.child(opened(cx).text_color(theme.foreground).child(v_flex().w_full().gap(space::M).children(parts)))
+    })
+}
+
+/// One of the updates that came together: where it's from, which opens that, and what it says.
+fn render_part(
+    card: &MessageCard,
+    number: usize,
+    text: &str,
+    origin: Origin,
+    view: &Entity<ChatView>,
+    cx: &App,
+) -> AnyElement {
+    let chat = view.read(cx);
+    let title = SharedString::from(THREAD_ID.replace_all(&card.title, "Chat").into_owned());
+    let label = h_flex()
+        .min_w_0()
+        .gap(space::S)
+        .child(mark(card, text, origin, chat, cx))
+        .child(div().min_w_0().truncate().child(title.clone()));
+    // Where its source leads: a bot's worker to its ticket; plain text when nowhere.
+    let link = card.source.as_ref().zip(chat.workspace.clone()).and_then(|(source, workspace)| {
+        let source = ThreadRef { repo: source.repo.clone(), id: source.thread.clone() };
+        let target = workspace.upgrade()?.read(cx).thread_target(&source, cx)?;
+        Some((source, target, workspace))
+    });
+    let header = if let Some((source, target, workspace)) = link {
+        let button = Button::new(("update-source", number))
+            .link()
+            .small()
+            .h(RowHeight::Preview.px(cx))
+            .px_0()
+            .max_w_full()
+            .accessibility_label(title)
+            .child(label)
+            .on_click(move |_, window, cx| {
+                let _ = workspace.update(cx, |workspace, cx| workspace.open_linked_thread(&source, window, cx));
+            });
+        hover_link(("update-source-card", number), target, button).max_w_full().into_any_element()
+    } else {
+        label.max_w_full().min_h(RowHeight::Preview.px(cx)).text_color(cx.theme().muted_foreground).into_any_element()
+    };
+    v_flex().w_full().items_start().child(header).child(body(&card.text, number, view, cx)).into_any_element()
+}
+
+/// What an update says, with its links.
+fn body(text: &str, number: usize, view: &Entity<ChatView>, cx: &App) -> AnyElement {
+    let text = THREAD_ID.replace_all(text.trim(), "the chat");
+    let folder = view.read(cx).folder.read(cx);
+    let text = link_markdown(&text, folder.path(), |_| false, &crate::tasks::hosted_keys(cx));
+    let text = TextView::markdown(("update-body", number), SharedString::from(text));
+    let markdown = chat_links(text.markdown_extensions(super::links::extensions()), view)
+        .selectable(true)
+        .selection_format(SelectionFormat::Plain);
+    div().w_full().child(markdown).into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_says_what_it_is_from_and_what_came_of_it() {
+        let card = |title: &str, text: &str| MessageCard { title: title.into(), text: text.into(), source: None };
+        let told = "Automation a1 (Check in (daily)): Time to check in\n\nIt was set for 09:00.";
+        assert_eq!(label(&card("Agent Hub", told), told), "Automation · Check in (daily)");
+        let made = "Automation a2 (Triage) made task AH-3: Sort the bugs";
+        assert_eq!(label(&card("Agent Hub", made), made), "Automation · Triage");
+        // What a command wrote is in what the agent was told.
+        let ended = "Your command p1 ended: Exited (0), after 3s.\n\n```\nmake\n```";
+        assert_eq!(label(&card("make ended", "Exited (0)"), ended), "make ended · Exited (0)");
+        assert_eq!(label(&card("AH-1 · Fix it", "Start on it."), "Start on it."), "AH-1 · Fix it");
+        // It isn't an automation's because it speaks of one.
+        assert_eq!(automation_label("Automation a1 (Check in) ran 20 times in an hour"), None);
+    }
+
+    #[test]
+    fn what_another_agent_wrote_starts_with_its_first_words() {
+        let text = "Open [the review](agent-hub://review/r1), **please**.\n\n- It waits.";
+        assert_eq!(first_words(text), Some("Open the review, please.".into()));
+        assert_eq!(first_words("  \n"), None);
+    }
 
     #[test]
     fn a_batch_names_what_its_updates_are_from_once() {

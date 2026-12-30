@@ -10,32 +10,32 @@ key Return
 item sleep 20
 move 835 700
 # Wait for the running step to paint after it reaches the transcript.
-changed 535 212 120 18
+changed 528 158 120 18
 # Live: "Working… · 1 tool", with the running call hanging off the guide without a box.
 shot live
 mark
-click 835 221
+click 835 168
 # A running tool opens to show its full command, then closes on another click.
-changed 505 247 675 31
-click 835 221
-restored 505 247 675 31
+changed 505 186 675 31
+click 835 168
+restored 505 186 675 31
 within 40 item Done.
 move 835 700
 # Done: "Worked for 24s · 2 tools", and the reply below it.
 shot collapsed
 mark
-click 570 183
+click 570 136
 move 835 700
 # Open, both calls hang off the same guide without boxes, pushing the reply down.
-changed 472 200 728 120
+changed 472 150 728 120
 shot expanded
-click 570 183
+click 570 136
 move 835 700
 # Closed again, it looks as before.
-restored 472 160 728 200
-click 570 183
+restored 472 118 728 200
+click 570 136
 move 835 700
-changed 472 200 728 120
+changed 472 150 728 120
 # The app keeps which turns are open, by thread.
 sql SELECT count(*) FROM entities WHERE kind = 'ui_state' AND body LIKE '%worked_open%' => 1
 restart

@@ -73,6 +73,8 @@ notes of its GitHub release.
 
 ### Changed
 
+- Chats read more easily: the space between messages, work and replies is even, and less of it is blank. Your name is no longer above your messages, nor a bot's above its replies: the title bar says who you're talking to. An agent's commands show as the command alone, with the mark of how it went.
+- What Agent Hub tells a bot, such as an automation's message or the end of a command, is one line in its chat ("Automation · Check in"), which opens to all of it. So are messages from other agents.
 - An agent at work shows as the status circle, whose outline slowly changes shape and settles into the status icon when the work ends. It replaces the dotted orbs everywhere, moves alike for all work, and is as large as the icons beside it. Waiting for you is the still circle in the warning color. With Animations off in Settings, work is a still half-filled circle.
 - The sidebars of Inbox, Conversations, Tickets, Pull requests, Repos and Documents are the same: one heading, one height of rows, names that start at one edge, and nothing that moves when you point at a row or open it. An unread chat or inbox entry has a bolder title and a dot at its left. In the inbox and in Pull requests the title comes first, with the key and the time under it, and pull requests show their state as an icon. History shows its count only when there's something in it.
 - A project that isn't in progress has its own row in the Tickets sidebar while it's open, selected like any other.
@@ -166,6 +168,8 @@ notes of its GitHub release.
 
 ### Fixed
 
+- An agent's question shows only where you answer it, not in the conversation and as "Waiting for you" too. Once answered it stays in the conversation. The box is as tall for each question of several, and long lists of choices scroll in it.
+- A usage limit shows once, in the Paused bar, which no longer pushes the conversation up. If you go on past it, the conversation says what stopped the turn. "Thinking" shows once too.
 - An automation's cron schedule reads in words where it showed the cron expression, such as "Daily at 09:00" for `0 9 * * *` or "Weekdays, every hour from 09:00 to 17:00". One that can't be put in words says "Custom schedule", with its next run.
 - The line with the model that ran on a ticket names the last turn's too, right after you switch models.
 - An image file copied in the file manager attaches when you paste it, in chats, tickets, comments, pull requests and projects. On Wayland its path was pasted as text.
@@ -173,14 +177,13 @@ notes of its GitHub release.
 - A Linear ticket's page shows its key once. It was in the properties twice, as the link to Linear and again under Details; the link's row now has the copy button.
 - Merge can be clicked right after Approve on a pull request in Pull requests. A message saying it was approved used to lie over the button for some seconds; the page says so itself.
 - A bot shows as working wherever you see it while any of its agents works, not only during its own turn. Its row in Conversations has the same moving mark as the pill above its message box, and its tooltip says "Working", "2 agents working" or both. Agents that only wait don't count, and **Needs you** still comes first.
-- A bot's name and avatar show above "Starting" from the start of its turn, so nothing moves when its first words or tools come.
 - Retry runs a failed or stopped turn again in its place: your message shows once, and its images and files go with it. If the agent had already done work, that stays and it carries on from there.
 - A lost network no longer fails your chats, tickets and bots. A turn that can't reach its model says "No connection" and keeps trying, at most a minute apart, until the network is back, also after a restart of Agent Hub. Retry now and Stop are in its banner. When Claude or ChatGPT has trouble of its own, the turn is tried again three times before it fails.
 - A message from another thread, a bot or Agent Hub starts a thread whose last turn failed, instead of waiting there. When a message is held, the agent that sent it is told why.
 - Connection errors read as a sentence, such as "Couldn't reach Anthropic. Check the connection.", with the original text in the tooltip.
 - What you type right after opening a new chat no longer gets lost when Agent Hub is slow to draw it.
 - Moving a ticket to Backlog works for a Linear team whose Triage comes before its Backlog: it was sent as Triage. No status is sent as Triage any more, and Settings doesn't offer it.
-- Chats stay still as agents work. The conversation no longer drops when a reply ends, text doesn't wrap again as a tool starts, a bot's name stays above its whole turn, and Mark done and the context ring keep their places in the message box.
+- Chats stay still as agents work. The conversation no longer drops when a reply ends, text doesn't wrap again as a tool starts, and Mark done and the context ring keep their places in the message box.
 - The list of chats keeps its order while several work: a chat moves up only when you write in it or a turn of it ends.
 - Find in a chat floats over the corner of the conversation instead of pushing it down, and shows no count until you type.
 - A bot's chat says so: the message box and the empty chat have the bot's name and face, not the agent's or the model's.

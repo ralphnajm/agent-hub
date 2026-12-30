@@ -13,20 +13,21 @@ click 835 444
 type on go paced watch
 key Return
 within 20 item paced watch
-move 1250 780
-# From the start of its turn the bot's name is there, above what it's doing, and its first words come below it.
+move 1250 700
+# Its first words come where the row was that said what it's doing, and the message above them stays.
 within 1 mark
 shot bot-starting
 sh touch $XDG/data/agent-hub/bots/watcher/go
 within 20 item I am reading how the parser
-settled 467 50 733 210
-unchanged 467 50 733 150
-changed 467 200 733 60
+settled 467 50 733 145
+unchanged 467 50 733 65
+changed 467 116 733 60
 within 1 mark
+shot bot-words
 sh touch $XDG/state/pace-1
 text Working… · 1 tool
-# A tool starts: the bot's name and its words, wrapped as they were, stay where they are.
-unchanged 467 50 733 210
+# A tool starts: the bot's words, wrapped as they were, stay where they are.
+unchanged 467 50 733 145
 shot bot-tool
 sh touch $XDG/state/pace-2 $XDG/state/pace-3 $XDG/state/pace-4
 within 20 entity thread "title=on go paced watch" state=idle
@@ -39,19 +40,19 @@ type paced work
 key Return
 within 20 item paced work
 disabled Mark done
-move 1250 780
+move 1250 700
 within 1 mark
 shot words
 sh touch $XDG/state/pace-1
 text Working… · 1 tool
-unchanged 467 50 733 195
+unchanged 467 50 733 145
 shot first-tool
 # The next tool takes the place of the one before: the same command, to the pixel.
 within 1 mark
 sh touch $XDG/state/pace-2
 text Working… · 2 tools
-unchanged 529 298 400 30
-unchanged 467 50 733 195
+unchanged 526 237 400 30
+unchanged 467 50 733 145
 # The turn ends below a reply taller than the window, with the message box as it was.
 sh touch $XDG/state/pace-3
 notext Working… · 2 tools
@@ -89,7 +90,7 @@ type slow two
 key Return
 within 20 item slow two
 text slow two
-move 1250 780
+move 1250 700
 within 1 mark
 shot two-working
 # Nothing is to happen, so there is nothing to wait for but time.

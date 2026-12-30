@@ -66,11 +66,11 @@ key Return
 item OK: See AH-1 and Review r1
 settled
 shot chat-links
-move 556 182                  # the ticket link
+move 560 132                  # the ticket link
 text Ticket AH-1 Check the demo · In review
 shot hover-ticket
 key Escape
-move 650 182                  # the review link
+move 654 132                  # the review link
 text Pull request PR-1 Check the demo · Review requested
 shot hover-review
 key Escape

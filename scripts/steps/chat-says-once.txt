@@ -1,0 +1,70 @@
+# What a chat waits on shows once, and nothing already on screen moves as it comes: the agent's question only in the
+# message box's place, which is as tall for each question, and a usage limit only in the Paused bar, which takes its room
+# from the end of the conversation. The conversation keeps the answered question, and the limit when the user goes on
+# past it. "on go" holds a turn until a file is there.
+click 835 444
+type on go ask me questions
+key Return
+within 20 item ask me questions
+move 1250 700
+# The turn runs: only its row, below the message, moves.
+settled 476 50 724 65
+within 1 mark
+shot starting
+sh touch $REPO/go
+text Your own answer
+settled
+unchanged 476 50 724 65
+shot question
+# Nothing of it is in the conversation: neither a card nor that it waits.
+sh test "$(convert "$XDG/../chat-says-once-question.png" -crop 724x300+476+118 -format %k info:)" = 1
+mark
+key 2 Return
+text Send
+settled
+# The box is as tall for the second question, with its buttons in place.
+unchanged 476 50 724 537
+unchanged 1070 815 55 40
+shot second-question
+key 1 Return
+item Answers: Which color should the theme use?=Blue
+unchanged 476 50 724 65
+settled
+shot answered
+sh rm $REPO/go
+# A chat taller than the window stays where it is as the limit ends the turn, down to its last line.
+click Message Hub
+type The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it.
+key Return
+within 20 item OK: The parser takes in
+entity thread "title=on go ask me questions" state=idle
+click Message Hub
+type The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it. The parser takes in a line, looks for what it knows and says what is left of it.
+key Return
+sql SELECT count(*) FROM sequences WHERE kind = 'transcript_item' AND json_extract(body, '$.text') LIKE 'OK: The parser%' => 2
+entity thread "title=on go ask me questions" state=idle
+click Message Hub
+type on go hit the limit
+key Return
+within 20 item on go hit the limit
+move 1250 700
+entity thread "title=on go ask me questions" state=running
+wait 500
+within 1 mark
+shot before-limit
+sh touch $REPO/go
+text Resume now
+settled
+unchanged 476 50 724 640
+shot limit
+sh rm $REPO/go
+item You have hit your ChatGPT usage limit
+# Once the user goes on past it, the conversation says what stopped that turn.
+mark
+click Message Hub
+type tell me more
+key Return
+notext Resume now
+within 20 item OK: tell me more
+settled
+shot went-past

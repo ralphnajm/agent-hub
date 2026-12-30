@@ -27,7 +27,6 @@ sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extr
 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.type') = 'user' AND json_extract(body, '$.text') LIKE '%Updates%' AND json_extract(body, '$.origin') IS NOT 'task' => 0
 sql SELECT count(*) FROM sequences WHERE owner = '19d0000000a-1-0' AND json_extract(body, '$.origin') = 'task' AND json_extract(body, '$.text') LIKE 'Updates%The index is ready to inspect%' => 1
 text 1 update: AH-1
-notext Show more
 shot along
 # Busy: a message steered into a running turn, with a second update waiting.
 click 835 795

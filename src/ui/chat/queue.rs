@@ -9,6 +9,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
+use super::rhythm::BAR;
 use super::{ChatView, TOOL_RADIUS};
 use crate::runner::ThreadRunner;
 use crate::ui::icons::{IconName, icon};
@@ -187,7 +188,7 @@ impl ChatView {
                 .id("paused")
                 .gap_2()
                 .px_3()
-                .min_h(px(36.))
+                .min_h(BAR)
                 .rounded(px(TOOL_RADIUS))
                 .border_1()
                 .border_color(theme.warning)
@@ -235,7 +236,7 @@ impl ChatView {
                 .id("retrying")
                 .gap_2()
                 .px_3()
-                .min_h(px(36.))
+                .min_h(BAR)
                 .rounded(px(TOOL_RADIUS))
                 .border_1()
                 .border_color(theme.warning)

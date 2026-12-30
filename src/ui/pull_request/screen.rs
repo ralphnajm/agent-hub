@@ -3621,7 +3621,7 @@ fn set_files(diff: &Entity<DiffState>, files: Vec<DiffFile>, cx: &mut App) {
 }
 
 /// The first line of the rendered comment, without its Markdown formatting.
-fn comment_preview(text: &str) -> String {
+pub(in crate::ui) fn comment_preview(text: &str) -> String {
     let Ok(root) = markdown::to_mdast(text, &markdown::ParseOptions::gfm()) else { return String::new() };
     root.children()
         .into_iter()

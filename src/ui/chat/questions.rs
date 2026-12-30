@@ -7,8 +7,8 @@
 //! survives switching threads and restarting the app.
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, SharedString,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Pixels, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
     transparent_black,
 };
@@ -18,9 +18,15 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v
 
 use super::{COMPOSER_RADIUS, ChatView};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
-use ar_agents::{Answer, PermissionRequest, Prompt, PromptAnswer, Question};
+use crate::ui::sizes::{IconSize, SizeExt as _, Text, Type, space};
+use ar_agents::{Answer, Choice, PermissionRequest, Prompt, PromptAnswer, Question};
 use ar_store::threads::{AnswerDraft, Answering};
+
+/// The least height of a choice, and of one with an explanation.
+const CHOICE: Pixels = px(36.);
+const EXPLAINED_CHOICE: Pixels = px(60.);
+/// What's around the choices: the header, a line of question and the buttons, with their spaces.
+const AROUND_CHOICES: Pixels = px(132.);
 
 /// The questions of one request the agent waits on, being answered.
 pub(super) struct Questionnaire {
@@ -33,6 +39,8 @@ pub(super) struct Questionnaire {
     /// One's own answer to the question on screen.
     own: Entity<InputState>,
     focus: FocusHandle,
+    /// The choices, which scroll when they're taller than the pane has room for.
+    choices: ScrollHandle,
     _own_events: Subscription,
 }
 
@@ -64,6 +72,11 @@ impl ChatView {
         self.questionnaire.as_ref().is_some_and(|shown| shown.request == id)
     }
 
+    /// The request whose questions are being answered here, if any.
+    pub(super) fn answering_request(&self) -> Option<&str> {
+        self.questionnaire.as_ref().map(|shown| shown.request.as_str())
+    }
+
     /// Brings the held questions of request `id`, put away, back to answer.
     pub(super) fn answer_held(&mut self, id: &str, cx: &mut Context<Self>) {
         self.put_away.remove(id);
@@ -84,7 +97,16 @@ impl ChatView {
         let had_keys = window.focused(cx).is_none()
             || self.input.read(cx).focus_handle(cx).is_focused(window)
             || self.questionnaire.as_ref().is_some_and(|shown| shown.focus.contains_focused(window, cx));
-        let was_shown = self.questionnaire.take().is_some();
+        let was_shown = self.questionnaire.take();
+        // Their place in the conversation shows what the message box's place doesn't.
+        for request in was_shown.iter().map(|shown| &shown.request).chain(wanted.iter().map(|(id, _)| id)) {
+            let transcript = self.transcript(cx);
+            let asked = transcript.asking(request).or_else(|| transcript.held_at(request)).map(|(index, _)| index);
+            if let Some(index) = asked {
+                self.scroller.update(cx, |scroller, cx| scroller.remeasure_items(index..scroller.item_count(), cx));
+            }
+        }
+        let was_shown = was_shown.is_some();
         let Some((request, questions)) = wanted else {
             if was_shown {
                 // The message box comes back, as it was, with the keys.
@@ -116,8 +138,17 @@ impl ChatView {
         if had_keys {
             focus.focus(window, cx);
         }
-        self.questionnaire =
-            Some(Questionnaire { request, questions, answering, highlighted, own, focus, _own_events: own_events });
+        let choices = ScrollHandle::new();
+        self.questionnaire = Some(Questionnaire {
+            request,
+            questions,
+            answering,
+            highlighted,
+            own,
+            focus,
+            choices,
+            _own_events: own_events,
+        });
         cx.notify();
     }
 
@@ -131,6 +162,7 @@ impl ChatView {
         let row = row.min(question.options.len());
         pick(draft, question, row);
         shown.highlighted = row;
+        shown.choices.scroll_to_item(row);
         if row == question.options.len() && draft.own {
             shown.own.update(cx, |own, cx| own.focus(window, cx));
         } else {
@@ -152,6 +184,7 @@ impl ChatView {
             return;
         }
         shown.highlighted = row;
+        shown.choices.scroll_to_item(row);
         if row == own_row {
             shown.own.update(cx, |own, cx| own.focus(window, cx));
         } else {
@@ -224,6 +257,7 @@ impl ChatView {
         let (Some(question), Some(draft)) = (shown.questions.get(at), shown.answering.answers.get(at)) else { return };
         shown.answering.at = at;
         shown.highlighted = first_row(question, draft);
+        shown.choices.scroll_to_item(shown.highlighted);
         let typed = draft.typed.clone();
         shown.own.update(cx, |own, cx| own.set_value(typed, window, cx));
         shown.focus.focus(window, cx);
@@ -310,22 +344,11 @@ impl ChatView {
         let last = at + 1 == shown.questions.len();
         let keyed = shown.focus.is_focused(window);
         let multiple = question.multiple;
+        // The conversation keeps half the window.
+        let most = (window.viewport_size().height / 2. - AROUND_CHOICES).max(CHOICE * 2.);
         let row =
             |id: usize, picked: bool, cx: &mut Context<Self>| {
-                let indicator = match (multiple, picked) {
-                    (false, false) => IconName::Circle,
-                    (false, true) => IconName::CircleDot,
-                    (true, false) => IconName::Square,
-                    (true, true) => IconName::SquareCheck,
-                };
-                h_flex()
-                    .id(("question-choice", id))
-                    .min_h(px(36.))
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded(cx.theme().radius)
-                    .border_1()
+                choice_row(id, question.options.get(id).is_some_and(is_explained), cx)
                     .border_color(if keyed && shown.highlighted == id { theme.ring } else { transparent_black() })
                     .cursor_pointer()
                     .map(|row| {
@@ -333,21 +356,9 @@ impl ChatView {
                     })
                     .child(
                         div()
-                            .w(px(12.))
-                            .flex_none()
-                            .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
-                            .when(id < 9, |hint| hint.child(SharedString::from((id + 1).to_string()))),
-                    )
-                    .child(
-                        div()
                             .id(("question-indicator", id))
                             .flex_none()
-                            .child(icon(indicator, IconSize::Md).text_color(if picked {
-                                theme.primary
-                            } else {
-                                theme.muted_foreground
-                            }))
+                            .child(indicator(multiple, picked, cx))
                             // Its mark picks and unpicks it, also one's own answer.
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
@@ -362,24 +373,14 @@ impl ChatView {
             .map(|(id, option)| {
                 row(id, draft.picked.contains(&id), cx)
                     .on_click(cx.listener(move |this, _, window, cx| this.pick_row(id, window, cx)))
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .child(div().text(Text::Base, cx).child(SharedString::from(option.label.clone())))
-                            .when(!option.description.trim().is_empty(), |label| {
-                                label.child(
-                                    div()
-                                        .text(Text::Sm, cx)
-                                        .text_color(theme.muted_foreground)
-                                        .child(SharedString::from(option.description.clone())),
-                                )
-                            }),
-                    )
+                    .child(choice_words(option, cx))
                     .into_any_element()
             })
             .collect::<Vec<_>>();
         let own_row = question.options.len();
+        // Its field is as tall as a line of the others with the space around it.
         let own = row(own_row, draft.own, cx)
+            .py_0()
             .on_click(cx.listener(move |this, _, window, cx| {
                 let Some(shown) = &this.questionnaire else { return };
                 // Its field takes the keys; picked once something's written.
@@ -411,8 +412,8 @@ impl ChatView {
                 .id("questionnaire")
                 .track_focus(&shown.focus)
                 .key_context("Questionnaire")
-                .gap_2()
-                .p_3()
+                .gap(space::S)
+                .p(space::M)
                 .rounded(px(COMPOSER_RADIUS))
                 .border_1()
                 // The agent waits on these: a warning edge, as on a request to run a tool.
@@ -451,13 +452,32 @@ impl ChatView {
                         )
                         .children(dots),
                 )
+                // As tall for each question as for the tallest, so nothing moves from one to the next.
                 .child(
                     div()
-                        .text(Text::Base, cx)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(SharedString::from(question.question.clone())),
+                        .grid()
+                        .grid_cols(1)
+                        .children(
+                            shown
+                                .questions
+                                .iter()
+                                .enumerate()
+                                .filter(|(index, _)| *index != at)
+                                .map(|(_, question)| in_one_place(question_room(question, most, cx)).invisible()),
+                        )
+                        .child(in_one_place(
+                            v_flex().gap(space::S).child(question_words(question, cx)).child(
+                                v_flex()
+                                    .id("question-choices")
+                                    .max_h(most)
+                                    .gap(space::XS)
+                                    .overflow_y_scroll()
+                                    .track_scroll(&shown.choices)
+                                    .children(options)
+                                    .child(own),
+                            ),
+                        )),
                 )
-                .child(v_flex().gap_0p5().children(options).child(own))
                 .child(
                     h_flex()
                         .gap_2()
@@ -480,6 +500,8 @@ impl ChatView {
                         .child(
                             Button::new("question-next")
                                 .label(if last { "Send" } else { "Next" })
+                                // As wide for either word.
+                                .min_w(px(56.))
                                 .primary()
                                 .small()
                                 .disabled(!answered)
@@ -515,6 +537,82 @@ impl ChatView {
         shown.focus.focus(window, cx);
         true
     }
+}
+
+/// A choice's row: its number, then its mark and what it says, for the caller to add.
+fn choice_row(id: usize, explained: bool, cx: &App) -> Stateful<Div> {
+    h_flex()
+        .id(("question-choice", id))
+        .flex_none()
+        .min_h(if explained { EXPLAINED_CHOICE } else { CHOICE })
+        .gap(space::S)
+        .px(space::S)
+        .py(space::XS)
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(transparent_black())
+        .child(
+            div()
+                .w(px(12.))
+                .flex_none()
+                .text(Text::Xs, cx)
+                .text_color(cx.theme().muted_foreground)
+                .when(id < 9, |hint| hint.child(SharedString::from((id + 1).to_string()))),
+        )
+}
+
+fn is_explained(option: &Choice) -> bool {
+    !option.description.trim().is_empty()
+}
+
+fn indicator(multiple: bool, picked: bool, cx: &App) -> impl IntoElement + use<> {
+    let glyph = match (multiple, picked) {
+        (false, false) => IconName::Circle,
+        (false, true) => IconName::CircleDot,
+        (true, false) => IconName::Square,
+        (true, true) => IconName::SquareCheck,
+    };
+    icon(glyph, IconSize::Md).text_color(if picked { cx.theme().primary } else { cx.theme().muted_foreground })
+}
+
+fn question_words(question: &Question, cx: &App) -> Div {
+    div().typeset(Type::ProseSection, cx).child(SharedString::from(question.question.clone()))
+}
+
+fn choice_words(option: &Choice, cx: &App) -> Div {
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .child(div().typeset(Type::Prose, cx).child(SharedString::from(option.label.clone())))
+        .when(is_explained(option), |words| {
+            words.child(
+                div()
+                    .typeset(Type::Body, cx)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(SharedString::from(option.description.clone())),
+            )
+        })
+}
+
+/// The room `question` takes with its choices, `most` of it for these: laid out, never seen.
+fn question_room(question: &Question, most: Pixels, cx: &App) -> Div {
+    let choices = question.options.iter().enumerate().map(|(id, option)| {
+        choice_row(id, is_explained(option), cx)
+            .child(indicator(question.multiple, false, cx))
+            .child(choice_words(option, cx))
+    });
+    v_flex().gap(space::S).child(question_words(question, cx)).child(
+        v_flex().max_h(most).gap(space::XS).overflow_hidden().children(choices).child(choice_row(
+            question.options.len(),
+            false,
+            cx,
+        )),
+    )
+}
+
+/// `element` in the one cell of the questions, over the others.
+fn in_one_place(element: Div) -> Div {
+    element.w_full().min_w_0().col_start(1).row_start(1)
 }
 
 /// Escape puts the questionnaire away, but the draft is still for a held request.
@@ -598,7 +696,6 @@ fn answers(questions: &[Question], answering: &Answering) -> Option<Vec<Answer>>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ar_agents::Choice;
 
     fn question(multiple: bool) -> Question {
         Question {

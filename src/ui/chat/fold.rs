@@ -7,11 +7,12 @@ use gpui::{
     App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, div,
 };
-use gpui_component::{ActiveTheme as _, h_flex};
+use gpui_component::ActiveTheme as _;
 
+use super::items::line;
 use super::{ChatView, subagent};
 use crate::ui::icons::{IconName, icon};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::IconSize;
 use ar_agents::ToolKind;
 use ar_agents::transcript::{Item, ToolStatus};
 
@@ -76,15 +77,11 @@ pub(super) fn render_header(
 ) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let view = view.clone();
-    h_flex()
+    line(cx)
         .id(("fold", run.start))
-        .gap_2()
-        .min_h(gpui::px(28.))
         .cursor_pointer()
-        .text(Text::Sm, cx)
-        .text_color(theme.muted_foreground)
         .hover(|style| style.text_color(theme.foreground))
-        .child(icon(IconName::Search, IconSize::Sm))
+        .child(icon(IconName::Search, IconSize::Md))
         .child(SharedString::from(label(&items[run.clone()])))
         .child(div().flex_1())
         .child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, IconSize::Sm))

@@ -49,9 +49,7 @@ entity thread "title=hello there" state=idle
 sql SELECT count(*) FROM sequences WHERE kind = 'context_entry' AND body LIKE '%zebra%' => 2
 settled
 # Its edit button shows while the pointer is over the message.
-move 1166 601
-settled
-click 1089 592
+click Edit and send again
 item be slow
 sql SELECT count(*) FROM sequences WHERE body LIKE '%zebra%' => 0
 key ctrl+a

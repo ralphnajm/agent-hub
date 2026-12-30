@@ -8,10 +8,10 @@ key Return
 item sleep 20
 move 835 700
 # Wait for the running step to paint after it reaches the transcript.
-changed 535 212 120 18
+changed 528 158 120 18
 mark
 wait 1000
 # Nothing under the group: an activity row's circle would have moved (transcript text isn't in the accessibility tree).
-unchanged 472 270 300 50
+unchanged 472 190 300 50
 shot running
 within 40 item Done.

@@ -804,14 +804,18 @@ impl WorkspaceView {
 /// The icon and color of where `review` stands, beside its words.
 pub(super) fn state_mark(review: &PullRequest, cx: &App) -> (IconName, Hsla) {
     let theme = cx.theme();
-    let glyph = match review.state() {
+    (state_glyph(review), if review.awaits_operator() { theme.primary } else { theme.muted_foreground })
+}
+
+/// The icon of where `review` stands.
+pub(super) fn state_glyph(review: &PullRequest) -> IconName {
+    match review.state() {
         PullRequestState::Draft | PullRequestState::Open | PullRequestState::WaitingOnReviewer => IconName::Eye,
         PullRequestState::ChangesRequested => IconName::Chat,
         PullRequestState::Approved | PullRequestState::Chose(_) => IconName::CircleCheck,
         PullRequestState::Merged => IconName::GitMerge,
         PullRequestState::Closed => IconName::CircleX,
-    };
-    (glyph, if review.awaits_operator() { theme.primary } else { theme.muted_foreground })
+    }
 }
 
 /// Where `review` stands, as a chip. Only a review waiting on the

@@ -10,20 +10,20 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::button::Button;
 use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use super::board::Rail;
 use super::empty::empty_state;
-use super::files::{history_button, history_item, path_title, split_path};
+use super::files::{file_header, header_button, history_button, history_item, split_path};
 use super::icons::{IconName, icon};
-use super::parts::{SettingRow, path_text, settings_page};
+use super::parts::{SettingRow, Tab, Tabs, path_text, settings_page};
 use super::repo_commit::{CommitEvent, RepoCommit};
 use super::repo_diff::{DiffOf, RepoDiff};
 use super::repo_graph::{NARROW, RepoGraph};
@@ -31,7 +31,7 @@ use super::repo_history::{HistoryEvent, RepoHistory};
 use super::repo_settings::RepoSettingsView;
 use super::repo_working::{RepoWorking, Showing, WorkingEvent, area_name};
 use super::resize_handle::{Split, pane_visible, show_pane, workspace_width};
-use super::sizes::{IconSize, SizeExt as _, Text, space};
+use super::sizes::{IconSize, RowHeight, space};
 use super::workspace::WorkspaceView;
 use ar_data::app_usage::How;
 use ar_store::ui_state::{Pane, RepoPage, RepoTab, RepoTabs};
@@ -55,6 +55,11 @@ pub(super) fn graph_width(window: &Window, cx: &App) -> Pixels {
         return available;
     }
     available - beside_split(window, cx).width
+}
+
+/// The height of the tabs' row, line included, and of the history column's heading beside it.
+pub(super) fn tab_row_height(cx: &App) -> Pixels {
+    RowHeight::Heading.px(cx) + space::XS
 }
 
 fn beside_split(window: &Window, cx: &App) -> Split {
@@ -404,94 +409,54 @@ impl WorkspaceView {
         diff
     }
 
-    /// The tab row of `repo`: History, which has no close button, then each tab with one,
-    /// the one showing highlighted (a middle click closes one).
-    fn render_tab_row(&self, repo: &Path, cx: &mut Context<Self>) -> AnyElement {
-        let tabs = self.tabs_of(repo);
-        let theme = cx.theme().clone();
-        let mut row = h_flex().id("repo-tabs").flex_1().min_w_0().h_full().gap_0p5().items_center().overflow_x_scroll();
-        for (index, tab) in tabs.tabs.iter().enumerate() {
-            let active = tabs.active == Some(index);
-            let label = SharedString::from(label(tab));
+    /// Shows the tab the user picked in the row, History being the first. The graph and a file take the
+    /// keys at once, so that the arrows can take them back; a diff leaves them to the tabs.
+    fn pick_tab(&mut self, repo: &Path, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = index.checked_sub(1) else {
+            self.show_graph(repo, cx);
+            self.graph_with_keys = self.graph_on_screen();
+            self.root_focus.focus(window, cx);
+            return;
+        };
+        self.select_tab(repo, index, cx);
+        if let (Some(RepoTab::File { .. }), Some(panel)) = (self.active_tab(repo), self.repo_files.get(repo)) {
+            panel.update(cx, |panel, cx| panel.take_keys(window, cx));
+        }
+    }
+
+    /// The tab row of `repo`: History, which stays, then each tab opened, which closes. Those there's
+    /// no `room` for are in More.
+    fn render_tab_row(&self, repo: &Path, room: Pixels, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.tabs_of(repo);
+        let history = Tab::label("repo-history-tab", "History", "History").led(IconName::Graph);
+        let tabs = open.tabs.iter().enumerate().map(|(index, tab)| {
             let glyph = match tab {
                 RepoTab::File { .. } => IconName::File,
                 RepoTab::Commit { .. } => IconName::GitCommitVertical,
                 RepoTab::Working { .. } => IconName::PlusMinus,
                 RepoTab::Settings => IconName::Settings,
             };
-            let (select, middle, close) = (repo.to_path_buf(), repo.to_path_buf(), repo.to_path_buf());
-            row = row.child(
-                h_flex()
-                    .id(("repo-tab", index))
-                    .role(gpui::Role::Tab)
-                    .aria_label(label.clone())
-                    .flex_none()
-                    .h(px(28.))
-                    .pl_2()
-                    .pr_0p5()
-                    .gap_1p5()
-                    .items_center()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text(Text::Sm, cx)
-                    .text_color(if active { theme.foreground } else { theme.muted_foreground })
-                    .when(active, |tab| tab.bg(theme.accent))
-                    .hover(|tab| tab.bg(theme.accent))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_tab(&select, index, cx)))
-                    .on_mouse_up(
-                        MouseButton::Middle,
-                        cx.listener(move |this, _, _, cx| {
-                            this.close_tab(&middle, index, cx);
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .child(icon(glyph, IconSize::Sm))
-                    .child(div().max_w(px(220.)).truncate().child(label.clone()))
-                    .child(
-                        Button::new(("close-repo-tab", index))
-                            .icon(icon(IconName::X, IconSize::Sm))
-                            .ghost()
-                            .small()
-                            .tooltip("Close")
-                            .accessibility_label(format!("Close {label}"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.close_tab(&close, index, cx);
-                            })),
-                    ),
-            );
-        }
-        let graph = repo.to_path_buf();
-        let history = tabs.active.is_none();
+            let label = SharedString::from(label(tab));
+            Tab::label(("repo-tab", index), label.clone(), label).led(glyph).closes()
+        });
+        let tabs = std::iter::once(history).chain(tabs).collect();
+        let selected = open.active.map_or(0, |active| active + 1);
+        let (view, at) = (cx.weak_entity(), repo.to_path_buf());
+        let (closing, closed) = (view.clone(), at.clone());
+        let tabs = Tabs::new("repo-tabs", self.repo_tab_keys.clone(), tabs, selected, move |index, window, cx| {
+            let _ = view.update(cx, |this, cx| this.pick_tab(&at, index, window, cx));
+        })
+        .on_close(move |index, _, cx| {
+            let _ = closing.update(cx, |this, cx| this.close_tab(&closed, index - 1, cx));
+        })
+        .within(room - space::S * 2.);
         h_flex()
             .flex_none()
-            .h(px(36.))
-            .px_1()
-            .gap_0p5()
-            .items_center()
+            .h(tab_row_height(cx))
+            .px(space::S)
             .border_b_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .id("repo-history-tab")
-                    .role(gpui::Role::Tab)
-                    .aria_label("History")
-                    .flex_none()
-                    .h(px(28.))
-                    .px_2()
-                    .gap_1p5()
-                    .items_center()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text(Text::Sm, cx)
-                    .text_color(if history { theme.foreground } else { theme.muted_foreground })
-                    .when(history, |tab| tab.bg(theme.accent))
-                    .hover(|tab| tab.bg(theme.accent))
-                    .on_click(cx.listener(move |this, _, _, cx| this.show_graph(&graph, cx)))
-                    .child(icon(IconName::Graph, IconSize::Sm))
-                    .child("History"),
-            )
-            .child(row)
+            .border_color(cx.theme().border)
+            .child(tabs)
             .into_any_element()
     }
 
@@ -511,35 +476,17 @@ impl WorkspaceView {
             .id("repo-diff-tab")
             .size_full()
             .child(
-                h_flex()
-                    .flex_none()
-                    .h(px(40.))
-                    .px_2()
-                    .gap_2()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(diff.read(cx).render_fold(cx))
-                    .child(path_title("diff-path", path, cx))
+                file_header("diff-path", path, Some(diff.read(cx).render_fold(cx).into_any_element()), cx)
                     .children(diff.read(cx).render_counts(cx))
                     .when(!pane_visible(Pane::RepoHistory), |header| {
-                        header.child(history_button(|_, window, _| {
+                        header.child(history_button(narrow, |_, window, _| {
                             show_pane(Pane::RepoHistory);
                             window.refresh();
                         }))
                     })
                     .children(commit.map(|commit| {
                         let (repo, commit) = (repo.to_path_buf(), commit.clone());
-                        Button::new("show-in-graph")
-                            .icon(icon(IconName::Graph, IconSize::Sm))
-                            .map(
-                                |button| {
-                                    if narrow { button.tooltip("Show in graph") } else { button.label("Show in graph") }
-                                },
-                            )
-                            .accessibility_label("Show in graph")
-                            .ghost()
-                            .small()
+                        header_button("show-in-graph", IconName::Graph, "Show in graph", narrow)
                             .on_click(cx.listener(move |this, _, _, cx| this.show_in_graph(&repo, commit.clone(), cx)))
                     })),
             )
@@ -652,9 +599,11 @@ impl WorkspaceView {
             }
             self.repo_graph(repo, cx).into_any_element()
         });
-        let tabs = self.render_tab_row(repo, cx);
+        let beside = pane_visible(Pane::RepoHistory) && self.beside_tab(repo, cx).is_some();
+        let room = if beside { graph_width(window, cx) } else { workspace_width(window, cx) };
+        let tabs = self.render_tab_row(repo, room, cx);
         let main = v_flex().flex_1().min_w_0().h_full().child(tabs).child(div().flex_1().min_h_0().child(body));
-        if !pane_visible(Pane::RepoHistory) || self.beside_tab(repo, cx).is_none() {
+        if !beside {
             return main.into_any_element();
         }
         let split = beside_split(window, cx);

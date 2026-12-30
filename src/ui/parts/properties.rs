@@ -69,6 +69,11 @@ pub fn fact(name: &'static str, cx: &App) -> Div {
         )
 }
 
+/// A property that is only read, in a preview: as a [`fact`], in less room and without an inset.
+pub fn preview_fact(name: &'static str, cx: &App) -> Div {
+    h_flex().h(RowHeight::Preview.px(cx)).gap(space::S).typeset(Type::Body, cx).child(fact_name(name, cx))
+}
+
 /// The name that leads a [`fact`], as wide in every row.
 pub fn fact_name(name: &'static str, cx: &App) -> Div {
     div()

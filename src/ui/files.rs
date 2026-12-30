@@ -31,11 +31,12 @@ use crate::data::Live;
 use crate::ui::avatar::Who;
 use crate::ui::empty::empty_state;
 use crate::ui::icons::{IconName, icon};
-use crate::ui::parts::{Selectable as _, SidebarRow};
+use crate::ui::parts::{Selectable as _, SidebarRow, Tab as Choice, Tabs, heading_button, text_width};
+use crate::ui::repo_graph::NARROW;
 use crate::ui::resize_handle::{Split, pane_visible};
 use crate::ui::syntax;
 
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Text, Type, space};
 use ar_data::{Actor, Entity as _};
 use ar_repo::changes::ChangeKind;
 use ar_repo::diff::{DiffLine, LineKind};
@@ -482,6 +483,9 @@ pub struct FilesPanel {
     /// The open file's view, for its keys; focused when a file opens.
     focus: FocusHandle,
     want_focus: bool,
+    /// The header's choices, Diff or File and the layout, which the arrows move in.
+    modes: FocusHandle,
+    layouts: FocusHandle,
     subscriptions: [Subscription; 2],
     /// Highlighting the open file, off the UI thread.
     highlighting: Option<Task<()>>,
@@ -506,6 +510,8 @@ impl FilesPanel {
             view_width: Pixels::ZERO,
             focus: cx.focus_handle(),
             want_focus: false,
+            modes: cx.focus_handle(),
+            layouts: cx.focus_handle(),
             subscriptions,
             highlighting: None,
             left: None,
@@ -563,6 +569,12 @@ impl FilesPanel {
     /// What the open file's keys go to.
     pub fn focus_file(&self) -> &FocusHandle {
         &self.focus
+    }
+
+    /// Gives the open file the keys now, rather than once it's drawn.
+    pub fn take_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.want_focus = false;
+        self.focus.focus(window, cx);
     }
 
     /// Closes the open file.
@@ -976,11 +988,99 @@ impl FilesPanel {
         Some(element)
     }
 
+    /// The one row over the open file: its path, then how it shows, and the ways to the other changed
+    /// files, whose arrows are always in the same place.
+    fn render_header(&self, open: &OpenFile, layout: Layout, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        const MODES: [Mode; 2] = [Mode::Diff, Mode::File];
+        const LAYOUTS: [Layout; 2] = [Layout::Unified, Layout::Split];
+        // Not measured yet, it has the room it mostly has.
+        let narrow = self.view_width > px(0.) && self.view_width < px(NARROW);
+        let changed = self.folder.read(cx).changes.diff(&open.path).is_some();
+        let modes = changed.then(|| {
+            let (view, path) = (cx.weak_entity(), open.path.clone());
+            let choices = vec![Choice::label("mode-diff", "Diff", "Diff"), Choice::label("mode-file", "File", "File")];
+            let selected = MODES.iter().position(|mode| *mode == open.mode).unwrap_or_default();
+            Tabs::new("file-modes", self.modes.clone(), choices, selected, move |index, _, cx| {
+                let _ = view.update(cx, |this, cx| this.show(path.clone(), Some(MODES[index].clone()), None, cx));
+            })
+        });
+        let layouts = open.has_changes.then(|| {
+            let view = cx.weak_entity();
+            let choices = vec![
+                Choice::icon("layout-unified", "Unified", IconName::Rows2),
+                Choice::icon("layout-split", "Side by side", IconName::Columns2),
+            ];
+            let selected = LAYOUTS.iter().position(|one| *one == layout).unwrap_or_default();
+            Tabs::new("file-layouts", self.layouts.clone(), choices, selected, move |index, _, cx| {
+                let _ = view.update(cx, |this, cx| this.set_layout(LAYOUTS[index], cx));
+            })
+        });
+        let history = (self.histories && !pane_visible(Pane::RepoHistory)).then(|| {
+            let path = open.path.clone();
+            history_button(
+                narrow,
+                cx.listener(move |_, _, _, cx| {
+                    cx.emit(FileEvent::History(path.clone()));
+                }),
+            )
+        });
+        let absolute = self.folder.read(cx).path().join(&open.path);
+        let preview = (super::attachments::is_image(&absolute) && absolute.is_file()).then(|| {
+            header_button("preview-file-image", IconName::Image, "Preview image", narrow)
+                .on_click(move |_, window, cx| super::lightbox::open_file(&absolute, &[], window, cx))
+        });
+        file_header("open-file-name", &open.path, None, cx)
+            .children(preview)
+            .children(modes)
+            .children(layouts)
+            .children(history)
+            .children(self.render_steps(open, narrow, window, cx))
+            .into_any_element()
+    }
+
+    /// The ways to the changed files before and after `open`, and its place among them where there's room.
+    fn render_steps(
+        &self,
+        open: &OpenFile,
+        narrow: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (at, count) = self.changed_position(Some(&open.path), cx);
+        if count == 0 {
+            return None;
+        }
+        let place = at.filter(|_| !narrow).map(|at| {
+            let of = |at: usize| SharedString::from(format!("{at} of {count}"));
+            div()
+                .min_w(text_width(&of(count), Type::Meta, window, cx))
+                .text_right()
+                .typeset(Type::Meta, cx)
+                .text_color(cx.theme().muted_foreground)
+                .child(of(at + 1))
+        });
+        let steps = h_flex()
+            .flex_none()
+            .gap(space::XS)
+            .children(place)
+            .child(
+                heading_button("previous-file", IconName::ChevronUp, "Previous changed file")
+                    .tooltip("Previous changed file  [")
+                    .disabled(at.is_some_and(|at| at == 0))
+                    .on_click(cx.listener(|this, _, _, cx| this.step(-1, cx))),
+            )
+            .child(
+                heading_button("next-file", IconName::ChevronDown, "Next changed file")
+                    .tooltip("Next changed file  ]")
+                    .disabled(at.is_some_and(|at| at + 1 == count))
+                    .on_click(cx.listener(|this, _, _, cx| this.step(1, cx))),
+            );
+        Some(steps.into_any_element())
+    }
+
     #[allow(clippy::too_many_lines)]
     fn render_open(&mut self, open: &OpenFile, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let changed = self.folder.read(cx).changes.diff(&open.path).is_some();
-        let (at, count) = self.changed_position(Some(&open.path), cx);
         let layout = self.layout_of(open);
 
         // The line asked for, brought into view now that the layout is known.
@@ -996,107 +1096,7 @@ impl FilesPanel {
             }
         }
 
-        let mode_button = |id: &'static str, label: SharedString, mode: Mode, cx: &mut Context<Self>| {
-            let (path, selected) = (open.path.clone(), open.mode == mode);
-            Button::new(id).label(label).ghost().small().selected(selected).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.show(path.clone(), Some(mode.clone()), None, cx);
-                },
-            ))
-        };
-        let mut modes = h_flex().flex_none().gap_0p5();
-        if changed {
-            modes = modes.child(mode_button("mode-diff", "Diff".into(), Mode::Diff, cx)).child(mode_button(
-                "mode-file",
-                "File".into(),
-                Mode::File,
-                cx,
-            ));
-        }
-
-        let layout_button =
-            |id: &'static str, glyph: IconName, tip: &'static str, pick: Layout, cx: &mut Context<Self>| {
-                Button::new(id)
-                    .icon(icon(glyph, IconSize::Sm))
-                    .ghost()
-                    .small()
-                    .selected(layout == pick)
-                    .tooltip(tip)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_layout(pick, cx)))
-            };
-        let layouts = open.has_changes.then(|| {
-            h_flex()
-                .flex_none()
-                .gap_0p5()
-                .child(layout_button("layout-unified", IconName::Rows2, "Unified", Layout::Unified, cx))
-                .child(layout_button("layout-split", IconName::Columns2, "Side by side", Layout::Split, cx))
-        });
-        let steps = (count > 0).then(|| {
-            let previous = at.map_or(count > 0, |at| at > 0);
-            let next = at.map_or(count > 0, |at| at + 1 < count);
-            h_flex()
-                .flex_none()
-                .gap_0p5()
-                .child(
-                    Button::new("previous-file")
-                        .icon(icon(IconName::ChevronUp, IconSize::Sm))
-                        .ghost()
-                        .small()
-                        .disabled(!previous)
-                        .tooltip("Previous changed file  [")
-                        .on_click(cx.listener(|this, _, _, cx| this.step(-1, cx))),
-                )
-                .when_some(at, |this, at| {
-                    this.child(
-                        div()
-                            .text(Text::Xs, cx)
-                            .text_color(theme.muted_foreground)
-                            .child(SharedString::from(format!("{} of {count}", at + 1))),
-                    )
-                })
-                .child(
-                    Button::new("next-file")
-                        .icon(icon(IconName::ChevronDown, IconSize::Sm))
-                        .ghost()
-                        .small()
-                        .disabled(!next)
-                        .tooltip("Next changed file  ]")
-                        .on_click(cx.listener(|this, _, _, cx| this.step(1, cx))),
-                )
-        });
-        // On top, what's open; below, how it shows and where to go next.
-        let title = h_flex().h(px(40.)).pl_4().pr_2().gap_2().child(path_title("open-file-name", &open.path, cx)).when(
-            self.histories && !pane_visible(Pane::RepoHistory),
-            |title| {
-                let path = open.path.clone();
-                title.child(history_button(cx.listener(move |_, _, _, cx| {
-                    cx.emit(FileEvent::History(path.clone()));
-                })))
-            },
-        );
-        let show_modes = changed || open.mode != Mode::File;
-        let toolbar = (show_modes || layouts.is_some() || steps.is_some()).then(|| {
-            h_flex()
-                .h(px(36.))
-                .px_2()
-                .gap_2()
-                .when(show_modes, |this| this.child(modes))
-                .children(layouts)
-                .child(div().flex_1())
-                .children(steps)
-        });
-        let absolute = self.folder.read(cx).path().join(&open.path);
-        let title = title.when(super::attachments::is_image(&absolute) && absolute.is_file(), |title| {
-            title.child(
-                Button::new("preview-file-image")
-                    .icon(icon(IconName::Image, IconSize::Sm))
-                    .label("Preview image")
-                    .ghost()
-                    .small()
-                    .on_click(move |_, window, cx| super::lightbox::open_file(&absolute, &[], window, cx)),
-            )
-        });
-        let header = v_flex().flex_none().pb_1().border_b_1().border_color(theme.border).child(title).children(toolbar);
+        let header = self.render_header(open, layout, window, cx);
 
         let line = open.line;
         let (list, split) = match layout {
@@ -1282,8 +1282,31 @@ impl Render for FilesPanel {
     }
 }
 
-/// The file at `path` in the title row over it: its name, then its folder, which gives way first.
-pub(super) fn path_title(id: &'static str, path: &str, cx: &App) -> impl IntoElement + use<> {
+/// The one row over a file or its diff: what's before its name, then its path, which takes the room
+/// that what's added to the row leaves.
+pub(super) fn file_header(id: &'static str, path: &str, before: Option<AnyElement>, cx: &App) -> gpui::Div {
+    h_flex()
+        .flex_none()
+        .h(RowHeight::Heading.px(cx) + space::S)
+        .pl(if before.is_some() { space::S } else { space::L })
+        .pr(space::S)
+        .gap(space::S)
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .children(before)
+        .child(path_title(id, path, cx))
+}
+
+/// A button of a [`file_header`]: its icon and words, or the icon alone where it's `narrow`.
+pub(super) fn header_button(id: &'static str, glyph: IconName, name: &'static str, narrow: bool) -> Button {
+    if narrow {
+        return heading_button(id, glyph, name);
+    }
+    Button::new(id).icon(icon(glyph, IconSize::Sm)).label(name).accessibility_label(name).ghost().small()
+}
+
+/// The file at `path` in the row over it: its name, then its folder, which gives way first.
+fn path_title(id: &'static str, path: &str, cx: &App) -> impl IntoElement + use<> {
     let (dir, name) = split_path(path);
     let full = SharedString::from(path.to_owned());
     h_flex()
@@ -1294,14 +1317,14 @@ pub(super) fn path_title(id: &'static str, path: &str, cx: &App) -> impl IntoEle
         .flex_1()
         .min_w_0()
         .overflow_hidden()
-        .gap_1p5()
-        .text(Text::Sm, cx)
+        .gap(space::S)
+        .typeset(Type::Body, cx)
         .child(
             div()
                 .flex_shrink_0()
                 .max_w_full()
                 .truncate()
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(Type::Section.weight())
                 .child(SharedString::from(name)),
         )
         .child(div().min_w_0().truncate().text_color(cx.theme().muted_foreground).child(SharedString::from(dir)))
@@ -1313,13 +1336,11 @@ pub(super) fn history_item(open: impl Fn(&mut App) + 'static) -> PopupMenuItem {
 }
 
 /// The way to a file's history in its header, for while it isn't beside it.
-pub(super) fn history_button(open: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Button {
-    Button::new("file-history")
-        .icon(icon(IconName::History, IconSize::Sm))
-        .label("File history")
-        .ghost()
-        .small()
-        .on_click(open)
+pub(super) fn history_button(
+    narrow: bool,
+    open: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Button {
+    header_button("file-history", IconName::History, "File history", narrow).on_click(open)
 }
 
 /// One side of a side-by-side row: blank where that side has no line; `highlight` is the line the view

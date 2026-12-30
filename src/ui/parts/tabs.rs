@@ -1,19 +1,28 @@
 //! A group of tabs: a label or an icon each, with a count where there's one. The keyboard is on the
-//! group as a whole, and the arrows move between its tabs. On a track of their own they're the
-//! choices of a setting ([`Segments`]).
+//! group as a whole, and the arrows move between its tabs. Those that can be closed keep a slot for
+//! it, and in a group that knows its room, those there's none for are in More at its end. On a track
+//! of their own they're the choices of a setting ([`Segments`]).
 
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, RenderOnce,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
+    App, ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _,
+    Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, TextRun, Window, div,
+    prelude::FluentBuilder as _, px,
 };
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme as _, h_flex};
+use gpui_component::{ActiveTheme as _, Sizable as _, h_flex};
 
 use super::state::{Selectable as _, muted_ink, ring, track};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Type, space};
+
+/// The widest a label gets before it's cut short.
+const LABEL_MOST: Pixels = px(220.);
+/// The slot of what closes a tab.
+const CLOSE: Pixels = px(28.);
 
 /// What a tab shows of itself.
 #[derive(Clone)]
@@ -30,16 +39,25 @@ pub struct Tab {
     name: SharedString,
     face: Face,
     count: Option<usize>,
+    /// The icon before its label.
+    glyph: Option<IconName>,
+    closes: bool,
 }
 
-#[allow(dead_code, reason = "whether the panels' tabs are icons or labels is decided with them")]
 impl Tab {
     pub fn label(id: impl Into<ElementId>, name: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), name: name.into(), face: Face::Label(label.into()), count: None }
+        Self {
+            id: id.into(),
+            name: name.into(),
+            face: Face::Label(label.into()),
+            count: None,
+            glyph: None,
+            closes: false,
+        }
     }
 
     pub fn icon(id: impl Into<ElementId>, name: impl Into<SharedString>, glyph: IconName) -> Self {
-        Self { id: id.into(), name: name.into(), face: Face::Icon(glyph), count: None }
+        Self { id: id.into(), name: name.into(), face: Face::Icon(glyph), count: None, glyph: None, closes: false }
     }
 
     /// How many there are of what it shows.
@@ -47,6 +65,60 @@ impl Tab {
         self.count = count;
         self
     }
+
+    /// Leads its label with an icon.
+    pub fn led(mut self, glyph: IconName) -> Self {
+        self.glyph = Some(glyph);
+        self
+    }
+
+    /// Has it close, by the button at its end or a middle click ([`Tabs::on_close`]).
+    pub fn closes(mut self) -> Self {
+        self.closes = true;
+        self
+    }
+
+    /// The width of what it shows of itself: the same shown as not, so the tabs stay where they are.
+    fn face_width(&self, window: &Window, cx: &App) -> Pixels {
+        match &self.face {
+            Face::Label(label) => text_width(label, Type::Label, window, cx).min(LABEL_MOST),
+            Face::Icon(_) => IconSize::Md.px(),
+        }
+    }
+
+    fn width(&self, window: &Window, cx: &App) -> Pixels {
+        let glyph = self.glyph.map_or(px(0.), |_| IconSize::Sm.px() + space::S);
+        let count = self
+            .count
+            .map_or(px(0.), |count| space::XS + text_width(&count.to_string().into(), Type::Count, window, cx));
+        let end = if self.closes { CLOSE } else { space::S };
+        space::S + glyph + self.face_width(window, cx) + count + end
+    }
+}
+
+/// How wide `text` is on one line, as what it is.
+pub fn text_width(text: &SharedString, what: Type, window: &Window, cx: &App) -> Pixels {
+    let theme = cx.theme();
+    let run = TextRun {
+        len: text.len(),
+        font: gpui::Font { weight: what.weight(), ..gpui::font(theme.font_family.clone()) },
+        color: theme.foreground,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window.text_system().shape_line(text.clone(), what.text().px(cx), &[run], None).width.ceil()
+}
+
+/// How many of the tabs, by their `widths`, fit in `room`. When not all do, the More button after
+/// them fits too: `more` wide or as wide as a tab it holds, whose name it takes, and its `caret`.
+pub fn tabs_that_fit(widths: &[Pixels], more: Pixels, caret: Pixels, room: Pixels) -> usize {
+    let taken = |count: usize| widths[..count].iter().fold(px(0.), |sum, width| sum + *width + space::XS);
+    if taken(widths.len()) - space::XS <= room {
+        return widths.len();
+    }
+    let button = |count: usize| widths[count..].iter().fold(more, |widest, width| widest.max(*width)) + caret;
+    (0..widths.len()).rev().find(|count| taken(*count) + button(*count) <= room).unwrap_or(0)
 }
 
 type OnPick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -59,6 +131,8 @@ pub struct Tabs {
     tabs: Vec<Tab>,
     selected: usize,
     on_pick: OnPick,
+    on_close: Option<OnPick>,
+    room: Option<Pixels>,
     /// The choices of a setting, on a track that joins them.
     choices: bool,
 }
@@ -72,7 +146,29 @@ impl Tabs {
         selected: usize,
         on_pick: impl Fn(usize, &mut Window, &mut App) + 'static,
     ) -> Self {
-        Self { id: id.into(), focus, tabs, selected, on_pick: Rc::new(on_pick), choices: false }
+        Self {
+            id: id.into(),
+            focus,
+            tabs,
+            selected,
+            on_pick: Rc::new(on_pick),
+            on_close: None,
+            room: None,
+            choices: false,
+        }
+    }
+
+    /// Closes the tab at the index it's given.
+    pub fn on_close(mut self, close: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(close));
+        self
+    }
+
+    /// Keeps the group in `room`: the tabs past it are in More, which takes the name of the one shown.
+    /// The first always has its place.
+    pub fn within(mut self, room: Pixels) -> Self {
+        self.room = Some(room);
+        self
     }
 }
 
@@ -101,7 +197,7 @@ impl RenderOnce for Segments {
         let Self { id, choices, selected, on_pick } = self;
         let key = SharedString::from(format!("{id}-focus"));
         let focus = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle()).read(cx).clone();
-        Tabs { id: id.into(), focus, tabs: choices, selected, on_pick, choices: true }
+        Tabs { id: id.into(), focus, tabs: choices, selected, on_pick, on_close: None, room: None, choices: true }
     }
 }
 
@@ -117,9 +213,90 @@ fn stepped(key: &str, selected: usize, count: usize) -> Option<usize> {
     }
 }
 
+/// What closes the tab at `index`, in its slot.
+fn close_button(name: &SharedString, index: usize, close: OnPick) -> impl IntoElement + use<> {
+    h_flex().flex_none().size(CLOSE).justify_center().child(
+        Button::new(("close-tab", index))
+            .icon(icon(IconName::X, IconSize::Sm))
+            .ghost()
+            .small()
+            .tooltip("Close")
+            .accessibility_label(format!("Close {name}"))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                close(index, window, cx);
+            }),
+    )
+}
+
+/// The tabs from `first` on, those there's no room for, behind one button. While one of them is shown
+/// it has that one's name, and what closes it.
+fn more(
+    tabs: Vec<Tab>,
+    first: usize,
+    selected: usize,
+    pick: OnPick,
+    close: Option<OnPick>,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let shown = selected.checked_sub(first).and_then(|at| tabs.get(at)).cloned();
+    let theme = cx.theme();
+    let ink = if shown.is_some() { theme.foreground } else { theme.muted_foreground };
+    let label = shown.as_ref().map(|tab| match &tab.face {
+        Face::Label(label) => label.clone(),
+        Face::Icon(_) => tab.name.clone(),
+    });
+    let name = shown.as_ref().map(|tab| tab.name.clone());
+    let width = shown.as_ref().map(|tab| tab.face_width(window, cx));
+    let button = Button::new("more-tabs")
+        .ghost()
+        .small()
+        .h(RowHeight::Heading.px(cx) - space::XS)
+        .px(space::S)
+        .accessibility_label("More tabs")
+        .child(
+            h_flex()
+                .gap(space::S)
+                .typeset(if shown.is_some() { Type::Label } else { Type::Body }, cx)
+                .text_color(ink)
+                .children(shown.as_ref().and_then(|tab| tab.glyph).map(|glyph| icon(glyph, IconSize::Sm)))
+                .child(
+                    h_flex()
+                        .gap(space::XS)
+                        .child(
+                            div()
+                                .truncate()
+                                .when_some(width, gpui::Styled::w)
+                                .child(label.unwrap_or_else(|| "More".into())),
+                        )
+                        .child(icon(IconName::ChevronDown, IconSize::Sm)),
+                ),
+        )
+        .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
+            tabs.iter().enumerate().fold(menu, |menu, (at, tab)| {
+                let (index, pick) = (first + at, pick.clone());
+                menu.item(
+                    PopupMenuItem::new(tab.name.clone())
+                        .checked(index == selected)
+                        .on_click(move |_, window, cx| pick(index, window, cx)),
+                )
+            })
+        });
+    let close = shown.filter(|tab| tab.closes).zip(close);
+    h_flex()
+        .id("more-tabs-slot")
+        .flex_none()
+        .when_some(name, |slot, name| slot.role(gpui::Role::Tab).aria_label(name).aria_selected(true))
+        .rounded(theme.radius)
+        .selectable(selected >= first, cx)
+        .child(button)
+        .children(close.map(|(tab, close)| close_button(&tab.name, selected, close)))
+}
+
 impl RenderOnce for Tabs {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { id, focus, tabs, selected, on_pick, choices } = self;
+        let Self { id, focus, mut tabs, selected, on_pick, on_close, room, choices } = self;
         // The one shown stays in view where they don't all fit.
         let shown = window.use_keyed_state(id.clone(), cx, |_, _| (ScrollHandle::new(), usize::MAX));
         let scroll = shown.update(cx, |(scroll, last), _| {
@@ -136,6 +313,17 @@ impl RenderOnce for Tabs {
         } else {
             (gpui::Role::TabList, gpui::Role::Tab)
         };
+        let hidden = room.map_or_else(Vec::new, |room| {
+            let widths: Vec<Pixels> = tabs.iter().map(|tab| tab.width(window, cx)).collect();
+            let word = text_width(&"More".into(), Type::Label, window, cx) + space::S * 2.;
+            // Beside the name of one that closes, its slot is no longer the space at the end.
+            let end = if tabs.iter().any(|tab| tab.closes) { space::S } else { px(0.) };
+            let fit = tabs_that_fit(&widths, word, IconSize::Sm.px() + space::XS + end, room).max(1);
+            tabs.split_off(fit.min(tabs.len()))
+        });
+        let more = (!hidden.is_empty())
+            .then(|| more(hidden, tabs.len(), selected, on_pick.clone(), on_close.clone(), window, cx));
+        let widths: Vec<Pixels> = tabs.iter().map(|tab| tab.face_width(window, cx)).collect();
         h_flex()
             .id(id)
             .role(group)
@@ -161,9 +349,11 @@ impl RenderOnce for Tabs {
                     handle.focus(window, cx);
                 }
             })
-            .children(tabs.into_iter().enumerate().map(|(index, tab)| {
+            .children(tabs.into_iter().zip(widths).enumerate().map(|(index, (tab, width))| {
                 let (here, pick) = (index == selected, on_pick.clone());
                 let name = tab.name.clone();
+                let close = on_close.clone().filter(|_| tab.closes);
+                let middle = close.clone();
                 h_flex()
                     .id(tab.id)
                     .role(one)
@@ -172,33 +362,64 @@ impl RenderOnce for Tabs {
                     .when(here, gpui::StatefulInteractiveElement::aria_active_descendant)
                     .flex_none()
                     .h(segment)
-                    .px(space::S)
-                    .gap(space::XS)
+                    .pl(space::S)
+                    .when(close.is_none(), |this| this.pr(space::S))
                     .rounded(cx.theme().radius)
                     .cursor_pointer()
                     .typeset(Type::Body, cx)
                     .text_color(cx.theme().muted_foreground)
                     .selectable(here, cx)
                     .on_click(move |_, window, cx| pick(index, window, cx))
+                    .when_some(middle, |this, close| {
+                        this.on_mouse_up(MouseButton::Middle, move |_, window, cx| {
+                            cx.stop_propagation();
+                            close(index, window, cx);
+                        })
+                    })
+                    .children(tab.glyph.map(|glyph| div().flex_none().mr(space::S).child(icon(glyph, IconSize::Sm))))
                     .map(|this| match tab.face {
-                        Face::Label(label) => this.child(label),
-                        Face::Icon(glyph) => this
-                            .child(icon(glyph, IconSize::Md))
-                            .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx)),
+                        Face::Label(label) => {
+                            let tip = name.clone();
+                            this.child(div().w(width).truncate().child(label)).when(width >= LABEL_MOST, |this| {
+                                this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                            })
+                        }
+                        Face::Icon(glyph) => {
+                            let tip = name.clone();
+                            this.child(icon(glyph, IconSize::Md))
+                                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        }
                     })
                     .children(tab.count.map(|count| {
                         div()
+                            .ml(space::XS)
                             .typeset(Type::Count, cx)
                             .text_color(muted_ink(here, cx))
                             .child(SharedString::from(count.to_string()))
                     }))
+                    .children(close.map(|close| close_button(&name, index, close)))
             }))
+            .children(more)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::stepped;
+    use super::{stepped, tabs_that_fit};
+    use gpui::px;
+
+    #[test]
+    fn tabs_without_room_go_into_more() {
+        let widths = [px(40.), px(60.), px(50.), px(100.)];
+        let fit = |room| tabs_that_fit(&widths, px(45.), px(18.), px(room));
+        // All of them with the gaps between, and no More.
+        assert_eq!(fit(262.), 4);
+        // More takes the name of the widest it holds.
+        assert_eq!(fit(261.), 2, "40 + 60 + 50, three gaps and 118 are 280");
+        assert_eq!(fit(226.), 2);
+        assert_eq!(fit(225.), 1);
+        assert_eq!(fit(10.), 0);
+    }
 
     #[test]
     fn the_arrows_stop_at_the_ends() {

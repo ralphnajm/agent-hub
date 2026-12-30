@@ -22,17 +22,17 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, ElementId, Entity, FontWeight, Global,
-    HighlightStyle, Hsla, InteractiveElement as _, InteractiveText, IntoElement, MouseDownEvent, ParentElement as _,
-    Pixels, Point, Render, ScrollEvent, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    StyledText, Subscription, Task, WeakEntity, Window, accesskit::Role, anchored, canvas, deferred, div, point,
-    prelude::FluentBuilder as _, px, size,
+    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, ElementId, Entity, Global, HighlightStyle, Hsla,
+    InteractiveElement as _, InteractiveText, IntoElement, MouseDownEvent, ParentElement as _, Pixels, Point, Render,
+    ScrollEvent, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task,
+    WeakEntity, Window, accesskit::Role, anchored, canvas, deferred, div, point, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::{ActiveTheme as _, ThemeStyled as _, h_flex, v_flex};
 
 use super::avatar::face;
 use super::icons::{IconName, icon};
-use super::sizes::{IconSize, SizeExt as _, Text};
+use super::parts::preview_fact;
+use super::sizes::{IconSize, SizeExt as _, Type, space};
 use super::thread_route::Route;
 use super::workspace::WorkspaceView;
 use ar_agents::AgentKind;
@@ -40,7 +40,7 @@ use ar_repo::files::FileChange;
 use ar_store::threads::{ThreadState, ago};
 use ar_tasks::documents::DocId;
 use ar_tasks::model::PullRequestState;
-use ar_tasks::{AgentSpec, Assignee, Party, Priority, PullRequestOn, PullRequestRef, Status, TaskId, Tasks, ThreadRef};
+use ar_tasks::{Assignee, Party, Priority, PullRequestOn, PullRequestRef, Status, TaskId, Tasks, ThreadRef};
 
 /// How long the pointer rests on a link before its card opens.
 pub const OPEN_DELAY: Duration = Duration::from_millis(350);
@@ -48,10 +48,10 @@ pub const OPEN_DELAY: Duration = Duration::from_millis(350);
 /// enough to cross from one to the other.
 const CLOSE_DELAY: Duration = Duration::from_millis(200);
 /// The card's width, at most.
-const WIDTH: f32 = 320.;
+const WIDTH: f32 = 344.;
 /// The space between a link and its card, and the card and the window's edge.
 const GAP: f32 = 4.;
-const MARGIN: f32 = 8.;
+const MARGIN: f32 = 12.;
 /// How much of a ticket's purpose the card shows, at most, in characters.
 const EXCERPT_MOST: usize = 220;
 
@@ -243,7 +243,7 @@ impl Render for HoverCards {
         let card_bounds = self.card_bounds.clone();
         let open = self.open.is_some();
         // Painted after every link of the frame was drawn, and listens for what closes the card,
-        // or keeps one from opening: a click elsewhere (which may open what a link points at) or a scroll.
+        // or keeps one from opening: a click or a scroll elsewhere (a click may open what a link points at).
         let watch = canvas(
             |_, _, _| {},
             move |_, (), window, cx| {
@@ -256,8 +256,9 @@ impl Render for HoverCards {
                     }
                 });
                 let close = this.clone();
-                window.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| {
-                    if phase.capture() {
+                let card = card_bounds.clone();
+                window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+                    if phase.capture() && !(open && card.get().contains(&event.position)) {
                         close.update(cx, Self::dismiss);
                     }
                 });
@@ -436,6 +437,8 @@ pub enum Kind {
 pub struct State {
     pub label: String,
     pub tone: Tone,
+    /// The icon the state has elsewhere, in the color of its tone.
+    pub glyph: Option<IconName>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -500,13 +503,18 @@ impl Fact {
 }
 
 fn state(label: impl Into<String>, tone: Tone) -> State {
-    State { label: label.into(), tone }
+    State { label: label.into(), tone, glyph: None }
 }
 
-/// How the app names people (in full) and agents, for the cards.
+impl State {
+    fn led(self, glyph: IconName) -> Self {
+        Self { glyph: Some(glyph), ..self }
+    }
+}
+
+/// How the app names people, in full, for the cards.
 pub struct Names<'a> {
     pub assignee: &'a dyn Fn(&Assignee) -> String,
-    pub agent: &'a dyn Fn(&AgentSpec) -> String,
 }
 
 /// The card of something that isn't there anymore.
@@ -531,7 +539,11 @@ fn status_state(status: Status) -> State {
         Status::Blocked => Tone::Danger,
         Status::Done => Tone::Success,
     };
-    state(status.label(), tone)
+    let state = state(status.label(), tone);
+    match super::task_filters::status_mark(status) {
+        super::filter::Mark::Icon(glyph, _) => state.led(glyph),
+        _ => state,
+    }
 }
 
 fn priority_name(priority: Priority) -> &'static str {
@@ -551,14 +563,14 @@ pub fn ticket_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, now: i64) -> Ca
     if task.deleted {
         return deleted(Kind::Ticket, Some(task.key()), Some(&task.title));
     }
-    let assignee = fact("Assignee", (names.assignee)(&task.assignee)).naming(task.assignee.party());
-    let mut facts = vec![fact("Priority", priority_name(task.priority)), assignee];
+    let mut facts = vec![fact("Priority", priority_name(task.priority))];
+    // What isn't set isn't said.
+    if let Some(party) = task.assignee.party() {
+        facts.push(fact("Assignee", (names.assignee)(&task.assignee)).naming([party]));
+    }
     if let Some(delegate) = &task.delegate {
         let value = (names.assignee)(&Assignee::from(delegate.clone()));
         facts.push(fact("Delegate", value).naming([delegate.clone()]));
-    }
-    if let Some(agent) = &task.agent {
-        facts.push(fact("Model", (names.agent)(agent)));
     }
     if let Some(repo) = &task.repo {
         facts.push(fact("Repo", super::sidebar::path_name(repo)));
@@ -574,7 +586,7 @@ pub fn ticket_card(id: TaskId, tasks: &Tasks, names: &Names<'_>, now: i64) -> Ca
             1 => " · 1 open thread".to_owned(),
             open => format!(" · {open} open threads"),
         };
-        facts.push(fact("Pull request", format!("{} · {}{threads}", review.key(), state.label())));
+        facts.push(fact("PR", format!("{} · {}{threads}", review.key(), state.label())));
     }
     // Whether its plan waits on approval, or is approved.
     if let Some(plan) = tasks.plan(id)
@@ -649,7 +661,7 @@ pub fn review_card(name: PullRequestRef, tasks: &Tasks, names: &Names<'_>, facts
         kind: Kind::Review,
         id: Some(review.key()),
         title: review.title.clone(),
-        state: Some(state(label, tone)),
+        state: Some(state(label, tone).led(super::pull_request::state_glyph(review))),
         facts: lines,
         excerpt: None,
         lines: None,
@@ -688,23 +700,25 @@ pub struct ThreadFacts {
 pub fn thread_card(facts: Option<&ThreadFacts>, now: i64) -> Card {
     let Some(facts) = facts else { return deleted(Kind::Thread(None), None, Some("Chat")) };
     let state = if facts.asking {
-        Some(state("Waiting for you", Tone::Warning))
+        Some(state("Waiting for you", Tone::Warning).led(IconName::CircleAlert))
     } else if let Some(works) = &facts.bot_works {
-        Some(state(works.clone(), Tone::Info))
+        Some(state(works.clone(), Tone::Info).led(IconName::CircleHalf))
     } else {
-        match facts.state {
-            ThreadState::Running => Some(state("Running", Tone::Info)),
-            ThreadState::Idle if facts.background => Some(state("Running in background", Tone::Info)),
-            ThreadState::Idle => Some(state("Idle", Tone::Muted)),
-            ThreadState::Interrupted => Some(state("Interrupted", Tone::Warning)),
-            ThreadState::Failed => Some(state("Failed", Tone::Danger)),
-            ThreadState::Paused => match &facts.paused_until {
-                Some(until) => Some(state(format!("Paused until {until}"), Tone::Warning)),
-                None => Some(state("Paused", Tone::Warning)),
-            },
-            ThreadState::Retrying => Some(state("Retrying", Tone::Warning)),
-            ThreadState::Done => Some(state("Done", Tone::Success)),
-        }
+        Some(match facts.state {
+            ThreadState::Running => state("Running", Tone::Info).led(IconName::CircleHalf),
+            ThreadState::Idle if facts.background => {
+                state("Running in background", Tone::Info).led(IconName::CircleHalf)
+            }
+            ThreadState::Idle => state("Idle", Tone::Muted).led(IconName::Circle),
+            ThreadState::Interrupted => state("Interrupted", Tone::Warning).led(IconName::CircleAlert),
+            ThreadState::Failed => state("Failed", Tone::Danger).led(IconName::CircleX),
+            ThreadState::Paused => {
+                let until = facts.paused_until.as_ref().map_or_default(|until| format!(" until {until}"));
+                state(format!("Paused{until}"), Tone::Warning).led(IconName::CirclePause)
+            }
+            ThreadState::Retrying => state("Retrying", Tone::Warning).led(IconName::RotateCw),
+            ThreadState::Done => state("Done", Tone::Success).led(IconName::CircleCheck),
+        })
     };
     let label = if facts.agent == AgentKind::Hub { "Model" } else { "Agent" };
     let mut lines = vec![fact(label, facts.face.clone())];
@@ -712,7 +726,7 @@ pub fn thread_card(facts: Option<&ThreadFacts>, now: i64) -> Card {
         lines.push(fact("Works on", format!("{task} {title}")));
     }
     if let Some((review, review_state)) = &facts.review {
-        lines.push(fact("Pull request", format!("{review} · {review_state}")));
+        lines.push(fact("PR", format!("{review} · {review_state}")));
     }
     let title = facts.title.trim();
     Card {
@@ -735,7 +749,7 @@ pub fn document_card(key: DocId, found: Option<(&str, &str, bool)>) -> Card {
         kind: Kind::Document,
         id: Some(key.to_string()),
         title: title.to_owned(),
-        state: archived.then(|| state("Archived", Tone::Warning)),
+        state: archived.then(|| state("Archived", Tone::Warning).led(IconName::Archive)),
         facts: vec![fact("Folder", place)],
         excerpt: None,
         lines: None,
@@ -753,7 +767,7 @@ pub fn file_card(path: &str, line: Option<u32>, change: Option<&FileChange>) -> 
         kind: Kind::File,
         id: None,
         title: path.to_owned(),
-        state: change.map(|change| State { label: change.kind.label().to_owned(), tone: Tone::Warning }),
+        state: change.map(|change| state(change.kind.label(), Tone::Warning).led(IconName::PlusMinus)),
         facts,
         excerpt: None,
         lines: change.map(|change| (change.additions, change.deletions)).filter(|(added, removed)| added + removed > 0),
@@ -799,8 +813,7 @@ impl WorkspaceView {
             let party = assignee.party();
             party.map_or_else(|| self.assignee_name(assignee), |party| super::avatar::name_in_full(&party, cx))
         };
-        let agent = |spec: &AgentSpec| self.agent_spec_name(spec, cx);
-        let names = Names { assignee: &assignee, agent: &agent };
+        let names = Names { assignee: &assignee };
         match target {
             Target::Ticket(id) => ticket_card(*id, tasks, &names, now),
             Target::Review(name) => {
@@ -873,90 +886,75 @@ fn tone_color(tone: Tone, cx: &App) -> Hsla {
     }
 }
 
+/// The card: what it's of and where that stands on top, then its title, what's known of it and how it
+/// starts, all on one left edge.
 fn render_card(card: &Card, window: &Window, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let mark = match &card.kind {
-        Kind::Ticket => icon(IconName::Kanban, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
-        Kind::Review => icon(IconName::Eye, IconSize::Md).text_color(theme.primary).into_any_element(),
-        Kind::Document => icon(IconName::FileText, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
+    let muted = theme.muted_foreground;
+    let glyph = |name| icon(name, IconSize::Sm).text_color(muted).into_any_element();
+    let (mark, kind) = match &card.kind {
+        Kind::Ticket => (glyph(IconName::Kanban), "Ticket"),
+        Kind::Review => (glyph(IconName::GitPullRequest), "Pull request"),
+        Kind::Document => (glyph(IconName::FileText), "Document"),
         Kind::Thread(Some((agent, model))) => {
-            super::models::mark(*agent, model.as_deref()).size(IconSize::Md.px()).into_any_element()
+            (super::models::mark(*agent, model.as_deref()).size(IconSize::Sm.px()).into_any_element(), "Chat")
         }
-        Kind::Thread(None) => icon(IconName::Chats, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
-        Kind::File => icon(IconName::File, IconSize::Md).text_color(theme.muted_foreground).into_any_element(),
+        Kind::Thread(None) => (glyph(IconName::Chats), "Chat"),
+        Kind::File => (glyph(IconName::File), "File"),
     };
-    let width = px(WIDTH).min(window.viewport_size().width - px(2. * MARGIN));
+    // What has a key is called by it.
+    let key = card.id.clone().map_or_else(|| kind.into(), SharedString::from);
+    let room = window.viewport_size();
+    let top = h_flex()
+        .gap(space::S)
+        .typeset(Type::Meta, cx)
+        .child(h_flex().flex_1().min_w_0().gap(space::XS).text_color(muted).child(mark).child(key))
+        .children(card.state.as_ref().map(|state| {
+            let color = tone_color(state.tone, cx);
+            h_flex()
+                .flex_none()
+                .gap(space::XS)
+                .children(state.glyph.map(|glyph| icon(glyph, IconSize::Sm).text_color(color)))
+                .child(SharedString::from(state.label.clone()))
+        }));
+    let title = div()
+        .typeset(Type::Label, cx)
+        .when(card.kind == Kind::File, |title| title.font_family(theme.mono_font_family.clone()))
+        .line_clamp(2)
+        .text_ellipsis()
+        .child(SharedString::from(card.title.clone()));
+    let facts = card.facts.iter().map(|fact| {
+        preview_fact(fact.label, cx)
+            .children(fact.parties.iter().map(|party| face(party, IconSize::Md, cx)))
+            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(fact.value.clone())))
+    });
     v_flex()
         .id("hover-card-content")
         .role(Role::Tooltip)
         .aria_label(card.label())
         .aria_description(card.description())
-        .w(width)
-        .p_3()
-        .gap_2()
+        .w(px(WIDTH).min(room.width - px(2. * MARGIN)))
+        .max_h(room.height - px(2. * MARGIN))
+        .overflow_y_scroll()
+        .p(space::M)
+        .gap(space::S)
         .popover_style(cx)
-        .text(Text::Sm, cx)
-        .child(
-            h_flex()
-                .gap_2()
-                .items_start()
-                .child(div().flex_none().pt_0p5().child(mark))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_0p5()
-                        .children(card.id.clone().map(|id| {
-                            div().text(Text::Xs, cx).text_color(theme.muted_foreground).child(SharedString::from(id))
-                        }))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .when(card.kind == Kind::File, |title| {
-                                    title.font_family(theme.mono_font_family.clone()).text(Text::Sm, cx)
-                                })
-                                .line_clamp(2)
-                                .child(SharedString::from(card.title.clone())),
-                        ),
-                )
-                .children(card.state.as_ref().map(|state| {
-                    let color = tone_color(state.tone, cx);
-                    div()
-                        .flex_none()
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded(theme.radius)
-                        .border_1()
-                        .border_color(color.opacity(0.4))
-                        .text(Text::Xs, cx)
-                        .text_color(color)
-                        .child(SharedString::from(state.label.clone()))
-                })),
-        )
-        .when(!card.facts.is_empty(), |this| {
-            this.child(v_flex().gap_1().children(card.facts.iter().map(|fact| {
-                h_flex()
-                    .gap_2()
-                    .items_start()
-                    .child(div().w(px(76.)).flex_none().text_color(theme.muted_foreground).child(fact.label))
-                    // Down to the middle of the line of text beside them.
-                    .children(fact.parties.iter().map(|party| div().pt_0p5().child(face(party, IconSize::Md, cx))))
-                    .child(div().flex_1().min_w_0().truncate().child(SharedString::from(fact.value.clone())))
-            })))
-        })
+        .typeset(Type::Body, cx)
+        .child(top)
+        .child(title)
+        .when(!card.facts.is_empty(), |this| this.child(v_flex().children(facts)))
         .children(
             card.excerpt.clone().map(|excerpt| {
-                div().text_color(theme.muted_foreground).line_clamp(3).child(SharedString::from(excerpt))
+                div().text_color(muted).line_clamp(2).text_ellipsis().child(SharedString::from(excerpt))
             }),
         )
         .when(card.lines.is_some() || card.footer.is_some(), |this| {
             this.child(
                 h_flex()
-                    .gap_2()
-                    .text(Text::Xs, cx)
-                    .text_color(theme.muted_foreground)
+                    .gap(space::S)
+                    .typeset(Type::Meta, cx)
+                    .text_color(muted)
                     .children(card.lines.map(|(added, removed)| super::files::line_counts(added, removed, cx)))
-                    .child(div().flex_1())
                     .children(card.footer.clone().map(SharedString::from)),
             )
         })
@@ -971,16 +969,14 @@ mod tests {
     use ar_repo::changes::ChangeKind;
     use ar_tasks::model::ReviewRequest;
     use ar_tasks::permissions::Role;
-    use ar_tasks::{NewPullRequest, NewTask, Op};
+    use ar_tasks::{AgentSpec, NewPullRequest, NewTask, Op};
 
-    fn names() -> (impl Fn(&Assignee) -> String, impl Fn(&AgentSpec) -> String) {
-        let assignee = |assignee: &Assignee| match assignee {
+    fn assignee(assignee: &Assignee) -> String {
+        match assignee {
             Assignee::Unassigned => "No assignee".to_owned(),
             Assignee::Person { .. } if assignee.is_operator() => "You".to_owned(),
             Assignee::Person { id } | Assignee::Bot { id } => id.clone(),
-        };
-        let agent = |spec: &AgentSpec| format!("{} · {}", spec.kind.name(), spec.model.as_deref().unwrap_or("default"));
-        (assignee, agent)
+        }
     }
 
     fn create(tasks: &mut Tasks, task: NewTask) -> TaskId {
@@ -1013,17 +1009,16 @@ mod tests {
                 ..work("Ticket cards")
             },
         );
-        let (assignee, agent) = names();
-        let card = ticket_card(id, &tasks, &Names { assignee: &assignee, agent: &agent }, 1_000 + 2 * 3_600);
+        let card = ticket_card(id, &tasks, &Names { assignee: &assignee }, 1_000 + 2 * 3_600);
         assert_eq!(card.kind, Kind::Ticket);
         assert_eq!(card.id.as_deref(), Some("AH-2"));
         assert_eq!(card.title, "Ticket cards");
-        assert_eq!(card.state, Some(state("To do", Tone::Muted)));
+        assert_eq!(card.state, Some(state("To do", Tone::Muted).led(IconName::Circle)));
         assert_eq!(fact_of(&card, "Priority"), Some("High"));
         assert_eq!(fact_of(&card, "Assignee"), Some("You"));
         let assignee = card.facts.iter().find(|fact| fact.label == "Assignee").unwrap();
         assert_eq!(assignee.parties, [Party::operator()]);
-        assert_eq!(fact_of(&card, "Model"), Some("Claude Code · opus"));
+        assert_eq!(fact_of(&card, "Model"), None, "what it runs on is on its page");
         assert_eq!(fact_of(&card, "Repo"), Some("app"));
         assert_eq!(fact_of(&card, "Parent"), Some("AH-1 Ship hover cards"));
         assert_eq!(fact_of(&card, "Review"), None);
@@ -1038,8 +1033,7 @@ mod tests {
         let mut tasks = Tasks::default();
         let id = create(&mut tasks, work("Gone soon"));
         tasks.apply(&Role::Operator, Op::Delete { id, with_subtasks: false }, 1_001).unwrap();
-        let (assignee, agent) = names();
-        let names = Names { assignee: &assignee, agent: &agent };
+        let names = Names { assignee: &assignee };
         let card = ticket_card(id, &tasks, &names, 1_002);
         assert_eq!(card.title, "Gone soon");
         assert_eq!(card.state, Some(state("Deleted", Tone::Muted)));
@@ -1072,12 +1066,11 @@ mod tests {
         };
         let op = Op::RequestReview { review: new, texts: ar_tasks::pull_request_threads::Texts::new() };
         let review = tasks.apply(&Role::App, op, 1_000).unwrap().review.unwrap();
-        let (assignee, agent) = names();
         let facts = PullRequestFacts { requester: Some("Claude Code".into()) };
-        let card = review_card(review.into(), &tasks, &Names { assignee: &assignee, agent: &agent }, &facts, 1_060);
+        let card = review_card(review.into(), &tasks, &Names { assignee: &assignee }, &facts, 1_060);
         assert_eq!(card.kind, Kind::Review);
         assert_eq!((card.id.as_deref(), card.title.as_str()), (Some("PR-1"), "Check the greeting"));
-        assert_eq!(card.state, Some(state("Review requested", Tone::Accent)));
+        assert_eq!(card.state, Some(state("Review requested", Tone::Accent).led(IconName::Eye)));
         assert_eq!(fact_of(&card, "Ticket"), Some("AH-1 Greet by name"));
         assert_eq!(fact_of(&card, "Round"), None);
         assert_eq!(fact_of(&card, "Files"), Some("2 files"));
@@ -1086,11 +1079,8 @@ mod tests {
         assert_eq!(card.lines, None);
         assert_eq!(card.footer.as_deref(), Some("Updated 1m ago"));
         // Its ticket's card says where its review stands.
-        let names = Names { assignee: &assignee, agent: &agent };
-        assert_eq!(
-            fact_of(&ticket_card(ticket, &tasks, &names, 1_060), "Pull request"),
-            Some("PR-1 · Review requested")
-        );
+        let names = Names { assignee: &assignee };
+        assert_eq!(fact_of(&ticket_card(ticket, &tasks, &names, 1_060), "PR"), Some("PR-1 · Review requested"));
 
         // Changes requested with a comment: the author's turn, an open thread, and nothing stands out.
         let comment = ar_tasks::model::LineComment {
@@ -1112,16 +1102,16 @@ mod tests {
         };
         tasks.apply(&Role::Operator, Op::Answer { id: review, answer }, 1_030).unwrap();
         let card = review_card(review.into(), &tasks, &names, &facts, 1_150);
-        assert_eq!(card.state, Some(state("Changes requested", Tone::Muted)));
+        assert_eq!(card.state, Some(state("Changes requested", Tone::Muted).led(IconName::Chat)));
         assert_eq!(fact_of(&card, "Threads"), Some("1 open"));
         assert_eq!(fact_of(&card, "Waiting on"), Some("Claude Code"));
         assert_eq!(card.footer.as_deref(), Some("Updated 2m ago"));
         assert_eq!(
-            fact_of(&ticket_card(ticket, &tasks, &names, 1_060), "Pull request"),
+            fact_of(&ticket_card(ticket, &tasks, &names, 1_060), "PR"),
             Some("PR-1 · Changes requested · 1 open thread")
         );
         // A ticket's id doesn't name a review; a task id the review had does.
-        let names = Names { assignee: &assignee, agent: &agent };
+        let names = Names { assignee: &assignee };
         let by_ticket = review_card(PullRequestRef::Task(ticket), &tasks, &names, &facts, 1_060);
         assert_eq!(by_ticket.state, Some(state("Deleted", Tone::Muted)));
         // As the migration that made reviews records left one that was t71.
@@ -1151,20 +1141,32 @@ mod tests {
         let card = thread_card(Some(&facts), 1_000 + 300);
         assert_eq!(card.kind, Kind::Thread(Some((AgentKind::Claude, facts.model.clone()))));
         assert_eq!(card.title, "Add hover cards");
-        assert_eq!(card.state, Some(state("Paused until 14:05", Tone::Warning)));
+        assert_eq!(card.state, Some(state("Paused until 14:05", Tone::Warning).led(IconName::CirclePause)));
         assert_eq!(fact_of(&card, "Agent"), Some("Claude Code · Opus 5"));
         assert_eq!(fact_of(&card, "Works on"), Some("AH-91 Hover cards"));
         assert_eq!(card.footer.as_deref(), Some("Active 5m ago"));
         assert_eq!(fact_of(&card, "Review"), None);
         let background = ThreadFacts { state: ThreadState::Idle, background: true, ..facts.clone() };
-        assert_eq!(thread_card(Some(&background), 1_000).state, Some(state("Running in background", Tone::Info)));
+        assert_eq!(
+            thread_card(Some(&background), 1_000).state,
+            Some(state("Running in background", Tone::Info).led(IconName::CircleHalf))
+        );
         let running = ThreadFacts { state: ThreadState::Running, ..facts.clone() };
-        assert_eq!(thread_card(Some(&running), 1_000).state, Some(state("Running", Tone::Info)));
+        assert_eq!(
+            thread_card(Some(&running), 1_000).state,
+            Some(state("Running", Tone::Info).led(IconName::CircleHalf))
+        );
         // A bot's chat says what of the bot's works, also while a limit holds the chat itself.
         let bot = ThreadFacts { bot_works: Some("2 agents working".into()), ..facts.clone() };
-        assert_eq!(thread_card(Some(&bot), 1_000).state, Some(state("2 agents working", Tone::Info)));
+        assert_eq!(
+            thread_card(Some(&bot), 1_000).state,
+            Some(state("2 agents working", Tone::Info).led(IconName::CircleHalf))
+        );
         let asks = ThreadFacts { asking: true, ..bot };
-        assert_eq!(thread_card(Some(&asks), 1_000).state, Some(state("Waiting for you", Tone::Warning)));
+        assert_eq!(
+            thread_card(Some(&asks), 1_000).state,
+            Some(state("Waiting for you", Tone::Warning).led(IconName::CircleAlert))
+        );
         // A thread that asked for a review is idle, not in review: the review has its own state.
         let asked = ThreadFacts {
             state: ThreadState::Idle,
@@ -1172,12 +1174,18 @@ mod tests {
             ..facts.clone()
         };
         let card = thread_card(Some(&asked), 1_000);
-        assert_eq!(card.state, Some(state("Idle", Tone::Muted)));
-        assert_eq!(fact_of(&card, "Pull request"), Some("PR-1 · Review requested"));
+        assert_eq!(card.state, Some(state("Idle", Tone::Muted).led(IconName::Circle)));
+        assert_eq!(fact_of(&card, "PR"), Some("PR-1 · Review requested"));
         let working = ThreadFacts { state: ThreadState::Running, ..asked };
-        assert_eq!(thread_card(Some(&working), 1_000).state, Some(state("Running", Tone::Info)));
+        assert_eq!(
+            thread_card(Some(&working), 1_000).state,
+            Some(state("Running", Tone::Info).led(IconName::CircleHalf))
+        );
         let done = ThreadFacts { state: ThreadState::Done, ..facts };
-        assert_eq!(thread_card(Some(&done), 1_000).state, Some(state("Done", Tone::Success)));
+        assert_eq!(
+            thread_card(Some(&done), 1_000).state,
+            Some(state("Done", Tone::Success).led(IconName::CircleCheck))
+        );
         assert_eq!(thread_card(None, 1_000).state, Some(state("Deleted", Tone::Muted)));
     }
 
@@ -1188,7 +1196,7 @@ mod tests {
         let card = file_card("src/ui/chat.rs", Some(12), Some(&change));
         assert_eq!(card.title, "src/ui/chat.rs");
         assert_eq!(fact_of(&card, "Line"), Some("12"));
-        assert_eq!(card.state, Some(state("Modified", Tone::Warning)));
+        assert_eq!(card.state, Some(state("Modified", Tone::Warning).led(IconName::PlusMinus)));
         assert_eq!(card.lines, Some((4, 1)));
         let unchanged = file_card("README.md", None, None);
         assert_eq!((unchanged.title.as_str(), unchanged.state, unchanged.lines), ("README.md", None, None));

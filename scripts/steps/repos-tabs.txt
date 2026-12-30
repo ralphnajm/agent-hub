@@ -1,0 +1,70 @@
+# A repo's tabs in Repos: History first, then the files opened. Those there's no room for are in More,
+# which takes the name of the one shown and closes it. The arrows move between the tabs and keep the
+# keyboard. A file's header is one row, with the ways to the changed files at its end.
+# setup: cd "$REPO" && mkdir -p src/ui && for f in alpha beta gamma delta epsilon; do printf 'fn %s() {}\n' $f > src/ui/$f.rs; done && git add -A && git commit -qm 'Add the parts' && printf 'fn main() {\n    greet();\n}\n' > src/main.rs && printf 'more\n' >> README.md
+click Repos
+click demo · main · Uncommitted changes
+click Show files of demo
+click src
+click main.rs
+fits src/main.rs | Diff | File | Unified | Side by side | Previous changed file | Next changed file
+notext More tabs
+# Stepping leaves the arrows where they are.
+enabled Previous changed file
+disabled Next changed file
+click Previous changed file
+text README.md
+fits Diff | File | Unified | Side by side | Previous changed file | Next changed file
+disabled Previous changed file
+key bracketright
+disabled Next changed file
+# The header's choices take the arrows too.
+click File
+key Left
+settled
+shot header
+# The arrows go on from the tab with the keyboard, which stays in the row over a file and the graph.
+click History
+click Uncommitted changes
+click Unstaged README.md
+click README.md · Unstaged
+key Left
+text src/main.rs
+notext File history
+settled
+shot keys
+key Left
+notext src/main.rs
+text Search commits
+key Right
+text src/main.rs
+key Home
+text Search commits
+# The graph's search opens from there too.
+key ctrl+f
+type parts
+text Add the parts
+key Escape
+click Close README.md · Unstaged
+click last main.rs
+# More of them than fit.
+click ui
+click alpha.rs
+click beta.rs
+click gamma.rs
+click delta.rs
+click epsilon.rs
+text More tabs
+text src/ui/epsilon.rs
+text Close epsilon.rs
+fits History | Close main.rs | More tabs | Close epsilon.rs
+settled
+shot more
+sql SELECT count(*) FROM entities WHERE kind = 'ui_state' AND id = 'sidebar' AND body LIKE '%epsilon.rs%' => 1
+click Close epsilon.rs
+notext src/ui/epsilon.rs
+text src/ui/delta.rs
+click More tabs
+settled
+shot more-menu
+key Escape

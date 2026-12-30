@@ -30,7 +30,7 @@ key Return
 notext Search Contents
 text src/long.txt
 settled
-dclick 545 497
+dclick 545 477
 key ctrl+c
 clipboard Buried
 shot long-file
@@ -59,7 +59,7 @@ key Return
 notext Search Contents
 text notes.txt
 settled
-dclick 525 497
+dclick 525 477
 key ctrl+c
 clipboard needle
 shot changed-file

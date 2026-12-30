@@ -15,7 +15,8 @@ mod tabs;
 
 pub use message_box::{BoxState, PLACEHOLDER, message_box, message_text, send_button, send_keys};
 pub use properties::{
-    fact, fact_name, facts, property_column, property_heading, property_list, property_row, property_section,
+    fact, fact_name, facts, preview_fact, property_column, property_heading, property_list, property_row,
+    property_section,
 };
 pub use settings::{
     SettingRow, path_text, settings_group, settings_heading, settings_line, settings_note, settings_page,
@@ -23,7 +24,7 @@ pub use settings::{
 };
 pub use sidebar::{SidebarRow, heading_button, sidebar_heading, sidebar_note};
 pub use state::{Selectable, muted_ink};
-pub use tabs::{Segments, Tab, Tabs};
+pub use tabs::{Segments, Tab, Tabs, tabs_that_fit, text_width};
 
 #[cfg(test)]
 mod tests {

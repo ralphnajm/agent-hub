@@ -233,6 +233,8 @@ pub struct WorkspaceView {
     pub(super) repo_diffs: HashMap<PathBuf, Entity<super::repo_diff::RepoDiff>>,
     /// Each repo's settings tab in Repos, once shown.
     pub(super) repo_settings_tabs: HashMap<PathBuf, Entity<RepoSettingsView>>,
+    /// The tabs of the repo open in Repos, which the arrows move between.
+    pub(super) repo_tab_keys: gpui::FocusHandle,
     /// Each repo's commit graph in Repos, once shown.
     pub(super) repo_graphs: HashMap<PathBuf, Entity<super::repo_graph::RepoGraph>>,
     /// The branch dropdown in Repos' header while it's open, and the repo it's of.
@@ -293,7 +295,7 @@ pub struct WorkspaceView {
     /// The window's content, which takes the keys when nothing on screen does.
     pub(super) root_focus: gpui::FocusHandle,
     /// The repo whose graph was on screen when the window last drew.
-    graph_with_keys: Option<PathBuf>,
+    pub(super) graph_with_keys: Option<PathBuf>,
     /// The bot shown on the Bots side.
     pub(super) open_bot_id: Option<String>,
     /// The panel of the open bot's sessions at work, above its message box.
@@ -623,6 +625,7 @@ impl WorkspaceView {
             repo_history: HashMap::new(),
             repo_diffs: HashMap::new(),
             repo_settings_tabs: HashMap::new(),
+            repo_tab_keys: cx.focus_handle(),
             repo_graphs: HashMap::new(),
             branch_picker: None,
             repo_commits: HashMap::new(),

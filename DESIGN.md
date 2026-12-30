@@ -243,7 +243,9 @@ icon stands only where no particular bot is meant.
   All projects while it's open.
 - **Tabs** (`Tabs`): labels, or icons with a tooltip, with a count after them where there's something to count, 28px
   high in a group of 32, 4px apart, no outlines. The one shown has the selected fill. The keyboard is on the group as
-  a whole, and the arrows move between them.
+  a whole, and the arrows move between them. A tab is as wide shown as not. One that closes keeps a 28px slot for its ×.
+  A row of them never wraps: those there's no room for are in **More** at its end, which takes the name and the × of the
+  one shown.
 - **Properties column**: on the page's own color with a line to its left, 280px wide unless it's resized. 24px at the
   top and between sections, each under a muted 14px medium heading; text starts 16px in. Simple facts share one
   heading, **Properties**, and are rows of 36px: the name, muted and 88px wide, then its value, which is cut short
@@ -338,13 +340,26 @@ icon stands only where no particular bot is meant.
   most, then "+3"), its subject, author, time and short id. The author goes first as the room narrows,
   then the id. The commit checked out is a ring, and the branch checked out an accent chip.
   Uncommitted changes are the top row, a ring too, with a dotted line down the first lane to the commit checked out.
-  The search field is a row over it, with **Path** beside it. What it finds takes the graph's place, in the history column's rows, each with the commit's id.
+  The search field is a row over it, with **Path** beside it. What it finds takes the graph's place, in rows like the history column's (56px), each with the commit's id.
 - **History column** (Repos, beside a file or its diff): a commit is its title (14px), and under it in muted 12px who
-  made it, face and name, with the time at the right edge. Rows are 56px, so there's more room between commits than
+  made it, face and name, with the time at the right edge. Rows are 60px, so there's more room between commits than
   inside one, and the one open is marked as in the graph. The id is on the tab and in the row's tooltip.
-- **A file's title row** (Repos) is the one place with its path: its name, then its folder in muted text, which gives
-  way first. A diff's has its fold before the name, and after it what became of the file, its lines added and removed,
-  and **Show in graph**, an icon where it's narrow. The diff under it has no header of its own.
+- **A repo's tabs** (Repos): the shared tabs, each led by its icon, in a row of 36px: History, the commit graph, which is
+  always first and doesn't close, then the files and diffs opened. The history column's heading is as tall, so one line
+  runs under both.
+- **A file's header** (Repos, and a file opened from a chat) is one row of 40px (`file_header`), the only place with its
+  path: its name, then its folder in muted text, which gives way first. At its end is how it shows, Diff or File and the
+  layout, as shared tabs; then the ways to the changed files before and after, whose arrows stay in place from file to
+  file. Under 500px its buttons are icons and its place among the changes ("2 of 5") goes. A diff's has its fold before
+  the name, and after it what became of the file, its lines added and removed, and **Show in graph**. The diff under it
+  has no header of its own.
+- **Document page**: beside the text, the properties column with its versions, rows of 60px, and the tickets that link it,
+  which aren't there while none does.
+- **Hover card** (Popover, 344px, 12px inside, 4px from its link and 12px from the window's edge): everything starts on
+  one left edge. On top its key, or what it is where it has none, and at the right its state, an icon in its color and the
+  word, never in a box. Then its title (14px medium), its facts in the property column's 88px names and rows of 28px
+  (`preview_fact`), at most two lines of its text, and when it changed. A fact that isn't set isn't there, and a ticket's
+  has no model. A pull request among them is "PR", so that no name wraps.
 - **A commit's details** (author, time, id, how many files; not its parents, which the graph shows) are muted 12px
   wherever they show, ids in mono;
   its title and the names of files are 14px.

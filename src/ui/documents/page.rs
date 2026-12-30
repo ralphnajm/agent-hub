@@ -2,8 +2,8 @@
 //! that link it.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, ElementId, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    AnyElement, AppContext as _, Context, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{ActiveTheme as _, h_flex, v_flex};
@@ -16,13 +16,13 @@ use crate::ui::host_mark::host_row;
 use crate::ui::icons::IconName;
 use crate::ui::pages::open_page;
 use crate::ui::parts::{Selectable as _, facts, muted_ink, property_column, property_section};
-use crate::ui::sizes::{SizeExt as _, Text};
+use crate::ui::sizes::{RowHeight, SizeExt as _, Type, space};
 use crate::ui::trail;
 use ar_store::threads::relative_time;
 use ar_tasks::documents::DocVersion;
 
 /// How wide the pane of history and links is.
-const SIDE: f32 = 272.;
+const SIDE: f32 = 280.;
 
 /// A document's page. The Documents screen has one for the document picked, and each document
 /// opened from elsewhere its own.
@@ -78,12 +78,12 @@ impl DocPage {
                     .id(ElementId::from(("document-link", usize::try_from(id.0).unwrap_or_default())))
                     .role(gpui::Role::Link)
                     .aria_label(SharedString::from(format!("{id} {}", link.title)))
-                    .min_h_8()
-                    .px_2()
-                    .gap_2()
-                    .rounded_md()
+                    .h(RowHeight::Heading.px(cx))
+                    .px(space::S)
+                    .gap(space::S)
+                    .rounded(theme.radius)
                     .cursor_pointer()
-                    .hover(|style| style.bg(theme.secondary))
+                    .selectable(false, cx)
                     .on_click(move |_, window, cx| open_page(trail::ticket(id), window, cx))
                     .child(
                         div().flex_none().text_color(theme.muted_foreground).child(SharedString::from(id.to_string())),
@@ -108,11 +108,7 @@ impl DocPage {
                     .map(|remote| host_row("document-host", remote, Some(&detail.doc.id.key()), cx)),
             )
             .child(property_section("History", cx).children(versions))
-            .child(property_section("Referenced by", cx).child(if links.is_empty() {
-                div().px_2().text_color(theme.muted_foreground).child("No ticket links it").into_any_element()
-            } else {
-                v_flex().children(links).into_any_element()
-            }));
+            .when(!links.is_empty(), |facts| facts.child(property_section("Referenced by", cx).children(links)));
         property_column("document-side", px(SIDE), cx).overflow_y_scroll().child(content).into_any_element()
     }
 
@@ -123,28 +119,30 @@ impl DocPage {
             .id(ElementId::from(("document-version", n as usize)))
             .role(gpui::Role::ListItem)
             .aria_label(SharedString::from(format!("Version {n}")))
-            .px_2()
-            .py_1()
-            .rounded_md()
+            .h(RowHeight::Detail.px(cx))
+            .px(space::S)
+            .justify_center()
+            .gap(space::XS)
+            .rounded(cx.theme().radius)
             .cursor_pointer()
             .selectable(shown, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.pane.update(cx, |pane, cx| pane.view_version(n, cx))))
             .child(
                 h_flex()
-                    .gap_2()
-                    .child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(format!("Version {n}"))))
+                    .gap(space::S)
+                    .child(div().child(SharedString::from(format!("Version {n}"))))
                     .when(n == latest, |row| {
-                        row.child(div().text(Text::Xs, cx).text_color(muted_ink(shown, cx)).child("current"))
+                        row.child(div().typeset(Type::Meta, cx).text_color(muted_ink(shown, cx)).child("current"))
                     })
                     .child(div().flex_1())
                     .child(
                         div()
-                            .text(Text::Xs, cx)
+                            .typeset(Type::Meta, cx)
                             .text_color(muted_ink(shown, cx))
                             .child(SharedString::from(relative_time(now(), version.written))),
                     ),
             )
-            .child(div().text(Text::Xs, cx).text_color(muted_ink(shown, cx)).truncate().child(SharedString::from(
+            .child(div().typeset(Type::Meta, cx).text_color(muted_ink(shown, cx)).truncate().child(SharedString::from(
                 match &version.note {
                     Some(note) => format!("{} · {note}", author(&version.author, cx)),
                     None => author(&version.author, cx),

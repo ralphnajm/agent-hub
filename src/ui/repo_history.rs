@@ -21,7 +21,8 @@ use crate::data::Live;
 use crate::ui::avatar::{self, Who};
 use crate::ui::icons::{IconName, icon};
 use crate::ui::parts::{Selectable as _, muted_ink};
-use crate::ui::sizes::{IconSize, SizeExt as _, Text};
+use crate::ui::repo_tabs::tab_row_height;
+use crate::ui::sizes::{IconSize, RowHeight, SizeExt as _, Text, Type, space};
 use ar_data::Entity as _;
 use ar_profiles::CommitAuthor;
 use ar_store::git_history::{self, GitHistory, GitHistoryAction, HistoryCommit, HistoryRequest};
@@ -186,11 +187,11 @@ impl Render for RepoHistory {
         let path = SharedString::from(self.of.as_ref().map_or_default(|of| of.path.clone()));
         let header = h_flex()
             .flex_none()
-            .h_10()
-            .px_3()
+            .h(tab_row_height(cx))
+            .px(space::M)
             .border_b_1()
             .border_color(theme.border)
-            .text(Text::Sm, cx)
+            .typeset(Type::Label, cx)
             .text_color(theme.muted_foreground)
             .child(
                 div()
@@ -237,7 +238,8 @@ pub(super) fn author_of(commit: &HistoryCommit) -> CommitAuthor {
     CommitAuthor { sha: commit.id.clone(), name: commit.author.clone(), email: commit.email.clone() }
 }
 
-/// How tall a commit's row is: a line of the interface, a small one, and room around them.
+/// How tall a commit's row is in the graph's search: a line of the interface, a small one, and room
+/// around them. A file's history has the height of any row with a second line.
 pub(super) const COMMIT_ROW: f32 = 56.;
 
 /// The row of a commit in a flat list, the caller's to click: its title, and under it, quietly, who
@@ -273,11 +275,15 @@ pub(super) fn commit_row(
         .aria_value(SharedString::from(details))
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).max_w(px(480.)).build(window, cx))
         .w_full()
-        .h(px(COMMIT_ROW))
-        .px_3()
+        .px(space::M)
         .justify_center()
-        .gap_0p5()
-        .text(Text::Sm, cx)
+        .map(|row| {
+            if found {
+                row.h(px(COMMIT_ROW)).gap_0p5().text(Text::Sm, cx)
+            } else {
+                row.h(RowHeight::Detail.px(cx)).gap(space::XS).typeset(Type::Body, cx)
+            }
+        })
         .tab_index(0)
         .cursor_pointer()
         .aria_selected(picked)
@@ -285,8 +291,8 @@ pub(super) fn commit_row(
         .child(div().truncate().child(subject))
         .child(
             h_flex()
-                .gap_2()
-                .text(Text::Xs, cx)
+                .gap(space::S)
+                .map(|line| if found { line.text(Text::Xs, cx) } else { line.typeset(Type::Meta, cx) })
                 .text_color(muted_ink(picked, cx))
                 .child(who.when(path.is_some(), |who| who.flex_none().max_w_1_2()))
                 .children(path.map(|path| div().min_w_0().truncate().child(SharedString::from(path))))

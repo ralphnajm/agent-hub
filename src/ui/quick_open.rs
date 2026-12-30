@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TextRun, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp, OutdentInline};
@@ -26,10 +26,11 @@ use super::files::Folder;
 use super::host_mark::host_mark;
 use super::icons::{IconName, icon};
 use super::marks::marked;
+use super::parts::{tabs_that_fit, text_width};
 use super::projects_page::project_icon;
 use super::pull_request::ScreenTab;
 use super::sidebar::path_name;
-use super::sizes::{IconSize, SizeExt as _, Text};
+use super::sizes::{IconSize, SizeExt as _, Text, Type};
 use super::trail;
 use super::workspace::WorkspaceView;
 use crate::quick_open::{Hit, Index, LIMIT, Row, Tab, Target};
@@ -488,8 +489,9 @@ impl QuickOpen {
     fn render_tabs(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let room = px(WIDTH).min(window.viewport_size().width) - px(2. + 2. * TAB_PADDING);
-        let widths = Tab::ALL.map(|tab| label_width(tab.label(), window, cx) + px(2. * TAB_PADDING));
-        let more = label_width("More", window, cx) + px(2. * TAB_PADDING);
+        let widths =
+            Tab::ALL.map(|tab| text_width(&tab.label().into(), Type::Label, window, cx) + px(2. * TAB_PADDING));
+        let more = text_width(&"More".into(), Type::Label, window, cx) + px(2. * TAB_PADDING);
         let shown = tabs_that_fit(&widths, more, IconSize::Sm.px() + px(TAB_GAP), room);
         let hidden = &Tab::ALL[shown..];
         let overflow = (!hidden.is_empty()).then(|| {
@@ -837,33 +839,6 @@ impl Render for QuickOpen {
     }
 }
 
-/// How wide a tab's label is at its widest, when it's the one shown.
-fn label_width(label: &'static str, window: &Window, cx: &App) -> Pixels {
-    let theme = cx.theme();
-    let font = gpui::Font { weight: gpui::FontWeight::MEDIUM, ..gpui::font(theme.font_family.clone()) };
-    let run = TextRun {
-        len: label.len(),
-        font,
-        color: theme.foreground,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    window.text_system().shape_line(label.into(), Text::Sm.px(cx), &[run], None).width.ceil()
-}
-
-/// How many of the tabs, by their `widths`, fit in `room`. When not all do, the More button after
-/// them fits too: `more` wide or as wide as a tab it holds, whose name it takes, and its `caret`.
-fn tabs_that_fit(widths: &[Pixels], more: Pixels, caret: Pixels, room: Pixels) -> usize {
-    let gap = px(TAB_GAP);
-    let taken = |count: usize| widths[..count].iter().fold(px(0.), |sum, width| sum + *width + gap);
-    if taken(widths.len()) - gap <= room {
-        return widths.len();
-    }
-    let button = |count: usize| widths[count..].iter().fold(more, |widest, width| widest.max(*width)) + caret;
-    (0..widths.len()).rev().find(|count| taken(*count) + button(*count) <= room).unwrap_or(0)
-}
-
 /// `path` unless it is the folder of a chat with no repo.
 fn repo_of(path: Option<&PathBuf>) -> Option<PathBuf> {
     path.filter(|path| !path.starts_with(ar_store::settings::no_repo_dir())).cloned()
@@ -1073,18 +1048,5 @@ mod tests {
             assert_eq!(index.search(query, LIMIT).len(), 1, "{query}");
         }
         assert_eq!(index.search("blocked", LIMIT), Vec::<Hit>::new());
-    }
-
-    #[test]
-    fn tabs_without_room_go_into_more() {
-        let widths = [px(40.), px(60.), px(50.), px(100.)];
-        let fit = |room| tabs_that_fit(&widths, px(45.), px(18.), px(room));
-        // All of them with the gaps between, and no More.
-        assert_eq!(fit(262.), 4);
-        // More takes the name of the widest it holds.
-        assert_eq!(fit(261.), 2, "40 + 60 + 50, three gaps and 118 are 280");
-        assert_eq!(fit(226.), 2);
-        assert_eq!(fit(225.), 1);
-        assert_eq!(fit(10.), 0);
     }
 }
